@@ -94,6 +94,7 @@ Then write `station.json`. Every path is absolute:
 | `defaultPlan` | required | The plan for pull requests without one of their own. Its title, the first `# ` heading, must say `default`, or the station does not start: the report prints the title, so people see that no plan was prepared. |
 | `signIn` | `{"kind": "gh"}` | The account `gh auth login` stored for this user. |
 | `webhook` | `null` | Where [GitHub's calls](#let-github-call-the-station) arrive: `port`, `path` and `secretFile`. Without it the station only polls. |
+| `board` | `null` | The [board](#show-the-board-on-the-tailnet)'s `port`. It must differ from the webhook's. Without it no board is served. |
 | `pollSeconds` | `25` | The time from the start of one look at GitHub to the next. With the look itself, a label is noticed within 30 seconds. |
 | `minimumFreeGiB` | `20` | Free disk below this holds the queue. |
 | `lastResortSeconds` | `14400` | Ends a `qaren` command that outlived all its own deadlines. Keep it above their sum. |
@@ -185,6 +186,51 @@ and could read the secret; it would gain only that. `webhook` in `status` says w
 station listens, when the last correct call came and what is wrong. A listener that cannot
 start is tried again at every poll interval and holds nothing back.
 
+## Show the board on the tailnet
+
+The board is a read-only page that shows what the station is doing. It lists the jobs that are
+waiting, planning, running, reporting and finished today, each with its pull request number,
+author handle, stage, step count, elapsed time, verdict, plan source and a link to the report or
+note. One line above it shows the last look at GitHub, the simulator's state, the QaReN version
+and, while the station is paused, why. The page reads the station again a second after each answer.
+
+It shows no pull request title, plan text, screen or step text, screenshot or video, and it has
+no control. It answers only the names `127.0.0.1`, `localhost` and Tailscale's `*.ts.net`; any
+other name gets 421, so a web page cannot point its own name at the station to read the board,
+and neither can another proxy's name. To those names it answers GET and HEAD, and every other
+method gets 405.
+Step counts come from
+`qaren watch <run-id> --json`, of which only the counts and the stage name are kept.
+
+1. Add the port to `station.json` and restart the station. It listens on 127.0.0.1 only:
+
+   ```json
+   "board": { "port": 8790 }
+   ```
+
+2. Publish it inside the tailnet with [Tailscale Serve](https://tailscale.com/kb/1312/serve),
+   on an HTTPS port that Funnel cannot use (it opens only 443, 8443 and 10000). Serve needs
+   HTTPS certificates turned on for the tailnet:
+
+   ```sh
+   tailscale serve --bg --https=9443 http://127.0.0.1:8790
+   tailscale serve status
+   ```
+
+3. Open `https://<this Mac's tailnet name>:9443/` from another device on the tailnet. The
+   tailnet's access rules decide who may.
+
+Never publish the board with Funnel, and never on the HTTPS port that Funnel uses for the
+webhook: Funnel makes everything served on that port public. `tailscale funnel status` lists what
+is public. The station refuses a board port equal to the webhook port, and the webhook's
+listener answers no board path. To take the board off the tailnet and leave other routes as
+they are, remove its port alone and check what is left:
+
+```sh
+tailscale serve --bg --https=9443 off
+tailscale serve status
+```
+
 ## When something goes wrong
 
 The station can be killed at any moment and started again. It writes each stage to
@@ -243,6 +289,10 @@ the plan that ran and the CLI's own output. A file that belongs to the whole req
 such as a linked ticket, has its place in `jobs/<job>/`.
 
 ## Development
+
+The board is `src/board/`: `view.ts` turns the state into what the page may show, `facts.ts` reads
+step counts, the simulator and the version lazily while someone looks, `server.ts` serves it, and
+`page.ts` is the page's script, which the browser gets with its types erased.
 
 The label is noticed behind one interface, `RequestSource` in `src/requests.ts`: it hands
 over pull request, head commit and label event. `Polling` is the only one, and

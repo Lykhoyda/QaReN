@@ -5,6 +5,10 @@
 - `receipt.json`: the answer of `qaren cleanup <unknown-run> --json`. Its home folder is replaced.
 - `labeled.json`: a `pull_request` call with the action `labeled`, from GitHub's published webhook
   examples (`@octokit/webhooks-examples` 7.6.1, MIT).
+- `watch.json`: the answer of `qaren watch <run-id> --json` for a finished `qaren check` of the
+  Test App, step text included, so a test can show that none of it reaches the board.
+- `simctl-list.json`: one device of `xcrun simctl list devices --json`, with its UUID, name and
+  paths replaced.
 
 `../fakes/tool.ts` starts from these and changes only the fields a test is about. Its GraphQL
 answers have the shape `gh api graphql` returned for the station's two queries.

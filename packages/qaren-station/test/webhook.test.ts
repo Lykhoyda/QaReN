@@ -8,19 +8,10 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { head, Mac } from './harness.ts';
+import { freePort, head, Mac } from './harness.ts';
 
 const SECRET = 'a-shared-secret-of-enough-length-0123456789';
 const PATH = '/github';
-
-async function freePort(): Promise<number> {
-  const probe = createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const { port } = probe.address() as { port: number };
-  probe.close();
-  await once(probe, 'close');
-  return port;
-}
 
 // Polling looks once at the start and then not again within a test, unless the test says so.
 async function macWithWebhook(t: TestContext, overrides: Record<string, unknown> = {}) {

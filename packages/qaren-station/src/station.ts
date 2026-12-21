@@ -1,6 +1,9 @@
 import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { StationFacts } from './board/facts.ts';
+import { BoardServer } from './board/server.ts';
+import { boardOf, shownRuns } from './board/view.ts';
 import type { Config } from './config.ts';
 import {
   afterAttempt,
@@ -94,8 +97,40 @@ export class Station {
     await Promise.all([
       this.#source.watch(receive, this.#stop.signal),
       this.#listen(),
+      this.#showBoard(),
       this.#workLoop(),
     ]);
+  }
+
+  // The board reads what the station holds in memory, and it never writes. Its failure holds
+  // nothing back: it is tried again at every poll interval.
+  async #showBoard(): Promise<void> {
+    const { board, device, pollSeconds } = this.#config;
+    if (!board) return;
+    const facts = new StationFacts(
+      this.#qaren,
+      device,
+      () => this.#environment(),
+      this.#stop.signal,
+    );
+    const read = async () => {
+      const day = new Date();
+      day.setHours(0, 0, 0, 0);
+      await facts.refresh(shownRuns(this.#store.state, day.getTime()));
+      return boardOf(this.#store.state, facts, Date.now(), day.getTime());
+    };
+    let down: string | null = null;
+    const receiver = {
+      listening: () => {
+        down = null;
+        this.#log(`board: listening on 127.0.0.1:${board.port}`);
+      },
+      failed: (error: unknown) => {
+        if (down !== messageOf(error)) this.#log(`board is down: ${messageOf(error)}`);
+        down = messageOf(error);
+      },
+    };
+    await new BoardServer(board, read).serve(receiver, this.#stop.signal, pollSeconds);
   }
 
   // Calls only bring the next look forward, so nothing here can stop the station from polling.
@@ -341,7 +376,8 @@ export class Station {
     }
     const attempt: Attempt = {
       number: job.attempts.length + 1,
-      startedAt: now(),
+      // The board counts a job's time from here, through planning and running alike.
+      startedAt: job.stageSince,
       runId: null,
       outcome: 'running',
       refusal: null,
