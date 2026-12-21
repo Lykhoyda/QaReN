@@ -105,6 +105,31 @@ test('the board puts each job in its lane with its numbers, and no text from the
   assert.equal(text.includes('Default plan'), false);
 });
 
+// Intent: a job's elapsed time counts from when the station began work on it, through planning
+// and running alike, so it never jumps back when the run starts.
+test('a job keeps the time it entered planning once it runs', async (t) => {
+  const { mac, port } = await macWithBoard(t);
+  mac.flag('hold-planning');
+  mac.label(14, head('c'));
+  mac.start();
+  await mac.untilEvent('planning 14');
+  const planning = await boardWhen(
+    mac,
+    port,
+    'the planning row',
+    (b) => b.lanes.planning.length > 0,
+  );
+  const since = planning.lanes.planning[0]!.since;
+  mac.flag('release');
+  const finished = await boardWhen(
+    mac,
+    port,
+    'the finished row',
+    (b) => b.lanes.finished.length > 0,
+  );
+  assert.equal(finished.lanes.finished[0]!.since, since);
+});
+
 test('a note, a report after a refused first run and a paused station read as they are', async (t) => {
   const { mac, port } = await macWithBoard(t);
   mac.behave(12, { refuse: { code: 'BUILD_FAILED', phase: 'build' } });
@@ -176,8 +201,8 @@ test('the board changes nothing and answers on 127.0.0.1 only', async (t) => {
   }
 });
 
-// Intent: QA of the board found it answered any Host header, so a page that points its own name
-// at 127.0.0.1 could read it; the board answers only its loopback and Tailscale names.
+// Intent: the board answers only the names a browser uses for it, 127.0.0.1, localhost and
+// Tailscale's `.ts.net` names, so a page that points its own name at 127.0.0.1 cannot read it.
 test('the board answers only 127.0.0.1, localhost and Tailscale names', async (t) => {
   const { mac, port } = await macWithBoard(t);
   mac.start();

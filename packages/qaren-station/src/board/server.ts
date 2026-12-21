@@ -23,11 +23,12 @@ const HEADERS = {
   'x-content-type-options': 'nosniff',
 };
 
-// The names a browser may use for the board. Any other name means a page elsewhere pointed its own
-// name at 127.0.0.1 (DNS rebinding) to read the board; only Tailscale hands out `.ts.net` names.
+// The names a browser may use for the board: loopback, and the `.ts.net` names Tailscale hands
+// out. Any other name is refused, whether a page elsewhere pointed its own name at 127.0.0.1 (DNS
+// rebinding) or another proxy forwards to the board.
 const HOST = /^(127\.0\.0\.1|localhost|([a-z0-9-]+\.)+ts\.net)(:\d{1,5})?$/;
 
-// Read-only: it answers GET and HEAD for its four paths and nothing else. It listens on
+// Read-only: it answers GET and HEAD for its page, script, style, data and favicon and nothing else. It listens on
 // 127.0.0.1 only; `tailscale serve` is what brings it to the tailnet.
 export class BoardServer {
   readonly #config: BoardConfig;

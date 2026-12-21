@@ -195,9 +195,10 @@ note. One line above it shows the last look at GitHub, the simulator's state, th
 and, while the station is paused, why. The page reads the station again a second after each answer.
 
 It shows no pull request title, plan text, screen or step text, screenshot or video, and it has
-no control: GET and HEAD are answered, every other method gets 405. It answers only the names
-`127.0.0.1`, `localhost` and Tailscale's `*.ts.net`; any other name gets 421, so a web page
-cannot point its own name at the station to read the board, and neither can another proxy's name.
+no control. It answers only the names `127.0.0.1`, `localhost` and Tailscale's `*.ts.net`; any
+other name gets 421, so a web page cannot point its own name at the station to read the board,
+and neither can another proxy's name. To those names it answers GET and HEAD, and every other
+method gets 405.
 Step counts come from
 `qaren watch <run-id> --json`, of which only the counts and the stage name are kept.
 

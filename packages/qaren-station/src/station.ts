@@ -376,7 +376,8 @@ export class Station {
     }
     const attempt: Attempt = {
       number: job.attempts.length + 1,
-      startedAt: now(),
+      // The board counts a job's time from here, through planning and running alike.
+      startedAt: job.stageSince,
       runId: null,
       outcome: 'running',
       refusal: null,

@@ -127,8 +127,8 @@ const handle = (author: string | null): string | null =>
     ? author
     : null;
 
-// A waiting job counts from its label; one at work counts from its first run, which starts only
-// once its plan is ready, so a planning job counts from entering planning.
+// A waiting job counts from its label; one at work counts from its first attempt, which starts
+// when the job enters planning but joins the job only once it runs.
 const since = (job: Job): string =>
   job.stage === 'queued'
     ? job.labeledAt
