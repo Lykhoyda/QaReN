@@ -47,7 +47,6 @@ test('long headings keep full-slug duplicate detection and distinguish equal pre
   assert.match(duplicate.refused?.[0].reason ?? '', /another block is already named/);
 });
 
-// Block IDs keep only a-z and 0-9, so headings in another script used to share the one name "plan".
 test('headings in a non-Latin script get their own names, and only a repeat is refused', () => {
   const slugs = (first: string, second: string) =>
     parsePlan(`### ${first}\n1. Tap "A"\n### ${second}\n1. Tap "B"\n`);
@@ -661,6 +660,18 @@ test('a line whose words beyond the quoted target would be ignored refuses befor
     ['Type "abc" into "Email" and press "Go"', fill],
     ['Enter "123" and press "Submit"', fill],
     ['Type "" into "Email"', fill],
+    ['Fill "Email" with the text "me@example.com"', fill],
+    ['Fill the "Email" input with the text "x"', fill],
+    ['Fill "Email" in the form with the text "x"', fill],
+    ['Fill "Email" "x"', fill],
+    ['Fill "Email" with ""', fill],
+    ['Fill "Email" with me@example.com', fill],
+    ['Tap the "Next" twice', other],
+    ['Toggle the "Dark mode" off', other],
+    ['Wait until the "Submit" enabled', other],
+    ['Wait for the "Orders" list to finish loading and tap it', other],
+    ['Wait until you don\'t see "Loading"', gone],
+    ['Wait for the "Loading" spinner to finish', gone],
   ] as const) {
     const { refused } = parsePlan(`1. ${line}`);
     assert.equal(refused?.length, 1, line);
@@ -685,21 +696,36 @@ test('words that only describe the quoted target or its appearing keep the line 
     ['Tap testID="save-btn"', 'press', 'save-btn'],
     ['Tap **"Save"**', 'press', 'Save'],
     ['Tap "Save" (button)', 'press', 'Save'],
+    ['Tap the "Buy milk" task', 'press', 'Buy milk'],
+    ['Select the "Monthly" subscription', 'press', 'Monthly'],
+    ['Tap into the "Email" field', 'press', 'Email'],
     ['Wait for the "Welcome" screen to appear', 'wait', 'Welcome'],
+    ['Wait for the "Filters" sheet to open', 'wait', 'Filters'],
+    ['Wait for the "Orders" list to finish loading', 'wait', 'Orders'],
+    ['Wait until "Orders" has finished loading', 'wait', 'Orders'],
+    ['Wait for the close button "icon-x" to appear', 'wait', 'icon-x'],
     ['Wait until you see "Welcome"', 'wait', 'Welcome'],
     ['Wait until "Welcome" is shown on screen within 8 s', 'wait', 'Welcome'],
     ['Wait for "Welcome" to be visible.', 'wait', 'Welcome'],
     ['Fill in the "Email" field with "x"', 'fill', 'Email'],
     ['Fill the "Email" field with input EMAIL (non-secret)', 'fill', 'Email'],
     ['Type the code "1234" into the "otp" field.', 'fill', 'otp'],
+    ['Type "x" into the field with testID "email"', 'fill', 'email'],
+    ['Enter "Buy milk" as the title in "Title"', 'fill', 'Title'],
   ] as const) {
     const step = parseStep(line);
     assert.ok(step && 'target' in step, `${line}: ${JSON.stringify(step)}`);
     assert.deepEqual([step.kind, step.target.quoted], [kind, quoted], line);
   }
-  const scroll = parseStep('Scroll down until the "Footer" section is visible');
-  assert.ok(scroll && 'until' in scroll);
-  assert.equal(scroll.until?.quoted, 'Footer');
+  for (const line of [
+    'Scroll down until the "Footer" section is visible',
+    'Scroll down until "Footer" is in view',
+    'Scroll down until "Footer" comes into view',
+  ]) {
+    const scroll = parseStep(line);
+    assert.ok(scroll && 'until' in scroll, `${line}: ${JSON.stringify(scroll)}`);
+    assert.equal(scroll.until?.quoted, 'Footer', line);
+  }
 });
 
 test('a refused Fill keeps its typed value out of every refusal', () => {

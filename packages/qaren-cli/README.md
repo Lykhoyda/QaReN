@@ -3748,12 +3748,13 @@ testID alone. When the line also says something that lookup would drop, the plan
 |---|---|
 | `Wait for "Loading" to disappear`, `Wait until "Loading" is gone` | `✓ "Loading" is not on screen`, after a line that names the screen ([absence checks](#absence-checks)) |
 | `Tap "Settings" then "Profile"`, `Tap "Next" 3 times` | one numbered line for each action |
-| `Press and hold "Row"`, `Tap anything except "Delete"`, `Toggle "Dark mode" off`, `Tap the second "Save"` | a line that quotes only the one control to tap; QaReN has no step for the rest |
+| `Press and hold "Row"`, `Tap anything except "Delete"`, `Toggle "Dark mode" off` | a line that quotes only the one control to tap; QaReN has no step for the rest |
+| `Tap the second "Save"`, `Tap "Save" at the bottom` | `Tap "save-footer"`, the testID of the control meant, since the text alone matches several |
 | `Wait for "A" or "B"` | a Wait for one of them |
-| `Fill "Email" with "me@example.com".` or `… and submit` | `Fill "Email" with "me@example.com"`, with nothing after the last quote |
+| `Fill "Email" with "me@example.com".` or `… and submit`, `Fill "Email" with the text "me@example.com"` | `Fill "Email" with "me@example.com"`, with nothing after the last quote |
 
 Words that only say what the target is or that it appears stay allowed, such as
-`Tap the "Save" button`, `Tap the button labeled "Save"`, `Wait until "Welcome" is shown on screen`
+`Tap the "Save" button`, `Tap the "Buy milk" task`, `Tap the button labeled "Save"`, `Wait until "Welcome" is shown on screen`
 and a final full stop on any line except `Fill … with "…"`. A line whose target is not in
 quotes goes to Jev with all its words.
 
@@ -6377,8 +6378,10 @@ lowercases the title, replaces runs outside `a-z` and `0-9` with hyphens, trims
 edge hyphens and uses `plan` if empty. A title with letters of a non-Latin script adds a
 hyphen and the first 16 hexadecimal characters of the SHA-256 of its lowercased words, so
 `Вхід` and `Оплата` name different blocks. Blocks saved from such titles under the earlier
-name are not read again: the block walks once and saves under its new name, and the old
-file can be deleted. Slugs within the
+name are not read again: the block walks once and saves under its new name. If
+`loginBlock` in `.qaren/config.yaml` names the old block, point it at the new name first;
+then the old file can be deleted. A plan saved in `.qaren/plans/` under a non-Latin title
+also gets a new file name. Slugs within the
 [action-store length limit](../qaren-core/src/domain/path-safety.ts) stay unchanged.
 Longer slugs use a prefix followed by a hyphen and the first 16 hexadecimal
 characters of the full normalized slug's SHA-256, fitting that same limit.

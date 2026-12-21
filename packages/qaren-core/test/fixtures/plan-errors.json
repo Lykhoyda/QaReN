@@ -223,6 +223,6 @@
     "plan": "1. Tap \"Next\" 3 times",
     "line": 1,
     "reason": "QaReN acts on one quoted target and would ignore the other words in this line",
-    "nextAction": "quote the one control or text, as in Tap \"Save\", Wait for \"Welcome\" to appear or starts on: \"Home\", and remove the other words; put each further or repeated action on its own numbered line"
+    "nextAction": "quote the one control or text, as in Tap \"Save\", Wait for \"Welcome\" to appear or starts on: \"Home\", and remove the other words; when several controls share the text, quote the testID of the one meant; put each further or repeated action on its own numbered line"
   }
 ]

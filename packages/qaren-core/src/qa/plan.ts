@@ -148,7 +148,7 @@ const PLAN_REPAIRS: Record<string, string> = {
   [FILL_WORDS]:
     'write only Fill "field" with "text" or Type "text" into "field", with nothing after the last quote; put any other action on its own numbered line',
   [IGNORED_WORDS]:
-    'quote the one control or text, as in Tap "Save", Wait for "Welcome" to appear or starts on: "Home", and remove the other words; put each further or repeated action on its own numbered line',
+    'quote the one control or text, as in Tap "Save", Wait for "Welcome" to appear or starts on: "Home", and remove the other words; when several controls share the text, quote the testID of the one meant; put each further or repeated action on its own numbered line',
   [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
@@ -456,22 +456,28 @@ const maskSpans = (text: string): string => text.replace(/[*_`]*(?:"[^"]+"|“[^
 
 // Words that only say what kind of thing the quoted target is. Which one, how often, where and what
 // next are left out on purpose: they change what the line asks for, and a quoted target drops them.
-const KIND = String.raw`(?:accessibility|action|alert|area|arrow|avatar|badge|banner|bar|box|button|calendar|caption|card|cell|checkbox|chip|combobox|component|content|control|cta|dialog|drawer|dropdown|element|entry|field|footer|form|header|heading|icon|id|image|indicator|input|item|key|label|link|list|loader|logo|menu|message|modal|navigation|notice|notification|option|page|panel|photo|picker|placeholder|popover|popup|prompt|radio|row|screen|section|segment|sheet|slider|snackbar|spinner|stepper|subtitle|switch|tab|test|testid|text|textbox|textfield|thumbnail|tile|title|toast|toggle|view|widget|window)`;
+const KIND = String.raw`(?:(?:add|back|cancel|close|delete|edit|save|search|submit)\s+button|accessibility|account|action|address|alert|area|arrow|article|avatar|badge|banner|bar|box|button|calendar|caption|card|category|cell|channel|checkbox|chip|combobox|comment|component|contact|content|control|conversation|cta|dialog|document|drawer|dropdown|element|entry|event|feed|field|file|filter|folder|footer|form|group|header|heading|icon|id|image|indicator|input|item|key|label|language|link|list|loader|location|logo|menu|message|modal|navigation|note|notice|notification|option|order|page|panel|photo|picker|placeholder|plan|popover|popup|post|product|profile|project|prompt|radio|result|row|screen|section|segment|setting|settings|sheet|slider|snackbar|spinner|stepper|story|subtitle|switch|tab|task|test|testid|text|textbox|textfield|thumbnail|tile|title|toast|toggle|user|video|view|widget|window)`;
 const ARTICLE = String.raw`(?:(?:the|an?|this|that|your|my)\s+)?`;
 const NAMING = String.raw`(?:(?:labell?ed|named|called|titled|with\s+(?:the\s+)?(?:accessibility\s+)?(?:label|name|text|title|test\s*id|id))\s+)?`;
-const NAMED = String.raw`${ARTICLE}(?:${KIND}(?:\s*[=:]\s*|[\s-]+))*${NAMING}${SPAN}(?:[\s-]+${KIND})*(?:\s+\(${KIND}(?:\s+${KIND})*\))?`;
+const KINDS_BEFORE = String.raw`(?:${KIND}(?:\s*[=:]\s*|[\s-]+))*${NAMING}`;
+// An unlisted noun after an article and a quote, as in the "Monthly" subscription, also names the target.
+// The words shut out here do not name it: they change what the step does, how often, where or when.
+const NOUN = String.raw`(?!(?:on|off|up|down|left|right|top|bottom|above|below|here|there|inside|outside|in|into|at|to|from|by|of|for|with|without|and|or|then|but|nor|not|no|never|if|unless|until|till|when|while|before|after|again|now|later|first|second|third|last|next|once|twice|thrice|times?|more|less|too|also|only|except|instead|together|both|open|long|longer|hard|fast|quickly|slowly|briefly|repeatedly|immediately|loading|missing|absent|absence|removal|disappearance|gone|away|is|are|has|have|goes|hides|closes|finish(?:es)?|stops?|vanish(?:es)?|disappears?|leaves|[a-z]+[^e\W]ed)\b)[a-z][a-z'-]*`;
+const NAMED = String.raw`(?:(?:the|an?|this|that|your|my)\s+${KINDS_BEFORE}${SPAN}\s+${NOUN}(?:[\s-]+${KIND})*|${ARTICLE}${KINDS_BEFORE}${SPAN}(?:[\s-]+${KIND})*(?:\s+\(${KIND}(?:\s+${KIND})*\))?)`;
 const ON_SCREEN = String.raw`(?:\s+on\s+(?:(?:the|this)\s+)?(?:screen|page))?`;
 const LINE_END = String.raw`\s*[.!,;]?\s*$`;
 const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:the\s+)?(?:screen|page)\s+(?:shows|displays|with)\s+)?`;
-const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|loads?|renders?|exists?)|(?:to\s+be|is|are|becomes?|has|have)\s+(?:visible|shown|displayed|present|loaded|rendered|appeared)|is|are|to\s+be))?`;
+const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|loads?|renders?|exists?|opens?|comes?\s+(?:up|into\s+view)|finish(?:es)?\s+loading)|(?:to\s+be|is|are|becomes?|has|have)\s+(?:visible|shown|displayed|present|loaded|rendered|appeared|open|opened|in\s+view|finished\s+loading)|is|are|to\s+be))?`;
 const ONE_TARGET = new RegExp(`^${NAMED}${ON_SCREEN}${LINE_END}`, 'i');
 const PRESS_TARGET = new RegExp(
-  String.raw`^${NAMED}${ON_SCREEN}(?:\s+once)?(?:\s+\((?:any\s+method|always\s+retype)\))?${LINE_END}`,
+  String.raw`^(?:(?:into|in|inside)\s+)?${NAMED}${ON_SCREEN}(?:\s+once)?(?:\s+\((?:any\s+method|always\s+retype)\))?${LINE_END}`,
   'i',
 );
 const SEEN_TARGET = new RegExp(`^${SEEN}${NAMED}${APPEARS}${ON_SCREEN}${LINE_END}`, 'i');
+// Read after the last quote only: before it, "close" or "finish" names the target, as in the close button "x".
 const GONE =
-  /\b(?:not|no\s+longer|never|gone|goes|go|away|disappears?|vanish(?:es)?|hides?|hidden|invisible|closes?|closed|dismissed|removed|leaves?|finish(?:es|ed)?|stops?)\b|n['’]t\b/i;
+  /\b(?:not|no\s+longer|never|gone|away|to\s+(?:go|disappear|vanish|hide|close|leave|stop|finish(?!\s+loading))|goes|disappears?|vanish(?:es)?|hides|hidden|invisible|closes|closed|dismissed|removed|leaves|finish(?:es|ed)(?!\s+loading)|stops|stopped)\b|n['’]t\b/i;
+const NOT_SEEN = /\b(?:not|no\s+longer|never)\b|n['’]t\b/i;
 const FILL_FIELD = new RegExp(String.raw`^(?:(?:out|into|in)\s+)?${NAMED}$`, 'i');
 // Up to four words naming the kind of text, as in: Type the code "1234" into "otp". The text is typed
 // exactly as quoted, so they lose nothing, unless one of them turns the line into something else.
@@ -483,25 +489,30 @@ const TYPED = new RegExp(
 const readsWhole = (part: string, form: RegExp): boolean => form.test(maskSpans(part));
 
 function fillReadsWhole(rest: string, target: Target): boolean {
-  const body = fillLabels(rest).body;
+  const body = fillLabels(FILL.exec(rest)![1]).body;
   const field = /^(.*?)\s+with\s+input\b[^"“”]*$/i.exec(body) ?? FILL_WITH.exec(body);
   if (field) return target.quoted === undefined || readsWhole(field[1], FILL_FIELD);
   const at = QUOTED.exec(body)!;
-  const after = body
-    .slice(at.index + at[0].length)
-    .replace(/^\s*(?:(?:into|in|to|on|inside|for)\s+)?/i, '');
   if (!TYPED.test(body.slice(0, at.index))) return false;
-  return target.quoted === undefined ? /[\p{L}\p{N}]/u.test(after) : readsWhole(after, ONE_TARGET);
+  const [, into, after] =
+    /^\s*(?:as\s+(?:the|an?|your|my)\s+[\w-]+\s+(?=(?:into|in|to|on|inside|for)\s))?(?:(into|in|to|on|inside|for)\s+)?(.*)$/is.exec(
+      body.slice(at.index + at[0].length),
+    )!;
+  // Here the first quote is the value. Fill "Email" with the text "x" and Fill "Email" "x" mean it as the field.
+  const words = maskSpans(after);
+  if (!into && (/^\s*fill\b/i.test(rest) || /\bwith\b/i.test(words))) return false;
+  if (into?.toLowerCase() !== 'into' && /\bwith\s+(?:the\s+)?text\b/i.test(words)) return false;
+  return target.quoted === undefined ? /[\p{L}\p{N}]/u.test(after) : ONE_TARGET.test(words);
 }
 
 // A quoted target is looked up by its quoted text alone, so any other instruction in the line would be
 // dropped in silence. A target without quotes goes to the model in full and drops nothing.
 function ignoredWords(rest: string, step: Step): string | undefined {
-  if (step.kind === 'fill')
-    return fillReadsWhole(FILL.exec(rest)![1], step.target) ? undefined : FILL_WORDS;
+  if (step.kind === 'fill') return fillReadsWhole(rest, step.target) ? undefined : FILL_WORDS;
   if (step.kind === 'press') {
     if (step.target.quoted === undefined) return undefined;
-    const part = (DOUBLE_TAP.exec(rest) ?? PRESS.exec(rest))![1];
+    // PRESS drops "the", which an unlisted noun after the quote needs.
+    const part = rest.replace(/^(?:double[\s-]?tap|go\s+to|[a-z]+)\s*(?:on\s+)?/i, '');
     return readsWhole(part, PRESS_TARGET) ? undefined : IGNORED_WORDS;
   }
   if (step.kind === 'scroll') {
@@ -513,7 +524,11 @@ function ignoredWords(rest: string, step: Step): string | undefined {
     return undefined;
   const part = WAIT.exec(withoutWaitLimit(rest))![1];
   if (readsWhole(part, SEEN_TARGET)) return undefined;
-  return GONE.test(maskSpans(part)) ? WAIT_FOR_ABSENCE : IGNORED_WORDS;
+  const words = maskSpans(part);
+  const last = words.lastIndexOf(SPAN);
+  return NOT_SEEN.test(words.slice(0, last)) || GONE.test(words.slice(last))
+    ? WAIT_FOR_ABSENCE
+    : IGNORED_WORDS;
 }
 
 export function parseStep(rest: string): Grammar {
