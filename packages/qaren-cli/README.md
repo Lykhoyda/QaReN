@@ -6148,6 +6148,20 @@ regressions in
 [ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts)
 and [ios-runner-health-after-ready](../qaren-core/test/unit/runners/ios-runner-health-after-ready.test.ts).
 
+A run's first session open on an iOS simulator keeps the app in front. When the app is
+running on that simulator and at least two ready windows remain before the start's
+deadline, QaReN starts its runner attach-only: the runner activates the running app
+instead of launching its own, and QaReN skips the `simctl launch` that follows an
+ordinary start, so nothing covers the app or sends it to the background before the first
+plan line. This adds no start. The one retry above is then an ordinary start followed by
+`simctl launch`, and the runner rebuild rule is unchanged. When the app is not running,
+or less time remains, the open uses the ordinary start from the beginning. `core.log`
+says which one ran: `ios-open start=attach-only`, `ios-open start=full reason=…`
+(`app-not-running`, `short-deadline`, `attach-only-not-ready` or `other`), or
+`ios-open start=failed after=attach-first`. An attach-only start that hangs, or ends too
+late for the retry, is refused by the rule above. Regressions in
+[ios-open-attach-first](../qaren-core/test/unit/runners/ios-open-attach-first.test.ts).
+
 Before runner readiness, graceful cleanup interrupts only the `xcodebuild` driver and
 waits for its exit without force-killing its initializing XCTest helpers. The
 native iOS suite and automatic recorded-driver teardown use the same driver-only

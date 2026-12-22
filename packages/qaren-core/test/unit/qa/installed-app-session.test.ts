@@ -430,7 +430,10 @@ for (const entry of bindingCases) {
       async (args) => {
         if (args.action !== 'snapshot') {
           calls.push(args.action);
-          if (args.action === 'open') assert.equal(args.attachOnly, false);
+          if (args.action === 'open') {
+            assert.equal(args.attachOnly, false);
+            assert.equal(args.attachFirst, true);
+          }
           return okResult({});
         }
         if (args.qaReadOnly) {

@@ -919,6 +919,7 @@ export async function openSession(
     deviceId?: string;
     platform?: string;
     attachOnly?: boolean;
+    attachFirst?: boolean;
     openDeadline?: number;
     iosPhysical?: IosPhysicalTarget;
     sessionName?: string;
@@ -1011,6 +1012,7 @@ export async function openSession(
       platform,
       // A continued run must not bring the runner's host app to the front: that would background the kept app.
       attachOnly: continued !== undefined || physical !== undefined,
+      attachFirst: true,
       openDeadline: deadline,
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
