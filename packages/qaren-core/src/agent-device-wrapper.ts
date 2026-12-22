@@ -1061,6 +1061,8 @@ export interface EnsureRunnerDeps {
   /** GH #418: open-path only — permits DerivedData invalidation + cold rebuild. */
   allowArtifactRebuild?: boolean;
   attachOnly?: boolean;
+  /** A run's first open: the first start is attach-only and the one retry is a full start. */
+  attachFirst?: boolean;
   /** A physical iPhone: every start, rebuild and artifact check uses its team's own build. */
   physical?: IosPhysicalTarget;
   /** GH #418: test seams for the rebuild tier. */
@@ -1081,7 +1083,9 @@ export interface EnsureRunnerDeps {
 }
 
 export type EnsureRunnerResult =
-  | { ok: true; note?: string }
+  // attachFirst: set only for a caller that asked to attach first. 'attached' alone means the app
+  // stayed in front and needs no launch.
+  | { ok: true; note?: string; attachFirst?: 'attached' | 'full-retry' }
   // settled: false - a start QaReN interrupted has not been seen to exit; nothing may wait on it again.
   | { ok: false; message: string; code?: ToolErrorCode; settled?: false };
 
@@ -1363,12 +1367,17 @@ async function startRunnerForCommand(
     ...(deps.readyDeadline !== undefined ? { readyDeadline: deps.readyDeadline } : {}),
     ...(deps.physical ? { physical: deps.physical } : {}),
   };
+  const attachFirst = deps.attachFirst === true && deps.attachOnly !== true;
   const launchCount = deps.launchCount ?? getRunnerLaunchCount;
   const launchesBefore = launchCount();
   let firstStart: RunnerStartReport | undefined;
   try {
     firstStart =
-      (await ensure(spawnDeviceId, bundleId, { ...spawnOpts, restartable: true })) ?? undefined;
+      (await ensure(spawnDeviceId, bundleId, {
+        ...spawnOpts,
+        ...(attachFirst ? { attachOnly: true } : {}),
+        restartable: true,
+      })) ?? undefined;
   } catch (err) {
     if (err instanceof RunnerArtifactMismatchError) {
       return { ok: false, code: 'RUNNER_VERSION_MISMATCH', message: err.message };
@@ -1436,6 +1445,13 @@ async function startRunnerForCommand(
     }
   }
   if (after.liveness === 'alive') {
+    const outcome: { attachFirst?: 'attached' | 'full-retry' } = !attachFirst
+      ? {}
+      : firstStartRetried
+        ? { attachFirst: 'full-retry' }
+        : launchesAfter > launchesBefore
+          ? { attachFirst: 'attached' }
+          : {};
     if (
       first.staleReason &&
       (PROTOCOL_STALE_REASONS.has(first.staleReason) || first.staleReason === 'authority-mismatch')
@@ -1450,21 +1466,26 @@ async function startRunnerForCommand(
               : first.staleReason === 'authority-mismatch'
                 ? 'runner upgraded (authority identity mismatch)'
                 : 'runner upgraded (protocol/version mismatch)',
+        ...outcome,
       };
     }
     if (health[0]) {
       return {
         ok: true,
         note: 'runner ready after one restart (its first start did not answer its health check)',
+        ...outcome,
       };
     }
     if (firstStartRetried) {
       return {
         ok: true,
-        note: 'runner ready after one first-start retry (fresh-simulator XCTest bootstrap)',
+        note: attachFirst
+          ? 'runner ready after one full start (its attach-only first start was not ready)'
+          : 'runner ready after one first-start retry (fresh-simulator XCTest bootstrap)',
+        ...outcome,
       };
     }
-    return { ok: true };
+    return { ok: true, ...outcome };
   }
   // GH #418: 'missing-commands' surviving a respawn means the ARTIFACT is
   // stale — mid-flow callers refuse fast (never a silent multi-minute build).

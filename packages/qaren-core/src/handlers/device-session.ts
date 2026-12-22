@@ -90,6 +90,9 @@ interface SnapshotArgs {
   sessionName?: string;
   /** Attach to the exact already-running app process without relaunching it. */
   attachOnly?: boolean;
+  /** A run's first open on iOS: start the runner attach-only when the app is running, with a full
+   * start as the fallback; ignored on Android and when attachOnly is true. */
+  attachFirst?: boolean;
   /** AI-523: performance.now() ms by which the open must finish; its iOS runner start fits inside. */
   openDeadline?: number;
   /** An attach-only open on a physical iPhone: the CLI launched and proved the app; no simctl runs. */
@@ -466,15 +469,35 @@ export function createDeviceSnapshotHandler(
                   args.openDeadline - OPEN_AFTER_RUNNER_MS,
                   Math.min(args.openDeadline, performance.now() + READY_TIMEOUT_MS),
                 );
+          // A full start shows the runner's own app over the target before the launch below returns it.
+          // Attach-only keeps the target in front, but fails when it is not running, so it is tried
+          // only while the ladder's one full retry still has a window of its own.
+          const attachFirst = args.attachFirst === true && args.attachOnly !== true;
+          const roomForTwoStarts = (): boolean =>
+            readyDeadline === undefined ||
+            readyDeadline - performance.now() >= 2 * READY_TIMEOUT_MS;
+          const findFullStartReason = async (): Promise<
+            'short-deadline' | 'app-not-running' | undefined
+          > => {
+            if (!roomForTwoStarts()) return 'short-deadline';
+            const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
+            if (!running) return 'app-not-running';
+            // The read itself takes time from the start's deadline.
+            return roomForTwoStarts() ? undefined : 'short-deadline';
+          };
+          const fullStartReason = attachFirst ? await findFullStartReason() : undefined;
+          const tryAttachFirst = attachFirst && fullStartReason === undefined;
           const ready = await interruptible(() =>
             ensureIosRunner(deviceId, appId, {
               allowArtifactRebuild: true,
               attachOnly: args.attachOnly === true,
+              ...(tryAttachFirst ? { attachFirst: true } : {}),
               ...(readyDeadline !== undefined ? { readyDeadline } : {}),
               ...(physical ? { physical } : {}),
             }),
           );
           if (!ready.ok) {
+            if (tryAttachFirst) openNote('ios-open start=failed after=attach-first');
             // AI-523: a start QaReN interrupted may still be initializing XCTest; never wait on it
             // again here. In a run, teardown interrupts its recorded driver and keeps the lease
             // until it exits; elsewhere the driver's exit clears its handle.
@@ -490,7 +513,14 @@ export function createDeviceSnapshotHandler(
           upgradeNote = ready.note ?? consumePendingFastRunnerArtifactNote();
           // Full-open foregrounding may be best-effort; attach-only activation
           // is performed by XCTest under target process-identity checks.
-          if (!args.attachOnly) {
+          const attached = args.attachOnly === true || ready.attachFirst === 'attached';
+          if (attachFirst) {
+            const reason =
+              fullStartReason ??
+              (ready.attachFirst === 'full-retry' ? 'attach-only-not-ready' : 'other');
+            openNote(`ios-open start=${attached ? 'attach-only' : `full reason=${reason}`}`);
+          }
+          if (!attached) {
             await interruptible(() =>
               deps.launchIosApp
                 ? deps.launchIosApp(deviceId, appId)

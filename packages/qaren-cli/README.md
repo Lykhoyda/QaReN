@@ -2026,6 +2026,15 @@ The receipt's `outcomes` gains these keys:
   once more, and the trimmed copy is then measured from that second start; when
   that fails too, the status names the cause, for example
   `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
+- `video_held_frame`: only when the recording ended before the trimmed copy's
+  start. The recorder writes a frame only when the screen changes, so a screen
+  that stays still can leave no frame in that window. The whole copy then shows
+  the last recorded frame, held still, and this line says where the recording
+  ended and where the copy starts, both measured from the recording's start.
+  That frame can be from before admission.
+- `video_frame_not_held`: the recording ended before the trimmed copy's start and
+  a login replay came first. The status is then `unavailable`, because the last
+  recorded frame can still show the login screen.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
@@ -6246,6 +6255,21 @@ regressions in
 [ios-runner-start-restart](../qaren-core/test/unit/runners/ios-runner-start-restart.test.ts)
 and [ios-runner-health-after-ready](../qaren-core/test/unit/runners/ios-runner-health-after-ready.test.ts).
 
+A run's first session open on an iOS simulator keeps the app in front. When the app is
+running on that simulator and at least two ready windows remain before the start's
+deadline, QaReN starts its runner attach-only: the runner activates the running app
+instead of launching its own, and QaReN skips the `simctl launch` that follows an
+ordinary start, so nothing covers the app or sends it to the background before the first
+plan line. This adds no start. The one retry above is then an ordinary start followed by
+`simctl launch`, and the runner rebuild rule is unchanged. When the app is not running,
+its state cannot be read, or less time remains, the open uses the ordinary start from the
+beginning. `core.log` says which one ran: `ios-open start=attach-only`,
+`ios-open start=full reason=…` (`app-not-running`, which also covers a failed or timed-out
+read of the app's state, `short-deadline`, `attach-only-not-ready` or `other`), or
+`ios-open start=failed after=attach-first`. An attach-only start that hangs, or ends too
+late for the retry, is refused by the rule above. Regressions in
+[ios-open-attach-first](../qaren-core/test/unit/runners/ios-open-attach-first.test.ts).
+
 Before runner readiness, graceful cleanup interrupts only the `xcodebuild` driver and
 waits for its exit without force-killing its initializing XCTest helpers. The
 native iOS suite and automatic recorded-driver teardown use the same driver-only
@@ -8511,14 +8535,21 @@ if the step start is earlier or unavailable.
 The first step's start and last-row end use the existing ledger bounds as
 recording offsets, accepting up to the recorder-start delay of lead-in rather
 than moving the end cut into teardown. Admission and login recording offsets
-remain lower bounds, so nothing before either boundary is published.
+remain lower bounds. Nothing before the login boundary is published. Nothing
+before admission is published either, with one exception: when the recording ended
+before the copy starts, the copy shows the last recorded frame, which can be from
+before admission.
 Sensitive observations from admission onwards withhold it. The uploaded copy
 ends at the conservative last-row offset, which can precede that row's recorded
 frame by the recorder-start delay, so device session closing after the walk never
 reaches it; the local recording stays complete. A missing or non-positive window
 withholds the copy. The receipt's `video_window` outcome records `start=<ms>; end=<ms>`,
 both measured from admission, for a successfully prepared copy when both offsets
-can be calculated without overflow or underflow.
+can be calculated without overflow or underflow. When the recording ended before
+that window, the whole copy shows the last recorded frame and the receipt says so
+in [`video_held_frame`](#record-a-check). When the recording ended inside the
+window, because the screen no longer changed, the copy holds its last frame until
+the last row.
 
 After preparing an eligible published iOS copy, QaReN checks for frozen video intervals
 of at least two seconds. If an interval contains two or more eligible plan rows whose saved
@@ -8559,8 +8590,9 @@ step, executed or not, and saved login replay input.
 The login exception never resets strict run-wide screenshot withholding or masking
 history; non-strict screenshots share the video's pre-plan login window.
 
-Launcher, server-picker, relaunch and dev chrome frames before admission never
-reach the pull request. Without a start time or a successful trim, or when an app
+Launcher, server-picker, relaunch and dev chrome frames before admission are cut
+from the copy. The last recorded frame is the one exception: a screen that did not
+change since that frame was recorded is shown by it. Without a start time or a successful trim, or when an app
 process change, launcher/server-picker fallback, floating button or open dev menu
 is observed after admission, no video is uploaded, even if recovery clears the
 overlay and the retry passes. A pre-plan login does not reset these interruptions.

@@ -346,7 +346,8 @@ interface Session {
   deps: WalkerDeps;
   close(): Promise<void>;
   requestFaults?: RequestFaultSession;
-  // Epoch ms once the bundle is proven and dev overlays are cleared; earlier frames are never published.
+  // Epoch ms once the bundle is proven and dev overlays are cleared. The published clip starts no earlier; it shows an
+  // earlier frame only when the recording ended before the clip starts and the CLI holds its last frame.
   admittedAtMs: number;
 }
 
@@ -920,6 +921,7 @@ export async function openSession(
     deviceId?: string;
     platform?: string;
     attachOnly?: boolean;
+    attachFirst?: boolean;
     openDeadline?: number;
     iosPhysical?: IosPhysicalTarget;
     sessionName?: string;
@@ -1012,6 +1014,7 @@ export async function openSession(
       platform,
       // A continued run must not bring the runner's host app to the front: that would background the kept app.
       attachOnly: continued !== undefined || physical !== undefined,
+      attachFirst: true,
       openDeadline: deadline,
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
