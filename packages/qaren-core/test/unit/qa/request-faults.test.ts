@@ -5966,6 +5966,7 @@ test('a late failure lost with the app while held stops the walk, and a next one
           if (loss === 'restart') app = clocked();
           else app.run(installExpression('run-2'));
           if (read === 'renewal') ticks[0]();
+          await turn();
           if (read === 'arm') await session.arm('qa:5', 5, failNext).catch(() => {});
           await session.settle();
           assert.equal(session.stopped?.code, code, `${scope} ${loss} ${read} ${got}`);
@@ -5990,11 +5991,12 @@ test('an every late failure is never set again after the app restarts, whether o
         if (loss === 'restart') app = clocked();
         else app.run(installExpression('run-2'));
         if (read === 'renewal') ticks[0]();
+        await turn();
         const summary = await session.settle();
         const refused = refuseOnRequestFaultStop(passed, session.stopped, 'l') as { code?: string };
         const which = `${loss} ${read} ${used}`;
-        assert.equal(refused.code, 'REQUEST_FAULT_UNAVAILABLE', which);
         assert.equal(summary?.rearmed, undefined, which);
+        assert.equal(refused.code, 'REQUEST_FAULT_UNAVAILABLE', which);
         assert.equal(summary?.rules[0].matched, undefined, which);
       }
 });

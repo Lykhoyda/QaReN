@@ -1163,7 +1163,8 @@ after the failure can refuse too. A failure of a `next` rule that QaReN saw deli
 before the restart still counts. An `every` rule with `after` stays set until the walk
 ends, so any restart or takeover while it is set gives this refusal, even when QaReN saw
 no request held or saw one fail: a request may have been held and lost between two
-renewals. Use `next` with a count in a plan that reloads the app.
+renewals. In a plan that reloads the app, use `next` and let each such line fail all its
+requests before the reload, or put it after the reload.
 
 The same refusal stops the walk
 when an earlier QaReN run left request hooks in the app that cannot hold a request
