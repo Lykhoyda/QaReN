@@ -119,6 +119,8 @@ export interface Screen {
   appProcessIdentifier?: number;
   keyboardVisible?: boolean;
   keyboardFrame?: NonNullable<NativeNode['rect']>;
+  // iOS draws the keyboard from higher up than keyboardFrame reports; absent when the capture does not show where.
+  keyboardDrawnTop?: number;
   // A captured keyboard without its keys (Android's synthetic node); its presence alone is the visible change.
   keylessKeyboard?: true;
   // Literal text and merged labels not painted under the keyboard; present only when one is captured.
@@ -837,6 +839,24 @@ function androidDescendantLabels(
   return derived;
 }
 
+// The container holding iOS's Keyboard element starts where the keyboard is drawn. Full-screen hosts around it say
+// nothing, and a keyboard with no such container, as on Android, leaves the drawn top unknown.
+function drawnKeyboardTop(nodes: NativeNode[], keyboard: number): number | undefined {
+  const tops: number[] = [];
+  let child = keyboard;
+  let p = nodes[keyboard].parentIndex;
+  while (p !== undefined && p >= 0 && p < child && nodes[p].type !== 'Window') {
+    const y = nodes[p].rect?.y;
+    if (y !== undefined) tops.push(y);
+    child = p;
+    p = nodes[p].parentIndex;
+  }
+  const window = p !== undefined && p >= 0 && p < child ? nodes[p].rect : undefined;
+  if (!window) return undefined;
+  const above = tops.filter((y) => y > window.y && y < nodes[keyboard].rect!.y);
+  return above.length ? Math.min(...above) : undefined;
+}
+
 export function join(
   nodes: NativeNode[],
   digest: DigestEntry[],
@@ -866,6 +886,7 @@ export function join(
     (n) => n.type === 'Keyboard' && !!n.rect && n.rect.width > 0 && n.rect.height > 0,
   );
   const keyboardFrame = keyboardIndex >= 0 ? nodes[keyboardIndex].rect : undefined;
+  const keyboardDrawnTop = keyboardIndex >= 0 ? drawnKeyboardTop(nodes, keyboardIndex) : undefined;
   const keylessKeyboard = keyboardIndex >= 0 && !nodes.some((n) => n.parentIndex === keyboardIndex);
   const windowOf = (index: number): number | undefined => {
     for (
@@ -1670,6 +1691,7 @@ export function join(
     elements: elements.filter((_, i) => !duplicates.has(i)),
     visibleText,
     ...(keyboardFrame ? { keyboardFrame, uncoveredText, uncoveredLabelText } : {}),
+    ...(keyboardDrawnTop !== undefined ? { keyboardDrawnTop } : {}),
     ...(keylessKeyboard ? { keylessKeyboard: true as const } : {}),
     paintedText,
     ...(labelText.length ? { labelText } : {}),

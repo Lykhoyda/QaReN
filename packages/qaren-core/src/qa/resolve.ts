@@ -1105,6 +1105,59 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
   return same.length === 1;
 }
 
+// The drag margin above the iOS keyboard keeps a finger off its edge; it hides nothing. So a Wait counts an element
+// centred there as seen when the capture shows where the keyboard is drawn and nothing over that centre: not the
+// keyboard's own container, and not a narrow or same-window view, which clearanceBand skips.
+function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
+  const drawnTop = screen.keyboardDrawnTop;
+  const frame = elementFrame(element);
+  const viewport = elementViewport(element);
+  if (drawnTop === undefined || !frame || !viewport || !inKeyboardMarginOnly(element, screen))
+    return false;
+  const x = frame.x + frame.width / 2;
+  const y = frame.y + frame.height / 2;
+  const open = {
+    ...viewport,
+    height: Math.min(viewport.y + viewport.height, drawnTop) - viewport.y,
+  };
+  const windowOf = (e: Element) => (isWindow(e) ? e : ancestorsOf(e).find(isWindow));
+  const window = windowOf(element);
+  const [parent] = ancestorsOf(element);
+  const list = ancestorsOf(element).find(isScrollContainer);
+  const index = screen.elements.indexOf(element);
+  const inAlert = insideAlert(element);
+  return !screen.elements.some((other, i) => {
+    // A Wait's short reading lists the keyboard's windows first, so another window counts in any order.
+    if (i <= index && windowOf(other) === window) return false;
+    if (other.kind === 'text' || other.offscreen || ancestorsOf(other).includes(element))
+      return false;
+    if (inAlert && behindAppAlert(other, screen)) return false;
+    const rect = elementFrame(other);
+    if (!rect || !pointInside(x, y, rect)) return false;
+    // A layer over the whole open area is a transparent host: the capture shows the target through it.
+    if (holds(rect, open)) return false;
+    // That short reading also lists an element's own content beside it, inside its frame.
+    if (holds(frame, rect) && ancestorsOf(other).includes(parent)) return false;
+    return !(list && scrollIndicator(other, list));
+  });
+}
+
+// The strip XCUI reports along a list's edge for its scroll indicator, as long as the list and drawn see-through.
+function scrollIndicator(element: Element, list: Element): boolean {
+  const strip = elementFrame(element);
+  const frame = elementFrame(list);
+  return (
+    ancestorsOf(element)[0] === list &&
+    nativeTypeOf(element) === 'Other' &&
+    !element.testID &&
+    !!strip &&
+    !!frame &&
+    strip.y === frame.y &&
+    strip.height === frame.height &&
+    strip.width * 2 < frame.width
+  );
+}
+
 function presenceCovered(
   element: Element,
   screen: Screen,
@@ -1114,7 +1167,8 @@ function presenceCovered(
   return (
     behindAppAlert(element, screen) ||
     (centreCovered(element, screen, undefined, shown) &&
-      !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)))
+      !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)) &&
+      !(shown === undefined && seenInKeyboardMargin(element, screen)))
   );
 }
 
@@ -1448,7 +1502,8 @@ function clearOfFrontOverlays(
 }
 
 export function scrollTargetCovered(element: Element, screen: Screen, hits?: OverlayHits): boolean {
-  if (presenceCovered(element, screen, hits)) return true;
+  // A scroll goes on until a finger can reach its target, so the keyboard's drag margin still counts here.
+  if (presenceCovered(element, screen, hits) || seenInKeyboardMargin(element, screen)) return true;
   if (hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen))
     return false;
   const container = ancestorsOf(element).find(isScrollContainer);
