@@ -2813,9 +2813,10 @@ alert or action sheet passes with reason `UNVERIFIED_PRESS` when none of the
 native labels, identifiers and values behind it left or changed, or none were
 captured while the alert was open. Rows of the alerts, the keyboard, the app
 root, windows and the containers holding an alert or the keyboard are left out
-of both captures, and content that only appears, such as the keyboard and its
-suggestion rows returning to a focused field, never counts; React-only elements
-are not compared. The receipt's `ledger.unverified_presses` lists each such
+of both captures, as are Android's own text cursor and selection handles, and
+content that only appears, such as the keyboard and its suggestion rows
+returning to a focused field, never counts; React-only elements are not
+compared. The receipt's `ledger.unverified_presses` lists each such
 passing press with its line and reason, and is omitted when empty. The row's
 `unverifiedPress` flag preserves this status even when privacy redacts the
 reason. A later plan check still decides whether the intended screen followed.
