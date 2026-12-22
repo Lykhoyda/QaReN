@@ -189,6 +189,7 @@ import {
 import {
   RequestFaultSession,
   type RequestFaultSummary,
+  RequestFaultActionUnavailable,
   RequestFaultFetchUnknown,
   RequestFaultLapsed,
   refuseOnRequestFaultStop,
@@ -1830,7 +1831,7 @@ export async function mainRequest(
     // unknown. The log names which read found it first.
     if (requestFaults?.stoppedBy)
       log(
-        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : "a next rule's count unknown"}`,
+        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : requestFaults.stopped instanceof RequestFaultActionUnavailable ? `a late failure it could not carry out (${requestFaults.stopped.reason})` : "a next rule's count unknown"}`,
       );
     payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
     if (currentInputs()?.hasInputs && close) {

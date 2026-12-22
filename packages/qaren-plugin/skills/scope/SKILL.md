@@ -114,7 +114,7 @@ Build the case list from what the change does, not from memory. Check the change
 | | `request-network` | High | it fails with a network error |
 | | `request-slow` | Medium | it answers only after the screen transition has finished |
 | | `write-and-read-fail` | High | the write and its follow-up read both fail, once per failure kind |
-| | `leave-during` | High | the user leaves while it is pending, one case per exit (Back, close, tab switch), then where its late answer lands |
+| | `leave-during` | High | the user leaves while it is pending, one case per exit (Back, close, tab switch), then where its late answer lands. For a write, one case where that answer is a failure |
 | | `tap-again` | High | the same control is tapped again while it is pending |
 | | `tap-other` | Medium | another control is tapped while it is pending |
 | | `retry-after-failure` | High | the app's own retry after the failure, through to success |

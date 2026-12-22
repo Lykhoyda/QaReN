@@ -30,10 +30,11 @@ export const REQUEST_FAULT_LEASE_MS = 8_000;
 export const REQUEST_FAULT_RENEW_MS = 2_000;
 const EVALUATE_TIMEOUT_MS = 2_000;
 
-export type RequestFaultAction =
-  | { kind: 'delay'; ms: number }
-  | { kind: 'status'; status: number }
-  | { kind: 'network-error' };
+// afterMs: how long the app's request is held before it fails; without it, it fails at once.
+type FailAction =
+  | { kind: 'status'; status: number; afterMs?: number }
+  | { kind: 'network-error'; afterMs?: number };
+export type RequestFaultAction = { kind: 'delay'; ms: number } | FailAction;
 
 export interface RequestFault {
   // next: the first `count` matching requests after the step; every: each one until the walk ends.
@@ -53,7 +54,7 @@ export const REQUEST_FAULT_TEXT = `request fault URL text must be 1 to ${REQUEST
 export const REQUEST_FAULT_STATUS = 'request fault status must be from 400 to 599';
 export const REQUEST_FAULT_DELAY = `request fault delay must be from 1 ms to ${REQUEST_FAULT_MAX_DELAY_MS / 1000} seconds`;
 export const REQUEST_FAULT_REPAIR =
-  'use Fail the next request to "/path" with status 500, Fail the next request to "/path" with a network error, or Delay the next request to "/path" by 3 seconds; write the next 3 requests for a count, or every request for all of them';
+  'use Fail the next request to "/path" with status 500, Fail the next request to "/path" with a network error, or Delay the next request to "/path" by 3 seconds; write the next 3 requests for a count, or every request for all of them; end a Fail line with after 10 seconds to hold the request before it fails';
 
 // A line that starts like a fault step is decided here, never by the model.
 const CLAIM = /^(?:fail|delay)\b.*\brequests?\b/i;
@@ -62,6 +63,13 @@ const FORM =
 const STATUS = /^with\s+(?:an?\s+)?(?:http\s+)?status(?:\s+code)?\s+(\d{3})$/i;
 const NETWORK = /^with\s+a\s+network\s+error$/i;
 const DELAY = /^by\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)$/i;
+const LATE = /^(.+?)\s+after\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)$/i;
+
+// Undefined when the duration is out of bounds.
+function durationMs(amount: string, unit: string): number | undefined {
+  const ms = Math.round(Number(amount) * (unit.toLowerCase().startsWith('m') ? 1 : 1000));
+  return ms < 1 || ms > REQUEST_FAULT_MAX_DELAY_MS ? undefined : ms;
+}
 
 export function parseRequestFault(rest: string): RequestFault | { refuse: string } | null {
   const text = rest.trim();
@@ -82,20 +90,29 @@ export function parseRequestFault(rest: string): RequestFault | { refuse: string
   const match = straight ?? curly ?? '';
   if (match.length === 0 || match.length > REQUEST_FAULT_MAX_MATCH)
     return { refuse: REQUEST_FAULT_TEXT };
-  const ending = tail.trim();
+  // One space for each run of spaces: LATE would otherwise take minutes over a very long run.
+  const ending = tail.trim().replace(/\s+/g, ' ');
   let action: RequestFaultAction | undefined;
   if (verb.toLowerCase() === 'fail') {
-    const status = STATUS.exec(ending);
+    let fail: FailAction | undefined;
+    const late = LATE.exec(ending);
+    const failure = late ? late[1] : ending;
+    const status = STATUS.exec(failure);
     if (status) {
       const code = Number(status[1]);
       if (code < 400 || code > 599) return { refuse: REQUEST_FAULT_STATUS };
-      action = { kind: 'status', status: code };
-    } else if (NETWORK.test(ending)) action = { kind: 'network-error' };
+      fail = { kind: 'status', status: code };
+    } else if (NETWORK.test(failure)) fail = { kind: 'network-error' };
+    if (fail && late) {
+      fail.afterMs = durationMs(late[2], late[3]);
+      if (fail.afterMs === undefined) return { refuse: REQUEST_FAULT_DELAY };
+    }
+    action = fail;
   } else {
     const delay = DELAY.exec(ending);
     if (delay) {
-      const ms = Math.round(Number(delay[1]) * (delay[2].toLowerCase().startsWith('m') ? 1 : 1000));
-      if (ms < 1 || ms > REQUEST_FAULT_MAX_DELAY_MS) return { refuse: REQUEST_FAULT_DELAY };
+      const ms = durationMs(delay[1], delay[2]);
+      if (ms === undefined) return { refuse: REQUEST_FAULT_DELAY };
       action = { kind: 'delay', ms };
     }
   }
@@ -111,6 +128,7 @@ export interface RequestFaultRuleSummary {
   action: RequestFaultAction['kind'];
   status?: number;
   delayMs?: number;
+  afterMs?: number;
   method?: RequestFaultMethod;
   scope: RequestFault['scope'];
   count?: number;
@@ -130,9 +148,13 @@ export interface RequestFaultSummary {
   cleanup: RequestFaultCleanup;
   // Times the rules were set again after the app's JavaScript restarted during the walk.
   rearmed?: number;
-  // The app found its lease had run out while a rule could still shape a request, so a total of 0 does not
+  // The app found its lease had run out with a rule unspent or a late failure held, so a total of 0 does not
   // show that the rule's URL text matched nothing: a matching request may have gone out unshaped.
   leaseExpired?: true;
+}
+
+function isLate(fault: RequestFault): fault is RequestFault & { action: { afterMs: number } } {
+  return fault.action.kind !== 'delay' && fault.action.afterMs !== undefined;
 }
 
 export function ruleSummary(
@@ -145,6 +167,7 @@ export function ruleSummary(
     action: fault.action.kind,
     ...(fault.action.kind === 'status' ? { status: fault.action.status } : {}),
     ...(fault.action.kind === 'delay' ? { delayMs: fault.action.ms } : {}),
+    ...(isLate(fault) ? { afterMs: fault.action.afterMs } : {}),
     ...(fault.method ? { method: fault.method } : {}),
     scope: fault.scope,
     ...(fault.scope === 'next' ? { count: fault.count ?? 1 } : {}),
@@ -183,6 +206,25 @@ interface AppCount {
   remaining: number | null;
 }
 
+// Why a late failure was not carried out, or cannot be shown to have been, by reason. The CLI picks its advice by
+// these words (failure.rs), and the rule is named by its plan line.
+const UNAVAILABLE = {
+  'unsupported-wrapper': (which: string) =>
+    `the app's current request hooks cannot hold the late failure from ${which}; reload the development app before a new run`,
+  'pending-at-finish': (which: string) =>
+    `the walk ended while the late failure from ${which} was still waiting, so the app never got it`,
+  'unanswered-finish': (which: string) =>
+    `the app gave no answer to the walk's final read, so QaReN cannot tell whether the late failure from ${which} was still waiting`,
+  'missing-hook': (which: string) =>
+    `a request could not be given the late failure from ${which}: its XMLHttpRequest lacks a completion hook of React Native's; the request ended in the app, unsent`,
+  'response-failed': (which: string) =>
+    `a request could not be given the late failure from ${which}: its answer could not be made; the request ended in the app, unsent`,
+  'lost-while-held': (which: string) =>
+    `the app's JavaScript restarted, or another run took the app over, while the late failure from ${which} was held or still set, so QaReN cannot tell whether the app got it`,
+} as const;
+type UnavailableReason = keyof typeof UNAVAILABLE;
+type AppUnavailable = { key: string; reason: UnavailableReason };
+
 type AppReply =
   | {
       state: 'ok';
@@ -191,6 +233,7 @@ type AppReply =
       lapsed?: boolean;
       unknownFetch?: string[];
       unknownWhy?: 'options';
+      unavailable?: AppUnavailable;
     }
   | { state: 'missing' | 'foreign' }
   | { state: 'lost'; key: string }
@@ -229,7 +272,7 @@ export class RequestFaultCountUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
 }
 
-// The app found its lease had run out while a rule could still shape a request: the run did not renew the
+// The app found its lease had run out with a rule unspent or a late failure held: the run did not renew the
 // rules within REQUEST_FAULT_LEASE_MS, so a request made in that gap may have gone out without its fault and
 // no step after it tested what the plan says. The walk stops; the app's counts stay exact.
 export class RequestFaultLapsed extends RequestFaultUnavailable {
@@ -253,18 +296,31 @@ export class RequestFaultFetchUnknown extends RequestFaultUnavailable {
   }
 }
 
+// The app could not carry out a late failure, or cannot show that it did. The affected request ended in the app
+// and was never sent. Its code is the general one; the message names the cause.
+export class RequestFaultActionUnavailable extends RequestFaultUnavailable {
+  constructor(
+    which: string,
+    readonly reason: UnavailableReason,
+  ) {
+    super(UNAVAILABLE[reason](which));
+  }
+}
+
 export type RequestFaultStop =
+  | RequestFaultActionUnavailable
   | RequestFaultCountUnknown
   | RequestFaultLapsed
   | RequestFaultFetchUnknown;
 
 // A PASS or FAIL reached after the walk's request faults stopped (a "next" rule's count became unknown, the
-// rules lapsed in the app, or a matched request went out unshaped because QaReN cannot know how the app's fetch
-// sends it) is not recorded; the walk ends refused, keeping its steps and request fault
+// rules lapsed in the app, a late failure could not be carried out, or a matched request went out unshaped because
+// QaReN cannot know how the app's fetch sends it) is not recorded; the walk ends refused, keeping its steps and fault
 // summary. A failed step keeps only where the walk stopped: its judgment, cause and suggested plan edit go,
 // because the stop, not the plan, ended the walk, so the plan is not marked broken and the advice is the
 // refusal's own. A generic fault step refusal (the app could not be reached to set a rule) gives way to the
-// stop, which names the cause; any other refusal, cancellation included, stays as it is.
+// stop, which names the cause; any other refusal, cancellation included, stays as it is. A late failure still
+// waiting at the end only takes back a PASS: a step that failed did so whatever the request would have done.
 export function refuseOnRequestFaultStop(
   payload: ResultPayload,
   lost: RequestFaultStop | undefined,
@@ -272,6 +328,12 @@ export function refuseOnRequestFaultStop(
 ): ResultPayload {
   if (!lost) return payload;
   if (payload.verdict === 'REFUSED' && payload.code !== 'REQUEST_FAULT_UNAVAILABLE') return payload;
+  if (
+    lost instanceof RequestFaultActionUnavailable &&
+    lost.reason.endsWith('-finish') &&
+    payload.verdict !== 'PASS'
+  )
+    return payload;
   const { failure, ...rest } = payload;
   const stopped = failure && {
     step: failure.step,
@@ -311,12 +373,16 @@ export class RequestFaultSession {
   // The rules whose count the app lost, or whose request went out unshaped because QaReN cannot know how the
   // app's fetch sends it; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
-  // Set once the app reported its lease ran out while a rule could still shape a request, whichever stop
+  // Set once the app reported its lease ran out with a rule unspent or a late failure held, whichever stop
   // came first: a total of 0 then does not show that a rule's URL text matched nothing.
   private expired = false;
   // The rules whose count a lapsed app confirmed. A lapsed app shapes and counts nothing more until the end,
   // so a later read that loses the count leaves these totals exact.
   private readonly frozen = new Set<string>();
+  // The rule last sent to the app, which may hold it although its answer was lost.
+  private arming?: Pick<Armed, 'key' | 'line'>;
+  // The rule whose late failure the app still held at its last answer; a restart after it loses that failure.
+  private held?: string;
 
   constructor(
     private readonly evaluate: FaultEvaluate,
@@ -328,7 +394,7 @@ export class RequestFaultSession {
     return this.rules.size > 0;
   }
 
-  // Set once the app lost an unspent "next" rule, its rules lapsed, or a matched request went out unshaped
+  // Set once a "next" rule's count or a late failure was lost, the rules lapsed, or a request went out unshaped
   // because QaReN cannot know how the app's fetch sends it; the walk stops with it.
   get stopped(): RequestFaultStop | undefined {
     return this.stopReason;
@@ -365,6 +431,7 @@ export class RequestFaultSession {
         matched: previous?.matched ?? 0,
         remaining: fault.scope === 'next' ? (fault.count ?? 1) : null,
       };
+      this.arming = armed;
       const reply = await this.call(
         addExpression(this.owner, this.appRule(armed), REQUEST_FAULT_LEASE_MS),
       );
@@ -418,6 +485,8 @@ export class RequestFaultSession {
         return this.summary('cleared');
       }
       const answered = !retried && reply.state !== 'unreachable';
+      const late = [...this.rules.values()].find((rule) => isLate(rule.fault));
+      if (!answered && late) this.stopLate(late.key, 'unanswered-finish');
       if (this.lose(live, answered ? 'restarted' : 'unanswered')) this.lostBy ??= 'end';
       return this.summary(answered ? 'reloaded' : 'lapsed');
     });
@@ -449,9 +518,13 @@ export class RequestFaultSession {
   // Checks the app can apply every given rule. Resolves true when its runtime held none of this session's rules.
   private async install(faults: readonly RequestFault[]): Promise<boolean> {
     this.installSent = true;
-    const reply = await this.evaluate(installExpression(this.owner), EVALUATE_TIMEOUT_MS).catch(
-      (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
-    );
+    const needs = faults.some(isLate) ? ['lateFailure'] : [];
+    const reply = await this.evaluate(
+      installExpression(this.owner, needs),
+      EVALUATE_TIMEOUT_MS,
+    ).catch((error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+    }));
     if ('error' in reply && reply.error !== undefined)
       throw new RequestFaultUnavailable(
         `the app's JavaScript could not be reached: ${reply.error}`,
@@ -466,6 +539,8 @@ export class RequestFaultSession {
           xhrCanFail?: boolean;
         }
       | undefined;
+    if (caps?.state === 'unsupported')
+      throw new RequestFaultActionUnavailable('this plan', 'unsupported-wrapper');
     if (!caps || caps.state !== 'ok')
       throw new RequestFaultUnavailable("the app's JavaScript did not accept the request hook");
     // A fresh runtime holds none of the session's rules, whatever this install goes on to refuse, so the
@@ -501,25 +576,45 @@ export class RequestFaultSession {
       return;
     }
     // The app's JavaScript restarted (or another run took it over): set the unspent rules again, unless a
-    // "next" rule was among them.
+    // "next" rule or a late failure was among them.
     if (this.lose(live, 'restarted')) return;
     if (live.length > 0) await this.restore();
   }
 
   // Records the given unspent rules' totals as unknown. A lost "next" rule also stops the walk; an "every"
-  // rule goes on shaping and only its total is left out. True once the walk stopped, by this loss or an
-  // earlier stop. restarted: the app reported a new runtime or no hook of this run. dropped: this run's hook
-  // answered without the rule, which shows the count is gone but not why. unanswered: the final read got no
-  // answer it could trust.
+  // rule goes on shaping and only its total is left out, but one with a late failure stops on a restart. True
+  // once the walk stopped, by this loss or an earlier stop. restarted: the app reported a new runtime or no
+  // hook of this run. dropped: this run's hook answered without the rule, which shows the count is gone but
+  // not why. unanswered: the final read got no answer it could trust.
   private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
+    // A late "every" rule may have held a request since the last renewal, so it is never set again.
+    const late = this.held ?? gone.find((rule) => isLate(rule.fault))?.key;
+    if (cause === 'restarted' && late) this.stopLate(late, 'lost-while-held');
     const lost = gone.filter((rule) => !this.frozen.has(rule.key));
     for (const rule of lost) this.uncertain.add(rule.key);
     const finite = lost.filter((one) => one.remaining !== null);
     if (finite.length > 0)
-      this.stopReason ??= new RequestFaultCountUnknown(
-        `${LOSS[cause]}, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
+      this.stop(
+        new RequestFaultCountUnknown(
+          `${LOSS[cause]}, so how many requests the rule at line ${finite[0].line} shaped is unknown`,
+        ),
       );
     return this.stopReason !== undefined;
+  }
+
+  // The first stop stays, but one that leaves the app's requests in doubt replaces a late failure's.
+  private stop(reason: RequestFaultStop): void {
+    if (
+      !this.stopReason ||
+      (this.stopReason instanceof RequestFaultActionUnavailable &&
+        !(reason instanceof RequestFaultActionUnavailable))
+    )
+      this.stopReason = reason;
+  }
+
+  private stopLate(key: string, reason: UnavailableReason): void {
+    const line = this.rules.get(key)?.line ?? this.arming?.line;
+    this.stop(new RequestFaultActionUnavailable(`line ${line}`, reason));
   }
 
   // Records a request the app let go out unshaped because QaReN cannot know how the app's fetch sends it, then
@@ -529,33 +624,41 @@ export class RequestFaultSession {
       for (const key of reply.unknownFetch) this.uncertain.add(key);
       const line = this.rules.get(reply.unknownFetch[0])?.line;
       const which = line === undefined ? 'request fault rule' : `rule at line ${line}`;
-      this.stopReason ??= new RequestFaultFetchUnknown(
+      const message =
         reply.unknownWhy === 'options'
           ? `a request that the ${which} matched, or may have matched, gave React Native's fetch its URL, method or abort signal through a getter or another field that is not plain data; QaReN cannot read it without running the app's code, and React Native's fetch reads it again, so QaReN let the request go out without its fault and stopped instead of guessing`
-          : `a request that the ${which} matched, or may have matched, went through a fetch function QaReN cannot identify as Expo's or React Native's; it may forward to either or answer the call itself, and those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`,
-        reply.unknownWhy === 'options' ? 'options' : 'fetch',
+          : `a request that the ${which} matched, or may have matched, went through a fetch function QaReN cannot identify as Expo's or React Native's; it may forward to either or answer the call itself, and those fail and delay a request differently, so QaReN let the request go out without its fault and stopped instead of guessing`;
+      this.stop(
+        new RequestFaultFetchUnknown(message, reply.unknownWhy === 'options' ? 'options' : 'fetch'),
       );
       this.stopRenew?.();
       this.stopRenew = undefined;
     }
-    return this.lapse(reply);
-  }
-
-  // Records a lapse the app reported, keeps the counts it confirmed and stops renewing, since the app keeps
-  // lapsed rules out until the end; true once the walk stopped for any reason. A total already unknown stays
-  // out of the summary: nothing removes a rule from uncertain.
-  private lapse(reply: AppReply): boolean {
-    if (reply.state === 'ok' && reply.lapsed === true) {
-      this.expired = true;
-      this.merge(reply.counts);
-      for (const count of reply.counts ?? []) this.frozen.add(count.key);
-      this.stopReason ??= new RequestFaultLapsed(
-        `the run did not renew the request fault rules within ${REQUEST_FAULT_LEASE_MS / 1000} seconds, so the app stopped applying them and a request may have gone out without its fault`,
-      );
+    this.lapse(reply);
+    if (reply.state === 'ok' && reply.unavailable !== undefined) {
+      this.stopLate(reply.unavailable.key, reply.unavailable.reason);
       this.stopRenew?.();
       this.stopRenew = undefined;
     }
     return this.stopReason !== undefined;
+  }
+
+  // Records a lapse the app reported, keeps the counts it confirmed and stops renewing, since the app keeps
+  // lapsed rules out until the end. A total already unknown stays
+  // out of the summary: nothing removes a rule from uncertain.
+  private lapse(reply: AppReply): void {
+    if (reply.state === 'ok' && reply.lapsed === true) {
+      this.expired = true;
+      this.merge(reply.counts);
+      for (const count of reply.counts ?? []) this.frozen.add(count.key);
+      this.stop(
+        new RequestFaultLapsed(
+          `the run did not renew the request fault rules within ${REQUEST_FAULT_LEASE_MS / 1000} seconds, so the app stopped applying them and a request may have gone out without its fault`,
+        ),
+      );
+      this.stopRenew?.();
+      this.stopRenew = undefined;
+    }
   }
 
   private unspent(except?: string): Armed[] {
@@ -574,7 +677,8 @@ export class RequestFaultSession {
     let fresh: boolean;
     try {
       fresh = await this.install(live.map((rule) => rule.fault));
-    } catch {
+    } catch (error) {
+      if (error instanceof RequestFaultActionUnavailable) this.stop(error);
       return;
     }
     // A restart during the restore itself left no rule in the app; install recorded any lost count.
@@ -637,12 +741,20 @@ export class RequestFaultSession {
     if (value?.state === 'lost' && typeof value.key === 'string')
       return { state: 'lost', key: value.key };
     if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
-    const { added, lapsed, unknownFetch, unknownWhy } = value as {
+    const { added, lapsed, unknownFetch, unknownWhy, unavailable, waiting } = value as {
       added?: unknown;
       lapsed?: unknown;
       unknownFetch?: unknown;
       unknownWhy?: unknown;
+      unavailable?: unknown;
+      waiting?: unknown;
     };
+    if (
+      (unavailable !== undefined && !this.isUnavailable(unavailable)) ||
+      (waiting !== undefined && !this.isRule(waiting))
+    )
+      return { state: 'unreachable', reason: 'the app gave an answer QaReN cannot trust' };
+    this.held = waiting;
     return {
       state: 'ok',
       counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
@@ -652,7 +764,19 @@ export class RequestFaultSession {
         ? { unknownFetch: unknownFetch.filter((key): key is string => typeof key === 'string') }
         : {}),
       ...(unknownWhy === 'options' ? { unknownWhy } : {}),
+      ...(unavailable !== undefined ? { unavailable } : {}),
     };
+  }
+
+  private isUnavailable(value: unknown): value is AppUnavailable {
+    if (typeof value !== 'object' || value === null || Object.keys(value).length !== 2)
+      return false;
+    const { key, reason } = value as { key?: unknown; reason?: unknown };
+    return this.isRule(key) && typeof reason === 'string' && Object.hasOwn(UNAVAILABLE, reason);
+  }
+
+  private isRule(key: unknown): key is string {
+    return typeof key === 'string' && (this.rules.has(key) || this.arming?.key === key);
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {

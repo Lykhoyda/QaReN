@@ -400,7 +400,7 @@ pub struct RequestFaultSummary {
     // Times the rules were set again after the app's JavaScript restarted during the walk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rearmed: Option<u32>,
-    // The app's lease ran out while a rule could still shape a request, so a total of 0 does not show that the
+    // The app's lease ran out with a rule unspent or a late failure held, so a total of 0 does not show that the
     // rule's URL text matched nothing: a matching request may have gone out unshaped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lease_expired: bool,
@@ -415,6 +415,9 @@ pub struct RequestFaultRule {
     pub status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u32>,
+    // How long the app's request was held before it failed; absent when it failed at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<RequestFaultMethod>,
     pub scope: RequestFaultScope,
@@ -493,9 +496,12 @@ impl RequestFaultRule {
                 self.delay_ms
                     .is_some_and(|ms| (1..=REQUEST_FAULT_MAX_DELAY_MS).contains(&ms))
                     && self.status.is_none()
+                    && self.after_ms.is_none()
             }
             RequestFaultAction::NetworkError => self.status.is_none() && self.delay_ms.is_none(),
-        };
+        } && self
+            .after_ms
+            .is_none_or(|ms| (1..=REQUEST_FAULT_MAX_DELAY_MS).contains(&ms));
         let scope = match self.scope {
             RequestFaultScope::Next => self
                 .count
@@ -503,6 +509,20 @@ impl RequestFaultRule {
             RequestFaultScope::Every => self.count.is_none(),
         };
         self.line >= 1 && action && scope
+    }
+
+    fn uncounted(&self) -> Self {
+        Self {
+            matched: None,
+            ..self.clone()
+        }
+    }
+
+    // Whether this is the rule the plan arms at its line. Only a late failure must be planned there.
+    fn agrees(&self, planned: &BTreeMap<u64, Self>) -> bool {
+        planned
+            .get(&self.line)
+            .map_or(self.after_ms.is_none(), |rule| self.uncounted() == *rule)
     }
 }
 
@@ -515,10 +535,7 @@ impl RequestFaultSummary {
                 continue;
             };
             if !rules.iter().any(|known| known.line == rule.line) {
-                rules.push(RequestFaultRule {
-                    matched: None,
-                    ..rule.clone()
-                });
+                rules.push(rule.uncounted());
             }
         }
         rules.sort_by_key(|rule| rule.line);
@@ -571,11 +588,15 @@ impl RequestFaultRule {
         let method = self
             .method
             .map_or(String::new(), |method| format!("{} ", method.as_str()));
-        let effect = match self.action {
+        let mut effect = match self.action {
             RequestFaultAction::Status => format!("failed with {}", self.status.unwrap_or(0)),
             RequestFaultAction::NetworkError => "failed with a network error".to_string(),
             RequestFaultAction::Delay => format!("delayed by {} ms", self.delay_ms.unwrap_or(0)),
         };
+        // Counted when the hold starts, so the line does not say the app got the failure.
+        if let Some(ms) = self.after_ms {
+            effect = format!("{} after {ms} ms", effect.replacen("failed", "held to fail", 1));
+        }
         let (counted, plural) = match (self.matched, self.scope) {
             (Some(matched), RequestFaultScope::Next) => {
                 let count = self.count.unwrap_or(1);
@@ -598,6 +619,51 @@ pub(crate) fn parse_request_faults(value: &Value) -> Option<RequestFaultSummary>
         && summary.rules.len() <= MAX_ROWS
         && summary.rules.iter().all(RequestFaultRule::valid))
     .then_some(summary)
+}
+
+// The rule each request fault line of the prepared plan arms.
+fn planned_faults(prepared: &Value) -> BTreeMap<u64, RequestFaultRule> {
+    prepared["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["items"].as_array())
+        .flatten()
+        .filter_map(|item| {
+            let (fault, action) = (&item["fault"], &item["fault"]["action"]);
+            let rule = serde_json::json!({
+                "line": item["line"], "action": action["kind"], "status": action["status"],
+                "delayMs": action["ms"], "afterMs": action["afterMs"],
+                "method": fault["method"], "scope": fault["scope"], "count": fault["count"],
+            });
+            serde_json::from_value::<RequestFaultRule>(rule).ok()
+        })
+        .map(|rule| (rule.line, rule))
+        .collect()
+}
+
+// Whether each rule the result's steps and totals name is the one its plan line arms, and a pass counts exactly
+// the late failures it armed, so none is passed over in silence. The plan is the reference: a streamed row may
+// leave its rule out until the walk's privacy policy is settled.
+fn request_faults_agree(result: &Value, planned: &BTreeMap<u64, RequestFaultRule>) -> bool {
+    let total = match result.get("requestFaults").map(parse_request_faults) {
+        Some(Some(summary)) => summary.rules,
+        Some(None) => return false,
+        None => Vec::new(),
+    };
+    let steps = result["steps"].as_array().into_iter().flatten();
+    let armed: Result<Vec<_>, _> = steps
+        .filter_map(|step| step.get("requestFault"))
+        .map(RequestFaultRule::deserialize)
+        .collect();
+    let Ok(armed) = armed else { return false };
+    let late = |rules: &[RequestFaultRule]| -> BTreeSet<u64> {
+        let late = rules.iter().filter(|rule| rule.after_ms.is_some());
+        late.map(|rule| rule.line).collect()
+    };
+    armed.iter().all(|rule| rule.matched.is_none())
+        && armed.iter().chain(&total).all(|rule| rule.agrees(planned))
+        && (result["verdict"] != "PASS" || late(&armed) == late(&total))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -2951,6 +3017,7 @@ pub struct CoreChild {
     rx: mpsc::Receiver<Msg>,
     diagnostics: diagnostics::Sink,
     cues: BTreeMap<u64, PersonCue>,
+    faults: BTreeMap<u64, RequestFaultRule>,
     build_completion: Option<crate::native_build_slot::GradleCompletion>,
     watchdog: Option<recovery::Watchdog>,
 }
@@ -3094,6 +3161,7 @@ pub fn spawn_private(
         rx,
         diagnostics: diagnostics::Sink::new(stderr_log),
         cues: person_cues(&request.prepared),
+        faults: planned_faults(&request.prepared),
     })
 }
 
@@ -3110,6 +3178,7 @@ struct Inbox {
     violation: Option<String>,
     diagnostics: diagnostics::Sink,
     cues: BTreeMap<u64, PersonCue>,
+    faults: BTreeMap<u64, RequestFaultRule>,
     cued: BTreeSet<u64>,
 }
 
@@ -3220,6 +3289,20 @@ impl Inbox {
                     return false;
                 }
                 match serde_json::from_value::<Row>(payload.clone()) {
+                    Ok(row)
+                        if row.request_fault.as_ref().is_some_and(|rule| {
+                            !rule.valid()
+                                || rule.matched.is_some()
+                                || rule.line != row.line
+                                || !rule.agrees(&self.faults)
+                        }) =>
+                    {
+                        self.violation = Some(format!(
+                            "the request fault row at line {} does not match its plan line",
+                            row.line
+                        ));
+                        false
+                    }
                     Ok(mut row) => {
                         row.redact_evidence();
                         crate::progress::row(&row);
@@ -3274,6 +3357,7 @@ pub fn wait(
         rx,
         diagnostics,
         cues,
+        faults,
         mut build_completion,
         mut watchdog,
     } = core;
@@ -3299,6 +3383,7 @@ pub fn wait(
         violation: None,
         diagnostics,
         cues,
+        faults,
         cued: BTreeSet::new(),
     };
     let mut exit: Option<i32> = None;
@@ -3536,6 +3621,7 @@ fn interpret(
         let request_faults = inbox
             .result
             .as_ref()
+            .filter(|result| request_faults_agree(result, &inbox.faults))
             .and_then(|result| result.get("requestFaults"))
             .and_then(parse_request_faults);
         let seen = failure.detail.to_string();
@@ -3632,10 +3718,7 @@ fn interpret(
             FailureCode::CoreResultMissing,
         );
     }
-    if result
-        .get("requestFaults")
-        .is_some_and(|raw| parse_request_faults(raw).is_none())
-    {
+    if !request_faults_agree(&result, &inbox.faults) {
         return missing(
             &inbox.rows,
             "invalid request fault accounting".into(),

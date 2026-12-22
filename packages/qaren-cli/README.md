@@ -1057,13 +1057,15 @@ the app starts after the step:
 3. ✓ "Something went wrong. Try again"
 4. Delay the next PUT request to "/save" by 4 seconds
 5. Fail every request matching "/cards" with a network error
+6. Fail the next PATCH request to "/address" with status 500 after 10 seconds
 ```
 
 The form is `Fail` or `Delay`, then `the next` (one request), `the next N`
 (N from 1 to 20) or `every`, an optional method (`GET`, `POST`, `PUT`,
 `PATCH`, `DELETE`, `HEAD` or `OPTIONS`), `request` or `requests`, then `to`,
 `for` or `matching` and the quoted URL text (1 to 200 characters). `Fail`
-ends `with status N` (400 to 599) or `with a network error`; `Delay` ends
+ends `with status N` (400 to 599) or `with a network error`, and either can add
+`after N ms` or `after N seconds` (up to 60 seconds); `Delay` ends
 `by N ms` or `by N seconds` (up to 60 seconds). The line is matched exactly;
 no [Jev](#check-a-plan) reading becomes this step, and a line outside these
 bounds refuses the plan with `PLAN_UNPARSEABLE` and the bound it broke.
@@ -1082,15 +1084,17 @@ left. A `fetch` built over `XMLHttpRequest` is
 shaped once. Rules only shape while the run renews them (every 2 seconds,
 holding for 8), so a run that ends without reaching the app stops shaping on
 its own within 8 seconds. When a renewal, a later fault step or the walk's last
-read finds those 8 seconds ran out while a rule could still shape a request,
-the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
+read finds those 8 seconds ran out while a rule could still shape a request, or
+while a request a `Fail` line with `after` took was still held, the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
 replaces a pass or fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`,
-since any request the app made in that gap went out without its fault. The app
+since any request the app made in that gap went out without its fault, or the held
+request never got its failure. The app
 shapes nothing more after the lapse, so each total the app confirmed then stays
 exact, even when a later read gets no answer; a total already unknown after an
 earlier restart stays unknown. Because a save made in the gap may have reached
 the server, check the app's data before running the plan again. If the app's JavaScript
-restarts during the walk, QaReN sets unspent `every` rules again. A restart
+restarts during the walk, QaReN sets unspent `every` rules again, except a `Fail` line
+with `after`, which stops the walk as described below. A restart
 while a `next` rule is unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
 request may have used the rule just before the restart; QaReN does not guess
 how many requests the rule still shapes. The same refusal replaces a pass or
@@ -1122,6 +1126,51 @@ of each rule that call or a later request matched. Because the unshaped request 
 check the app's data, then turn that function off in the development build,
 send the request with `XMLHttpRequest`, or remove the step.
 
+A `Fail` line with `after` holds the request in the app, never sends it, and
+fails it once that time has passed. Use it to leave a screen while a write is
+pending and see what a failed answer does: `Delay` would send the write, and a
+`Fail` without `after` fails it before the next step. The time starts when the app
+makes the request, and each request has its own, so two held requests can end in
+another order than they started. The rule counts a request when it takes it, not
+when it fails, so a count does not show the order of what the app did; check that
+on screen. A request the app aborts ends as aborted, and an `XMLHttpRequest`
+whose own `timeout` runs out first times out; both still count.
+
+Put the line before the step that sends the request, and end the plan with a
+step that waits for what the app shows after the failure:
+
+```markdown
+1. Fail the next PATCH request to "/address" with status 500 after 10 seconds
+2. Tap "Save"
+3. Go back
+4. Wait for "Could not save your address" to appear
+```
+
+A Wait for quoted text lasts at most 15 seconds from its own start, while a hold can
+last 60. Keep the hold short enough to end inside that Wait; otherwise the Wait fails
+and reads as a failure of the app while QaReN still holds the request.
+
+The walk refuses `REQUEST_FAULT_UNAVAILABLE` rather than pass when such a request
+is still held at its end, or when the last read of the rules gets no answer it can
+trust. A step that already failed keeps its verdict. When the walk ends early, or the
+8 seconds above run out, the app sees a held request end as an abort: not the planned
+failure, and still not sent.
+
+If the app's JavaScript restarts, or another run takes the app over, after QaReN last
+saw the request held, the same refusal replaces a pass or fail verdict, since the app
+may never have got the failure. The renewals look every 2 seconds, so a restart right
+after the failure can refuse too. A failure of a `next` rule that QaReN saw delivered
+before the restart still counts. An `every` rule with `after` stays set until the walk
+ends, so any restart or takeover while it is set gives this refusal, even when QaReN saw
+no request held or saw one fail: a request may have been held and lost between two
+renewals. In a plan that reloads the app, use `next` and let each such line fail all its
+requests before the reload, or put it after the reload.
+
+The same refusal stops the walk
+when an earlier QaReN run left request hooks in the app that cannot hold a request
+this way (reload the app), or when the app's `XMLHttpRequest` cannot take the
+answer; the app then gets a network error and the request is still not sent.
+
 React Native's own `fetch` reads a call's URL, method and abort signal itself,
 so QaReN reads them only where they are plain data fields, never through a
 getter, and a call no rule shapes reaches it exactly as the app made it. When
@@ -1145,13 +1194,15 @@ holding the step is never saved; the plan itself is.
 
 The receipt's `ledger.request_faults`, the report's Request faults section
 and a `request faults:` line on stderr name each rule by its plan line, never
-its URL text, with how many requests it shaped and how shaping ended:
+its URL text, with what it did (`held to fail with 500 after 10000 ms` for a late
+failure), how many requests it shaped and how shaping ended:
 `cleared` in the app, `lapsed` when the end got no answer it could trust (any
 rules still in the app stop within 8 seconds), or `reloaded` when the app's
 JavaScript had restarted and held no rules. A rule whose count is unknown has
 no total: the receipt says it shaped an unknown number of requests. That
 includes an `every` rule set again after a restart or missing from the last
-read; such a rule never stops the walk. When a `next` rule's count is unknown,
+read; such a rule stops the walk only when its `Fail` line has `after` and the app
+restarted. When a `next` rule's count is unknown,
 the run's `core.log` says whether a read during the walk or the final read found
 it, and the same for a lapse. Both refusals are the receipt's `failure.code`.
 After a lapse, the `request faults:` line says the app stopped applying the
