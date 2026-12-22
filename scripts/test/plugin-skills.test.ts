@@ -186,9 +186,9 @@ test('setup writes the selected iOS scheme into its config template', () => {
 });
 
 // Intent: setup reports an unsafe .qaren/config.yaml before doctor or setup reads it, and an unsafe
-// .qaren/plans/smoke.md before setup writes the smoke plan, without exposing where a link leads.
-// Through a link at either path, setup once put a file from outside the app in its conversation.
-test('setup checks the app config and smoke plan by type before its first step and never prints where a link leads', (t) => {
+// .qaren/plans/smoke.md or sign-in.md before setup writes that plan, without exposing where a link leads.
+// Through a link at any of these paths, setup once put a file from outside the app in its conversation.
+test('setup checks the app config and both plans it writes by type before its first step and never prints where a link leads', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'qaren-setup-paths-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const outside = join(root, 'outside');
@@ -199,6 +199,15 @@ test('setup checks the app config and smoke plan by type before its first step a
     {
       path: '.qaren/plans/smoke.md',
       before: ['.qaren: directory', '.qaren/config.yaml: missing', '.qaren/plans: directory'],
+    },
+    {
+      path: '.qaren/plans/sign-in.md',
+      before: [
+        '.qaren: directory',
+        '.qaren/config.yaml: missing',
+        '.qaren/plans: directory',
+        '.qaren/plans/smoke.md: missing',
+      ],
     },
   ];
   const cases: { name: string; place: (path: string) => void; seen: string }[] = [

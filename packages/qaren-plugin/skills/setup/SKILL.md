@@ -10,10 +10,10 @@ Run these steps in order from the app's root directory. Each step names when to 
 Before step 1, and before any other command touches `.qaren`, run this check. It prints what each path is, never where a link leads, and stops at the first symbolic link, so nothing is looked up through one:
 
 ```sh
-for p in .qaren .qaren/config.yaml .qaren/plans .qaren/plans/smoke.md; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
+for p in .qaren .qaren/config.yaml .qaren/plans .qaren/plans/smoke.md .qaren/plans/sign-in.md; do if [ -L "$p" ]; then echo "$p: symbolic link"; break; elif [ -d "$p" ]; then echo "$p: directory"; elif [ -f "$p" ]; then echo "$p: regular file"; elif [ -e "$p" ]; then echo "$p: other"; else echo "$p: missing"; fi; done
 ```
 
-`.qaren` and `.qaren/plans` must be `directory` or `missing`, and `.qaren/config.yaml` and `.qaren/plans/smoke.md` must be `regular file` or `missing`. For anything else, stop and tell the user which path it is and what it is instead, such as a symbolic link or a file. Never look up or print where a link leads: run no `ls -l`, `readlink` or other command that shows it. `qaren doctor` in step 1 and setup in step 3 read the config, and a link there can bring what a file outside the app holds into this conversation. Setup writes inside these folders, the smoke plan in step 5 included, and a link at any of these paths can send what it writes outside the app.
+`.qaren` and `.qaren/plans` must be `directory` or `missing`, and `.qaren/config.yaml`, `.qaren/plans/smoke.md` and `.qaren/plans/sign-in.md` must be `regular file` or `missing`. For anything else, stop and tell the user which path it is and what it is instead, such as a symbolic link or a file. Never look up or print where a link leads: run no `ls -l`, `readlink` or other command that shows it. `qaren doctor` in step 1 and setup in step 3 read the config, and a link there can bring what a file outside the app holds into this conversation. Setup writes inside these folders, the smoke plan in step 5 and the sign-in plan in step 7 included, and a link at any of these paths can send what it writes outside the app.
 
 QaReN 2.0 needs an Apple silicon Mac with Xcode, Node 24 or newer, pnpm, and an Expo app that uses `expo-dev-client`. This setup prepares an iOS simulator; for Android (a booted emulator or one USB-connected phone), see the CLI README's [Check a plan](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
 
@@ -130,7 +130,7 @@ Once `<dir>/exit` exists, read `<dir>/receipt.json`; if it is empty, report the 
 
 ## 7. Sign-in (optional)
 
-If the launch path read in step 5 has no auth gate, continue to step 8. Otherwise offer to save a reusable sign-in block; if the user declines, continue to step 8. Start it on the sign-in screen; put any sign-out steps in their own block above it. Use visible labels when the app has no testIDs. Write a `### Sign in` block using names only:
+If the launch path read in step 5 has no auth gate, continue to step 8. Otherwise offer to save a reusable sign-in block; if the user declines, continue to step 8. Start it on the sign-in screen; put any sign-out steps in their own block above it. Use visible labels when the app has no testIDs. Write the fixed file `.qaren/plans/sign-in.md` with a `### Sign in` block, using names only:
 
 ```markdown
 ### Sign in
