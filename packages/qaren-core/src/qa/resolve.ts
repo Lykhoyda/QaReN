@@ -2397,7 +2397,7 @@ export function targetEvidence(target: Target, screen: Screen, hits?: OverlayHit
 }
 
 // A visibility read of an id prefers its native element over a React-only twin, as a stored id does.
-function idIdentities(id: string, screen: Screen): Identity[] {
+export function idIdentities(id: string, screen: Screen): Identity[] {
   const target: Target = { quoted: id, phrase: id, exact: 'id' };
   return replayIdentities(exactIdentities(screen, target, 'wait'), target, 'wait');
 }

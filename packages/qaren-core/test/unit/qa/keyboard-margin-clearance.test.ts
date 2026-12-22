@@ -1635,7 +1635,7 @@ test('B0 parity keeps verdicts and dependency calls', async (t) => {
     assert.deepEqual(calls, B0_CALLS[name], name);
     if (name === '550 ms deadline')
       assert.match(seen(result), /ITEM_DEADLINE_EXCEEDED|VISIBILITY_UNSURE/);
-    if (platform === 'ios') assert.notEqual(result.failure?.subreason, 'keyboard-covered');
+    if (platform === 'ios') assert.equal(result.failure?.subreason, 'keyboard-covered', name);
   }
 
   for (const selector of [{ text: 'Continue' }, { id: 'submit' }] as const) {

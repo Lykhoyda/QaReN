@@ -3841,7 +3841,7 @@ age (`ageMs`) and whether a device action ran after it (`afterDispatch`);
 `counts` covers all controls in the first 2,000 captured elements, before the
 20-control cap. Failed checks after interruption recovery was considered also
 carry `failure.screen` from the newest admitted observation, without target-miss
-`subreason` or `suggestion` other than the Android `keyboard-covered` diagnosis
+`subreason` or `suggestion` other than the `keyboard-covered` diagnosis
 below; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
@@ -4320,13 +4320,19 @@ the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
 
-On Android, a failed quoted Wait or literal check reports `keyboard-covered`
-when its last admitted observation shows exactly one matching label and keyboard
-cover is the sole reason the text did not count. The next action is “The keyboard
+A failed quoted Wait or literal check reports `keyboard-covered` when its last
+admitted observation shows the target in one place and the on-screen keyboard is
+the sole reason it did not count, on Android and iOS. The target is the quoted
+text or, for a Wait, the quoted testID. A control and the one text it shows count
+as one place, as do the bare views iOS gives the same label. The failure adds
+“the on-screen keyboard covers this text”, or “this element” when only a testID
+names the target. It does so also when screen text is withheld, and when the
+configured login block could not be loaded. The next action is “The keyboard
 covers this text. Wait on the field or on text above the keyboard, or dismiss the
-keyboard with an in-app control first.” The read follows its existing timing,
-recovery and replay. When privacy masks the candidate labels, the receipt names
-that rule separately from the visibility reason.
+keyboard with an in-app control first.” The verdict stays a failure, and the read
+follows its existing timing, recovery and replay. When privacy masks the labels an
+Android literal check could have matched, the receipt names that rule separately
+from the visibility reason.
 
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,

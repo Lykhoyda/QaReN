@@ -5,6 +5,8 @@ import {
   elementFrame,
   isWindow,
   keyboardCoversElement,
+  nativeTypeOf,
+  soleLabelTextOf,
   type Element,
   type Screen,
 } from './screen.js';
@@ -51,13 +53,18 @@ export function literalEvidence(
   return nearMiss ? { verdict: 'fail', nearMiss } : { verdict: 'fail' };
 }
 
+// What the shown keyboard alone hides from a finished miss: the target's text, or the element its testID names.
+export type KeyboardMiss = 'text' | 'element';
+
 // Used only to explain a terminal miss. This never contributes evidence to a decision.
-export function soleKeyboardLiteralMiss(
+// `named`: the elements the quoted target names by testID; a literal check has none.
+export function soleKeyboardMiss(
   screen: Screen,
   text: string,
   match: 'contains' | 'equals',
-  otherwiseCovered: (element: Element) => boolean,
-): boolean {
+  named: readonly Element[],
+  otherwiseCovered: (element: Element, withoutKeyboard: Screen) => boolean,
+): KeyboardMiss | undefined {
   const keyboard = screen.keyboardFrame;
   if (
     !text ||
@@ -68,45 +75,95 @@ export function soleKeyboardLiteralMiss(
     !keyboard ||
     literalEvidence(screen, text, match).verdict !== 'fail'
   )
-    return false;
+    return undefined;
   const hit = (line: string) => (match === 'contains' ? line.includes(text) : line === text);
   const carriers = screen.elements.filter((element) => element.label && hit(element.label));
-  const [element] = carriers;
+  // iOS repeats a view's label on the bare views around it; those are the same words, not a second place.
+  const repeats = (wrapper: Element) =>
+    wrapper.kind === 'other' &&
+    carriers.some((e) => e.label === wrapper.label && ancestorsOf(e).includes(wrapper));
+  const own = carriers.filter((e) => !repeats(e));
+  const occurrence = [...new Set([...named, ...own])];
+  const [first, second] = occurrence;
+  // A control and the one text that repeats its label are the same words on screen.
+  const oneOccurrence =
+    occurrence.length === 1 ||
+    (occurrence.length === 2 &&
+      (soleLabelTextOf(first) === second || soleLabelTextOf(second) === first));
+  if (named.length > 1 || !oneOccurrence) return undefined;
   if (
-    carriers.length !== 1 ||
-    element.label !== text ||
-    element.ref.startsWith('react:') ||
-    element.offscreen ||
-    element.visibilityEvidence !== 'visible' ||
-    (element.kind === 'input' && element.value !== undefined) ||
-    !contributesLiteralText(element) ||
-    !keyboardCoversElement(element)
+    own.some(
+      (element) =>
+        element.visibilityEvidence !== 'visible' ||
+        (element.kind === 'input' && element.value !== undefined),
+    )
   )
-    return false;
-  const frame = elementFrame(element);
-  if (!frame || !(frame.width > 0 && frame.height > 0)) return false;
-  const x = frame.x + frame.width / 2;
-  const y = frame.y + frame.height / 2;
-  const containsCentre = (rect: NonNullable<ReturnType<typeof elementFrame>>) =>
-    x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
-  const window = ancestorsOf(element).find(isWindow);
-  // Android app window roots arrive in ascending layer order. The synthetic IME is separate.
-  const windowIndex = window ? screen.elements.indexOf(window) : -1;
-  const higherWindowMayCover = screen.elements.slice(windowIndex + 1).some((other) => {
+    return undefined;
+  const bare = withoutKeyboard(screen, keyboard);
+  const coveredByKeyboardAlone = (element: Element): boolean => {
+    const frame = elementFrame(element);
+    if (
+      !frame ||
+      !(frame.width > 0 && frame.height > 0) ||
+      element.ref.startsWith('react:') ||
+      element.offscreen ||
+      !keyboardCoversElement(element)
+    )
+      return false;
+    const x = frame.x + frame.width / 2;
+    const y = frame.y + frame.height / 2;
+    return (
+      containsPoint(keyboard, x, y) &&
+      !higherWindowMayCover(bare, element, x, y) &&
+      !behindPresentedModal(screen, element) &&
+      !otherwiseCovered(element, bare)
+    );
+  };
+  if (!occurrence.every(coveredByKeyboardAlone)) return undefined;
+  // A line no carrier accounts for, such as a field's typed value, is a second place the text could show.
+  const lines = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
+  const shown = carriers.filter(contributesLiteralText).length;
+  if (lines.filter(hit).length !== shown) return undefined;
+  if (!carriers.length) return 'element';
+  return shown ? 'text' : undefined;
+}
+
+type Frame = NonNullable<ReturnType<typeof elementFrame>>;
+
+const containsPoint = (rect: Frame, x: number, y: number): boolean =>
+  x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+
+const windowOf = (element: Element): Element | undefined => ancestorsOf(element).find(isWindow);
+
+// What the screen would still show with its keyboard gone. iOS draws the keyboard in a window of its own and docks it
+// in a second full-screen one, on a layer it names `inputView`; an app's bar docked there sits above the keys.
+function withoutKeyboard(screen: Screen, frame: Frame): Screen {
+  const keyboard = screen.elements.find((e) => nativeTypeOf(e) === 'Keyboard');
+  const window = keyboard && windowOf(keyboard);
+  const dock =
+    window &&
+    screen.elements.find((e) => e.testID === 'inputView' && holds(elementFrame(e), frame));
+  const gone = new Set([keyboard, window, dock && windowOf(dock)]);
+  gone.delete(undefined);
+  const elements = screen.elements.filter((e) => !gone.has(e) && !gone.has(windowOf(e)));
+  return { ...screen, elements, keyboardVisible: false };
+}
+
+const holds = (outer: Frame | undefined, inner: Frame): boolean =>
+  !!outer &&
+  outer.x <= inner.x &&
+  outer.y <= inner.y &&
+  outer.x + outer.width >= inner.x + inner.width &&
+  outer.y + outer.height >= inner.y + inner.height;
+
+// Windows arrive in ascending layer order, except an iOS app alert's, which behindAppAlert judges.
+function higherWindowMayCover({ elements }: Screen, element: Element, x: number, y: number) {
+  const own = windowOf(element);
+  return elements.slice(own ? elements.indexOf(own) + 1 : 0).some((other) => {
     if (!isWindow(other)) return false;
     const bounds = elementFrame(other);
-    return !bounds || !(bounds.width > 0 && bounds.height > 0) || containsCentre(bounds);
+    return !bounds || !(bounds.width > 0 && bounds.height > 0) || containsPoint(bounds, x, y);
   });
-  if (
-    !containsCentre(keyboard) ||
-    higherWindowMayCover ||
-    behindPresentedModal(screen, element) ||
-    otherwiseCovered(element)
-  )
-    return false;
-  const unprojected = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
-  const matches = unprojected.filter(hit);
-  return matches.length === 1 && matches[0] === text;
 }
 
 // Prefer the node one fact kept out: literal text not visible, then visible text of another kind.
