@@ -85,6 +85,7 @@ pub enum FailureCode {
     RequestFaultCountUnknown,
     RequestFaultLapsed,
     RequestFaultFetchUnknown,
+    RequestFixtureInvalid,
     JevUnreachable,
     JevAuthFailed,
     JevRequestInvalid,
@@ -131,9 +132,9 @@ pub const REQUEST_FAULT_OPTIONS_REASON: &str =
     "through a getter or another field that is not plain data";
 pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
     "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal as a field that is not plain data, such as a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
-// The causes of a late failure the app could not carry out: the part of the core's reason that names each
+// The causes of a late failure or a fixture answer the app could not carry out: the part of the core's reason that names each
 // (request-faults.ts), and its advice. They share REQUEST_FAULT_UNAVAILABLE with a build that has no debugger.
-pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 4] = [
+pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 6] = [
     (
         "request hooks cannot hold the late failure",
         "reload the development app, then run the plan again; request hooks from an earlier QaReN run, or a change the app made to its own, are still in place, and a reload clears them",
@@ -149,6 +150,14 @@ pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 4] = [
     (
         "could not be given the late failure",
         "the request was not sent, but the app got an error of QaReN's instead of the one in the plan; send that request with the app's standard fetch or XMLHttpRequest in the development build, or remove the step, then re-run",
+    ),
+    (
+        "request hooks cannot answer with the request fixture",
+        "reload the development app, then run the plan again; request hooks from an earlier QaReN run, or a change the app made to its own, are still in place, and a reload clears them",
+    ),
+    (
+        "could not be given the request fixture",
+        "the request was not sent, but the app got an error of QaReN's instead of the fixture; an Answer step fits a request other than HEAD, sent with the app's standard fetch or an XMLHttpRequest that reads text or JSON; name the method in the step, choose another request or remove the step, then re-run",
     ),
 ];
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
@@ -214,6 +223,7 @@ impl FailureCode {
                 | FailureCode::RequestFaultCountUnknown
                 | FailureCode::RequestFaultLapsed
                 | FailureCode::RequestFaultFetchUnknown
+                | FailureCode::RequestFixtureInvalid
                 | FailureCode::JevUnreachable
                 | FailureCode::JevAuthFailed
                 | FailureCode::JevRequestInvalid

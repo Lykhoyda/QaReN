@@ -31,6 +31,7 @@ pub enum VideoReason {
     Cancelled,
     RuntimeInputWithheld,
     PrivateHistoryWithheld,
+    RequestFixtureWithheld,
     Interrupted,
     NoAdmittedFrame,
     NoWindow,
@@ -56,6 +57,7 @@ impl VideoReason {
             "ffprobe found no playable duration" => Self::NoPlayableDuration,
             "runtime inputs withhold recording" => Self::RuntimeInputWithheld,
             "inherited private history withholds recording" => Self::PrivateHistoryWithheld,
+            "request fixtures withhold recording" => Self::RequestFixtureWithheld,
             "app continuity was interrupted after admission" => Self::Interrupted,
             "no admitted app frame was recorded" => Self::NoAdmittedFrame,
             "no positive publication window was recorded" => Self::NoWindow,
@@ -89,6 +91,7 @@ impl VideoReason {
             Self::Cancelled => "the run was cancelled",
             Self::RuntimeInputWithheld => "runtime inputs withhold recording",
             Self::PrivateHistoryWithheld => "inherited private history withholds recording",
+            Self::RequestFixtureWithheld => "request fixtures withhold recording",
             Self::Interrupted => "app continuity was interrupted after admission",
             Self::NoAdmittedFrame => "no admitted app frame was recorded",
             Self::NoWindow => "no positive publication window was recorded",
@@ -109,6 +112,7 @@ impl VideoReason {
             Self::Cancelled => "cancelled",
             Self::RuntimeInputWithheld => "runtime-input-withheld",
             Self::PrivateHistoryWithheld => "private-history-withheld",
+            Self::RequestFixtureWithheld => "request-fixture-withheld",
             Self::Interrupted => "interrupted",
             Self::NoAdmittedFrame => "no-admitted-frame",
             Self::NoWindow => "no-window",
@@ -196,6 +200,9 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason == "inherited private history withholds recording" => {
             Some("A check continuing from a run that typed or saw private text records no video. Record the journey in one check, without --continue-from.")
+        }
+        VideoStatus::Unavailable { code: VideoReason::RequestFixtureWithheld, .. } => {
+            Some("Use a separate run without request fixtures for visual evidence.")
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason.starts_with("Android API <34") => {
             Some("use an emulator with API 34 or later to record")

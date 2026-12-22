@@ -3514,7 +3514,7 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let child =
-            core::spawn_private(&mut runner, &spec, &log, &request(), Some(&resolved), None)
+            core::spawn_private(&mut runner, &spec, &log, &request(), Some(&resolved), None, None)
                 .unwrap();
         let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
         assert_eq!(outcome.verdict, Verdict::Pass);
@@ -4093,7 +4093,7 @@ fn media_diagnostics_reach_the_private_sink_with_unused_or_absent_inputs() {
             );
             let log_path = repo.join("core.log");
             let child =
-                core::spawn_private(&mut runner, &fixture, &log_path, &request(), None, None)
+                core::spawn_private(&mut runner, &fixture, &log_path, &request(), None, None, None)
                     .unwrap();
             let result = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
             assert_eq!(result.verdict, Verdict::Pass);
@@ -5347,7 +5347,7 @@ fn a_late_failure_crosses_the_real_core_pipe_and_ends_as_a_pass_only_once_the_ap
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let child =
-            core::spawn_private(&mut runner, &spec, &log, &late_request(), None, None).unwrap();
+            core::spawn_private(&mut runner, &spec, &log, &late_request(), None, None, None).unwrap();
         let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
         match &outcome.verdict {
             Verdict::Pass => assert!(passes),

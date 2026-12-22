@@ -686,6 +686,9 @@ fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<Strin
         if cause.is_some_and(|cause| cause.reason == crate::core::WithholdCause::RuntimeInput) {
             return Some(format!("the run holds secret runtime inputs.{escape}"));
         }
+        if cause.is_some_and(|cause| cause.reason == crate::core::WithholdCause::RequestFixture) {
+            return Some("the run answers app requests from fixture files.".to_string());
+        }
         return Some(format!(
             "a protected field or value was on screen in the published window{code}.{escape}"
         ));
@@ -1268,6 +1271,9 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
                 }
                 VideoReason::PrivateHistoryWithheld => {
                     "record the journey in one check, without --continue-from"
+                }
+                VideoReason::RequestFixtureWithheld => {
+                    "use a separate run without request fixtures for visual evidence"
                 }
                 VideoReason::AndroidUnsupported => "use an Android API 34 or newer target",
                 VideoReason::Other => "check the recording diagnostics and re-run qaren pr",

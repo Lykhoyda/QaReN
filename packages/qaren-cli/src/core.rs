@@ -151,6 +151,7 @@ pub enum WithholdCause {
     ContinuedPrivate,
     RunPolicy,
     PhysicalDevice,
+    RequestFixture,
 }
 
 impl WithholdCause {
@@ -166,6 +167,7 @@ impl WithholdCause {
             Self::ContinuedPrivate => "continued-private",
             Self::RunPolicy => "run-policy",
             Self::PhysicalDevice => "physical-device",
+            Self::RequestFixture => "request-fixture",
         }
     }
 
@@ -181,6 +183,7 @@ impl WithholdCause {
             Self::ContinuedPrivate => "the check this run continues saw private text",
             Self::RunPolicy => "this run's setting keeps no pictures of the app",
             Self::PhysicalDevice => "this build takes no screenshots on a physical iPhone",
+            Self::RequestFixture => "the run answers app requests from fixture files",
         }
     }
 }
@@ -431,6 +434,9 @@ pub struct RequestFaultRule {
     // How long the app's request was held before it failed; absent when it failed at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_ms: Option<u32>,
+    // The file in .qaren/fixtures whose text answered the request, by name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<RequestFaultMethod>,
     pub scope: RequestFaultScope,
@@ -448,6 +454,7 @@ pub enum RequestFaultAction {
     Status,
     NetworkError,
     Delay,
+    Fixture,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -512,6 +519,19 @@ impl RequestFaultRule {
                     && self.after_ms.is_none()
             }
             RequestFaultAction::NetworkError => self.status.is_none() && self.delay_ms.is_none(),
+            RequestFaultAction::Fixture => {
+                self.status.is_some_and(|status| {
+                    (200..=599).contains(&status) && ![204, 205, 304].contains(&status)
+                }) && self.delay_ms.is_none()
+                    && self.after_ms.is_none()
+                    && self.method != Some(RequestFaultMethod::Head)
+            }
+        } && match &self.fixture_file {
+            Some(name) => {
+                self.action == RequestFaultAction::Fixture
+                    && crate::request_fixtures::valid_name(name)
+            }
+            None => self.action != RequestFaultAction::Fixture,
         } && self
             .after_ms
             .is_none_or(|ms| (1..=REQUEST_FAULT_MAX_DELAY_MS).contains(&ms));
@@ -531,11 +551,15 @@ impl RequestFaultRule {
         }
     }
 
-    // Whether this is the rule the plan arms at its line. Only a late failure must be planned there.
+    // Whether this is the rule the plan arms at its line. Only a late failure or a fixture must be planned there.
     fn agrees(&self, planned: &BTreeMap<u64, Self>) -> bool {
         planned
             .get(&self.line)
-            .map_or(self.after_ms.is_none(), |rule| self.uncounted() == *rule)
+            .map_or(!self.must_be_planned(), |rule| self.uncounted() == *rule)
+    }
+
+    fn must_be_planned(&self) -> bool {
+        self.after_ms.is_some() || self.fixture_file.is_some()
     }
 }
 
@@ -605,6 +629,11 @@ impl RequestFaultRule {
             RequestFaultAction::Status => format!("failed with {}", self.status.unwrap_or(0)),
             RequestFaultAction::NetworkError => "failed with a network error".to_string(),
             RequestFaultAction::Delay => format!("delayed by {} ms", self.delay_ms.unwrap_or(0)),
+            RequestFaultAction::Fixture => format!(
+                "matched fixture {} ({})",
+                self.fixture_file.as_deref().unwrap_or_default(),
+                self.status.unwrap_or(0)
+            ),
         };
         // Counted when the hold starts, so the line does not say the app got the failure.
         if let Some(ms) = self.after_ms {
@@ -646,7 +675,7 @@ fn planned_faults(prepared: &Value) -> BTreeMap<u64, RequestFaultRule> {
             let (fault, action) = (&item["fault"], &item["fault"]["action"]);
             let rule = serde_json::json!({
                 "line": item["line"], "action": action["kind"], "status": action["status"],
-                "delayMs": action["ms"], "afterMs": action["afterMs"],
+                "delayMs": action["ms"], "afterMs": action["afterMs"], "fixtureFile": action["fixtureFile"],
                 "method": fault["method"], "scope": fault["scope"], "count": fault["count"],
             });
             serde_json::from_value::<RequestFaultRule>(rule).ok()
@@ -656,7 +685,7 @@ fn planned_faults(prepared: &Value) -> BTreeMap<u64, RequestFaultRule> {
 }
 
 // Whether each rule the result's steps and totals name is the one its plan line arms, and a pass counts exactly
-// the late failures it armed, so none is passed over in silence. The plan is the reference: a streamed row may
+// the late failures and fixtures it armed, so none is passed over in silence. The plan is the reference: a streamed row may
 // leave its rule out until the walk's privacy policy is settled.
 fn request_faults_agree(result: &Value, planned: &BTreeMap<u64, RequestFaultRule>) -> bool {
     let total = match result.get("requestFaults").map(parse_request_faults) {
@@ -670,13 +699,13 @@ fn request_faults_agree(result: &Value, planned: &BTreeMap<u64, RequestFaultRule
         .map(RequestFaultRule::deserialize)
         .collect();
     let Ok(armed) = armed else { return false };
-    let late = |rules: &[RequestFaultRule]| -> BTreeSet<u64> {
-        let late = rules.iter().filter(|rule| rule.after_ms.is_some());
-        late.map(|rule| rule.line).collect()
+    let planned_lines = |rules: &[RequestFaultRule]| -> BTreeSet<u64> {
+        let kept = rules.iter().filter(|rule| rule.must_be_planned());
+        kept.map(|rule| rule.line).collect()
     };
     armed.iter().all(|rule| rule.matched.is_none())
         && armed.iter().chain(&total).all(|rule| rule.agrees(planned))
-        && (result["verdict"] != "PASS" || late(&armed) == late(&total))
+        && (result["verdict"] != "PASS" || planned_lines(&armed) == planned_lines(&total))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3082,7 +3111,7 @@ pub fn spawn(
     stderr_log: &Path,
     request: &CoreRequest,
 ) -> Result<CoreChild, Failure> {
-    spawn_private(runner, spec, stderr_log, request, None, None)
+    spawn_private(runner, spec, stderr_log, request, None, None, None)
 }
 
 pub fn spawn_private(
@@ -3092,6 +3121,7 @@ pub fn spawn_private(
     request: &CoreRequest,
     inputs: Option<&crate::redact::ResolvedInputs<'_>>,
     login_snapshot: Option<&Value>,
+    request_fixtures: Option<&crate::request_fixtures::Fixtures>,
 ) -> Result<CoreChild, Failure> {
     crate::cancel::ensure_running(runner, "core")?;
     let mut core_spec = spec.clone();
@@ -3115,6 +3145,9 @@ pub fn spawn_private(
                 .map_err(|_| std::io::Error::other("private request failed"))?;
             if let Some(snapshot) = login_snapshot {
                 public["loginSnapshot"] = snapshot.clone();
+            }
+            if let Some(fixtures) = request_fixtures {
+                public["requestFixtures"] = serde_json::json!(fixtures);
             }
             inputs.write_private(&mut child.stdin, &public, Some(&request.run_id))?;
         } else {
@@ -3349,7 +3382,7 @@ impl Inbox {
 }
 
 fn excerpt(line: &str) -> String {
-    if crate::redact::input_namespace_present() {
+    if crate::redact::withholds_command_output() {
         return "[private output withheld]".into();
     }
     redact_secrets(line).chars().take(120).collect()

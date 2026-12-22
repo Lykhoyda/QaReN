@@ -166,7 +166,8 @@ pub struct CmdOutput {
     pub duration_ms: u64,
 }
 
-pub struct PrivateOutput(CmdOutput);
+// The flag is true when stdout was UTF-8 as printed, so its text is the command's own bytes.
+pub struct PrivateOutput(CmdOutput, bool);
 
 impl PrivateOutput {
     pub fn duration_ms(&self) -> u64 {
@@ -179,6 +180,11 @@ impl PrivateOutput {
 
     pub fn stdout(&self) -> &str {
         &self.0.stdout
+    }
+
+    // None when the command printed bytes that are not UTF-8, which stdout() shows as U+FFFD.
+    pub fn exact_stdout(&self) -> Option<&str> {
+        self.1.then_some(self.0.stdout.as_str())
     }
 
     pub fn exit_code(&self) -> Option<i32> {
@@ -230,7 +236,7 @@ impl CmdOutput {
     }
 
     pub fn summary(&self) -> String {
-        if crate::redact::input_namespace_present() {
+        if crate::redact::withholds_command_output() {
             return "[private output withheld]".into();
         }
         if self.timed_out {
@@ -377,7 +383,7 @@ pub trait Runner {
     }
     fn run_private(&mut self, spec: &CmdSpec, input: &[u8]) -> PrivateOutput {
         if let Some(reason) = self.cancellation() {
-            return PrivateOutput(CmdOutput::failed(4, &reason));
+            return PrivateOutput(CmdOutput::failed(4, &reason), true);
         }
         self.execute_private(spec, input, true)
     }
@@ -400,7 +406,7 @@ pub trait Runner {
         _input: &[u8],
         _interruptible: bool,
     ) -> PrivateOutput {
-        PrivateOutput(CmdOutput::failed(1, "private capture unsupported"))
+        PrivateOutput(CmdOutput::failed(1, "private capture unsupported"), true)
     }
     fn spawn_group_unchecked(
         &mut self,
@@ -541,7 +547,7 @@ impl Runner for DeadlineRunner<'_> {
         }
         match self.capped(spec) {
             Some(spec) => self.inner.execute_private(&spec, input, interruptible),
-            None => PrivateOutput(Self::expired()),
+            None => PrivateOutput(Self::expired(), true),
         }
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
@@ -834,18 +840,18 @@ impl Runner for RealRunner {
     ) -> PrivateOutput {
         self.executed += 1;
         let started = Instant::now();
-        let output = run_captured(spec, &started, Some(input), &self.left, || {
+        let (output, exact) = capture(spec, &started, Some(input), &self.left, || {
             if interruptible {
                 self.cancellation()
             } else {
                 None
             }
         })
-        .unwrap_or_else(|_| CmdOutput::failed(1, "private capture failed"));
+        .unwrap_or_else(|_| (CmdOutput::failed(1, "private capture failed"), true));
         if self.flush_logs().is_err() {
-            return PrivateOutput(CmdOutput::failed(1, "log drain failed"));
+            return PrivateOutput(CmdOutput::failed(1, "log drain failed"), true);
         }
-        PrivateOutput(output)
+        PrivateOutput(output, exact)
     }
 
     fn spawn_group_unchecked(
@@ -1260,6 +1266,17 @@ pub(crate) fn run_captured(
     left: &AllLeft,
     cancellation: impl Fn() -> Option<String>,
 ) -> std::io::Result<CmdOutput> {
+    capture(spec, started, input, left, cancellation).map(|(output, _)| output)
+}
+
+// The flag is false when stdout held bytes that are not UTF-8 and were replaced.
+fn capture(
+    spec: &CmdSpec,
+    started: &Instant,
+    input: Option<&[u8]>,
+    left: &AllLeft,
+    cancellation: impl Fn() -> Option<String>,
+) -> std::io::Result<(CmdOutput, bool)> {
     use std::os::unix::process::CommandExt;
     if input.is_some_and(|bytes| bytes.len() > MAX_CAPTURE_BYTES) {
         return Err(std::io::Error::other("command input exceeded 16 MiB"));
@@ -1402,13 +1419,15 @@ pub(crate) fn run_captured(
             spec.private_terminal.then_some((spec.label.as_str(), left)),
         );
     }
-    Ok(CmdOutput {
-        exit_code: result?,
-        stdout: if withhold {
-            String::new()
-        } else {
-            String::from_utf8_lossy(&out).into_owned()
-        },
+    let exit_code = result?;
+    let (stdout, exact) = match String::from_utf8_lossy(&out) {
+        _ if withhold => (String::new(), true),
+        std::borrow::Cow::Borrowed(text) => (text.to_string(), true),
+        std::borrow::Cow::Owned(text) => (text, false),
+    };
+    let output = CmdOutput {
+        exit_code,
+        stdout,
         stderr: if withhold {
             "[private output withheld]".into()
         } else {
@@ -1416,7 +1435,8 @@ pub(crate) fn run_captured(
         },
         timed_out,
         duration_ms: started.elapsed().as_millis() as u64,
-    })
+    };
+    Ok((output, exact))
 }
 
 // The child is its own group leader, so -pid addresses the whole group.
@@ -1900,7 +1920,7 @@ impl Runner for MockRunner {
         interruptible: bool,
     ) -> PrivateOutput {
         self.private_inputs.push(input.to_vec());
-        PrivateOutput(self.execute(spec, interruptible))
+        PrivateOutput(self.execute(spec, interruptible), true)
     }
 
     fn spawn_piped_unchecked(
