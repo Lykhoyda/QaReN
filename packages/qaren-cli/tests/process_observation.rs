@@ -130,6 +130,23 @@ fn live_self_process_yields_only_path_and_birth_or_unknown_on_unsupported_hosts(
 }
 
 #[cfg(target_os = "macos")]
+fn exited(pid: u32) -> (i32, serde_json::Value) {
+    (4, serde_json::json!({"v":1,"pid":pid,"status":"exited"}))
+}
+
+// Leaves the child unreaped. With `WNOHANG` it answers at once; without it, it returns when the child is a zombie.
+#[cfg(target_os = "macos")]
+fn is_zombie(pid: u32, options: i32) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOWAIT | options;
+    assert_eq!(
+        unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) },
+        0
+    );
+    info.si_pid == pid as i32
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn an_ended_process_is_named_exited_whether_reaped_or_a_zombie() {
     use std::process::Stdio;
@@ -143,18 +160,11 @@ fn an_ended_process_is_named_exited_whether_reaped_or_a_zombie() {
             .spawn()
             .unwrap()
     };
-    let exited = |pid: u32| (4, serde_json::json!({"v":1,"pid":pid,"status":"exited"}));
 
-    // Not yet waited for: the ended child stays in the process table as a zombie.
     let mut zombie = spawn();
     let pid = zombie.id();
-    let started = std::time::Instant::now();
-    let mut answer = probe(&[&pid.to_string(), "--argv"]);
-    while answer.0 == 0 && started.elapsed() < std::time::Duration::from_secs(5) {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        answer = probe(&[&pid.to_string(), "--argv"]);
-    }
-    assert_eq!(answer, exited(pid));
+    assert!(is_zombie(pid, 0));
+    assert_eq!(probe(&[&pid.to_string(), "--argv"]), exited(pid));
     assert!(zombie.wait().unwrap().success());
 
     let mut reaped = spawn();
@@ -165,5 +175,82 @@ fn an_ended_process_is_named_exited_whether_reaped_or_a_zombie() {
         request.extend(args.iter().map(|arg| arg.to_string()));
         let request: Vec<&str> = request.iter().map(String::as_str).collect();
         assert_eq!(probe(&request), exited(pid));
+    }
+}
+
+// The iOS admission check refuses on `unknown`, so a build's compiler caught while it was ending could refuse a run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_process_that_is_ending_but_not_yet_a_zombie_is_named_exited() {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
+
+    // XNU's EREDRIVEOPEN: another program was given the same new terminal, so open again. It is meant to stay inside
+    // the kernel but reaches the caller when many programs open terminals at once.
+    const OPEN_AGAIN: i32 = -6;
+    let open = |path: &str| loop {
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(path);
+        match opened {
+            Err(error) if error.raw_os_error() == Some(OPEN_AGAIN) => continue,
+            opened => break opened.unwrap(),
+        }
+    };
+    // While the kernel closes an ending process's files, it waits 0.6 s for each terminal whose output nobody has
+    // read. Ten hold the child for up to 6 s; closing the reading ends lets it finish at once.
+    let (readers, terminals): (Vec<_>, Vec<_>) = (0..10)
+        .map(|_| {
+            let reader = open("/dev/ptmx");
+            let name = unsafe {
+                assert_eq!(libc::grantpt(reader.as_raw_fd()), 0);
+                assert_eq!(libc::unlockpt(reader.as_raw_fd()), 0);
+                std::ffi::CStr::from_ptr(libc::ptsname(reader.as_raw_fd()))
+            };
+            let mut terminal = open(name.to_str().unwrap());
+            terminal.write_all(b"unread").unwrap();
+            (reader, terminal)
+        })
+        .unzip();
+    let inherited: Vec<i32> = terminals.iter().map(AsRawFd::as_raw_fd).collect();
+    let mut command = Command::new("/usr/bin/true");
+    // Only this child may keep them open: a copy in another test's child would end the hold early.
+    unsafe {
+        command.pre_exec(move || {
+            for fd in &inherited {
+                if libc::fcntl(*fd, libc::F_SETFD, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    drop(terminals);
+    let pid = child.id();
+    let listed_as_live = || unsafe {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) > 0
+    };
+    while listed_as_live() {
+        std::thread::yield_now();
+    }
+
+    let id = pid.to_string();
+    let answers = [
+        probe(&[&id]),
+        probe(&[&id, "--argv"]),
+        probe(&[&id, "--inspect-ios-paths"]),
+    ];
+    let still_ending = !is_zombie(pid, libc::WNOHANG);
+    drop(readers);
+    assert!(child.wait().unwrap().success());
+    assert!(still_ending, "the child became a zombie before the answers");
+    for answer in answers {
+        assert_eq!(answer, exited(pid));
     }
 }
