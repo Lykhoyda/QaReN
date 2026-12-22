@@ -5598,8 +5598,6 @@ test('an app without Response cannot fail a fetch, but can still delay one', asy
   assert.equal((await session.settle())?.cleanup, 'cleared');
 });
 
-// ---------------------------------------------------------------- walker
-
 // ---------------------------------------------------------------- late failures
 // Intent for this section: `Fail the next POST request to "/save" with status 500 after 10 seconds` holds the
 // request, never sends it, and fails it once when it is due, so a pending save can fail after Back.
@@ -5691,6 +5689,12 @@ function save(app: Clocked, transport: (typeof TRANSPORTS)[number]) {
     })();`);
 }
 const seen = (app: Clocked) => app.read('__seen');
+function held(transport: (typeof TRANSPORTS)[number], afterMs = 10_000) {
+  const app = clocked(transport.prepare);
+  arm(app, lateRule({ ...LATE_500, afterMs }));
+  save(app, transport);
+  return app;
+}
 
 for (const transport of TRANSPORTS) {
   test(`a late failure on ${transport.name} ends the save once, when due, past several leases, and never sends it`, async () => {
@@ -5720,79 +5724,48 @@ for (const transport of TRANSPORTS) {
     }
   });
 
-  test(`a save on ${transport.name} the app aborts while its late failure waits ends as aborted only, and is no unfinished wait`, async () => {
-    const app = clocked(transport.prepare);
-    arm(app, lateRule(LATE_500));
-    save(app, transport);
-    await app.pass(3_000);
-    app.run('__stop.abort()');
-    await app.pass(0);
-    assert.deepEqual(seen(app), transport.aborted);
-    assert.deepEqual(app.read(finishExpression('run-1')), {
-      state: 'ok',
-      counts: [{ key: 'a:1', matched: 1, remaining: 0 }],
+  for (const [end, act, owner, unavailable] of [
+    ['the app aborts it', '__stop.abort()', 'run-1'],
+    ['the walk ends', '', 'run-1', { key: 'a:1', reason: 'pending-at-finish' }],
+    ['another run takes the app over', installExpression('run-2', ['lateFailure']), 'run-2'],
+  ] as const) {
+    test(`a late failure held on ${transport.name} when ${end} ends as an abort, unsent, and is reported only if the walk cut it short`, async () => {
+      const app = held(transport);
+      await app.pass(3_000);
+      app.run(act);
+      await app.pass(0);
+      assert.deepEqual(seen(app), act ? transport.aborted : []);
+      const reply = app.read(finishExpression(owner));
+      assert.deepEqual(reply, {
+        state: 'ok',
+        counts: owner === 'run-1' ? [{ key: 'a:1', matched: 1, remaining: 0 }] : [],
+        ...(unavailable ? { unavailable } : {}),
+      });
+      assert.deepEqual(app.read(finishExpression(owner)), reply);
+      await app.pass(60_000);
+      assert.deepEqual(seen(app), transport.aborted);
+      assert.deepEqual(app.read('__sent'), []);
+      assert.equal(app.waiting(), 0);
     });
-    await app.pass(60_000);
-    assert.deepEqual(seen(app), transport.aborted);
-    assert.deepEqual(app.read('__sent'), []);
-  });
-
-  test(`a walk that ends while a late failure on ${transport.name} waits cancels it locally and says so in every answer`, async () => {
-    const app = clocked(transport.prepare);
-    arm(app, lateRule(LATE_500));
-    save(app, transport);
-    await app.pass(3_000);
-    const reply = app.read(finishExpression('run-1'));
-    assert.deepEqual(reply, {
-      state: 'ok',
-      counts: [{ key: 'a:1', matched: 1, remaining: 0 }],
-      unavailable: { key: 'a:1', reason: 'pending-at-finish' },
-    });
-    assert.deepEqual(app.read(finishExpression('run-1')), reply);
-    await app.pass(60_000);
-    assert.deepEqual(seen(app), transport.aborted);
-    assert.deepEqual(app.read('__sent'), []);
-    assert.equal(app.waiting(), 0);
-  });
-
-  test(`another run taking the app over cancels a late failure waiting on ${transport.name}, and inherits none of it`, async () => {
-    const app = clocked(transport.prepare);
-    arm(app, lateRule(LATE_500));
-    save(app, transport);
-    await app.pass(3_000);
-    app.run(installExpression('run-2', ['lateFailure']));
-    await app.pass(5_000);
-    assert.deepEqual(seen(app), transport.aborted);
-    assert.deepEqual(app.read(finishExpression('run-2')), { state: 'ok', counts: [] });
-    assert.deepEqual(app.read('__sent'), []);
-  });
+  }
 
   test(`a late failure on ${transport.name} whose lease ran out is cancelled, not sent or failed, and reported as a lapse`, async () => {
-    for (const blocked of [false, true]) {
-      const app = clocked(transport.prepare);
-      arm(app, lateRule(LATE_500));
-      save(app, transport);
-      await app.pass(blocked ? 11_000 : REQUEST_FAULT_LEASE_MS, blocked);
-      assert.deepEqual(seen(app), transport.aborted, `blocked ${blocked}`);
-      assert.deepEqual(renewed(app), {
-        state: 'ok',
-        counts: [{ key: 'a:1', matched: 1, remaining: 0 }],
-        lapsed: true,
-      });
+    for (const first of ['timer', 'blocked timer', 'renewal']) {
+      const app = held(transport);
+      if (first === 'renewal') app.clock.now += REQUEST_FAULT_LEASE_MS;
+      else await app.pass(first === 'timer' ? REQUEST_FAULT_LEASE_MS : 11_000, first !== 'timer');
+      assert.deepEqual(seen(app), first === 'renewal' ? [] : transport.aborted, first);
+      const reply = renewed(app);
+      assert.deepEqual(
+        [reply.lapsed, reply.counts],
+        [true, [{ key: 'a:1', matched: 1, remaining: 0 }]],
+      );
+      await app.pass(20_000);
+      assert.deepEqual(seen(app), transport.aborted, first);
       assert.deepEqual(app.read('__sent'), []);
     }
   });
 }
-
-test('a renewal that comes after the lease ran out does not bring a waiting late failure back', async () => {
-  const app = clocked();
-  arm(app, lateRule(LATE_500));
-  save(app, XHR);
-  app.clock.now += REQUEST_FAULT_LEASE_MS;
-  assert.equal(renewed(app).lapsed, true);
-  await app.pass(20_000);
-  assert.deepEqual(seen(app), XHR.aborted);
-});
 
 test('an XMLHttpRequest’s own timeout wins over a late failure at the same moment or after a blocked loop', async () => {
   for (const [limit, blocked, outcome] of [
@@ -5811,9 +5784,7 @@ test('an XMLHttpRequest’s own timeout wins over a late failure at the same mom
 });
 
 test('an XMLHttpRequest reused after an abort keeps its new request untouched by the old late failure', async () => {
-  const app = clocked();
-  arm(app, lateRule(LATE_500));
-  save(app, XHR);
+  const app = held(XHR);
   await app.pass(3_000);
   app.network.latency = 7_200;
   app.run(`__stop.abort(); __stop.open('POST', '${SAVE}?again'); __stop.send('y');`);
@@ -5823,9 +5794,7 @@ test('an XMLHttpRequest reused after an abort keeps its new request untouched by
 });
 
 test('an app that reopens its XMLHttpRequest while a late status arrives gets no more of that status', async () => {
-  const app = clocked();
-  arm(app, lateRule({ ...LATE_500, afterMs: 1_000 }));
-  save(app, XHR);
+  const app = held(XHR, 1_000);
   app.run(`(function (receive) {
     __stop.__didReceiveResponse = function () {
       receive.apply(this, arguments);
@@ -5926,9 +5895,7 @@ test('a late failure the app cannot be given ends the save locally and is named 
     assert.deepEqual(app.read(finishExpression('run-1')), expected, label);
     assert.deepEqual(app.read('__sent'), []);
   }
-  const app = clocked();
-  arm(app, lateRule({ ...LATE_500, afterMs: 1_000 }));
-  save(app, TRANSPORTS[0]);
+  const app = held(TRANSPORTS[0], 1_000);
   app.run(`globalThis.Response = function () { throw new TypeError('no Response'); };`);
   await app.pass(1_000);
   assert.deepEqual(seen(app), ['TypeError: no Response']);
@@ -5970,16 +5937,44 @@ test('a walk that ends before its late failure is due refuses an apparent pass, 
   assert.equal(refuseOnRequestFaultStop(failed, session.stopped, 'lease-1'), failed);
 });
 
+test('a late failure lost with the app while held stops the walk, and one the app got first still passes', async () => {
+  for (const scope of ['next', 'every'] as const)
+    for (const loss of ['restart', 'takeover'])
+      for (const read of ['renewal', 'arm', 'final read'])
+        for (const code of ['REQUEST_FAULT_UNAVAILABLE', undefined]) {
+          let app = clocked();
+          const { ticks, timers } = manualTimers();
+          const session = new RequestFaultSession((sent) => app.evaluate(sent), 'run-1', timers);
+          await session.arm('qa:3', 3, { ...failNext, scope, action: LATE_500 });
+          save(app, XHR);
+          for (const ms of code ? [7_000] : [7_000, 3_000]) {
+            await app.pass(ms);
+            ticks[0]();
+            await turn();
+          }
+          if (loss === 'restart') app = clocked();
+          else app.run(installExpression('run-2'));
+          if (read === 'renewal') ticks[0]();
+          if (read === 'arm') await session.arm('qa:5', 5, failNext).catch(() => {});
+          await session.settle();
+          assert.equal(session.stopped?.code, code, `${scope} ${loss} ${read} ${code}`);
+          if (code) assert.match(session.stopped!.message, /line 3 was held/);
+          for (const end of code ? [passed, failed] : [])
+            assert.equal(refuseOnRequestFaultStop(end, session.stopped, 'l').verdict, 'REFUSED');
+        }
+});
+
 test('a late failure whose end the app never confirmed in words QaReN knows is not claimed as a pass', async () => {
-  for (const unavailable of [
+  for (const extra of [
     undefined,
-    { key: 'other:9', reason: 'missing-hook' },
-    { key: 'qa:3', reason: 'private-text' },
-    { key: 'qa:3', reason: 'missing-hook', body: 'private-text' },
+    { unavailable: { key: 'other:9', reason: 'missing-hook' } },
+    { unavailable: { key: 'qa:3', reason: 'private-text' } },
+    { unavailable: { key: 'qa:3', reason: 'missing-hook', body: 'private-text' } },
+    { waiting: 'private-text' },
   ]) {
     const app = clocked();
-    const end = unavailable
-      ? { value: { state: 'ok', counts: [{ key: 'qa:3', matched: 1, remaining: 0 }], unavailable } }
+    const end = extra
+      ? { value: { state: 'ok', counts: [{ key: 'qa:3', matched: 1, remaining: 0 }], ...extra } }
       : { error: 'socket closed' };
     const session = lateSession(async (expression) => {
       if (expression.includes('S.finish(')) return end;
@@ -6030,6 +6025,8 @@ test('a late failure the app could not be given stops the walk, and an earlier k
     assert.equal(refused.code, code);
   }
 });
+
+// ---------------------------------------------------------------- walker
 
 test('the walker arms a fault step, records it value-free, and walks on', async () => {
   const blocks = parsePlan('1. Fail the next POST request to "/save" with status 503').blocks!;

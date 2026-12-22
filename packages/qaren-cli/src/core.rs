@@ -400,7 +400,7 @@ pub struct RequestFaultSummary {
     // Times the rules were set again after the app's JavaScript restarted during the walk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rearmed: Option<u32>,
-    // The app's lease ran out while a rule could still shape a request, so a total of 0 does not show that the
+    // The app's lease ran out with a rule unspent or a late failure held, so a total of 0 does not show that the
     // rule's URL text matched nothing: a matching request may have gone out unshaped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lease_expired: bool,

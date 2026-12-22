@@ -133,7 +133,7 @@ pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
     "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal as a field that is not plain data, such as a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
 // The causes of a late failure the app could not carry out: the part of the core's reason that names each
 // (request-faults.ts), and its advice. They share REQUEST_FAULT_UNAVAILABLE with a build that has no debugger.
-pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 3] = [
+pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 4] = [
     (
         "request hooks cannot hold the late failure",
         "reload the development app, then run the plan again; request hooks from an earlier QaReN run, or a change the app made to its own, are still in place, and a reload clears them",
@@ -141,6 +141,10 @@ pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 3] = [
     (
         "still waiting",
         "add a step after the failure that waits for what the app then shows, such as Wait for \"Could not save\" to appear, so the walk does not end first; if the plan already waits, keep the app's debugger connection open until the walk ends, then re-run",
+    ),
+    (
+        "was held, so QaReN cannot tell",
+        "keep the app from reloading while the failure is held: save no source file, start no other run on that simulator, and check the app's log for a crash; then re-run",
     ),
     (
         "could not be given the late failure",
@@ -1723,6 +1727,7 @@ mod request_fault_next_action_tests {
         for (reason, advice) in [
             ("the app's current request hooks cannot hold the late failure from line 3; reload the development app before a new run", "reload the development app"),
             ("the walk ended while the late failure from line 3 was still waiting, so the app never got it", "Wait for"),
+            ("the app's JavaScript restarted, or another run took the app over, while the late failure from line 3 was held, so QaReN cannot tell whether the app got it", "from reloading"),
             ("a request could not be given the late failure from line 3: its answer could not be made", "standard fetch"),
             ("the app did not accept the rule", "--installed-app"),
         ] {

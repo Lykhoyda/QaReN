@@ -19,7 +19,7 @@ const INSTALL = `function (owner, needs) {
   // Decided before anything changes, so a refused install leaves an earlier run its hooks and held requests.
   if (S && S.v === 1 && !needs.every(function (need) { return able(need, false); })) return { state: 'unsupported' };
   if (!S || S.v !== 1) {
-    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, unknownWhy: null, unavailable: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {}, caps: {} };
+    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, unknownWhy: null, unavailable: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
     G.${REQUEST_FAULT_GLOBAL} = S;
     fresh = true;
   }
@@ -30,6 +30,7 @@ const INSTALL = `function (owner, needs) {
       try { pending[i].release(); } catch (e) {}
     }
   }
+  S.caps = S.caps || {};
   // Whether the hooks now in place can do what a rule needs. A hook an earlier QaReN left in the app stays there
   // and would fail a late request at once, so only the hook itself, marked where it was made, counts. all: a
   // transport without a hook of ours fails too; before an install it does not, as the install then hooks it.
@@ -656,7 +657,6 @@ const INSTALL = `function (owner, needs) {
     S.orig.fetch = inner;
     S.wrap.fetch = wrapper;
     G.fetch = wrapper;
-    S.caps = S.caps || {};
     S.caps.fetch = { hook: wrapper, lateFailure: true };
   }
   function wrapXhr() {
@@ -860,7 +860,6 @@ const INSTALL = `function (owner, needs) {
     S.wrap.send = sendWrapper;
     P.open = openWrapper;
     P.send = sendWrapper;
-    S.caps = S.caps || {};
     S.caps.send = { hook: sendWrapper, lateFailure: true };
   }
   if (S.owner !== owner) {
@@ -902,6 +901,7 @@ const INSTALL = `function (owner, needs) {
     if (S.unknownFetch) out.unknownFetch = S.unknownFetch.slice();
     if (S.unknownFetch && S.unknownWhy === 'options') out.unknownWhy = 'options';
     if (S.unavailable) out.unavailable = S.unavailable;
+    else if (waiting()) out.waiting = waiting().key;
     return out;
   }
   function appRule(rule) {

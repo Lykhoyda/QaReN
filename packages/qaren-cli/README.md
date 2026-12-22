@@ -1084,10 +1084,11 @@ left. A `fetch` built over `XMLHttpRequest` is
 shaped once. Rules only shape while the run renews them (every 2 seconds,
 holding for 8), so a run that ends without reaching the app stops shaping on
 its own within 8 seconds. When a renewal, a later fault step or the walk's last
-read finds those 8 seconds ran out while a rule could still shape a request,
-the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
+read finds those 8 seconds ran out while a rule could still shape a request, or
+while a request a `Fail` line with `after` took was still held, the walk stops with `REQUEST_FAULT_LAPSED` (exit 4), and the same refusal
 replaces a pass or fail verdict, or a fault step's `REQUEST_FAULT_UNAVAILABLE`,
-since any request the app made in that gap went out without its fault. The app
+since any request the app made in that gap went out without its fault, or the held
+request never got its failure. The app
 shapes nothing more after the lapse, so each total the app confirmed then stays
 exact, even when a later read gets no answer; a total already unknown after an
 earlier restart stays unknown. Because a save made in the gap may have reached
@@ -1144,9 +1145,22 @@ step that waits for what the app shows after the failure:
 4. Wait for "Could not save your address" to appear
 ```
 
+A Wait for quoted text lasts at most 15 seconds from its own start, while a hold can
+last 60. Keep the hold short enough to end inside that Wait; otherwise the Wait fails
+and reads as a failure of the app while QaReN still holds the request.
+
 The walk refuses `REQUEST_FAULT_UNAVAILABLE` rather than pass when such a request
 is still held at its end, or when the last read of the rules gets no answer it can
-trust. A step that already failed keeps its verdict. The same refusal stops the walk
+trust. A step that already failed keeps its verdict. When the walk ends early, or the
+8 seconds above run out, the app sees a held request end as an abort: not the planned
+failure, and still not sent.
+
+If the app's JavaScript restarts, or another run takes the app over, after QaReN last
+saw the request held, the same refusal replaces a pass or fail verdict, since the app
+may never have got the failure. A failure QaReN saw delivered before that still counts.
+The renewals look every 2 seconds, so a restart right after the failure can refuse too.
+
+The same refusal stops the walk
 when an earlier QaReN run left request hooks in the app that cannot hold a request
 this way (reload the app), or when the app's `XMLHttpRequest` cannot take the
 answer; the app then gets a network error and the request is still not sent.

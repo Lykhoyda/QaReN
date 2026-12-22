@@ -5894,7 +5894,7 @@ async function walkBlockScoped(
       const outcome = drawNotProven();
       if (outcome) return outcome;
     }
-    // Request faults that stopped (a count the app lost, rules that lapsed in it, or a matched request through a
+    // Request faults that stopped (a lost count or late failure, rules that lapsed, or a matched request through a
     // fetch wrapper whose delegate is unknown or with options React Native's fetch would read again) stop the walk
     // before its next step.
     try {

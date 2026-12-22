@@ -147,7 +147,7 @@ export interface RequestFaultSummary {
   cleanup: RequestFaultCleanup;
   // Times the rules were set again after the app's JavaScript restarted during the walk.
   rearmed?: number;
-  // The app found its lease had run out while a rule could still shape a request, so a total of 0 does not
+  // The app found its lease had run out with a rule unspent or a late failure held, so a total of 0 does not
   // show that the rule's URL text matched nothing: a matching request may have gone out unshaped.
   leaseExpired?: true;
 }
@@ -205,23 +205,24 @@ interface AppCount {
   remaining: number | null;
 }
 
-// Why the app could not carry a late failure out, by the reason it answers with. The CLI picks its advice by
+// Why a late failure was not carried out, or cannot be shown to have been, by reason. The CLI picks its advice by
 // these words (failure.rs), and the rule is named by its plan line.
 const UNAVAILABLE = {
   'unsupported-wrapper': (which: string) =>
     `the app's current request hooks cannot hold the late failure from ${which}; reload the development app before a new run`,
   'pending-at-finish': (which: string) =>
     `the walk ended while the late failure from ${which} was still waiting, so the app never got it`,
+  'unanswered-finish': (which: string) =>
+    `the app gave no answer to the walk's final read, so QaReN cannot tell whether the late failure from ${which} was still waiting`,
   'missing-hook': (which: string) =>
     `a request could not be given the late failure from ${which}: its XMLHttpRequest lacks a completion hook of React Native's; the request ended in the app, unsent`,
   'response-failed': (which: string) =>
     `a request could not be given the late failure from ${which}: its answer could not be made; the request ended in the app, unsent`,
+  'lost-while-held': (which: string) =>
+    `the app's JavaScript restarted, or another run took the app over, while the late failure from ${which} was held, so QaReN cannot tell whether the app got it`,
 } as const;
 type UnavailableReason = keyof typeof UNAVAILABLE;
-interface AppUnavailable {
-  key: string;
-  reason: UnavailableReason;
-}
+type AppUnavailable = { key: string; reason: UnavailableReason };
 
 type AppReply =
   | {
@@ -270,7 +271,7 @@ export class RequestFaultCountUnknown extends RequestFaultUnavailable {
   override readonly code: string = 'REQUEST_FAULT_COUNT_UNKNOWN';
 }
 
-// The app found its lease had run out while a rule could still shape a request: the run did not renew the
+// The app found its lease had run out with a rule unspent or a late failure held: the run did not renew the
 // rules within REQUEST_FAULT_LEASE_MS, so a request made in that gap may have gone out without its fault and
 // no step after it tested what the plan says. The walk stops; the app's counts stay exact.
 export class RequestFaultLapsed extends RequestFaultUnavailable {
@@ -298,10 +299,10 @@ export class RequestFaultFetchUnknown extends RequestFaultUnavailable {
 // and was never sent. Its code is the general one; the message names the cause.
 export class RequestFaultActionUnavailable extends RequestFaultUnavailable {
   constructor(
-    message: string,
+    which: string,
     readonly reason: UnavailableReason,
   ) {
-    super(message);
+    super(UNAVAILABLE[reason](which));
   }
 }
 
@@ -312,8 +313,8 @@ export type RequestFaultStop =
   | RequestFaultFetchUnknown;
 
 // A PASS or FAIL reached after the walk's request faults stopped (a "next" rule's count became unknown, the
-// rules lapsed in the app, or a matched request went out unshaped because QaReN cannot know how the app's fetch
-// sends it) is not recorded; the walk ends refused, keeping its steps and request fault
+// rules lapsed in the app, a late failure could not be carried out, or a matched request went out unshaped because
+// QaReN cannot know how the app's fetch sends it) is not recorded; the walk ends refused, keeping its steps and fault
 // summary. A failed step keeps only where the walk stopped: its judgment, cause and suggested plan edit go,
 // because the stop, not the plan, ended the walk, so the plan is not marked broken and the advice is the
 // refusal's own. A generic fault step refusal (the app could not be reached to set a rule) gives way to the
@@ -328,7 +329,7 @@ export function refuseOnRequestFaultStop(
   if (payload.verdict === 'REFUSED' && payload.code !== 'REQUEST_FAULT_UNAVAILABLE') return payload;
   if (
     lost instanceof RequestFaultActionUnavailable &&
-    lost.reason === 'pending-at-finish' &&
+    lost.reason.endsWith('-finish') &&
     payload.verdict !== 'PASS'
   )
     return payload;
@@ -371,7 +372,7 @@ export class RequestFaultSession {
   // The rules whose count the app lost, or whose request went out unshaped because QaReN cannot know how the
   // app's fetch sends it; the summary leaves their totals out.
   private readonly uncertain = new Set<string>();
-  // Set once the app reported its lease ran out while a rule could still shape a request, whichever stop
+  // Set once the app reported its lease ran out with a rule unspent or a late failure held, whichever stop
   // came first: a total of 0 then does not show that a rule's URL text matched nothing.
   private expired = false;
   // The rules whose count a lapsed app confirmed. A lapsed app shapes and counts nothing more until the end,
@@ -379,6 +380,8 @@ export class RequestFaultSession {
   private readonly frozen = new Set<string>();
   // The rule last sent to the app, which may hold it although its answer was lost.
   private arming?: Pick<Armed, 'key' | 'line'>;
+  // The rule whose late failure the app still held at its last answer; a restart after it loses that failure.
+  private held?: string;
 
   constructor(
     private readonly evaluate: FaultEvaluate,
@@ -390,7 +393,7 @@ export class RequestFaultSession {
     return this.rules.size > 0;
   }
 
-  // Set once the app lost an unspent "next" rule, its rules lapsed, or a matched request went out unshaped
+  // Set once a "next" rule's count or a late failure was lost, the rules lapsed, or a request went out unshaped
   // because QaReN cannot know how the app's fetch sends it; the walk stops with it.
   get stopped(): RequestFaultStop | undefined {
     return this.stopReason;
@@ -482,13 +485,7 @@ export class RequestFaultSession {
       }
       const answered = !retried && reply.state !== 'unreachable';
       const late = [...this.rules.values()].find((rule) => isLate(rule.fault));
-      if (!answered && late)
-        this.stop(
-          new RequestFaultActionUnavailable(
-            `the app gave no answer to the walk's final read, so QaReN cannot tell whether the late failure from line ${late.line} was still waiting`,
-            'pending-at-finish',
-          ),
-        );
+      if (!answered && late) this.stopLate(late.key, 'unanswered-finish');
       if (this.lose(live, answered ? 'restarted' : 'unanswered')) this.lostBy ??= 'end';
       return this.summary(answered ? 'reloaded' : 'lapsed');
     });
@@ -542,10 +539,7 @@ export class RequestFaultSession {
         }
       | undefined;
     if (caps?.state === 'unsupported')
-      throw new RequestFaultActionUnavailable(
-        UNAVAILABLE['unsupported-wrapper']('this plan'),
-        'unsupported-wrapper',
-      );
+      throw new RequestFaultActionUnavailable('this plan', 'unsupported-wrapper');
     if (!caps || caps.state !== 'ok')
       throw new RequestFaultUnavailable("the app's JavaScript did not accept the request hook");
     // A fresh runtime holds none of the session's rules, whatever this install goes on to refuse, so the
@@ -592,6 +586,7 @@ export class RequestFaultSession {
   // answered without the rule, which shows the count is gone but not why. unanswered: the final read got no
   // answer it could trust.
   private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
+    if (cause === 'restarted' && this.held) this.stopLate(this.held, 'lost-while-held');
     const lost = gone.filter((rule) => !this.frozen.has(rule.key));
     for (const rule of lost) this.uncertain.add(rule.key);
     const finite = lost.filter((one) => one.remaining !== null);
@@ -614,6 +609,11 @@ export class RequestFaultSession {
       this.stopReason = reason;
   }
 
+  private stopLate(key: string, reason: UnavailableReason): void {
+    const line = this.rules.get(key)?.line ?? this.arming?.line;
+    this.stop(new RequestFaultActionUnavailable(`line ${line}`, reason));
+  }
+
   // Records a request the app let go out unshaped because QaReN cannot know how the app's fetch sends it, then
   // any lapse.
   private stopOn(reply: AppReply): boolean {
@@ -633,9 +633,7 @@ export class RequestFaultSession {
     }
     this.lapse(reply);
     if (reply.state === 'ok' && reply.unavailable !== undefined) {
-      const { key, reason } = reply.unavailable;
-      const line = this.rules.get(key)?.line ?? this.arming?.line;
-      this.stop(new RequestFaultActionUnavailable(UNAVAILABLE[reason](`line ${line}`), reason));
+      this.stopLate(reply.unavailable.key, reply.unavailable.reason);
       this.stopRenew?.();
       this.stopRenew = undefined;
     }
@@ -740,15 +738,20 @@ export class RequestFaultSession {
     if (value?.state === 'lost' && typeof value.key === 'string')
       return { state: 'lost', key: value.key };
     if (value?.state !== 'ok') return { state: 'unreachable', reason: 'the app gave no answer' };
-    const { added, lapsed, unknownFetch, unknownWhy, unavailable } = value as {
+    const { added, lapsed, unknownFetch, unknownWhy, unavailable, waiting } = value as {
       added?: unknown;
       lapsed?: unknown;
       unknownFetch?: unknown;
       unknownWhy?: unknown;
       unavailable?: unknown;
+      waiting?: unknown;
     };
-    if (unavailable !== undefined && !this.isUnavailable(unavailable))
+    if (
+      (unavailable !== undefined && !this.isUnavailable(unavailable)) ||
+      (waiting !== undefined && !this.isRule(waiting))
+    )
       return { state: 'unreachable', reason: 'the app gave an answer QaReN cannot trust' };
+    this.held = waiting;
     return {
       state: 'ok',
       counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
@@ -766,12 +769,11 @@ export class RequestFaultSession {
     if (typeof value !== 'object' || value === null || Object.keys(value).length !== 2)
       return false;
     const { key, reason } = value as { key?: unknown; reason?: unknown };
-    return (
-      typeof key === 'string' &&
-      (this.rules.has(key) || this.arming?.key === key) &&
-      typeof reason === 'string' &&
-      Object.hasOwn(UNAVAILABLE, reason)
-    );
+    return this.isRule(key) && typeof reason === 'string' && Object.hasOwn(UNAVAILABLE, reason);
+  }
+
+  private isRule(key: unknown): key is string {
+    return typeof key === 'string' && (this.rules.has(key) || this.arming?.key === key);
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {

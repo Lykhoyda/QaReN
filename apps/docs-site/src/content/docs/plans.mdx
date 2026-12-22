@@ -122,7 +122,8 @@ refusal codes, see the
 A request step shapes requests the app starts after it: `Fail` ends `with status 503` (400 to 599)
 or `with a network error`, `Delay` ends `by 4 seconds` (up to 60). Add `after 10 seconds` to a `Fail`
 line to hold the request first, so the plan can leave the screen while a save is pending and then
-wait for its failure; `Delay` sends the request instead. It runs on an iOS simulator
+wait for its failure; `Delay` sends the request instead. A quoted `Wait` lasts at most 15 seconds, so
+keep the hold short enough to end inside it. The step runs on an iOS simulator
 against a development build, and a block holding it is not saved. When the app retries a failed
 request, fail one more than it retries: `Fail the next 2 POST requests to "/items" with a network error`
 beats one retry, while failing only the next request can pass without showing the failure. For the full grammar, its
