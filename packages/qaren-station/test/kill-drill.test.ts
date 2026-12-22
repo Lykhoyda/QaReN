@@ -76,7 +76,8 @@ test('killed before the run id was saved', async (t) => {
   mac.behave(12, { hold: 'build' });
   mac.label(12, head('a'));
   mac.start();
-  await mac.untilEvent('start 12');
+  // Not `start`: the stand-in says that before it writes run.json, which names the run.
+  await mac.untilEvent('build 12');
   await mac.killBoth();
   await oneReportAfterRestart(mac);
   assert.equal(mac.jobs(12)[0]!.attempts[0]!.runId, 'check-20261219T000001Z');
