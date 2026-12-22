@@ -1,4 +1,5 @@
 // Within an attach deadline, connect-time reads wait on the runtime's answer until that deadline, not a fixed 5 s.
+import '../../helpers/no-adb.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
