@@ -143,9 +143,7 @@ test('a qaren row names exactly its own version and platform, so no tarball stan
   for (const [platform, name] of cases) {
     assert.throws(
       () => checkQarenTarballs({ version: dev, qarenTarballs: { [platform]: `/x/${name}` } }),
-      new RegExp(
-        `--qaren-${platform} must name qaren-${dev.replace(/\./g, '\\.')}-${platform}\\.tar\\.gz, not `,
-      ),
+      { message: `--qaren-${platform} must name qaren-${dev}-${platform}.tar.gz, not ${name}` },
       `${platform} <- ${name}`,
     );
   }
