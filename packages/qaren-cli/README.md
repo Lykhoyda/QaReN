@@ -8022,7 +8022,15 @@ The shared [candidate comparison](src/candidate.rs) rechecks the commit,
 lockfile hash and worktree fingerprint. The fingerprint hashes normalized
 NUL-delimited Git status records plus affected file contents, symlink targets,
 absence and executable permission bits, so editing an already-dirty file is
-still detected. Repository-root `.qaren/` state is excluded, as are the selected
+still detected. A changed or untracked file over 256 MiB is compared by its size
+and modification time instead of its content, so a disk image or recording left
+in the checkout does not hold up the start; a rewrite that keeps both is not
+detected. QaReN names the largest such file on stderr before it borrows the device, and in
+the `CANDIDATE_DRIFTED` detail. Move it out of the checkout, or ignore it in Git
+when it is untracked, unless the app uses it. A file of that size among the
+[native inputs](#native-fingerprint-build-selection), such as under `assets/`, is
+still read in full for the build decision of a run without `--installed-app`,
+which is slow; the line at the start says so. Repository-root `.qaren/` state is excluded, as are the selected
 app root's `.qaren/actions` entry itself, such as an untracked main-copy link,
 direct `.yaml` and `.yml` action files under it, direct `.md` files under its
 `.qaren/plans` and `.qaren/playbooks`, and its project profile `.qaren/QA.md`.

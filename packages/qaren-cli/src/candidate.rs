@@ -75,8 +75,44 @@ fn resolve_explicit_worktree(runner: &mut dyn Runner, worktree: &str) -> Result<
     Ok(canonical)
 }
 
+// Above this size a changed file is compared by size and modification time: reading a forgotten 10 GiB disk
+// image whole took about 36 s at every comparison, the first of them before any device work. The limit is
+// generous because a tool that rewrites a file with the same bytes also moves its modification time, and that
+// false drift fails the run.
+const CONTENT_LIMIT: u64 = 256 * 1024 * 1024;
+
+const UNREAD_ADVICE: &str =
+    "move any the app does not use out of the checkout, or add untracked ones to .gitignore";
+
+fn is_over_content_limit(metadata: &std::fs::Metadata) -> bool {
+    metadata.is_file() && metadata.len() > CONTENT_LIMIT
+}
+
+// The changed files the fingerprint does not read, as a phrase for a person. Debug quoting keeps a control
+// character in a file name off the terminal.
+fn unread_files(repo_root: &Path, porcelain: &str) -> Option<String> {
+    let mut unread: Vec<(u64, &str)> = parse_porcelain_z(porcelain)?
+        .into_iter()
+        .filter_map(|entry| {
+            let metadata = std::fs::symlink_metadata(repo_root.join(entry.path)).ok()?;
+            is_over_content_limit(&metadata).then_some((metadata.len(), entry.path))
+        })
+        .collect();
+    unread.sort_unstable_by(|a, b| b.cmp(a));
+    let (bytes, largest) = unread.first()?;
+    let named = format!(
+        "{largest:?} ({:.1} GiB)",
+        *bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+    );
+    Some(match unread.len() - 1 {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    })
+}
+
 pub fn worktree_fingerprint(repo_root: &Path, porcelain: &str) -> Result<String, String> {
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
     let entries = parse_porcelain_z(porcelain).ok_or("invalid git status records")?;
     let mut hasher = Sha256::new();
     hasher.update(porcelain.as_bytes());
@@ -119,6 +155,17 @@ pub fn worktree_fingerprint(repo_root: &Path, porcelain: &str) -> Result<String,
                 .as_os_str()
                 .as_bytes()
                 .to_vec()
+        } else if is_over_content_limit(&metadata) {
+            hasher.update(b"unread");
+            // The status-change time stays out: tagging or syncing a file moves it without touching the
+            // content, which would be false drift.
+            format!(
+                "{} {}.{}",
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec()
+            )
+            .into_bytes()
         } else if metadata.is_file() {
             hasher.update(b"file");
             std::fs::read(&full).map_err(|_| "cannot read dirty candidate file")?
@@ -653,8 +700,15 @@ fn verify_unchanged_inner(
         worktree_fingerprint(&recorded.repo_root, &project_state).map_err(Drifted)?;
     if let Some(fp) = recorded.worktree_fingerprint.as_deref() {
         if fp != fingerprint_now {
+            let unread = unread_files(&recorded.repo_root, &project_state)
+                .map(|files| {
+                    format!(
+                        "; very large files are compared by size and modification time: {files}; {UNREAD_ADVICE}"
+                    )
+                })
+                .unwrap_or_default();
             return Err(Drifted(format!(
-                "worktree contents changed: recorded fingerprint {fp}, now {fingerprint_now}"
+                "worktree contents changed: recorded fingerprint {fp}, now {fingerprint_now}{unread}"
             )));
         }
     }
@@ -812,6 +866,9 @@ pub fn resolve(
     } else {
         project_state
     };
+    if let Some(files) = unread_files(&repo_root, &project_state) {
+        eprintln!("▸ very large changed or untracked files in this checkout: {files}. QaReN looks for changes in them by size and modification time, but a run without --installed-app still reads native inputs, such as files under the app's assets/, in full: that is slow at this size. A change to one during such a run can fail it. To avoid both, {UNREAD_ADVICE}");
+    }
     let fingerprint = worktree_fingerprint(&repo_root, &project_state).map_err(|detail| {
         Failure::new(
             "validate",
