@@ -1282,25 +1282,15 @@ fn push_reverse_outcome(
     } else {
         match liveness {
             Some(PidLiveness::AliveMatching) => {
-                let removed = runner.run(&android::adb_reverse_remove_spec(
+                let mut extra_ms = SLOW_DEVICE_EXTRA_MS;
+                release_reverse(
+                    runner,
                     &adb,
                     srv.server_port,
                     &serial,
                     reverse_port,
-                ));
-                if removed.timed_out {
-                    Outcome::Unresolved("adb reverse --remove timed out".to_string())
-                } else if removed.ok() {
-                    Outcome::Removed
-                } else if listener_not_found(&removed) {
-                    // A missing *device* error is not proof of absence.
-                    Outcome::Absent
-                } else {
-                    Outcome::Unresolved(format!(
-                        "adb reverse --remove tcp:{reverse_port}: {}",
-                        removed.summary()
-                    ))
-                }
+                    &mut extra_ms,
+                )
             }
             // Reverse forwards live on the device keyed to the transport of
             // the run's own adb server; that server proven gone means the
@@ -2512,6 +2502,9 @@ pub(crate) fn release_borrowed_android(
         .collect()
 }
 
+// The guard goes up before the Metro mapping's removal and comes down only once the device answered
+// that removal, since until then an app can still open the port. An unanswered removal leaves the
+// guard up; the next cleanup starts over and removes both.
 fn release_reverse(
     runner: &mut dyn Runner,
     adb: &Path,
@@ -2520,59 +2513,73 @@ fn release_reverse(
     reverse_port: u16,
     extra_ms: &mut u64,
 ) -> Outcome {
-    let (removed, ladder) = run_slow_aware(
-        runner,
-        adb,
-        port,
-        serial,
-        &|scale| {
-            scaled(
-                android::adb_reverse_remove_spec(adb, port, serial, reverse_port),
-                scale,
-            )
-        },
-        extra_ms,
-    );
-    if removed.timed_out {
-        Outcome::Unresolved(format!(
-            "adb reverse --remove tcp:{reverse_port}: {}",
-            step_failure(&removed, &ladder)
-        ))
-    } else if listener_not_found(&removed) {
-        Outcome::Absent
-    } else if !removed.ok() {
-        Outcome::Unresolved(format!(
-            "adb reverse --remove tcp:{reverse_port}: {}",
-            step_failure(&removed, &ladder)
-        ))
-    } else {
-        // A reported removal counts only once the device no longer lists the mapping.
-        let (listed, ladder) = run_slow_aware(
+    let mut step = |spec: CmdSpec| {
+        let (output, ladder) = run_slow_aware(
             runner,
             adb,
             port,
             serial,
-            &|scale| scaled(android::adb_reverse_list_spec(adb, port, serial), scale),
+            &|scale| scaled(spec.clone(), scale),
             extra_ms,
         );
-        if !listed.ok() {
-            Outcome::Unresolved(format!(
-                "adb reverse --list: {}",
-                step_failure(&listed, &ladder)
-            ))
-        } else if android::reverse_listed(&listed.stdout, reverse_port) {
-            Outcome::Unresolved(format!(
-                "adb reverse --remove tcp:{reverse_port} succeeded but the device still lists it"
-            ))
-        } else {
-            Outcome::Removed
-        }
+        let failure = step_failure(&output, &ladder);
+        (output, failure)
+    };
+    let (guarded, failure) = step(android::adb_reverse_guard_spec(
+        adb,
+        port,
+        serial,
+        reverse_port,
+    ));
+    if !guarded.ok() {
+        return Outcome::Unresolved(format!(
+            "adb reverse tcp:{reverse_port} is left in place: its guard, which keeps the adb server running during the removal, could not be added: {failure}"
+        ));
+    }
+    let (removed, failure) = step(android::adb_reverse_remove_spec(
+        adb,
+        port,
+        serial,
+        reverse_port,
+    ));
+    let absent = listener_not_found(&removed);
+    if !removed.ok() && !absent {
+        return Outcome::Unresolved(format!(
+            "adb reverse --remove tcp:{reverse_port}: {failure}"
+        ));
+    }
+    let (unguarded, failure) = step(android::adb_reverse_guard_remove_spec(
+        adb,
+        port,
+        serial,
+        reverse_port,
+    ));
+    if !unguarded.ok() && !listener_not_found(&unguarded) {
+        return Outcome::Unresolved(format!(
+            "adb reverse tcp:{reverse_port} is gone but its guard is not: {failure}"
+        ));
+    }
+    if absent {
+        return Outcome::Absent;
+    }
+    // A reported removal counts only once the device no longer lists the mapping.
+    let (listed, failure) = step(android::adb_reverse_list_spec(adb, port, serial));
+    if !listed.ok() {
+        Outcome::Unresolved(format!("adb reverse --list: {failure}"))
+    } else if android::reverse_listed(&listed.stdout, reverse_port) {
+        Outcome::Unresolved(format!(
+            "adb reported tcp:{reverse_port} and its guard removed but the device still lists one of them"
+        ))
+    } else {
+        Outcome::Removed
     }
 }
 
-// adb's own "listener 'tcp:<port>' not found": the mapping is positively absent.
+// adb's own "listener 'tcp:<port>' not found": the mapping is positively absent. A missing *device*
+// error, or an answer cut by the timeout, is not proof of absence.
 fn listener_not_found(output: &CmdOutput) -> bool {
-    (output.stdout.contains("listener") || output.stderr.contains("listener"))
+    !output.timed_out
+        && (output.stdout.contains("listener") || output.stderr.contains("listener"))
         && (output.stdout.contains("not found") || output.stderr.contains("not found"))
 }
 

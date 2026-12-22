@@ -7121,8 +7121,7 @@ const NO_RUNNER_PROCESS: &str = include_str!("fixtures/android-runner-processes-
 // Teardown's borrowed-emulator release: the Metro reverse, then the core's runner.
 fn script_borrowed_release(mock: &mut MockRunner, runner_running: bool) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(mock);
     if runner_running {
         // Real adb bytes: a trailing blank line when non-empty, a lone newline when empty.
         mock.expect_run(
@@ -15765,8 +15764,7 @@ fn android_phone_failed_readiness_repeat_cleanup_is_clean_and_silent() {
     script_android_launch(&mut mock, 13);
     script_metro_teardown(&mut mock, PHONE, None);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
 
     let receipt = run(&mut mock, &req);
 
@@ -15838,7 +15836,7 @@ fn android_phone_pr_cleanup_keeps_device_proof_when_worktree_removal_fails() {
         script_android_launch(mock, 13);
         script_metro_teardown(mock, PHONE, None);
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-        mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
+        common::script_reverse_removal(mock, CmdOutput::success(""));
         mock.expect_run(
             "reverse --list",
             CmdOutput::success(if external_release {
@@ -15881,12 +15879,7 @@ fn android_phone_pr_cleanup_keeps_device_proof_when_worktree_removal_fails() {
             runner
                 .inner
                 .expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-            runner
-                .inner
-                .expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-            runner
-                .inner
-                .expect_run("reverse --list", CmdOutput::success(""));
+            common::script_reverse_removed(&mut runner.inner);
             runner.inner.expect_run("du -sk", CmdOutput::success("4\n"));
             runner
                 .inner
@@ -15948,8 +15941,7 @@ fn android_check_fails_when_the_launched_app_never_shows_a_process() {
     script_android_reuse_launch(&mut mock, 13);
     script_metro_teardown(&mut mock, EMULATOR, None);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
 
     let receipt = run(&mut mock, &req);
 
@@ -16011,8 +16003,7 @@ fn android_teardown_retries_a_slow_runner_read_and_releases_the_lease() {
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     script_android_walk(&mut mock);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run(
         "activity processes",

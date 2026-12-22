@@ -1198,6 +1198,55 @@ pub fn adb_reverse_remove_spec(
     )
 }
 
+// adb's server ends itself when the device opens a host port that none of its mappings name, and it
+// forgets a mapping before the device closes it. This second mapping to the Metro port, under a name
+// no app opens, keeps the port known while the real mapping is removed.
+fn reverse_guard(metro_port: u16) -> String {
+    format!("localabstract:qaren-reverse-guard-{metro_port}")
+}
+
+pub fn adb_reverse_guard_spec(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    metro_port: u16,
+) -> CmdSpec {
+    adb_client(
+        "adb-reverse-guard",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "reverse",
+            &reverse_guard(metro_port),
+            &format!("tcp:{metro_port}"),
+        ],
+        30,
+    )
+}
+
+pub fn adb_reverse_guard_remove_spec(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    metro_port: u16,
+) -> CmdSpec {
+    adb_client(
+        "adb-reverse-guard-remove",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "reverse",
+            "--remove",
+            &reverse_guard(metro_port),
+        ],
+        30,
+    )
+}
+
 pub fn adb_reverse_list_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec {
     adb_client(
         "adb-reverse-list",
@@ -1208,12 +1257,14 @@ pub fn adb_reverse_list_spec(adb: &Path, server_port: u16, serial: &str) -> CmdS
     )
 }
 
-// `reverse --list` lines are `<transport> tcp:<device> tcp:<host>`; the device side names the mapping.
+// `reverse --list` lines are `<transport> <device> tcp:<host>`; the device side names the mapping,
+// here the Metro mapping or its guard.
 pub fn reverse_listed(stdout: &str, port: u16) -> bool {
-    let device = format!("tcp:{port}");
+    let names = [format!("tcp:{port}"), reverse_guard(port)];
     stdout
         .lines()
-        .any(|line| line.split_whitespace().nth(1) == Some(device.as_str()))
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .any(|device| names.iter().any(|name| name == device))
 }
 
 // adb joins the arguments of `shell` with spaces and the device shell parses the line.

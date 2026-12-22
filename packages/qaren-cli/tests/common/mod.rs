@@ -212,6 +212,24 @@ pub fn seed_store(
 
 pub const XCODE_VERSION: &str = "Xcode 27.0\nBuild version 27A266a\n";
 
+// The Metro mapping's removal, between its guard going up and coming down.
+pub fn script_reverse_removal(mock: &mut MockRunner, removal: CmdOutput) {
+    mock.expect_run(
+        "reverse localabstract:qaren-reverse-guard-8791 tcp:8791",
+        CmdOutput::success(""),
+    );
+    mock.expect_run("reverse --remove tcp:8791", removal);
+    mock.expect_run(
+        "reverse --remove localabstract:qaren-reverse-guard-8791",
+        CmdOutput::success(""),
+    );
+}
+
+pub fn script_reverse_removed(mock: &mut MockRunner) {
+    script_reverse_removal(mock, CmdOutput::success(""));
+    mock.expect_run("reverse --list", CmdOutput::success(""));
+}
+
 pub fn script_xcode(mock: &mut MockRunner) {
     mock.expect_run("xcodebuild -version", CmdOutput::success(XCODE_VERSION));
     script_swift(mock);

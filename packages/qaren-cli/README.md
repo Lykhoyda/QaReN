@@ -899,8 +899,16 @@ when every obligation is resolved. Borrowed runs already saved `Cleaned` with
 no recorded lease also skip device release; without either proof, ownership
 is still required. Before the release sequence, the borrowed server must answer with
 the version of the recorded `adb`; a missing or incompatible server leaves the
-release unresolved. The `adb_reverse` leg verifies a successful removal with
-`reverse --list`; adb's explicit listener-not-found response counts as `absent`.
+release unresolved. The adb server forgets a mapping before the device closes it,
+and ends itself when an app opens the port in between, as a development build
+redialing the stopped Metro does. The `adb_reverse` leg therefore first adds a
+guard, a second mapping named `localabstract:qaren-reverse-guard-<port>` to the
+same host port, and removes it only after the device answered the Metro mapping's
+removal. When the guard cannot be added, the Metro mapping is left in place; when
+the removal is not answered, the guard stays. Both leave the leg unresolved for
+`qaren cleanup <run-id>`, which starts the leg over. A successful removal is
+verified with `reverse --list`, which must show neither mapping; adb's explicit
+listener-not-found response for the Metro mapping counts as `absent`.
 The `android_runner` leg requires proven core and runner-driver shutdown, then
 removes the runner's forwards on the selected device, force-stops both runner
 packages, and verifies absence through `forward --list` and the runner package's
@@ -909,8 +917,8 @@ dump leaves the leg unresolved. The runner port and packages are defined in
 [`src/adapters/android.rs`](src/adapters/android.rs) and checked against the core by
 the [runner sync test](../qaren-core/test/unit/qaren-cli-android-runner-sync.test.ts).
 
-Both automatic teardown and explicit cleanup retry timed-out reverse removal,
-reverse listing, forward listing and runner-process reads up to three attempts,
+Both automatic teardown and explicit cleanup retry timed-out reverse changes and
+listing, forward listing and runner-process reads up to three attempts,
 using the original, twice and three times the original command budget. From
 API 26 the runner-process read passes that budget to `dumpsys -t`, so the service
 is not cut at its own 10 seconds; output carrying dumpsys's
