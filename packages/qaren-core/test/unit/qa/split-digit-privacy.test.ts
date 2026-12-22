@@ -633,7 +633,7 @@ test('both structural prefixes survive model, refusal and ledger projection', as
       f.deps.judge!,
     );
     assert.ok(refused.refused);
-    assert.equal(refused.refused[0].text, `${prefix} Type "•••"`);
+    assert.equal(refused.refused[0].text, `${prefix} Type •••`);
     const secure = { values: [{ text: '1', provenance: 'secret' as const }] };
     for (const punctuation of ['.', ')']) {
       const line = `1${punctuation} Tap "Continue"`;
