@@ -5787,7 +5787,7 @@ autocorrection and prediction.
 
 Before launch, on that UUID only, QaReN reads the device's global domain and
 `com.apple.Preferences` with `simctl spawn <UUID> defaults export` and writes
-the values that differ; a domain it cannot read counts as differing, so all of
+the values that differ; a domain whose read fails counts as differing, so all of
 its pinned values are rewritten:
 
 | Domain | Key | Pinned value |
@@ -5812,6 +5812,15 @@ unset, failed or unreadable readback refuses with `LANE_NOT_WARM`. Doctor only
 reads the per-device key and fails unless it proves `false`. Its `ios-lane` row
 fails on differing defaults and names the keys; if neither defaults domain can
 be read (for example, the simulator is shut down), it warns instead.
+
+A settings command that gets no answer within its limit (20 seconds on the
+simulator, 10 for the hardware-keyboard switch) is run again, because a new
+simulator can stay silent for a minute on its first start. All settings commands
+of one preparation share nine unanswered tries, about three minutes, inside the
+remaining `build_seconds` budget. A command still unanswered when either runs
+out refuses the run with `LANE_NOT_WARM`. `failure.detail` names the setting it
+could not read or set, and says so when the `build_seconds` budget ran out. A
+command that answers, also with an error, is not repeated.
 
 `check` then launches the app once and, before row 1, the core captures the first
 screen through the same projection the rows read: the app must be in front,
