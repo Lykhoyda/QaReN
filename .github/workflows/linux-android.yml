@@ -435,14 +435,13 @@ jobs:
               [ -n "$core_pgid" ] || core_pgid=$(node "$judge" live-core "$QAREN_HOME/runs" "$(run_of lost)") || core_pgid=""
               printf '%s\n' "$row" | grep -qE "^ *✓ +$STOP_AFTER_LINE +\(" || continue
               if awk -v n="$STOP_AFTER_LINE" '$1 ~ /^(✓|✗|·|↻)$/ && $2 ~ /^[0-9]+$/ && $2 + 0 > n {found = 1} END {exit !found}' "$raw/lost.stderr"; then state=late; break; fi
+              # Read before the stop, never after it: the child refuses as soon as the connection
+              # drops, often before the emulator process has exited. The judge ties the refusal to
+              # the stop by its code and its line.
               if [ -z "$core_pgid" ] || ! pgrep -g "$core_pgid" > /dev/null; then state=no-core; break; fi
               timeout 20 adb -s "$EMULATOR_SERIAL" emu kill > /dev/null 2>&1 || kill "$EMULATOR_PID" || true
               for _ in $(seq 1 30); do kill -0 "$EMULATOR_PID" 2>/dev/null || break; sleep 1; done
-              # walk-ended: the emulator is gone, but the walk had already ended, so the stop's
-              # timing is unproven; recovery still owes the claim this run kept.
-              if kill -0 "$EMULATOR_PID" 2>/dev/null; then state=not-stopped
-              elif pgrep -g "$core_pgid" > /dev/null; then state=stopped
-              else state=walk-ended; fi
+              if kill -0 "$EMULATOR_PID" 2>/dev/null; then state=not-stopped; else state=stopped; fi
               break
             done
             echo "$state" > "$raw/lost-stop.txt"
@@ -503,8 +502,7 @@ jobs:
             # Recovery runs, even after a rejection, once this job stopped its own emulator and the
             # retained device claim names this run: the claim is this run's to release.
             holder=$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).run_id))' "$device_claim/holder.json" 2>/dev/null) || holder=""
-            # walk-ended still proves this job's stop ended the emulator; only its timing failed.
-            if { [ "$stopped" != stopped ] && [ "$stopped" != walk-ended ]; } || [ -z "$run_id" ] || [ "$holder" != "$run_id" ]; then
+            if [ "$stopped" != stopped ] || [ -z "$run_id" ] || [ "$holder" != "$run_id" ]; then
               note "recovery not attempted: the stop or the claim's owner is not proven"
               return 1
             fi
