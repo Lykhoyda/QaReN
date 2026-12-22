@@ -1571,10 +1571,11 @@ class CommandDispatcher(
     }
 
     // DISPATCH_OCCLUSION_GUARD_V1: an enabled clickable node of the target's window
-    // drawn above it, a window above it at the point, or a view painted over the
-    // whole target refuses the tap. Reported draw order can put a hidden node on top
-    // (see PaintedCover), so one that the screen proves hidden covers nothing, unless
-    // the view hiding it is drawn over the target too: that view is then the cover.
+    // drawn above it, or a window above it at the point, refuses the tap. Only when the
+    // request allows a screenshot does a view painted over the whole target refuse it too.
+    // Reported draw order can put a hidden node on top (see PaintedCover), so one that such
+    // a screenshot proves hidden covers nothing, unless the view hiding it is drawn over the
+    // target too: that view is then the cover.
     private fun requireUnoccluded(
         target: AccessibilityNodeInfo,
         requested: Point,
