@@ -1,3 +1,4 @@
+import '../../helpers/no-adb.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect } from 'node:util';

@@ -88,6 +88,9 @@ A core test that writes a stand-in executable in JavaScript, such as a fake `adb
 its text with `nodeStandIn` from `packages/qaren-core/test/helpers/node-stand-in.ts`. A first
 line of `#!` followed by the Node path fails when that path holds a space.
 
+A core test whose code runs `adb` with no stand-in imports `test/helpers/no-adb.ts`, which
+empties the test's `PATH`. Otherwise it can start a real `adb` server, or read an attached device.
+
 If your change affects what happens on a device, say in the
 pull request whether you tried it on a simulator, and how.
 

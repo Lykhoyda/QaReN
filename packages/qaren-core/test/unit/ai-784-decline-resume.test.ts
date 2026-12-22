@@ -1,3 +1,4 @@
+import '../helpers/no-adb.ts';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import * as android from '../../dist/runners/qaren-android-runner-client.js';
@@ -15,11 +16,6 @@ import * as transport from '../../dist/runners/transport-recovery.js';
 // Red-first: the module is absent on the base.
 const operations: Record<string, any> =
   await import('../../dist/domain/android-front-operation.js').catch(() => ({}));
-
-// A successful Android open runs `adb shell ps -A` to look for competing UI drivers, and the handler
-// takes no stand-in for it. With no PATH the scan finds no adb, so it starts no adb server and asks
-// no attached device.
-process.env.PATH = '';
 
 const deviceId = 'fake-serial';
 const appId = 'dev.qaren.testfixture';

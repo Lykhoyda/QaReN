@@ -1,4 +1,5 @@
 import '../helpers/private-tmp.ts';
+import '../helpers/no-adb.ts';
 import { before, after, test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
