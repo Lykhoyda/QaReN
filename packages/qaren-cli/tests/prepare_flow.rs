@@ -483,7 +483,7 @@ fn lane_writes_of<'a>(mock: &'a MockRunner, key: &str) -> Vec<&'a qaren::exec::C
 }
 
 // A recorded first run on a new simulator: both reads and the first write hit their 20 s limit, then the
-// simulator answered. The run ended in LANE_NOT_WARM because nothing repeated that write.
+// simulator answered.
 #[test]
 fn ios_prepare_repeats_a_lane_command_that_hit_its_limit() {
     let repo = common::temp_repo();
@@ -530,27 +530,39 @@ fn ios_prepare_repeats_a_lane_command_that_hit_its_limit() {
 fn ios_prepare_stops_repeating_an_unanswered_lane_command_and_names_its_settings() {
     let read = "simctl-lane-read";
     let write = "simctl-lane-defaults";
-    // Each case: the commands that hang, all settings commands sent, and what the refusal names.
-    for (build_seconds, hangs, sent, named) in [
+    let keyboard = "plistbuddy-hardware-keyboard-write";
+    let wait = "wait until the simulator shows its home screen, then re-run";
+    // Each case: the commands that hang, then what the refusal says and advises. One more try would be answered.
+    for (build_seconds, hangs, says, advises) in [
         // Two tries of the first read and seven of the first write: together they use up the nine.
         (
             2400,
             [vec![(read, 20_000); 2], vec![(write, 20_000); 7]].concat(),
-            11,
-            "could not set AppleLanguages:",
+            vec!["could not set AppleLanguages:"],
+            wait,
+        ),
+        (
+            2400,
+            vec![(read, 20_000); 9],
+            vec!["could not read AppleLanguages, AppleLocale, AppleKeyboards,"],
+            wait,
         ),
         // The build budget ends before the nine do.
         (
             150,
             [vec![(write, 20_000); 7], vec![(write, 10_000)]].concat(),
-            10,
-            "could not set AppleLanguages:",
+            vec![
+                "could not set AppleLanguages:",
+                "preparation budget of 150 s spent",
+            ],
+            "raise deadlines.build_seconds",
         ),
+        // A command of the Mac, not of the simulator.
         (
             2400,
-            vec![(read, 20_000); 9],
-            9,
-            "could not read AppleLanguages, AppleLocale, AppleKeyboards,",
+            vec![(keyboard, 10_000); 9],
+            vec!["could not set ConnectHardwareKeyboard:"],
+            "turn off I/O > Keyboard > Connect Hardware Keyboard",
         ),
     ] {
         let repo = common::temp_repo();
@@ -563,6 +575,7 @@ fn ios_prepare_stops_repeating_an_unanswered_lane_command_and_names_its_settings
         );
         let mut mock = MockRunner::new();
         mock.lane = common::Lane::Fresh;
+        mock.hardware_keyboard = true;
         script_ios_prepare_before_devmenu(&mut mock, &repo);
         common::script_ios_metro_cleanup(&mut mock);
         mock.timeouts = hangs
@@ -581,11 +594,13 @@ fn ios_prepare_stops_repeating_an_unanswered_lane_command_and_names_its_settings
         let failure = receipt.failure.as_ref().unwrap();
         assert_eq!(failure.code, FailureCode::LaneNotWarm);
         let detail = failure.detail.to_string();
-        assert!(detail.contains(named), "{detail}");
+        for part in says {
+            assert!(detail.contains(part), "{detail}");
+        }
+        let next_action = failure.next_action.to_string();
+        assert!(next_action.contains(advises), "{next_action}");
         assert!(mock.timeouts.is_empty());
-        let count = |label: &str| mock.calls.iter().filter(|c| c.label == label).count();
-        assert_eq!(count(read) + count(write), sent);
-        assert_eq!(count("simctl-launch"), 0);
+        assert!(!mock.calls.iter().any(|call| call.label == "simctl-launch"));
         assert!(receipt.lane.is_none());
         assert_eq!(mock.remaining(), 0);
     }

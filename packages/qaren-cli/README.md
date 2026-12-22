@@ -5818,9 +5818,9 @@ simulator, 10 for the hardware-keyboard switch) is run again, because a new
 simulator can stay silent for a minute on its first start. All settings commands
 of one preparation share nine unanswered tries, about three minutes, inside the
 remaining `build_seconds` budget. A command still unanswered when either runs
-out refuses the run with `LANE_NOT_WARM`, and `failure.detail` names the setting
-it could not read or set. A command that answers, also with an error, is not
-repeated.
+out refuses the run with `LANE_NOT_WARM`. `failure.detail` names the setting it
+could not read or set, and says so when the `build_seconds` budget ran out. A
+command that answers, also with an error, is not repeated.
 
 `check` then launches the app once and, before row 1, the core captures the first
 screen through the same projection the rows read: the app must be in front,

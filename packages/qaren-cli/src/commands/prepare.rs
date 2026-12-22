@@ -178,6 +178,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::ContinuationUnproven
                     | FailureCode::NativeBuildRequired
                     | FailureCode::AppFileUnsuitable
+                    | FailureCode::LaneNotWarm
             ) || failure.subreason.as_deref() == Some(android::DEVICE_GONE)
             {
                 format!("{cleanup}; then {}", failure.next_action)
@@ -4835,6 +4836,9 @@ fn file_sha256(path: &Path) -> Option<String> {
 // Nine 20 s limits, 3 minutes: three times the silence measured on a new simulator's first start at host load 222.
 const LANE_MAX_UNANSWERED: usize = 9;
 
+const HARDWARE_KEYBOARD_FIX: &str =
+    "turn off I/O > Keyboard > Connect Hardware Keyboard in Simulator.app for this simulator, then re-run";
+
 struct LaneBudget {
     deadline: u64,
     // Shared by every command of the lane, so the silence of a stuck simulator stays bounded in total.
@@ -4925,7 +4929,7 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
     if hardware_keyboard != Some(false) {
         return Err(lane_not_warm(
             "could not prove the hardware keyboard disconnected for this simulator after normalization",
-            "turn off I/O > Keyboard > Connect Hardware Keyboard in Simulator.app for this simulator, then re-run",
+            HARDWARE_KEYBOARD_FIX,
         ));
     }
     ctx.notes.push((
@@ -4987,13 +4991,21 @@ fn lane_command(
         ensure_running(ctx.runner, "build")?;
         let remaining_s = budget.deadline.saturating_sub(ctx.runner.monotonic_ms()) / 1000;
         if tries > 0 && (remaining_s == 0 || budget.unanswered >= LANE_MAX_UNANSWERED) {
-            return Err(lane_not_warm(
-                format!(
-                    "could not {action}: no answer in up to {} s per try (tries: {tries}; unanswered settings commands in all: {})",
-                    spec.timeout_seconds, budget.unanswered
-                ),
-                "wait until the simulator shows its home screen, then re-run; if it refuses again, erase the simulator or choose another one",
-            ));
+            let mut detail = format!(
+                "could not {action}: no answer in up to {} s per try (tries: {tries}; unanswered settings commands in all: {})",
+                spec.timeout_seconds, budget.unanswered
+            );
+            let next_action = if remaining_s == 0 {
+                let build_seconds = ctx.record.scenario.deadlines.build_seconds;
+                detail += &format!("; preparation budget of {build_seconds} s spent");
+                "raise deadlines.build_seconds, then re-run"
+            } else if spec.program == "xcrun" {
+                "wait until the simulator shows its home screen, then re-run; if it refuses again, erase the simulator or choose another one"
+            } else {
+                // The keyboard switch is a preference file of this Mac, so nothing done to the simulator can help.
+                HARDWARE_KEYBOARD_FIX
+            };
+            return Err(lane_not_warm(detail, next_action));
         }
         if remaining_s == 0 {
             return Err(launch_deadline_spent(&ctx.record.run_id));
