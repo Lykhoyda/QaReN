@@ -4605,6 +4605,23 @@ It never reports these as cut, so judge them in the step screenshot:
   `textTransform`, or an accessibility label longer than its text. It is `whole` when the
   reading returns it; otherwise it is `unread`, with `not-read` when the reading shows no
   ellipsis and `no-text-facts` when it does.
+- a cut that draws fewer than two characters of the text, or whose text is in a script the
+  reader does not return;
+- a cut at the start or in the middle, unless the reader returns the drawn parts exactly;
+- a cut in an element where the reader is unsure of any line;
+- text whose own `Text` block React measures at zero size, or any text on a screen whose
+  text takes React 1,000 ms or more to measure (`no-text-facts`).
+
+One limit can fail text that is drawn whole: when the app itself wrote an ellipsis that
+falls at the end of a line, and the reader returns none of the lines after it, the text
+looks cut. If the screenshot shows such a text whole, check a part of it without the
+ellipsis.
+
+The other causes are fixed words too. The element's place on the screenshot or the
+element itself was not found (`no-scale`, `no-carrier`), more than four elements show the
+text (`too-many-carriers`), the text is `partly-off-screen` or `covered` by the keyboard,
+the confirming reads differ or fail (`screen-changed`), time ran out (`budget`,
+`reader-timeout`), or the confirming reads show no provable cut (`not-a-cut`).
 
 macOS prepares its text recognition the first time it is used, which can take a minute or
 more. QaReN starts that while it opens the app, and a check waits up to 60 seconds for
