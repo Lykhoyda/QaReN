@@ -2451,12 +2451,21 @@ struct LocalPublication {
     real_urls: bool,
 }
 
-fn local_git(repo: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .args(args)
-        .current_dir(repo)
+// Git also takes settings from the two removed variables, whatever the config files hold.
+fn without_host_git_config(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT");
+    command
+}
+
+fn local_git(repo: &Path, args: &[&str]) -> String {
+    let output = without_host_git_config("git")
+        .args(args)
+        .current_dir(repo)
         .output()
         .unwrap();
     assert!(
@@ -2484,15 +2493,13 @@ impl Runner for LocalPublication {
             }
             _ => {
                 assert!(matches!(spec.program.as_str(), "git" | "du"));
-                let mut command = std::process::Command::new(&spec.program);
+                let mut command = without_host_git_config(&spec.program);
                 if let Some(cwd) = &spec.cwd {
                     command.current_dir(cwd);
                 }
                 let output = command
                     .args(&spec.args)
                     .envs(spec.env.iter().cloned())
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
                     .output()
                     .unwrap();
                 CmdOutput {
@@ -3031,6 +3038,53 @@ fn real_git_readback_requires_the_pr_fetch_destination_with_a_fake_forge() {
             Some(cached.as_str())
         );
         assert_eq!(local_git(repo, &["rev-parse", "HEAD"]).trim(), base);
+    }
+}
+
+// The two tests named here read URLs back from real git, so a rewrite in the shell that runs the
+// suite could decide their result.
+#[test]
+fn url_rewrites_in_the_shell_environment_do_not_change_the_real_git_results() {
+    const REWRITTEN: [&str; 3] = ["https://github.com/", "git@github.com:", "git@fixture:"];
+    const KEY: &str = "url.http://127.0.0.1:9/mirror/.insteadOf";
+    let parameters = REWRITTEN.map(|url| format!("'{KEY}={url}'")).join(" ");
+    let mut counted = vec![("GIT_CONFIG_COUNT".to_string(), REWRITTEN.len().to_string())];
+    for (n, url) in REWRITTEN.iter().enumerate() {
+        counted.push((format!("GIT_CONFIG_KEY_{n}"), KEY.into()));
+        counted.push((format!("GIT_CONFIG_VALUE_{n}"), url.to_string()));
+    }
+    for shell in [
+        vec![("GIT_CONFIG_PARAMETERS".to_string(), parameters)],
+        counted,
+    ] {
+        let resolved = without_host_git_config("git")
+            .envs(shell.iter().cloned())
+            .args(["ls-remote", "--get-url", "https://github.com/o/r.git"])
+            .current_dir("/")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&resolved.stdout).trim(),
+            "http://127.0.0.1:9/mirror/o/r.git",
+            "git does not read the rewrite from {}",
+            shell[0].0
+        );
+        let output = without_host_git_config(std::env::current_exe().unwrap())
+            .envs(shell.iter().cloned())
+            .args([
+                "--exact",
+                "effective_push_urls_must_all_be_the_pr_repository",
+                "real_git_readback_requires_the_pr_fetch_destination_with_a_fake_forge",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 2 passed"),
+            "{}: {stdout}{}",
+            shell[0].0,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
