@@ -1064,7 +1064,8 @@ mod tests {
 pub struct InputValues {
     entries: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
     test_pii_only: std::sync::atomic::AtomicBool,
-    // The run answers app requests from fixture files, whose text no redaction value covers once the app shows it.
+    // This run, or one it continues from, answered app requests from fixture files, whose text no redaction value
+    // covers once the app shows it.
     request_fixtures: std::sync::atomic::AtomicBool,
 }
 

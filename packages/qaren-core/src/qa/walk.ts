@@ -182,6 +182,7 @@ import {
   type ResultPayload,
   type WireRequest,
   createWriter,
+  mayHoldFixtureText,
   missingResult,
   parsePrivateRequest,
   RequestFixturesInvalid,
@@ -212,7 +213,7 @@ export const makeRequestFaultSession = (
 ): RequestFaultSession =>
   new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
 
-// withholdAll: the run answers from fixtures, whose text no matcher knows, so nothing it prints is kept.
+// withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   if (!inputs.hasInputs && !withholdAll) return;
   const write = process.stderr.write.bind(process.stderr);
@@ -1839,9 +1840,9 @@ export async function runWalkStdin(
       }),
     );
   }
-  const answered = parsed.request.requestFixtures !== undefined;
-  privateRun = parsed.inputs.hasInputs || answered;
-  guardCoreLog(parsed.inputs, answered);
+  const fixtureText = mayHoldFixtureText(parsed.request);
+  privateRun = parsed.inputs.hasInputs || fixtureText;
+  guardCoreLog(parsed.inputs, fixtureText);
   parsed.inputs.onRefusal((reason) => stop.begin(reason));
   return withFixture(parsed.request, () =>
     withInputs(parsed.inputs, () =>
@@ -1918,7 +1919,7 @@ export async function mainRequest(
         `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : requestFaults.stopped instanceof RequestFaultActionUnavailable ? `a late failure it could not carry out (${requestFaults.stopped.reason})` : "a next rule's count unknown"}`,
       );
     payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
-    if ((currentInputs()?.hasInputs || request.requestFixtures) && close) {
+    if ((currentInputs()?.hasInputs || mayHoldFixtureText(request)) && close) {
       try {
         await close();
       } catch {

@@ -2051,7 +2051,8 @@ neither the Jev probe nor the plan's classification is sent.
 
 When the source run [answered app requests from a file](#answer-an-app-request-from-a-file), the app may
 still hold that file's content and print it. The second check (continued or relaunched) therefore also
-withholds its logs and the output of the build, Metro and other tools. `run.json` records
+withholds its logs, the output of the build, Metro and other tools, and the text of errors QaReN did
+not write itself, such as a test runner's own message. `run.json` records
 `app_process.answered_requests` with no content, which passes this on to a check continuing from it. A
 relaunch that cannot read the source run's app record withholds the same output. To read that output, run
 a check without `--continue-from` or `Answer` lines.

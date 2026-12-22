@@ -93,11 +93,17 @@ export interface WireRequest {
   continued?: { pid: number; bundleRequests?: string };
   // The run this one continues from may have shown private text this process never learned: no screen leaves.
   privateHistory?: true;
+  // That run, or one before it, answered app requests from fixture files: the app may still show or print their text.
+  answeredRequests?: true;
   // What a run of an installed app keeps of the app's screen. Missing means hide-text: an older CLI sends no key.
   screenContent?: ScreenContent;
   // Fixture texts by file name, from the private request line only; parsePublicRequest never returns them.
   requestFixtures?: ReadonlyMap<string, string>;
 }
+
+export const mayHoldFixtureText = (
+  request: Pick<WireRequest, 'requestFixtures' | 'answeredRequests'>,
+): boolean => request.requestFixtures !== undefined || request.answeredRequests === true;
 
 // Exactly one of id or text, never empty.
 export function validMarker(value: unknown): boolean {
@@ -331,10 +337,13 @@ export function parsePublicRequest(line: string): WireRequest {
         ) ||
         !Number.isSafeInteger(p.continued.pid) ||
         p.continued.pid < 1)) ||
-    (p.privateHistory !== undefined &&
-      (p.privateHistory !== true ||
-        (p.platform !== 'ios' && p.platform !== 'android') ||
-        p.appSource !== undefined)) ||
+    [p.privateHistory, p.answeredRequests].some(
+      (inherited) =>
+        inherited !== undefined &&
+        (inherited !== true ||
+          (p.platform !== 'ios' && p.platform !== 'android') ||
+          p.appSource !== undefined),
+    ) ||
     (p.screenContent !== undefined &&
       (p.appSource !== 'installed' || !isScreenContent(p.screenContent))) ||
     (target.iosPhysical !== undefined &&
@@ -375,6 +384,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'interaction',
     'continued',
     'privateHistory',
+    'answeredRequests',
     'screenContent',
   ];
   return Object.fromEntries(
@@ -459,8 +469,9 @@ export function parsePrivateRequest(line: string): {
     for (const text of [request.runId, request.appId, request.lease, request.loginBlock ?? ''])
       inputs.assertHashSafe(text);
   });
+  if (fixtures.size || request.answeredRequests)
+    privacy.withholdScreens({ cause: 'request-fixture', pictures: true });
   if (fixtures.size === 0) return { request, inputs, privacy };
-  privacy.withholdScreens({ cause: 'request-fixture', pictures: true });
   return { request: { ...request, requestFixtures: fixtures }, inputs, privacy };
 }
 
