@@ -2271,6 +2271,40 @@ test('the push of the merged version to main is asserted against the previous he
   }
 });
 
+// Bug: the base was fetched with a depth, which records it as parentless in the
+// store every linked working copy shares, so older branches lost their merge base.
+test('the check leaves the git store its working copy shares at full history, for a pull request base and for a previous head', () => {
+  const fixture = createFixture();
+  try {
+    const previousHead = advanceMain(fixture);
+    advanceMain(fixture);
+    const cases: Array<[string, Record<string, string>]> = [
+      ['pull request base', { 'github.base_ref': 'main' }],
+      ['previous head', { 'github.event.before': previousHead }],
+    ];
+    for (const [label, ctx] of cases) {
+      const store = fullClone(fixture);
+      git(store, 'branch', '--quiet', 'older-work', fixture.base);
+      const linked = `${store}-linked`;
+      git(store, 'worktree', 'add', '--quiet', '--detach', linked, 'origin/main');
+      advanceMain(fixture);
+
+      const run = runCi(fixture, linked, ctx);
+
+      assert.ok(run.ok, `${label}: ${run.failed?.stderr}`);
+      assert.match(stepStdout(run, CI_STEP), /staying offline/, label);
+      assert.equal(git(store, 'rev-parse', '--is-shallow-repository').trim(), 'false', label);
+      assert.equal(
+        git(store, 'merge-base', 'older-work', 'origin/main').trim(),
+        fixture.base,
+        label,
+      );
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('a failed asset transfer fails as itself, never as a missing or divergent public byte', () => {
   const fixture = publishedFixture();
   try {
