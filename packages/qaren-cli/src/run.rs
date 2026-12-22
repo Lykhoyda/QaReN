@@ -3613,7 +3613,7 @@ fn app_presence(
     let Some(emulator) = android else {
         return ios::probe_app_presence(runner, udid, app_id);
     };
-    let list = runner.run(&android::pm_list_packages_spec(
+    let list = runner.run(&android::pm_list_packages_with_kept_data_spec(
         &emulator.platform_tools.join("adb"),
         emulator.server_port,
         &emulator.serial,
