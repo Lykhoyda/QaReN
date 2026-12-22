@@ -5889,8 +5889,9 @@ refuses. A kernel identity of `env`, Java or `osascript`
 alone does not rule out automation.
 Unknown identity or scope for an automation candidate, or an incomplete process table, refuses.
 A candidate whose process the kernel shows has ended by the time its identity is
-read, with no process left under its PID or only an unreaped zombie, drives nothing and
-coexists, so a build's short-lived compiler processes do not refuse admission;
+read drives nothing and coexists: no process is left under its PID, or the one
+there has begun its exit or is an unreaped zombie. A build's short-lived compiler
+processes therefore do not refuse admission;
 any other failed identity read still refuses. A candidate started while the
 process table was being read, such as a build's next compiler, is judged by its
 kernel identity like any other; one whose kernel start time falls after the read
