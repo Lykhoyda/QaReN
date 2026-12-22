@@ -144,7 +144,8 @@ writes outside your app.
    `next_action`.
 
 After a passing smoke check, setup offers to save a sign-in block in `.qaren/plans/sign-in.md`
-when the app has an auth gate, and then offers once to draft a [project profile](../profile/).
+when the app has an auth gate. If you already have that file, setup shows it and replaces it
+only if you agree. Setup then offers once to draft a [project profile](../profile/).
 
 On `pass`, QaReN is set up. If a `pass` receipt's `next_action` is a `qaren cleanup` command,
 teardown was incomplete and setup offers to run it.
