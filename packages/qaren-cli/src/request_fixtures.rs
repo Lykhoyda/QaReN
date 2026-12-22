@@ -239,12 +239,8 @@ fn read_file_then(
         .read_to_end(&mut bytes)
         .map_err(|_| Invalid::Unreadable)?;
     after_read();
-    // The name is opened again so a file replaced during the read is seen too.
-    let named = open_at(&folder, name, libc::O_NONBLOCK).map_err(|_| Invalid::Changed)?;
-    if bytes.len() as u64 != before.2
-        || identity(&file) != Ok(before)
-        || identity(&named) != Ok(before)
-    {
+    // Replacing or removing the file changes the opened one's link count or change time, so its name is not read again.
+    if bytes.len() as u64 != before.2 || identity(&file) != Ok(before) {
         return Err(Invalid::Changed);
     }
     Ok(bytes)
