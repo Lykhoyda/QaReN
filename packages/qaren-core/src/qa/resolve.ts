@@ -1250,8 +1250,17 @@ export function clearanceBand(
     const rect = elementFrame(other);
     if (!rect || rect.width < viewport.width / 2) continue;
     const before = { top, bottom };
-    if (rect.y < bottom && rect.y + rect.height >= bottom && rect.y > top) bottom = rect.y;
-    if (rect.y <= top && rect.y + rect.height > top && rect.y + rect.height < bottom)
+    if (
+      rect.y < bottom &&
+      rect.y + rect.height >= bottom - HOLDS_SLACK &&
+      rect.y > top + HOLDS_SLACK
+    )
+      bottom = rect.y;
+    if (
+      rect.y <= top + HOLDS_SLACK &&
+      rect.y + rect.height > top &&
+      rect.y + rect.height < bottom - HOLDS_SLACK
+    )
       top = rect.y + rect.height;
     for (const edge of ['top', 'bottom'] as const)
       if (before[edge] !== (edge === 'top' ? top : bottom))
@@ -1392,10 +1401,7 @@ function emptyLayer(
     (type !== 'Other' && type !== 'Toolbar') ||
     reactHintsInteractive(element) ||
     touchPolicy(element) === 'opaque' ||
-    rect.x > listClip.x ||
-    rect.y > listClip.y ||
-    rect.x + rect.width < listClip.x + listClip.width ||
-    rect.y + rect.height < listClip.y + listClip.height
+    !holds(rect, listClip)
   )
     return false;
   const descendants = screen.elements.filter((other) => ancestorsOf(other).includes(element));
@@ -1405,10 +1411,10 @@ function emptyLayer(
     const frame = elementFrame(other);
     return (
       !!frame &&
-      (frame.x >= listClip.x + listClip.width ||
-        frame.x + frame.width <= listClip.x ||
-        frame.y >= listClip.y + listClip.height ||
-        frame.y + frame.height <= listClip.y)
+      (frame.x >= listClip.x + listClip.width - HOLDS_SLACK ||
+        frame.x + frame.width <= listClip.x + HOLDS_SLACK ||
+        frame.y >= listClip.y + listClip.height - HOLDS_SLACK ||
+        frame.y + frame.height <= listClip.y + HOLDS_SLACK)
     );
   });
 }
