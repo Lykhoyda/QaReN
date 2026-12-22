@@ -11,10 +11,9 @@ with `PLATFORM_UNSUPPORTED` before they touch a device.
 
 - x86_64 Linux with glibc 2.35 or newer, as a regular user. Arm64 Linux, musl systems and root
   are refused by name before anything is built or installed.
-- `umask 022` before you clone QaReN, and again in each step that runs `qaren`, since every step
-  starts a new shell. An installed archive sets its own file modes, but a checkout made under
-  `umask 002` leaves its process helper group-writable, and QaReN then refuses to save actions and
-  blocks because another user could change that helper.
+- `umask 022`, the hosted runner's default, in each step that clones, installs or runs QaReN,
+  since every step starts a new shell. QaReN refuses lock folders, caches and helper files that
+  the group or other users can write to.
 - KVM access for that user, Java 17, `lsof`, Node 24 with Corepack, and Rust to build QaReN.
 - An Android SDK with an x86_64 system image, and a fresh emulator that the job starts and stops.
 - An app that pins pnpm through Corepack in its `packageManager` field. The Expo fixture QaReN
