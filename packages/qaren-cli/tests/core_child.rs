@@ -2681,6 +2681,42 @@ fn a_typed_refusal_keeps_its_walk_speed_and_drops_a_malformed_one() {
     }
 }
 
+// Intent: a run that ends in a refusal still reports what its drawn-text checks saw (approved
+// drawn-text check plan, row G2.10).
+#[test]
+fn a_typed_refusal_keeps_its_drawn_text_counts_and_drops_malformed_ones() {
+    for (drawn, expected) in [
+        (
+            serde_json::json!({"whole": 2, "cut": 0, "unread": 1, "notRun": 3, "causes": {"budget": 1, "platform": 3}}),
+            Some((2, 0, 1, 3, 2)),
+        ),
+        (serde_json::json!({"whole": "two"}), None),
+    ] {
+        let repo = common::temp_repo();
+        let refusal = serde_json::json!({"verdict":"REFUSED","code":"METRO_ORIGIN_MISMATCH",
+            "message":"port","drawnText":drawn});
+        let mut mock = MockRunner::new();
+        mock.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+            Some(4),
+        );
+        let outcome = run_child(&mut mock, &repo.join("core.log"));
+        assert!(matches!(outcome.verdict, Verdict::Refused { .. }));
+        assert_eq!(
+            outcome.ledger.drawn_text.map(|drawn| (
+                drawn.whole,
+                drawn.cut,
+                drawn.unread,
+                drawn.not_run,
+                drawn.causes.len()
+            )),
+            expected
+        );
+    }
+}
+
 #[test]
 fn jev_refusal_accounting_is_optional_but_strict_when_present() {
     for jev in [

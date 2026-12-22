@@ -1,5 +1,5 @@
 use crate::commands::prepare::FailureCodeStr;
-use crate::core::{Ledger, Row};
+use crate::core::{DrawnTextSummary, Ledger, Row};
 use crate::failure::{Failure, FailureCode, ScreenNow};
 use crate::interaction::{InteractionPolicy, Resolved};
 use crate::record::{VideoPublication, VideoReason, VideoStatus};
@@ -28,6 +28,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("TARGET_NOT_FOUND", "", "TARGET_NOT_FOUND: QaReN reported a target-not-found condition."),
     ("TARGET_AMBIGUOUS", "", "TARGET_AMBIGUOUS: QaReN reported target ambiguity."),
     ("CHECK_UNSURE", "", "CHECK_UNSURE: QaReN reported an uncertain check."),
+    ("TEXT_CUT", "", "TEXT_CUT: QaReN reported text drawn cut off on screen."),
     ("FIELD_ABSENT", "", "FIELD_ABSENT: QaReN reported that a named control was not on screen."),
     ("FIELD_PRESENCE_UNSURE", "", "FIELD_PRESENCE_UNSURE: QaReN could not prove whether a named control was on screen."),
     ("UNVERIFIED_FILL", "", "UNVERIFIED_FILL: QaReN reported an unverified fill."),
@@ -910,7 +911,38 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             speed.failed
         ));
     }
+    if let Some(drawn) = &input.ledger.drawn_text {
+        out.push_str(&drawn_text_line(drawn));
+    }
     out
+}
+
+fn drawn_text_line(drawn: &DrawnTextSummary) -> String {
+    let causes = |label: &str, not_run: bool| {
+        let named: Vec<String> = drawn
+            .causes
+            .iter()
+            .filter(|(cause, _)| cause.not_run() == not_run)
+            .map(|(cause, count)| format!("{count} {}", cause.as_str()))
+            .collect();
+        (!named.is_empty()).then(|| format!("{label}: {}", named.join(", ")))
+    };
+    let why: Vec<String> = [causes("not read", false), causes("not run", true)]
+        .into_iter()
+        .flatten()
+        .collect();
+    format!(
+        "- Drawn text: {} read whole, {} cut, {} not read, {} not run{}\n",
+        drawn.whole,
+        drawn.cut,
+        drawn.unread,
+        drawn.not_run,
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", why.join("; "))
+        }
+    )
 }
 
 // Ids and labels are app text: escaped like the failure line's app text, then framed.
@@ -2161,6 +2193,10 @@ mod tests {
             (
                 format!("CHECK_UNSURE: {row}"),
                 "CHECK_UNSURE: QaReN reported an uncertain check.",
+            ),
+            (
+                format!("TEXT_CUT: {row}"),
+                "TEXT_CUT: QaReN reported text drawn cut off on screen.",
             ),
             (
                 format!("UNVERIFIED_FILL: {row}"),

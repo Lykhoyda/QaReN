@@ -140,6 +140,11 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             media.push(("/mediaWithheld".to_string(), serde_json::to_value(value)?));
         }
     }
+    if let Some(value) = projected.get("drawnText") {
+        if let Ok(value) = serde_json::from_value::<crate::core::DrawnTextSummary>(value.clone()) {
+            media.push(("/drawnText".to_string(), serde_json::to_value(value)?));
+        }
+    }
     if let Some(note) = projected
         .pointer("/outcomes/video_policy")
         .and_then(serde_json::Value::as_str)
@@ -168,6 +173,23 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
                 {
                     media.push((
                         format!("/steps/{index}/screenshotWithheld"),
+                        serde_json::to_value(cause)?,
+                    ));
+                }
+            }
+            if let Some(value) = row.get("drawnText") {
+                if let Ok(drawn) = serde_json::from_value::<crate::core::DrawnText>(value.clone()) {
+                    media.push((
+                        format!("/steps/{index}/drawnText"),
+                        serde_json::to_value(drawn)?,
+                    ));
+                }
+            }
+            if let Some(value) = row.get("drawnCause") {
+                if let Ok(cause) = serde_json::from_value::<crate::core::DrawnCause>(value.clone())
+                {
+                    media.push((
+                        format!("/steps/{index}/drawnCause"),
                         serde_json::to_value(cause)?,
                     ));
                 }

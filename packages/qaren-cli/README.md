@@ -3842,7 +3842,7 @@ age (`ageMs`) and whether a device action ran after it (`afterDispatch`);
 20-control cap. Failed checks after interruption recovery was considered also
 carry `failure.screen` from the newest admitted observation, without target-miss
 `subreason` or `suggestion` other than the Android `keyboard-covered` diagnosis
-below; a previous-planned-press veto may supply the
+below and the iOS [`text-cut`](#drawn-text-on-ios) one; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
 failure fields, except an Android [Back that left the app](#back-left-app), which
@@ -4209,9 +4209,11 @@ Literal checks, quoted text waits, quoted scroll-until-text and replay text wait
 share [`literalEvidence`](../qaren-core/src/qa/evidence.ts): a trusted visible
 occurrence passes; otherwise matching unresolved text is unsure; otherwise
 complete native coverage proves failure. The text compared is the accessibility
-text the app exposes (labels, input field values and merged labels), never the drawn letters:
-truncated ("Nummer ei…") or clipped ("Num") text still passes, so check
-truncation in the step screenshot. Literal checks match substrings;
+text the app exposes (labels, input field values and merged labels). On iOS, a
+literal check that passes this way also reads the drawn letters and fails when they
+end in an ellipsis; see [Drawn text on iOS](#drawn-text-on-ios). Everywhere else,
+truncated ("Nummer ei…") text still passes, and clipped ("Num") text passes on both
+platforms, so check those in the step screenshot. Literal checks match substrings;
 text targets match the whole contribution, with an additional
 [aggregate visibility fallback](#check-a-plan) for quoted waits and scroll-until.
 React-only text, structural and
@@ -4234,7 +4236,7 @@ A visible, hittable native `Other` element with
 a label and no accessibility text descendant contributes its merged label;
 this also admits an icon-only control's explicit label. A literal check passing
 through that contribution records `matched an accessibility label` in the ledger,
-even when the label is drawn truncated or clipped.
+unless the iOS [drawn-text read](#drawn-text-on-ios) then finds it cut off.
 Quoted waits and scroll-until targets also accept a unique visible testID as
 identity evidence, independently of literal text; a React-only twin of a native
 element carrying that testID does not break its uniqueness.
@@ -4556,6 +4558,58 @@ parent type code, identifier presence and value source. Unlisted type names are
 not emitted. Samples are dropped before histogram entries to keep the line within
 the byte limit. It excludes value text, label text, identifiers and testIDs. The
 [diagnostic implementation](../qaren-core/src/qa/privacy.ts) owns its field layout.
+
+### Drawn text on iOS
+
+After a literal `✓ "text"` check passes on the accessibility text, QaReN reads the
+matched element's part of that step's screenshot with macOS text recognition, on the Mac that
+runs the check. When the reading shows the text ending, starting or broken by an
+ellipsis the app did not write, QaReN reads the screen, its React text and a new
+screenshot twice more, for at most 20 seconds. If both show the same cut wherever the
+text is drawn, the check fails with a reason that starts `TEXT_CUT`, `subreason`
+`text-cut`, the count of characters drawn, and a suggested plan edit. No other result
+changes the verdict. If the app cuts the text on purpose, check the part it draws,
+such as `✓ "Add your"` for "Add your policy nu…".
+
+Each literal check that passed on the accessibility text records `drawnText` in the
+ledger, with a fixed `drawnCause` where one applies:
+
+| `drawnText` | Meaning |
+| --- | --- |
+| `whole` | The screenshot shows the text in full |
+| `cut` | The text is drawn cut off with an ellipsis; the check failed |
+| `unread` | The reading settled nothing; the check keeps its pass |
+| `not-run` | Nothing was read; the check keeps its pass |
+
+The recognised text itself is never written to the ledger, the receipt, a log or a
+report. `report.md` has one line of counts, such as
+`Drawn text: 3 read whole, 1 cut, 1 not read, 0 not run (not read: 1 no-text-facts)`.
+
+The read does not run, and `drawnCause` says why:
+
+- on Android (`platform`) and with `--installed-app` (`installed-app`);
+- when the step's screenshot is withheld (`screenshot-withheld`). With the default
+  video policy that lasts while a protected value is on screen; with `video: strict`
+  the first withheld screenshot also ends the read for the rest of the run. See
+  [withheld screenshots](#why-were-my-screenshots-withheld);
+- when the text or its element is private (`private-literal`, `private-element`), or
+  only an input field's value holds it;
+- when the text reader is missing, still starting or failing (`reader-missing`,
+  `reader-not-ready`, `reader-unavailable`).
+
+It never reports these as cut, so judge them in the step screenshot:
+
+- text clipped without an ellipsis, whatever clips it, including text of which only the
+  letter tops show (`unread`, `not-read`);
+- text that no React Native `Text` block holds as written, such as native and web views,
+  `textTransform`, or an accessibility label longer than its text. It is `whole` when the
+  reading returns it; otherwise it is `unread`, with `not-read` when the reading shows no
+  ellipsis and `no-text-facts` when it does.
+
+macOS prepares its text recognition the first time it is used, which can take a minute or
+more. QaReN starts that while it opens the app, and a check waits up to 60 seconds for
+it. Keep `QAREN_STEP_SECONDS` at 120 or more, so that a first check that waits does not
+exceed the step budget.
 
 ### Why were my screenshots withheld?
 

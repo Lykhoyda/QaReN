@@ -10,6 +10,7 @@ import type { WirePlayProtect } from '../domain/play-protect-prompt.js';
 import type { LiveCheckReason, OverlayHitReceipt } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import type { MediaLatch, WithholdCause } from './privacy.js';
+import type { DrawnCause } from './rendered-text.js';
 import type { Item } from './plan.js';
 import type { RequestFaultRuleSummary, RequestFaultSummary } from './request-faults.js';
 import type { InterruptionDiagnostic, InterruptionScreenClass } from './recover.js';
@@ -55,6 +56,10 @@ export interface LedgerRow {
   ref?: string;
   screenshot?: string;
   screenshotWithheld?: WithholdCause;
+  // What a passed literal check's screenshot showed of the text; fixed words, never the text that was read.
+  drawnText?: 'whole' | 'cut' | 'unread' | 'not-run';
+  // Why the drawn text was not read, or not run.
+  drawnCause?: DrawnCause;
   t: number;
   outcome: RowOutcome;
   reason?: string;
@@ -161,6 +166,7 @@ export interface LedgerFailure {
     | 'app-alert-in-front'
     | 'app-alert-unanswered'
     | 'app-alert-not-closed'
+    | 'text-cut'
     | DrawSubreason
     | UncertainReason;
   // Value-free facts of the app alert a step could not answer or close.
@@ -256,6 +262,7 @@ export interface Ledger {
   recoveries: number;
   declinedOptIns?: DeclinedOptIn[];
   speed?: LedgerSpeed;
+  drawnText?: DrawnTextSummary;
   failure?: LedgerFailure;
   recipe?: { slug: string; markdown: string } | { unsavable: string };
 }
@@ -301,6 +308,8 @@ export function buildLedger(
   };
   const speed = summarizeSpeed(steps);
   if (speed) ledger.speed = speed;
+  const drawnText = summarizeDrawnText(steps);
+  if (drawnText) ledger.drawnText = drawnText;
   if (failure) ledger.failure = failure;
   const gap = steps.find((row) => row.reactCoverage === 'lost');
   const connection = steps
@@ -324,6 +333,31 @@ export function buildLedger(
     };
   }
   return ledger;
+}
+
+export interface DrawnTextSummary {
+  whole: number;
+  cut: number;
+  unread: number;
+  notRun: number;
+  causes?: Partial<Record<DrawnCause, number>>;
+}
+
+export function summarizeDrawnText(steps: readonly LedgerRow[]): DrawnTextSummary | undefined {
+  const checked = steps.filter((row) => row.drawnText !== undefined);
+  if (!checked.length) return undefined;
+  const count = (outcome: LedgerRow['drawnText']) =>
+    checked.filter((row) => row.drawnText === outcome).length;
+  const causes: Partial<Record<DrawnCause, number>> = {};
+  for (const { drawnCause } of checked)
+    if (drawnCause) causes[drawnCause] = (causes[drawnCause] ?? 0) + 1;
+  return {
+    whole: count('whole'),
+    cut: count('cut'),
+    unread: count('unread'),
+    notRun: count('not-run'),
+    ...(Object.keys(causes).length ? { causes } : {}),
+  };
 }
 
 export interface JevRollup {

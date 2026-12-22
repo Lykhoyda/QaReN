@@ -162,4 +162,5 @@ for eligibility, `--hold` / `--no-hold`, environment overrides, receipt fields a
 ## Time budgets
 
 `QAREN_WALK_SECONDS` bounds the whole walk and `QAREN_STEP_SECONDS` bounds one step. Both
-take positive whole seconds and default to `1200`.
+take positive whole seconds and default to `1200`. On iOS, keep `QAREN_STEP_SECONDS` at `120`
+or more: the first literal check can wait for macOS to prepare its text recognition.

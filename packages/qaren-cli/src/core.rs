@@ -385,6 +385,12 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub speed: Option<LedgerSpeed>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub drawn_text: Option<DrawnTextSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<LedgerFailure>,
     #[serde(
@@ -813,6 +819,18 @@ pub struct Row {
         deserialize_with = "passive"
     )]
     pub screenshot_withheld: Option<WithholdCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub drawn_text: Option<DrawnText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub drawn_cause: Option<DrawnCause>,
     pub t: u64,
     pub outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1909,6 +1927,83 @@ pub struct LedgerSpeed {
     pub passed: u64,
     #[serde(default)]
     pub failed: u64,
+}
+
+// What a passed literal check's screenshot showed of its text; the text read there never leaves the core.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrawnText {
+    Whole,
+    Cut,
+    Unread,
+    NotRun,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrawnCause {
+    Platform,
+    InstalledApp,
+    ReaderMissing,
+    ReaderNotReady,
+    ReaderUnavailable,
+    ScreenshotWithheld,
+    NoScale,
+    NoCarrier,
+    PrivateElement,
+    PrivateLiteral,
+    NotRead,
+    TooManyCarriers,
+    NoTextFacts,
+    PartlyOffScreen,
+    Covered,
+    ScreenChanged,
+    Budget,
+    ReaderTimeout,
+    NotACut,
+}
+
+impl DrawnCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Platform => "platform",
+            Self::InstalledApp => "installed-app",
+            Self::ReaderMissing => "reader-missing",
+            Self::ReaderNotReady => "reader-not-ready",
+            Self::ReaderUnavailable => "reader-unavailable",
+            Self::ScreenshotWithheld => "screenshot-withheld",
+            Self::NoScale => "no-scale",
+            Self::NoCarrier => "no-carrier",
+            Self::PrivateElement => "private-element",
+            Self::PrivateLiteral => "private-literal",
+            Self::NotRead => "not-read",
+            Self::TooManyCarriers => "too-many-carriers",
+            Self::NoTextFacts => "no-text-facts",
+            Self::PartlyOffScreen => "partly-off-screen",
+            Self::Covered => "covered",
+            Self::ScreenChanged => "screen-changed",
+            Self::Budget => "budget",
+            Self::ReaderTimeout => "reader-timeout",
+            Self::NotACut => "not-a-cut",
+        }
+    }
+
+    // The reader never ran, as opposed to a read that settled nothing. Reads the declaration order:
+    // every cause up to PrivateLiteral is a not-run one.
+    pub fn not_run(self) -> bool {
+        self <= Self::PrivateLiteral
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DrawnTextSummary {
+    pub whole: u64,
+    pub cut: u64,
+    pub unread: u64,
+    pub not_run: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub causes: BTreeMap<DrawnCause, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3907,9 +4002,11 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
     if let Some(line) = result.get("refusedPlanLine") {
         normalized["refusedPlanLine"] = line.clone();
     }
-    // Speed is passive: copied as-is, and a malformed or null value is dropped on decode.
-    if let Some(speed) = result.get("speed") {
-        normalized["speed"] = speed.clone();
+    // Passive: copied as-is, and a malformed or null value is dropped on decode.
+    for key in ["speed", "drawnText"] {
+        if let Some(value) = result.get(key) {
+            normalized[key] = value.clone();
+        }
     }
     if let Some(eligibility) = result.get("videoPublication") {
         normalized["videoPublication"] = eligibility.clone();
@@ -4020,6 +4117,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         recoveries: 0,
         declined_opt_ins: Vec::new(),
         speed: None,
+        drawn_text: None,
         recipe: None,
     }
 }

@@ -280,6 +280,8 @@ mod tests {
             r#ref: None,
             screenshot: None,
             screenshot_withheld: None,
+            drawn_text: None,
+            drawn_cause: None,
             t: 0,
             outcome: outcome.into(),
             text: Some(text.into()),
