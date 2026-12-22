@@ -116,7 +116,7 @@ Decide before the first run, from the documentation of the installed `qaren` ver
 |---|---|
 | A wrong screen or result after ordinary steps | quoted steps and literal checks |
 | A failed or slow request | `Fail` or `Delay`, sized by [Plan's request rules](../plan/SKILL.md#fail-and-delay-requests), on an iOS simulator development build |
-| A request that leaves the app and fails later | not available: report `outside-qaren` and name the late failure. `Delay` and `Fail` lines do not combine on one request |
+| A failure that arrives late, such as after leaving the screen | a `Fail` line with `after`, by [Plan's request rules](../plan/SKILL.md#fail-and-delay-requests), on an iOS simulator development build whose installed `qaren` has that step. It holds the request and never sends it. When the step is missing, or the finding needs the server to receive the request before the failure, report `outside-qaren` and name the late failure |
 | A specific server answer | an app state the test account can hold; otherwise report `needs-fixture`. Never record or capture a run that uses made-up answers |
 | A second tap before the screen settles | a `Delay` line that holds the request open and an ordinary second tap, by [Plan's request rules](../plan/SKILL.md#fail-and-delay-requests). On iOS, `Double tap` covers a repeat on the same control with no request to delay. When no request can be delayed to hold that moment open, report `needs-burst-tap` |
 | Request shaping on Android, for a native request or in an installed app | the app's own test control when it reaches the same failure; otherwise report `android-request-fault`, `native-request` or `outside-qaren` |
