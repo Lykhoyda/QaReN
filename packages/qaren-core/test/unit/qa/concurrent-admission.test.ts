@@ -325,11 +325,12 @@ test('a never-responsive native page exhausts one admission deadline and closes 
     .finally(() => {
       settled = true;
     });
-  await firstAttachFailed.promise;
+  // An admission that ends early never reaches these points; without the race the test would hang.
+  await Promise.race([firstAttachFailed.promise, admitted]);
   await nextTurn();
   now = 500;
   t.mock.timers.tick(500);
-  await retryProbed.promise;
+  await Promise.race([retryProbed.promise, admitted]);
   assert.deepEqual(
     deadlines,
     [deadline, deadline],
