@@ -78,10 +78,12 @@ Start on onboarding after a fresh install.
 - **Clips.** Each check records a clip when your video policy allows it. The clips stay
   on your Mac, and nothing is posted. A withheld or missing clip is reported with its
   reason.
+- **Cut-off or covered text.** A text check can pass on it, so the agent judges the
+  screenshots and clips for such a finding instead of the PASS alone.
 - **What it cannot show yet.** A request that leaves the app and fails later, a made-up
-  server answer, and a second tap before the screen settles. The agent names the gap
-  instead of running something else. Failed and slow requests need an iOS simulator
-  development build.
+  server answer, and a second tap before the screen settles when no request can be
+  delayed to hold that moment open. The agent names the gap instead of running
+  something else. Failed and slow requests need an iOS simulator development build.
 - **Afterwards.** The agent offers the plan for regression runs and a short lesson for
   your project profile. You decide on both.
 

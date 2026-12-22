@@ -77,7 +77,7 @@ Run the original side first, from the app's folder inside its worktree, with a U
 
 Use the same flags on both sides; for Android, choose the platform and device flags under [Run options](#run-options). Add `--boot-device` for a simulator that is shut down. Add `--fresh-install` only when the user allowed removing the app and its data on that device. Leave out `--record` only when the user or the project forbids recording. Before and after each check, confirm the commit and the SHA-256 of the plan and the config. Keep the exit code and the receipt of each side. Do not tap, restart or repair anything by hand during a check.
 
-Load [Triage](../triage/SKILL.md) after each check. Start the fix side only when the original side ended in PASS or in FAIL at the planned check, its cleanup is proven by `'<qaren path>' status '<run id>' --json`, and the user allowed a second check. After any other end, stop and report the first side.
+Load [Triage](../triage/SKILL.md) after each check. Start the fix side only when the original side ended in PASS or in FAIL at the planned check, its cleanup is proven by `'<qaren path>' status '<run id>' --json`, the recorded starting state is back, and the user allowed a second check. Put back whatever the first side changed, such as saved data, only in a way the user allowed; when that is not possible, do not start the fix side. After any other end, stop and report the first side.
 
 To compare with an original side from an earlier session, verify its receipt, plan, config and starting state by the same rules first. When the run folder is no longer at the path its receipt records, use only a copy its owner kept, matched by run ID and recorded hashes; do not follow the old paths. Otherwise that side is undetermined.
 
@@ -89,6 +89,7 @@ A side counts only when Triage verified its receipt and all of these hold:
 - `candidate.git_sha` and `terminal.finalVerification.tested` are that side's commit, `finalVerification.match` is true, `candidate.git_dirty` is false and `candidate.project_root` is the app in that side's worktree;
 - `run.json` has the recorded plan hash in `plan_sha256` and the config hash in `scenario_sha256`, and the effective `outcomes.video_policy` is the same on both sides;
 - `terminal.cancelled` is false, `terminal.ownershipProven` is true and cleanup is proven;
+- the side started from the recorded state: the same device, OS version, language, text size, account, data and flags, with nothing left over from the other side;
 - `ledger.path` is the same on both sides, and every line before the planned check passed;
 - for FAIL, `failure.step` or `ledger.failed_step` is the planned check's file line, and the last screen is the intended one and shows the reported symptom. A code such as `PLAN_STEP_FAILED` alone does not show that.
 
@@ -99,9 +100,13 @@ A side counts only when Triage verified its receipt and all of these hold:
 | FAIL at the planned check, symptom seen | not run, or undetermined | Reproduced; fix not tested or undetermined, with the reason |
 | PASS, planned check seen | any | Not reproduced; keep the plan for the reviewer. Report a fix side that ran on its own, never as "fixed" |
 | REFUSED | any | Undetermined; quote `failure.code` and `failure.next_action` when safe to disclose |
-| FAIL at another line, another symptom, changed input, missing or unverified evidence, cancelled, or cleanup still owed | any | Undetermined; name the cause or the missing evidence |
+| FAIL at another line, another symptom, changed input or starting state, missing or unverified evidence, cancelled, or cleanup still owed | any | Undetermined; name the cause or the missing evidence |
 
-The last two rows apply to the fix side as well, and leave a valid original result standing. One side never repairs the other. On a busy Mac, a check for wrong text on a large iOS screen can use up its allowance and end as REFUSED instead of FAIL. That side is undetermined, never reproduced: do not repeat it, and do not turn the check into a `Wait` to avoid it.
+The last two rows apply to the fix side as well, and leave a valid original result standing. One side never repairs the other.
+
+A literal check reads the accessibility text, so it passes on text that is cut off, covered or overlapping. For a finding only a picture can show, judge each side by its verified captures under [Report's capture rule](../report/SKILL.md#judge-the-captures): the finding is there when the capture shows it, and gone only when a capture of the same screen shows it right. Report the CLI's PASS beside that conclusion. A passing check alone never means not reproduced or fixed, and a side without such a capture is undetermined. Do not start a run whose needed capture is known to be withheld.
+
+On a busy Mac, a check for wrong text on a large iOS screen can use up its allowance and end as REFUSED instead of FAIL. That side is undetermined, never reproduced: do not repeat it, and do not turn the check into a `Wait` to avoid it.
 
 ### Match the effect the finding needs
 
@@ -113,8 +118,8 @@ Decide before the first run, from the documentation of the installed `qaren` ver
 | A failed or slow request | `Fail` or `Delay`, sized by [Plan's request rules](../plan/SKILL.md#fail-and-delay-requests), on an iOS simulator development build |
 | A request that leaves the app and fails later | not available: report `outside-qaren` and name the late failure. `Delay` and `Fail` lines do not combine on one request |
 | A specific server answer | an app state the test account can hold; otherwise report `needs-fixture`. Never record or capture a run that uses made-up answers |
-| A second tap before the screen settles | report `needs-burst-tap`. On iOS, `Double tap` covers only an ordinary repeat on the same control |
-| Request shaping on Android, for a native request or in an installed app | report `android-request-fault`, `native-request` or `outside-qaren` |
+| A second tap before the screen settles | a `Delay` line that holds the request open and an ordinary second tap, by [Plan's request rules](../plan/SKILL.md#fail-and-delay-requests). On iOS, `Double tap` covers a repeat on the same control with no request to delay. When no request can be delayed to hold that moment open, report `needs-burst-tap` |
+| Request shaping on Android, for a native request or in an installed app | the app's own test control when it reaches the same failure; otherwise report `android-request-fault`, `native-request` or `outside-qaren` |
 
 A request case counts only when [Report's request rule](../report/SKILL.md#request-cases) holds on each side for the same lines, and the receipt says shaping ended `cleared`, not `lapsed` or `reloaded`. The total does not say which tap sent a request.
 
@@ -122,7 +127,7 @@ A request case counts only when [Report's request rule](../report/SKILL.md#reque
 
 For each side, point to the clip only when the verified receipt says `outcomes.video` is `available`, `outcomes.video_file` is `media/video-published.mp4` and `outcomes.video_policy_verdict` is `eligible`, and that file is a regular file in the run's folder that plays. Look at its frames: they must show the planned screen and result. Call them the before clip and the after clip only for a side that counts.
 
-Otherwise name the clip's status and reason. Never offer the full or raw recording, record the screen another way, repeat a check for a better clip or relax the video policy. A missing clip does not change a result the text evidence proves; a finding that can only be seen is undetermined without one. Clips stay on this machine. `qaren publish` refuses a `check` run, and sharing a clip is the user's own decision.
+Otherwise name the clip's status and reason. Never offer the full or raw recording, record the screen another way, repeat a check for a better clip or relax the video policy. A missing clip does not change a result the text evidence proves; a finding that can only be seen needs a clip or a step screenshot that shows it. Clips stay on this machine. `qaren publish` refuses a `check` run, and sharing a clip is the user's own decision.
 
 ### Report and hand over
 
