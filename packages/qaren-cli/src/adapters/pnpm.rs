@@ -20,10 +20,11 @@ pub(crate) fn no_terminal(phase: &str, reason: &str) -> Failure {
 }
 
 // For a pnpm fetch or install that failed. qaren prepare and qaren prewarm run no group probe, so this is where they
-// learn that pnpm never started.
+// learn of a missing terminal. pnpm may still have run and failed by itself, so its own error is kept.
 pub(crate) fn deps_failure(runner: &mut dyn Runner, detail: String, fix: &str) -> Failure {
     match runner.private_terminal() {
-        Err(reason) => no_terminal("deps", &reason),
+        Err(reason) if detail.contains(&reason) => no_terminal("deps", &reason),
+        Err(reason) => no_terminal("deps", &format!("{detail}; {reason}")),
         Ok(()) => Failure::new("deps", FailureCode::DepsInstallFailed, detail, fix),
     }
 }

@@ -1534,7 +1534,8 @@ pub struct MockRunner {
     pub child_reads: Vec<i32>,
     // Loopback ports that refuse a connection; every other port proves nothing.
     pub refusing_ports: Vec<u16>,
-    // Why no command can be given a private terminal; None when one can. It fails run commands that need one, not scripted spawns.
+    // Why no command can be given a private terminal; None when one can. Run commands that need one then fail
+    // with it unless their script fails already; scripted spawns still succeed.
     pub no_terminal: Option<String>,
     // What left_running answers, once.
     pub left: Option<String>,
@@ -1797,7 +1798,9 @@ impl Runner for MockRunner {
         }
         match self.next_for(spec).result {
             MockResult::Run(output) => match &self.no_terminal {
-                Some(reason) if spec.private_terminal => CmdOutput::failed(1, reason),
+                Some(reason) if spec.private_terminal && output.ok() => {
+                    CmdOutput::failed(1, reason)
+                }
                 _ => output,
             },
             MockResult::Spawn(..) | MockResult::SpawnPiped { .. } => {

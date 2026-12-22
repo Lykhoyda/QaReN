@@ -1500,8 +1500,6 @@ fn usb_claim_is_retained_while_the_build_process_group_is_unresolved() {
     );
 }
 
-// A registry auth failure lands verbatim in a durable, agent-consumed receipt
-// unless prepare redacts it the way prewarm already does.
 // A missing terminal must never read as a dependency or registry problem, in a verb that runs no group probe either.
 #[test]
 fn prewarm_and_prepare_without_a_private_terminal_refuse_with_its_own_code() {
@@ -1517,7 +1515,8 @@ fn prewarm_and_prepare_without_a_private_terminal_refuse_with_its_own_code() {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
-    mock.expect_run("pnpm fetch", CmdOutput::success(""));
+    let own_error = "ERR_PNPM_FETCH_401 GET https://ci:hunter2@registry.example.com/pkg";
+    mock.expect_run("pnpm fetch", CmdOutput::failed(1, own_error));
     let prewarmed = prewarm(
         &mut mock,
         &PrewarmArgs {
@@ -1525,6 +1524,9 @@ fn prewarm_and_prepare_without_a_private_terminal_refuse_with_its_own_code() {
         },
     );
     assert_eq!(mock.remaining(), 0);
+    let detail = prewarmed.failure.as_ref().unwrap().detail.to_string();
+    assert!(detail.contains("ERR_PNPM_FETCH_401"), "{detail}");
+    assert!(!detail.contains("hunter2"), "{detail}");
 
     let mut mock = runner();
     let ios_tools = &["git", "pnpm", "node", "lsof", "curl", "ps", "xcrun"];
@@ -1555,6 +1557,8 @@ fn prewarm_and_prepare_without_a_private_terminal_refuse_with_its_own_code() {
     }
 }
 
+// A registry auth failure lands verbatim in a durable, agent-consumed receipt
+// unless prepare redacts it the way prewarm already does.
 #[test]
 fn deps_install_failure_detail_never_carries_registry_credentials() {
     let repo = common::temp_repo();
