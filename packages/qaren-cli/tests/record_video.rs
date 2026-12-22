@@ -92,6 +92,72 @@ fn real_publication_of_the_pr1142_timeline_has_no_dark_frame() {
     assert_eq!(std::fs::read(&source).unwrap(), original);
 }
 
+// Source: device QA of pull request 1708. The recording ended at 8.233 s and the clip starts at 16.459 s.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_recording_that_ends_before_the_window_publishes_its_last_frame_for_the_whole_window() {
+    let dir = common::temp_repo();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let source = record::video_path(&dir);
+    common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=16x16:r=30:d=7.3",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=green:s=16x16:r=30:d=0.933",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source),
+        &source,
+    );
+    let mut runner = qaren::exec::RealRunner::new();
+    // 8.210 s falls inside the last frame's own time, where the plain cut is empty too.
+    for (start, end, length) in [(16_459, 32_230, 15.771), (8_210, 11_210, 3.0)] {
+        assert_eq!(
+            record::publication_copy(&mut runner, &dir, Some(start), Some(end), false).reason(),
+            Some(record::VideoReason::TrimFailed),
+            "start {start}"
+        );
+        let held = record::hold_last_frame(&mut runner, &dir, start, end);
+        let Some((VideoStatus::Available, recorded)) = held else {
+            panic!("start {start}: {held:?}");
+        };
+        assert!((8_200..=8_267).contains(&recorded), "recorded: {recorded}");
+        let copy = record::published_video_path(&dir);
+        let frames = common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&copy)
+                .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]),
+            &copy,
+        );
+        let frames: Vec<&[u8]> = frames.chunks_exact(16 * 16 * 3).collect();
+        let seconds = frames.len() as f64 / 30.0;
+        assert!((seconds - length).abs() < 0.05, "start {start}: {seconds} s");
+        assert!(
+            frames
+                .iter()
+                .all(|f| f.chunks_exact(3).all(|p| p[1] > 80 && p[0] < 20 && p[2] < 20)),
+            "start {start}: a frame is not the last recorded one"
+        );
+    }
+    // A window the recording reaches is not this case.
+    assert_eq!(
+        record::hold_last_frame(&mut runner, &dir, 5_000, 8_000),
+        None
+    );
+}
+
 const BURSTS: &str = "color=c=black:s=320x240:r=60:d=6,geq=lum='if(lt(N,100),20+N*5,if(lt(N,250),85+(N-180)*5,155+(N-300)*5))':cb=128:cr=128,select='lt(t,0.2)+between(t,3,3.2)+between(t,5,5.2)'";
 
 fn stores_more_than_its_gap(raw: &std::path::Path) -> bool {

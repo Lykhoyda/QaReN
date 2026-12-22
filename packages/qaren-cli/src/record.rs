@@ -808,21 +808,25 @@ pub fn stop(runner: &mut dyn Runner, record: &mut RunRecord, runs_root: &Path) -
     outcome
 }
 
+// The fps filter builds the 30 fps output from presentation times; "-r 30" held simulator frames for seconds.
+const CONSTANT_RATE: &str = "fps=30";
+const FRAME_MS: u64 = 34;
+
 fn ffmpeg_encode(
     runner: &mut dyn Runner,
     input: &[&str],
     out: &Path,
     bitrate: Option<u64>,
+    filter: &str,
 ) -> bool {
     let mut args: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     args.extend(input.iter().map(|a| a.to_string()));
-    // The fps filter builds the 30 fps output from presentation times; "-r 30" held simulator frames for seconds.
     args.extend(
         [
             "-c:v",
             "libx264",
             "-vf",
-            "fps=30",
+            filter,
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -893,7 +897,7 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
         raw.to_string_lossy().into_owned(),
     ];
     let input: Vec<&str> = input.iter().map(String::as_str).collect();
-    if !ffmpeg_encode(runner, &input, &video, None) {
+    if !ffmpeg_encode(runner, &input, &video, None, CONSTANT_RATE) {
         return unavailable("encode failed");
     }
     let Some(duration_ms) = probe_duration_ms(runner, &video) else {
@@ -906,8 +910,13 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
     let bitrate = MAX_VIDEO_BYTES * 8 * 9 / 10 * 1000 / duration_ms.max(1);
     let smaller = media.join("video-small.mp4");
     let source = video.to_string_lossy().into_owned();
-    if ffmpeg_encode(runner, &["-i", &source], &smaller, Some(bitrate))
-        && probe_duration_ms(runner, &smaller).is_some()
+    if ffmpeg_encode(
+        runner,
+        &["-i", &source],
+        &smaller,
+        Some(bitrate),
+        CONSTANT_RATE,
+    ) && probe_duration_ms(runner, &smaller).is_some()
         && size_of(&smaller) <= MAX_VIDEO_BYTES
         && std::fs::rename(&smaller, &video).is_ok()
     {
@@ -939,28 +948,75 @@ pub fn publication_copy(
     else {
         return VideoStatus::unavailable("no positive publication window was recorded".into());
     };
-    let start = format!("{}.{:03}", offset / 1000, offset % 1000);
     let source = video_path(run_dir).to_string_lossy().into_owned();
     let input = [
-        "-ss".to_string(),
-        start,
-        "-i".to_string(),
-        source,
-        "-t".to_string(),
-        format!("{}.{:03}", duration / 1000, duration % 1000),
+        "-ss",
+        &seconds(offset),
+        "-i",
+        &source,
+        "-t",
+        &seconds(duration),
     ];
-    let input: Vec<&str> = input.iter().map(String::as_str).collect();
-    if !ffmpeg_encode(runner, &input, &out, None) || probe_duration_ms(runner, &out).is_none() {
-        let _ = std::fs::remove_file(&out);
+    encode_published(runner, &out, &input, CONSTANT_RATE)
+}
+
+fn seconds(ms: u64) -> String {
+    format!("{}.{:03}", ms / 1000, ms % 1000)
+}
+
+fn encode_published(
+    runner: &mut dyn Runner,
+    out: &Path,
+    input: &[&str],
+    filter: &str,
+) -> VideoStatus {
+    if !ffmpeg_encode(runner, input, out, None, filter) || probe_duration_ms(runner, out).is_none()
+    {
+        let _ = std::fs::remove_file(out);
         return VideoStatus::unavailable(
             "the admitted part of the recording could not be prepared".into(),
         );
     }
-    if size_of(&out) > MAX_VIDEO_BYTES {
-        let _ = std::fs::remove_file(&out);
+    if size_of(out) > MAX_VIDEO_BYTES {
+        let _ = std::fs::remove_file(out);
         return VideoStatus::TooLarge;
     }
     VideoStatus::Available
+}
+
+// The recorder writes a frame only when the screen changes, so a screen that stays still can end the
+// recording before the published window starts, and that cut holds no frame. The copy then shows the
+// last recorded frame for the whole window. Returns the status and where the recording ended, or None
+// when the recording reaches the window and the cut failed for another reason.
+pub fn hold_last_frame(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    start_offset_ms: u64,
+    end_offset_ms: u64,
+) -> Option<(VideoStatus, u64)> {
+    let source = video_path(run_dir);
+    let recorded = probe_duration_ms(runner, &source)?;
+    // A cut inside the last frame's own time also comes out empty.
+    if recorded > start_offset_ms + FRAME_MS {
+        return None;
+    }
+    let status = encode_published(
+        runner,
+        &published_video_path(run_dir),
+        &[
+            "-i",
+            &source.to_string_lossy(),
+            "-ss",
+            &seconds(start_offset_ms),
+            "-t",
+            &seconds(end_offset_ms.checked_sub(start_offset_ms)?),
+        ],
+        &format!(
+            "tpad=stop_mode=clone:stop_duration={},{CONSTANT_RATE}",
+            seconds(end_offset_ms)
+        ),
+    );
+    Some((status, recorded))
 }
 
 #[cfg(test)]

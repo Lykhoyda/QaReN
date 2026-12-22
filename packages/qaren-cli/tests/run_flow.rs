@@ -14417,6 +14417,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
             if diagnostic == "trim-failed" {
                 mock.expect_run("ffmpeg", CmdOutput::failed(1, "trim failed"));
+                mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
             } else {
                 mock.expect_run("ffmpeg", CmdOutput::success(""));
                 mock.expect_run("ffprobe", CmdOutput::success("0.1\n"));
@@ -18674,6 +18675,9 @@ fn script_encode(mock: &mut MockRunner, trim: CmdOutput) {
     mock.expect_run("ffmpeg", trim);
     if trimmed {
         mock.expect_run("ffprobe", CmdOutput::success("0.1\n"));
+    } else {
+        // The recording reaches the cut, so this failure has another cause.
+        mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
     }
 }
 
@@ -18785,6 +18789,120 @@ fn a_recorded_check_whose_trim_fails_names_no_file_and_no_verdict() {
         .join(run_id())
         .join("media/video.mp4")
         .is_file());
+}
+
+// Source: device QA of pull request 1708. The first screen stayed still after it loaded, so the recorder
+// wrote its last frame at 8.233 s, before line 1 started at 16.459 s, and the clip was lost.
+#[test]
+fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
+    let failed = serde_json::json!({
+        "verdict":"FAIL","path":"walk",
+        "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
+        "steps":[
+            {"origin":"plan","block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":100,"outcome":"pass","text":"Wait"},
+            {"origin":"plan","block":"plan","line":2,"attempt":1,"kind":"check","resolvedBy":"exact","t":200,"outcome":"fail","text":"Tasks"}
+        ],
+        "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+        "failure":{"step":2,"seen":"no Tasks","kind":"step"}
+    });
+    let failing = envelope(2, "admitted", "{}") + "\n" + &envelope(3, "result", &failed.to_string()) + "\n";
+    for (name, stdout, exit, result, last_row, login) in [
+        ("failing check", failing, 1, ReceiptResult::Fail, 32_230, false),
+        ("passing check", pass_stdout(), 0, ReceiptResult::Pass, 17_100, false),
+        // The last recorded frame can be the filled login screen, so nothing is held after a login replay.
+        ("login replay", pass_stdout(), 0, ReceiptResult::Pass, 17_100, true),
+    ] {
+        let (repo, app) = app_repo();
+        let mut runner = RecordedCheck(MockRunner::new(), false);
+        let mock = &mut runner.0;
+        let admitted = mock.now_epoch_ms() + 4_100;
+        let mut messages: Vec<serde_json::Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let ledger = &mut messages.last_mut().unwrap()["payload"];
+        ledger["admittedAtMs"] = admitted.into();
+        ledger["videoPublication"] = "eligible".into();
+        ledger["nonStrictPublication"] = "eligible".into();
+        ledger["steps"][1]["t"] = last_row.into();
+        if login {
+            ledger["publishFromMs"] = (admitted + 1_000).into();
+        }
+        for message in &mut messages {
+            if message["type"] == "row" && message["payload"]["line"] == 2 {
+                message["payload"]["t"] = last_row.into();
+            }
+        }
+        messages.insert(
+            0,
+            serde_json::json!({
+                "v": 1, "runId": run_id(), "type": "start",
+                "payload": { "operationId": 1, "line": 1, "kind": "step", "t": 16_459 }
+            }),
+        );
+        let stdout: String = messages
+            .iter_mut()
+            .enumerate()
+            .map(|(i, message)| {
+                message["seq"] = (i + 2).into();
+                format!("{message}\n")
+            })
+            .collect();
+        script_preflight(mock, &repo);
+        script_provision(mock);
+        script_drift_status(mock);
+        script_recorder_start(mock);
+        script_host_probe(mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
+        script_core_identity(mock);
+        if result == ReceiptResult::Fail {
+            // A failed check keeps the device and Metro for inspection.
+            script_recorded_check_stop(mock);
+            script_app_process_record(mock, UDID);
+            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+            script_host_probe(mock, UDID, hosts_absent());
+        } else {
+            script_recorded_check_teardown(mock);
+        }
+        mock.expect_run("which ffmpeg", CmdOutput::success("/opt/ffmpeg\n"));
+        mock.expect_run("ffmpeg", CmdOutput::success(""));
+        mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
+        // ffmpeg exits 0 for a cut past the end and writes a file without a duration.
+        mock.expect_run("ffmpeg", CmdOutput::success(""));
+        mock.expect_run("ffprobe", CmdOutput::success("N/A\n"));
+        if !login {
+            mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
+            mock.expect_run("tpad=stop_mode=clone", CmdOutput::success(""));
+            mock.expect_run("ffprobe", CmdOutput::success("0.641\n"));
+            if exit == 0 {
+                // The stall check reads the copy when two rows kept a screenshot.
+                mock.expect_run("ffprobe", CmdOutput::failed(1, "no duration"));
+            }
+        }
+
+        let receipt = run(&mut runner, &record_request(&repo, &app));
+
+        assert_eq!(receipt.result, result, "{name}: {:?}", receipt.failure);
+        assert_eq!(runner.0.remaining(), 0, "{name}");
+        let clip = repo.join("runs").join(run_id()).join("media/video-published.mp4");
+        if login {
+            assert_eq!(receipt.outcomes["videoReason"], "trim-failed", "{name}");
+            assert!(!receipt.outcomes.contains_key("video_held_frame"), "{name}");
+            assert!(!clip.exists(), "{name}");
+            continue;
+        }
+        assert_eq!(receipt.outcomes["video"], "available", "{name}");
+        assert!(clip.is_file(), "{name}");
+        assert_eq!(
+            receipt.outcomes["video_held_frame"],
+            "the recorder wrote no frame after 8233 ms and the clip starts at 16459 ms; the whole clip shows the last recorded frame",
+            "{name}"
+        );
+        let held = &runner.0.calls.iter().filter(|c| c.label == "ffmpeg-encode").nth(2).unwrap().args;
+        let after = |flag: &str| held[held.iter().position(|a| a == flag).unwrap() + 1].clone();
+        assert_eq!(after("-ss"), "16.459", "{name}");
+        assert_eq!(after("-t"), if exit == 1 { "15.771" } else { "0.641" }, "{name}");
+    }
 }
 
 // R9: a run cancelled after the recorder started keeps the provisional note and stops the recorder.

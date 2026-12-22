@@ -1965,6 +1965,13 @@ The receipt's `outcomes` gains these keys:
   once more, and the trimmed copy is then measured from that second start; when
   that fails too, the status names the cause, for example
   `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
+- `video_held_frame`: only when the recording ended before the trimmed copy's
+  start. The recorder writes a frame only when the screen changes, so a screen
+  that stays still can leave no frame in that window. The whole copy then shows
+  the last recorded frame, held still, and this line says where the recording
+  ended and where the copy starts, both measured from the recording's start.
+  After a login replay QaReN holds no frame and the status is `unavailable`,
+  because that frame can still show the login screen.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
@@ -8429,7 +8436,9 @@ frame by the recorder-start delay, so device session closing after the walk neve
 reaches it; the local recording stays complete. A missing or non-positive window
 withholds the copy. The receipt's `video_window` outcome records `start=<ms>; end=<ms>`,
 both measured from admission, for a successfully prepared copy when both offsets
-can be calculated without overflow or underflow.
+can be calculated without overflow or underflow. When the recording ended before
+that window, the copy holds the last recorded frame and the receipt says so in
+[`video_held_frame`](#record-a-check).
 
 After preparing an eligible published iOS copy, QaReN checks for frozen video intervals
 of at least two seconds. If an interval contains two or more eligible plan rows whose saved
