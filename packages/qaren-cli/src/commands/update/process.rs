@@ -64,7 +64,7 @@ pub fn run_bounded(
     }
     let stop: std::cell::RefCell<Option<String>> = Default::default();
     let past_deadline = std::cell::Cell::new(false);
-    let output = crate::exec::run_captured(&spec, &started, None, || {
+    let output = crate::exec::run_captured(&spec, &started, None, &Default::default(), || {
         if Instant::now() >= end {
             past_deadline.set(true);
             return Some("deadline".to_string());

@@ -266,6 +266,9 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
                     pnpm::GROUP_FIX
                 ))
             }
+            pnpm::GroupOutcome::NoTerminal(reason) => {
+                return Seen::Setup(format!("{reason}; next: {}", pnpm::TERMINAL_FIX))
+            }
             pnpm::GroupOutcome::TimedOut => {
                 return Seen::Setup(format!(
                     "the pnpm process-group probe timed out ({} attempts, {} ms); next: re-run once, a loaded host can starve it",

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod log;
+mod terminal;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CmdSpec {
@@ -28,6 +29,9 @@ pub struct CmdSpec {
     // process while the child runs. Only run and run_private honour it.
     #[serde(skip)]
     pub(crate) keep_open: Option<std::os::fd::RawFd>,
+    // The child gets a private terminal (see exec/terminal.rs). Set for every pnpm command.
+    #[serde(skip)]
+    pub(crate) private_terminal: bool,
     pub label: String,
     pub program: String,
     pub args: Vec<String>,
@@ -49,6 +53,7 @@ impl CmdSpec {
             count_lines: false,
             recording_started: None,
             keep_open: None,
+            private_terminal: program == "pnpm",
             label: label.to_string(),
             program: program.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -67,6 +72,12 @@ impl CmdSpec {
 
     pub fn recording_started_marker(mut self, path: &Path) -> Self {
         self.recording_started = Some(path.to_path_buf());
+        self
+    }
+
+    // For a command that reaches pnpm through another program.
+    pub(crate) fn private_terminal(mut self) -> Self {
+        self.private_terminal = true;
         self
     }
 
@@ -239,6 +250,8 @@ struct RealChildHandle {
     started: Instant,
     // Set before any later fallible step; a reaped pid may already name another process.
     reaped: bool,
+    // The label of a command on a private terminal, and the runner's list for what it leaves.
+    session: Option<(String, AllLeft)>,
 }
 
 impl RealChildHandle {
@@ -257,6 +270,16 @@ impl RealChildHandle {
 
 impl ChildHandle for RealChildHandle {
     fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        if let Some((label, left)) = &self.session {
+            let pid = self.child.id() as i32;
+            match exited_unreaped(pid) {
+                // Reaping before the look at its session would lose the proof of whose session it is.
+                Ok(false) => return Ok(None),
+                Ok(true) => settle_session(left, label, pid, false),
+                Err(_) => {}
+            }
+            self.session = None;
+        }
         let exit = match self.child.try_wait() {
             Ok(status) => status.map(|s| s.code().unwrap_or(-1)),
             Err(e) => {
@@ -276,7 +299,11 @@ impl ChildHandle for RealChildHandle {
 
     fn kill_group(&mut self) {
         self.reaped = true;
-        kill_group_and_reap(&mut self.child);
+        let session = self.session.take();
+        kill_group_and_reap(
+            &mut self.child,
+            session.as_ref().map(|(label, left)| (label.as_str(), left)),
+        );
         let drained = self.log.flush();
         match self.child.try_wait() {
             Ok(Some(status)) => self.finish_command(status.success() && drained.is_ok()),
@@ -386,6 +413,14 @@ pub trait Runner {
     // answers false, which proves nothing.
     fn loopback_refuses(&self, _port: u16) -> bool {
         false
+    }
+    // Whether a command can be given a private terminal; Err says why not.
+    fn private_terminal(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    // What commands on a private terminal left running although this process stopped or saw the end of them.
+    fn left_running(&mut self) -> Option<String> {
+        None
     }
     // True only when the kernel says that a spawn_group child this runner still owns has exited. The child
     // is not collected: cleanup reaps it later. Any other pid, or no answer, is false, which proves nothing.
@@ -510,6 +545,12 @@ impl Runner for DeadlineRunner<'_> {
     fn child_exited(&mut self, pid: i32) -> bool {
         self.inner.child_exited(pid)
     }
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
+    fn left_running(&mut self) -> Option<String> {
+        self.inner.left_running()
+    }
     fn host_reading(&mut self) -> Option<HostReading> {
         self.inner.host_reading()
     }
@@ -580,6 +621,12 @@ impl Runner for CleanupRunner<'_> {
     fn child_exited(&mut self, pid: i32) -> bool {
         self.0.child_exited(pid)
     }
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.0.private_terminal()
+    }
+    fn left_running(&mut self) -> Option<String> {
+        self.0.left_running()
+    }
     fn host_reading(&mut self) -> Option<HostReading> {
         self.0.host_reading()
     }
@@ -629,6 +676,9 @@ pub struct RealRunner {
     caller: Option<u32>,
     // Only the spawning process can reap a group leader; dropping the Child leaves a zombie.
     children: std::collections::HashMap<i32, (std::process::Child, String, Instant)>,
+    // The children among them that lead a session on a private terminal.
+    sessions: Vec<i32>,
+    left: AllLeft,
 }
 
 impl RealRunner {
@@ -644,7 +694,24 @@ impl RealRunner {
             logs: Vec::new(),
             caller: None,
             children: std::collections::HashMap::new(),
+            sessions: Vec::new(),
+            left: AllLeft::default(),
         }
+    }
+
+    // False while a session leader still runs. Reaping it before the look at its session would lose the proof of whose
+    // session it is.
+    fn settle_exited(&mut self, pid: i32) -> bool {
+        if !self.sessions.contains(&pid) {
+            return true;
+        }
+        match exited_unreaped(pid) {
+            Ok(false) => return false,
+            Ok(true) => settle_session(&self.left, &self.children[&pid].1, pid, false),
+            Err(_) => {}
+        }
+        self.sessions.retain(|leader| *leader != pid);
+        true
     }
 
     // Ties this run to the process that launched it; used by `check` only.
@@ -687,7 +754,7 @@ impl Runner for RealRunner {
         let started = Instant::now();
         crate::progress::started(&spec.label, false);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
-        let output = run_captured(spec, &started, None, || {
+        let output = run_captured(spec, &started, None, &self.left, || {
             if interruptible {
                 self.cancellation()
             } else {
@@ -717,7 +784,7 @@ impl Runner for RealRunner {
     ) -> PrivateOutput {
         self.executed += 1;
         let started = Instant::now();
-        let output = run_captured(spec, &started, Some(input), || {
+        let output = run_captured(spec, &started, Some(input), &self.left, || {
             if interruptible {
                 self.cancellation()
             } else {
@@ -736,13 +803,13 @@ impl Runner for RealRunner {
         spec: &CmdSpec,
         log_path: &Path,
     ) -> std::io::Result<Spawned> {
-        use std::os::unix::process::CommandExt;
         self.executed += 1;
         let started = Instant::now();
         crate::progress::started(&spec.label, true);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
         let line_count = spec.count_lines.then(|| log::line_count_path(log_path));
         let result = (|| {
+            let terminal = spec.private_terminal.then(terminal::open).transpose()?;
             let (drain, output, error) = log::LogDrain::spawn_paired(
                 &self.log_executable,
                 log_path,
@@ -752,13 +819,13 @@ impl Runner for RealRunner {
                     .any(|(key, value)| key == "DEBUG" && value == log::METRO_REQUEST_LOG),
                 line_count.as_deref(),
                 spec.recording_started.as_deref(),
+                terminal.as_ref(),
             )?;
             let mut cmd = Command::new(&spec.program);
             cmd.args(&spec.args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(OwnedFd::from(output)))
-                .stderr(Stdio::from(OwnedFd::from(error)))
-                .process_group(0);
+                .stderr(Stdio::from(OwnedFd::from(error)));
             if let Some(dir) = &spec.cwd {
                 cmd.current_dir(dir);
             }
@@ -772,11 +839,14 @@ impl Runner for RealRunner {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             }
             crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
-            let child = cmd.spawn()?;
+            let child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let pid = child.id() as i32;
             self.logs.push(drain);
             self.children
                 .insert(pid, (child, spec.label.clone(), started));
+            if spec.private_terminal {
+                self.sessions.push(pid);
+            }
             Ok(Spawned { pid, pgid: pid })
         })();
         if result.is_err() {
@@ -791,7 +861,38 @@ impl Runner for RealRunner {
         result
     }
 
+    fn private_terminal(&mut self) -> Result<(), String> {
+        let spec = CmdSpec::new("private-terminal", "/bin/sh", &["-c", ": < /dev/tty"], 10)
+            .private_terminal();
+        match run_captured(&spec, &Instant::now(), None, &self.left, || None) {
+            Ok(output) if output.ok() => Ok(()),
+            Ok(_) => Err(format!(
+                "{} (a test command could not open it)",
+                terminal::UNAVAILABLE
+            )),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn left_running(&mut self) -> Option<String> {
+        for pid in self.sessions.clone() {
+            self.settle_exited(pid);
+        }
+        let left = std::mem::take(&mut *self.left.lock().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let now = still_running(&left);
+            if now.is_none() || Instant::now() >= deadline {
+                return now;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn try_reap(&mut self, pid: i32) -> bool {
+        if !self.settle_exited(pid) {
+            return false;
+        }
         let status = self
             .children
             .get_mut(&pid)
@@ -815,13 +916,13 @@ impl Runner for RealRunner {
         spec: &CmdSpec,
         stderr_log: &Path,
     ) -> std::io::Result<PipedChild> {
-        use std::os::unix::process::CommandExt;
         self.executed += 1;
         let started = Instant::now();
         crate::progress::started(&spec.label, true);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
         let result = (|| {
             let withhold = spec.withholds_registry_output();
+            let terminal = spec.private_terminal.then(terminal::open).transpose()?;
             let count = log::line_count_path(stderr_log);
             let (log, stdout, stderr) = if withhold {
                 let (log, stdout, stderr) = log::LogDrain::spawn_paired(
@@ -831,6 +932,7 @@ impl Runner for RealRunner {
                     false,
                     Some(&count),
                     None,
+                    terminal.as_ref(),
                 )?;
                 (log, Stdio::from(OwnedFd::from(stdout)), stderr)
             } else {
@@ -840,6 +942,7 @@ impl Runner for RealRunner {
                     false,
                     spec.core_log,
                     Some(&count),
+                    terminal.as_ref(),
                 )?;
                 (log, Stdio::piped(), stderr)
             };
@@ -847,8 +950,7 @@ impl Runner for RealRunner {
             cmd.args(&spec.args)
                 .stdin(Stdio::piped())
                 .stdout(stdout)
-                .stderr(Stdio::from(OwnedFd::from(stderr)))
-                .process_group(0);
+                .stderr(Stdio::from(OwnedFd::from(stderr)));
             if let Some(dir) = &spec.cwd {
                 cmd.current_dir(dir);
             }
@@ -862,7 +964,7 @@ impl Runner for RealRunner {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             }
             crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
-            let mut child = cmd.spawn()?;
+            let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let stdin = child.stdin.take().expect("stdin is piped");
             let stdout: Box<dyn BufRead + Send> = if withhold {
                 Box::new(std::io::empty())
@@ -881,6 +983,9 @@ impl Runner for RealRunner {
                     label: Some(spec.label.clone()),
                     started,
                     reaped: false,
+                    session: spec
+                        .private_terminal
+                        .then(|| (spec.label.clone(), self.left.clone())),
                 }),
             })
         })();
@@ -943,10 +1048,150 @@ fn capture_stream(stream: &mut UnixStream, output: &mut Vec<u8>) -> std::io::Res
     Ok(())
 }
 
+// The child leads a group of its own: its pid is the one number QaReN records, signals and checks.
+fn spawn_leader(
+    cmd: &mut Command,
+    terminal: Option<&terminal::Terminal>,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    let Some(terminal) = terminal else {
+        return cmd.process_group(0).spawn();
+    };
+    terminal.lead(cmd);
+    cmd.spawn().map_err(terminal::explain)
+}
+
+// What a command on a private terminal left in the session `leader` led; no pids when the process list could not be read.
+pub(crate) struct Left {
+    label: String,
+    leader: i32,
+    pids: Option<Vec<i32>>,
+}
+
+const LEFT_FIX: &str = "end them yourself if they do not end; pnpm 12 before 12.7.0 leaves `pnpm -r` workers this way when it is stopped";
+
+pub(crate) type AllLeft = Arc<Mutex<Vec<Left>>>;
+
+// Live processes of the session `leader` led, with their groups; None when they cannot be listed, which proves nothing.
+// The kernel gives the number to no other process or session while one of them, or the unreaped leader, still has it.
+fn session_members(leader: i32) -> Option<Vec<(i32, i32)>> {
+    let spec = CmdSpec::new(
+        "session-members",
+        "/bin/ps",
+        &["-A", "-o", "pid=,pgid=,stat="],
+        5,
+    );
+    let listed = run_captured(&spec, &Instant::now(), None, &AllLeft::default(), || None).ok()?;
+    let rows: Vec<(i32, i32, bool)> = listed
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let pid = columns.next()?.parse().ok()?;
+            let group = columns.next()?.parse().ok()?;
+            Some((pid, group, columns.next()?.starts_with('Z')))
+        })
+        .collect();
+    if !listed.ok() || rows.is_empty() {
+        return None;
+    }
+    // SAFETY: getsid only reads.
+    let member = |pid: i32, dead: bool| !dead && unsafe { libc::getsid(pid) } == leader;
+    Some(
+        rows.into_iter()
+            .filter(|(pid, _, dead)| member(*pid, *dead))
+            .map(|(pid, group, _)| (pid, group))
+            .collect(),
+    )
+}
+
+// Called before the exited `leader` is reaped. `end` also ends the rest of its group; without it another step stops
+// that group and reports on it, so only what is outside is kept here.
+fn settle_session(left: &AllLeft, label: &str, leader: i32, end: bool) {
+    // The proof for the signal below: this process's own child has exited and is not reaped, so nobody else can have
+    // its number. It holds until this function returns, because only the caller can reap.
+    let proven = end && matches!(exited_unreaped(leader), Ok(true));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pids = loop {
+        if proven {
+            // SAFETY: a signal to the group of this process's own unreaped child.
+            unsafe { libc::kill(-leader, libc::SIGKILL) };
+        }
+        let members = session_members(leader);
+        let in_group =
+            |members: &Vec<(i32, i32)>| members.iter().any(|(_, group)| *group == leader);
+        if proven && members.as_ref().is_some_and(in_group) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        break members.map(|members| {
+            let kept = members
+                .into_iter()
+                .filter(|(_, group)| end || *group != leader);
+            kept.map(|(pid, _)| pid).collect::<Vec<i32>>()
+        });
+    };
+    if pids.as_ref().is_none_or(|pids| !pids.is_empty()) {
+        left.lock().unwrap().push(Left {
+            label: label.into(),
+            leader,
+            pids,
+        });
+    }
+}
+
+// None when nothing is left. A session that cannot be listed is told as unknown, never as clean.
+fn still_running(left: &[Left]) -> Option<String> {
+    let (mut outside, mut inside, mut unread) = (Vec::new(), Vec::new(), Vec::new());
+    for Left {
+        label,
+        leader,
+        pids,
+    } in left
+    {
+        // SAFETY: getsid only reads.
+        let same = |pid: &i32| unsafe { libc::getsid(*pid) } == *leader;
+        // One of the first processes still in the session proves that the number still means this session.
+        if pids.as_ref().is_some_and(|pids| !pids.iter().any(same)) {
+            continue;
+        }
+        match pids.as_ref().and_then(|_| session_members(*leader)) {
+            Some(members) => {
+                for (pid, group) in members {
+                    let named = format!("{pid} (from {label})");
+                    if group == *leader {
+                        inside.push(named)
+                    } else {
+                        outside.push(named)
+                    }
+                }
+            }
+            None if unread.contains(label) => {}
+            None => unread.push(label.clone()),
+        }
+    }
+    let mut parts = Vec::new();
+    if !outside.is_empty() {
+        parts.push(format!("unresolved: {} still running outside the process group QaReN stops, not signalled: {}; {LEFT_FIX}", outside.len(), outside.join(", ")));
+    }
+    if !inside.is_empty() {
+        parts.push(format!(
+            "unresolved: {} still running in a process group QaReN started: {}",
+            inside.len(),
+            inside.join(", ")
+        ));
+    }
+    if !unread.is_empty() {
+        parts.push(format!("unknown: the process list could not be read, so what these left running was not checked: {}", unread.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 pub(crate) fn run_captured(
     spec: &CmdSpec,
     started: &Instant,
     input: Option<&[u8]>,
+    left: &AllLeft,
     cancellation: impl Fn() -> Option<String>,
 ) -> std::io::Result<CmdOutput> {
     use std::os::unix::process::CommandExt;
@@ -973,8 +1218,7 @@ pub(crate) fn run_captured(
     cmd.args(&spec.args)
         .stdin(child_stdin)
         .stdout(Stdio::from(OwnedFd::from(out)))
-        .stderr(Stdio::from(OwnedFd::from(err)))
-        .process_group(0);
+        .stderr(Stdio::from(OwnedFd::from(err)));
     if let Some(dir) = &spec.cwd {
         cmd.current_dir(dir);
     }
@@ -1000,7 +1244,9 @@ pub(crate) fn run_captured(
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
     }
     crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
-    let mut child = cmd.spawn()?;
+    let mut terminal = spec.private_terminal.then(terminal::open).transpose()?;
+    let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
+    let leader = child.id() as i32;
     drop(cmd);
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -1028,7 +1274,17 @@ pub(crate) fn run_captured(
             }
         }
         let captured = out.len() + err.len();
-        let status = child.try_wait()?;
+        terminal::Terminal::keep_empty(&mut terminal);
+        // Reaped only after the rest of its group was ended, because the unreaped child is what proves the group.
+        let status = if !spec.private_terminal {
+            child.try_wait()?
+        } else if exited_unreaped(leader)? {
+            drop(terminal.take());
+            settle_session(left, &spec.label, leader, true);
+            child.try_wait()?
+        } else {
+            None
+        };
         stopped = status.is_some();
         capture_stream(&mut stdout, &mut out)?;
         capture_stream(&mut stderr, &mut err)?;
@@ -1042,7 +1298,11 @@ pub(crate) fn run_captured(
         }
         if started.elapsed() >= Duration::from_secs(spec.timeout_seconds) {
             timed_out = true;
-            kill_group_and_reap(&mut child);
+            drop(terminal.take());
+            kill_group_and_reap(
+                &mut child,
+                spec.private_terminal.then_some((spec.label.as_str(), left)),
+            );
             stopped = true;
             capture_stream(&mut stdout, &mut out)?;
             capture_stream(&mut stderr, &mut err)?;
@@ -1055,7 +1315,11 @@ pub(crate) fn run_captured(
         }
     })();
     if result.is_err() && !stopped {
-        kill_group_and_reap(&mut child);
+        drop(terminal.take());
+        kill_group_and_reap(
+            &mut child,
+            spec.private_terminal.then_some((spec.label.as_str(), left)),
+        );
     }
     Ok(CmdOutput {
         exit_code: result?,
@@ -1075,7 +1339,9 @@ pub(crate) fn run_captured(
 }
 
 // The child is its own group leader, so -pid addresses the whole group.
-fn kill_group_and_reap(child: &mut std::process::Child) {
+// `session` is the label of a command on a private terminal, whose caller has closed that terminal: on macOS a killed
+// process that is printing to it does not end while it is open and unread.
+fn kill_group_and_reap(child: &mut std::process::Child, session: Option<(&str, &AllLeft)>) {
     let pid = child.id() as i32;
     let mut kill = Command::new("/bin/kill");
     kill.args(["-9", "--", &format!("-{pid}")])
@@ -1085,12 +1351,15 @@ fn kill_group_and_reap(child: &mut std::process::Child) {
     let _ = kill.status();
     let _ = child.kill();
     let reap_deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < reap_deadline {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => return,
+    if let Some((label, left)) = session {
+        while Instant::now() < reap_deadline && matches!(exited_unreaped(pid), Ok(false)) {
+            std::thread::sleep(Duration::from_millis(5));
         }
+        settle_session(left, label, pid, true);
+    }
+    // At least once: ending the group above may have used up the time.
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < reap_deadline {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1265,6 +1534,10 @@ pub struct MockRunner {
     pub child_reads: Vec<i32>,
     // Loopback ports that refuse a connection; every other port proves nothing.
     pub refusing_ports: Vec<u16>,
+    // Why no command can be given a private terminal; None when one can.
+    pub no_terminal: Option<String>,
+    // What left_running answers, once.
+    pub left: Option<String>,
     // How long one loopback connect takes on the scripted clock.
     pub connect_takes_ms: u64,
     script: VecDeque<MockExpectation>,
@@ -1299,6 +1572,8 @@ impl MockRunner {
             exited_children: Vec::new(),
             child_reads: Vec::new(),
             refusing_ports: Vec::new(),
+            no_terminal: None,
+            left: None,
             connect_takes_ms: 0,
             script: VecDeque::new(),
             withhold_logs: false,
@@ -1448,6 +1723,12 @@ impl Default for MockRunner {
 }
 
 impl Runner for MockRunner {
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.no_terminal.clone().map_or(Ok(()), Err)
+    }
+    fn left_running(&mut self) -> Option<String> {
+        self.left.take()
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         self.environment.get(name).cloned()
     }
@@ -1843,6 +2124,50 @@ mod exited_unreaped_tests {
         assert_eq!(
             exited_unreaped(1).unwrap_err().raw_os_error(),
             Some(libc::ECHILD)
+        );
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::{settle_session, spawn_leader, still_running, terminal, AllLeft, Left};
+    use std::process::Command;
+
+    // The rule for the step that ends what a pnpm call leaves: no KILL without an exited, unreaped child as its proof.
+    #[test]
+    fn a_leader_that_still_runs_is_named_and_not_killed() {
+        let terminal = terminal::open().unwrap();
+        let mut sleep = Command::new("/bin/sleep");
+        let mut child = spawn_leader(sleep.arg("30"), Some(&terminal)).unwrap();
+        let pid = child.id() as i32;
+        let left = AllLeft::default();
+        settle_session(&left, "pnpm-install", pid, true);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let running = child.try_wait().unwrap().is_none();
+        let told = still_running(&left.lock().unwrap());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(running, "a running leader was killed");
+        let told = told.unwrap();
+        assert!(told.starts_with("unresolved: 1 still running"), "{told}");
+        assert!(
+            told.contains(&format!("{pid} (from pnpm-install)")),
+            "{told}"
+        );
+    }
+
+    // The receipt must never read as clean when nobody could look.
+    #[test]
+    fn a_session_that_could_not_be_listed_is_told_as_unknown() {
+        let left = Left {
+            label: "pnpm-install".into(),
+            leader: 1,
+            pids: None,
+        };
+        let told = still_running(&[left]).unwrap();
+        assert!(
+            told.starts_with("unknown: ") && told.ends_with(": pnpm-install"),
+            "{told}"
         );
     }
 }

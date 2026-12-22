@@ -19,6 +19,7 @@ pub enum FailureCode {
     PrereqMissing,
     PnpmProcessGroupUnsupported,
     PnpmProbeTimedOut,
+    PrivateTerminalUnavailable,
     MetroPortOccupied,
     MetroBindIpv6Only,
     ManifestNotWarm,
@@ -154,6 +155,7 @@ impl FailureCode {
                 | FailureCode::WatchmanVolumeStalled
                 | FailureCode::PnpmProcessGroupUnsupported
                 | FailureCode::PnpmProbeTimedOut
+                | FailureCode::PrivateTerminalUnavailable
                 | FailureCode::DeviceClaimContended
                 | FailureCode::DeviceUnavailable
                 | FailureCode::DeviceNotBooted

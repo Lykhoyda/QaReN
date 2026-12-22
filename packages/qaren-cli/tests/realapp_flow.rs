@@ -804,6 +804,7 @@ fn prewarm_records_lockfile_binding_and_no_secrets() {
     );
 
     let mut mock = MockRunner::new();
+    mock.left = Some("unresolved: 1 still running".into());
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
@@ -824,6 +825,7 @@ fn prewarm_records_lockfile_binding_and_no_secrets() {
         "{:?}",
         receipt.failure
     );
+    assert_eq!(receipt.outcomes["left_running"], "unresolved: 1 still running");
     let install = mock
         .calls
         .iter()

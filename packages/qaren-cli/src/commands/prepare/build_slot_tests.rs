@@ -2394,3 +2394,23 @@ fn p_seeded_turns_keep_the_invariants() {
         "no_progress {idle_cuts}, window {window_cuts}, ready {readies}, refused {refused}"
     );
 }
+
+// An Xcode or Gradle script may call pnpm, which needs a terminal to stay in the recorded build group.
+#[test]
+fn a_direct_native_build_gets_a_private_terminal() {
+    let mut f = fixture("terminal", Platform::Android);
+    finite_script(&mut f, Some(0));
+    run_finite_build(
+        &mut f.ctx(),
+        &CmdSpec::new("native-compile", "compiler", &[], 3),
+        BuildWork::Compile,
+    )
+    .unwrap();
+    let build = f
+        .runner
+        .inner
+        .calls
+        .iter()
+        .find(|spec| spec.program == "/bin/bash");
+    assert!(build.unwrap().private_terminal);
+}

@@ -861,6 +861,11 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path) -> Check {
             format!("{detail}; PNPM_PROCESS_GROUP_UNSUPPORTED: exec did not prove process-group preservation ({})", output.summary()),
             pnpm::GROUP_FIX,
         ),
+        pnpm::GroupOutcome::NoTerminal(ref reason) => Check::warn(
+            "pnpm-source",
+            format!("{detail}; PRIVATE_TERMINAL_UNAVAILABLE: {reason}"),
+            pnpm::TERMINAL_FIX,
+        ),
         pnpm::GroupOutcome::TimedOut => Check::warn(
             "pnpm-source",
             format!("{detail}; PNPM_PROBE_TIMED_OUT: the exec probe timed out after {} ms and proved nothing about process groups; the host is likely busy", output.duration_ms),

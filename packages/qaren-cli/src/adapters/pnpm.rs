@@ -7,6 +7,8 @@ pub const GROUP_OK: &str = "qaren-pnpm-group-ok\n";
 pub const PROBE_ATTEMPTS: usize = 3;
 pub const GROUP_FIX: &str = "select a pnpm version whose exec preserves process groups (Corepack's pnpm@11.5.2 JavaScript launcher is supported); for a bootstrap shim, put its matching installed pnpm executable first on this command's PATH, then re-run qaren doctor and qaren check";
 
+pub const TERMINAL_FIX: &str = "end unused terminal sessions or other runs on this computer (or raise its limit on terminals), then re-run qaren check; changing pnpm does not help";
+
 pub fn source(runner: &dyn Runner) -> Option<(PathBuf, PathBuf)> {
     let path = runner.env_var("PATH")?;
     std::env::split_paths(&path).find_map(|dir| {
@@ -41,17 +43,20 @@ exec pnpm --silent exec /bin/sh -c 'group=$(/bin/ps -o pgid= -p "$$") || exit 1
 [ "$group" -eq "$QAREN_PNPM_LAUNCH_GROUP" ] || exit 1
 printf "qaren-pnpm-group-ok\n"'"#;
     CmdSpec::new("pnpm-group-probe", "/bin/sh", &["-c", SCRIPT], 30)
+        .private_terminal()
         .cwd(project_root)
         .env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
         // pnpm 11+ installs before `exec`; the probe must leave node_modules to the deps stage.
         .env("pnpm_config_verify_deps_before_run", "false")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupOutcome {
     Proved,
     // The probe finished without proving the group: GROUP_FIX applies.
     Unproven,
+    // No command can be given a private terminal here, so the probe judged nothing about pnpm: says why.
+    NoTerminal(String),
     // Every attempt ran out of time, or the run was cancelled: nothing was judged.
     TimedOut,
 }
@@ -88,7 +93,8 @@ pub fn prove_group(
         bounded.timeout_seconds = (spec.timeout_seconds << n).min(remaining / 1000).max(1);
         let output = runner.run(&bounded);
         let finished = !output.timed_out;
-        let proved = output.ok() && output.stdout == GROUP_OK;
+        // pnpm 8 prints .npmrc warnings on stdout first; the script prints its own line only after the comparison.
+        let proved = output.ok() && output.stdout.lines().next_back() == GROUP_OK.lines().next();
         attempts.push(ProbeAttempt {
             output,
             timeout_seconds: bounded.timeout_seconds,
@@ -98,7 +104,10 @@ pub fn prove_group(
                 outcome: if proved {
                     GroupOutcome::Proved
                 } else {
-                    GroupOutcome::Unproven
+                    match runner.private_terminal() {
+                        Ok(()) => GroupOutcome::Unproven,
+                        Err(reason) => GroupOutcome::NoTerminal(reason),
+                    }
                 },
                 attempts,
                 elapsed_ms: runner.monotonic_ms().saturating_sub(started),

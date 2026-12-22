@@ -15,7 +15,7 @@ pub struct PrewarmArgs {
 // The prewarm record lets require-prewarm prepares run offline without persisting credentials.
 pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs) -> Receipt {
     let started_ms = runner.now_epoch_ms();
-    match prewarm_validated(runner, args, started_ms) {
+    let mut receipt = match prewarm_validated(runner, args, started_ms) {
         Ok(receipt) => receipt,
         Err(err) => {
             let (failure, cand) = *err;
@@ -36,7 +36,11 @@ pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs) -> Receipt {
             receipt.commands_executed = runner.commands_executed();
             receipt
         }
+    };
+    if let Some(left) = runner.left_running() {
+        receipt.outcomes.insert("left_running".to_string(), left);
     }
+    receipt
 }
 
 type PrewarmError = Box<(Failure, Option<Candidate>)>;
