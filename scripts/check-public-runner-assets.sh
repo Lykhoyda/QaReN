@@ -43,12 +43,16 @@ MV=$(jq -r '.version // empty' "$MANIFEST")
 cmp -s "$ROOT/packages/qaren-plugin/runner-manifest.json" "$MANIFEST" \
   || fail "packages/qaren-plugin/runner-manifest.json is missing or differs from the root trust root"
 
+# Never fetch with --depth here: it records the fetched commit as parentless in
+# the git store, which every linked working copy shares, so their branches lose
+# the merge base with it. The CI job checks out full history, so a fetch without
+# it brings only commits the base gained since.
 BASE=""
 if [ -n "${BASE_REF:-}" ]; then
-  git -C "$ROOT" fetch --quiet --depth=1 origin "$BASE_REF"
+  git -C "$ROOT" fetch --quiet origin "$BASE_REF"
   BASE=FETCH_HEAD
 elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
-  if git -C "$ROOT" fetch --quiet --depth=1 origin "$EVENT_BEFORE" 2>/dev/null; then
+  if git -C "$ROOT" fetch --quiet origin "$EVENT_BEFORE" 2>/dev/null; then
     BASE=$EVENT_BEFORE
   fi
 fi
