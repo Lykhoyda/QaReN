@@ -115,7 +115,7 @@ Report the receipt's `result`, `run_id` and `next_action`. When `result` is not 
 
 ## 7. Sign-in (optional)
 
-If the launch path read in step 5 has no auth gate, continue to step 8. Otherwise offer to save a reusable sign-in block; if the user declines, continue to step 8. Start it on the sign-in screen; put any sign-out steps in their own block above it. Use visible labels when the app has no testIDs. Write the fixed file `.qaren/plans/sign-in.md` using named inputs only:
+If the launch path read in step 5 has no auth gate, continue to step 8. Otherwise offer to save a reusable sign-in block; if the user declines, continue to step 8. Start it on the sign-in screen; put any sign-out steps in their own block above it. Use visible labels when the app has no testIDs. If `.qaren/plans/sign-in.md` existed before this session, show it with the offer and replace it only with the user's consent. Write the fixed file `.qaren/plans/sign-in.md` using named inputs only:
 
 ```markdown
 ## QA
