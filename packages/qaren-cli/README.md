@@ -6155,9 +6155,10 @@ instead of launching its own, and QaReN skips the `simctl launch` that follows a
 ordinary start, so nothing covers the app or sends it to the background before the first
 plan line. This adds no start. The one retry above is then an ordinary start followed by
 `simctl launch`, and the runner rebuild rule is unchanged. When the app is not running,
-or less time remains, the open uses the ordinary start from the beginning. `core.log`
-says which one ran: `ios-open start=attach-only`, `ios-open start=full reason=…`
-(`app-not-running`, `short-deadline`, `attach-only-not-ready` or `other`), or
+its state cannot be read, or less time remains, the open uses the ordinary start from the
+beginning. `core.log` says which one ran: `ios-open start=attach-only`,
+`ios-open start=full reason=…` (`app-not-running`, which also covers a failed or timed-out
+read of the app's state, `short-deadline`, `attach-only-not-ready` or `other`), or
 `ios-open start=failed after=attach-first`. An attach-only start that hangs, or ends too
 late for the retry, is refused by the rule above. Regressions in
 [ios-open-attach-first](../qaren-core/test/unit/runners/ios-open-attach-first.test.ts).

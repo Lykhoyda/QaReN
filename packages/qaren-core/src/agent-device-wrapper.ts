@@ -1083,7 +1083,8 @@ export interface EnsureRunnerDeps {
 }
 
 export type EnsureRunnerResult =
-  // attachFirst: which start made the runner ready. Absent means the caller must launch the app itself.
+  // attachFirst: set only for a caller that asked to attach first. 'attached' alone means the app
+  // stayed in front and needs no launch.
   | { ok: true; note?: string; attachFirst?: 'attached' | 'full-retry' }
   // settled: false - a start QaReN interrupted has not been seen to exit; nothing may wait on it again.
   | { ok: false; message: string; code?: ToolErrorCode; settled?: false };

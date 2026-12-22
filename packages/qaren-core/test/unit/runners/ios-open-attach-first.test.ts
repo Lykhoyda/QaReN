@@ -17,7 +17,7 @@ import type {
 
 // Intent: a run's first iOS session open keeps the app in front. QaReN starts its runner attach-only
 // when the app is running and two ready windows remain before the start deadline, and falls back to
-// one full start. The runner's own app used to cover the loading app for 3 to 5 s before line 1.
+// one full start.
 
 const DEAD: FastRunnerLivenessDetail = { liveness: 'dead' };
 const ALIVE: FastRunnerLivenessDetail = { liveness: 'alive' };
