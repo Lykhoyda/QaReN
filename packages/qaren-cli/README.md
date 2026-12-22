@@ -3248,7 +3248,8 @@ above the top of an observed keyboard unless the keyboard is proven hidden, and 
 sticky overlays. A touchable, non-text element at least half the clip's width,
 outside the target's own scroll content and listed after it in the capture, that crosses the
 band's bottom edge ends the band at its top (a sticky footer); one across the
-band's top edge starts the band below it (a sticky header). Content listed before
+band's top edge whose bottom stops more than 0.01 pt above the band's bottom
+starts the band below it (a sticky header). Content listed before
 the list, such as a screen's rows under a sheet, never counts; for a target in no
 list, nothing listed before its window counts, such as the app screen behind a modal. A target at
 or below that band's centre scrolls down; one above it scrolls up. Sticky overlays

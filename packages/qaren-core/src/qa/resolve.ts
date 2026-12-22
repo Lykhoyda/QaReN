@@ -1251,7 +1251,7 @@ export function clearanceBand(
     if (!rect || rect.width < viewport.width / 2) continue;
     const before = { top, bottom };
     if (rect.y < bottom && rect.y + rect.height >= bottom && rect.y > top) bottom = rect.y;
-    if (rect.y <= top && rect.y + rect.height > top && rect.y + rect.height < bottom)
+    if (rect.y <= top && rect.y + rect.height > top && rect.y + rect.height < bottom - HOLDS_SLACK)
       top = rect.y + rect.height;
     for (const edge of ['top', 'bottom'] as const)
       if (before[edge] !== (edge === 'top' ? top : bottom))
