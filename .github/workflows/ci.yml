@@ -117,6 +117,9 @@ jobs:
       - name: Test temp folder guard unit test
         run: node --test scripts/test/test-tmp-guard.test.ts
 
+      - name: Yarn, Bun and npm type lock alignment test
+        run: node --test scripts/test/type-lock-refresh.test.ts
+
       # Bun runs the design package's tests and the standalone docs site (apps/docs-site/bun.lock, outside the Yarn workspace).
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
         with:

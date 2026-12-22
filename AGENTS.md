@@ -157,10 +157,12 @@ corepack yarn workspace qaren-core test:contract
 corepack yarn test:station
 node scripts/test-tmp-guard.mts -- cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked
 bash scripts/check-public-runner-assets.sh
-for t in scripts/test/*.test.sh; do bash "$t"; done
-node --test scripts/test/check-document-ownership.test.ts scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts scripts/test/test-tmp-guard.test.ts scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts scripts/test/codex-plugin.test.ts
+(for t in scripts/test/*.test.sh; do bash "$t" || exit 1; done)
+node --test scripts/test/*.test.ts
 corepack yarn build:docs
 ```
+
+The `scripts/test/*.test.ts` line needs the core build above it and, like `build:docs`, the Bun version pinned in `apps/docs-site/package.json` on `PATH`.
 
 Jev unit tests are hermetic. `corepack yarn jev:evals` requires `TYPESAFE_API_KEY` and makes live calls; run it before changing the pinned model. The device-bound `gate:qaren-check` follows the [plan readiness contract](packages/qaren-cli/README.md#check-a-plan) and uninstalls the selected test app through `qaren check --fresh-install` under the CLI's device lease; coordinate external device ownership before running it. It accepts `--plan-file` for the phrase fixture under `packages/qaren-core/test/fixtures/plans/`.
 
