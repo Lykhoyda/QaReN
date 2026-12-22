@@ -164,6 +164,16 @@ test('safe fallback arguments are copied deterministically and values never go t
   }
 });
 
+test('a scroll line the model classified still refuses words its quoted target would drop', async () => {
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'scroll')])),
+  );
+  const refused = await parsePlanWithJev('1. Please scroll down until "End" and tap it', judge);
+  assert.match(refused.refused?.[0].reason ?? '', /would ignore the other words in this line/);
+  const read = await parsePlanWithJev('1. Please scroll down until the "End" row', judge);
+  assert.equal(read.blocks?.[0].items[0].kind, 'scroll');
+});
+
 const throwingJudge = () =>
   scriptedJudge(() => {
     throw new Error('a literal plan must not call Jev');
@@ -373,6 +383,17 @@ test('verb parsing protects short straight and curly quoted slots while retainin
     assert.equal(request.includes('47'), false);
     assert.match(request, /QAREN_VALUE_/);
   }
+});
+
+test('a value a refused line types later stays out of the question about another line', async () => {
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'press')])),
+  );
+  await parsePlanWithJev('1. Tap "Next" and type "hunter2"\n2. Visit the hunter2 tile', judge);
+  assert.deepEqual(Object.keys(judge.requests[0].questions), ['verb_2']);
+  const request = JSON.stringify(judge.requests);
+  assert.match(request, /Visit the/);
+  assert.equal(request.includes('hunter2'), false);
 });
 
 test('parser and preflight refusals project planned values in heading text and reasons', async () => {

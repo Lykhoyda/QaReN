@@ -202,5 +202,34 @@
     "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
     "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
+  },
+  {
+    "name": "Wait for a target to go away",
+    "plan": "1. Wait for \"Orders\"\n2. Wait for \"Loading\" to disappear",
+    "line": 2,
+    "reason": "a Wait waits for its target to appear, never for it to go away",
+    "nextAction": "use the check ✓ \"text\" is not on screen, which waits up to 15 s for the text to go, after a line in the same block that names the screen, such as Wait for \"Orders\""
+  },
+  {
+    "name": "Wait for a target to finish",
+    "plan": "1. Wait for \"Orders\"\n2. Wait for the \"Upload\" to finish",
+    "line": 2,
+    "reason": "a Wait waits for its target to appear, never for it to finish or end",
+    "nextAction": "wait for a text that shows once it has finished, as in Wait for \"Done\"; if the text leaves the screen then, use the check ✓ \"text\" is not on screen, after a line in the same block that names the screen"
+  },
+  {
+    "name": "Fill that ends with a full stop",
+    "plan": "1. Fill \"Email\" with \"me@example.com\".",
+    "line": 1,
+    "reason": "QaReN would misread or ignore the other words in this Fill",
+    "nextAction": "write only Fill \"field\" with \"text\" or Type \"text\" into \"field\", with nothing after the last quote; put any other action on its own numbered line",
+    "notInDiagnostic": "me@example.com"
+  },
+  {
+    "name": "Tap repeated by words after the quote",
+    "plan": "1. Tap \"Next\" 3 times",
+    "line": 1,
+    "reason": "QaReN acts on one quoted target and would ignore the other words in this line",
+    "nextAction": "quote the one control or text, as in Tap \"Save\", Wait for \"Welcome\" to appear or starts on: \"Home\", and remove the other words; when several controls share the text, quote the testID of the one meant; put each further or repeated action on its own numbered line"
   }
 ]
