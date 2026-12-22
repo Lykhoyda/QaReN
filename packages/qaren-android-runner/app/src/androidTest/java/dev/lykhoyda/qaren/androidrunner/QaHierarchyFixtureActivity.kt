@@ -16,6 +16,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -101,11 +102,18 @@ class QaHierarchyFixtureActivity : Activity() {
         root.requestFocus()
     }
 
-    // Raised tabs: a plain sheet is painted over the first, a sheet with its own button over the second, and
-    // a see-through layer lies over the third.
+    // Raised tabs: a plain sheet is painted over the first and over a picture under that tab, a sheet with
+    // its own button over the second, and a see-through layer lies over the third.
     private fun launchPaintOrderFixture() {
         val root = ChildOrderLayout(this)
         root.setBackgroundColor(WHITE)
+        val picture = ImageView(this)
+        picture.contentDescription = SHEET_PICTURE_IDENTIFIER
+        picture.isClickable = true
+        picture.setBackgroundColor(PICTURE_COLOR)
+        val pictureParams = rowParams(0, 1)
+        pictureParams.height = ROW_HEIGHT / 2
+        root.addView(picture, pictureParams)
         root.addView(raisedTab(SHEET_TAB_IDENTIFIER, "Under the sheet"), rowParams(0, 1))
         root.addView(barTab(), rowParams(2, 1))
         root.addView(raisedTab(LAYER_TAB_IDENTIFIER, "Under the layer"), rowParams(3, 1))
@@ -248,12 +256,14 @@ class QaHierarchyFixtureActivity : Activity() {
         const val COVERED_INPUT_TEXT = "before"
         const val PAINT_ORDER = "paint-order"
         const val SHEET_TAB_IDENTIFIER = "qa-sheet-tab"
+        const val SHEET_PICTURE_IDENTIFIER = "qa-sheet-picture"
         const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"
         const val SHEET_BUTTON_IDENTIFIER = "qa-sheet-button"
         const val PLAIN_SHEET_IDENTIFIER = "qa-plain-sheet"
         const val LAYER_IDENTIFIER = "qa-layer"
         const val WHITE = -1
         const val SHEET_COLOR = 0xFFE2E8F0.toInt()
+        const val PICTURE_COLOR = 0xFF336699.toInt()
         const val COUNTER_VISIT = "counter-visit"
         const val COUNTER_REPLIES = "counter-replies"
         const val COUNTER_READY = 1

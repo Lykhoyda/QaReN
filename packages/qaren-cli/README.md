@@ -2770,8 +2770,10 @@ when a view holds the whole target, none of the target's text or drawn icons
 shows, and other text of that window does.
 In the same way, a clickable node that draw order puts above the target, but the
 screenshot proves hidden, does not stop the Tap, so a sheet's own button over a
-tab bar still works. Either answer needs a second read 0.4 seconds later that
-agrees, so a fade or a screen change does not decide it. No picture is stored or
+tab bar still works. When draw order puts the view that hides that node above the
+target too, the Tap is refused and names that view. Letting such a Tap through, or
+refusing from the screenshot, needs a second read 0.5 seconds later that agrees,
+so a fade or a screen change does not decide it. No picture is stored or
 sent, and none is taken when no view holds the target or the target has no text
 or drawn icon.
 

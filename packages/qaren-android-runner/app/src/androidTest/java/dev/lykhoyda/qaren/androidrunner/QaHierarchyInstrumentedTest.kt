@@ -16,6 +16,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.filters.SdkSuppress
@@ -147,6 +148,23 @@ class QaHierarchyInstrumentedTest {
         try {
             dispatcher.dispatch(press(QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER, covered))
             fail("a tab a sheet is painted over must refuse")
+        } catch (refusal: FocusTargetOccludedException) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+            val sheet = node(qaSnapshot(), QaHierarchyFixtureActivity.PLAIN_SHEET_IDENTIFIER).getJSONObject("rect")
+            assertEquals(sheet.toString(), refusal.cover.toString())
+        }
+    }
+
+    // QARE-967: draw order names the tab above the picture, but the sheet hides both.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aPictureUnderAHiddenTabAndItsSheetRefusesNamingTheSheet() {
+        launchPaintOrderFixture()
+        val picture = QaHierarchyFixtureActivity.SHEET_PICTURE_IDENTIFIER
+        val covered = node(qaSnapshot(), picture)
+        try {
+            dispatcher.dispatch(press(picture, covered, ImageView::class.java.name))
+            fail("a picture a sheet is painted over must refuse")
         } catch (refusal: FocusTargetOccludedException) {
             assertEquals(MutationDisposition.NONE, refusal.mutation)
             val sheet = node(qaSnapshot(), QaHierarchyFixtureActivity.PLAIN_SHEET_IDENTIFIER).getJSONObject("rect")
