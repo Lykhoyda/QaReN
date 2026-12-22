@@ -385,6 +385,17 @@ test('verb parsing protects short straight and curly quoted slots while retainin
   }
 });
 
+test('a value a refused line types later stays out of the question about another line', async () => {
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'press')])),
+  );
+  await parsePlanWithJev('1. Tap "Next" and type "hunter2"\n2. Visit the hunter2 tile', judge);
+  assert.deepEqual(Object.keys(judge.requests[0].questions), ['verb_2']);
+  const request = JSON.stringify(judge.requests);
+  assert.match(request, /Visit the/);
+  assert.equal(request.includes('hunter2'), false);
+});
+
 test('parser and preflight refusals project planned values in heading text and reasons', async () => {
   const canary = 'hunter-canary-77';
   for (const [fill, extra] of [

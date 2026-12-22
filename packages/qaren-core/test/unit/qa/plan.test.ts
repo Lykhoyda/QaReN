@@ -682,6 +682,10 @@ test('a line whose words beyond the quoted target would be ignored refuses befor
     ['Wait for the "Intro" animation to end', end],
     ['Wait until the app stops showing "Loading"', end],
     ['Wait for "Loading" to fade', gone],
+    ['Wait until the cart badge shows "3"', other],
+    ['Wait until the Wi-Fi switch shows "On"', other],
+    ['Wait for the user to open "Settings"', other],
+    ['Scroll down until "Submit" is fully visible', other],
     ['Wait until the "Loading" clears', gone],
     ['Wait until the "Loading" vanished', gone],
     ['Wait until the "Upload" completes', end],
@@ -753,6 +757,8 @@ test('words that only describe the quoted target or its appearing keep the line 
     ['Wait for the page to display "Welcome"', 'wait', 'Welcome'],
     ['Wait for the home screen to open "Welcome"', 'wait', 'Welcome'],
     ['Wait until the next screen says "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the sign in screen to show "Email"', 'wait', 'Email'],
+    ['Wait until the loading screen shows "Please wait"', 'wait', 'Please wait'],
     ['Wait until it is showing "Welcome"', 'wait', 'Welcome'],
     ['Wait for the "Orders" list to finish rendering', 'wait', 'Orders'],
     ['Wait until the "Orders" list has finished rendering', 'wait', 'Orders'],
@@ -853,6 +859,11 @@ test('a refused line that types something later keeps only its first verb', () =
     );
     assert.equal(JSON.stringify(refused).includes('hunter2'), false, line);
   }
+  const { refused } = parsePlan('1. Tap "Next" and type "hunter2"\n2. Frobnicate hunter2');
+  assert.deepEqual(
+    refused?.map((entry) => entry.text),
+    ['1. Tap •••', '2. Frobnicate •••'],
+  );
   for (const line of ['1. Tap "Enter code" 3 times', '1. Tap the input "Email" twice'])
     assert.equal(parsePlan(line).refused?.[0].text, line);
 });

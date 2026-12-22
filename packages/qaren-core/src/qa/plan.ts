@@ -477,8 +477,13 @@ const UNLISTED = String.raw`${THE}${KINDS_BEFORE}${SPAN}\s+${NOUN}(?:[\s-]+${KIN
 const NAMED = String.raw`(?:${UNLISTED}|${LISTED})`;
 const ON_SCREEN = String.raw`(?:\s+on\s+(?:(?:the|this)\s+)?(?:screen|page))?`;
 const LINE_END = String.raw`\s*[.!,;]?\s*$`;
-const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:it|(?:${THE})?(?:(?:next|${NOUN})\s+)?(?:app|application|ui|${KIND}))\s+(?:(?:to\s+)?(?:show|display|open|load|render|say|read)s?|is\s+(?:showing|displaying)|has\s+(?:shown|displayed)|with)\s+)`;
-const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|displays?|loads?(?:\s+(?:fully|completely))?|renders?|exists?|opens?|comes?\s+(?:up|into\s+view)|pops?\s+up|(?:slides?|fades?)\s+in|finish(?:es)?\s+(?:loading|rendering|opening))|(?:to\s+(?:be(?:come)?|have)|is|are|becomes?|has|have)\s+(?:(?:now|fully)\s+)?(?:visible|shown|displayed|present|loaded|rendered|appeared|open|opened|in\s+view|finished\s+(?:loading|rendering|opening))|is|are|to\s+be))`;
+// Only the app and what fills or covers the screen may show the text. A Wait looks at the whole screen, so for a
+// badge or a switch it could pass on the same text elsewhere.
+const SURFACE = String.raw`app|application|ui|screen|page|view|window|dialog|modal|sheet|popup|popover|drawer|alert|banner|toast|snackbar`;
+const owner = (kinds: string): string =>
+  String.raw`(?:${THE})?(?:(?:next|${FIXED_NAME}|${NOUN})\s+)?(?:${kinds})`;
+const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:it|${owner(SURFACE)})\s+(?:(?:to\s+)?(?:show|display|open|load|render|say|read)s?|is\s+(?:showing|displaying)|has\s+(?:shown|displayed))\s+|${owner(`app|${KIND}`)}\s+with\s+)`;
+const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|displays?|loads?(?:\s+(?:fully|completely))?|renders?|exists?|opens?|comes?\s+(?:up|into\s+view)|pops?\s+up|(?:slides?|fades?)\s+in|finish(?:es)?\s+(?:loading|rendering|opening))|(?:to\s+(?:be(?:come)?|have)|is|are|becomes?|has|have)\s+(?:now\s+)?(?:visible|shown|displayed|present|(?:fully\s+)?(?:loaded|rendered)|appeared|open|opened|in\s+view|finished\s+(?:loading|rendering|opening))|is|are|to\s+be))`;
 const ONE_TARGET = new RegExp(`^${NAMED}${ON_SCREEN}${LINE_END}`, 'i');
 const PRESS_TARGET = new RegExp(
   String.raw`^(?:(?:into|in|inside)\s+)?${NAMED}${ON_SCREEN}(?:\s+once)?(?:\s+\((?:any\s+method|always\s+retype)\))?${LINE_END}`,
