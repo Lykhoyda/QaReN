@@ -1215,6 +1215,7 @@ class CommandDispatcher(
         if (node.secure) json.put("secure", true)
         if (node.heading) json.put("heading", true)
         if (node.focused) json.put("focused", true)
+        if (node.textHandle) json.put("textHandle", true)
         return json
     }
 

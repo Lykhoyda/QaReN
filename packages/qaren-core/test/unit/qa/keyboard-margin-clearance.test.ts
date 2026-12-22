@@ -64,6 +64,7 @@ interface Shape {
   noFrame?: boolean;
   nativeHidden?: boolean;
   higherWindow?: Rect;
+  extra?: NativeNode[];
 }
 
 function screen({
@@ -84,6 +85,7 @@ function screen({
   noFrame,
   nativeHidden,
   higherWindow,
+  extra = [],
 }: Shape = {}): Screen {
   const all: NativeNode[] = [
     { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
@@ -162,6 +164,7 @@ function screen({
     ...(higherWindow
       ? [{ ref: '@higher', type: 'Window', parentIndex: 0, rect: higherWindow }]
       : []),
+    ...extra,
     ...(keyboard !== false
       ? [{ ref: '@keyboard', type: 'Keyboard', parentIndex: 0, rect: keyboardRect }]
       : []),
@@ -1308,6 +1311,43 @@ for (const shape of [
     assert.equal(count(f, 'press'), 0);
     assert.equal(count(f, 'back'), 0);
     assert.equal(count(f, 'dialog'), 0);
+  });
+}
+
+// As the Android runner reports the text handle that the clearance swipe raises and the blur removes.
+const TEXT_HANDLE: NativeNode = {
+  ref: '@handle',
+  type: 'android.view.View',
+  parentIndex: 1,
+  identifier: 'insertion_handle',
+  textHandle: true,
+  rect: { x: 60, y: 440, width: 40, height: 40 },
+};
+
+// On API 30 and API 37 emulators the handle's going was the only difference in every logged refusal.
+test('a text handle that goes away with the keyboard still sends the tap', async () => {
+  const resolved = screen({ keyboard: false, rect: FOOTER });
+  const f = androidDevice(screen({ rect: UNDER, extra: [TEXT_HANDLE] }), resolved);
+  expectAndroidProofPress(f, resolved);
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.block.outcome, 'pass', JSON.stringify(result.failure));
+  assert.deepEqual(dispatched(f), ['scroll', 'dismiss-keyboard', 'press']);
+});
+
+const SAME_ID: NativeNode = { ...TEXT_HANDLE, ref: '@same-id', textHandle: undefined };
+for (const [name, gone] of [
+  ['an app row', { title: 'Typing a note', extra: [TEXT_HANDLE] }],
+  ['an app element with the same testID as the text handle', { extra: [TEXT_HANDLE, SAME_ID] }],
+] as [string, Shape][]) {
+  test(`${name} that goes away with the keyboard refuses the tap`, async () => {
+    const f = androidDevice(
+      screen({ rect: UNDER, ...gone }),
+      screen({ keyboard: false, rect: FOOTER }),
+    );
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    assert.match(seen(result), /ACTION_CONTEXT_CHANGED/);
+    assert.deepEqual(dispatched(f), ['scroll', 'dismiss-keyboard']);
   });
 }
 

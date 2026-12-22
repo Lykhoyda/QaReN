@@ -286,6 +286,17 @@ class QaHierarchyTest {
         assertFalse(out.nodes[0].scrollable)
     }
 
+    // The core ignores a marked node, so an app's own view must never carry the mark.
+    @Test fun onlyAndroidsOwnTextHandlesAreMarked() {
+        val handles = listOf("insertion_handle", "selection_start_handle", "selection_end_handle")
+        val ids = handles.map { "android:id/$it" } + handles.map { "$app:id/$it" } + handles + null
+        val tree = node("android.widget.FrameLayout", children = ids.map { node("android.view.View", viewId = it) })
+        val out = QaHierarchy.assemble(listOf(appWindow(tree)), app, display)
+
+        assertEquals(handles + handles + handles + "", out.nodes.drop(3).map { it.identifier })
+        assertEquals(List(3) { true } + List(7) { false }, out.nodes.drop(3).map { it.textHandle })
+    }
+
     private fun appAlert(
         panelOwner: String = app,
         buttonId: String = "android:id/button2",

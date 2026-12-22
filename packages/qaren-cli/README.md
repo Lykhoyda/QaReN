@@ -3904,6 +3904,11 @@ of presence evidence and does not affect screen-change or snapshot-stability
 comparisons. Its plain-scroll use is defined in the
 [plain-scroll contract](#occluded-taps-and-focus).
 
+An Android QA snapshot node carries `textHandle` only when its full resource id
+is `android:id/insertion_handle`, `android:id/selection_start_handle` or
+`android:id/selection_end_handle`, the platform's own text cursor and selection
+handles. Its use is defined in the [clearance contract](#occluded-taps-and-focus).
+
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
 one that advertises only the earlier `A11Y_PRESENCE_V1` rule, as stale. The runner
@@ -7507,6 +7512,9 @@ QaReN blur the runtime's focused input once. This sends no Back key. After a
 short settle, QaReN checks that the app is in front, the keyboard is hidden, the
 content is unchanged, and the same target is uncovered, then records
 `keyboardCleared: js` and sends the ordinary exact tap.
+Android's own text cursor and selection handles come and go with the focus, so
+content without them still counts as unchanged. An app element that goes away
+refuses the tap, even one with the same testID as a handle.
 An ineligible target, no accessible focused editor, or a keyboard still shown
 refuses the tap with `TARGET_NOT_FOUND` and subreason `keyboard-covered`.
 Native-only editors can use an in-app close control in the plan.

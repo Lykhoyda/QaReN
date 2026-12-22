@@ -29,6 +29,14 @@ object QaHierarchy {
         "android",
     )
 
+    // Android's own text cursor and selection handles. The full id is the proof: [normalizeIdentifier]
+    // drops the package, and an app may use the same short name.
+    private val TEXT_HANDLE_IDS = setOf(
+        "android:id/insertion_handle",
+        "android:id/selection_start_handle",
+        "android:id/selection_end_handle",
+    )
+
     data class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
         val isEmpty: Boolean get() = right <= left || bottom <= top
         val isInverted: Boolean get() = right < left || bottom < top
@@ -117,6 +125,7 @@ object QaHierarchy {
         val focused: Boolean = false,
         // Emitted for every node; not a presence fact and not part of any screen-change comparison.
         val scrollable: Boolean = false,
+        val textHandle: Boolean = false,
     )
 
     sealed interface Front {
@@ -611,6 +620,7 @@ object QaHierarchy {
             source = raw,
             focused = raw.focused,
             scrollable = raw.scrollable,
+            textHandle = raw.viewIdResourceName in TEXT_HANDLE_IDS,
         )
     }
 }
