@@ -4910,6 +4910,58 @@ fn an_unproven_packaged_runner_pair_is_a_device_refusal_that_asks_for_a_fresh_in
 }
 
 #[test]
+fn android_runner_build_failed_refuses_with_its_own_next_step() {
+    // QaReN's own runner build refuses before the attach clock with its own next step.
+    let (req, mut mock, _repo) = android_reuse_check();
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_RUNNER_BUILD_FAILED",
+        "message": "qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in /checkout/packages/qaren-android-runner). Ensure the Android SDK + a JDK are installed and on PATH. Command failed: ./gradlew"
+    });
+    script_android_launch_refused(&mut mock, &refusal);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert!(failure.detail.starts_with("ANDROID_RUNNER_BUILD_FAILED: "), "{}", failure.detail);
+    assert!(
+        failure.next_action.starts_with("QaReN could not build its own Android runner from source; Gradle's reason is in the detail. Check that a JDK 17 is installed"),
+        "{}",
+        failure.next_action
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn android_runner_build_timeout_refuses_with_its_own_next_step() {
+    // QaReN's own runner build refuses before the attach clock with its own next step.
+    let (req, mut mock, _repo) = android_reuse_check();
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_RUNNER_BUILD_TIMEOUT",
+        "message": "QaReN's own Android runner build stopped in gradle build after 600.0 s at the 600 s build ceiling; last Gradle step seen: > Task :app:compileDebugKotlin; the app was not attached yet"
+    });
+    script_android_launch_refused(&mut mock, &refusal);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert!(failure.detail.starts_with("ANDROID_RUNNER_BUILD_TIMEOUT: "), "{}", failure.detail);
+    assert!(
+        failure.next_action.starts_with("QaReN's own Android runner build stopped at its bound before the app was attached; the detail names the bound, the time spent and the last Gradle step. Re-run once"),
+        "{}",
+        failure.next_action
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn a_play_protect_prompt_refusal_is_a_device_refusal_named_by_its_code_and_next_step() {
     // The runner install is held inside session-open, so no `admitted` line precedes the result and
     // no admission facts travel: the refusal keeps its own code, cause and next step.

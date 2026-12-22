@@ -134,6 +134,11 @@ pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
+// Android's installed-app open-timeout advice: the iOS advice names a runner build or download, which
+// an Android open does not normally run, and the core's message may be withheld, so the run's platform
+// selects it.
+pub const INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT: &str =
+    "re-run once; if it repeats, report the code with the run id";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1008,6 +1013,11 @@ impl Failure {
             // The packaged runner pair is the only one an installed runtime may install.
             "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" =>
                 "this QaReN runtime's packaged Android runner apps are missing or changed, and QaReN does not rebuild them; reinstall this QaReN release, or extract the verified tarball again into a new directory, then re-run. Do not edit or replace the APK files or their recorded hashes",
+            // A source build or checkout builds QaReN's own runner before the attach clock; the app is not involved.
+            "ANDROID_RUNNER_BUILD_FAILED" =>
+                "QaReN could not build its own Android runner from source; Gradle's reason is in the detail. Check that a JDK 17 is installed (JAVA_HOME or PATH) and that the Android SDK is found (ANDROID_HOME), then re-run. The app and plan are not the cause",
+            "ANDROID_RUNNER_BUILD_TIMEOUT" =>
+                "QaReN's own Android runner build stopped at its bound before the app was attached; the detail names the bound, the time spent and the last Gradle step. Re-run once: Gradle keeps what it downloaded and compiled, so the next build is shorter. If it stops again at the 600 s ceiling, report the code with the run id. If it stopped at the walk reserve, give the run the walk budget the detail suggests (QAREN_WALK_SECONDS), or lower deadlines.attach_seconds in .qaren/config.yaml. The app and plan are not the cause",
             // The device's own memory, never the host's: the emulator's size is the user's to change.
             "ANDROID_DEVICE_LOW_MEMORY" =>
                 "give the Android device more memory, then re-run: start the emulator with -memory 8192, or set hw.ramSize=8192 in its AVD's config.ini and cold boot it (a large development build can need 8 GB); on a phone, close other apps first. More memory on the machine running QaReN does not help",
@@ -1101,6 +1111,11 @@ impl Failure {
                 "Nothing was sent. Bring the app under test to the front on the same device, then re-run.",
             _ => Self::core_refusal_next_action_for(code, message),
         }
+    }
+
+    pub fn android_installed_open_next_action(code: &str, android: bool) -> Option<&'static str> {
+        (android && code == "INSTALLED_APP_OPEN_TIMEOUT")
+            .then_some(INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT)
     }
 
     pub fn play_protect_opt_out_next_action(code: &str) -> Option<&'static str> {
@@ -1711,6 +1726,37 @@ mod request_fault_next_action_tests {
                 "went through a fetch function QaReN cannot identify"
             ),
             wrapper
+        );
+    }
+}
+
+#[cfg(test)]
+mod installed_open_timeout_next_action_tests {
+    use super::*;
+
+    const IOS_OPEN_TIMEOUT_NEXT: &str = "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id";
+
+    #[test]
+    fn only_an_android_installed_open_timeout_gets_the_android_advice() {
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_OPEN_TIMEOUT", true),
+            Some(INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT)
+        );
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_OPEN_TIMEOUT", false),
+            None
+        );
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_BIND_FAILED", true),
+            None
+        );
+        // An iOS run keeps the advice its receipt has always given.
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "INSTALLED_APP_OPEN_TIMEOUT",
+                "the installed-app start did not finish within 120 s; it stopped in stage session-open",
+            ),
+            IOS_OPEN_TIMEOUT_NEXT
         );
     }
 }

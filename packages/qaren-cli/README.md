@@ -1520,7 +1520,7 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | The Android app shows no process within 10 seconds of its launcher start | `CORE_REFUSED` | Start the app by hand on the emulator and check that it stays open, then rerun. |
 | The runner cannot bind or read the app | `CORE_REFUSED` with `INSTALLED_APP_BIND_FAILED` or `INSTALLED_APP_READ_FAILED` | Rerun once. If it repeats, report the code and run ID. |
 | QaReN's own iOS runner does not finish starting within the start deadline | `CORE_REFUSED` with `RN_FAST_RUNNER_START_TIMEOUT` | Follow `next_action`; see [iOS admission and cleanup](#ios-admission-and-cleanup). |
-| Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. A first start may build or download the runner. If it repeats, report the code and run ID. |
+| Startup exhausts the attach budget (120 seconds by default) or the remaining walk budget | `CORE_REFUSED` with `INSTALLED_APP_OPEN_TIMEOUT` | Rerun once. On iOS, a first start may build or download the runner; on Android, QaReN normally prepares its runner before this deadline starts. If it repeats, report the code and run ID. |
 | An Android plan holds `Hide the keyboard` | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Tap a control in the app that closes the keyboard, or omit `--installed-app`. |
 | A quoted target is visible only to React | `PLAN_STEP_FAILED` | Give the control a `testID` or exact visible label. |
 | An unplanned app screen or login wall covers the target | `PLAN_STEP_FAILED` | Add the missing steps to the plan. |
@@ -2102,6 +2102,32 @@ refreshes the main and test APKs, which needs the Android SDK and a JDK on PATH;
 unchanged source uses Gradle's incremental build. A release version cannot be
 packed that way.
 
+That build runs once per run, before launch admission, so the attach deadline
+(`deadlines.attach_seconds`) does not include it, unless the session open has
+to build again (see below). It counts against the walk
+budget under its own bound: 600 s, or less when the walk is short, so that at
+least half of the walk left (up to the attach budget) stays for attaching the
+app. A device held by another automation driver refuses `BUSY_FOREIGN_FLOW`
+before the build starts. A failed Gradle run refuses `ANDROID_RUNNER_BUILD_FAILED`
+with Gradle's message, and a build that reaches its bound refuses
+`ANDROID_RUNNER_BUILD_TIMEOUT`, naming the phase (driver check, fence wait or
+Gradle build), the bound, the time spent and the last Gradle task seen; both are
+`CORE_REFUSED` refusals that end the run before the app is attached. Before a
+timeout refuses, QaReN stops its own Gradle processes. It then releases the
+outputs lock once they are proven gone, or keeps its hold marked as retained
+when they are not (the outputs lock below says when a later run may take it); a
+wait on another run's lock leaves that run's hold untouched. Once preparation
+returns, and only when the run's private-output rules let it log, `core.log`
+records one line, `android-runner-build status=<built|embedded|deferred>
+seconds=<s> ended_at_ms=<run-relative ms>`; a refusal records none, and
+`qaren check` progress lines do not show it.
+The session open then installs the pair it built without running Gradle again
+(`android-open gradle=skipped` in `core.log`) only while both APKs still hold
+the exact bytes that build hashed; otherwise it runs Gradle inside the attach
+deadline as before, and so does a rebuild of a stale runner. A runtime that
+embeds verified runner APKs builds nothing and starts no timer; a packed local
+build without them still runs Gradle.
+
 Either way, provisioning then compares the APKs' SHA-256 hashes with both
 installed packages. It reuses only a matching pair; a mismatch or unreadable
 installed identity reinstalls both expected APKs. Package versions and the
@@ -2143,6 +2169,9 @@ and `dev.lykhoyda.qaren.androidrunner.test` (QaReN Android Runner Tests).
 
 An outputs lock in the resolved Android runner directory covers refresh, hash
 comparison and both installs; stale-retry APK invalidation takes the same lock.
+On a source build the refresh and its hashes are one hold of that lock before
+launch admission; the session open takes the lock again for the hash comparison
+and both installs.
 Retries acquire the existing
 rebuild-budget lock first, then the outputs lock, without changing the budget
 or its cleanup transitions. Instrumentation and the walk run after the outputs

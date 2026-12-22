@@ -2335,6 +2335,12 @@ fn run_inner(
                             };
                             manual
                                 .or_else(|| Failure::draw_refusal_next_action(code, subreason))
+                                .or_else(|| {
+                                    Failure::android_installed_open_next_action(
+                                        code,
+                                        req.platform == Platform::Android,
+                                    )
+                                })
                                 .unwrap_or_else(|| {
                                     Failure::core_refusal_next_action_for(code, message)
                                 })

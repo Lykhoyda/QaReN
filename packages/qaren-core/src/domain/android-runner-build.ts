@@ -54,6 +54,12 @@ export function resolveAndroidInstallAction(opts: {
 // A runtime that cannot prove its packaged runner pair refuses: it never rebuilds those apps.
 export const ANDROID_RUNNER_ARTIFACT_UNAVAILABLE = 'ANDROID_RUNNER_ARTIFACT_UNAVAILABLE';
 
+// A source build or checkout builds its own runner pair with Gradle before the app's attach clock starts.
+export const ANDROID_RUNNER_BUILD_FAILED = 'ANDROID_RUNNER_BUILD_FAILED';
+export const ANDROID_RUNNER_BUILD_TIMEOUT = 'ANDROID_RUNNER_BUILD_TIMEOUT';
+// A cold assembleDebug can take minutes on a fresh machine; this is the hard ceiling, not a typical time.
+export const ANDROID_RUNNER_BUILD_CEILING_MS = 600_000;
+
 // The two flat entries of qaren-android-runner-<version>.zip, in install order.
 export const ANDROID_RUNNER_APK_NAMES = ['app-debug.apk', 'app-debug-androidTest.apk'] as const;
 export const ANDROID_RUNNER_APK_MAX_BYTES = 64 * 1024 * 1024;

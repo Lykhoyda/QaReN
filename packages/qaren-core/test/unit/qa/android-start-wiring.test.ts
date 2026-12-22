@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -14,7 +15,7 @@ import type { WireRequest } from '../../../dist/qa/wire.js';
 import { nodeStandIn } from '../../helpers/node-stand-in.ts';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
-type Kind = 'W2' | 'W1a' | 'W1b' | 'W1c' | 'W1d' | 'W1e' | 'W3' | 'W4' | 'T2' | 'W5' | 'T3';
+type Kind = 'W2' | 'W1a' | 'W1b' | 'W1c' | 'W1d' | 'W1e' | 'W3' | 'W4' | 'T2' | 'W5' | 'T3' | 'P2';
 // Each kind's walk budget and the watchdog that kills its child.
 const budgets: Record<Kind, { walkMs: number; killMs: number }> = {
   W1a: { walkMs: 8000, killMs: 16_000 },
@@ -28,6 +29,7 @@ const budgets: Record<Kind, { walkMs: number; killMs: number }> = {
   T2: { walkMs: 70_000, killMs: 80_000 },
   W5: { walkMs: 260_000, killMs: 200_000 },
   T3: { walkMs: 240_000, killMs: 80_000 },
+  P2: { walkMs: 8000, killMs: 16_000 },
 };
 async function run(t: TestContext, kind: Kind) {
   const scratch = await mkdtemp(join(tmpdir(), 'qaren-android-start-'));
@@ -247,6 +249,8 @@ async function run(t: TestContext, kind: Kind) {
     };
     await mainRequest(${JSON.stringify(request)}, new ObservedPrivacy(), process.ppid, undefined, (...args) => openSession(...args, read));
   `;
+  const runnerRoot = join(scratch, 'native-runners');
+  await mkdir(join(runnerRoot, 'qaren-android-runner'), { recursive: true });
   const started = Date.now();
   // All native inventory and connection reads remain behind the refusing sandbox shims.
   const child = spawn(
@@ -254,7 +258,7 @@ async function run(t: TestContext, kind: Kind) {
     [
       join(root, 'scripts/qaren-sim-sandbox.sh'),
       process.execPath,
-      ...(kind === 'W2' || counted
+      ...(kind === 'W2' || kind === 'P2' || counted
         ? [
             '--input-type=module',
             '-e',
@@ -277,6 +281,8 @@ async function run(t: TestContext, kind: Kind) {
         TYPESAFE_API_KEY: '',
         QAREN_DEVICE_LEASE: lease,
         QAREN_SANDBOX_DIR: join(scratch, 'sandbox'),
+        // A runner root without gradlew, so the runner build before admission is deferred.
+        QAREN_NATIVE_RUNNER_ROOT: runnerRoot,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     },
@@ -294,7 +300,7 @@ async function run(t: TestContext, kind: Kind) {
     await closed;
   });
   child.stdin.end(
-    kind === 'W2' || counted
+    kind === 'W2' || kind === 'P2' || counted
       ? `${JSON.stringify({
           v: 1,
           runId: request.runId,
@@ -552,5 +558,19 @@ test(
     for (const text of [r.stdout, r.stderr]) {
       assert.doesNotMatch(text, /t3canary|synthetic-private-value|unable to resolve Intent/);
     }
+  },
+);
+
+test(
+  'P2: the real walk child builds the runner before its first start marker',
+  { timeout: 20_000 },
+  async (t) => {
+    const r = await run(t, 'P2');
+    const build = r.stderr.search(
+      /qaren-core: android-runner-build status=deferred seconds=\d+\.\d ended_at_ms=\d+\n/,
+    );
+    const start = r.stderr.indexOf('qaren-core: android start: ');
+    assert.ok(build >= 0, r.stderr);
+    assert.ok(start > build, r.stderr);
   },
 );
