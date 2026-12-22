@@ -17,7 +17,11 @@ import {
   RUNNER_PROTOCOL_VERSION,
   getPluginVersion,
 } from '../../../dist/runners/protocol.js';
-import { clearRefMap, getScreenPointScale } from '../../../dist/fast-runner-ref-map.js';
+import {
+  clearRefMap,
+  getScreenPointScale,
+  getStatusBarBottom,
+} from '../../../dist/fast-runner-ref-map.js';
 import { buildDirectionalScrollCliArgs } from '../../../dist/handlers/device-interact.js';
 import {
   resetActiveSessionInMemoryForTest,
@@ -411,6 +415,23 @@ test('the Android capture retains its point scale for scroll gesture insets', as
   assert.equal(getScreenPointScale(), fixture.data.presenceCapture.pointScale);
   clearRefMap();
   assert.equal(getScreenPointScale(), 1);
+});
+
+test('the status bar the Android runner reports reaches the screen and the scroll', async () => {
+  const read = async (statusBarBottom: unknown) => {
+    const fixture = androidPresenceCapture();
+    Object.assign(fixture.data, { statusBarBottom });
+    return capturing(() => fixture)({ platformPresence: true });
+  };
+  assert.equal((await read(142)).statusBarBottom, 142);
+  assert.equal(getStatusBarBottom(), 142);
+  for (const unusable of [undefined, null, 0, -1, '142']) {
+    assert.equal((await read(unusable)).statusBarBottom, undefined, String(unusable));
+    assert.equal(getStatusBarBottom(), undefined, String(unusable));
+  }
+  await read(142);
+  clearRefMap();
+  assert.equal(getStatusBarBottom(), undefined);
 });
 
 for (const platformPresence of [false, true]) {

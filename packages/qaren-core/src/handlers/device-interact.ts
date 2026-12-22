@@ -6,6 +6,7 @@ import {
   computeScrollFromDirection,
   placingDragEndHold,
   scrollAxis,
+  androidVerticalInsets,
   HORIZONTAL_EDGE_INSET,
   type ScrollBand as Band,
 } from '../domain/scroll-gesture.js';
@@ -71,6 +72,7 @@ import {
   getCachedSignature,
   getKeyboardTop,
   getScreenPointScale,
+  getStatusBarBottom,
   isRefMapFresh,
   refreshRef,
   lookupRef,
@@ -2661,7 +2663,9 @@ function dragBand(within: Band | undefined, direction: 'up' | 'down' | 'left' | 
     within,
     getCachedScreenRect() ?? DEFAULT_SCREEN,
     getKeyboardTop(),
-    getActiveSession()?.platform === 'android' ? 48 * getScreenPointScale() : undefined,
+    getActiveSession()?.platform === 'android'
+      ? androidVerticalInsets(getScreenPointScale(), getStatusBarBottom())
+      : undefined,
     within && scrollAxis(direction) === 'horizontal'
       ? HORIZONTAL_EDGE_INSET * getScreenPointScale()
       : undefined,

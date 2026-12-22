@@ -17,11 +17,29 @@ export const scrollAxis = (direction: ScrollDirection): ScrollAxis =>
 // navigation start Back from there. Multiplied by the dispatch unit scale (pixels per point).
 export const HORIZONTAL_EDGE_INSET = 24;
 
+// Points kept clear of the top and bottom screen edges by an Android drag inside a caller's band.
+// Multiplied by the dispatch unit scale (pixels per point).
+const ANDROID_EDGE_INSET = 48;
+
+export type VerticalInsets = { top: number; bottom: number };
+
+const IOS_VERTICAL_INSETS: VerticalInsets = { top: 20, bottom: 34 };
+
+// The Android runner refuses a touch that crosses another program's window, so a status bar taller
+// than the edge inset moves the top inset to the bar's bottom edge, in pixels.
+export function androidVerticalInsets(
+  pointScale: number,
+  statusBarBottom: number | undefined,
+): VerticalInsets {
+  const edge = ANDROID_EDGE_INSET * pointScale;
+  return { top: Math.max(edge, statusBarBottom ?? 0), bottom: edge };
+}
+
 export function trimScrollBand(
   within: ScrollBand | undefined,
   screen: { width: number; height: number },
   keyboardTop: number | null,
-  androidInset?: number,
+  vertical: VerticalInsets = IOS_VERTICAL_INSETS,
   edgeInset?: number,
 ): ScrollBand {
   const height =
@@ -32,8 +50,8 @@ export function trimScrollBand(
   const bandTop = Math.max(within.y ?? 0, 0);
   const bandBottom = Math.min((within.y ?? 0) + within.height, height);
   if (bandBottom <= bandTop) return { ...within, height: 0 };
-  const top = Math.max(bandTop, androidInset ?? 20);
-  const bottom = Math.min(bandBottom, screen.height - (androidInset ?? 34));
+  const top = Math.max(bandTop, vertical.top);
+  const bottom = Math.min(bandBottom, screen.height - vertical.bottom);
   if (edgeInset === undefined)
     return { x: within.x, y: top, width: within.width, height: Math.max(0, bottom - top) };
   const left = Math.max(within.x ?? 0, edgeInset);

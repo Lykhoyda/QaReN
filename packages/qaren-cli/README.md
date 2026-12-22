@@ -3455,7 +3455,10 @@ The walker passes that band to the shared scroll handler so the drag starts
 inside it, narrowing the existing keyboard-safe band. A caller band is also kept
 clear of the system gesture edges: 48 dp from the top and bottom window edges on
 Android, using the snapshot's display density, and 20 pt from the top and 34 pt
-from the bottom on iOS. Callers passing no band
+from the bottom on iOS. On Android, when the status bar in front of the app is
+taller than 48 dp, as with some camera cutouts, the band starts below the bar
+instead, because the runner refuses a drag that crosses another program's window.
+A runner that does not report the bar keeps the 48 dp. Callers passing no band
 use the existing keyboard-safe band. When keyboard or overlay clearance requires
 a scroll, it is sized to move the target's centre toward the middle of that band.
 On iOS, when that vertical drag covers the whole distance, it ends at rest: the

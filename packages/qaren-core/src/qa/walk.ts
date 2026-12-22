@@ -1259,6 +1259,7 @@ export async function openSession(
       return {
         appProcessIdentifier: data.appProcessIdentifier,
         pointScale: data.pointScale,
+        statusBarBottom: data.statusBarBottom,
         keyboardVisible: data.keyboardVisible,
         nodes: data.nodes,
         presenceCapture: data.presenceCapture,
