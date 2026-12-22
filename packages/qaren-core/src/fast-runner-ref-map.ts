@@ -36,6 +36,8 @@ export interface FlatNode {
   focused?: boolean;
   /** Android QA reads: the node's own isScrollable report. */
   scrollable?: boolean;
+  /** Android QA reads: the platform's own text handle, present only when true. */
+  textHandle?: boolean;
   /** GH #581: Android password fields; never cached beyond the snapshot nodes. */
   secure?: boolean;
 }

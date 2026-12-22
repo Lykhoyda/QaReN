@@ -2842,9 +2842,10 @@ alert or action sheet passes with reason `UNVERIFIED_PRESS` when none of the
 native labels, identifiers and values behind it left or changed, or none were
 captured while the alert was open. Rows of the alerts, the keyboard, the app
 root, windows and the containers holding an alert or the keyboard are left out
-of both captures, and content that only appears, such as the keyboard and its
-suggestion rows returning to a focused field, never counts; React-only elements
-are not compared. The receipt's `ledger.unverified_presses` lists each such
+of both captures, as are Android's own text cursor and selection handles, and
+content that only appears, such as the keyboard and its suggestion rows
+returning to a focused field, never counts; React-only elements are not
+compared. The receipt's `ledger.unverified_presses` lists each such
 passing press with its line and reason, and is omitted when empty. The row's
 `unverifiedPress` flag preserves this status even when privacy redacts the
 reason. A later plan check still decides whether the intended screen followed.
@@ -3931,6 +3932,11 @@ rebuild path without changing the protocol version. The report is independent
 of presence evidence and does not affect screen-change or snapshot-stability
 comparisons. Its plain-scroll use is defined in the
 [plain-scroll contract](#occluded-taps-and-focus).
+
+An Android QA snapshot node carries `textHandle` only when its full resource id
+is `android:id/insertion_handle`, `android:id/selection_start_handle` or
+`android:id/selection_end_handle`, the platform's own text cursor and selection
+handles. Its use is defined in the [clearance contract](#occluded-taps-and-focus).
 
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
@@ -7536,6 +7542,9 @@ QaReN blur the runtime's focused input once. This sends no Back key. After a
 short settle, QaReN checks that the app is in front, the keyboard is hidden, the
 content is unchanged, and the same target is uncovered, then records
 `keyboardCleared: js` and sends the ordinary exact tap.
+Android's own text cursor and selection handles come and go with the focus, so
+content without them still counts as unchanged. An app element that goes away
+refuses the tap, even one with the same testID as a handle.
 An ineligible target, no accessible focused editor, or a keyboard still shown
 refuses the tap with `TARGET_NOT_FOUND` and subreason `keyboard-covered`.
 Native-only editors can use an in-app close control in the plan.

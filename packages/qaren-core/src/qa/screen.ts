@@ -182,6 +182,7 @@ const literalTextContributors = new WeakSet<Element>();
 const scrollContainers = new WeakMap<Element, string>();
 // Elements whose native node reported `scrollable: false`; an absent report is never a member.
 const notScrollable = new WeakSet<Element>();
+const textHandles = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
 // The subset of alerts the runner sends as action sheets (XCUIElement type 5).
@@ -424,6 +425,8 @@ export interface NativeNode {
   focused?: boolean;
   // Android only: the node's own report of whether it can scroll.
   scrollable?: boolean;
+  // Android only: one of the platform's own text cursor or selection handles, by its full resource id.
+  textHandle?: boolean;
   secure?: boolean;
   value?: string;
   rect?: { x: number; y: number; width: number; height: number };
@@ -1629,6 +1632,7 @@ export function join(
     if (reach && !contradicted.has(i)) reaches.set(elements[i], reach);
     if (isScrollContainerType(n.type)) scrollContainers.set(elements[i], n.type!);
     if (n.scrollable === false) notScrollable.add(elements[i]);
+    if (n.textHandle === true) textHandles.add(elements[i]);
     if (n.type === 'Window') windows.add(elements[i]);
     if (n.type === 'Application') applications.add(elements[i]);
     if (isAppAlertType(n.type)) alerts.add(elements[i]);
@@ -2055,6 +2059,8 @@ function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string>
   );
   const labelled = screen.elements
     .filter((e) => !e.ref.startsWith('react:'))
+    // Android shows and removes these by itself. An overlay row would also hide an app row that reads the same.
+    .filter((e) => !textHandles.has(e))
     .filter((e) => e.label !== undefined || e.testID !== undefined || e.value !== undefined);
   const row = (e: Element) =>
     JSON.stringify([

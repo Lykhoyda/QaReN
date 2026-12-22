@@ -254,6 +254,41 @@ test('Android alert dismissal cannot count a descendant projection change as a c
   assert.deepEqual(modes, [false, true, false]);
 });
 
+// The comparison that ignores Android's text handles also judges alert presses.
+test('Android alert dismissal cannot count a vanished text handle as a callback effect', async () => {
+  const fixture = androidPresenceCapture();
+  const { nodes } = fixture.data;
+  const add = (parentIndex: number, fields: Record<string, unknown>) => {
+    const index = nodes.length;
+    const node = { ...structuredClone(nodes[4]), index, parentIndex, ...fields };
+    node.depth = nodes[parentIndex].depth + 1;
+    node.presence.nodeIndex = index;
+    nodes.push(node);
+    return index;
+  };
+  const alert = add(2, { type: 'Alert', label: 'Discard the note?' });
+  add(alert, { type: 'android.widget.Button', label: 'Discard' });
+  add(1, {
+    type: 'android.view.View',
+    label: '',
+    identifier: 'insertion_handle',
+    textHandle: true,
+    rect: { x: 60, y: 1360, width: 60, height: 60 },
+  });
+  const f = walker(
+    [],
+    scriptedJudge(() => assert.fail('quoted alert press must be model-free')),
+  );
+  f.deps.captureScreen = capturingModes(() => fixture);
+  f.deps.press = async () => {
+    nodes.splice(alert);
+    return { ok: true, proven: false };
+  };
+  const result = await runPlan(parsePlan('1. Tap "Discard"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.equal(result.steps[0].unverifiedPress, true);
+});
+
 test('Android retains ambiguity between real siblings under a derived container label', async () => {
   const fixture = descendantContainer();
   const sibling = structuredClone(fixture.data.nodes[3]);
