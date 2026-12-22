@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import vm from 'node:vm';
 import { parsePlan, planDiagnostics } from '../../../dist/qa/plan.js';
 import { recipeMarkdown, serializeBlock } from '../../../dist/qa/blocks.js';
@@ -204,6 +204,14 @@ interface AppXhr {
   readyState: number;
 }
 
+// An app's clock stands still once its test ends, so a timer that waits for the app's lease would set itself
+// again for ever and keep this file's process open.
+const appTimers = new Set<ReturnType<typeof setTimeout>>();
+afterEach(() => {
+  appTimers.forEach((timer) => clearTimeout(timer));
+  appTimers.clear();
+});
+
 function appRuntime() {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
@@ -215,7 +223,11 @@ function appRuntime() {
   // How long the network takes to answer; a send whose own timeout is shorter times out instead.
   const network = { latency: 0 };
   const context = vm.createContext({
-    setTimeout,
+    setTimeout: (run: () => void, ms?: number) => {
+      const timer = setTimeout(run, ms);
+      appTimers.add(timer);
+      return timer;
+    },
     clearTimeout,
     AbortController,
     Promise,

@@ -206,6 +206,12 @@ const log = (message: string): void => {
   );
 };
 
+export const makeRequestFaultSession = (
+  request: Pick<WireRequest, 'requestFixtures'>,
+  evaluate: ConstructorParameters<typeof RequestFaultSession>[0],
+): RequestFaultSession =>
+  new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
+
 // withholdAll: the run answers from fixtures, whose text no matcher knows, so nothing it prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   if (!inputs.hasInputs && !withholdAll) return;
@@ -889,12 +895,6 @@ function fillMethodOf(meta: Record<string, unknown> | undefined): ActResult['met
     ? method
     : undefined;
 }
-
-export const makeRequestFaultSession = (
-  request: Pick<WireRequest, 'requestFixtures'>,
-  evaluate: ConstructorParameters<typeof RequestFaultSession>[0],
-): RequestFaultSession =>
-  new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
 
 // Attach over CDP, prove the bundle, open the device session, then hand the walker plain functions.
 export async function openSession(
