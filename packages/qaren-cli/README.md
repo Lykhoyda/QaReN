@@ -1093,7 +1093,8 @@ shapes nothing more after the lapse, so each total the app confirmed then stays
 exact, even when a later read gets no answer; a total already unknown after an
 earlier restart stays unknown. Because a save made in the gap may have reached
 the server, check the app's data before running the plan again. If the app's JavaScript
-restarts during the walk, QaReN sets unspent `every` rules again. A restart
+restarts during the walk, QaReN sets unspent `every` rules again, except a `Fail` line
+with `after`, which stops the walk as described below. A restart
 while a `next` rule is unspent stops the walk with `REQUEST_FAULT_COUNT_UNKNOWN` (exit 4), since a
 request may have used the rule just before the restart; QaReN does not guess
 how many requests the rule still shapes. The same refusal replaces a pass or
@@ -1157,8 +1158,12 @@ failure, and still not sent.
 
 If the app's JavaScript restarts, or another run takes the app over, after QaReN last
 saw the request held, the same refusal replaces a pass or fail verdict, since the app
-may never have got the failure. A failure QaReN saw delivered before that still counts.
-The renewals look every 2 seconds, so a restart right after the failure can refuse too.
+may never have got the failure. The renewals look every 2 seconds, so a restart right
+after the failure can refuse too. A failure of a `next` rule that QaReN saw delivered
+before the restart still counts. An `every` rule with `after` stays set until the walk
+ends, so any restart or takeover while it is set gives this refusal, even when QaReN saw
+no request held or saw one fail: a request may have been held and lost between two
+renewals. Use `next` with a count in a plan that reloads the app.
 
 The same refusal stops the walk
 when an earlier QaReN run left request hooks in the app that cannot hold a request
@@ -1195,7 +1200,8 @@ rules still in the app stop within 8 seconds), or `reloaded` when the app's
 JavaScript had restarted and held no rules. A rule whose count is unknown has
 no total: the receipt says it shaped an unknown number of requests. That
 includes an `every` rule set again after a restart or missing from the last
-read; such a rule never stops the walk. When a `next` rule's count is unknown,
+read; such a rule stops the walk only when its `Fail` line has `after` and the app
+restarted. When a `next` rule's count is unknown,
 the run's `core.log` says whether a read during the walk or the final read found
 it, and the same for a lapse. Both refusals are the receipt's `failure.code`.
 After a lapse, the `request faults:` line says the app stopped applying the

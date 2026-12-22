@@ -90,7 +90,8 @@ export function parseRequestFault(rest: string): RequestFault | { refuse: string
   const match = straight ?? curly ?? '';
   if (match.length === 0 || match.length > REQUEST_FAULT_MAX_MATCH)
     return { refuse: REQUEST_FAULT_TEXT };
-  const ending = tail.trim();
+  // One space for each run of spaces: LATE would otherwise take minutes over a very long run.
+  const ending = tail.trim().replace(/\s+/g, ' ');
   let action: RequestFaultAction | undefined;
   if (verb.toLowerCase() === 'fail') {
     let fail: FailAction | undefined;
@@ -219,7 +220,7 @@ const UNAVAILABLE = {
   'response-failed': (which: string) =>
     `a request could not be given the late failure from ${which}: its answer could not be made; the request ended in the app, unsent`,
   'lost-while-held': (which: string) =>
-    `the app's JavaScript restarted, or another run took the app over, while the late failure from ${which} was held, so QaReN cannot tell whether the app got it`,
+    `the app's JavaScript restarted, or another run took the app over, while the late failure from ${which} was held or still set, so QaReN cannot tell whether the app got it`,
 } as const;
 type UnavailableReason = keyof typeof UNAVAILABLE;
 type AppUnavailable = { key: string; reason: UnavailableReason };
@@ -575,18 +576,20 @@ export class RequestFaultSession {
       return;
     }
     // The app's JavaScript restarted (or another run took it over): set the unspent rules again, unless a
-    // "next" rule was among them.
+    // "next" rule or a late failure was among them.
     if (this.lose(live, 'restarted')) return;
     if (live.length > 0) await this.restore();
   }
 
   // Records the given unspent rules' totals as unknown. A lost "next" rule also stops the walk; an "every"
-  // rule goes on shaping and only its total is left out. True once the walk stopped, by this loss or an
-  // earlier stop. restarted: the app reported a new runtime or no hook of this run. dropped: this run's hook
-  // answered without the rule, which shows the count is gone but not why. unanswered: the final read got no
-  // answer it could trust.
+  // rule goes on shaping and only its total is left out, but one with a late failure stops on a restart. True
+  // once the walk stopped, by this loss or an earlier stop. restarted: the app reported a new runtime or no
+  // hook of this run. dropped: this run's hook answered without the rule, which shows the count is gone but
+  // not why. unanswered: the final read got no answer it could trust.
   private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
-    if (cause === 'restarted' && this.held) this.stopLate(this.held, 'lost-while-held');
+    // A late "every" rule may have held a request since the last renewal, so it is never set again.
+    const late = this.held ?? gone.find((rule) => isLate(rule.fault))?.key;
+    if (cause === 'restarted' && late) this.stopLate(late, 'lost-while-held');
     const lost = gone.filter((rule) => !this.frozen.has(rule.key));
     for (const rule of lost) this.uncertain.add(rule.key);
     const finite = lost.filter((one) => one.remaining !== null);

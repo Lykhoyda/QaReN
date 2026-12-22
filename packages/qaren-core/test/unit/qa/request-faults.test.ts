@@ -105,6 +105,15 @@ test('a fault line out of bounds refuses with the exact repair', () => {
   for (const [line, refuse] of cases) assert.deepEqual(parseRequestFault(line), { refuse }, line);
 });
 
+// Intent: a review finding that a plan line with a very long run of spaces kept the parser busy for minutes.
+// Processor time, so that a busy machine does not count: several seconds of it before the fix, a few milliseconds after.
+test('a fault line with a very long run of spaces is refused at once', () => {
+  const line = `Fail the next request to "/a" with a network error a${' '.repeat(100_000)}a`;
+  const before = process.cpuUsage();
+  assert.deepEqual(parseRequestFault(line), { refuse: REQUEST_FAULT_FORM });
+  assert.ok(process.cpuUsage(before).user < 1_000_000);
+});
+
 test('a plan carries a fault step, and a refused fault line refuses the plan at its line', () => {
   const parsed = parsePlan(
     '1. Fail the next POST request to "/save" with status 503\n2. Tap "Save"',
@@ -5937,17 +5946,19 @@ test('a walk that ends before its late failure is due refuses an apparent pass, 
   assert.equal(refuseOnRequestFaultStop(failed, session.stopped, 'lease-1'), failed);
 });
 
-test('a late failure lost with the app while held stops the walk, and one the app got first still passes', async () => {
+test('a late failure lost with the app while held stops the walk, and a next one the app got first still passes', async () => {
   for (const scope of ['next', 'every'] as const)
     for (const loss of ['restart', 'takeover'])
       for (const read of ['renewal', 'arm', 'final read'])
-        for (const code of ['REQUEST_FAULT_UNAVAILABLE', undefined]) {
+        for (const got of [false, true]) {
+          // An every rule may hold a request the renewals never saw, so it stops whatever they saw.
+          const code = got && scope === 'next' ? undefined : 'REQUEST_FAULT_UNAVAILABLE';
           let app = clocked();
           const { ticks, timers } = manualTimers();
           const session = new RequestFaultSession((sent) => app.evaluate(sent), 'run-1', timers);
           await session.arm('qa:3', 3, { ...failNext, scope, action: LATE_500 });
           save(app, XHR);
-          for (const ms of code ? [7_000] : [7_000, 3_000]) {
+          for (const ms of got ? [7_000, 3_000] : [7_000]) {
             await app.pass(ms);
             ticks[0]();
             await turn();
@@ -5957,11 +5968,35 @@ test('a late failure lost with the app while held stops the walk, and one the ap
           if (read === 'renewal') ticks[0]();
           if (read === 'arm') await session.arm('qa:5', 5, failNext).catch(() => {});
           await session.settle();
-          assert.equal(session.stopped?.code, code, `${scope} ${loss} ${read} ${code}`);
+          assert.equal(session.stopped?.code, code, `${scope} ${loss} ${read} ${got}`);
           if (code) assert.match(session.stopped!.message, /line 3 was held/);
           for (const end of code ? [passed, failed] : [])
             assert.equal(refuseOnRequestFaultStop(end, session.stopped, 'l').verdict, 'REFUSED');
         }
+});
+
+// Intent: the review finding that a reload before the next renewal lost a held failure and the run still passed.
+test('an every late failure is never set again after the app restarts, whether or not a request was held', async () => {
+  for (const loss of ['restart', 'takeover'])
+    for (const read of ['renewal', 'final read'])
+      for (const used of [true, false]) {
+        let app = clocked();
+        const { ticks, timers } = manualTimers();
+        const session = new RequestFaultSession((sent) => app.evaluate(sent), 'run-1', timers);
+        await session.arm('qa:3', 3, { ...failNext, scope: 'every', action: LATE_500 });
+        ticks[0]();
+        await turn();
+        if (used) save(app, XHR);
+        if (loss === 'restart') app = clocked();
+        else app.run(installExpression('run-2'));
+        if (read === 'renewal') ticks[0]();
+        const summary = await session.settle();
+        const refused = refuseOnRequestFaultStop(passed, session.stopped, 'l') as { code?: string };
+        const which = `${loss} ${read} ${used}`;
+        assert.equal(refused.code, 'REQUEST_FAULT_UNAVAILABLE', which);
+        assert.equal(summary?.rearmed, undefined, which);
+        assert.equal(summary?.rules[0].matched, undefined, which);
+      }
 });
 
 test('a late failure whose end the app never confirmed in words QaReN knows is not claimed as a pass', async () => {

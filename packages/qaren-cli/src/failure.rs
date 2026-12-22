@@ -143,8 +143,8 @@ pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 4] = [
         "add a step after the failure that waits for what the app then shows, such as Wait for \"Could not save\" to appear, so the walk does not end first; if the plan already waits, keep the app's debugger connection open until the walk ends, then re-run",
     ),
     (
-        "was held, so QaReN cannot tell",
-        "keep the app from reloading while the failure is held: save no source file, start no other run on that simulator, and check the app's log for a crash; then re-run",
+        "was held or still set, so QaReN cannot tell",
+        "keep the app from reloading until the app shows the failure, or until the walk ends when the line says every request: save no source file, start no other run on that simulator, and check the app's log for a crash; then re-run",
     ),
     (
         "could not be given the late failure",
@@ -1727,7 +1727,7 @@ mod request_fault_next_action_tests {
         for (reason, advice) in [
             ("the app's current request hooks cannot hold the late failure from line 3; reload the development app before a new run", "reload the development app"),
             ("the walk ended while the late failure from line 3 was still waiting, so the app never got it", "Wait for"),
-            ("the app's JavaScript restarted, or another run took the app over, while the late failure from line 3 was held, so QaReN cannot tell whether the app got it", "from reloading"),
+            ("the app's JavaScript restarted, or another run took the app over, while the late failure from line 3 was held or still set, so QaReN cannot tell whether the app got it", "until the walk ends"),
             ("a request could not be given the late failure from line 3: its answer could not be made", "standard fetch"),
             ("the app did not accept the rule", "--installed-app"),
         ] {
