@@ -459,6 +459,26 @@ class QaHierarchyTest {
 
     private val statusBar = RawWindow(2, WindowKind.SYSTEM, 30, QaHierarchy.SYSTEM_UI_PACKAGE, Bounds(0, 0, 1080, 142), node("StatusBar"))
 
+    @Test fun theStatusBarInFrontOfTheAppIsMeasured() {
+        val shown = listOf(statusBar, appWindow(node("A")))
+
+        assertEquals(142, QaHierarchy.statusBarBottom(shown, app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(appWindow(node("A"))), app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(statusBar), app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(statusBar, appWindow(node("A"), layer = 40)), app, display))
+    }
+
+    @Test fun otherSystemWindowsAreNotTheStatusBar() {
+        fun measured(bounds: Bounds, kind: WindowKind = WindowKind.SYSTEM) =
+            QaHierarchy.statusBarBottom(listOf(statusBar.copy(kind = kind, bounds = bounds), appWindow(node("A"))), app, display)
+
+        assertNull("open notification shade", measured(full))
+        assertNull("navigation bar", measured(Bounds(0, 2274, 1080, 2400)))
+        assertNull("bubble in the corner", measured(Bounds(0, 0, 160, 300)))
+        assertNull("empty bar", measured(Bounds(0, 0, 1080, 0)))
+        assertNull("SystemUI activity", measured(Bounds(0, 0, 1080, 142), WindowKind.APPLICATION))
+    }
+
     @Test fun aSystemDialogStandingInForTheAppWindowIsTheAlert() {
         val windows = listOf(statusBar, permissionDialog(button("Allow"), button("Don’t allow")))
         val front = QaHierarchy.front(windows, app)

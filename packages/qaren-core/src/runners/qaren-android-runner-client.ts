@@ -3544,6 +3544,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
       pointScale?: unknown;
+      statusBarBottom?: unknown;
       requiresFreshGeneration?: unknown;
     };
     if (Array.isArray(data.nodes)) {
@@ -3564,11 +3565,18 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         presence && typeof presence === 'object' && 'pointScale' in presence
           ? presence.pointScale
           : undefined;
+      const statusBar =
+        typeof data.statusBarBottom === 'number' &&
+        Number.isFinite(data.statusBarBottom) &&
+        data.statusBarBottom > 0
+          ? { statusBarBottom: data.statusBarBottom }
+          : {};
       const outcome: RefMapUpdateOutcome = staleGeneration
         ? { applied: false, reason: 'snapshot-ref-freshness-unknown' }
         : updateRefMapFromFlat(flat, {
             ...freshness,
             pointScale: data.pointScale ?? presencePointScale,
+            ...statusBar,
           });
       const snapshotVerdict = buildSnapshotVerdict('qaren-android-runner', flat.length, outcome);
       const producerDropped = data.normalizationDroppedNodes;
@@ -3586,6 +3594,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           data.pointScale > 0
             ? { pointScale: data.pointScale }
             : {}),
+          ...statusBar,
           ...(typeof data.truncated === 'boolean' ? { truncated: data.truncated } : {}),
           ...(Number.isSafeInteger(dropped) ? { normalizationDroppedNodes: dropped } : {}),
           ...freshness,

@@ -199,6 +199,23 @@ object QaHierarchy {
         return if (foreign != null) Front.Alert(foreign, keyboard) else Front.App(appWindows, keyboard)
     }
 
+    /**
+     * The bottom edge of the status bar in front of the app, null when none is shown. The touch guard
+     * refuses a swipe that crosses it. SystemUI owns the notification shade too, so a window that
+     * reaches past the display's middle is not a bar.
+     */
+    fun statusBarBottom(windows: List<RawWindow>, appPackage: String, display: Bounds): Int? {
+        val app = (front(windows, appPackage) as? Front.App)?.windows?.last() ?: return null
+        return windows
+            .filter {
+                it.kind == WindowKind.SYSTEM && it.packageName == SYSTEM_UI_PACKAGE && it.layer > app.layer &&
+                    !it.bounds.isEmpty && it.bounds.top <= display.top &&
+                    it.bounds.left <= display.left && it.bounds.right >= display.right &&
+                    it.bounds.bottom <= (display.top + display.bottom) / 2
+            }
+            .maxOfOrNull { it.bounds.bottom }
+    }
+
     // Android drops a window that a touch-modal window in front of it covers, so a system dialog
     // owner's application window with no app window listed is the dialog standing in for the app.
     private fun standInDialog(windows: List<RawWindow>): RawWindow? =

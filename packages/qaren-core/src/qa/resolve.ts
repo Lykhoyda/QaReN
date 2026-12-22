@@ -2,6 +2,7 @@ import {
   trimScrollBand,
   scrollBandTooSmall,
   computeScrollFromDirection,
+  androidVerticalInsets,
   HORIZONTAL_EDGE_INSET,
   MIN_SCROLL_BAND_HEIGHT,
 } from '../domain/scroll-gesture.js';
@@ -1917,7 +1918,9 @@ function selectPlainScrollBand(
       band,
       root,
       keyboardTop,
-      platform === 'android' ? 48 * (screen.pointScale ?? 1) : undefined,
+      platform === 'android'
+        ? androidVerticalInsets(screen.pointScale ?? 1, screen.statusBarBottom)
+        : undefined,
     );
     return (
       !scrollBandTooSmall(gesture) &&

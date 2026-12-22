@@ -76,6 +76,7 @@ export interface NativeObservation {
   focusedWindowId?: unknown;
   appProcessIdentifier?: unknown;
   pointScale?: unknown;
+  statusBarBottom?: number;
   keyboardVisible?: unknown;
   presenceCapture?: unknown;
   snapshotGeneration?: unknown;
@@ -990,6 +991,9 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         Number.isFinite(native.pointScale) &&
         native.pointScale > 0
           ? { pointScale: native.pointScale }
+          : {}),
+        ...(native.statusBarBottom !== undefined
+          ? { statusBarBottom: native.statusBarBottom }
           : {}),
         captureCoverage,
         ...(devError ? { devError } : {}),

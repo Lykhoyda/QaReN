@@ -92,6 +92,8 @@ export interface DevErrorOverlay {
 export interface Screen {
   nativeGeneration?: number;
   pointScale?: number;
+  // Android only: the bottom edge of the status bar in front of the app, in physical pixels.
+  statusBarBottom?: number;
   renderError?: boolean;
   elements: Element[];
   visibleText: string[];

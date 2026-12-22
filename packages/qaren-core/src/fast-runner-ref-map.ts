@@ -66,6 +66,7 @@ let refMap = new Map<string, ElementRect>();
 let metadataMap = new Map<string, StoredRefRecord>();
 let screenRect: ElementRect | null = null;
 let screenPointScale = 1;
+let statusBarBottom: number | undefined;
 let lastUpdated = 0;
 let lastSnapshotHash: string | null = null;
 const lastPackageSnapshotHashes = new Map<string, string>();
@@ -211,6 +212,10 @@ export function getScreenPointScale(): number {
   return screenPointScale;
 }
 
+export function getStatusBarBottom(): number | undefined {
+  return statusBarBottom;
+}
+
 export function getKeyboardTop(): number | null {
   return keyboardTop;
 }
@@ -235,6 +240,7 @@ export function clearRefMap(): void {
   metadataMap.clear();
   screenRect = null;
   screenPointScale = 1;
+  statusBarBottom = undefined;
   lastUpdated = 0;
   lastSnapshotHash = null;
   lastPackageSnapshotHashes.clear();
@@ -282,7 +288,12 @@ export function buildSnapshotVerdict(
 
 export function updateRefMapFromFlat(
   nodes: FlatNode[],
-  freshness: { snapshotGeneration?: number; keyboardVisible?: boolean; pointScale?: unknown } = {},
+  freshness: {
+    snapshotGeneration?: number;
+    keyboardVisible?: boolean;
+    pointScale?: unknown;
+    statusBarBottom?: number;
+  } = {},
 ): RefMapUpdateOutcome {
   // GH #409: a zero-node capture is indistinguishable from a degraded walk
   // (AX failure, wedged runner, mid-transition screen). It must never wipe the
@@ -305,6 +316,7 @@ export function updateRefMapFromFlat(
     freshness.pointScale > 0
       ? freshness.pointScale
       : 1;
+  statusBarBottom = freshness.statusBarBottom;
   snapshotGeneration = freshness.snapshotGeneration ?? snapshotGeneration + 1;
   keyboardStateAtSnapshot = freshness.keyboardVisible ?? null;
   keyboardTop = null;

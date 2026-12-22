@@ -765,6 +765,7 @@ class CommandDispatcher(
                 .put("snapshotGeneration", generation)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .apply {
+                    QaHierarchy.statusBarBottom(windows, appPackage, displayBounds())?.let { put("statusBarBottom", it) }
                     if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
                     if (complete) alertIndex?.let { put("appAlertWindowIndex", it) }

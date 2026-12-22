@@ -693,6 +693,15 @@ test('an explicitly hidden container cannot outrank the visible list', () => {
   assert.deepEqual(band.band, visible);
 });
 
+test('Android: a list the status bar leaves no room to drag is too small', () => {
+  const top = screen({ list: { x: 20, y: 0, width: 360, height: 200 } });
+  const status = (statusBarBottom?: number) =>
+    plainScrollBand({ ...top, statusBarBottom }, 'down', 'android').status;
+  assert.equal(status(), 'clear');
+  assert.equal(status(140), 'clear');
+  assert.equal(status(160), 'too-small');
+});
+
 test('a smaller clear list wins when the largest band is a thin strip under an unproven cover', async () => {
   const small = { x: 300, y: 610, width: 50, height: 180 };
   const f = await run([
