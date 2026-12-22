@@ -30,6 +30,7 @@ import {
   elementFrame,
   elementViewport,
   forwardedInputOf,
+  ordinaryKindOf,
   isScrollContainer,
   reportsNotScrollable,
   isWindow,
@@ -812,7 +813,7 @@ export function bindDispatchIdentity(
       step.target.quoted === undefined ||
       step.target.exact !== undefined ||
       step.declared !== undefined ||
-      original.kind !== 'button'
+      ordinaryKindOf(original) !== 'button'
     )
       return missing;
     const frame = elementFrame(original);
@@ -842,7 +843,7 @@ export function bindDispatchIdentity(
   const target: Target = { quoted, phrase: quoted, exact: 'id' };
   const matches = exactIdentities(screen, target, step.kind)
     .map(({ element }) => element)
-    .filter((element) => element.kind === original.kind);
+    .filter((element) => sameIdentity(element, original));
   if (matches.length !== 1) return missing;
   if (step.target.quoted === undefined) {
     const projected = semanticActionView(screen, step.kind);
