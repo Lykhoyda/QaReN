@@ -168,8 +168,11 @@ import {
   launchBundleRequests,
   createBundleReload,
   devClientLaunchUrl,
+  keptAppReload,
+  type ContinuationReason,
   logAdmissionRefusal,
   metroDevicePin,
+  type AdmissionRefusalFacts,
 } from './admission.js';
 import { type TapCover } from './resolve.js';
 import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
@@ -363,6 +366,31 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
 ];
 
 type AppProcessRead = (bundleId: string, deviceId: string) => Promise<number | undefined>;
+
+// The closed reason a continued run's refusal carries beside its sentence, which strict inputs mask.
+function continuationOf(code: string, meta: unknown): { continuation?: ContinuationReason } {
+  const reason = (meta as { continuation?: unknown } | undefined)?.continuation;
+  return code === 'CONTINUATION_UNPROVEN' &&
+    (reason === 'app_process_changed' ||
+      reason === 'app_reloaded' ||
+      reason === 'app_reload_unknown')
+    ? { continuation: reason }
+    : {};
+}
+
+// A continued Android run's admission refusal names the kept process, which QaReN never relaunches.
+function keptAppNote<T extends { refusalNote(facts?: AdmissionRefusalFacts): string }>(
+  steps: T,
+  continued: { pid: number } | undefined,
+  metroPort: number,
+): T {
+  if (!continued) return steps;
+  return {
+    ...steps,
+    refusalNote: (facts?: AdmissionRefusalFacts) =>
+      `${steps.refusalNote(facts)}; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it: its inspector did not reach Metro on port ${metroPort}`,
+  };
+}
 
 function platformAppProcessRead(platform: string): AppProcessRead {
   return platform === 'android'
@@ -1030,6 +1058,7 @@ export async function openSession(
       throw new HandlerError(
         'CONTINUATION_UNPROVEN',
         `the app process is not the one the earlier run left running (app_process_changed): expected pid ${pid}, found ${running ?? 'none'}`,
+        { continuation: 'app_process_changed' },
       );
     }
     const rebuilt = await cdp
@@ -1099,16 +1128,21 @@ export async function openSession(
             },
             pages: () => pages,
             ...(platform === 'android'
-              ? androidStartSteps({
-                  appId,
-                  serial: target.deviceId,
-                  metroPort: target.metroPort,
-                  launchUrl: target.androidLaunchUrl,
-                  bundleRequests,
-                  gate,
-                  log,
-                  at: now,
-                })
+              ? keptAppNote(
+                  androidStartSteps({
+                    appId,
+                    serial: target.deviceId,
+                    metroPort: target.metroPort,
+                    // The launch URL loads a new bundle, which a continued run's kept app must never get.
+                    launchUrl: continued ? undefined : target.androidLaunchUrl,
+                    bundleRequests,
+                    gate,
+                    log,
+                    at: now,
+                  }),
+                  continued,
+                  target.metroPort,
+                )
               : {}),
             attach: async (deadline) => {
               attachStage = 'connect_exact';
@@ -1296,14 +1330,21 @@ export async function openSession(
     : {
         platform,
         devSettings: createDevSettingsHandler(getClient, {
+          // An ordinary Android snapshot starts the app's launcher activity when the app is not in front, which
+          // a continued run's kept app must never get.
           probeForegroundSurface: async () =>
             foregroundSurfaceFromSnapshot(
-              await admittedSnapshots.snapshot({ action: 'snapshot' }),
+              await admittedSnapshots.snapshot(
+                platform === 'android' && continued
+                  ? { action: 'snapshot', qaReadOnly: true }
+                  : { action: 'snapshot' },
+              ),
               appId,
             ),
         }),
         observeDevOverlay,
         log,
+        ...(platform === 'android' && continued ? { keptRuntime: true as const } : {}),
         ...(reload
           ? {
               fastRefreshReload: {
@@ -1328,6 +1369,16 @@ export async function openSession(
     } catch (error) {
       await close();
       throw error;
+    }
+  }
+  // After the overlays, which are the last calls that could reload it: step 1 reads the kept JavaScript state or none.
+  if (platform === 'android' && continued) {
+    const reload = keptAppReload(continued.bundleRequests);
+    if (reload) {
+      await close();
+      throw new HandlerError('CONTINUATION_UNPROVEN', reload.message, {
+        continuation: reload.reason,
+      });
     }
   }
   const admittedAtMs = Date.now();
@@ -1611,6 +1662,15 @@ export async function openSession(
             appProcess: androidAppProcessId,
             track: (operation) => stop.track(operation),
           }),
+        }
+      : {}),
+    // Android's capture carries no process: a continued walk reads it beside each capture, for this guard only.
+    ...(platform === 'android' && !installed && continued
+      ? {
+          appProcess: {
+            expected: continued.pid,
+            read: () => stop.track(() => androidAppProcessId(appId, target.deviceId)),
+          },
         }
       : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
@@ -1904,6 +1964,7 @@ export async function mainRequest(
         lease: request.lease,
         videoPublication: 'unknown',
         ...(admission === undefined ? {} : { admission: cleanAdmissionFacts(admission) }),
+        ...continuationOf(code, admission),
         jev: summarizeJev(request.preflightCalls ?? []),
       },
       close,

@@ -1,5 +1,6 @@
 // Source: the report that a failed check of an installed production app put on-screen text in the terminal, the
-// receipt and the run folder. Every name, number and testID here is made up.
+// receipt and the run folder. Every name, number and testID here is made up. A check that continues one which saw
+// private text keeps no screen text and takes no picture, on Android as on iOS.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
@@ -19,7 +20,7 @@ const WITHHELD = "[screen text withheld: this run does not keep text from the ap
 const CUSTOMER = ['Mustermann', 'HV-4471', '1.284,50', 'erika.m'];
 
 type Platform = 'ios' | 'android';
-type Policy = 'show' | 'hide-text' | 'hide-all';
+type Policy = 'show' | 'hide-text' | 'hide-all' | 'continued-private';
 
 const CLASS: Record<Platform, Record<string, string>> = {
   ios: {
@@ -176,7 +177,7 @@ async function check(platform: Platform, shape: Omit<Shape, 'name'>, policy: Pol
   const comparisons: number[] = [];
   Object.assign(deps, {
     platform,
-    releaseApp: true,
+    releaseApp: policy !== 'continued-private',
     hideDevMenu: async () => ({ ok: false, proven: false, executed: false }),
     start: keep,
     note: keep,
@@ -199,7 +200,8 @@ async function check(platform: Platform, shape: Omit<Shape, 'name'>, policy: Pol
   });
   shape.deps?.(deps);
   deps.privacy = new ObservedPrivacy();
-  if (policy !== 'show')
+  if (policy === 'continued-private') deps.privacy.inheritHistory();
+  else if (policy !== 'show')
     deps.privacy.withholdScreens({ cause: 'run-policy', pictures: policy === 'hide-all' });
   const store: BlockStore = {
     appRoot: mkdtempSync(joinPath(tmpdir(), 'qaren-screen-text-')),
@@ -232,6 +234,19 @@ for (const platform of ['android', 'ios'] as const)
       assert.deepEqual(leaks(output, shape.plan), []);
     });
   }
+
+for (const shape of failingShapes.filter(({ only }) => only === undefined || only === 'android'))
+  test(`android continuing private history: ${shape.name} keeps no screen text and no picture`, async () => {
+    const { result, output, pictures, comparisons } = await check(
+      'android',
+      shape,
+      'continued-private',
+    );
+    assert.notEqual(result.verdict, 'PASS');
+    assert.deepEqual(leaks(output, shape.plan), []);
+    assert.deepEqual(pictures, []);
+    assert.deepEqual(comparisons, []);
+  });
 
 // Navigation-only mode writes its own failure sentences; each still names what stopped the step.
 for (const { plan, seen, press } of [

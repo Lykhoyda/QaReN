@@ -601,8 +601,9 @@ export interface WalkerDeps {
   timing?: TimingObserver;
   rowTiming?(t: number): RowTiming;
   rowSettle?: TimingObserver;
-  // iOS only: the app process every capture must still belong to, set by the first capture.
-  appProcess?: { expected?: number };
+  // The app process every capture must still belong to, set by the first capture unless known. iOS reads it from
+  // the capture; Android, whose capture has none, with read beside each capture, never onto the screen.
+  appProcess?: { expected?: number; read?(): Promise<number | undefined> };
   hideDevMenu?(): Promise<ActResult>;
   // A configured login wall; an absent block means it was missing or unreadable.
   login?: { marker: LoginMarker; block?: Block };
@@ -1606,6 +1607,16 @@ async function walkBlockScoped(
       } catch (error) {
         if (isAbort(error)) throw error;
         if (error instanceof AppProcessGoneError) throw processChanged();
+        // The runner refuses to read an app that is no longer in front, so a kept app that died fails the capture
+        // before the guard below reads its pid; an unchanged or unreadable pid leaves the capture's own error.
+        const kept = deps.appProcess;
+        if (kept?.read && kept.expected !== undefined) {
+          const observed = await kept.read().catch((readError: unknown) => {
+            if (isAbort(readError)) throw readError;
+            return kept.expected;
+          });
+          if (observed !== kept.expected) throw processChanged();
+        }
         throw error;
       }
       if (
@@ -1618,7 +1629,12 @@ async function walkBlockScoped(
       const privacyStarted = deps.timing ? deps.now() : 0;
       privacy.observe(latest);
       recordMediaLatch(privacy, sequence, deps, line);
-      guardAppProcess(deps.appProcess, latest.appProcessIdentifier);
+      guardAppProcess(
+        deps.appProcess,
+        deps.appProcess?.read
+          ? await readAppProcess(deps.appProcess.read)
+          : latest.appProcessIdentifier,
+      );
       // A natively identified overlay gets its bounded dismissal; React's error flag alone still fails.
       if (latest.renderError && latest.front !== 'dev-redbox') throw new RenderError();
       // The overlay is never read as the app: recovery dismisses it, or the step refuses.
@@ -5837,8 +5853,7 @@ async function walkBlockScoped(
         if (error instanceof ResolutionError) {
           if (error.code === 'APP_PROCESS_CHANGED' || error.code === 'APP_PROCESS_UNKNOWN') {
             report('process-ended');
-            const ended =
-              error.code === 'APP_PROCESS_CHANGED' ? processChanged() : processUnknown();
+            const ended = error.code === 'APP_PROCESS_CHANGED' ? processChanged() : error;
             const result = finishPress(item, attempt, ended.message);
             return ended.code === 'APP_PROCESS_UNKNOWN'
               ? { ...result, refusal: refuseItem(item, ended) }
@@ -6188,7 +6203,7 @@ async function walkBlockScoped(
               if (error.code === 'APP_PROCESS_CHANGED')
                 return fieldFailed(processChanged().message);
               if (error.code === 'APP_PROCESS_UNKNOWN') {
-                const ended = processUnknown();
+                const ended = error;
                 return {
                   ...fieldFailed(ended.message),
                   refusal: refuseItem(item, { code: ended.code, message: ended.message }),
@@ -10207,6 +10222,20 @@ const processUnknown = (): ResolutionError =>
     reason:
       'the iOS runner does not report the app process; rebuild it from this checkout (RN_RUNNER_BUILD=local)',
   });
+
+async function readAppProcess(
+  read: () => Promise<number | undefined>,
+): Promise<number | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    throw new ResolutionError({
+      refuse: 'APP_PROCESS_UNKNOWN',
+      reason: "QaReN could not read the app's single process on the device",
+    });
+  }
+}
 
 function guardAppProcess(guard: WalkerDeps['appProcess'], observed: number | undefined): void {
   if (!guard) return;

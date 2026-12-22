@@ -2160,9 +2160,220 @@ pub fn devmenu_prefs_hide_fab(existing: Option<&str>) -> DevMenuPrefs {
     }
 }
 
+fn boot_id_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec {
+    adb_client(
+        "adb-boot-id",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "cat",
+            "/proc/sys/kernel/random/boot_id",
+        ],
+        30,
+    )
+}
+
+fn proc_stat_spec(adb: &Path, server_port: u16, serial: &str, pid: i32) -> CmdSpec {
+    let path = format!("/proc/{pid}/stat");
+    adb_client(
+        "adb-proc-stat",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "cat", &path],
+        30,
+    )
+}
+
+// The one pid `pidof` printed. None for no process, more than one, or a read that did not answer cleanly.
+pub fn single_pid(output: &CmdOutput) -> Result<Option<i32>, ()> {
+    match devmenu_process_read(output) {
+        ProcessRead::Absent => Ok(None),
+        ProcessRead::Unreadable => Err(()),
+        ProcessRead::Running => match output.stdout.split_whitespace().collect::<Vec<_>>()[..] {
+            [pid] => pid.parse().map(Some).map_err(|_| ()),
+            _ => Err(()),
+        },
+    }
+}
+
+// Field 22 of /proc/<pid>/stat. The command name in field 2 may hold spaces and parentheses, so fields are
+// counted after its last `)`, where field 3 begins.
+pub fn parse_start_ticks(stat: &str, pid: i32) -> Option<u64> {
+    let (head, rest) = stat.trim().rsplit_once(')')?;
+    if head.split_whitespace().next()? != pid.to_string() {
+        return None;
+    }
+    rest.split_whitespace().nth(22 - 3)?.parse().ok()
+}
+
+fn boot_id(output: &CmdOutput) -> Option<String> {
+    let id = output.stdout.trim();
+    let well_formed = id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    (output.ok() && well_formed).then(|| id.to_ascii_lowercase())
+}
+
+// The app's process on this device, read twice around its start ticks and installed APK: a pid that changed
+// between the reads, more than one process, or any read that did not answer reads as unknown, never as the app.
+pub fn observe_app_process(
+    runner: &mut dyn crate::exec::Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    app_id: &str,
+) -> crate::continuation::AppIdentity {
+    use crate::continuation::{AndroidProcessIdentity, AppIdentity};
+    // Labels of their own, so a run's other reads of the same commands keep counting only themselves.
+    let mut read = |mut spec: CmdSpec, label: &str| {
+        spec.label = format!("adb-app-identity-{label}");
+        runner.run(&spec)
+    };
+    let Some(boot_id) = boot_id(&read(boot_id_spec(adb, server_port, serial), "boot-id")) else {
+        return AppIdentity::Unknown;
+    };
+    let pid = match single_pid(&read(pidof_spec(adb, server_port, serial, app_id), "pidof")) {
+        Ok(Some(pid)) => pid,
+        Ok(None) => return AppIdentity::NotRunning,
+        Err(()) => return AppIdentity::Unknown,
+    };
+    let stat = read(proc_stat_spec(adb, server_port, serial, pid), "stat");
+    let Some(start_ticks) = stat
+        .ok()
+        .then(|| parse_start_ticks(&stat.stdout, pid))
+        .flatten()
+    else {
+        return AppIdentity::Unknown;
+    };
+    let InstalledBaseApk::Single(apk_path) = installed_base_apk(&read(
+        pm_path_spec(adb, server_port, serial, app_id, 30),
+        "pm-path",
+    )) else {
+        return AppIdentity::Unknown;
+    };
+    let hash = read(
+        sha256sum_spec(adb, server_port, serial, &apk_path),
+        "sha256sum",
+    );
+    let Some(apk_sha256) = hash
+        .ok()
+        .then(|| parse_sha256sum(&hash.stdout, &apk_path))
+        .flatten()
+    else {
+        return AppIdentity::Unknown;
+    };
+    if single_pid(&read(pidof_spec(adb, server_port, serial, app_id), "pidof")) != Ok(Some(pid)) {
+        return AppIdentity::Unknown;
+    }
+    AppIdentity::KnownAndroid(AndroidProcessIdentity {
+        pid,
+        start_ticks,
+        boot_id,
+        apk_path,
+        apk_sha256,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Read from an API 30 emulator running the Test App: its stat line, boot id and base APK path.
+    const TEST_APP_STAT: &str = "6926 (evagent.testapp) S 300 300 0 0 -1 1077936448 894290 285 119845 1 11072 1285 0 0 10 -10 38 0 56366 20204216320 204354 18446744073709551615 1 1 0 0 0 0 4612 1 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
+    const TEST_APP_BOOT_ID: &str = "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0\n";
+    const TEST_APP_APK: &str = "/data/app/~~VwHB7-dG3Md1kUF66aM1JQ==/com.rndevagent.testapp-VfkoPaEEbng523I7f_oh1Q==/base.apk";
+
+    #[test]
+    fn start_ticks_are_field_22_counted_after_the_last_parenthesis() {
+        assert_eq!(parse_start_ticks(TEST_APP_STAT, 6926), Some(56366));
+        // A command name may hold spaces and parentheses; the fields after it do not move.
+        let odd = TEST_APP_STAT.replacen("(evagent.testapp)", "(a) b (c)", 1);
+        assert_eq!(parse_start_ticks(&odd, 6926), Some(56366));
+        assert_eq!(
+            parse_start_ticks(TEST_APP_STAT, 6927),
+            None,
+            "another pid's line"
+        );
+        assert_eq!(
+            parse_start_ticks("6926 (evagent.testapp) S 300", 6926),
+            None
+        );
+    }
+
+    fn observe(reads: &[CmdOutput]) -> crate::continuation::AppIdentity {
+        let mut mock = crate::exec::MockRunner::new();
+        let hints = [
+            "boot_id",
+            "pidof",
+            "/proc/6926/stat",
+            "pm path",
+            "sha256sum",
+            "pidof",
+        ];
+        for (hint, read) in hints.iter().zip(reads) {
+            mock.expect_run(hint, read.clone());
+        }
+        let seen = observe_app_process(
+            &mut mock,
+            Path::new("/sdk/platform-tools/adb"),
+            15037,
+            "emulator-5554",
+            "com.rndevagent.testapp",
+        );
+        assert_eq!(mock.remaining(), 0);
+        seen
+    }
+
+    #[test]
+    fn the_app_process_is_its_pid_start_ticks_boot_and_installed_apk_read_twice() {
+        use crate::continuation::{AndroidProcessIdentity, AppIdentity};
+        let hash = "ab".repeat(32);
+        let reads = |second_pid: &str| {
+            vec![
+                CmdOutput::success(TEST_APP_BOOT_ID),
+                CmdOutput::success("6926\n"),
+                CmdOutput::success(TEST_APP_STAT),
+                CmdOutput::success(&format!("package:{TEST_APP_APK}\n")),
+                CmdOutput::success(&format!("{hash}  {TEST_APP_APK}\n")),
+                CmdOutput::success(second_pid),
+            ]
+        };
+        assert_eq!(
+            observe(&reads("6926\n")),
+            AppIdentity::KnownAndroid(AndroidProcessIdentity {
+                pid: 6926,
+                start_ticks: 56366,
+                boot_id: "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0".into(),
+                apk_path: TEST_APP_APK.into(),
+                apk_sha256: hash.clone(),
+            })
+        );
+        assert_eq!(
+            observe(&reads("7012\n")),
+            AppIdentity::Unknown,
+            "replaced between the reads"
+        );
+        assert_eq!(
+            observe(&[
+                CmdOutput::success(TEST_APP_BOOT_ID),
+                CmdOutput::failed(1, "")
+            ]),
+            AppIdentity::NotRunning
+        );
+        assert_eq!(
+            observe(&[
+                CmdOutput::success(TEST_APP_BOOT_ID),
+                CmdOutput::success("6926 7012\n")
+            ]),
+            AppIdentity::Unknown,
+            "two processes"
+        );
+        assert_eq!(
+            observe(&[CmdOutput::failed(1, "error: device offline")]),
+            AppIdentity::Unknown
+        );
+    }
     use std::io::Write;
     use std::process::{Command, Stdio};
 

@@ -65,7 +65,16 @@ export interface DevOverlayDependencies {
   log(message: string): void;
   sleep?(ms: number): Promise<void>;
   fastRefreshReload?: FastRefreshReload;
+  // A continued Android walk on the process an earlier run left: that run already turned Fast Refresh off here, and
+  // setting it again would reload the JavaScript state the walk continues on.
+  keptRuntime?: true;
 }
+
+const settingsFor = (
+  deps: DevOverlayDependencies,
+  actions: readonly (typeof WALK_DEV_SETTINGS)[number][],
+): (typeof WALK_DEV_SETTINGS)[number][] =>
+  actions.filter((action) => !deps.keptRuntime || action !== 'disableFastRefresh');
 
 type OverlaySubreason =
   | 'READ_FAILED'
@@ -102,7 +111,7 @@ function rethrowCancellationOrAuthority(error: unknown): void {
 }
 
 export function clearDevOverlays(deps: DevOverlayDependencies): Promise<ToolResult> {
-  return clearOverlays(deps, WALK_DEV_SETTINGS);
+  return clearOverlays(deps, settingsFor(deps, WALK_DEV_SETTINGS));
 }
 
 async function clearOverlays(
@@ -248,9 +257,12 @@ async function clearOverlays(
 export function recoverDevOverlays(deps: DevOverlayDependencies): Promise<ToolResult> {
   return clearOverlays(
     deps,
-    WALK_DEV_SETTINGS.filter(
-      (action) =>
-        action !== 'hideDevMenu' && (!deps.fastRefreshReload || action !== 'disableFastRefresh'),
+    settingsFor(
+      deps,
+      WALK_DEV_SETTINGS.filter(
+        (action) =>
+          action !== 'hideDevMenu' && (!deps.fastRefreshReload || action !== 'disableFastRefresh'),
+      ),
     ),
     true,
   );

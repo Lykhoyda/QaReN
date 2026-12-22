@@ -362,7 +362,7 @@ test('the request carries the navigation-only mode for an installed app only', (
   assert.throws(() => parsePublicRequest(line(mode, {})), /missing required fields/);
 });
 
-test('a continued request names the kept iOS process by pid, and nothing else', () => {
+test('a continued request names the kept process by pid, and on Android where its Metro counts bundle requests', () => {
   const line = (continued: unknown, extra = {}) =>
     JSON.stringify({
       v: 1,
@@ -371,18 +371,41 @@ test('a continued request names the kept iOS process by pid, and nothing else', 
       type: 'request',
       payload: { ...request, continued, ...extra },
     });
-  assert.deepEqual(parsePublicRequest(line({ pid: 41 })).continued, { pid: 41 });
+  const android = { platform: 'android' };
+  const counted = '/runs/check-1/logs/metro.bundle-requests';
+  assert.deepEqual(parsePublicRequest(line({ pid: 41 })).continued, {
+    pid: 41,
+  });
   assert.equal(parsePublicRequest(line(undefined)).continued, undefined);
+  assert.deepEqual(
+    parsePublicRequest(line({ pid: 41, bundleRequests: counted }, android)).continued,
+    {
+      pid: 41,
+      bundleRequests: counted,
+    },
+  );
+  // The CLI's JSON writer orders keys alphabetically, so bundleRequests arrives before pid.
+  assert.deepEqual(
+    parsePublicRequest(line({ bundleRequests: counted, pid: 41 }, android)).continued,
+    { pid: 41, bundleRequests: counted },
+  );
+  assert.deepEqual(parsePublicRequest(line({ pid: 41 }, android)).continued, {
+    pid: 41,
+  });
   for (const bad of [41, { pid: 0 }, { pid: 1.5 }, { pid: 41, birth: 1 }, null])
     assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/);
-  assert.throws(
-    () => parsePublicRequest(line({ pid: 41 }, { platform: 'android' })),
-    /missing required fields/,
-  );
-  assert.throws(
-    () => parsePublicRequest(line({ pid: 41 }, { appSource: 'installed' })),
-    /missing required fields/,
-  );
+  for (const [bad, extra] of [
+    [{ pid: 41, bundleRequests: counted }, {}],
+    [{ pid: 41, bundleRequests: 'logs/metro.bundle-requests' }, android],
+    [{ pid: 41, bundleRequests: 7 }, android],
+    [{ pid: 41 }, { appSource: 'installed' }],
+    [{ pid: 41 }, { ...android, appSource: 'installed' }],
+  ] as const)
+    assert.throws(
+      () => parsePublicRequest(line(bad, extra)),
+      /missing required fields/,
+      JSON.stringify([bad, extra]),
+    );
 });
 
 const iosPhysical = {

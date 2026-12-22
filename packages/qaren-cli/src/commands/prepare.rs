@@ -4080,7 +4080,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                         )
                     })?;
             }
-            if decide_continuation(ctx, plan, Some((&sim.udid, &artifact)))? {
+            if decide_continuation(ctx, plan, Some(&artifact))? {
                 // simctl install would end the kept process, so it runs only when the bundle differs; the
                 // custody proofs stand either way.
                 if let InstallTarget::BudgetSpent = prove_sim_booted_before_install(ctx, deadline)?
@@ -4102,29 +4102,37 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         Platform::Android => {
             let (adb, serial, server_port) =
                 ctx.record.resources.adb_endpoint().expect("allocated");
+            // Decided before anything on the device changes: an install, its force-stop or the dev-button
+            // preference write would each end or reset the kept app.
+            let continuing = decide_continuation(ctx, plan, Some(&artifact))?;
             // The selection read can be half an hour old after a cold build: read again here.
             if ctx.record.resources.borrowed_android().is_some() {
                 wake_and_unlock(ctx, &adb, server_port, &serial)?;
             }
-            let via = install_cached_android_apk(
-                ctx,
-                &plan.fingerprint,
-                &artifact,
-                &adb,
-                server_port,
-                &serial,
-                deadline,
-                plan.decision,
-            )?;
-            ctx.record.resources.app_install = Some(AppInstallResource {
-                app_id: ctx.record.candidate.app_id.clone(),
-                serial: serial.clone(),
-                server_port,
-                artifact: artifact.clone(),
-                via: via.to_string(),
-                installed_at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
-                removal: None,
-            });
+            if continuing {
+                ctx.notes
+                    .push(("install".into(), "skipped: kept app continued".into()));
+            } else {
+                let via = install_cached_android_apk(
+                    ctx,
+                    &plan.fingerprint,
+                    &artifact,
+                    &adb,
+                    server_port,
+                    &serial,
+                    deadline,
+                    plan.decision,
+                )?;
+                ctx.record.resources.app_install = Some(AppInstallResource {
+                    app_id: ctx.record.candidate.app_id.clone(),
+                    serial: serial.clone(),
+                    server_port,
+                    artifact: artifact.clone(),
+                    via: via.to_string(),
+                    installed_at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
+                    removal: None,
+                });
+            }
             // Recorded before the mutation so cleanup knows a reverse mapping
             // may exist on the device.
             ctx.record.resources.adb_reverse_port = Some(metro_port);
@@ -4238,6 +4246,13 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                 ios::launch_spec(&sim.udid, &ctx.record.candidate.app_id, metro_port)
             }
         }
+        Platform::Android if continuing => {
+            // The launch URL would load a new bundle into the kept process, so the launcher event alone brings it
+            // forward, and no URL is passed on: the core's one restart cannot fire either.
+            let (adb, serial, server_port) =
+                ctx.record.resources.adb_endpoint().expect("allocated");
+            android::launcher_launch_spec(&adb, server_port, &serial, &ctx.record.candidate.app_id)
+        }
         Platform::Android => {
             let scheme = ctx
                 .record
@@ -4322,12 +4337,11 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         ));
     }
     if continuing {
-        let foregrounded = ios::launched_pid(&launched.stdout);
-        require_kept_process(
-            ctx,
-            ios_udid.as_deref().expect("ios continued"),
-            foregrounded,
-        )?;
+        let foregrounded = ios_udid
+            .is_some()
+            .then(|| ios::launched_pid(&launched.stdout))
+            .flatten();
+        require_kept_process(ctx, foregrounded)?;
     }
     let t = ctx.mark("app_launch", t);
 
@@ -4344,7 +4358,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         return Err(seen);
     }
     if continuing {
-        require_kept_process(ctx, ios_udid.as_deref().expect("ios continued"), None)?;
+        require_kept_process(ctx, None)?;
     }
     ctx.mark("ready_probes", t);
     enter_substage(ctx, None);
@@ -4353,11 +4367,11 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
 
 // Decides a check --continue-from before anything on the device changes. true: walk on the kept process;
 // false: install and launch as usual (no continuation, or relaunched under --relaunch-if-unproven).
-// target is None before a native build, which would replace the installed bundle.
+// artifact is None before a native build, which would replace the installed app.
 pub(crate) fn decide_continuation(
     ctx: &mut Ctx,
     plan: &BuildPlan,
-    target: Option<(&str, &CachedArtifact)>,
+    artifact: Option<&CachedArtifact>,
 ) -> Result<bool, Failure> {
     use crate::continuation::{AppIdentity, Decision, Reason, State};
     let Some(pending) = ctx.continuation.clone() else {
@@ -4366,13 +4380,26 @@ pub(crate) fn decide_continuation(
     if let Some(decided) = &ctx.record.continuation {
         return Ok(decided.state == State::Continued);
     }
-    let decision = match (&pending.source, target) {
+    let decision = match (&pending.source, artifact) {
         (Err(reason), _) => Decision::Unproven(*reason),
-        (Ok(recorded), Some((udid, artifact))) if plan.decision == BuildDecision::Reuse => {
-            let running = ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id);
+        (Ok(recorded), Some(artifact)) if plan.decision == BuildDecision::Reuse => {
+            let running = observe_kept_app(ctx);
             // The bundle is read only for a process that can still be the kept one.
-            let bundle_matches = matches!(&running, AppIdentity::Known(_))
-                && installed_bundle_matches(ctx, udid, artifact);
+            let bundle_matches = match &running {
+                AppIdentity::Known(_) => {
+                    let udid = ctx
+                        .record
+                        .resources
+                        .ios_simulator
+                        .as_ref()
+                        .expect("ios allocated")
+                        .udid
+                        .clone();
+                    installed_bundle_matches(ctx, &udid, artifact)
+                }
+                AppIdentity::KnownAndroid(running) => running.apk_sha256 == artifact.sha256,
+                AppIdentity::Unknown | AppIdentity::NotRunning => false,
+            };
             crate::continuation::decide(recorded, &pending.here.observed(&running, bundle_matches))
         }
         (Ok(_), _) => Decision::Unproven(Reason::BuildChanged),
@@ -4387,19 +4414,38 @@ pub(crate) fn decide_continuation(
     Ok(continuing)
 }
 
+// The app process on the leased simulator, emulator or USB Android device, as the continuation compares it.
+fn observe_kept_app(ctx: &mut Ctx) -> crate::continuation::AppIdentity {
+    let app_id = ctx.record.candidate.app_id.clone();
+    match ctx.record.scenario.platform {
+        Platform::Ios => {
+            let udid = ctx
+                .record
+                .resources
+                .ios_simulator
+                .as_ref()
+                .expect("ios allocated")
+                .udid
+                .clone();
+            ios::observe_app_process(ctx.runner, &udid, &app_id)
+        }
+        Platform::Android => {
+            let (adb, serial, server_port) = ctx
+                .record
+                .resources
+                .adb_endpoint()
+                .expect("android allocated");
+            android::observe_app_process(ctx.runner, &adb, server_port, &serial, &app_id)
+        }
+    }
+}
+
 // After QaReN chose to continue, the app it foregrounds and waits on must still be the recorded process.
-fn require_kept_process(
-    ctx: &mut Ctx,
-    udid: &str,
-    foregrounded: Option<i32>,
-) -> Result<(), Failure> {
+fn require_kept_process(ctx: &mut Ctx, foregrounded: Option<i32>) -> Result<(), Failure> {
     let pending = ctx.continuation.clone().expect("continued check");
     let kept = pending.kept().expect("continued from a known process");
-    let same = foregrounded.is_none_or(|pid| pid == kept.pid)
-        && matches!(
-            ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id),
-            crate::continuation::AppIdentity::Known(now) if &now == kept
-        );
+    let same =
+        foregrounded.is_none_or(|pid| Some(pid) == kept.pid()) && &observe_kept_app(ctx) == kept;
     if same {
         return Ok(());
     }

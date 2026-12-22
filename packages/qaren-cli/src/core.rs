@@ -56,7 +56,8 @@ pub struct CoreRequest {
     pub interaction: Option<CoreInteraction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_protect_auto_decline: Option<bool>,
-    // check --continue-from: the kept iOS process the walk must start and stay on.
+    // check --continue-from: the kept app process the walk must start and stay on; on Android also where this run's
+    // Metro counts the bundles the app asks for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continued: Option<ContinuedApp>,
     // The source run saw private text the core cannot mask: no screen leaves for Jev, media or reports.
@@ -72,8 +73,12 @@ pub struct CoreInteraction {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContinuedApp {
     pub pid: i32,
+    // Android: this run's Metro bundle-request count, which must stay 0 while the walk runs on the kept app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_requests: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -289,6 +294,14 @@ pub struct Ledger {
     // A refusal whose plan line had already sent an action to the app: its state may have changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused_line_sent: bool,
+    // CONTINUATION_UNPROVEN only: why the walk was not on the kept app, read apart from the message, which strict
+    // inputs mask.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub continuation: Option<crate::continuation::Reason>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3882,6 +3895,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         "playProtect",
         "requestFaults",
         "admission",
+        "continuation",
     ] {
         if let Some(value) = result.get(field) {
             if value.is_null() {
@@ -3979,6 +3993,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         press_evidence: None,
         refused_plan_line: None,
         refused_line_sent: false,
+        continuation: None,
         play_protect: None,
         request_faults: RequestFaultSummary::from_rows(&steps),
         verdict: verdict.to_string(),

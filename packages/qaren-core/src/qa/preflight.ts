@@ -14,6 +14,7 @@ import {
   parsePlan,
   parsePlanWithJev,
   planJevLines,
+  planWithheldLines,
   planNeedsJev,
   planAppLineFaults,
   planPersonLines,
@@ -24,7 +25,11 @@ export type PreflightResult =
   | { ok: true; prepared: PreparedPlan; jev: JevRollup; jevRequired: boolean }
   | {
       ok: false;
-      code: 'JEV_UNREACHABLE' | 'PLAN_UNPARSEABLE' | typeof PLAN_NOT_NAVIGATION_ONLY;
+      code:
+        | 'JEV_UNREACHABLE'
+        | 'JEV_WITHHELD'
+        | 'PLAN_UNPARSEABLE'
+        | typeof PLAN_NOT_NAVIGATION_ONLY;
       message: string;
       refused?: PlanDiagnostic[];
       jev: JevRollup;
@@ -46,6 +51,7 @@ export async function preflightPlan(
     quotedOnly?: boolean;
     comparesRequiredApp?: boolean;
     navigationOnly?: { targets: readonly string[] };
+    withheld?: boolean;
   } = {},
 ): Promise<PreflightResult> {
   if (options.navigationOnly && !options.quotedOnly)
@@ -68,6 +74,19 @@ export async function preflightPlan(
   } else {
     const lines = planPersonLines(markdown);
     if (lines.length > 0) return unparseable(lines, judge);
+  }
+  // The walk would refuse these lines at their first question, so a plan with any of them never reaches a device,
+  // and neither the probe nor the plan's classification is sent.
+  if (options.withheld) {
+    const lines = planWithheldLines(markdown);
+    if (lines.length > 0)
+      return {
+        ok: false,
+        code: 'JEV_WITHHELD',
+        message: new JevError('JEV_WITHHELD').message,
+        refused: planDiagnostics(lines),
+        jev: summarizeJev(judge.calls),
+      };
   }
   if (!planNeedsJev(markdown)) {
     const parsed = parsePlan(markdown);

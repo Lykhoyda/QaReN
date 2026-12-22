@@ -369,6 +369,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         press_evidence: None,
         refused_plan_line: None,
         refused_line_sent: false,
+        continuation: None,
         play_protect: None,
         request_faults: None,
         verdict: "FAIL".into(),

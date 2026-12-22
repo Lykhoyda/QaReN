@@ -216,15 +216,25 @@ fn missing_check_and_pr_inputs_refuse_before_device_run_claim_or_worktree_alloca
 
 // A continued check inherits the screens its source run typed into, so it must know those inputs, with the same
 // values, to mask them. Every refusal comes before any device, run record or lease work, and the relaunch opt-in
-// waives neither the inputs nor, without it, the source run's absence.
+// waives neither the inputs nor, without it, the source run's absence. Android continues under the same rules.
 #[test]
 fn continuation_refuses_missing_or_changed_inputs_and_unknown_sources_before_device_work() {
+    for platform in [Platform::Ios, Platform::Android] {
+        continuation_refuses_before_device_work_on(platform);
+    }
+}
+
+fn continuation_refuses_before_device_work_on(platform: Platform) {
     use qaren::continuation::Request;
+    let (platform_name, device) = match platform {
+        Platform::Ios => ("ios", "UDID"),
+        Platform::Android => ("android", "emulator-5554"),
+    };
     let source_inputs = |names: &[&str], verifiers: serde_json::Value| {
         serde_json::json!({
             "schema": qaren::runrecord::RUN_SCHEMA, "run_id": "check-source",
             "created_at": "2026-12-09T08:15:00Z",
-            "scenario": {"schema": "qaren/1", "name": "test", "platform": "ios",
+            "scenario": {"schema": "qaren/1", "name": "test", "platform": platform_name,
                 "candidate": {"project_root": ".", "app_id": "com.test", "revision": "HEAD"}},
             "scenario_path": "scenario.yaml", "scenario_sha256": "0", "plan_sha256": "plan",
             "candidate": {"repo_root": ".", "project_root": ".", "app_id": "com.test",
@@ -232,7 +242,7 @@ fn continuation_refuses_missing_or_changed_inputs_and_unknown_sources_before_dev
             "phase": "cleaned", "prepare": null,
             "terminal": {"verdict": "PASS", "cancelled": false,
                 "finalVerification": {"tested": "abc", "match": true}, "ownershipProven": true},
-            "app_process": {"device": "UDID", "app_id": "com.test",
+            "app_process": {"device": device, "app_id": "com.test",
                 "identity": {"state": "not_running"}, "metro_port": 8791, "app_root": "/app",
                 "source": {"git_sha": "abc"},
                 "inputs": {"names": names, "strict": true, "verifiers": verifiers}}
@@ -298,7 +308,7 @@ fn continuation_refuses_missing_or_changed_inputs_and_unknown_sources_before_dev
             project_root: app.clone(),
             config_path: app.join(".qaren/config.yaml"),
             plan_file: app.join("plan.md"),
-            platform: Platform::Ios,
+            platform,
             device: None,
             boot_device: false,
             restart_device: false,
@@ -349,10 +359,11 @@ fn continuation_refuses_missing_or_changed_inputs_and_unknown_sources_before_dev
         assert!(!serde_json::to_string(&receipt).unwrap().contains(secret));
         assert!(!req.lock_root.exists());
         assert_eq!(runner.remaining(), 0);
-        assert!(!runner
-            .calls
-            .iter()
-            .any(|spec| spec.label.contains("device") || spec.label.contains("simctl")));
+        assert!(
+            !runner.calls.iter().any(|spec| spec.label.contains("device")
+                || spec.label.contains("simctl")
+                || spec.label.contains("adb"))
+        );
     }
 }
 

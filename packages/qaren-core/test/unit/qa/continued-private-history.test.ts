@@ -120,6 +120,33 @@ test('the walk reports private history for text it saw or typed, never for runti
   assert.equal(exposed.privateHistory, true, 'a secure field that reports its real value');
 });
 
+// An Android password field reads back as bullets once typed into; those are not text the app showed, so the walk
+// records no private history for them, and the typed value never reaches its result.
+test('an Android password field that shows only bullets leaves no private history and no value', async () => {
+  const PASSWORD = 'Synthetic-Pass-7781';
+  const form = screen([
+    element('@password', 'Password', { kind: 'input', secure: true, value: '•••••••••••••••••••' }),
+    element('@done', 'Done', { kind: 'text' }),
+  ]);
+  const privacy = new ObservedPrivacy();
+  const inputs = new RunInputs({ PASSWORD }, ['PASSWORD'], privacy, ['PASSWORD']);
+  const android = walker(
+    [form],
+    scriptedJudge(() => assert.fail('model-free')),
+  );
+  android.deps.platform = 'android';
+  android.deps.privacy = privacy;
+  const result = await withInputs(inputs, () =>
+    runPlan(
+      parsePlan('1. Fill "Password" with input PASSWORD\n2. Wait for "Done"').blocks!,
+      android.deps,
+    ),
+  );
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  assert.equal(result.privateHistory, undefined);
+  assert.doesNotMatch(JSON.stringify([result, android.rows]), new RegExp(PASSWORD));
+});
+
 test('native capture counts a placeholder read as no history only on proof the field is empty, and still masks it', () => {
   const learned = (label: string, value?: string, empty = false, type = 'SecureTextField') => {
     const nodes = [
@@ -467,16 +494,23 @@ test('a continued walk with private history asks Jev nothing and refuses a phras
   assert.equal(withheldJudge.calls.length, 0);
 });
 
-test('the request accepts private history only as true on iOS', () => {
-  assert.equal(
-    parsePrivateRequest(requestLine({ privateHistory: true })).request.privateHistory,
-    true,
-  );
+test('the request accepts private history only as true, on iOS or Android, for an app QaReN built', () => {
+  for (const platform of [{}, { platform: 'android' }])
+    assert.equal(
+      parsePrivateRequest(requestLine({ privateHistory: true, ...platform })).request
+        .privateHistory,
+      true,
+    );
   assert.equal(parsePrivateRequest(requestLine({})).request.privateHistory, undefined);
+  assert.equal(
+    parsePrivateRequest(requestLine({ appSource: 'installed' })).request.appSource,
+    'installed',
+  );
   for (const bad of [
     { privateHistory: false },
     { privateHistory: 'yes' },
-    { privateHistory: true, platform: 'android' },
+    { privateHistory: true, appSource: 'installed' },
+    { privateHistory: true, platform: 'android', appSource: 'installed' },
   ])
     assert.throws(() => parsePrivateRequest(requestLine(bad)), JSON.stringify(bad));
 });

@@ -213,6 +213,26 @@ test('field presence refuses an app whose process the runner does not report', a
   assertRefusedOwnLine(result);
 });
 
+// A continued Android walk reads the kept app's pid beside each capture; an unreadable pid keeps that cause, not
+// the iOS runner's rebuild advice.
+test('field presence keeps the Android cause when the kept app pid cannot be read', async () => {
+  const f = exercise([fieldScreen([input()])]);
+  f.deps.appProcess = {
+    expected: 4242,
+    read: async () => {
+      throw new Error('adb: device offline');
+    },
+  };
+  const result = await f.run();
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.code, 'APP_PROCESS_UNKNOWN');
+  const seen = JSON.stringify(result);
+  assert.match(seen, /could not read the app's single process on the device/);
+  assert.doesNotMatch(seen, /RN_RUNNER_BUILD|iOS runner|device offline/);
+  assert.deepEqual(f.actions, []);
+  assertRefusedOwnLine(result);
+});
+
 test('field read failures and cuts ask the native runner once without spending the read or restart time', async () => {
   // late-unavailable: the runner fails only after holding the read for the whole allowance, so the
   // restarted runner still needs reads of its own before any verdict.

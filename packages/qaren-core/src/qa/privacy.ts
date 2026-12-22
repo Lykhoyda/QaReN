@@ -911,6 +911,11 @@ export class ObservedPrivacy {
     return this.policyApplied;
   }
 
+  // Why no screen text of this run leaves, for sentences built outside this class; an inherited history names it first.
+  get screenWithholdCause(): ScreenWithholdCause | undefined {
+    return this.withheldFor;
+  }
+
   // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
   // values are excluded because the CLI carries those to the next check itself. iOS reports a secure field's value
   // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history. A read

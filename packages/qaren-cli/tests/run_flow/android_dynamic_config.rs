@@ -78,6 +78,7 @@ fn script_walk(mock: &mut MockRunner) {
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
+    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_metro_teardown(mock, EMULATOR, None);
     script_borrowed_release(mock, false);

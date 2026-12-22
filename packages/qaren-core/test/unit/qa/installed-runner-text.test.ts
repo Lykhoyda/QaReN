@@ -1,5 +1,6 @@
 // Source: the report that a failed check of an installed production app put on-screen text in the terminal, the
-// receipt and the run folder. A runner's own error may quote the screen. Every name and number is made up.
+// receipt and the run folder. A runner's own error may quote the screen. Every name and number is made up. A check
+// that continues one which saw private text keeps none of the screen either, on iOS and Android alike.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
@@ -18,6 +19,7 @@ import { createDeviceSnapshotHandler } from '../../../dist/handlers/device-sessi
 import { describeError, unwrap } from '../../../dist/qa/adapt.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { runnerStartOutput } from '../../../dist/runners/runner-text.js';
 import {
   _setAndroidRunnerStateForTest,
   _setFetchForTest as setAndroidFetch,
@@ -38,13 +40,16 @@ const APP = 'com.example.synthetic';
 const DEVICE = 'emulator-5990';
 const RAW = 'no node for "Hello Erika Mustermann", balance 1.284,50';
 const WITHHELD = "[runner message withheld: this run does not keep text from the app's screen]";
+const CONTINUED_WITHHELD =
+  '[runner message withheld: the check this run continues saw private text]';
 
 type RunnerError = { message: string; code?: string };
-type Policy = 'show' | 'hide-text';
+type Policy = 'show' | 'hide-text' | 'continued-private';
 
 function scoped<T>(policy: Policy, operation: () => T): T {
   const privacy = new ObservedPrivacy();
   if (policy === 'hide-text') privacy.withholdScreens({ cause: 'run-policy', pictures: false });
+  if (policy === 'continued-private') privacy.inheritHistory();
   return withInputs(new RunInputs({}, [], privacy), operation);
 }
 
@@ -131,6 +136,12 @@ for (const code of ['RUNNER_ERROR', undefined]) {
     assert.doesNotMatch(JSON.stringify(refused), /Mustermann|1\.284,50/);
     assert.match(refused.error, /runner message withheld/);
   });
+  test(`an Android runner error with ${named} in a check continuing private history is withheld`, async () => {
+    const refused = await androidPress('continued-private', { message: RAW, code });
+    assert.equal(refused.ok, false);
+    assert.doesNotMatch(JSON.stringify(refused), /Mustermann|1\.284,50/);
+    assert.match(refused.error, /the check this run continues saw private text/);
+  });
 }
 
 async function iosSnapshot(policy: Policy, error: RunnerError) {
@@ -144,6 +155,10 @@ async function iosSnapshot(policy: Policy, error: RunnerError) {
 test('an iOS runner error without a code is withheld, and a typed one keeps its sentence', async () => {
   assert.equal((await iosSnapshot('show', { message: RAW })).error, RAW);
   assert.equal((await iosSnapshot('hide-text', { message: RAW })).error, WITHHELD);
+  assert.equal(
+    (await iosSnapshot('continued-private', { message: RAW })).error,
+    CONTINUED_WITHHELD,
+  );
   const typed = { code: 'APP_NOT_RUNNING', message: 'the app under test is not running' };
   assert.equal((await iosSnapshot('hide-text', typed)).error, typed.message);
 });
@@ -221,6 +236,13 @@ test('an unexpected exception loses its message; a sentence QaReN wrote keeps it
       message: "[error text withheld: this run does not keep text from the app's screen]",
     },
   );
+  assert.deepEqual(
+    scoped('continued-private', () => describeError(unexpected)),
+    {
+      code: 'UNEXPECTED_ERROR',
+      message: '[error text withheld: the check this run continues saw private text]',
+    },
+  );
   const refusal = {
     content: [
       {
@@ -241,5 +263,17 @@ test('an unexpected exception loses its message; a sentence QaReN wrote keeps it
         describeError(error).message ===
         'the installed-app start did not finish within 20 s; it stopped in stage open',
     ),
+  );
+});
+
+test('the runner start output keeps no tail in a check continuing private history', () => {
+  const printed = `INSTRUMENTATION_RESULT: shortMsg=${RAW}\n`;
+  assert.equal(
+    scoped('show', () => runnerStartOutput('', printed)),
+    printed,
+  );
+  assert.equal(
+    scoped('continued-private', () => runnerStartOutput('', printed)),
+    '[private output withheld]',
   );
 });

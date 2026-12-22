@@ -86,9 +86,10 @@ export interface WireRequest {
   appSource?: 'installed';
   // Navigation-only mode: the closed set of inputs, and the testIDs a Tap may name.
   interaction?: { policy: 'navigation-only'; targets: string[] };
-  // check --continue-from: the CLI proved this iOS process is the one an earlier run left on screen and did
-  // not launch it again; the walk must start and stay on it.
-  continued?: { pid: number };
+  // check --continue-from: the CLI proved this process is the one an earlier run left on screen and did not
+  // launch it again; the walk must start and stay on it. Android only: the file holding this run's Metro
+  // bundle-request count, which must stay 0, since a bundle request reloads the kept app's JavaScript.
+  continued?: { pid: number; bundleRequests?: string };
   // The run this one continues from may have shown private text this process never learned: no screen leaves.
   privateHistory?: true;
   // What a run of an installed app keeps of the app's screen. Missing means hide-text: an older CLI sends no key.
@@ -113,6 +114,8 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   message: string;
   lease: string;
   admission?: AdmissionFacts;
+  // CONTINUATION_UNPROVEN only: the closed reason, which survives the masking of the message.
+  continuation?: 'app_process_changed' | 'app_reloaded' | 'app_reload_unknown';
 }
 
 // interaction: the walk's confirmation that it ran under the mode the CLI asked for.
@@ -307,13 +310,22 @@ export function parsePublicRequest(line: string): WireRequest {
     (p.interaction !== undefined &&
       (p.appSource !== 'installed' || !validInteraction(p.interaction))) ||
     (p.continued !== undefined &&
-      (p.platform !== 'ios' ||
+      ((p.platform !== 'ios' && p.platform !== 'android') ||
         p.appSource !== undefined ||
         !isRecord(p.continued) ||
-        Object.keys(p.continued).join(',') !== 'pid' ||
+        !(
+          Object.keys(p.continued).sort().join(',') === 'pid' ||
+          (p.platform === 'android' &&
+            Object.keys(p.continued).sort().join(',') === 'bundleRequests,pid' &&
+            typeof p.continued.bundleRequests === 'string' &&
+            isAbsolute(p.continued.bundleRequests))
+        ) ||
         !Number.isSafeInteger(p.continued.pid) ||
         p.continued.pid < 1)) ||
-    (p.privateHistory !== undefined && (p.privateHistory !== true || p.platform !== 'ios')) ||
+    (p.privateHistory !== undefined &&
+      (p.privateHistory !== true ||
+        (p.platform !== 'ios' && p.platform !== 'android') ||
+        p.appSource !== undefined)) ||
     (p.screenContent !== undefined &&
       (p.appSource !== 'installed' || !isScreenContent(p.screenContent))) ||
     (target.iosPhysical !== undefined &&

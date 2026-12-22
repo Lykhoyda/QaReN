@@ -724,6 +724,7 @@ fn run_inner(
         physical_udid.is_some(),
         screen_content.as_ref().map(|(policy, _)| *policy),
         navigation_only.then(|| config.navigation_targets()),
+        inherited_history && req.platform == Platform::Android,
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -764,7 +765,7 @@ fn run_inner(
         )?),
         None => None,
     };
-    // A continued check runs on the source run's simulator unless --device names another, which decides as other_device.
+    // A continued check runs on the source run's device unless --device names another, which decides as other_device.
     let source_device = continued_from
         .as_ref()
         .and_then(|source| source.as_ref().ok())
@@ -1776,7 +1777,14 @@ fn run_inner(
                 .as_ref()
                 .filter(|decided| decided.state == crate::continuation::State::Continued)
                 .and_then(|_| ctx.continuation.as_ref()?.kept())
-                .map(|kept| core::ContinuedApp { pid: kept.pid }),
+                .and_then(|kept| kept.pid())
+                .map(|pid| core::ContinuedApp {
+                    pid,
+                    bundle_requests: (req.platform == Platform::Android)
+                        .then(|| ctx.record.resources.metro.as_ref())
+                        .flatten()
+                        .map(|metro| crate::exec::log::bundle_requests_path(&metro.log)),
+                }),
             private_history: inherited_history,
             target: CoreTarget {
                 device_id: device.id.clone(),
@@ -2119,6 +2127,59 @@ fn run_inner(
                 ctx.notes.push(("candidate_drift".to_string(), detail));
             }
         }
+        // The kept Android app reloads its JavaScript in the same process when it asks Metro for a bundle, and this
+        // run's Metro is new, so any request at all, before step 1 or during the walk, reset the state it kept. The
+        // refusal replaces the walk's verdict before the ledger, the run record and cleanup read it; the walk's rows
+        // and failure stay in the ledger as its evidence. A walk that left the kept process keeps that loss instead,
+        // since a new process asks for a bundle too.
+        let late_reload = if req.platform == Platform::Android
+            && ctx.runner.cancellation().is_none()
+            && ctx
+                .record
+                .continuation
+                .as_ref()
+                .is_some_and(|decided| decided.state == crate::continuation::State::Continued)
+            && !matches!(&outcome.verdict, Verdict::Refused { code, .. }
+                if code == "CONTINUATION_UNPROVEN" || code == "APP_PROCESS_CHANGED")
+            && !outcome
+                .ledger
+                .continuity_events
+                .iter()
+                .any(|event| event.counted && event.owner() == "app")
+        {
+            use crate::continuation::Reason;
+            let requests = ctx
+                .record
+                .resources
+                .metro
+                .as_ref()
+                .and_then(|metro| crate::exec::log::read_bundle_requests(&metro.log));
+            let reason = match requests {
+                Some(0) => None,
+                Some(_) => Some(Reason::AppReloaded),
+                None => Some(Reason::AppReloadUnknown),
+            };
+            reason.map(|reason| {
+                let walked = match &outcome.verdict {
+                    Verdict::Pass => None,
+                    Verdict::Fail => Some(plan_step_failure(outcome.ledger.failure.as_ref()).detail),
+                    Verdict::Refused { code, message } => Some(crate::redact::OutputText::from_output(
+                        &format!("{code}: {message}"),
+                    )),
+                };
+                outcome.verdict = Verdict::Refused {
+                    code: "CONTINUATION_UNPROVEN".to_string(),
+                    message: format!(
+                        "the kept app's JavaScript state is not proven kept through the walk ({reason})"
+                    ),
+                };
+                outcome.ledger.verdict = "REFUSED".to_string();
+                outcome.ledger.continuation = Some(reason);
+                (reason, walked)
+            })
+        } else {
+            None
+        };
         // The canonical plan copy goes to .qaren/plans only, never into run evidence.
         outcome.ledger.video_policy = config.video;
         outcome.ledger.video_policy_source = Some(video_policy_source.clone());
@@ -2202,13 +2263,27 @@ fn run_inner(
 
         // Read before teardown stops the runner hosts, so a later check --continue-from can prove it walks on this
         // same process. A cancelled run ends as RUN_CANCELLED and is never continued from.
-        if req.platform == Platform::Ios
+        if physical.is_none()
             && pr_state.is_none()
             && !req.installed_app
             && ctx.runner.cancellation().is_none()
         {
             let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
-            let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
+            let identity = match (req.platform, ctx.record.resources.adb_endpoint()) {
+                (Platform::Ios, _) => {
+                    ios::observe_app_process(ctx.runner, &device.id, &config.app_id)
+                }
+                (Platform::Android, Some((adb, serial, server_port))) => {
+                    crate::adapters::android::observe_app_process(
+                        ctx.runner,
+                        &adb,
+                        server_port,
+                        &serial,
+                        &config.app_id,
+                    )
+                }
+                (Platform::Android, None) => crate::continuation::AppIdentity::Unknown,
+            };
             let mut inputs = input_record.clone();
             // The declarations miss a test-pii input the core promoted to secret at a private fill target; where the
             // result cannot rule one out, the secret tier is recorded.
@@ -2356,6 +2431,26 @@ fn run_inner(
                 })),
             ),
         };
+        // Android admission can refuse before the core compares the kept pid, as when the app it attaches to is
+        // gone; the identity read above then proves the loss, which outranks the attach refusal. A cancelled run
+        // reads no identity, so its RUN_CANCELLED stands.
+        let gone_before_walk = (req.platform == Platform::Android
+            && !outcome.admitted
+            && late_reload.is_none()
+            && matches!(outcome.verdict, Verdict::Refused { .. }))
+        .then(|| {
+            let kept = ctx.continuation.as_ref().and_then(|pending| pending.kept());
+            match ctx.record.app_process.as_ref().map(|record| &record.identity) {
+                Some(crate::continuation::AppIdentity::NotRunning) => {
+                    Some(crate::continuation::Reason::AppNotRunning)
+                }
+                Some(now) if now.is_known() && Some(now) != kept => {
+                    Some(crate::continuation::Reason::AppProcessChanged)
+                }
+                _ => None,
+            }
+        })
+        .flatten();
         // A continued walk that left the kept process says at which line, whatever its verdict: a field or press
         // step reports the change as an ordinary failure, and a later refusal can supersede it. One that never
         // started on the kept process is unproven.
@@ -2366,7 +2461,7 @@ fn run_inner(
                 Verdict::Refused { code, .. } => Some(code.as_str()),
                 _ => None,
             };
-            let never_on_it = refused == Some("CONTINUATION_UNPROVEN");
+            let never_on_it = refused == Some("CONTINUATION_UNPROVEN") && late_reload.is_none();
             let changed_refusal = refused == Some("APP_PROCESS_CHANGED");
             // A capture snapshot or runner recovery can count a change without a line before the step that names
             // one; the loss is still mid-walk, at the earliest line any event or the refused step names.
@@ -2388,11 +2483,25 @@ fn run_inner(
                         .flatten()
                 });
             if decided.state == crate::continuation::State::Continued {
-                if never_on_it {
-                    decided.lose(false, None);
+                if let Some((reason, walked)) = &late_reload {
+                    decided.lose_for(*reason, true, None);
+                    let mut refused = pending.lost_after_continue("prove", *reason);
+                    refused.evidence.extend(walked.clone());
+                    failure = Some(refused);
+                } else if let Some(reason) = never_on_it
+                    // The core names the reason in a closed field: its sentence is masked under strict inputs.
+                    .then(|| {
+                        outcome
+                            .ledger
+                            .continuation
+                            .unwrap_or(crate::continuation::Reason::AppProcessChanged)
+                    })
+                    .or(gone_before_walk)
+                {
+                    decided.lose_for(reason, false, None);
                     if let Some(failure) = failure.as_mut() {
                         let seen = failure.detail.clone();
-                        *failure = pending.changed_after_continue("attach");
+                        *failure = pending.lost_after_continue("attach", reason);
                         failure.evidence.push(seen);
                     }
                 } else if process_left {
@@ -2404,7 +2513,9 @@ fn run_inner(
             // Only an admission-caused refusal takes the admission overlay; a CLI-owned verification refusal keeps its own phase and next step.
             let cause = if matches!(
                 failure.code,
-                FailureCode::CandidateUnavailable | FailureCode::BundleLoadFailed
+                FailureCode::CandidateUnavailable
+                    | FailureCode::BundleLoadFailed
+                    | FailureCode::ContinuationUnproven
             ) {
                 None
             } else if code == "RUN_CANCELLED"
@@ -5719,6 +5830,7 @@ fn preflight_inputs(
     physical_iphone: bool,
     screen_content: Option<ScreenContent>,
     navigation_targets: Option<&[String]>,
+    private_history: bool,
 ) -> Result<(Value, Option<RequiredApp>), Failure> {
     let unavailable = || {
         Failure::new(
@@ -5739,6 +5851,10 @@ fn preflight_inputs(
     if let Some(targets) = navigation_targets {
         request["navigationOnly"] = serde_json::json!({ "targets": targets });
     }
+    // The run this one continues saw private text, so no plan line goes to Jev and the probe is never sent.
+    if private_history {
+        request["privateHistory"] = Value::Bool(true);
+    }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {
         request["physicalIphone"] = Value::Bool(true);
@@ -5753,7 +5869,12 @@ fn preflight_inputs(
         .write_private(&mut bytes, &request, None)
         .map_err(|_| input_refused())?;
     // The core decides whether the plan needs Jev; a missing key fails its probe before any device.
-    let output = runner.run_private(&core::private_preflight_spec(node, runtime), &bytes);
+    let mut spec = core::private_preflight_spec(node, runtime);
+    // Without the key no core, however old, can probe Jev or judge a plan line after private text.
+    if private_history {
+        spec = spec.env_remove("TYPESAFE_API_KEY");
+    }
+    let output = runner.run_private(&spec, &bytes);
     if output.stdout().len() > PRIVATE_REPLY_MAX {
         return Err(input_refused());
     }
@@ -5841,6 +5962,23 @@ fn preflight_inputs(
         (Some(4), Some("PLAN_UNPARSEABLE")) if !output.timed_out() => {
             Err(
                 plan_lines_refused(FailureCode::PlanUnparseable, &value, plan_file)
+                    .unwrap_or_else(input_refused),
+            )
+        }
+        (Some(4), Some("JEV_WITHHELD")) if private_history && !output.timed_out() => {
+            Err(
+                plan_lines_refused(FailureCode::CoreRefused, &value, plan_file)
+                    .map(|lines| {
+                        Failure::new(
+                            "preflight",
+                            FailureCode::CoreRefused,
+                            format!(
+                                "JEV_WITHHELD: the check this one continues saw private text, so no plan line is sent to Jev; {}",
+                                lines.detail.as_str()
+                            ),
+                            lines.next_action.as_str(),
+                        )
+                    })
                     .unwrap_or_else(input_refused),
             )
         }
