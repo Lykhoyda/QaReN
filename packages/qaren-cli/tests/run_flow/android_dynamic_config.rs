@@ -86,8 +86,7 @@ fn script_walk(mock: &mut MockRunner) {
 fn script_failed_ready_teardown(mock: &mut MockRunner) {
     script_metro_teardown(mock, EMULATOR, None);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(mock);
 }
 
 fn state(repo: &Path) -> NativeCacheState {

@@ -2545,7 +2545,15 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run(
+        &format!("-s {BORROWED} reverse localabstract:qaren-reverse-guard-8791 tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
         &format!("-s {BORROWED} reverse --remove tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
+        &format!("-s {BORROWED} reverse --remove localabstract:qaren-reverse-guard-8791"),
         CmdOutput::success(""),
     );
     mock.expect_run(
@@ -2608,7 +2616,9 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
         adb_budgets(&mock),
         [
             ("adb-version", 20),
+            ("adb-reverse-guard", 30),
             ("adb-reverse-remove", 30),
+            ("adb-reverse-guard-remove", 30),
             ("adb-reverse-list", 20),
             ("adb-forward-list", 20),
             ("adb-dumpsys-runner-processes", 20),
@@ -2653,8 +2663,7 @@ fn android_borrowed_cleanup_retries_a_slow_read_with_twice_the_budget() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run(&format!("-s {BORROWED} shell true"), answered_after(11_482));
@@ -2673,7 +2682,7 @@ fn android_borrowed_cleanup_retries_a_slow_read_with_twice_the_budget() {
     assert!(!lock.exists());
     assert_eq!(mock.remaining(), 0);
     assert_eq!(
-        adb_budgets(&mock)[4..],
+        adb_budgets(&mock)[6..],
         [
             ("adb-dumpsys-runner-processes", 20),
             ("adb-shell-true", 40),
@@ -2690,8 +2699,7 @@ fn android_borrowed_cleanup_names_every_attempt_when_a_slow_device_outlasts_the_
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(9_939));
@@ -2741,8 +2749,7 @@ fn android_borrowed_cleanup_refuses_an_unresponsive_device_after_one_probe() {
         record.save(&repo).unwrap();
         let mut mock = borrowed_mock();
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-        mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-        mock.expect_run("reverse --list", CmdOutput::success(""));
+        common::script_reverse_removed(&mut mock);
         mock.expect_run("forward --list", CmdOutput::success("\n"));
         mock.expect_run("activity processes", timed_out_after(20_050));
         mock.expect_run("shell true", probe);
@@ -2767,8 +2774,7 @@ fn android_borrowed_cleanup_keeps_earlier_answers_when_the_device_then_stalls() 
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(9_939));
@@ -2804,8 +2810,7 @@ fn android_borrowed_cleanup_retries_a_dumpsys_timeout_banner() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("dumpsys -t 20 activity processes", timed_out_after(20_016));
     mock.expect_run("shell true", answered_after(15_625));
@@ -2843,8 +2848,7 @@ fn android_borrowed_cleanup_names_a_banner_on_the_last_attempt() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(17_191));
@@ -2871,8 +2875,7 @@ fn android_borrowed_cleanup_keeps_the_ladder_when_a_retry_is_unreadable() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_016));
     mock.expect_run("shell true", answered_after(15_625));
@@ -2903,8 +2906,7 @@ fn android_borrowed_cleanup_keeps_the_allowance_for_the_proof_read() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success(RUNNER_FORWARD));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(11_845));
@@ -2958,8 +2960,7 @@ fn android_borrowed_cleanup_runs_each_force_stop_once() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(RUNNER_PROCESSES));
     mock.expect_run("am force-stop", timed_out_after(20_051));
@@ -2986,11 +2987,19 @@ fn android_borrowed_cleanup_retried_reverse_removal_not_found_is_absent() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run(
+        "reverse localabstract:qaren-reverse-guard-8791 tcp:8791",
+        CmdOutput::success(""),
+    );
     mock.expect_run("reverse --remove tcp:8791", timed_out_after(30_020));
     mock.expect_run("shell true", answered_after(8_700));
     mock.expect_run(
         "reverse --remove tcp:8791",
         CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
+    );
+    mock.expect_run(
+        "reverse --remove localabstract:qaren-reverse-guard-8791",
+        CmdOutput::success(""),
     );
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
@@ -3002,7 +3011,7 @@ fn android_borrowed_cleanup_retried_reverse_removal_not_found_is_absent() {
     assert_eq!(receipt.result, ReceiptResult::Cleaned);
     assert_eq!(mock.remaining(), 0);
     assert_eq!(
-        adb_budgets(&mock)[1..4],
+        adb_budgets(&mock)[2..5],
         [
             ("adb-reverse-remove", 30),
             ("adb-shell-true", 40),
@@ -3022,6 +3031,10 @@ fn android_borrowed_cleanup_caps_slow_device_retries_across_the_invocation() {
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     // 240 s - (20 + 60) - (20 + 90) leaves 50 s, short of the 40 s probe plus a 40 s retry.
+    mock.expect_run(
+        "reverse localabstract:qaren-reverse-guard-8791 tcp:8791",
+        CmdOutput::success(""),
+    );
     mock.expect_run("reverse --remove tcp:8791", timed_out_after(30_000));
     mock.expect_run("shell true", answered_after(20_000));
     mock.expect_run("reverse --remove tcp:8791", timed_out_after(60_000));
@@ -3047,6 +3060,7 @@ fn android_borrowed_cleanup_caps_slow_device_retries_across_the_invocation() {
     assert_eq!(
         adb_budgets(&mock)[1..],
         [
+            ("adb-reverse-guard", 30),
             ("adb-reverse-remove", 30),
             ("adb-shell-true", 40),
             ("adb-reverse-remove", 60),
@@ -3055,6 +3069,265 @@ fn android_borrowed_cleanup_caps_slow_device_retries_across_the_invocation() {
             ("adb-forward-list", 20),
         ]
     );
+}
+
+// The two halves of an adb reverse mapping, as adb's server and the device's daemon hold them. The
+// server forgets a mapping when it is asked to remove it, before the device hears of the removal,
+// and ends itself when the device opens a host port that none of its remaining mappings name.
+struct ReversingAdb {
+    mock: MockRunner,
+    server: std::collections::BTreeMap<String, String>,
+    device: std::collections::BTreeMap<String, String>,
+    ended: bool,
+    device_answers_removals: bool,
+    device_takes_mappings: bool,
+}
+
+impl ReversingAdb {
+    fn with_metro_mapping(mock: MockRunner) -> Self {
+        let mapping =
+            std::collections::BTreeMap::from([("tcp:8791".to_string(), "tcp:8791".to_string())]);
+        ReversingAdb {
+            mock,
+            server: mapping.clone(),
+            device: mapping,
+            ended: false,
+            device_answers_removals: true,
+            device_takes_mappings: true,
+        }
+    }
+
+    // The app's dev client keeps dialing the stopped Metro.
+    fn app_reconnects(&mut self) {
+        if let Some(target) = self.device.get("tcp:8791") {
+            self.ended |= !self.server.values().any(|known| known == target);
+        }
+    }
+
+    fn reverse(&mut self, args: &[&str]) -> CmdOutput {
+        if self.ended {
+            return CmdOutput::failed(1, "* cannot start server on remote host");
+        }
+        match args {
+            ["--list"] => CmdOutput::success(
+                &self
+                    .device
+                    .iter()
+                    .map(|(remote, local)| format!("host-19 {remote} {local}\n"))
+                    .collect::<String>(),
+            ),
+            ["--remove", remote] => {
+                self.server.remove(*remote);
+                self.app_reconnects();
+                if self.ended {
+                    CmdOutput::failed(
+                        1,
+                        "adb: error: protocol fault (couldn't read status): Success",
+                    )
+                } else if !self.device_answers_removals {
+                    timed_out_after(30_000)
+                } else if self.device.remove(*remote).is_none() {
+                    CmdOutput::failed(1, &format!("adb: error: listener '{remote}' not found"))
+                } else {
+                    CmdOutput::success("")
+                }
+            }
+            [remote, local] => {
+                self.server.insert(remote.to_string(), local.to_string());
+                if !self.device_takes_mappings {
+                    return CmdOutput::failed(1, "adb: error: cannot bind listener");
+                }
+                self.device.insert(remote.to_string(), local.to_string());
+                CmdOutput::success("")
+            }
+            other => panic!("unexpected adb reverse {other:?}"),
+        }
+    }
+}
+
+impl Runner for ReversingAdb {
+    fn execute(&mut self, spec: &qaren::exec::CmdSpec, interruptible: bool) -> CmdOutput {
+        let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            ["-s", _, "reverse", rest @ ..] => self.reverse(rest),
+            _ => self.mock.execute(spec, interruptible),
+        }
+    }
+    fn adb_server_version(&self, port: u16) -> Result<u32, String> {
+        self.mock.adb_server_version(port)
+    }
+    fn spawn_group_unchecked(
+        &mut self,
+        spec: &qaren::exec::CmdSpec,
+        log: &std::path::Path,
+    ) -> std::io::Result<Spawned> {
+        self.mock.spawn_group_unchecked(spec, log)
+    }
+    fn spawn_piped_unchecked(
+        &mut self,
+        spec: &qaren::exec::CmdSpec,
+        log: &std::path::Path,
+    ) -> std::io::Result<qaren::exec::PipedChild> {
+        self.mock.spawn_piped_unchecked(spec, log)
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.mock.sleep(duration)
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.mock.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.mock.commands_executed()
+    }
+}
+
+fn script_borrowed_release_around_reverse(mock: &mut MockRunner) {
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run("forward --list", CmdOutput::success("\n"));
+    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+}
+
+// Bug: an app that redialed Metro while its mapping was being removed ended the adb server, and the
+// finished run kept its device lease.
+#[test]
+fn an_app_redialing_metro_during_borrowed_cleanup_does_not_end_the_adb_server() {
+    let repo = common::temp_repo();
+    let record = borrowed_record(&repo);
+    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+    record.save(&repo).unwrap();
+    let mut mock = borrowed_mock();
+    script_borrowed_release_around_reverse(&mut mock);
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.cleanup["adb_reverse"], "removed");
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(receipt.result, ReceiptResult::Cleaned);
+    assert!(!lock.exists());
+    assert!(adb.device.is_empty(), "{:?}", adb.device);
+    assert_eq!(adb.mock.remaining(), 0);
+}
+
+// The same bug on a server the run started itself.
+#[test]
+fn an_app_redialing_metro_does_not_end_the_runs_own_adb_server() {
+    let repo = common::temp_repo();
+    let mut record = common::base_record(
+        &repo,
+        &common::android_scenario_yaml(8791),
+        "androidrun1",
+        Phase::Failed,
+    );
+    record.resources.adb_path = Some(repo.join("adb"));
+    record.resources.adb_local_serial = Some("127.0.0.1:5555".to_string());
+    record.resources.adb_reverse_port = Some(8791);
+    record.resources.adb_server = Some(AdbServerResource {
+        spawned: Spawned {
+            pid: 7100,
+            pgid: 7100,
+        },
+        identity: Some(common::identity(7100, LSTART)),
+        server_port: 15037,
+        log: repo.join("adb-server.log"),
+    });
+    record.save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    for _ in ["reverse mapping", "connection"] {
+        mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+        mock.expect_run("ps", CmdOutput::success("S\n"));
+    }
+    mock.expect_run(
+        "disconnect 127.0.0.1:5555",
+        CmdOutput::success("disconnected 127.0.0.1:5555\n"),
+    );
+    mock.expect_run("ps", CmdOutput::failed(1, ""));
+    mock.expect_run("lsof", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+
+    let receipt = cleanup(&mut adb, &repo, "androidrun1");
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.cleanup["adb_reverse"], "removed");
+    assert_eq!(receipt.result, ReceiptResult::Cleaned);
+    assert!(adb.device.is_empty(), "{:?}", adb.device);
+    assert_eq!(adb.mock.remaining(), 0);
+}
+
+// A removal the device never answered leaves its side of the mapping open to the app, so the server
+// stays exposed until a later cleanup finishes the removal.
+#[test]
+fn an_unanswered_mapping_removal_keeps_the_adb_server_safe_until_the_next_cleanup() {
+    let repo = common::temp_repo();
+    let record = borrowed_record(&repo);
+    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+    record.save(&repo).unwrap();
+    let mut mock = borrowed_mock();
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run("shell true", timed_out_after(40_000));
+    mock.expect_run("forward --list", CmdOutput::success("\n"));
+    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+    adb.device_answers_removals = false;
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+    adb.app_reconnects();
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert!(
+        receipt.cleanup["adb_reverse"]
+            .starts_with("unresolved: adb reverse --remove tcp:8791: timed out"),
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(lock.exists());
+    assert_eq!(adb.mock.remaining(), 0);
+
+    adb.device_answers_removals = true;
+    script_borrowed_release_around_reverse(&mut adb.mock);
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Cleaned,
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(!lock.exists());
+    assert!(adb.device.is_empty(), "{:?}", adb.device);
+    assert_eq!(adb.mock.remaining(), 0);
+}
+
+// Without its protection the removal could end a server other runs share, so it is not tried.
+#[test]
+fn a_mapping_that_cannot_be_removed_safely_stays_and_keeps_the_lease() {
+    let repo = common::temp_repo();
+    let record = borrowed_record(&repo);
+    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+    record.save(&repo).unwrap();
+    let mut mock = borrowed_mock();
+    script_borrowed_release_around_reverse(&mut mock);
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+    adb.device_takes_mappings = false;
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+    adb.app_reconnects();
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert!(
+        receipt.cleanup["adb_reverse"].starts_with("unresolved")
+            && receipt.cleanup["adb_reverse"].contains("cannot bind listener"),
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(receipt.cleanup["device_lease"].contains("adb_reverse"));
+    assert!(lock.exists());
+    assert!(adb.device.contains_key("tcp:8791"));
+    assert_eq!(adb.mock.remaining(), 0);
 }
 
 const PHONE: &str = "0A1B2C3D";
@@ -3106,7 +3379,15 @@ fn phone_record(repo: &std::path::Path) -> RunRecord {
 fn script_phone_reverse_and_stopped_runner(mock: &mut MockRunner) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run(
+        &format!("-s {PHONE} reverse localabstract:qaren-reverse-guard-8791 tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
         &format!("-s {PHONE} reverse --remove tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
+        &format!("-s {PHONE} reverse --remove localabstract:qaren-reverse-guard-8791"),
         CmdOutput::success(""),
     );
     mock.expect_run(
@@ -3562,8 +3843,8 @@ fn android_borrowed_cleanup_absent_reverse_is_absent() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run(
-        "reverse --remove tcp:8791",
+    common::script_reverse_removal(
+        &mut mock,
         CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
     );
     // A walk that never started a runner leaves nothing to release, and must not hold the lease.
@@ -3832,8 +4113,7 @@ fn android_borrowed_runner_release_unverified_retains_the_lease() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(RUNNER_PROCESSES));
     mock.expect_run("am force-stop", CmdOutput::success(""));
@@ -3941,30 +4221,32 @@ fn android_borrowed_remove_app_is_refused() {
 
 #[test]
 fn android_borrowed_reverse_still_listed_after_removal_is_unresolved() {
-    let repo = common::temp_repo();
-    let record = borrowed_record(&repo);
-    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
-    record.save(&repo).unwrap();
-    let mut mock = borrowed_mock();
-    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run(
-        "reverse --list",
-        CmdOutput::success("host-19 tcp:8791 tcp:8791\n"),
-    );
-    mock.expect_run("forward --list", CmdOutput::success("\n"));
-    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    for listed in [
+        "host-19 tcp:8791 tcp:8791\n",
+        "host-19 localabstract:qaren-reverse-guard-8791 tcp:8791\n",
+    ] {
+        let repo = common::temp_repo();
+        let record = borrowed_record(&repo);
+        let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = borrowed_mock();
+        mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+        common::script_reverse_removal(&mut mock, CmdOutput::success(""));
+        mock.expect_run("reverse --list", CmdOutput::success(listed));
+        mock.expect_run("forward --list", CmdOutput::success("\n"));
+        mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
 
-    let receipt = cleanup(&mut mock, &repo, "borrowed-run");
+        let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
-    assert!(
-        receipt.cleanup["adb_reverse"].starts_with("unresolved"),
-        "{:?}",
-        receipt.cleanup
-    );
-    assert!(receipt.cleanup["device_lease"].contains("adb_reverse"));
-    assert!(lock.exists());
-    assert_eq!(mock.remaining(), 0);
+        assert!(
+            receipt.cleanup["adb_reverse"].starts_with("unresolved"),
+            "{listed}: {:?}",
+            receipt.cleanup
+        );
+        assert!(receipt.cleanup["device_lease"].contains("adb_reverse"));
+        assert!(lock.exists());
+        assert_eq!(mock.remaining(), 0);
+    }
 }
 
 #[test]
@@ -3978,8 +4260,8 @@ fn android_borrowed_runner_unrecognised_process_dump_is_not_absent() {
         record.save(&repo).unwrap();
         let mut mock = borrowed_mock();
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-        mock.expect_run(
-            "reverse --remove tcp:8791",
+        common::script_reverse_removal(
+            &mut mock,
             CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
         );
         mock.expect_run("forward --list", CmdOutput::success("\n"));
@@ -4014,8 +4296,8 @@ fn android_borrowed_runner_forward_that_cannot_be_parsed_is_not_absent() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run(
-        "reverse --remove tcp:8791",
+    common::script_reverse_removal(
+        &mut mock,
         CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
     );
     let odd = "emulator-5554 localabstract:runner tcp:22089\n";
@@ -4035,8 +4317,7 @@ fn android_borrowed_runner_forward_that_cannot_be_parsed_is_not_absent() {
 
 fn script_borrowed_recorder_release(mock: &mut MockRunner) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
 }

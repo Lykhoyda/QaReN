@@ -117,8 +117,7 @@ fn not_found(serial: &str) -> CmdOutput {
 // The release of a run that ends before its screen runner exists.
 fn script_mapping_removal(mock: &mut MockRunner) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(mock);
 }
 
 // One turn of the recovery wait on a device that does not answer.
