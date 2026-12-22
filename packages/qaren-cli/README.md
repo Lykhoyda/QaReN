@@ -8238,8 +8238,8 @@ absence and executable permission bits, so editing an already-dirty file is
 still detected. A changed or untracked file over 256 MiB is compared by its size
 and modification time instead of its content, so a disk image or recording left
 in the checkout does not hold up the start; a rewrite that keeps both is not
-detected. QaReN names the largest such file on stderr before it borrows the device, and in
-the `CANDIDATE_DRIFTED` detail. Move it out of the checkout, or ignore it in Git
+detected. QaReN names the largest such file on stderr before it borrows the device.
+Move it out of the checkout, or ignore it in Git
 when it is untracked, unless the app uses it. A file of that size among the
 [native inputs](#native-fingerprint-build-selection), such as under `assets/`, is
 still read in full for the build decision of a run without `--installed-app`,
@@ -8258,7 +8258,15 @@ renames crossing the excluded boundary remain candidate changes.
 
 Preparation rechecks provenance before emitting `ready`; `check` and `pr`
 recheck it before and after the walk. Detected drift fails with
-`CANDIDATE_DRIFTED` and cannot return PASS. A candidate that cannot be read at
+`CANDIDATE_DRIFTED` and cannot return PASS. The detail names the files that
+changed, up to five and then how many more, and repeats the advice about very
+large files only when one of them changed; a moved commit is named instead. When
+the native inputs changed but no file of the candidate did, such as an
+environment value the app config reads, the detail names the part that changed on
+Android and gives the planned and current native fingerprints on iOS.
+The run record keeps the one fingerprint, not the files behind it, so
+`qaren complete` names files only when the checkout was clean at the handoff.
+A candidate that cannot be read at
 all (its repository or project root is missing, a Git read fails or times out,
 or an integration-tolerant comparison or the lockfile cannot be read) refuses
 `CANDIDATE_UNAVAILABLE` (exit 4) instead: nothing is known to have changed, so
@@ -9159,8 +9167,9 @@ the next check with available evaluations rebuilds. When both Expo parts were
 available at plan time, an unavailable recheck gets one more evaluation attempt.
 If still unavailable, the run fails with `BUILD_FAILED` and a closed detail saying
 the app config could not be evaluated again after the build, including the cause.
-Changed parts fail as `CANDIDATE_DRIFTED` and name the part. Receipt notes include
-`expo_fingerprint_ms` for the plan-time evaluations.
+Changed parts fail as `CANDIDATE_DRIFTED`, which names the changed file, or the
+part when no file of the [candidate](#candidate-provenance) changed. Receipt notes
+include `expo_fingerprint_ms` for the plan-time evaluations.
 
 An incomplete fingerprint over an existing generated native directory requires a
 clean prebuild, which deletes that directory with its installed native

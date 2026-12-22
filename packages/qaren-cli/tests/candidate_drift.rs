@@ -9,6 +9,31 @@ fn git(repo: &Path, args: &[&str]) {
     assert!(output.ok(), "{}", output.summary());
 }
 
+fn commit_all(repo: &Path) {
+    git(repo, &["add", "."]);
+    git(
+        repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    );
+}
+
+fn drift_detail(result: Result<(), CandidateCheck>) -> String {
+    match result {
+        Err(CandidateCheck::Drifted(detail)) => detail,
+        other => panic!("expected drift, got {other:?}"),
+    }
+}
+
 #[test]
 fn watchman_cookies_do_not_change_candidate_cleanliness_or_fingerprints() {
     for (before, after, edit, expected_error) in [
@@ -77,21 +102,7 @@ fn check_integration_drift(extra_path: Option<&str>, tracked: bool) -> bool {
         write(extra_path.unwrap(), "original\n");
     }
     git(&repo, &["init", "-q"]);
-    git(&repo, &["add", "."]);
-    git(
-        &repo,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "baseline",
-        ],
-    );
+    commit_all(&repo);
     let scenario = common::scenario_from(
         "schema: qaren/1\nname: drift\nplatform: ios\ncandidate:\n  project_root: test-app\n  app_id: com.rndevagent.testapp\n  revision: HEAD\nbuild:\n  owner: qaren\nios:\n  device_type: iPhone\n  runtime: iOS\n",
     );
@@ -150,21 +161,7 @@ fn phrase_named_files_preserve_native_fingerprints_and_drift_detection() {
             std::fs::write(&notes, "notes").unwrap();
         }
         git(&repo, &["init", "-q"]);
-        git(&repo, &["add", "."]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "baseline",
-            ],
-        );
+        commit_all(&repo);
         if !tracked {
             std::fs::write(&notes, "notes").unwrap();
         }
@@ -252,21 +249,7 @@ fn same_status_dirty_and_untracked_content_changes_during_install_are_rejected()
             std::fs::write(&file, "original").unwrap();
         }
         git(&repo, &["init", "-q"]);
-        git(&repo, &["add", "."]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-qm",
-                "baseline",
-            ],
-        );
+        commit_all(&repo);
         std::fs::write(&file, "dirty before install").unwrap();
         let status = CmdSpec::new(
             "git-status",
@@ -285,9 +268,11 @@ fn same_status_dirty_and_untracked_content_changes_during_install_are_rejected()
         };
         let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path });
         assert_eq!(before, RealRunner::new().run(&status).stdout);
-        assert_eq!(
-            receipt.failure.unwrap().code,
-            qaren::failure::FailureCode::CandidateDrifted
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, qaren::failure::FailureCode::CandidateDrifted);
+        assert!(
+            failure.detail.contains(r#""test-app/App.tsx""#),
+            "{failure:?}"
         );
         assert!(verify_unchanged_with(&mut RealRunner::new(), &baseline, false).is_err());
     }
@@ -301,21 +286,7 @@ fn checkout_with_large_untracked_file(path: &str) -> common::TempRepo {
     use std::os::unix::fs::PermissionsExt;
     let repo = common::temp_repo();
     git(&repo, &["init", "-q"]);
-    git(&repo, &["add", "."]);
-    git(
-        &repo,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qm",
-            "baseline",
-        ],
-    );
+    commit_all(&repo);
     std::fs::create_dir_all(repo.join(path).parent().unwrap()).unwrap();
     let file = std::fs::File::create(repo.join(path)).unwrap();
     file.set_len(LARGE_FILE_BYTES).unwrap();
@@ -332,6 +303,7 @@ fn a_very_large_untracked_file_is_compared_without_reading_it() {
     use std::os::unix::fs::FileExt;
     let repo = checkout_with_large_untracked_file("emulator.img");
     let image = repo.join("emulator.img");
+    std::fs::write(repo.join("test-app/notes.ts"), "untouched").unwrap();
     let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
     let mut runner = RealRunner::new();
     let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
@@ -341,10 +313,11 @@ fn a_very_large_untracked_file_is_compared_without_reading_it() {
     let file = std::fs::File::options().write(true).open(&image).unwrap();
     file.write_all_at(b"guest write", LARGE_FILE_BYTES / 2)
         .unwrap();
-    let result = verify_unchanged_with(&mut runner, &baseline, false);
+    let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
     assert!(
-        matches!(&result, Err(CandidateCheck::Drifted(d)) if d.contains(r#""emulator.img" (10.0 GiB)"#)),
-        "a same-size write must be drift naming the file: {result:?}"
+        detail.starts_with(r#"worktree contents changed: "emulator.img" (10.0 GiB) ("#)
+            && detail.contains(".gitignore"),
+        "a same-size write must be drift naming only the large file, with the advice: {detail}"
     );
 
     let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
@@ -374,11 +347,167 @@ fn an_ordinary_file_beside_a_very_large_one_is_still_compared_by_content() {
         .unwrap()
         .set_modified(modified)
         .unwrap();
-    let result = verify_unchanged_with(&mut runner, &baseline, false);
+    let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
     assert!(
-        matches!(&result, Err(CandidateCheck::Drifted(d)) if d.contains("contents changed")),
-        "{result:?}"
+        detail.starts_with(r#"worktree contents changed: "test-app/notes.ts"; "#),
+        "{detail}"
     );
+    for words in ["emulator.img", ".gitignore"] {
+        assert!(
+            !detail.contains(words),
+            "the large file did not change: {detail}"
+        );
+    }
+}
+
+// Intent: when a run fails because the checkout changed, the failure names the file that changed.
+#[test]
+fn drift_names_each_file_that_changed_and_no_other() {
+    use std::os::unix::fs::PermissionsExt;
+    type Change = fn(&Path);
+    let edit: Change = |repo| std::fs::write(repo.join("test-app/App.tsx"), "edited").unwrap();
+    let cases: [(&str, Change, Change, &str); 9] = [
+        (
+            "an edit in a clean checkout",
+            |_| {},
+            edit,
+            r#"cleanliness changed: "test-app/App.tsx"; "#,
+        ),
+        (
+            "a nested repository appearing in a clean checkout",
+            |_| {},
+            |repo| {
+                std::fs::create_dir(repo.join("clone")).unwrap();
+                git(&repo.join("clone"), &["init", "-q"]);
+                std::fs::write(repo.join("clone/readme"), "x").unwrap();
+            },
+            r#"cleanliness changed: "clone/"; "#,
+        ),
+        (
+            "the only change undone",
+            edit,
+            |repo| git(repo, &["checkout", "-q", "test-app/App.tsx"]),
+            r#"cleanliness changed: "test-app/App.tsx"; "#,
+        ),
+        (
+            "a second edit beside an unchanged one",
+            edit,
+            |repo| std::fs::write(repo.join("test-app/Other.tsx"), "edited").unwrap(),
+            r#"contents changed: "test-app/Other.tsx"; "#,
+        ),
+        (
+            "one of two edits undone",
+            |repo| {
+                std::fs::write(repo.join("test-app/App.tsx"), "edited").unwrap();
+                std::fs::write(repo.join("test-app/Other.tsx"), "edited").unwrap();
+            },
+            |repo| git(repo, &["checkout", "-q", "test-app/Other.tsx"]),
+            r#"contents changed: "test-app/Other.tsx"; "#,
+        ),
+        (
+            "an edited file staged and one made executable",
+            |repo| {
+                std::fs::write(repo.join("test-app/App.tsx"), "edited").unwrap();
+                std::fs::write(repo.join("test-app/Other.tsx"), "edited").unwrap();
+                std::fs::write(repo.join("untouched.txt"), "x").unwrap();
+            },
+            |repo| {
+                git(repo, &["add", "test-app/App.tsx"]);
+                std::fs::set_permissions(
+                    repo.join("test-app/Other.tsx"),
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+            },
+            r#"contents changed: "test-app/App.tsx", "test-app/Other.tsx"; "#,
+        ),
+        (
+            "a file deleted and another renamed",
+            |repo| std::fs::write(repo.join("untouched.txt"), "x").unwrap(),
+            |repo| {
+                std::fs::remove_file(repo.join("test-app/App.tsx")).unwrap();
+                git(repo, &["mv", "test-app/Other.tsx", "test-app/New.tsx"]);
+            },
+            r#"contents changed: "test-app/App.tsx", "test-app/New.tsx", "test-app/Other.tsx"; "#,
+        ),
+        (
+            "more files than one line can name",
+            |_| {},
+            |repo| {
+                for n in 1..=7 {
+                    std::fs::write(repo.join(format!("new-{n}.txt")), "x").unwrap();
+                }
+            },
+            r#"cleanliness changed: "new-1.txt", "new-2.txt", "new-3.txt", "new-4.txt", "new-5.txt" and 2 more; "#,
+        ),
+        // The words "private key" in a failure detail withhold the whole detail.
+        (
+            "a file name that would withhold the message",
+            edit,
+            |repo| std::fs::write(repo.join("Private Key.txt"), "x").unwrap(),
+            "contents changed: a file whose name is withheld; ",
+        ),
+    ];
+    for (case, before, change, expected) in cases {
+        let repo = common::temp_repo();
+        std::fs::write(repo.join("test-app/App.tsx"), "original").unwrap();
+        std::fs::write(repo.join("test-app/Other.tsx"), "another original").unwrap();
+        git(&repo, &["init", "-q"]);
+        commit_all(&repo);
+        before(&repo);
+        let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+        let mut runner = RealRunner::new();
+        let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
+        assert_eq!(
+            verify_unchanged_with(&mut runner, &baseline, false),
+            Ok(()),
+            "{case}"
+        );
+        change(&repo);
+        let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
+        assert!(detail.contains(expected), "{case}: {detail}");
+    }
+}
+
+// A handoff is verified by a later command from its saved record, which holds the one fingerprint only.
+#[test]
+fn a_saved_candidate_holds_no_file_and_its_drift_says_so() {
+    let dirty = " M test-app/App.tsx\0?? notes.txt\0";
+    let (repo, baseline) = mock_baseline_with(dirty, |repo| {
+        std::fs::write(repo.join("test-app/App.tsx"), "edited").unwrap();
+    });
+    let saved = serde_json::to_string(&baseline).unwrap();
+    assert!(!saved.contains("notes.txt"), "{saved}");
+    let saved: qaren::candidate::Candidate = serde_json::from_str(&saved).unwrap();
+    let verify = |status: &str| {
+        let mut runner = MockRunner::new();
+        runner.expect_run("git", CmdOutput::success("abc"));
+        runner.expect_run("git", CmdOutput::success(status));
+        verify_unchanged_with(&mut runner, &saved, false)
+    };
+    assert_eq!(verify(dirty), Ok(()));
+    std::fs::write(repo.join("test-app/App.tsx"), "edited again").unwrap();
+    let detail = drift_detail(verify(dirty));
+    assert!(
+        detail.contains("the run record does not hold which file changed")
+            && !detail.contains("notes.txt"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_changed_file_that_cannot_be_read_is_named() {
+    let dirty = "?? notes.txt\0";
+    let (repo, baseline) = mock_baseline_with(dirty, |repo| {
+        std::fs::write(repo.join("notes.txt"), "x").unwrap();
+    });
+    std::fs::remove_file(repo.join("notes.txt")).unwrap();
+    std::fs::create_dir(repo.join("notes.txt")).unwrap();
+    let mut runner = MockRunner::new();
+    runner.expect_run("git", CmdOutput::success("abc"));
+    runner.expect_run("git", CmdOutput::success(dirty));
+    let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
+    assert!(detail.contains(r#""notes.txt""#), "{detail}");
 }
 
 // The second file is a native input, which the build decision reads in full: the line must say that is slow.

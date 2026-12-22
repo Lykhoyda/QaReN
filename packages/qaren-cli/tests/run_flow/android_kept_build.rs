@@ -462,12 +462,15 @@ fn native_inputs_edited_during_the_build_refuse_before_any_device_step() {
             std::fs::write(&path, r#"{"expo":{"name":"changed"}}"#).unwrap();
         }
     }));
+    script_changed_candidate_recheck(&mut mock, " M test-app/app.json\0");
 
     let receipt = run(&mut mock, &check.req);
 
-    assert_eq!(
-        receipt.failure.as_ref().unwrap().code,
-        FailureCode::CandidateDrifted
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CandidateDrifted);
+    assert!(
+        failure.detail.contains(r#""test-app/app.json""#),
+        "{failure:?}"
     );
     assert_eq!(mock.remaining(), 0);
     let labels = labels(&mock);

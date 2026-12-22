@@ -3519,7 +3519,12 @@ fn script_ios_readiness_of(mock: &mut MockRunner, started: &str, owner: &str, pg
         CmdOutput::success("512\t0\tUIKitApplication:com.rndevagent.testapp[abc]"),
     );
     mock.expect_run("simctl spawn", CmdOutput::success(common::APP_RUNNING));
-    // Provenance recheck immediately before ready: unchanged sha, still clean.
+    // Provenance recheck immediately before ready.
+    script_clean_recheck(mock);
+}
+
+// The candidate comparison of a checkout that did not move: the same commit, still clean.
+fn script_clean_recheck(mock: &mut MockRunner) {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
 }
@@ -3547,7 +3552,10 @@ fn expo_hash_drift_between_plan_and_readiness_fails_as_candidate_drift() {
         CmdOutput::success(""),
         fingerprint("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         fingerprint("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        fingerprint("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        |m| {
+            fingerprint("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")(m);
+            script_clean_recheck(m);
+        },
         |m| common::script_proven_install(m, CmdOutput::success("")),
         common::script_ios_launch,
     );
@@ -3588,6 +3596,7 @@ fn expo_hash_drift_before_publication_never_publishes_or_installs() {
     script_ios_prepublish(&mut mock, "", |m| {
         m.expect_run("ls-files", CmdOutput::success("test-app/app.config.ts\0"));
         common::script_expo_fingerprint(m, &"b".repeat(40), XCODE);
+        script_clean_recheck(m);
     });
 
     let receipt = prepare(&mut mock, &prepare_args(&scenario_path, false, None));

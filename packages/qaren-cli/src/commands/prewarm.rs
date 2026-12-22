@@ -120,23 +120,19 @@ fn prewarm_validated(
         &cand,
         scenario.build.owner == crate::scenario::BuildOwner::Qaren,
     );
-    if let Err(candidate::CandidateCheck::Unreadable(_)) = unchanged {
-        return Err(Box::new((
-            Failure::candidate_unavailable("deps"),
-            Some(cand),
-        )));
-    }
-    if unchanged.is_err() {
-        return Err(Box::new((
-            Failure::new(
+    if let Err(check) = unchanged {
+        let failure = match check {
+            candidate::CandidateCheck::Unreadable(_) => Failure::candidate_unavailable("deps"),
+            candidate::CandidateCheck::Drifted(detail) => Failure::new(
                 "deps",
                 FailureCode::CandidateDrifted,
-                "the checkout changed while prewarming; the record would not describe a provable candidate"
-                    .to_string(),
+                format!(
+                    "the checkout changed while prewarming; the record would not describe a provable candidate: {detail}"
+                ),
                 "re-run prewarm on a stable checkout",
             ),
-            Some(cand),
-        )));
+        };
+        return Err(Box::new((failure, Some(cand))));
     }
 
     let Some(lockfile_sha256) = cand.lockfile_sha256.clone() else {
