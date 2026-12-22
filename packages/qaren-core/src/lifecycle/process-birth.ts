@@ -114,6 +114,8 @@ function defaultRun(command: string, args: readonly string[]): string {
   }
 }
 
+const NO_KERNEL_IDENTITY = 'no identity';
+
 const VERIFIED_HELPER_SCRIPT = `
 set -euo pipefail
 helper_pid=
@@ -127,7 +129,17 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 coproc "$1" "$2" --hold
 helper_pid=$!
-IFS= read -r -p result
+if ! IFS= read -r -p result; then
+  helper_status=0
+  wait "$helper_pid" 2>/dev/null || helper_status=$?
+  helper_pid=
+  # The helper exits 3 only when the kernel gave no identity for the pid. An answer of its own
+  # carries that, because codesign below can exit 3 too.
+  [[ "$helper_status" == 3 ]]
+  /usr/bin/codesign --verify --strict "-R=$3" "$1" >/dev/null 2>&1
+  print -r -- '${NO_KERNEL_IDENTITY}'
+  exit 0
+fi
 attempt=0
 state=
 while (( attempt < 100 )); do
@@ -588,36 +600,27 @@ export function probeProcessBirth(
   if (probe.status !== 'unknown') return probe;
   // 0 and negatives address process groups, not processes.
   if (!Number.isSafeInteger(pid) || pid <= 0) return probe;
-  const platform = dependencies.platform ?? process.platform;
-  if (platform === 'win32') return probe;
-  if (platform === 'darwin' && darwinProcessHasEnded(pid, dependencies.run ?? defaultRun)) {
-    return { status: 'absent' };
-  }
   // NOTE: POSIX only — on Windows `uv_kill` opens the target for PROCESS_TERMINATE even
   // for signal 0, so this denies a live same-user process. An unreadable identity that is
-  // not disproved this way, or on macOS by ps showing that the process has ended, stays
-  // `unknown`.
+  // not disproved this way stays `unknown`; absence is the platform branches' job.
+  if ((dependencies.platform ?? process.platform) === 'win32') return probe;
   const permission = (dependencies.signalPermission ?? defaultProcessSignalPermission)(pid);
   return permission === 'denied' ? { status: 'absent', reason: 'foreign' } : probe;
 }
 
-// Asked only after the identity read failed. A process can begin its exit between the first ps and
-// that read, and the kernel stops giving its identity before it is a zombie. While the identity can
-// still be read, another thread may be finishing a write, so ps's exit mark alone is not enough.
+// Asked only when the kernel itself gave no identity, which it stops doing before an ending process is
+// a zombie. While the kernel still gives it, another thread may be finishing a write, so neither ps's
+// exit mark alone nor one beside any other failed read proves the end.
 function darwinProcessHasEnded(
   pid: number,
   run: NonNullable<ProcessBirthDependencies['run']>,
 ): boolean {
-  try {
-    const observed = run('/bin/ps', ['-p', String(pid), '-o', 'pid=,state=']).trim();
-    if (observed.length === 0) return true;
-    const fields = /^(\d+)\s+(\S+)$/.exec(observed);
-    // ps(1): the first character is the run state, Z for a zombie. An E in the characters after
-    // it, whatever the run state, marks a process "trying to exit".
-    return fields !== null && Number(fields[1]) === pid && /^(?:Z|.\S*E)/.test(fields[2]);
-  } catch {
-    return false;
-  }
+  const observed = run('/bin/ps', ['-p', String(pid), '-o', 'pid=,state=']).trim();
+  if (observed.length === 0) return true;
+  const fields = /^(\d+)\s+(\S+)$/.exec(observed);
+  // ps(1): the first character is the run state, Z for a zombie. An E in the characters after
+  // it, whatever the run state, marks a process "trying to exit".
+  return fields !== null && Number(fields[1]) === pid && /^(?:Z|.\S*E)/.test(fields[2]);
 }
 
 function probeRecordedProcessBirth(
@@ -644,6 +647,9 @@ function probeRecordedProcessBirth(
       if (observedFields[2]?.startsWith('Z')) return { status: 'absent' };
       const helper = verifyDarwinProcessBirthHelper(dependencies);
       const processInfo = runVerifiedHelper(helper.path, pid, helper.requirement).trim();
+      if (processInfo === NO_KERNEL_IDENTITY) {
+        return { status: darwinProcessHasEnded(pid, run) ? 'absent' : 'unknown' };
+      }
       const processMatch = /^(\d+):(\d+):(\d+)$/.exec(processInfo);
       if (!processMatch || Number(processMatch[1]) !== pid) return { status: 'unknown' };
       const bootSession = run('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']).trim();

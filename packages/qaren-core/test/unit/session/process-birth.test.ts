@@ -143,17 +143,28 @@ test('a terminated but unreaped process reads as absent, not as an unknown ident
   );
 });
 
+const probeListedTwice = (
+  first: string,
+  later: string,
+  identity: () => string,
+  bootSession: () => string = () => 'C9D056AF-6F25-47A3-8A9A-63B86EF8519F\n',
+) => {
+  const listings = [first, later];
+  return probeProcessBirth(123, {
+    platform: 'darwin',
+    ...noHostPidLookup,
+    run: (command) => (command === '/bin/ps' ? listings.shift()! : bootSession()),
+    runVerifiedHelper: identity,
+  });
+};
+const readable = () => '123:1784792468:345678\n';
+const unavailable = () => {
+  throw new Error('unavailable');
+};
+
 test('macOS reads a process whose identity is gone as absent only when ps shows it has ended', () => {
-  const probe = (first: string, later: string, identity: () => string = () => assert.fail()) => {
-    const listings = [first, later];
-    return probeProcessBirth(123, {
-      platform: 'darwin',
-      ...noHostPidLookup,
-      run: (command) =>
-        command === '/bin/ps' ? listings.shift()! : 'C9D056AF-6F25-47A3-8A9A-63B86EF8519F\n',
-      runVerifiedHelper: identity,
-    });
-  };
+  const probe = (first: string, later: string) =>
+    probeListedTwice(first, later, () => 'no identity\n');
 
   for (const ended of ['123 ?E\n', '123 ?NEs+\n', '123 UE\n', '123 Z\n', '']) {
     assert.deepEqual(probe('123 ?E\n', ended), { status: 'absent' }, `ending, then ${ended}`);
@@ -162,7 +173,24 @@ test('macOS reads a process whose identity is gone as absent only when ps shows 
   for (const live of ['123 S\n', '123 R+\n', '123 T\n', '123 Ss\n', '123\n', '124 ?E\n']) {
     assert.deepEqual(probe('123 S\n', live), { status: 'unknown' }, `live, then ${live}`);
   }
-  assert.equal(probe('123 UE\n', '123 UE\n', () => '123:1784792468:345678\n').status, 'present');
+});
+
+test('macOS keeps an ending process unknown when anything but the kernel withheld its identity', () => {
+  for (const state of ['123 UE\n', '123 ?E\n']) {
+    assert.equal(probeListedTwice(state, state, readable).status, 'present', state);
+    for (const [failed, identity, bootSession] of [
+      ['boot session read', readable, unavailable],
+      ['boot session value', readable, () => '\n'],
+      ['helper', unavailable, undefined],
+      ['helper answer', () => '\n', undefined],
+    ] as const) {
+      assert.deepEqual(
+        probeListedTwice('123 S\n', state, identity, bootSession),
+        { status: 'unknown' },
+        `${failed} failed, ${state}`,
+      );
+    }
+  }
 });
 
 // While the kernel closes an ending process's files, it waits 0.6 s for each terminal whose output
