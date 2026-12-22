@@ -17,6 +17,9 @@ struct Hooked {
 }
 
 impl Runner for Hooked {
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
@@ -367,6 +370,20 @@ fn an_unauthorised_target_shut_down_before_install_refuses_device_not_booted_wit
         );
         assert_eq!(fx.labels(), ["simctl-list"]);
     }
+}
+
+// A run that holds a device must still say how to free a terminal, not only how to clean up.
+#[test]
+fn a_held_prepare_without_a_private_terminal_keeps_the_step_that_helps() {
+    let mut fx = fixture("terminal", Custody::Borrowed { authorised: false }, None);
+    fx.runner.inner.no_terminal = Some("No space left on device".into());
+    fx.expect("pnpm install", CmdOutput::success(""));
+    let mut ctx = fx.ctx("prepare");
+    let failure = install_deps(&mut ctx).unwrap_err();
+    let receipt = ctx.fail(failure);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let next = receipt.next_action;
+    assert!(next.starts_with("qaren cleanup proof-terminal --json; then end unused terminal sessions"), "{next}");
 }
 
 #[test]

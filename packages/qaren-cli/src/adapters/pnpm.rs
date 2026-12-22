@@ -1,4 +1,5 @@
 use crate::exec::{CmdOutput, CmdSpec, Runner};
+use crate::failure::{Failure, FailureCode};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,7 +8,25 @@ pub const GROUP_OK: &str = "qaren-pnpm-group-ok\n";
 pub const PROBE_ATTEMPTS: usize = 3;
 pub const GROUP_FIX: &str = "select a pnpm version whose exec preserves process groups (Corepack's pnpm@11.5.2 JavaScript launcher is supported); for a bootstrap shim, put its matching installed pnpm executable first on this command's PATH, then re-run qaren doctor and qaren check";
 
-pub const TERMINAL_FIX: &str = "end unused terminal sessions or other runs on this computer (or raise its limit on terminals), then re-run qaren check; changing pnpm does not help";
+pub const TERMINAL_FIX: &str = "end unused terminal sessions or other runs on this computer (or raise its limit on terminals), then re-run; changing pnpm does not help";
+
+pub(crate) fn no_terminal(phase: &str, reason: &str) -> Failure {
+    Failure::new(
+        phase,
+        FailureCode::PrivateTerminalUnavailable,
+        format!("{reason}; QaReN starts pnpm on one so that it can stop everything pnpm starts"),
+        TERMINAL_FIX,
+    )
+}
+
+// For a pnpm fetch or install that failed. qaren prepare and qaren prewarm run no group probe, so this is where they
+// learn that pnpm never started.
+pub(crate) fn deps_failure(runner: &mut dyn Runner, detail: String, fix: &str) -> Failure {
+    match runner.private_terminal() {
+        Err(reason) => no_terminal("deps", &reason),
+        Ok(()) => Failure::new("deps", FailureCode::DepsInstallFailed, detail, fix),
+    }
+}
 
 pub fn source(runner: &dyn Runner) -> Option<(PathBuf, PathBuf)> {
     let path = runner.env_var("PATH")?;

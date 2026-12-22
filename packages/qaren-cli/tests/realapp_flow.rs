@@ -1502,6 +1502,59 @@ fn usb_claim_is_retained_while_the_build_process_group_is_unresolved() {
 
 // A registry auth failure lands verbatim in a durable, agent-consumed receipt
 // unless prepare redacts it the way prewarm already does.
+// A missing terminal must never read as a dependency or registry problem, in a verb that runs no group probe either.
+#[test]
+fn prewarm_and_prepare_without_a_private_terminal_refuse_with_its_own_code() {
+    let repo = common::temp_repo();
+    let scenario_path = write_scenario(&repo, &ios_reuse_scenario_yaml(8797));
+    let runner = || {
+        let mut mock = MockRunner::new();
+        mock.no_terminal = Some("no terminal (No space left on device)".into());
+        mock
+    };
+
+    let mut mock = runner();
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run("git", CmdOutput::success(""));
+    mock.expect_run("pnpm fetch", CmdOutput::success(""));
+    let prewarmed = prewarm(
+        &mut mock,
+        &PrewarmArgs {
+            scenario_path: scenario_path.clone(),
+        },
+    );
+    assert_eq!(mock.remaining(), 0);
+
+    let mut mock = runner();
+    let ios_tools = &["git", "pnpm", "node", "lsof", "curl", "ps", "xcrun"];
+    script_validation(&mut mock, &repo, ios_tools);
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    let prepared = prepare(&mut mock, &args(&repo, &scenario_path, None));
+    assert_eq!(mock.remaining(), 0);
+
+    for receipt in [prewarmed, prepared] {
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(
+            serde_json::to_value(failure.code).unwrap(),
+            "PRIVATE_TERMINAL_UNAVAILABLE",
+            "{}",
+            receipt.verb
+        );
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{}", receipt.verb);
+        assert!(failure.detail.contains("No space left on device"));
+        assert!(
+            failure.next_action.contains("end unused terminal sessions"),
+            "{}: {}",
+            receipt.verb,
+            failure.next_action
+        );
+    }
+}
+
 #[test]
 fn deps_install_failure_detail_never_carries_registry_credentials() {
     let repo = common::temp_repo();

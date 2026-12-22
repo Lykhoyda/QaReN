@@ -1534,7 +1534,7 @@ pub struct MockRunner {
     pub child_reads: Vec<i32>,
     // Loopback ports that refuse a connection; every other port proves nothing.
     pub refusing_ports: Vec<u16>,
-    // Why no command can be given a private terminal, which fails each command that needs one; None when one can.
+    // Why no command can be given a private terminal; None when one can. It fails run commands that need one, not scripted spawns.
     pub no_terminal: Option<String>,
     // What left_running answers, once.
     pub left: Option<String>,

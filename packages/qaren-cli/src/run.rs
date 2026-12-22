@@ -945,12 +945,7 @@ fn run_inner(
                 ));
             }
             crate::adapters::pnpm::GroupOutcome::NoTerminal(reason) => {
-                return Err(Failure::new(
-                    "prereqs",
-                    FailureCode::PrivateTerminalUnavailable,
-                    format!("{reason}; QaReN starts pnpm on one so that it can stop everything pnpm starts"),
-                    crate::adapters::pnpm::TERMINAL_FIX,
-                ));
+                return Err(crate::adapters::pnpm::no_terminal("prereqs", &reason));
             }
             crate::adapters::pnpm::GroupOutcome::TimedOut => {
                 let durations: Vec<String> = probe

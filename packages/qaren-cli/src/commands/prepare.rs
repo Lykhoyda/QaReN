@@ -170,6 +170,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::MetroBindIpv6Only
                     | FailureCode::WatchmanVolumeStalled
                     | FailureCode::CandidateUnavailable
+                    | FailureCode::PrivateTerminalUnavailable
                     | FailureCode::DeviceNotBooted
                     | FailureCode::InstalledAppMissing
                     | FailureCode::InstalledAppNotStandalone
@@ -1117,9 +1118,8 @@ pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
     }
     ensure_running(ctx.runner, "deps")?;
     if !deps.ok() {
-        return Err(Failure::new(
-            "deps",
-            FailureCode::DepsInstallFailed,
+        return Err(crate::adapters::pnpm::deps_failure(
+            ctx.runner,
             format!(
                 "pnpm {}: {}",
                 deps_args.join(" "),

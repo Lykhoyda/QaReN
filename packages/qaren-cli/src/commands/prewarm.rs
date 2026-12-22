@@ -1,3 +1,4 @@
+use crate::adapters::pnpm;
 use crate::buildplan::{self, DepsPrewarm, PREWARM_SCHEMA};
 use crate::candidate::{self, Candidate};
 use crate::exec::{CmdSpec, Runner};
@@ -74,9 +75,8 @@ fn prewarm_validated(
     );
     if !fetch.ok() {
         return Err(Box::new((
-            Failure::new(
-                "deps",
-                FailureCode::DepsInstallFailed,
+            pnpm::deps_failure(
+                runner,
                 format!("pnpm fetch: {}", redact_secrets(&fetch.summary())),
                 "fix the dependency fetch (credentials/registry access), then re-run prewarm",
             ),
@@ -97,9 +97,8 @@ fn prewarm_validated(
     );
     if !install.ok() {
         return Err(Box::new((
-            Failure::new(
-                "deps",
-                FailureCode::DepsInstallFailed,
+            pnpm::deps_failure(
+                runner,
                 format!(
                     "pnpm install --frozen-lockfile: {}",
                     redact_secrets(&install.summary())

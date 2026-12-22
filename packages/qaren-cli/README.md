@@ -131,7 +131,8 @@ input. A completed probe that still fails to prove group preservation refuses wi
 it, moves the command by itself. Select another pnpm version, or put the matching
 installed executable ahead of the shim on that command's `PATH`. When the computer
 cannot open a private terminal, the refusal is `PRIVATE_TERMINAL_UNAVAILABLE`
-(exit 4) and changing pnpm does not help.
+(exit 4) and changing pnpm does not help. `qaren prepare` and `qaren prewarm` run no
+probe, but refuse with the same code when their dependency install cannot get one.
 
 QaReN ends the process group it started, including what a finished `pnpm install`
 leaves in it. It does not signal a process outside that group. pnpm 12 gives the

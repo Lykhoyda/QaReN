@@ -3117,7 +3117,7 @@ mod tests {
         }
     }
 
-    // Reported in review: with no free terminal, doctor told the user to install a pnpm that was there.
+    // A missing terminal must never read as a missing pnpm.
     #[test]
     fn a_host_without_a_free_terminal_still_reads_the_pnpm_version() {
         let mut runner = MockRunner::new();
