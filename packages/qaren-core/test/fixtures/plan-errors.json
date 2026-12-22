@@ -211,6 +211,13 @@
     "nextAction": "use the check ✓ \"text\" is not on screen, which waits up to 15 s for the text to go, after a line in the same block that names the screen, such as Wait for \"Orders\""
   },
   {
+    "name": "Wait for a target to finish",
+    "plan": "1. Wait for \"Orders\"\n2. Wait for the \"Upload\" to finish",
+    "line": 2,
+    "reason": "a Wait waits for its target to appear, never for it to finish or end",
+    "nextAction": "wait for a text that shows once it has finished, as in Wait for \"Done\"; if the text leaves the screen then, use the check ✓ \"text\" is not on screen, after a line in the same block that names the screen"
+  },
+  {
     "name": "Fill that ends with a full stop",
     "plan": "1. Fill \"Email\" with \"me@example.com\".",
     "line": 1,

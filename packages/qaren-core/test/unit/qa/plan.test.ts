@@ -73,6 +73,9 @@ test('Latin headings keep the names their saved blocks already have', () => {
   for (const [title, expected] of [
     ['Café Menü', 'caf-men'],
     ['10 µm² area', '10-m-area'],
+    ['Step ١', 'step'],
+    ['Step १ login', 'step-login'],
+    ['١', 'plan'],
     ['🎉 Party ２', 'party'],
   ])
     assert.equal(slugify(title), expected);
@@ -627,6 +630,7 @@ test('a condition or an (optional) note on a step refuses before the walk', () =
 // because the step would then wait for, tap or type something the plan did not ask for.
 test('a line whose words beyond the quoted target would be ignored refuses before the walk', () => {
   const gone = /never for it to go away/;
+  const end = /never for it to finish or end/;
   const fill = /misread or ignore the other words in this Fill/;
   const other = /would ignore the other words in this line/;
   for (const [line, reason] of [
@@ -672,15 +676,20 @@ test('a line whose words beyond the quoted target would be ignored refuses befor
     ['Wait until the "Submit" enabled', other],
     ['Wait for the "Orders" list to finish loading and tap it', other],
     ['Wait until you don\'t see "Loading"', gone],
-    ['Wait for the "Loading" spinner to finish', gone],
+    ['Wait for the "Loading" spinner to finish', end],
+    ['Wait for the "Orders" list to finish updating', end],
+    ['Wait until the "Orders" list has finished updating', end],
+    ['Wait for the "Intro" animation to end', end],
+    ['Wait until the app stops showing "Loading"', end],
+    ['Wait for "Loading" to fade', gone],
     ['Wait until the "Loading" clears', gone],
     ['Wait until the "Loading" vanished', gone],
-    ['Wait until the "Upload" completes', other],
+    ['Wait until the "Upload" completes', end],
     ['Wait until there is no "Loading"', gone],
     ['Wait until the app removes row "Milk"', gone],
     ['Wait until the app hides "Loading"', gone],
     ['Wait for the app to hide "Loading"', gone],
-    ['Wait for the "Upload" completion', other],
+    ['Wait for the "Upload" completion', end],
     ['Wait until the app enables button "Save"', other],
     ['Wait until "Loading" is gone and "Welcome" appears', gone],
     ['Tap the "Edit" under Settings', other],
@@ -740,6 +749,16 @@ test('words that only describe the quoted target or its appearing keep the line 
     ['Wait until the "Orders" overview appears', 'wait', 'Orders'],
     ['Wait until you see the "Orders" overview', 'wait', 'Orders'],
     ['Wait until the app shows "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the app to show "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the page to display "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the home screen to open "Welcome"', 'wait', 'Welcome'],
+    ['Wait until the next screen says "Welcome"', 'wait', 'Welcome'],
+    ['Wait until it is showing "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the "Orders" list to finish rendering', 'wait', 'Orders'],
+    ['Wait until the "Orders" list has finished rendering', 'wait', 'Orders'],
+    ['Wait until "Orders" is fully loaded', 'wait', 'Orders'],
+    ['Wait for "Orders" to become visible', 'wait', 'Orders'],
+    ['Wait for the "Promo" banner to fade in', 'wait', 'Promo'],
     ['Wait until the login button "login-btn" is visible', 'wait', 'login-btn'],
     ['Wait until the order summary card "summary" appears', 'wait', 'summary'],
     ['Wait for "Orders" on the screen to appear', 'wait', 'Orders'],
@@ -811,6 +830,31 @@ test('a refused Fill keeps its typed value out of every refusal', () => {
     assert.match(other[0].reason, reason, line);
     assert.match(other[0].text, /^(?:1\. |- )?(?:Type|Fill) ?•••$/, line);
   }
+});
+
+// The value a joined step types may stand anywhere after the first verb, so the record keeps only that verb.
+test('a refused line that types something later keeps only its first verb', () => {
+  for (const [line, text] of [
+    ['1. Tap "Next" and type hunter2 into "Password"', '1. Tap •••'],
+    ['1. Tap "Next", then enter "hunter2"', '1. Tap •••'],
+    ['1. Tap "Next" with hunter2 typed into "Password"', '1. Tap •••'],
+    ['1. Tap "Password" and set it to hunter2', '1. Tap •••'],
+    ['1. Wait for "Next" to disappear and type hunter2', '1. Wait •••'],
+    ['1. Scroll down until "Next" and fill in hunter2', '1. Scroll •••'],
+    ['1. Tap "Next" if visible and type hunter2', '1. Tap •••'],
+    ['- Tap "Next" and type hunter2', '- Tap •••'],
+    ['1. "Next" then type hunter2', '1. •••'],
+  ]) {
+    const { refused } = parsePlan(`1. Tap "Home"\n${line}`);
+    assert.deepEqual(
+      refused?.map((entry) => entry.text),
+      [text],
+      line,
+    );
+    assert.equal(JSON.stringify(refused).includes('hunter2'), false, line);
+  }
+  for (const line of ['1. Tap "Enter code" 3 times', '1. Tap the input "Email" twice'])
+    assert.equal(parsePlan(line).refused?.[0].text, line);
 });
 
 test('the same words inside a quoted target stay an ordinary step', () => {

@@ -3747,6 +3747,7 @@ testID alone. When the line also says something that lookup would drop, the plan
 | Line | Write instead |
 |---|---|
 | `Wait for "Loading" to disappear`, `Wait until "Loading" is gone` | `✓ "Loading" is not on screen`, after a line that names the screen ([absence checks](#absence-checks)) |
+| `Wait for the "Upload" to finish`, `Wait until the "Intro" animation ends` | `Wait for "Done"`, a text that shows once it has finished, or the absence check when the text leaves the screen then |
 | `Tap "Settings" then "Profile"`, `Tap "Next" 3 times` | one numbered line for each action |
 | `Press and hold "Row"`, `Tap anything except "Delete"`, `Toggle "Dark mode" off` | a line that quotes only the one control to tap; QaReN has no step for the rest |
 | `Tap the second "Save"`, `Tap "Save" at the bottom` | `Tap "save-footer"`, the testID of the control meant, since the text alone matches several |
@@ -3755,7 +3756,7 @@ testID alone. When the line also says something that lookup would drop, the plan
 | `Fill "Email" with "me@example.com".` or `… and submit`, `Fill "Email" with the text "me@example.com"` | `Fill "Email" with "me@example.com"`, with nothing after the last quote |
 
 Words that only say what the target is or that it appears stay allowed, such as
-`Tap the "Save" button`, `Tap the "Buy milk" task`, `Tap the button labeled "Save"`, `Wait until "Welcome" is shown on screen`
+`Tap the "Save" button`, `Tap the "Buy milk" task`, `Tap the button labeled "Save"`, `Wait until "Welcome" is shown on screen`, `Wait for the app to show "Welcome"`
 and a final full stop on any line except `Fill … with "…"`. A describing word QaReN does not know
 goes after the quote, or before a kind such as button or field, as in
 `Tap the "Monthly" subscription` or `Tap the login button "login-btn"`; directly before the

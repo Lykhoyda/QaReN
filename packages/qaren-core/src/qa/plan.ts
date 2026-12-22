@@ -125,6 +125,7 @@ const LINK_TARGET =
   'QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen';
 const OPTIONAL_STEP = 'QaReN has no optional or conditional steps; every plan line runs';
 const WAIT_FOR_ABSENCE = 'a Wait waits for its target to appear, never for it to go away';
+const WAIT_FOR_END = 'a Wait waits for its target to appear, never for it to finish or end';
 const FILL_WORDS = 'QaReN would misread or ignore the other words in this Fill';
 const IGNORED_WORDS =
   'QaReN acts on one quoted target and would ignore the other words in this line';
@@ -145,6 +146,8 @@ const PLAN_REPAIRS: Record<string, string> = {
     'remove the condition; if the control shows on every run, keep the step as a plain line, otherwise leave it out or start the app in a state where it never shows',
   [WAIT_FOR_ABSENCE]:
     'use the check ✓ "text" is not on screen, which waits up to 15 s for the text to go, after a line in the same block that names the screen, such as Wait for "Orders"',
+  [WAIT_FOR_END]:
+    'wait for a text that shows once it has finished, as in Wait for "Done"; if the text leaves the screen then, use the check ✓ "text" is not on screen, after a line in the same block that names the screen',
   [FILL_WORDS]:
     'write only Fill "field" with "text" or Type "text" into "field", with nothing after the last quote; put any other action on its own numbered line',
   [IGNORED_WORDS]:
@@ -474,8 +477,8 @@ const UNLISTED = String.raw`${THE}${KINDS_BEFORE}${SPAN}\s+${NOUN}(?:[\s-]+${KIN
 const NAMED = String.raw`(?:${UNLISTED}|${LISTED})`;
 const ON_SCREEN = String.raw`(?:\s+on\s+(?:(?:the|this)\s+)?(?:screen|page))?`;
 const LINE_END = String.raw`\s*[.!,;]?\s*$`;
-const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:the\s+)?(?:screen|page|app)\s+(?:shows|displays|with)\s+)`;
-const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|loads?|renders?|exists?|opens?|comes?\s+(?:up|into\s+view)|finish(?:es)?\s+loading)|(?:to\s+be|is|are|becomes?|has|have)\s+(?:visible|shown|displayed|present|loaded|rendered|appeared|open|opened|in\s+view|finished\s+loading)|is|are|to\s+be))`;
+const SEEN = String.raw`(?:(?:you|we|i)\s+(?:can\s+)?(?:see|reach|find)\s+|(?:see|reach|find)\s+|(?:it|(?:${THE})?(?:(?:next|${NOUN})\s+)?(?:app|application|ui|${KIND}))\s+(?:(?:to\s+)?(?:show|display|open|load|render|say|read)s?|is\s+(?:showing|displaying)|has\s+(?:shown|displayed)|with)\s+)`;
+const APPEARS = String.raw`(?:\s+(?:(?:to\s+)?(?:appears?|shows?(?:\s+up)?|displays?|loads?(?:\s+(?:fully|completely))?|renders?|exists?|opens?|comes?\s+(?:up|into\s+view)|pops?\s+up|(?:slides?|fades?)\s+in|finish(?:es)?\s+(?:loading|rendering|opening))|(?:to\s+(?:be(?:come)?|have)|is|are|becomes?|has|have)\s+(?:(?:now|fully)\s+)?(?:visible|shown|displayed|present|loaded|rendered|appeared|open|opened|in\s+view|finished\s+(?:loading|rendering|opening))|is|are|to\s+be))`;
 const ONE_TARGET = new RegExp(`^${NAMED}${ON_SCREEN}${LINE_END}`, 'i');
 const PRESS_TARGET = new RegExp(
   String.raw`^(?:(?:into|in|inside)\s+)?${NAMED}${ON_SCREEN}(?:\s+once)?(?:\s+\((?:any\s+method|always\s+retype)\))?${LINE_END}`,
@@ -494,9 +497,14 @@ const UNTIL_TARGET = new RegExp(
 );
 // Read after the first quote only: before it, "close" or "finish" names the target, as in the close button "x".
 const GONE =
-  /\b(?:not|no\s+longer|never|gone|away|off[\s-]*(?:the\s+)?screen|to\s+(?:go|clear|end|fade|disappear|vanish|hide|close|leave|stop|finish(?!\s+loading))|goes|clear(?:s|ed)|end(?:s|ed)|fade[sd]|disappear(?:s|ed)?|vanish(?:es|ed)?|hides|hidden|invisible|closes|closed|dismissed|removed|leaves|finish(?:es|ed)(?!\s+loading)|stops|stopped)\b|n['’]t\b/i;
+  /\b(?:not|no\s+longer|never|gone|away|off[\s-]*(?:the\s+)?screen|to\s+(?:go|clear|fade(?!\s+in\b)|disappear|vanish|hide|close|leave)|goes|clear(?:s|ed)|fade[sd](?!\s+in\b)|disappear(?:s|ed)?|vanish(?:es|ed)?|hides|hidden|invisible|closes|closed|dismissed|removed|leaves)\b|n['’]t\b/i;
 const NOT_SEEN =
-  /\b(?:not|no|nothing|never|absence|disappearance|removal|dismissal|hides|removes|deletes|clears|closes|dismisses|stops|to\s+(?:hide|remove|delete|clear|close|dismiss|stop))\b|n['’]t\b/i;
+  /\b(?:not|no|nothing|never|absence|disappearance|removal|dismissal|hides|removes|deletes|clears|closes|dismisses|to\s+(?:hide|remove|delete|clear|close|dismiss))\b|n['’]t\b/i;
+// What finishes may stay on the screen or leave it, so neither other repair fits.
+const ENDS =
+  /\b(?:to\s+(?:finish(?!\s+(?:loading|rendering|opening))|end|stop|complete)|finishes(?!\s+(?:loading|rendering|opening))|ends|stops|completes)\b/i;
+const ENDED =
+  /\b(?:finished(?!\s+(?:loading|rendering|opening))|ended|stopped|completed?|completion)\b/i;
 const FILL_FIELD = new RegExp(String.raw`^(?:(?:out|into|in)\s+)?${NAMED}$`, 'i');
 // Up to four words naming the kind of text, as in: Type the code "1234" into "otp". The text is typed
 // exactly as quoted, so they lose nothing, unless one of them turns the line into something else.
@@ -562,9 +570,9 @@ function ignoredWords(rest: string, step: Step): string | undefined {
     return undefined;
   const words = maskSpans(part);
   const first = words.indexOf(SPAN);
-  return NOT_SEEN.test(words.slice(0, first)) || GONE.test(words.slice(first))
-    ? WAIT_FOR_ABSENCE
-    : IGNORED_WORDS;
+  if (NOT_SEEN.test(words.slice(0, first)) || GONE.test(words.slice(first)))
+    return WAIT_FOR_ABSENCE;
+  return ENDS.test(words) || ENDED.test(words.slice(first)) ? WAIT_FOR_END : IGNORED_WORDS;
 }
 
 export function parseStep(rest: string): Grammar {
@@ -633,7 +641,7 @@ const asciiSlug = (title: string): string =>
     .replace(/^-+|-+$/g, '') || 'plan';
 
 // Script extensions, so that signs shared with Latin text, such as ² or µ, do not count.
-const OTHER_SCRIPT = /(?!\p{scx=Latin}|\p{scx=Common}|\p{scx=Inherited})[\p{L}\p{N}]/u;
+const OTHER_SCRIPT = /(?!\p{scx=Latin}|\p{scx=Common}|\p{scx=Inherited})\p{L}/u;
 
 // Block IDs hold only a-z, 0-9 and hyphens. A title with letters of another script would lose them there
 // and share its name with other titles, so it adds a hash of its words. Names of Latin titles are in use
@@ -932,8 +940,27 @@ export function planNeedsJev(markdown: string): boolean {
   return planJevLines(markdown).length > 0;
 }
 
+// "input", "set" and "put" also name controls or states, so they count only as a joined step.
+const TYPING =
+  /\b(?:typ(?:e|es|ed|ing)|enter(?:s|ed|ing)?|writ(?:e|es|ing|ten)|fill(?:s|ed|ing)?|past(?:e|es|ed|ing))\b|(?:\b(?:and|then|to)|[,;.&+])\s+(?:then\s+)?(?:input|insert|set|put)\b/i;
+
+// A step that types something after another action. Where its value stands is unknown, as in a refused Fill.
+function laterTyping(text: string): { lead: string; typed: string } | undefined {
+  if (text.startsWith('#')) return undefined;
+  const lead = /^(?:\d+[.)]|[-*])?\s*[✓✔]?\s*\p{L}*/u.exec(text)![0];
+  const words = text.replace(/"[^"]*"|“[^”]*”/g, (span) => SPAN.repeat(span.length));
+  const typing = TYPING.exec(words.slice(lead.length));
+  return typing
+    ? { lead, typed: text.slice(lead.length + typing.index + typing[0].length).trim() }
+    : undefined;
+}
+
 // A second problem (such as an empty block) can repeat a private link outside a quoted target.
-const refusalSource = (text: string): string => (text.includes('://') ? '' : text);
+function refusalSource(text: string): string {
+  if (text.includes('://')) return '';
+  const later = laterTyping(text);
+  return later ? `${later.lead.trimEnd()} ${MASK}`.trimStart() : text;
+}
 
 function projectRefusals(
   refused: RefusedLine[],
@@ -1112,10 +1139,12 @@ function scanPlan(
   closeDeclared();
   const items = blocks.flatMap((block) => block.items);
   // Which words of a refused Fill are the value is unknown, and it may stand without quotes, so refusals and
-  // model questions mask everything after the verb.
-  const refusedFillValues = refused.flatMap(({ text }) => {
+  // model questions mask everything after the verb. A line still open for the model keeps its words there.
+  const refusedFillValues = refused.flatMap(({ line, text }) => {
     const fill = FILL.exec(text.replace(/^(?:\d+[.)]|[-*])?\s*/, ''));
-    return fill ? [fill[1], ...quotedValues(text)] : [];
+    if (fill) return [fill[1], ...quotedValues(text)];
+    const later = pending?.some((open) => open.line === line) ? undefined : laterTyping(text);
+    return later ? [later.typed, ...quotedValues(later.typed)] : [];
   });
   fillValues?.push(...refusedFillValues);
   const typed = [
