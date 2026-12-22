@@ -448,7 +448,7 @@ jobs:
           }
           # One check; collects all of its proof, then returns non-zero if any of it failed.
           run_one() {
-            local name=$1 plan=$2 start limit check_pid watch_pid code=0 captured=1 stopped=none run_id holder
+            local name=$1 plan=$2 start limit check_pid watch_pid code=0 captured=1 stopped=none run_id holder build_log
             CHECK=$name; FIRST=""
             start=$(date +%s)
             limit=$(left) || return 1
@@ -480,6 +480,10 @@ jobs:
             note "$name live_metro_capture=$captured exit=$code seconds=$(( $(date +%s) - start ))"
             node "$judge" project progress "$raw/$name.stderr" "$ev/$name-progress.json" || reject "no progress"
             node "$judge" project receipt "$raw/$name.json" "$ev/$name-receipt.json" || reject "no receipt"
+            # The log of a failed build is the only record of why, and the runner takes it along. It
+            # holds tool output about the public fixture.
+            build_log=$(jq -r 'select(.failure.code == "BUILD_FAILED") | .failure.log.file // empty' "$raw/$name.json" 2> /dev/null) || build_log=""
+            [ -z "$build_log" ] || tail -n 300 "$build_log" || true
             if [ "$name" = lost ] && [ "$stopped" != stopped ]; then reject "the emulator was not stopped during the walk"; fi
             if [ "$name" = lost ]; then
               node "$judge" judge lost "$raw/$name.json" "$code" "$app" "$ev/$name-live-metro.json" "$STOP_AFTER_LINE" - "$raw/$name.stderr" > "$ev/$name-verdict.txt" || reject "verdict"
@@ -554,8 +558,8 @@ jobs:
           if kill -0 "$EMULATOR_PID" 2>/dev/null; then echo "owned emulator $EMULATOR_PID still running"; exit 1; fi
           echo "owned emulator stopped" | tee -a "$RUNNER_TEMP/evidence/host.txt"
 
-      # Only judged facts and allowlisted projections leave the runner; receipts, logs, the
-      # emulator log and every raw stream stay in raw/.
+      # Only judged facts and allowlisted projections are uploaded; receipts, logs, the emulator log
+      # and every raw stream stay in raw/. The job log also holds the end of a failed build's log.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         timeout-minutes: 3

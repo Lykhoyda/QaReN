@@ -137,7 +137,14 @@ jobs:
         timeout-minutes: 30
         run: |
           umask 022
-          qaren check --platform android --device "$SERIAL" --fresh-install --no-hold --plan-file plan.md --json
+          receipt="$RUNNER_TEMP/receipt.json"
+          code=0
+          qaren check --platform android --device "$SERIAL" --fresh-install --no-hold --plan-file plan.md --json > "$receipt" || code=$?
+          cat "$receipt"
+          # The log a failed build names is lost with the runner, so print its end here.
+          log=$(jq -r 'select(.failure.code == "BUILD_FAILED") | .failure.log.file // empty' "$receipt" 2> /dev/null) || log=""
+          [ -z "$log" ] || tail -n 300 "$log" || true
+          exit "$code"
       - name: Stop the emulator
         if: always()
         timeout-minutes: 2
@@ -153,6 +160,8 @@ Replace `<commit>` with the full QaReN commit you tested. The exit code is the v
 
 ## Notes
 
+- When the app does not build, the check step prints the end of the build log, which anyone who can
+  read the job can see. QaReN's other logs stay on the runner and are lost with it.
 - Run the emulator only on a disposable hosted runner. A cancelled job can leave it running on a
   machine you keep.
 - `--fresh-install` removes the app and its data from the selected emulator before the check, so
