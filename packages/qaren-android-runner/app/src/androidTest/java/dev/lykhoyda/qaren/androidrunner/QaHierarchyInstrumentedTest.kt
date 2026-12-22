@@ -162,6 +162,15 @@ class QaHierarchyInstrumentedTest {
         assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
     }
 
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aSheetsOwnButtonOverAHiddenTabTakesItsTap() {
+        launchPaintOrderFixture()
+        val button = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER)
+        val tapped = dispatcher.dispatch(press(QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER, button))
+        assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
     private fun launchPaintOrderFixture() {
         val intent = Intent()
             .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)

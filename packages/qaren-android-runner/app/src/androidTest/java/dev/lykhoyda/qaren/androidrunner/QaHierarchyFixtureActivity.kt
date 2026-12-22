@@ -101,17 +101,29 @@ class QaHierarchyFixtureActivity : Activity() {
         root.requestFocus()
     }
 
-    // Two raised tabs: a plain sheet is painted over the first, a see-through layer lies over the second.
+    // Raised tabs: a plain sheet is painted over the first, a sheet with its own button over the second, and
+    // a see-through layer lies over the third.
     private fun launchPaintOrderFixture() {
         val root = ChildOrderLayout(this)
         root.setBackgroundColor(WHITE)
         root.addView(raisedTab(SHEET_TAB_IDENTIFIER, "Under the sheet"), rowParams(0, 1))
+        root.addView(barTab(), rowParams(2, 1))
         root.addView(raisedTab(LAYER_TAB_IDENTIFIER, "Under the layer"), rowParams(3, 1))
         val sheet = View(this)
         sheet.contentDescription = PLAIN_SHEET_IDENTIFIER
         sheet.setBackgroundColor(SHEET_COLOR)
         val title = TextView(this)
         title.setText("Spring campaign")
+        val buttonSheet = View(this)
+        buttonSheet.setBackgroundColor(SHEET_COLOR)
+        root.addView(buttonSheet, rowParams(2, 1))
+        val sheetButton = Button(this)
+        sheetButton.contentDescription = SHEET_BUTTON_IDENTIFIER
+        sheetButton.setText("See the offer")
+        sheetButton.stateListAnimator = null
+        val buttonParams = FrameLayout.LayoutParams(ROW_WIDTH, ROW_HEIGHT / 2, Gravity.TOP)
+        buttonParams.topMargin = TOP_OFFSET + ROW_HEIGHT * 2 + ROW_HEIGHT / 2
+        root.addView(sheetButton, buttonParams)
         val layer = View(this)
         layer.contentDescription = LAYER_IDENTIFIER
         root.addView(sheet, rowParams(0, 2))
@@ -126,6 +138,17 @@ class QaHierarchyFixtureActivity : Activity() {
         tab.setText(label)
         tab.stateListAnimator = null
         tab.elevation = 24f
+        return tab
+    }
+
+    // Its label sits in the top half, clear of the sheet's button.
+    private fun barTab(): FrameLayout {
+        val tab = FrameLayout(this)
+        tab.isClickable = true
+        tab.elevation = 24f
+        val label = TextView(this)
+        label.setText("Under the button")
+        tab.addView(label, FrameLayout.LayoutParams(ROW_WIDTH, ROW_HEIGHT / 3, Gravity.TOP))
         return tab
     }
 
@@ -226,6 +249,7 @@ class QaHierarchyFixtureActivity : Activity() {
         const val PAINT_ORDER = "paint-order"
         const val SHEET_TAB_IDENTIFIER = "qa-sheet-tab"
         const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"
+        const val SHEET_BUTTON_IDENTIFIER = "qa-sheet-button"
         const val PLAIN_SHEET_IDENTIFIER = "qa-plain-sheet"
         const val LAYER_IDENTIFIER = "qa-layer"
         const val WHITE = -1

@@ -59,44 +59,76 @@ class PaintedCoverTest {
     private fun Canvas.openSheet() = fill(Bounds(0, 0, 270, 324), 0xFF909090.toInt()).fill(sheet, WHITE)
         .write(nodes[4].rect).fill(offer, 0xFFCBD5E1.toInt())
 
+    private fun coverOf(on: List<Node>, screen: Canvas) = PaintedCover.coverOf(on, target) { screen.pixels() }
+
     @Test fun aSheetPaintedOverTheTabIsItsCover() =
-        assertEquals(3, PaintedCover.coverOf(nodes, target, home().openSheet().pixels()))
+        assertEquals(3, coverOf(nodes, home().openSheet()))
 
     // The tree is the same whether the sheet is painted over the tab bar or lets it show through.
     @Test fun aTabThatStillShowsThroughTheLayersOverItIsNotCovered() =
-        assertNull(PaintedCover.coverOf(nodes, target, home().write(nodes[4].rect).pixels()))
+        assertNull(coverOf(nodes, home().write(nodes[4].rect)))
 
     @Test fun aPartOfTheTabThatStillShowsKeepsItUncovered() {
         val canvas = home().openSheet().write(label)
-        assertNull(PaintedCover.coverOf(nodes, target, canvas.pixels()))
+        assertNull(coverOf(nodes, canvas))
     }
 
     @Test fun aSheetWithoutTheTabInsideItIsNotItsCover() {
-        val apart = nodes.filterIndexed { index, _ -> index != 3 && index != 7 }
-            .map { it.copy(parent = null) }
-            .mapIndexed { index, node -> if (index == 0) node.copy(rect = Bounds(0, 0, 270, 100)) else node }
-            .map { if (it.rect == tabBar) it.copy(rect = Bounds(0, 552, 60, 600)) else it }
-        assertNull(PaintedCover.coverOf(apart, apart.indexOfFirst { it.rect == tab }, home().openSheet().pixels()))
+        val apart = nodes.toMutableList()
+        apart[3] = apart[3].copy(rect = Bounds(0, 324, 270, 540))
+        apart[7] = apart[7].copy(rect = Bounds(0, 552, 60, 600))
+        assertNull(coverOf(apart, home().openSheet()))
+    }
+
+    // The sheet's lowest button is as high as the tab, so its outline crosses the tab's icon and the frame of
+    // its centred text crosses the label, letters included.
+    @Test fun aSheetWithItsOwnButtonOverTheTabIsItsCover() {
+        val button = Bounds(15, 562, 255, 584)
+        val words = Bounds(31, 566, 239, 580)
+        val over = nodes + listOf(Node(0, button, true, Content.NONE), Node(0, words, true, Content.INK))
+        val canvas = home().openSheet().fill(button, 0xFFCBD5E1.toInt()).write(Bounds(109, 566, 161, 580))
+        assertEquals(3, coverOf(over, canvas))
+    }
+
+    @Test fun aButtonWhoseWordsLieUnderASmallMountedViewIsNotCovered() {
+        val button = Bounds(15, 377, 255, 411)
+        val screen = listOf(
+            Node(null, display, true, Content.NONE),
+            Node(0, Bounds(10, 42, 260, 63), true, Content.INK),
+            Node(0, button, true, Content.NONE),
+            Node(2, Bounds(31, 387, 239, 400), true, Content.INK),
+            Node(0, display, true, Content.NONE),
+            Node(4, Bounds(115, 385, 155, 402), true, Content.IMAGE),
+        )
+        val canvas = Canvas(display).write(screen[1].rect).fill(button, 0xFFCBD5E1.toInt()).write(Bounds(118, 387, 152, 400))
+        assertNull(PaintedCover.coverOf(screen, 2) { canvas.pixels() })
+    }
+
+    @Test fun aSheetThatBlendsIntoThePageIsNamedBeforeTheWrapperAroundIt() {
+        val wrapped = nodes + Node(0, display, true, Content.NONE)
+        val canvas = Canvas(display).write(nodes[2].rect).write(nodes[4].rect)
+        assertEquals(3, coverOf(wrapped, canvas))
     }
 
     // A window marked secure captures as one black picture.
     @Test fun aBlackCaptureProvesNothing() =
-        assertNull(PaintedCover.coverOf(nodes, target, Canvas(display).fill(display, 0xFF000000.toInt()).pixels()))
+        assertNull(coverOf(nodes, Canvas(display).fill(display, 0xFF000000.toInt())))
 
     @Test fun aSliverOfTextLeftByAViewportProvesNothing() {
         val clipped = nodes.map { if (it.content == Content.INK && it.parent == target) it.copy(whole = false) else it }
-        assertNull(PaintedCover.coverOf(clipped, target, home().openSheet().pixels()))
+        assertNull(coverOf(clipped, home().openSheet()))
     }
 
-    @Test fun aControlWithoutTextOfItsOwnProvesNothing() {
+    @Test fun aControlWithoutTextOfItsOwnIsDecidedWithoutAScreenshot() {
         val image = nodes.map { if (it.parent == target) it.copy(content = Content.IMAGE) else it }
-        assertNull(PaintedCover.coverOf(image, target, home().openSheet().pixels()))
+        assertNull(PaintedCover.coverOf(image, target) { throw AssertionError("a screenshot was taken") })
     }
 
     @Test fun aScreenPaintedOverEverythingIsNamedByItsOwnNode() {
-        val over = nodes + listOf(Node(0, display, true, Content.NONE), Node(0, Bounds(15, 100, 255, 121), true, Content.INK))
+        val closed = nodes.mapIndexed { index, node -> if (index in 3..5) node.copy(visible = false) else node }
+        val over = closed + listOf(Node(0, display, true, Content.NONE), Node(0, Bounds(15, 100, 255, 121), true, Content.INK))
         val canvas = home().fill(display, WHITE).write(over.last().rect)
-        assertEquals(11, PaintedCover.coverOf(over, target, canvas.pixels()))
+        assertEquals(11, coverOf(over, canvas))
     }
 
     @Test fun onlyTextAndDrawnIconsCountAsContentThatMustShow() {

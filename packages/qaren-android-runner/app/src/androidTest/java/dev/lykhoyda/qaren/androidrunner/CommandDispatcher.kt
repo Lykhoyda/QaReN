@@ -125,6 +125,9 @@ class CommandDispatcher(
         // Past this many nodes the painted-cover read gives up, which leaves the tap to the other checks.
         const val PAINT_MAX_NODES = 5_000
 
+        // Longer than the platform's 300 ms screen transitions.
+        const val PAINT_RECHECK_MS = 400L
+
         const val OCCLUDED_MESSAGE =
             "FOCUS_TARGET_OCCLUDED: the tap point is covered by another element; no tap was performed"
 
@@ -1564,10 +1567,12 @@ class CommandDispatcher(
 
     // DISPATCH_OCCLUSION_GUARD_V1: an enabled clickable node of the target's window
     // drawn above it, a window above it at the point, or a view painted over the
-    // whole target refuses the tap.
+    // whole target refuses the tap. Reported draw order can put a hidden node on top
+    // (see PaintedCover), so one that the screen proves hidden covers nothing.
     private fun requireUnoccluded(
         target: AccessibilityNodeInfo,
         requested: Point,
+        rechecked: Boolean = false,
     ) {
         val targetPath = zOrderPath(target) ?: throw exactTargetZOrderUnresolved()
         val window = instrumentation.uiAutomation.windows.firstOrNull { it.id == target.windowId }
@@ -1579,6 +1584,7 @@ class CommandDispatcher(
         var sameWindow = ExactPressSafety.OcclusionVerdict.CLEAR
         val bounds = Rect()
         var cover: JSONObject? = null
+        var hiddenAbove = false
         while (stack.isNotEmpty() && visited++ < 20_000) {
             val candidate = stack.removeLast()
             for (index in 0 until candidate.childCount) {
@@ -1593,7 +1599,14 @@ class CommandDispatcher(
                     ExactPressSafety.sameWindowOcclusion(targetPath, it)
                 } ?: ExactPressSafety.OcclusionVerdict.UNKNOWN
             }
-            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) cover = coverOf(candidate.viewIdResourceName, bounds)
+            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) {
+                if (paintedCover(candidate, root) != null) {
+                    hiddenAbove = true
+                    sameWindow = ExactPressSafety.OcclusionVerdict.CLEAR
+                } else {
+                    cover = coverOf(candidate.viewIdResourceName, bounds)
+                }
+            }
             candidate.recycle()
             if (sameWindow != ExactPressSafety.OcclusionVerdict.CLEAR) break
         }
@@ -1618,7 +1631,14 @@ class CommandDispatcher(
                 "Exact Android occlusion traversal exhausted its budget; refusing partial evidence.",
             )
         }
-        paintedCover(target, root)?.let { throw FocusTargetOccludedException(OCCLUDED_MESSAGE, it) }
+        val painted = paintedCover(target, root)
+        if (rechecked && painted != null) throw FocusTargetOccludedException(OCCLUDED_MESSAGE, painted)
+        if (rechecked || (painted == null && !hiddenAbove)) return
+        // An animation moves pixels before the reported frames agree, so one picture never decides. Every
+        // check runs again, because the tap may now go out later than the first ones were made.
+        SystemClock.sleep(PAINT_RECHECK_MS)
+        if (!target.refresh() || !liveTargetContains(target, requested)) throw exactTargetNotHittable()
+        requireUnoccluded(target, requested, rechecked = true)
     }
 
     // The screenshot stays in memory and only answers whether the target is on screen.
@@ -1656,8 +1676,7 @@ class CommandDispatcher(
             }
         }
         val bound = targetIndex ?: return null
-        val pixels = screenPixels() ?: return null
-        val cover = PaintedCover.coverOf(nodes, bound, pixels) ?: return null
+        val cover = PaintedCover.coverOf(nodes, bound, ::screenPixels) ?: return null
         val rect = nodes[cover].rect
         return coverOf(identifiers[cover], Rect(rect.left, rect.top, rect.right, rect.bottom))
     }

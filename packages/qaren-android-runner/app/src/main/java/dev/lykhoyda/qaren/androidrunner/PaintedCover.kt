@@ -46,6 +46,9 @@ object PaintedCover {
     private const val EDGE = 12
     private const val STEP = 2
     private const val MIN_SIDE = 8
+
+    // A one-dp border on a dense screen, with its antialiasing.
+    private const val OUTLINE = 4
     private val CHANNEL_SHIFTS = intArrayOf(16, 8, 0)
 
     fun contentOf(className: String?, text: String?): Content = when {
@@ -56,9 +59,11 @@ object PaintedCover {
         else -> Content.NONE
     }
 
-    /** The node that hides [target], or null when the pixels do not prove it hidden. */
-    fun coverOf(nodes: List<Node>, target: Int, pixels: Pixels): Int? {
-        val screen = Bounds(0, 0, pixels.width, pixels.height)
+    /**
+     * The node that hides [target], or null when the pixels do not prove it hidden. [capture] runs only when
+     * the tree leaves a refusal possible, because a screenshot is slow.
+     */
+    fun coverOf(nodes: List<Node>, target: Int, capture: () -> Pixels?): Int? {
         val frame = nodes[target].rect
         val lineage = BooleanArray(nodes.size)
         var ancestor: Int? = target
@@ -72,21 +77,21 @@ object PaintedCover {
 
         val unrelated = nodes.indices.filter { !lineage[it] && !own[it] && nodes[it].visible && !nodes[it].rect.isEmpty }
         val holders = unrelated.filter { nodes[it].rect.holds(frame) }
-        if (holders.isEmpty()) return null
+        val content = nodes.indices.filter { own[it] && nodes[it].visible && nodes[it].content != Content.NONE }
+        if (holders.isEmpty() || content.none { nodes[it].judgeable }) return null
 
+        val pixels = capture() ?: return null
+        val screen = Bounds(0, 0, pixels.width, pixels.height)
         var blank = false
-        for (index in nodes.indices) {
+        for (index in content) {
             val node = nodes[index]
-            if (!own[index] || !node.visible || node.content == Content.NONE) continue
             val shown = node.rect.within(screen)
-            // An unrelated view paints its own edges here when it crosses this text or shows content over it.
-            val crossing = unrelated.filter {
-                nodes[it].rect.intersects(shown) && (!nodes[it].rect.holds(shown) || nodes[it].content != Content.NONE)
-            }.map { nodes[it].rect }
-            val judged = node.whole && shown == node.rect && shown.width >= MIN_SIDE && shown.height >= MIN_SIDE
+            val crossing = unrelated.map { nodes[it] }.filter {
+                it.rect.intersects(shown) && (!it.rect.holds(shown) || it.content != Content.NONE)
+            }
             when (paint(shown, crossing, pixels)) {
                 Paint.EDGES -> return null
-                Paint.FLAT -> if (judged && node.content == Content.INK) blank = true
+                Paint.FLAT -> if (node.judgeable && shown == node.rect) blank = true
                 Paint.UNJUDGED -> Unit
             }
         }
@@ -100,27 +105,48 @@ object PaintedCover {
         if (!control) return null
 
         // A buried background holds the target too, but only the view on top shows its own border.
-        val bordered = holders.filter { bordered(nodes[it].rect, pixels) }
-        // One that fills the screen shows no border; the last such view listed is the likeliest.
-        return bordered.minByOrNull { nodes[it].rect.area }
-            ?: holders.maxWithOrNull(compareBy<Int> { nodes[it].rect.area }.thenBy { it })
+        return holders.filter { bordered(nodes[it].rect, pixels) }.minByOrNull { nodes[it].rect.area }
+            ?: borderless(nodes, holders, lineage)
     }
+
+    // A view that blends into what surrounds it: part of the screen first, since a see-through wrapper is
+    // usually as large as the window, and not a part of the target's own bar or card.
+    private fun borderless(nodes: List<Node>, holders: List<Int>, lineage: BooleanArray): Int? {
+        fun ancestors(index: Int) = generateSequence(nodes[index].parent) { nodes[it].parent }
+        val window = nodes[0].rect
+        val parts = holders.filter { index ->
+            !nodes[index].rect.holds(window) &&
+                ancestors(index).firstOrNull { lineage[it] }?.let { nodes[it].rect.holds(window) } == true
+        }
+        val inner = parts.minByOrNull { nodes[it].rect.area }
+            ?: return holders.maxWithOrNull(compareBy<Int> { nodes[it].rect.area }.thenBy { it })
+        return ancestors(inner).lastOrNull { it in parts } ?: inner
+    }
+
+    private val Node.judgeable
+        get() = content == Content.INK && whole && rect.width >= MIN_SIDE && rect.height >= MIN_SIDE
 
     private enum class Paint { EDGES, FLAT, UNJUDGED }
 
-    private fun paint(area: Bounds, except: List<Bounds>, pixels: Pixels): Paint {
+    // An edge under a crossing view may be that view's or the target's, so it proves neither. The outline of
+    // one without content is its own.
+    private fun paint(area: Bounds, crossing: List<Node>, pixels: Pixels): Paint {
         if (area.isEmpty) return Paint.UNJUDGED
-        var seen = 0
+        var unclear = false
+        fun shows(x: Int, y: Int, otherX: Int, otherY: Int): Boolean {
+            if (!pixels.differ(x, y, otherX, otherY)) return false
+            if (crossing.any { it.content == Content.NONE && it.rect.outlines(x, y) && it.rect.outlines(otherX, otherY) }) return false
+            if (crossing.none { it.rect.near(x, y, STEP) || it.rect.near(otherX, otherY, STEP) }) return true
+            unclear = true
+            return false
+        }
         for (y in area.top until area.bottom) {
             for (x in area.left until area.right) {
-                if (except.any { it.near(x, y) }) continue
-                seen++
-                if (x + STEP < area.right && !except.any { it.near(x + STEP, y) } && pixels.differ(x, y, x + STEP, y)) return Paint.EDGES
-                if (y + STEP < area.bottom && !except.any { it.near(x, y + STEP) } && pixels.differ(x, y, x, y + STEP)) return Paint.EDGES
+                if (x + STEP < area.right && shows(x, y, x + STEP, y)) return Paint.EDGES
+                if (y + STEP < area.bottom && shows(x, y, x, y + STEP)) return Paint.EDGES
             }
         }
-        // Most of the text has to be free of other views before its absence means anything.
-        return if (seen * 4 >= area.area * 3) Paint.FLAT else Paint.UNJUDGED
+        return if (unclear) Paint.UNJUDGED else Paint.FLAT
     }
 
     // One straight side of the view, corners left out for rounding, stands out from what lies beyond it.
@@ -145,8 +171,10 @@ object PaintedCover {
     private fun Bounds.holds(other: Bounds) =
         left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
 
-    private fun Bounds.near(x: Int, y: Int) =
-        x >= left - STEP && x < right + STEP && y >= top - STEP && y < bottom + STEP
+    private fun Bounds.near(x: Int, y: Int, margin: Int) =
+        x >= left - margin && x < right + margin && y >= top - margin && y < bottom + margin
+
+    private fun Bounds.outlines(x: Int, y: Int) = near(x, y, OUTLINE) && !near(x, y, -OUTLINE)
 
     private fun Bounds.within(other: Bounds) =
         Bounds(maxOf(left, other.left), maxOf(top, other.top), minOf(right, other.right), minOf(bottom, other.bottom)).collapsed()

@@ -1065,8 +1065,9 @@ export interface TapCover {
 }
 
 // That view in a later capture, by testID where it has one, since an opening sheet still changes frame. A control
-// is preferred: a plain wrapper can share its frame.
-export function tapCoverOf(cover: TapCover, screen: Screen): Element | undefined {
+// is preferred: a plain wrapper can share its frame. So can the target, which never covers itself.
+export function tapCoverOf(cover: TapCover, screen: Screen, target: Element): Element | undefined {
+  const others = screen.elements.filter((e) => !sameIdentity(e, target));
   const find = (elements: Element[]): Element | undefined => {
     const named = elements.filter((e) => e.testID === cover.identifier);
     if (cover.identifier !== undefined && named.length === 1) return named[0];
@@ -1075,9 +1076,7 @@ export function tapCoverOf(cover: TapCover, screen: Screen): Element | undefined
     );
     return placed.length === 1 ? placed[0] : undefined;
   };
-  return (
-    find(screen.elements.filter((e) => nativeClickability(e) === true)) ?? find(screen.elements)
-  );
+  return find(others.filter((e) => nativeClickability(e) === true)) ?? find(others);
 }
 
 // Whether that view is still over the target there: a closed sheet can stay listed, off screen or moved away.

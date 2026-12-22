@@ -2786,14 +2786,19 @@ test('Android: the cover the runner named is found by testID, or by frame when i
     );
   const point = { x: 0, y: 0, width: 400, height: 400 };
   const moved = { ...point, y: 900 };
+  const [target] = read(at(1, 'go')).elements.filter((e) => e.testID === 'go');
   const cover = (identifier: string | undefined, frame: typeof point, ...nodes: NativeNode[]) =>
-    tapCoverOf({ frame, ...(identifier ? { identifier } : {}) }, read(...nodes))?.ref;
+    tapCoverOf({ frame, ...(identifier ? { identifier } : {}) }, read(...nodes), target)?.ref;
   const stacked = [at(1, 'row'), at(2, 'sheet'), at(3, 'go')];
   assert.equal(cover('sheet', point, ...stacked), '@e2');
   assert.equal(cover('sheet', moved, ...stacked), '@e2');
   assert.equal(cover('gone', point, ...stacked), undefined);
   assert.equal(cover(undefined, point, ...stacked), undefined);
   assert.equal(cover(undefined, point, at(1, 'row')), '@e1');
+  // A plain cover can have exactly the target's frame, and then only the target is a control there.
+  const small = { x: 0, y: 0, width: 200, height: 100 };
+  const plain = { ...at(1, 'row'), clickable: false, rect: small };
+  assert.equal(cover(undefined, small, plain, { ...at(2, 'go'), rect: small }), '@e1');
   assert.equal(cover('sheet', moved, at(1, 'sheet'), at(2, 'sheet')), undefined);
 });
 

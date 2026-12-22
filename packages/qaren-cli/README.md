@@ -2764,13 +2764,20 @@ Accessibility alone misses two covers in the target's own window: a sheet whose
 body is a plain view, which Android does not call clickable, and a sheet over a
 raised control, because Android reports draw order sorted by elevation while
 React Native paints siblings in child order. So when those checks find nothing,
-the runner takes one screenshot in memory and
+the runner compares a screenshot, kept in memory, with the accessibility tree and
 [refuses the same way](../qaren-android-runner/app/src/main/java/dev/lykhoyda/qaren/androidrunner/PaintedCover.kt)
 when a view holds the whole target, none of the target's text or drawn icons
-shows, and other text of that window does. The picture is never stored or sent.
-It cannot decide, and the tap goes on, when the target has no text or drawn icon,
-when a cover lets it show through or puts its own text or image right over it,
-when the target is only partly on screen, when the cover is hidden from
+shows, and other text of that window does.
+In the same way, a clickable node that draw order puts above the target, but the
+screenshot proves hidden, does not stop the Tap, so a sheet's own button over a
+tab bar still works. Either answer needs a second read 0.4 seconds later that
+agrees, so a fade or a screen change does not decide it. No picture is stored or
+sent, and none is taken when no view holds the target or the target has no text
+or drawn icon.
+
+It cannot decide, and the Tap goes on, when the target has no text or drawn icon,
+when a cover lets it show through or puts its own letters or image over all of
+that text, when the target is only partly on screen, when the cover is hidden from
 accessibility, or in a window that blocks screenshots.
 
 An iOS coordinate tap whose point lies inside an open app alert is anchored on

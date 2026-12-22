@@ -8687,7 +8687,7 @@ async function walkBlockScoped(
                   before = await captureBeforeDispatch();
                   usable(before, item);
                   if (first && before.screen.front !== 'app') continue;
-                  const owner = act.cover && tapCoverOf(act.cover, before.screen);
+                  const owner = act.cover && tapCoverOf(act.cover, before.screen, element);
                   occlusion.owner = owner;
                   const target = element;
                   const shown = before.screen.elements.filter((e) => sameIdentity(e, target));
