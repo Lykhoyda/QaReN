@@ -93,11 +93,4 @@ export const logger = {
   debug: (tag: string, msg: string) => writeLog('debug', tag, msg),
   info: (tag: string, msg: string) => writeLog('info', tag, msg),
   warn: (tag: string, msg: string) => writeLog('warn', tag, msg),
-  error: (tag: string, msg: string) => writeLog('error', tag, msg),
-  get logFilePath(): string | null {
-    return logFilePath;
-  },
-  get level(): LogLevel {
-    return configuredLevel;
-  },
 };

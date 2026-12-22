@@ -1,8 +1,8 @@
 // Issue #102 A1 — splitYaml leading-blank-lines polish test.
 //
 // Pre-fix: a YAML with leading blank lines + no `---` separator put
-// the M7 header into bodyLines instead of headerLines. Round-trip
-// through saveAction would duplicate the header.
+// the M7 header into bodyLines instead of headerLines. A
+// split and join round-trip would duplicate the header.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

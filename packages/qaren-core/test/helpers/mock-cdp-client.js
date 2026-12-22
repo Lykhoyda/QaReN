@@ -13,7 +13,6 @@ export function createMockClient(overrides = {}) {
     capacityPerDevice: 100,
     maxDevices: 10,
     indexKey: (e) => e.id,
-    timestampOf: (e) => new Date(e.timestamp).getTime(),
   });
   const logBuffer = new RingBuffer(50);
 

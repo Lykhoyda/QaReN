@@ -1,5 +1,5 @@
 // Task 1: action-db — ESM loader + open + schema + PRAGMA + graceful degradation
-// Task 2: action-db — append-and-trim writes, upsertIndex (COALESCE), loadState, recentRepairCount
+// Task 2: action-db — append-and-trim writes, upsertIndex (COALESCE), loadState
 // Task 3: action-db — migrateSidecars() one-time import of legacy JSON sidecars
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
@@ -8,12 +8,7 @@ import { mkdtempSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openActionDb, loadSqlite } from '../../../dist/domain/action-db.js';
-import {
-  freshRuntimeState,
-  appendRunRecord,
-  appendRepairRecord,
-  HISTORY_LIMITS,
-} from '../../../dist/domain/reusable-action.js';
+import { freshRuntimeState } from '../../../dist/domain/reusable-action.js';
 
 // ─── CI-loud assertion: loadSqlite() MUST be non-null on Node 24 ─────────────
 test('loadSqlite() returns a non-null ctor on Node 24 (ESM loader smoke test)', () => {
@@ -100,13 +95,17 @@ test('upsertIndex + insertRunRecord + loadState round-trips run history and stat
   const handle = openActionDb(root);
   assert.ok(handle, 'expected handle');
 
-  let state = freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 111);
-  state = appendRunRecord(state, {
+  const run = {
     timestamp: '2026-06-19T00:01:00Z',
     durationMs: 4200,
     status: 'pass',
     trigger: 'agent',
-  });
+  };
+  const state = {
+    ...freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 111),
+    runHistory: [run],
+    stats: { totalRuns: 1, successCount: 1, failureCount: 0, avgDurationMs: 4200 },
+  };
 
   // Persist index row with stats; then insert the single run record.
   handle.upsertIndex('login', {
@@ -160,8 +159,8 @@ test('loadState stats come from stats_json, not recomputed from capped history (
     updatedAt: '2026-06-19T01:00:00Z',
   });
 
-  // Insert exactly RUN_HISTORY_MAX rows (50 — the cap, not 70)
-  for (let i = 0; i < HISTORY_LIMITS.RUN_HISTORY_MAX; i++) {
+  // Insert exactly 50 rows (the cap, not 70)
+  for (let i = 0; i < 50; i++) {
     handle.insertRunRecord('nav-flow', {
       timestamp: `2026-06-19T00:${String(i).padStart(2, '0')}:00Z`,
       durationMs: 1000,
@@ -172,7 +171,7 @@ test('loadState stats come from stats_json, not recomputed from capped history (
 
   const loaded = handle.loadState('nav-flow');
   assert.ok(loaded);
-  assert.equal(loaded.runHistory.length, HISTORY_LIMITS.RUN_HISTORY_MAX, 'history rows preserved');
+  assert.equal(loaded.runHistory.length, 50, 'history rows preserved');
   assert.equal(
     loaded.stats.totalRuns,
     70,
@@ -197,7 +196,7 @@ test('insertRunRecord trims oldest rows when exceeding RUN_HISTORY_MAX', () => {
   });
 
   // Insert RUN_HISTORY_MAX + 5 rows — first 5 should be dropped
-  const total = HISTORY_LIMITS.RUN_HISTORY_MAX + 5;
+  const total = 50 + 5;
   for (let i = 0; i < total; i++) {
     handle.insertRunRecord('trim-test', {
       timestamp: `2026-06-${String(19 + Math.floor(i / 60)).padStart(2, '0')}T00:${String(i % 60).padStart(2, '0')}:00Z`,
@@ -210,11 +209,7 @@ test('insertRunRecord trims oldest rows when exceeding RUN_HISTORY_MAX', () => {
   const rows = handle.db
     .prepare('SELECT COUNT(*) as cnt FROM run_records WHERE action_id = ?')
     .get('trim-test');
-  assert.equal(
-    rows.cnt,
-    HISTORY_LIMITS.RUN_HISTORY_MAX,
-    `run_records must be capped at ${HISTORY_LIMITS.RUN_HISTORY_MAX}`,
-  );
+  assert.equal(rows.cnt, 50, 'run_records must be capped at 50');
 
   // Oldest row (durationMs=0) should be gone; newest (durationMs=(total-1)*10) present
   const oldest = handle.db
@@ -242,7 +237,7 @@ test('insertRepairRecord trims oldest rows when exceeding REPAIR_HISTORY_MAX', (
     mtimeBaseline: 0,
   });
 
-  const total = HISTORY_LIMITS.REPAIR_HISTORY_MAX + 3;
+  const total = 25 + 3;
   for (let i = 0; i < total; i++) {
     handle.insertRepairRecord('repair-trim', {
       timestamp: `2026-06-19T00:${String(i).padStart(2, '0')}:00Z`,
@@ -256,11 +251,7 @@ test('insertRepairRecord trims oldest rows when exceeding REPAIR_HISTORY_MAX', (
   const rows = handle.db
     .prepare('SELECT COUNT(*) as cnt FROM repair_records WHERE action_id = ?')
     .get('repair-trim');
-  assert.equal(
-    rows.cnt,
-    HISTORY_LIMITS.REPAIR_HISTORY_MAX,
-    `repair_records capped at ${HISTORY_LIMITS.REPAIR_HISTORY_MAX}`,
-  );
+  assert.equal(rows.cnt, 25, 'repair_records capped at 25');
 
   handle.close();
 });
@@ -316,14 +307,17 @@ test('loadState reconstructs repair history with diff and agentReasoning', () =>
   const handle = openActionDb(root);
   assert.ok(handle);
 
-  let state = freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 0);
-  state = appendRepairRecord(state, {
+  const repair = {
     timestamp: '2026-06-19T00:05:00Z',
     failureCode: 'SELECTOR_NOT_FOUND',
     diff: { selector: { from: 'btn-old', to: 'btn-new', score: 0.85 } },
     durationMs: 800,
     agentReasoning: 'testID was renamed in refactor',
-  });
+  };
+  const state = {
+    ...freshRuntimeState(() => new Date('2026-06-19T00:00:00Z'), 0),
+    repairHistory: [repair],
+  };
 
   handle.upsertIndex('repair-roundtrip', {
     status: 'experimental',
@@ -346,48 +340,57 @@ test('loadState reconstructs repair history with diff and agentReasoning', () =>
   handle.close();
 });
 
-test('recentRepairCount returns count within window and 0 outside', () => {
+// An import that throws midway leaves history rows without an index row, so the
+// next open imports the same sidecar again: every record must still land once.
+test('migrateSidecars retried after a half-finished import stores each record once', () => {
   if (!loadSqlite()) return;
-  const root = mkdtempSync(join(tmpdir(), 'rn-actiondb-t2g-'));
-  const handle = openActionDb(root);
-  assert.ok(handle);
-
-  handle.upsertIndex('repair-count', {
-    status: 'active',
-    revision: 1,
-    statsJson: '{}',
-    mtimeBaseline: 0,
-  });
-
-  // Two recent repairs
-  handle.insertRepairRecord('repair-count', {
+  const root = mkdtempSync(join(tmpdir(), 'rn-actiondb-retry-'));
+  const stateDir = join(root, '.qaren', 'state');
+  mkdirSync(stateDir, { recursive: true });
+  const run = {
     timestamp: '2026-06-19T10:00:00Z',
-    failureCode: 'SELECTOR_NOT_FOUND',
-    diff: {},
     durationMs: 100,
-  });
-  handle.insertRepairRecord('repair-count', {
+    status: 'pass',
+    trigger: 'agent',
+  };
+  const repair = {
     timestamp: '2026-06-19T11:00:00Z',
     failureCode: 'SELECTOR_NOT_FOUND',
     diff: {},
     durationMs: 200,
-  });
-  // One old repair (before the cutoff)
-  handle.insertRepairRecord('repair-count', {
-    timestamp: '2026-06-18T00:00:00Z',
-    failureCode: 'SELECTOR_NOT_FOUND',
-    diff: {},
-    durationMs: 300,
-  });
-
-  // Count since 2026-06-19T09:00:00Z — only 2 qualify
-  assert.equal(handle.recentRepairCount('repair-count', '2026-06-19T09:00:00Z'), 2);
-  // Count since far future — 0
-  assert.equal(handle.recentRepairCount('repair-count', '2026-06-20T00:00:00Z'), 0);
-  // Count since epoch — all 3
-  assert.equal(handle.recentRepairCount('repair-count', '2000-01-01T00:00:00Z'), 3);
-
-  handle.close();
+  };
+  const writeSidecar = (repairHistory) =>
+    writeFileSync(
+      join(stateDir, 'retry.state.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        revision: 1,
+        updatedAt: '2026-06-19T11:00:00Z',
+        lastSeenMtimeMs: 0,
+        runHistory: [run],
+        repairHistory,
+        stats: { totalRuns: 1, successCount: 1, failureCount: 0, avgDurationMs: 100 },
+      }),
+    );
+  const handle = openActionDb(root);
+  assert.ok(handle);
+  try {
+    writeSidecar([repair, null]);
+    assert.equal(handle.migrateSidecars().migrated, 0);
+    writeSidecar([repair]);
+    assert.equal(handle.migrateSidecars().migrated, 1);
+    const loaded = handle.loadState('retry');
+    assert.deepEqual(
+      loaded.runHistory.map((r) => r.timestamp),
+      ['2026-06-19T10:00:00Z'],
+    );
+    assert.deepEqual(
+      loaded.repairHistory.map((r) => r.timestamp),
+      ['2026-06-19T11:00:00Z'],
+    );
+  } finally {
+    handle.close();
+  }
 });
 
 // T2: a failing RunRecord with BOTH failureCode AND failureDetail round-trips.

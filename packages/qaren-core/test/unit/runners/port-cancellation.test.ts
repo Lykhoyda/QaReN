@@ -18,7 +18,7 @@ test('ambient cancellation refuses initial port binding and occupied-port retrie
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
-  const { findFreePort, isPortFree } = await import('../../../dist/runners/free-port.js');
+  const { findFreePort } = await import('../../../dist/runners/free-port.js');
   const { withCancellation, RunCancelledError } =
     await import('../../../dist/domain/cancellation.js');
   const pending = withCancellation(controller.signal, () => findFreePort(22089));
@@ -30,11 +30,9 @@ test('ambient cancellation refuses initial port binding and occupied-port retrie
   await rejected;
   await setImmediate();
   assert.equal(servers.length, 1);
-  for (const allocate of [() => findFreePort(0), () => isPortFree(22089)]) {
-    await assert.rejects(
-      withCancellation(controller.signal, allocate),
-      (error) => error === reason,
-    );
-  }
+  await assert.rejects(
+    withCancellation(controller.signal, () => findFreePort(0)),
+    (error) => error === reason,
+  );
   assert.equal(servers.length, 1);
 });

@@ -1000,8 +1000,8 @@ has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
 the passing row names the label. Any other app alert, an action sheet, or an
 alert whose one button cannot be pressed refuses before anything is tapped,
 with subreason `app-alert-unanswered` and the suggestion to tap the intended
-button by its label. On iOS a dialog step never falls back to Maestro: with
-neither a system dialog nor such an alert in front it refuses
+button by its label. On iOS, with
+neither a system dialog nor such an alert in front, a dialog step refuses
 `NO_SYSTEM_DIALOG`, and a two-button app alert is answered only by a Tap.
 
 Both subreasons carry `failure.app_alert` in the receipt: the alert's `kind`
@@ -2942,7 +2942,7 @@ one of the fixed reasons below.
 | --- | --- | --- |
 | `keyboard-visible` | the iOS runner refused a tap because of the keyboard | The device runner refused the tap because of the on-screen keyboard |
 | `alert-blocked` | the iOS runner refused a drag with `APP_ALERT_INTERRUPTION` and mutation `none` | An app alert was open over the gesture point and the device runner did not perform the drag |
-| `dispatch-unconfirmed` | any other send whose outcome was not confirmed: a runner timeout or transport error, an unconfirmed drag or alert tap, a Maestro flow that threw | QaReN could not confirm the outcome of the action |
+| `dispatch-unconfirmed` | any other send whose outcome was not confirmed: a runner timeout or transport error or an unconfirmed drag or alert tap | QaReN could not confirm the outcome of the action |
 | `context-unverified` | the dispatch context could no longer be validated after the action was authorized | QaReN could no longer validate the dispatch context after the action was authorized |
 | `app-process-changed` | only Android Hide: a timely check after a possible send confirmed a different app process or its absence | Hide the keyboard may have acted, and the original app process changed or stopped |
 | `deadline-expired` | the action's deadline passed after it was authorized | The time allowed for the action ran out after it was authorized |
@@ -3860,8 +3860,7 @@ enabled button whose text equals the chosen label (recovery always chooses a dis
 label), in the front window above the
 app, or the window standing in for the app's window, when the permission
 controller or `android` owns it; another app's window never matches. The step passes only when the runner reports that label tapped,
-that window gone and the app in front again, and it never falls back to
-Maestro. No such dialog, or no enabled text match in the runner, refuses
+that window gone and the app in front again. No such dialog, or no enabled text match in the runner, refuses
 `NO_SYSTEM_DIALOG`; two or more matching buttons refuse `TARGET_AMBIGUOUS`,
 all before tapping. A button that is not exposed to accessibility is never
 tapped by coordinates. Dismiss steps recognize both `Don't allow` and

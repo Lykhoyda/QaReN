@@ -11,18 +11,6 @@ export interface ElementRect {
   height: number;
 }
 
-interface SnapshotNode {
-  ref: string;
-  rect: ElementRect;
-  label?: string;
-  identifier?: string;
-  type?: string;
-  packageName?: string;
-  checked?: boolean;
-  enabled?: boolean;
-  hittable?: boolean;
-}
-
 export interface FlatNode {
   ref: string;
   presence?: unknown;
@@ -50,16 +38,6 @@ export interface FlatNode {
   scrollable?: boolean;
   /** GH #581: Android password fields; never cached beyond the snapshot nodes. */
   secure?: boolean;
-}
-
-interface XCUITreeNode {
-  type?: string;
-  identifier?: string;
-  label?: string;
-  frame?: { x: number; y: number; width: number; height: number };
-  enabled?: boolean;
-  hittable?: boolean;
-  children?: XCUITreeNode[];
 }
 
 interface RefMetadata {
@@ -204,23 +182,6 @@ function resolveScreenRect(entries: ExtentEntry[]): ElementRect | null {
   return extentToRect(right, bottom) ?? extentToRect(allRight, allBottom);
 }
 
-export function updateRefMap(nodes: SnapshotNode[]): void {
-  refMap.clear();
-  screenRect = null;
-  screenPointScale = 1;
-  keyboardTop = null;
-
-  const entries: ExtentEntry[] = [];
-  for (const node of nodes) {
-    if (!node.ref || !node.rect) continue;
-    refMap.set(node.ref, node.rect);
-    entries.push({ rect: node.rect, hittable: node.hittable, type: node.type });
-  }
-  screenRect = resolveScreenRect(entries);
-
-  lastUpdated = Date.now();
-}
-
 /** Printed form for a snapshot id: `e3` → `@e3`; testIDs pass through. */
 export function pinnedElementRef(ref: string): string {
   return /^e\d+$/.test(ref) ? `@${ref}` : ref;
@@ -282,46 +243,6 @@ export function clearRefMap(): void {
 
 export function hasRefMap(): boolean {
   return refMap.size > 0;
-}
-
-export function flattenXCUITree(tree: XCUITreeNode): {
-  nodes: FlatNode[];
-  refMap: Map<string, ElementRect>;
-} {
-  const nodes: FlatNode[] = [];
-  const localRefMap = new Map<string, ElementRect>();
-  let counter = 0;
-
-  const walk = (node: XCUITreeNode | undefined | null): void => {
-    if (!node || typeof node !== 'object') return;
-    if (node.frame) {
-      const id = `e${counter}`;
-      counter++;
-      const rect: ElementRect = {
-        x: node.frame.x,
-        y: node.frame.y,
-        width: node.frame.width,
-        height: node.frame.height,
-      };
-      const flat: FlatNode = {
-        ref: `@${id}`,
-        type: node.type ?? '',
-        rect,
-      };
-      if (node.label !== undefined) flat.label = node.label;
-      if (node.identifier !== undefined) flat.identifier = node.identifier;
-      if (node.enabled !== undefined) flat.enabled = node.enabled;
-      if (node.hittable !== undefined) flat.hittable = node.hittable;
-      nodes.push(flat);
-      localRefMap.set(id, rect);
-    }
-    if (Array.isArray(node.children)) {
-      for (const child of node.children) walk(child);
-    }
-  };
-
-  walk(tree);
-  return { nodes, refMap: localRefMap };
 }
 
 export interface RefMapUpdateOutcome {
@@ -387,8 +308,7 @@ export function updateRefMapFromFlat(
   keyboardTop = null;
 
   const hashed: FlatNode[] = [];
-  // Screen rect: hittable-first union with an all-nodes fallback — same
-  // rationale as updateRefMap (off-screen mounted rows must not inflate the
+  // Screen rect: hittable-first union with an all-nodes fallback (off-screen mounted rows must not inflate the
   // viewport; a (0,0)-anchored pick is fragile when no node spans the window).
   const entries: ExtentEntry[] = [];
   for (let i = 0; i < nodes.length; i++) {
@@ -526,50 +446,6 @@ export function getLastSnapshotHashForPackage(packageName: string): string | nul
 export function invalidateLastSnapshotHash(): void {
   lastSnapshotHash = null;
   lastPackageSnapshotHashes.clear();
-}
-
-function metadataMatches(a: RefMetadata, b: RefMetadata): boolean {
-  return a.type === b.type && a.label === b.label && a.identifier === b.identifier;
-}
-
-function flatNodeMetadata(node: FlatNode): RefMetadata {
-  const meta: RefMetadata = { type: node.type };
-  if (node.label !== undefined) meta.label = node.label;
-  if (node.identifier !== undefined) meta.identifier = node.identifier;
-  return meta;
-}
-
-export function isRefStale(ref: string, newNodes: FlatNode[]): boolean {
-  const cached = getCachedMetadata(ref);
-  if (!cached) return true;
-  const target = ref.startsWith('@') ? ref : `@${ref}`;
-  const fresh = newNodes.find((n) => n.ref === target);
-  if (!fresh) return true;
-  return !metadataMatches(cached, flatNodeMetadata(fresh));
-}
-
-export function findNewRefByMetadata(oldRef: string, newNodes: FlatNode[]): string | null {
-  const cached = getCachedMetadata(oldRef);
-  if (!cached) return null;
-  for (const node of newNodes) {
-    if (metadataMatches(cached, flatNodeMetadata(node))) {
-      return node.ref;
-    }
-  }
-  return null;
-}
-
-export function flattenAndroidAccessibilityTree(nodes: FlatNode[]): {
-  nodes: FlatNode[];
-  refMap: Map<string, { x: number; y: number; width: number; height: number }>;
-} {
-  const localRefMap = new Map<string, { x: number; y: number; width: number; height: number }>();
-  for (const node of nodes) {
-    if (!node.ref || !node.rect) continue;
-    const key = node.ref.startsWith('@') ? node.ref.slice(1) : node.ref;
-    localRefMap.set(key, node.rect);
-  }
-  return { nodes, refMap: localRefMap };
 }
 
 export type RefreshOutcome =

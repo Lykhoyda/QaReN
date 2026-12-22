@@ -38,22 +38,21 @@ export interface ActionDb {
   db: InstanceType<DatabaseSyncCtor>;
   close(): void;
   /**
-   * INSERT one run record then trim to HISTORY_LIMITS.RUN_HISTORY_MAX (50).
+   * INSERT one run record then trim to RUN_HISTORY_MAX.
    * Executed in a single BEGIN IMMEDIATE transaction; rolls back on error.
    *
    * IDEMPOTENT: skips the insert when a row already exists for `(actionId, ts)`
-   * — this is the mirror's only guard against the migration-boundary
-   * double-count (a just-migrated sidecar already holds the record the mirror
-   * is about to append). Timestamps are ISO-ms; a same-ms collision between
+   * — a sidecar import that threw midway has rows but no index row, so the next
+   * open imports it again. Timestamps are ISO-ms; a same-ms collision between
    * two genuinely distinct run events is implausible and acceptable for a mirror.
    */
   insertRunRecord(actionId: string, record: RunRecord): void;
   /**
-   * INSERT one repair record then trim to HISTORY_LIMITS.REPAIR_HISTORY_MAX (25).
+   * INSERT one repair record then trim to REPAIR_HISTORY_MAX.
    * Executed in a single BEGIN IMMEDIATE transaction; rolls back on error.
    *
    * IDEMPOTENT: skips the insert when a row already exists for `(actionId, ts)`
-   * (same migration-boundary guard as `insertRunRecord`).
+   * (same retried-import guard as `insertRunRecord`).
    */
   insertRepairRecord(actionId: string, record: RepairRecord): void;
   /**
@@ -80,11 +79,6 @@ export interface ActionDb {
    * Returns null when the actions_index row is absent.
    */
   loadState(actionId: string): ActionRuntimeState | null;
-  /**
-   * COUNT repair_records for actionId with ts >= sinceIso.
-   * Used by the Phase-2 repair-budget check.
-   */
-  recentRepairCount(actionId: string, sinceIso: string): number;
   /**
    * One-time import of JSON sidecars from the current runtime state directory
    * into the DB. Skips any `<id>` that already has an `actions_index` row (idempotent).
@@ -217,8 +211,6 @@ export function openActionDb(
       insertRunRecord(actionId: string, record: RunRecord): void {
         db.exec('BEGIN IMMEDIATE');
         try {
-          // Idempotent guard: a just-migrated sidecar already holds this record,
-          // so skip the append when a row for (action_id, ts) is already present.
           const dup = db
             .prepare('SELECT 1 FROM run_records WHERE action_id = ? AND ts = ? LIMIT 1')
             .get(actionId, record.timestamp);
@@ -267,8 +259,6 @@ export function openActionDb(
       insertRepairRecord(actionId: string, record: RepairRecord): void {
         db.exec('BEGIN IMMEDIATE');
         try {
-          // Idempotent guard (see insertRunRecord): skip when a row for
-          // (action_id, ts) already exists — the migration-boundary overlap.
           const dup = db
             .prepare('SELECT 1 FROM repair_records WHERE action_id = ? AND ts = ? LIMIT 1')
             .get(actionId, record.timestamp);
@@ -413,16 +403,6 @@ export function openActionDb(
         };
       },
 
-      recentRepairCount(actionId: string, sinceIso: string): number {
-        const row = db
-          .prepare(
-            `SELECT COUNT(*) as cnt FROM repair_records
-           WHERE action_id = ? AND ts >= ?`,
-          )
-          .get(actionId, sinceIso) as { cnt: number };
-        return row.cnt;
-      },
-
       migrateSidecars(): { migrated: number } {
         const stateDir = join(projectRoot, '.qaren', 'state');
         if (!existsSync(stateDir)) return { migrated: 0 };
@@ -472,8 +452,6 @@ export function openActionDb(
   }
 }
 
-// ─── History cap constants (mirrors HISTORY_LIMITS from reusable-action.ts) ──
-// Inlined here to avoid a runtime import cycle; kept in sync via the type
-// import at the top which will error at compile time if the shapes diverge.
+// ─── History cap constants ────────────────────────────────────────────────────
 const RUN_HISTORY_MAX = 50;
 const REPAIR_HISTORY_MAX = 25;

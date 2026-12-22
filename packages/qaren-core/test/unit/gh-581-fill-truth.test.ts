@@ -8,8 +8,6 @@ const { _setActiveSessionForTest, _setRunAgentDeviceForTest, markSnapshotDirty }
   await import('../../dist/agent-device-wrapper.js');
 const { createDeviceFillHandler, performExactFill, extractTypingMeta } =
   await import('../../dist/handlers/device-interact.js');
-const { _setMaestroInlineObserverForTest, runMaestroInline } =
-  await import('../../dist/maestro-invoke.js');
 const { updateRefMapFromFlat, clearRefMap } = await import('../../dist/fast-runner-ref-map.js');
 const { okResult, failResult } = await import('../../dist/utils.js');
 const { HandlerError, fillEvidence, unwrap } = await import('../../dist/qa/adapt.js');
@@ -854,58 +852,41 @@ test('gh-581: rejected native A never rebinds to replacement B with the same tes
     node.identifier === 'last-name' ? { ...node, ref: '@e8' } : node,
   );
   let replacementMutations = 0;
-  let maestroInvocations = 0;
-  _setMaestroInlineObserverForTest(() => {
-    maestroInvocations += 1;
-  });
-  try {
-    const { result, calls } = await withFillSeam(
-      {
-        fill: (call) => {
-          if (call.cliArgs[1] === '@e8') replacementMutations += 1;
-          updateRefMapFromFlat(replacement as never, {
-            snapshotGeneration: 9,
-            keyboardVisible: false,
-          });
-          return failResult('rejected', 'SET_TEXT_REJECTED', { mutation: 'none' });
-        },
-        snapshot: (count) => (count === 1 ? NODES : replacement),
+  const { result, calls } = await withFillSeam(
+    {
+      fill: (call) => {
+        if (call.cliArgs[1] === '@e8') replacementMutations += 1;
+        updateRefMapFromFlat(replacement as never, {
+          snapshotGeneration: 9,
+          keyboardVisible: false,
+        });
+        return failResult('rejected', 'SET_TEXT_REJECTED', { mutation: 'none' });
       },
-      () =>
-        createDeviceFillHandler(() => null as never)({
-          alwaysRetype: true,
-          ref: '@e3',
-          text: 'value',
-        }),
-    );
-    const env = envelope(result as never);
-    const fills = calls.filter((call) => call.cliArgs[0] === 'fill');
-    const verifies = calls.filter((call) => call.cliArgs[0] === 'verify-input');
-    assert.equal(env.code, 'TEXT_ENTRY_UNVERIFIED');
-    assert.equal(env.meta.mutation, 'none');
-    assert.deepEqual(env.meta.pathsTried, ['native']);
-    assert.equal(fills.length, 1);
-    assert.equal(fills[0].cliArgs[1], '@e3');
-    assert.equal(replacementMutations, 0);
-    assert.equal(maestroInvocations, 0);
-    assert.equal(calls.filter((call) => call.cliArgs[0] === 'snapshot').length, 1);
-    assert.equal(
-      verifies.filter(
-        (call) => !(call.opts.exactTarget as { operationToken?: string }).operationToken,
-      ).length,
-      0,
-    );
-    await runMaestroInline(
-      '- tapOn: "probe"',
-      { platform: 'ios' },
-      {
-        chooseDispatch: () => ({ error: 'probe refusal' }) as never,
-      },
-    );
-    assert.equal(maestroInvocations, 1);
-  } finally {
-    _setMaestroInlineObserverForTest(null);
-  }
+      snapshot: (count) => (count === 1 ? NODES : replacement),
+    },
+    () =>
+      createDeviceFillHandler(() => null as never)({
+        alwaysRetype: true,
+        ref: '@e3',
+        text: 'value',
+      }),
+  );
+  const env = envelope(result as never);
+  const fills = calls.filter((call) => call.cliArgs[0] === 'fill');
+  const verifies = calls.filter((call) => call.cliArgs[0] === 'verify-input');
+  assert.equal(env.code, 'TEXT_ENTRY_UNVERIFIED');
+  assert.equal(env.meta.mutation, 'none');
+  assert.deepEqual(env.meta.pathsTried, ['native']);
+  assert.equal(fills.length, 1);
+  assert.equal(fills[0].cliArgs[1], '@e3');
+  assert.equal(replacementMutations, 0);
+  assert.equal(calls.filter((call) => call.cliArgs[0] === 'snapshot').length, 1);
+  assert.equal(
+    verifies.filter(
+      (call) => !(call.opts.exactTarget as { operationToken?: string }).operationToken,
+    ).length,
+    0,
+  );
 });
 
 test('gh-581: possible SET_TEXT_REJECTED hard-fails without verification', async () => {

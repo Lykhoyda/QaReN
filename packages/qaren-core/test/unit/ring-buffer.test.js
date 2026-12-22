@@ -66,80 +66,6 @@ test('capacity 1 always holds the last item', () => {
   assert.deepEqual(buf.getLast(1), ['c']);
 });
 
-// ── filter ────────────────────────────────────────────────────────────
-
-test('filter returns matching items in order', () => {
-  const buf = new RingBuffer(10);
-  buf.push({ level: 'error', msg: 'fail' });
-  buf.push({ level: 'info', msg: 'ok' });
-  buf.push({ level: 'error', msg: 'crash' });
-  const errors = buf.filter((e) => e.level === 'error');
-  assert.deepEqual(errors, [
-    { level: 'error', msg: 'fail' },
-    { level: 'error', msg: 'crash' },
-  ]);
-});
-
-test('filter returns [] when nothing matches', () => {
-  const buf = new RingBuffer(5);
-  buf.push(1);
-  buf.push(2);
-  assert.deepEqual(
-    buf.filter((x) => x > 10),
-    [],
-  );
-});
-
-// ── findLast ──────────────────────────────────────────────────────────
-
-test('findLast returns most recent match', () => {
-  const buf = new RingBuffer(10);
-  buf.push({ id: 1, status: 200 });
-  buf.push({ id: 2, status: 404 });
-  buf.push({ id: 3, status: 200 });
-  const found = buf.findLast((e) => e.status === 200);
-  assert.deepEqual(found, { id: 3, status: 200 });
-});
-
-test('findLast returns undefined when nothing matches', () => {
-  const buf = new RingBuffer(5);
-  buf.push('a');
-  buf.push('b');
-  assert.equal(
-    buf.findLast((x) => x === 'z'),
-    undefined,
-  );
-});
-
-test('findLast on empty buffer returns undefined', () => {
-  const buf = new RingBuffer(5);
-  assert.equal(
-    buf.findLast(() => true),
-    undefined,
-  );
-});
-
-// ── clear ─────────────────────────────────────────────────────────────
-
-test('clear resets size to 0', () => {
-  const buf = new RingBuffer(5);
-  buf.push('a');
-  buf.push('b');
-  buf.clear();
-  assert.equal(buf.size, 0);
-  assert.deepEqual(buf.getLast(5), []);
-});
-
-test('push after clear works correctly', () => {
-  const buf = new RingBuffer(3);
-  buf.push('a');
-  buf.push('b');
-  buf.clear();
-  buf.push('x');
-  assert.equal(buf.size, 1);
-  assert.deepEqual(buf.getLast(3), ['x']);
-});
-
 // ── indexKey (D632, S2) ──────────────────────────────────────────────
 
 test('getByKey returns undefined when no indexKey is configured', () => {
@@ -179,13 +105,6 @@ test('getByKey returns latest entry when key is reused', () => {
   buf.push(first);
   buf.push(second);
   assert.equal(buf.getByKey('x'), second);
-});
-
-test('clear wipes the index', () => {
-  const buf = new RingBuffer(5, { indexKey: (e) => e.id });
-  buf.push({ id: 'a' });
-  buf.clear();
-  assert.equal(buf.getByKey('a'), undefined);
 });
 
 test('indexKey returning undefined is ignored', () => {

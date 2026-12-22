@@ -6,7 +6,6 @@ import vm from 'node:vm';
 import { INJECTED_HELPERS } from '../../dist/injected-helpers.js';
 import { performReactTreeInput } from '../../dist/handlers/device-interact.js';
 import { reapStaleFastRunner } from '../../dist/runners/qaren-ios-runner-client.js';
-import { replayFlow } from '../../dist/domain/cdp-flow-replay.js';
 
 function envelope(result: { content: Array<{ text: string }> }) {
   return JSON.parse(result.content[0]!.text) as {
@@ -17,41 +16,6 @@ function envelope(result: { content: Array<{ text: string }> }) {
     error?: string;
   };
 }
-
-test('conditional React subflows preserve focus in both directions', async () => {
-  const calls: string[] = [];
-  const result = await replayFlow(
-    [
-      { t: 'tap', id: 'outer-field' },
-      {
-        t: 'runFlow',
-        whenVisible: 'first-condition',
-        commands: [{ t: 'type', text: 'from-outer' }],
-      },
-      {
-        t: 'runFlow',
-        whenVisible: 'second-condition',
-        commands: [{ t: 'tap', id: 'inner-field' }],
-      },
-      { t: 'type', text: 'from-inner' },
-    ],
-    {
-      press: async (id) => calls.push(`press:${id}`),
-      type: async (id, text) => calls.push(`type:${id}:${text}`),
-      visibility: async () => ({ visible: true }),
-      launch: async () => {},
-      settle: async () => {},
-    },
-  );
-  assert.equal(result.passed, true);
-  assert.equal(result.finalFocusId, 'inner-field');
-  assert.deepEqual(calls, [
-    'press:outer-field',
-    'type:outer-field:from-outer',
-    'press:inner-field',
-    'type:inner-field:from-inner',
-  ]);
-});
 
 test('controlled input appends and succeeds only after exact fiber read-back', async () => {
   let value = '04';
@@ -456,36 +420,13 @@ test('cyclic and over-budget ancestry cannot establish absence of a scene owner'
   }
 });
 
-test('unavailable navigation proof is typed and does not skip runFlow commands', async () => {
+test('unavailable navigation proof is typed', async () => {
   const sandbox = makeFrontmostSandbox(routeTree('coverage', 'home'), {
     error: 'No navigation state',
   });
   const verdict = JSON.parse(sandbox.__QAREN.isTestIdFrontmost('coverage'));
   assert.equal(verdict.visible, false);
   assert.equal(verdict.code, 'ASSERTION_FAILED');
-
-  let nestedPresses = 0;
-  const replay = await replayFlow(
-    [
-      {
-        t: 'runFlow',
-        whenVisible: 'coverage',
-        commands: [{ t: 'tap', id: 'nested-action' }],
-      },
-    ],
-    {
-      press: async () => {
-        nestedPresses++;
-      },
-      type: async () => {},
-      visibility: async () => verdict,
-      launch: async () => {},
-      settle: async () => {},
-    },
-  );
-  assert.equal(replay.passed, false);
-  assert.equal(replay.failureCode, 'ASSERTION_FAILED');
-  assert.equal(nestedPresses, 0);
 });
 
 test('an inactive mounted modal does not mask the current route', () => {

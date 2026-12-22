@@ -113,13 +113,3 @@ test('assertWithinDir: accepts base directory itself', async () => {
   assert.doesNotThrow(() => assertWithinDir(base, base));
   assert.doesNotThrow(() => assertWithinDir('.', base));
 });
-
-// ── isWithinDir (non-throwing variant) ──────────────────────────────
-
-test('isWithinDir: returns boolean for legitimate + illegitimate inputs', async () => {
-  const { isWithinDir } = await import(MOD_PATH);
-  const base = join(tmpdir(), 'rn-agent-test');
-  assert.equal(isWithinDir('safe-child.yaml', base), true);
-  assert.equal(isWithinDir('../escape', base), false);
-  assert.equal(isWithinDir('/etc/passwd', base), false);
-});

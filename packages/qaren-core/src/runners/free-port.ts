@@ -1,17 +1,6 @@
 import { createServer } from 'node:net';
 import { interruptible, throwIfCancelled } from '../domain/cancellation.js';
 
-export function isPortFree(port: number): Promise<boolean> {
-  return interruptible(
-    () =>
-      new Promise((resolve) => {
-        const srv = createServer();
-        srv.once('error', () => resolve(false));
-        srv.listen({ port, host: '127.0.0.1' }, () => srv.close(() => resolve(true)));
-      }),
-  );
-}
-
 /**
  * Resolve a bindable TCP port on 127.0.0.1: `preferred` if free, else an
  * OS-assigned ephemeral free port. Rejects on unexpected bind errors or if the

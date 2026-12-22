@@ -132,12 +132,6 @@ Doctrine for the kept handlers, each with one owner:
 - Jev decisions use `qa/questions.ts` thresholds and `qa/resolve.ts` policy; `qa/jev.ts` owns HTTP only. Keep observed identities and local literal assertions separate from outbound masking in `qa/privacy.ts`; generated masks are never assertion evidence.
 - What QaReN may send to an installed app is owned by `qa/interaction-policy.ts` and enforced in `qa/walker.ts` `mutate()`; `PhysicalDeviceGuard.swift` holds the phone's own copy of the rule.
 - When changing private QA capture, follow the [capture and privacy contract](packages/qaren-cli/README.md#check-a-plan). `beginQaCapture`/`readQaCapture` use the context-pinned `qa/react-capture.ts` adapter; `qa/private-input.ts` owns native privacy admission, `qa/private-input-limits.ts` bounds React host evidence, and `qa/privacy.ts` owns masking history and sensitive screenshot withholding. Keep raw facts out of public tree envelopes, async result slots and logs.
-- WDA build persistence has one owner: the seed/publish pair around the
-  per-spawn runner cache in `domain/engine-pin.ts`, backed by
-  `.wda-store-<runner>/<host platform-architecture>/<xcode fingerprint>/`
-  beside the pin-cache. Persist only contained `DerivedData/Build/Products`,
-  seed after the snapshot seal walk, and skip publication if the toolchain
-  fingerprint changed.
 - Saved actions compile to `rn-flow/1` plans in one place,
   `flow/compile.ts` (`dist/qa/walk.js --compile`). Change semantics
   there, never per action; regenerate the goldens under

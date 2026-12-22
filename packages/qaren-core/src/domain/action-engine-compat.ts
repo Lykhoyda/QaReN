@@ -1,33 +1,23 @@
-import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { lstatSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
   ACTION_ENGINE_PIN,
   MAESTRO_RUNNER_PIN,
-  exactPinRefusal,
   findRegexTextSelectors,
   meetsMaestroRunnerFloor,
   parseActionEnginePinVersion,
-  type ReplayEngineStatus,
 } from './engine-pin.js';
 import { parseAndValidateFlow, MaestroValidationError } from './maestro-validator.js';
 import { parseM7Header } from './reusable-action.js';
 import {
   commitMigratedActionText,
   loadActionMigrationBaseline,
-  captureActionFromPath,
   captureActionFromContext,
   openReadableActionLoadContext,
   splitYaml,
   joinYaml,
   resolveActionPath,
 } from './action-store.js';
-
-export type ReplayCompatibilityRefusalClass = 'runtimePin' | 'enginePin' | 'regexSelector';
-
-export interface ReplayCompatibilityRefusal {
-  message: string;
-  refusalClass: ReplayCompatibilityRefusalClass;
-}
 
 export type LearnedActionRefusalClass = 'enginePin' | 'regexSelector' | 'unreadable';
 
@@ -70,120 +60,6 @@ export function regexSelectorCapabilityRefusal(commands: readonly unknown[]): st
     `maestro-runner ${MAESTRO_RUNNER_PIN.version} capability (GH #750 CONTAINS mistranslation). ` +
     `Rewrite as id or literal text selectors before replay. No UI mutation will run.`
   );
-}
-
-export function actionReplayPreflight(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireRuntimePin?: boolean;
-}): string | null {
-  return actionReplayRefusal(opts)?.message ?? null;
-}
-
-export function actionReplayRefusal(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireRuntimePin?: boolean;
-}): ReplayCompatibilityRefusal | null {
-  return replayCompatibilityRefusal({
-    ...opts,
-    requireEnginePin: true,
-    requireRuntimePin: opts.requireRuntimePin,
-  });
-}
-
-export function replayCompatibilityPreflight(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireEnginePin: boolean;
-  requireRuntimePin?: boolean;
-}): string | null {
-  return replayCompatibilityRefusal(opts)?.message ?? null;
-}
-
-export function replayCompatibilityRefusal(opts: {
-  enginePin?: string;
-  commands: readonly unknown[];
-  engineStatus: ReplayEngineStatus | null;
-  requireEnginePin: boolean;
-  requireRuntimePin?: boolean;
-}): ReplayCompatibilityRefusal | null {
-  if (opts.requireRuntimePin !== false) {
-    const pin = exactPinRefusal(opts.engineStatus);
-    if (pin) return { message: pin, refusalClass: 'runtimePin' };
-  }
-  // Migration cannot repair regex selectors, so report their terminal refusal first.
-  const selectors = regexSelectorCapabilityRefusal(opts.commands);
-  if (selectors) return { message: selectors, refusalClass: 'regexSelector' };
-  if (opts.requireEnginePin) {
-    const format = actionEnginePinRefusal(opts.enginePin);
-    if (format) return { message: format, refusalClass: 'enginePin' };
-  }
-  return null;
-}
-
-export function isLearnedActionPath(path: string): boolean {
-  return classifyLearnedActionPath(path) === 'action';
-}
-
-export function classifyLearnedActionPath(path: string): 'outside' | 'action' | 'descendant' {
-  const lexical = classifyResolvedLearnedActionPath(resolve(path));
-  try {
-    const canonical = classifyResolvedLearnedActionPath(canonicalizeExistingPath(path));
-    if (lexical === canonical) return lexical;
-    if (lexical === 'outside') return canonical;
-    return 'descendant';
-  } catch {
-    return lexical;
-  }
-}
-
-function classifyResolvedLearnedActionPath(path: string): 'outside' | 'action' | 'descendant' {
-  let parent = dirname(path);
-  let direct = true;
-  while (true) {
-    if (basename(parent) === 'actions' && basename(dirname(parent)) === '.qaren') {
-      return direct ? 'action' : 'descendant';
-    }
-    const next = dirname(parent);
-    if (next === parent) return 'outside';
-    parent = next;
-    direct = false;
-  }
-}
-
-function canonicalizeExistingPath(path: string): string {
-  let cursor = resolve(path);
-  const suffix: string[] = [];
-  while (!existsSync(cursor)) {
-    const parent = dirname(cursor);
-    if (parent === cursor) return cursor;
-    suffix.unshift(basename(cursor));
-    cursor = parent;
-  }
-  return resolve(realpathSync(cursor), ...suffix);
-}
-
-export function standaloneLearnedActionPathRefusal(path: string): string | null {
-  const classification = classifyLearnedActionPath(path);
-  if (classification === 'outside') return null;
-  if (classification === 'descendant') {
-    return `Refusing to execute learned-action descendant ${path} as a standalone flow.`;
-  }
-  const actionId = basename(path).replace(/\.ya?ml$/i, '');
-  try {
-    const action = captureActionFromPath(path);
-    if (!action) {
-      return `Action ${actionId} does not resolve uniquely to ${path}.`;
-    }
-    if (!action.replay.ok) return action.replay.error;
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-  return null;
 }
 
 const ENGINE_PIN_LINE = new RegExp(`^#\\s*enginePin\\s*:\\s*.+$`);

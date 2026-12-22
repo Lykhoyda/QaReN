@@ -9,7 +9,6 @@ export interface SessionAuthorityDetails {
 export class SessionAuthorityError extends Error {
   readonly code: string;
   readonly holder?: { sessionId: string; claimEpoch: number };
-  private supplementalMeta?: Record<string, unknown>;
   readonly details?: SessionAuthorityDetails;
 
   constructor(
@@ -24,22 +23,4 @@ export class SessionAuthorityError extends Error {
     this.holder = holder;
     this.details = details;
   }
-
-  attachMeta(meta: Record<string, unknown>): void {
-    this.supplementalMeta = { ...this.supplementalMeta, ...meta };
-  }
-
-  getSupplementalMeta(): Record<string, unknown> {
-    return { ...this.supplementalMeta };
-  }
-}
-
-export const PROVEN_METRO_ORIGIN_META_KEY = 'metroOriginPinning';
-
-export function isProvenMetroOriginMismatch(error: unknown): boolean {
-  return (
-    error instanceof SessionAuthorityError &&
-    error.code === 'METRO_ORIGIN_MISMATCH' &&
-    error.getSupplementalMeta()[PROVEN_METRO_ORIGIN_META_KEY] !== undefined
-  );
 }

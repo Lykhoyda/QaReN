@@ -17,8 +17,7 @@ const SITES: Record<string, string[]> = {
   ],
   'runners/qaren-android-runner-client.ts': ['dispatch-unconfirmed'],
   'handlers/device-interact.ts': Array(7).fill('dispatch-unconfirmed'),
-  'handlers/device-system-dialog.ts': Array(3).fill('dispatch-unconfirmed'),
-  'maestro-invoke.ts': ['dispatch-unconfirmed'],
+  'handlers/device-system-dialog.ts': Array(2).fill('dispatch-unconfirmed'),
 };
 
 test('every ACTION_OUTCOME_UNCERTAIN refusal site names its reason', () => {

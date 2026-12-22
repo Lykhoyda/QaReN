@@ -27,14 +27,6 @@ export interface AuthorityStore {
   close(): void;
 }
 
-export interface AuthorityStoreUnavailableDiagnostic {
-  available: false;
-  code: 'AUTHORITY_STORE_UNAVAILABLE';
-  reason: string;
-}
-
-export type AuthorityStoreDiagnostic = { available: true } | AuthorityStoreUnavailableDiagnostic;
-
 export class AuthorityStoreUnavailableError extends Error {
   readonly code = 'AUTHORITY_STORE_UNAVAILABLE';
 
@@ -118,19 +110,6 @@ function retryingDatabase(database: AuthorityDatabase): AuthorityDatabase {
       };
     },
   };
-}
-
-export function probeAuthorityStore(
-  options: { sqliteCtor?: AuthorityDatabaseCtor | null } = {},
-): AuthorityStoreDiagnostic {
-  const ctor = options.sqliteCtor === undefined ? loadAuthoritySqlite() : options.sqliteCtor;
-  return ctor
-    ? { available: true }
-    : {
-        available: false,
-        code: 'AUTHORITY_STORE_UNAVAILABLE',
-        reason: 'node:sqlite could not be loaded by this Node runtime',
-      };
 }
 
 export function openAuthorityStore(

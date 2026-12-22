@@ -20,8 +20,3 @@ export function sessionStateDirectory(projectRoot: string): string {
   const path = join(sessionRuntimeRoot(projectRoot), 'state');
   return process.env.QAREN_SESSION_RUNTIME_ROOT ? privateDirectory(path) : path;
 }
-
-export function sessionRecordingsDirectory(projectRoot: string): string {
-  const path = join(sessionRuntimeRoot(projectRoot), 'recordings');
-  return process.env.QAREN_SESSION_RUNTIME_ROOT ? privateDirectory(path) : path;
-}

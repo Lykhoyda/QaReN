@@ -97,9 +97,8 @@ export interface RecoverDetachedDeps {
   /** GH #262: tri-state install probe (true/false/null=unknown). */
   isAppInstalled?: (udid: string, appId: string) => Promise<boolean | null>;
   /**
-   * GH #262: best-effort reinstallable-snapshot hint. NO default — the
-   * implementation lives in the tools layer (resolve-ios-app-file.ts) and
-   * cdp/ must not import from tools/; status.ts/restart.ts inject it.
+   * GH #262: best-effort reinstallable-snapshot hint. NO default: cdp/ must
+   * not import from the tools layer, so a caller injects it.
    */
   snapshotHint?: (appId: string) => SnapshotHint | null;
 }
