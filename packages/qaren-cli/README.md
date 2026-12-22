@@ -4365,13 +4365,16 @@ reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict
 unsure. The 48 pt margin above an iOS keyboard keeps a finger off its edge and
-covers nothing, so a Wait counts a testID or text centred there as visible when
-the capture shows the keyboard drawn below it and no other view over its centre.
-iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
-element centred in that strip stays covered, and so does every element in the
-margin when the capture does not show the strip. Tap, Fill and scroll-until keep
-the whole margin. An uncovered occurrence still satisfies the wait, and missing
-geometry alone does not prove coverage. An eligible unmet wait can enter
+covers nothing. So a Wait counts a testID or text centred there as visible, and
+an `Expect field` line a field, when the capture shows the keyboard drawn below
+that centre and no smaller view, such as a bar or a button, over it. A view
+over the whole open area above the keyboard does not count as a cover there,
+because a capture cannot tell whether it is opaque. iOS draws the keyboard from
+up to about 17 pt above the frame XCUI reports; an element centred in that
+strip stays covered, and so does every element in the margin when the capture
+does not show the strip. Tap, Fill and scroll-until keep the whole margin. An
+uncovered occurrence still satisfies the wait, and missing geometry alone does
+not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
 Quoted and phrase target resolution scrolls up when the target's centre lies at

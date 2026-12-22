@@ -61,30 +61,32 @@ const FULL: readonly Row[] = [
   [8, 'StaticText', null, 'Ready for the demo', [26.33, 540, 349, 17]],
   [15, 'StaticText', null, 'Ready for the demo', [26.33, 540, 349, 17]],
   [6, 'Other', null, 'Vertical scroll bar, 1 page', [369, 116, 30, 675]],
+  [17, 'Other', null, null, [396, 359.33, 3, 428.67]],
   [6, 'Other', null, 'Horizontal scroll bar, 1 page', [0, 758, 402, 30]],
+  [19, 'Other', null, null, [65, 785, 272, 3]],
   [3, 'Other', null, null, [0, 0, 402, 791]],
   [3, 'Other', null, null, [0, 0, 402, 791]],
   [1, 'Other', null, 'Bottom Sheet', [0, 874, 402, 24]],
-  [21, 'Other', null, 'Bottom sheet handle', [0, 874, 402, 24]],
+  [23, 'Other', null, 'Bottom sheet handle', [0, 874, 402, 24]],
   [1, 'Other', 'tab-home-press-counters', 'home handler', [230.67, 66, 163.33, 17.33]],
   [1, 'Other', null, 'Quick add', [340, 742, 42, 42]],
-  [24, 'Button', 'quick-add-fab', 'Quick add', [340, 742, 42, 42]],
+  [26, 'Button', 'quick-add-fab', 'Quick add', [340, 742, 42, 42]],
   [1, 'Other', null, 'Home, tab, 1 of 4', [0, 791, 402, 83]],
-  [26, 'Other', null, null, [0, 791.33, 402, 82.67]],
+  [28, 'Other', null, null, [0, 791.33, 402, 82.67]],
   [1, 'Other', null, null, [0, 0, 402, 874]],
   [1, 'Other', null, null, [0, 0, 402, 874]],
   [0, 'Window', null, null, [0, 0, 402, 874]],
-  [30, 'Other', null, null, [0, 0, 402, 874]],
-  [30, 'Other', null, null, [0, 566, 402, 308]],
-  [32, 'Other', 'inputView', null, [0, 566, 402, 308]],
+  [32, 'Other', null, null, [0, 0, 402, 874]],
+  [32, 'Other', null, null, [0, 566, 402, 308]],
+  [34, 'Other', 'inputView', null, [0, 566, 402, 308]],
   [0, 'Window', null, 'Emoji', [0, 0, 402, 874]],
-  [34, 'Other', null, 'Emoji', [0, 566, 402, 308]],
-  [35, 'Other', null, null, [0, 566, 402, 308]],
-  [35, 'Other', null, 'Padding-Left', [0, 583, 402, 233]],
-  [37, 'Keyboard', null, 'Padding-Left', [0, 583, 402, 233]],
-  [38, 'Other', 'UIKeyboardLayoutStar Preview', 'Padding-Left', [0, 583, 402, 233]],
-  [39, 'Key', null, 'q', [4.67, 590, 39.33, 54]],
-  [35, 'Other', null, 'Emoji', [0, 583, 402, 291]],
+  [36, 'Other', null, 'Emoji', [0, 566, 402, 308]],
+  [37, 'Other', null, null, [0, 566, 402, 308]],
+  [37, 'Other', null, 'Padding-Left', [0, 583, 402, 233]],
+  [39, 'Keyboard', null, 'Padding-Left', [0, 583, 402, 233]],
+  [40, 'Other', 'UIKeyboardLayoutStar Preview', 'Padding-Left', [0, 583, 402, 233]],
+  [41, 'Key', null, 'q', [4.67, 590, 39.33, 54]],
+  [37, 'Other', null, 'Emoji', [0, 583, 402, 291]],
 ];
 
 export const READINGS = { wait: WAIT, full: FULL };
@@ -96,6 +98,10 @@ export interface NoteScreen {
   over?: Frame[];
   // Buttons of the note's row, captured right after the note.
   inRow?: Frame[];
+  // An untagged bar the app draws over the note inside the note's list.
+  listBar?: Frame;
+  // A button the app floats over the note's list, captured right after it: this list hides its indicators.
+  floating?: Frame;
   // Views the app docks to the keyboard, captured in the window that holds the keyboard's input view.
   docked?: Frame[];
   // The button of an app alert, whose window iOS lists before the app's.
@@ -104,6 +110,13 @@ export interface NoteScreen {
   unlisted?: boolean;
   // The capture without the containers that hold the Keyboard element.
   bareKeyboard?: boolean;
+  // Where the keyboard is drawn from; the recorded one is drawn from 566.
+  drawnTop?: number;
+  // Where the note's list starts and ends, its indicators with it; the recorded one runs from 116 to 791.
+  listTop?: number;
+  listBottom?: number;
+  // The note in a sideways list of its own, one row high, inside the recorded list.
+  rowList?: boolean;
 }
 
 export function noteScreen(
@@ -112,10 +125,16 @@ export function noteScreen(
     noteY = 529.67,
     over = [],
     inRow = [],
+    listBar,
+    floating,
     docked = [],
     alertButton,
     unlisted,
     bareKeyboard,
+    drawnTop = 566,
+    listTop = 116,
+    listBottom = 791,
+    rowList,
   }: NoteScreen = {},
 ): Screen {
   const row = (test: (row: Row) => boolean): number => {
@@ -152,32 +171,50 @@ export function noteScreen(
       rect: { x, y, width, height },
     });
   };
-  rows.forEach(([from, type, testID, label, [x, y, width, height]], i) => {
-    const moved = i === note || label === 'Ready for the demo';
-    let parent = from;
-    if (unlisted && (i === note || i === text)) parent = app;
-    if (bareKeyboard && i === keyboard) parent = windowOf(keyboard);
+  const listHeight = listBottom - listTop;
+  const placedFrame = (i: number): Frame => {
+    const [, , , label, [x, y, width, height]] = rows[i];
+    if (i === note || label === 'Ready for the demo') return [x, y + noteY - 529.67, width, height];
+    if (y === 116 && height === 675) return [x, listTop, width, listHeight];
+    // The horizontal strip and its thumb keep their distance to the list's bottom.
+    if (y === 758 || y === 785) return [x, y + listBottom - 791, width, height];
+    if (y === 566) return [x, drawnTop, width, 874 - drawnTop];
+    return rows[i][4];
+  };
+  const lastText = rows.findLastIndex(([, , , label]) => label === 'Ready for the demo');
+  rows.forEach(([from, type, testID, label, [, , width, height]], i) => {
+    // Only the indicators' strips and thumbs measure 30 or 3 pt across.
+    if (floating && [30, 3].includes(Math.min(width, height))) return;
+    let parent = from === null ? null : placed.get(from)!;
+    if (unlisted && (i === note || i === text)) parent = placed.get(app)!;
+    if (bareKeyboard && i === keyboard) parent = placed.get(windowOf(keyboard))!;
+    if (rowList && i === note) {
+      placed.set(rows.length, nodes.length);
+      add(parent, 'ScrollView', [0, noteY, 402, 38]);
+    }
+    if (rowList && (i === note || i === text)) parent = placed.get(rows.length)!;
     placed.set(i, nodes.length);
-    add(
-      parent === null ? null : placed.get(parent)!,
-      type,
-      [x, moved ? y + noteY - 529.67 : y, width, height],
-      testID,
-      label,
-    );
+    add(parent, type, placedFrame(i), testID, label);
     if (i === 0 && alertButton) {
       const [x, y, width, height] = alertButton;
       add(0, 'Window', rows[0][4]);
       add(1, 'Element(7)', [x - 16, y - 88, width + 32, height + 104], null, 'Name this note');
       add(2, 'Button', alertButton, null, 'OK');
     }
-    if (i === note)
-      inRow.forEach((frame, n) => add(placed.get(list)!, 'Button', frame, `in-row-${n}`));
+    if (i === note) inRow.forEach((frame, n) => add(parent, 'Button', frame, `in-row-${n}`));
+    if (i === lastText && rowList) {
+      const strip = (frame: Frame, label: string) =>
+        add(placed.get(rows.length)!, 'Other', frame, null, label);
+      strip([369, noteY, 30, 38], 'Vertical scroll bar, 1 page');
+      strip([0, noteY + 5, 402, 30], 'Horizontal scroll bar, 1 page');
+    }
+    if (i === lastText && listBar) add(placed.get(list)!, 'Other', listBar);
+    if (i === lastText && floating) add(placed.get(app)!, 'Button', floating, 'floating');
     if (i === inputView)
       docked.forEach((frame, n) => add(placed.get(windowOf(i))!, 'Other', frame, `docked-${n}`));
   });
   over.forEach((frame, n) => add(placed.get(app)!, 'Other', frame, `over-${n}`));
-  const screen = join(nodes, []);
+  const screen = join(nodes, [], 'app', { native: 'complete', react: 'complete' });
   screen.keyboardVisible = true;
   return screen;
 }

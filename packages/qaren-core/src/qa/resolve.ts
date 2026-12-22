@@ -1106,8 +1106,8 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
 }
 
 // The drag margin above the iOS keyboard keeps a finger off its edge; it hides nothing. So a Wait counts an element
-// centred there as seen when the capture shows where the keyboard is drawn and nothing over that centre: not the
-// keyboard's own container, and not a narrow or same-window view, which clearanceBand skips.
+// centred there as seen when the capture shows the keyboard drawn below that centre and no other view over it, not
+// even a narrow or same-window view, which clearanceBand skips.
 function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const drawnTop = screen.keyboardDrawnTop;
   const frame = elementFrame(element);
@@ -1116,46 +1116,59 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     return false;
   const x = frame.x + frame.width / 2;
   const y = frame.y + frame.height / 2;
+  if (y >= drawnTop) return false;
   const open = {
     ...viewport,
     height: Math.min(viewport.y + viewport.height, drawnTop) - viewport.y,
   };
   const windowOf = (e: Element) => (isWindow(e) ? e : ancestorsOf(e).find(isWindow));
   const window = windowOf(element);
-  const [parent] = ancestorsOf(element);
-  const list = ancestorsOf(element).find(isScrollContainer);
   const index = screen.elements.indexOf(element);
+  const content = ownContent(element, frame, screen.elements.slice(index + 1));
   const inAlert = insideAlert(element);
   return !screen.elements.some((other, i) => {
     // A Wait's short reading lists the keyboard's windows first, so another window counts in any order.
     if (i <= index && windowOf(other) === window) return false;
-    if (other.kind === 'text' || other.offscreen || ancestorsOf(other).includes(element))
-      return false;
+    if (other.kind === 'text' || other.offscreen || content.has(other)) return false;
     if (inAlert && behindAppAlert(other, screen)) return false;
     const rect = elementFrame(other);
     if (!rect || !pointInside(x, y, rect)) return false;
-    // A layer over the whole open area is a transparent host: the capture shows the target through it.
-    if (holds(rect, open)) return false;
-    // That short reading also lists an element's own content beside it, inside its frame.
-    if (holds(frame, rect) && ancestorsOf(other).includes(parent)) return false;
-    return !(list && scrollIndicator(other, list));
+    // A view over the whole open area says nothing: a capture does not tell an opaque one from the transparent
+    // hosts iOS lists above every screen.
+    return !holds(rect, open) && !inScrollIndicator(other);
   });
 }
 
-// The strip XCUI reports along a list's edge for its scroll indicator, as long as the list and drawn see-through.
-function scrollIndicator(element: Element, list: Element): boolean {
-  const strip = elementFrame(element);
-  const frame = elementFrame(list);
-  return (
-    ancestorsOf(element)[0] === list &&
-    nativeTypeOf(element) === 'Other' &&
-    !element.testID &&
-    !!strip &&
-    !!frame &&
-    strip.y === frame.y &&
-    strip.height === frame.height &&
-    strip.width * 2 < frame.width
-  );
+// The rows after an element that are its own content. A capture lists them right after it, but may list them beside
+// it instead of under it; those stay inside its frame. The first row that does neither ends them.
+function ownContent(element: Element, frame: Rect, after: Element[]): Set<Element> {
+  const [parent] = ancestorsOf(element);
+  const end = after.findIndex((other) => {
+    const rect = elementFrame(other);
+    const lineage = ancestorsOf(other);
+    return !lineage.includes(element) && !(rect && holds(frame, rect) && lineage.includes(parent));
+  });
+  return new Set(end < 0 ? after : after.slice(0, end));
+}
+
+// iOS lists a scroll view's two indicators as see-through strips 30 pt thick directly under it, each holding a 3 pt
+// thumb. Told by frame, since their labels follow the device's language.
+function inScrollIndicator(element: Element): boolean {
+  const unnamed = (e: Element, thickness: number) => {
+    const frame = elementFrame(e);
+    return (
+      nativeTypeOf(e) === 'Other' &&
+      !e.testID &&
+      !!frame &&
+      // Recorded strips also measure 30.0000076.
+      Math.abs(Math.min(frame.width, frame.height) - thickness) < 0.001
+    );
+  };
+  const strip = (e?: Element) => {
+    const [list] = e ? ancestorsOf(e) : [];
+    return !!e && !!list && isScrollContainer(list) && unnamed(e, 30);
+  };
+  return strip(element) || (unnamed(element, 3) && strip(ancestorsOf(element)[0]));
 }
 
 function presenceCovered(
@@ -2553,7 +2566,8 @@ export function fieldView(screen: Screen, testID: string, platform?: BlockPlatfo
       const shown = oversized?.inView ? oversized.shown : undefined;
       let cover: FieldCover = 'none';
       if (native && behindAppAlert(element, screen)) cover = 'overlay';
-      else if (native) centreCovered(element, screen, (facts) => (cover = facts.branch), shown);
+      else if (native && (shown || !seenInKeyboardMargin(element, screen)))
+        centreCovered(element, screen, (facts) => (cover = facts.branch), shown);
       if (wrapper)
         // fillHostInside proved the wrapper's own React view holds exactly this one fill-capable input.
         return {
