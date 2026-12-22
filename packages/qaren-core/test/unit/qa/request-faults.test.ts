@@ -6254,20 +6254,6 @@ test('a prompt that only sounds like an Answer line stays a phrase', () => {
     assert.equal(parseRequestFault(text), null, text);
 });
 
-// Intent: the ask to reserve the Burst line, which the model could otherwise read as one plain tap.
-test('a numbered Burst line refuses with a fixed repair, and other lines with the word stay phrases', () => {
-  const refused = parsePlan('1. Tap "A"\n2. BURST : tap "Secret button" 3 times').refused!;
-  assert.deepEqual(planDiagnostics(refused), [
-    {
-      line: 2,
-      reason: 'QaReN has no Burst step',
-      nextAction: 'write one Tap "target" line for each tap',
-    },
-  ]);
-  assert.ok(parsePlan('1. Tap "Burst: now"').blocks);
-  assert.notEqual(parsePlan('1. Burst the balloon').refused?.[0].reason, 'QaReN has no Burst step');
-});
-
 test('a plan with an Answer line refuses each line that needs the model before the model is asked', () => {
   const walk = fileURLToPath(new URL('../../../dist/qa/walk.js', import.meta.url));
   const answer = '1. Answer the next request to "/a" with fixture "a.json"';
@@ -6294,23 +6280,27 @@ test('a plan with an Answer line refuses each line that needs the model before t
   }
 });
 
-// Intent: the ask that a plan which shapes requests is never saved as a recipe on its own, late and delayed rules
-// included, while a protected value keeps its own, stricter refusal.
-test('a passed plan with any request fault step gives no recipe', () => {
+// Intent: the plan's words that ordinary and late rules keep their defaults, so only a plan that needs a fixture file
+// gives no recipe, while a protected value keeps its own, stricter refusal.
+test('a passed plan gives no recipe when a step answers from a fixture, and still gives one for a failed or delayed request', () => {
+  const recipe = (step: string, values: Parameters<typeof recipeMarkdown>[2]['values'] = []) =>
+    recipeMarkdown('Plan', parsePlan(`### One\n1. Tap "Save"\n### Two\n1. ${step}`).blocks!, {
+      values,
+    });
   for (const step of [
     'Fail the next request to "/a" with status 500',
+    'Fail the next request to "/a" with a network error after 2 seconds',
     'Delay the next request to "/a" by 1 second',
-    'Answer the next request to "/a" with fixture "a.json"',
-  ]) {
-    const { blocks } = parsePlan(`### One\n1. Tap "Save"\n### Two\n1. ${step}`);
-    assert.deepEqual(recipeMarkdown('Plan', blocks!, { values: [] }), {
-      unsavable: 'contains a request fault step',
+  ])
+    assert.deepEqual(recipe(step), {
+      slug: 'plan',
+      markdown: `# Plan\n\n## QA\n\n### One\n1. Tap "Save"\n\n### Two\n1. ${step}\n`,
     });
-    assert.deepEqual(
-      recipeMarkdown('Plan', blocks!, { values: [{ text: 'Plan', provenance: 'input' }] }),
-      { unsavable: 'contains a protected plan-typed value' },
-    );
-  }
+  const answer = 'Answer the next request to "/a" with fixture "a.json"';
+  assert.deepEqual(recipe(answer), { unsavable: 'contains an Answer step' });
+  assert.deepEqual(recipe(answer, [{ text: 'Plan', provenance: 'input' }]), {
+    unsavable: 'contains a protected plan-typed value',
+  });
 });
 
 test('a matching fetch and XMLHttpRequest get the fixture and its status, and every other request stays real', async () => {
@@ -6551,5 +6541,5 @@ test('a walk with an Answer line saves no block and no recipe, though its other 
   });
   assert.equal(result.verdict, 'PASS');
   assert.equal(result.blocksWritten, undefined);
-  assert.deepEqual(result.recipe, { unsavable: 'contains a request fault step' });
+  assert.deepEqual(result.recipe, { unsavable: 'contains an Answer step' });
 });

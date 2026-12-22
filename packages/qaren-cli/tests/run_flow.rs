@@ -740,9 +740,22 @@ fn continued_walk(
     exit: i32,
     cancel_after_report: bool,
 ) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
+    continued_walk_from(stdout, exit, cancel_after_report, |_, _| {})
+}
+
+// The same walk, once `arrange` has changed the source run's record or the mock.
+fn continued_walk_from(
+    stdout: &str,
+    exit: i32,
+    cancel_after_report: bool,
+    arrange: impl FnOnce(&mut qaren::continuation::AppProcessRecord, &mut MockRunner),
+) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
     let (repo, _app, mut req, artifact) = seeded_continue_check(false);
     req.hold = Some(false);
     let mut mock = MockRunner::new();
+    let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    arrange(source.app_process.as_mut().unwrap(), &mut mock);
+    source.save(&req.runs_root).unwrap();
     if cancel_after_report {
         mock.cancel_once_exists =
             Some(RunRecord::run_dir(&req.runs_root, &run_id()).join("report.md"));
@@ -814,6 +827,44 @@ fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
     );
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
     assert_eq!(record.continuation.as_ref(), Some(continuation));
+}
+
+// Intent: the ask that a fixture's content never reaches a log. The kept app may still hold and print it, so the next
+// check withholds from its first install on and says so to the one after. Private text alone keeps the logs readable.
+#[test]
+fn a_check_continued_from_answered_requests_withholds_its_logs_and_passes_that_on() {
+    for answered in [true, false] {
+        let modes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = modes.clone();
+        let scope = std::sync::Arc::new(qaren::redact::InputValues::from_entries([]));
+        let (_repo, req, mock, receipt) = qaren::redact::with_input_scope(scope, || {
+            continued_walk_from(&pass_stdout(), 0, false, |source, mock| {
+                source.private_history = true;
+                source.answered_requests = answered;
+                mock.observe = Some(Box::new(move |spec| {
+                    seen.lock().unwrap().push((
+                        spec.label.clone(),
+                        qaren::redact::private_output_mode(),
+                        qaren::redact::withholds_command_output(),
+                    ));
+                }));
+            })
+        });
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0);
+        let modes = modes.lock().unwrap();
+        let from_install = modes
+            .iter()
+            .skip_while(|(label, ..)| label != "pnpm-install")
+            .collect::<Vec<_>>();
+        assert!(from_install.len() > 1, "{modes:?}");
+        for (label, core_log, command_output) in from_install {
+            assert_eq!((*core_log, *command_output), (answered, answered), "{label}");
+        }
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        let kept = record.app_process.unwrap();
+        assert_eq!((kept.answered_requests, kept.private_history), (answered, true));
+    }
 }
 
 // The walk reports a process change at a field or press step as an ordinary failure, and a later refusal can
@@ -1302,7 +1353,8 @@ fn a_relaunch_from_a_source_without_an_app_record_counts_as_private_history() {
         serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
     assert_eq!(sent["payload"]["privateHistory"], serde_json::json!(true));
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
-    assert!(record.app_process.as_ref().unwrap().private_history);
+    let kept = record.app_process.as_ref().unwrap();
+    assert!(kept.private_history && kept.answered_requests);
 }
 
 // A recording cannot mask private text the source run learned, so a check inheriting it records nothing and says so
@@ -1440,6 +1492,8 @@ fn a_run_with_a_request_fixture_sends_it_privately_and_records_nothing() {
         assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
         assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
         assert!(withheld, "command and core logs stay withheld");
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        assert!(record.app_process.unwrap().answered_requests);
         let sent = core_request_payload(&mock);
         assert_eq!(
             sent["requestFixtures"],

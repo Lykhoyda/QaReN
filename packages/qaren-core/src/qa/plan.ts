@@ -108,8 +108,6 @@ const WITHHELD_FROM_MODEL =
   'this line needs the model, and no line is sent to it after the check this one continues saw private text';
 const FIXTURE_NEEDS_MODEL =
   'this line needs the model, and a plan with an Answer step runs quoted lines only';
-const BURST = 'QaReN has no Burst step';
-const BURST_CLAIM = /^burst\s*:/i;
 const WAIT_LIMIT_FORM = 'a Wait time limit must be written as Wait for <target> within N s';
 const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default allowance';
 const WAIT_LIMIT_MIN_MS = 1_000;
@@ -235,7 +233,6 @@ const PLAN_REPAIRS: Record<string, string> = {
   [REQUEST_FIXTURE_HEAD]: 'name GET or another method, or leave the method out',
   [FIXTURE_NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; the model gets nothing from a run whose requests are answered from files',
-  [BURST]: 'write one Tap "target" line for each tap',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
   [WITHHELD_FROM_MODEL]:
@@ -604,8 +601,6 @@ function ignoredWords(rest: string, step: Step): string | undefined {
 }
 
 export function parseStep(rest: string): Grammar {
-  // Refused rather than left to the model, which could read the line as one plain tap.
-  if (BURST_CLAIM.test(rest.trim())) return { refuse: BURST };
   const step = parseStepDeclaration(rest);
   if ((!step || 'kind' in step) && conditional(rest, step)) return { refuse: OPTIONAL_STEP };
   if (!step || 'refuse' in step) return step;

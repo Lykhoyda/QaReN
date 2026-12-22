@@ -257,6 +257,10 @@ pub struct AppProcessRecord {
     // to Jev and withholds media and screen text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private_history: bool,
+    // Value-free: the run, or one it continued from, answered app requests from fixture files, which the app may
+    // still hold and print, so a check continuing from it withholds its logs and command output too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered_requests: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -716,6 +720,7 @@ mod tests {
             source: source(),
             inputs: InputRecord::default(),
             private_history: false,
+            answered_requests: false,
         }
     }
 
