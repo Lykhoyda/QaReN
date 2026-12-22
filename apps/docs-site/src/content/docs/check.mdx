@@ -132,9 +132,10 @@ The [run storage contract](https://github.com/Lykhoyda/QaReN/blob/develop/packag
 
 `check` records the commit, the lockfile hash and a fingerprint of the working tree before
 the walk and checks them again after it. A change in between fails the run with
-`CANDIDATE_DRIFTED`, which can never be a pass. If the candidate cannot be read at all, for
-example because its volume dropped out, the run refuses `CANDIDATE_UNAVAILABLE` (exit 4)
-instead: nothing is known to have changed. A changed or untracked file over 256 MiB, such as
+`CANDIDATE_DRIFTED`, which can never be a pass; the failure names the files that changed.
+If the candidate cannot be read at all, for example because its volume dropped out, the run
+refuses `CANDIDATE_UNAVAILABLE` (exit 4) instead: nothing is known to have changed.
+A changed or untracked file over 256 MiB, such as
 a disk image left in the checkout, is compared by size and modification time instead of
 content; QaReN names it before device work so you can move it or add it to `.gitignore`. One
 among the native inputs, such as under the app's `assets/`, is still read in full when a run

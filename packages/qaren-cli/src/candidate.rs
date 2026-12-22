@@ -3,6 +3,8 @@ use crate::failure::{Failure, FailureCode};
 use crate::scenario::Scenario;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,7 +16,39 @@ pub struct Candidate {
     pub git_dirty: bool,
     pub lockfile_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_fingerprint: Option<String>,
+    pub worktree_fingerprint: Option<WorktreeFingerprint>,
+}
+
+// The digest decides whether the checkout changed. The state of each file behind it only lets a failure name
+// what changed, and never leaves the process: beside a file name in a shared run.json, it could be checked
+// against guessed contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WorktreeFingerprint {
+    digest: String,
+    #[serde(skip)]
+    files: BTreeMap<String, u64>,
+}
+
+impl PartialEq for WorktreeFingerprint {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+
+impl WorktreeFingerprint {
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    fn changed_files<'a>(&'a self, now: &'a Self) -> Vec<&'a str> {
+        self.files
+            .keys()
+            .chain(now.files.keys())
+            .filter(|path| self.files.get(*path) != now.files.get(*path))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -84,103 +118,178 @@ const CONTENT_LIMIT: u64 = 256 * 1024 * 1024;
 const UNREAD_ADVICE: &str =
     "move any the app does not use out of the checkout, or add untracked ones to .gitignore";
 
+const NAMED_CHANGES: usize = 5;
+
 fn is_over_content_limit(metadata: &std::fs::Metadata) -> bool {
     metadata.is_file() && metadata.len() > CONTENT_LIMIT
 }
 
-// The changed files the fingerprint does not read, as a phrase for a person. Debug quoting keeps a control
+fn unread_bytes(repo_root: &Path, path: &str) -> Option<u64> {
+    std::fs::symlink_metadata(repo_root.join(path))
+        .ok()
+        .filter(is_over_content_limit)
+        .map(|metadata| metadata.len())
+}
+
+// A changed file for a person to read, with its size when its content is not read. Debug quoting keeps a control
 // character in a file name off the terminal.
+fn file_phrase(path: &str, unread: Option<u64>) -> String {
+    match unread {
+        Some(bytes) => format!(
+            "{path:?} ({:.1} GiB)",
+            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        ),
+        None => format!("{path:?}"),
+    }
+}
+
+// The same inside a failure detail, where a name with the words "private key" would make the redaction withhold
+// the whole detail.
+fn failure_file_phrase(path: &str, unread: Option<u64>) -> String {
+    if crate::redact::names_private_key(path) {
+        return "a file whose name is withheld".to_string();
+    }
+    file_phrase(path, unread)
+}
+
+// The changed files the fingerprint does not read, as a phrase for a person.
 fn unread_files(repo_root: &Path, porcelain: &str) -> Option<String> {
     let mut unread: Vec<(u64, &str)> = parse_porcelain_z(porcelain)?
         .into_iter()
-        .filter_map(|entry| {
-            let metadata = std::fs::symlink_metadata(repo_root.join(entry.path)).ok()?;
-            is_over_content_limit(&metadata).then_some((metadata.len(), entry.path))
-        })
+        .filter_map(|entry| Some((unread_bytes(repo_root, entry.path)?, entry.path)))
         .collect();
     unread.sort_unstable_by(|a, b| b.cmp(a));
     let (bytes, largest) = unread.first()?;
-    let named = format!(
-        "{largest:?} ({:.1} GiB)",
-        *bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-    );
+    let named = file_phrase(largest, Some(*bytes));
     Some(match unread.len() - 1 {
         0 => named,
         more => format!("{named} and {more} more"),
     })
 }
 
-pub fn worktree_fingerprint(repo_root: &Path, porcelain: &str) -> Result<String, String> {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::MetadataExt;
-    let entries = parse_porcelain_z(porcelain).ok_or("invalid git status records")?;
-    let mut hasher = Sha256::new();
-    hasher.update(porcelain.as_bytes());
-    let mut paths: Vec<_> = entries
+// The files behind a drift, as a phrase for its failure detail. Very large ones come first, so the advice about
+// them never stands without a name.
+fn changed_files_phrase(repo_root: &Path, changed: Vec<&str>) -> Option<String> {
+    let mut files: Vec<_> = changed
         .into_iter()
-        .flat_map(PorcelainEntry::paths)
+        .map(|path| (std::cmp::Reverse(unread_bytes(repo_root, path)), path))
         .collect();
-    paths.sort_unstable();
-    paths.dedup();
-    for path in paths {
-        let relative = Path::new(path);
-        if relative
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err("git status path escapes the candidate".into());
-        }
-        let full = repo_root.join(relative);
-        let mut parent = repo_root.to_path_buf();
-        for component in relative.parent().into_iter().flat_map(Path::components) {
-            parent.push(component);
-            if std::fs::symlink_metadata(&parent).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err("git status path has a symlinked parent".into());
-            }
-        }
-        hasher.update((path.len() as u64).to_le_bytes());
-        hasher.update(path.as_bytes());
-        let metadata = match std::fs::symlink_metadata(&full) {
-            Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                hasher.update(b"absent");
-                continue;
-            }
-            Err(_) => return Err("cannot inspect dirty candidate file".into()),
-        };
-        let content = if metadata.file_type().is_symlink() {
-            hasher.update(b"symlink");
-            std::fs::read_link(&full)
-                .map_err(|_| "cannot read candidate symlink")?
-                .as_os_str()
-                .as_bytes()
-                .to_vec()
-        } else if is_over_content_limit(&metadata) {
-            hasher.update(b"unread");
-            // The status-change time stays out: tagging or syncing a file moves it without touching the
-            // content, which would be false drift.
-            format!(
-                "{} {}.{}",
-                metadata.len(),
-                metadata.mtime(),
-                metadata.mtime_nsec()
-            )
-            .into_bytes()
-        } else if metadata.is_file() {
-            hasher.update(b"file");
-            std::fs::read(&full).map_err(|_| "cannot read dirty candidate file")?
-        } else {
-            return Err("git status entry is not a candidate file".into());
-        };
-        hasher.update((content.len() as u64).to_le_bytes());
-        hasher.update(&content);
-        use std::os::unix::fs::PermissionsExt;
-        hasher.update((metadata.permissions().mode() & 0o111).to_le_bytes());
+    files.sort_unstable();
+    files.dedup();
+    let (std::cmp::Reverse(largest), _) = files.first()?;
+    let mut phrase = files
+        .iter()
+        .take(NAMED_CHANGES)
+        .map(|(std::cmp::Reverse(unread), path)| failure_file_phrase(path, *unread))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > NAMED_CHANGES {
+        phrase.push_str(&format!(" and {} more", files.len() - NAMED_CHANGES));
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    if largest.is_some() {
+        phrase.push_str(&format!(
+            " (very large files are compared by size and modification time: {UNREAD_ADVICE})"
+        ));
+    }
+    Some(phrase)
 }
 
-#[derive(Clone, Copy)]
+struct FileState {
+    kind: &'static [u8],
+    content: Vec<u8>,
+    executable: u32,
+}
+
+// None is a file that is no longer there.
+fn file_state(repo_root: &Path, path: &str) -> Result<Option<FileState>, &'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let relative = Path::new(path);
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("git status path escapes the candidate");
+    }
+    let full = repo_root.join(relative);
+    let mut parent = repo_root.to_path_buf();
+    for component in relative.parent().into_iter().flat_map(Path::components) {
+        parent.push(component);
+        if std::fs::symlink_metadata(&parent).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("git status path has a symlinked parent");
+        }
+    }
+    let metadata = match std::fs::symlink_metadata(&full) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("cannot inspect dirty candidate file"),
+    };
+    let (kind, content): (&[u8], _) = if metadata.file_type().is_symlink() {
+        let target = std::fs::read_link(&full).map_err(|_| "cannot read candidate symlink")?;
+        (b"symlink", target.as_os_str().as_bytes().to_vec())
+    } else if is_over_content_limit(&metadata) {
+        // The status-change time stays out: tagging or syncing a file moves it without touching the
+        // content, which would be false drift.
+        let seen = format!(
+            "{} {}.{}",
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec()
+        );
+        (b"unread", seen.into_bytes())
+    } else if metadata.is_file() {
+        let content = std::fs::read(&full).map_err(|_| "cannot read dirty candidate file")?;
+        (b"file", content)
+    } else {
+        return Err("git status entry is not a candidate file");
+    };
+    Ok(Some(FileState {
+        kind,
+        content,
+        executable: metadata.permissions().mode() & 0o111,
+    }))
+}
+
+pub fn worktree_fingerprint(
+    repo_root: &Path,
+    porcelain: &str,
+) -> Result<WorktreeFingerprint, String> {
+    let entries = parse_porcelain_z(porcelain).ok_or("invalid git status records")?;
+    let mut digest = Sha256::new();
+    digest.update(porcelain.as_bytes());
+    // Each file's state starts from its whole status entry: staging it or pairing a rename differently moves the
+    // digest too.
+    let mut states: BTreeMap<&str, DefaultHasher> = BTreeMap::new();
+    for entry in entries {
+        for path in entry.paths() {
+            entry.hash(states.entry(path).or_default());
+        }
+    }
+    let mut files = BTreeMap::new();
+    for (path, mut state) in states {
+        let file = file_state(repo_root, path)
+            .map_err(|why| format!("{why}: {}", failure_file_phrase(path, None)))?;
+        digest.update((path.len() as u64).to_le_bytes());
+        digest.update(path.as_bytes());
+        match file {
+            None => digest.update(b"absent"),
+            Some(file) => {
+                digest.update(file.kind);
+                digest.update((file.content.len() as u64).to_le_bytes());
+                digest.update(&file.content);
+                digest.update(file.executable.to_le_bytes());
+                (file.kind, file.content, file.executable).hash(&mut state);
+            }
+        }
+        files.insert(path.to_string(), state.finish());
+    }
+    Ok(WorktreeFingerprint {
+        digest: format!("{:x}", digest.finalize()),
+        files,
+    })
+}
+
+#[derive(Clone, Copy, Hash)]
 struct PorcelainEntry<'a> {
     status: &'a str,
     path: &'a str,
@@ -691,25 +800,42 @@ fn verify_unchanged_inner(
     };
     let dirty_now = !project_state.trim().is_empty();
     if dirty_now != recorded.git_dirty {
+        // One side is clean, so every file the other side lists is a change.
+        let changed = match &recorded.worktree_fingerprint {
+            _ if dirty_now => parse_porcelain_z(&project_state)
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(PorcelainEntry::paths)
+                .collect(),
+            Some(before) => before.files.keys().map(String::as_str).collect(),
+            None => Vec::new(),
+        };
+        let changed = changed_files_phrase(&recorded.repo_root, changed)
+            .map(|files| format!("{files}; "))
+            .unwrap_or_default();
         return Err(Drifted(format!(
-            "worktree cleanliness changed: recorded dirty={}, now dirty={dirty_now}",
+            "worktree cleanliness changed: {changed}recorded dirty={}, now dirty={dirty_now}",
             recorded.git_dirty
         )));
     }
-    let fingerprint_now =
-        worktree_fingerprint(&recorded.repo_root, &project_state).map_err(Drifted)?;
-    if let Some(fp) = recorded.worktree_fingerprint.as_deref() {
-        if fp != fingerprint_now {
-            let unread = unread_files(&recorded.repo_root, &project_state)
-                .map(|files| {
-                    format!(
-                        "; very large files are compared by size and modification time: {files}; {UNREAD_ADVICE}"
-                    )
-                })
-                .unwrap_or_default();
-            return Err(Drifted(format!(
-                "worktree contents changed: recorded fingerprint {fp}, now {fingerprint_now}{unread}"
-            )));
+    let now = worktree_fingerprint(&recorded.repo_root, &project_state).map_err(Drifted)?;
+    if let Some(before) = &recorded.worktree_fingerprint {
+        if before != &now {
+            let digests = format!("recorded fingerprint {}, now {}", before.digest, now.digest);
+            // A dirty candidate without files was read back from a run record.
+            let changed = if before.files.is_empty() {
+                Vec::new()
+            } else {
+                before.changed_files(&now)
+            };
+            return Err(Drifted(
+                match changed_files_phrase(&recorded.repo_root, changed) {
+                    Some(files) => format!("worktree contents changed: {files}; {digests}"),
+                    None => format!(
+                        "worktree contents changed: {digests}; the run record does not hold which file changed"
+                    ),
+                },
+            ));
         }
     }
     let lockfile_now = lockfile_sha256(&recorded.project_root).map_err(Unreadable)?;
