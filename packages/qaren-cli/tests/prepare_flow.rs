@@ -528,22 +528,28 @@ fn ios_prepare_repeats_a_lane_command_that_hit_its_limit() {
 // The same first run with a simulator that never answers: the run still refuses, in bounded time and by the setting's name.
 #[test]
 fn ios_prepare_stops_repeating_an_unanswered_lane_command_and_names_its_settings() {
+    let read = "simctl-lane-read";
     let write = "simctl-lane-defaults";
-    let shared_budget_ends_first = vec![
-        20_000, 20_000, 20_000, 20_000, 20_000, 20_000, 20_000, 10_000,
-    ];
-    for (label, build_seconds, hangs, named) in [
-        (write, 2400, vec![20_000; 9], "could not set AppleLanguages:"),
+    // Each case: the commands that hang, all settings commands sent, and what the refusal names.
+    for (build_seconds, hangs, sent, named) in [
+        // Two tries of the first read and seven of the first write: together they use up the nine.
         (
-            write,
+            2400,
+            [vec![(read, 20_000); 2], vec![(write, 20_000); 7]].concat(),
+            11,
+            "could not set AppleLanguages:",
+        ),
+        // The build budget ends before the nine do.
+        (
             150,
-            shared_budget_ends_first,
+            [vec![(write, 20_000); 7], vec![(write, 10_000)]].concat(),
+            10,
             "could not set AppleLanguages:",
         ),
         (
-            "simctl-lane-read",
             2400,
-            vec![20_000; 9],
+            vec![(read, 20_000); 9],
+            9,
             "could not read AppleLanguages, AppleLocale, AppleKeyboards,",
         ),
     ] {
@@ -559,7 +565,10 @@ fn ios_prepare_stops_repeating_an_unanswered_lane_command_and_names_its_settings
         mock.lane = common::Lane::Fresh;
         script_ios_prepare_before_devmenu(&mut mock, &repo);
         common::script_ios_metro_cleanup(&mut mock);
-        mock.timeouts = hangs.iter().map(|&ms| (label.to_string(), ms)).collect();
+        mock.timeouts = hangs
+            .iter()
+            .map(|&(label, ms)| (label.to_string(), ms))
+            .collect();
 
         let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
 
@@ -575,7 +584,7 @@ fn ios_prepare_stops_repeating_an_unanswered_lane_command_and_names_its_settings
         assert!(detail.contains(named), "{detail}");
         assert!(mock.timeouts.is_empty());
         let count = |label: &str| mock.calls.iter().filter(|c| c.label == label).count();
-        assert_eq!(count(label), hangs.len());
+        assert_eq!(count(read) + count(write), sent);
         assert_eq!(count("simctl-launch"), 0);
         assert!(receipt.lane.is_none());
         assert_eq!(mock.remaining(), 0);
