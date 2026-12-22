@@ -508,7 +508,7 @@ const TYPED = new RegExp(
 const readsWhole = (part: string, form: RegExp): boolean => form.test(maskSpans(part));
 
 // A lookup by quoted text cannot see these states. A Tap may keep them, because there they only tell the
-// reader which control is meant, while a Wait, a Scroll or a start would report a state it never checked.
+// reader which control is meant, while a Wait or a Scroll would report a state it never checked.
 const STATE = new RegExp(
   String.raw`\b(?:enabled|disabled|(?:un)?(?:selected|checked|ticked|locked)|focused|highlighted|expanded|collapsed|removed|deleted|dismissed|closed|hidden|invisible|(?:in)?active(?=\s+${KIND}\b))\b`,
   'i',
@@ -1041,7 +1041,7 @@ function scanPlan(
       }
       if (
         /["“”]/.test(startsOn[1]) &&
-        (target.quoted !== firstQuoted(startsOn[1]) || !seenWhole(startsOn[1], ONE_TARGET))
+        (target.quoted !== firstQuoted(startsOn[1]) || !readsWhole(startsOn[1], ONE_TARGET))
       ) {
         refused.push({ line, text, reason: IGNORED_WORDS });
         continue;

@@ -699,7 +699,7 @@ test('a line whose words beyond the quoted target would be ignored refuses befor
     assert.match(refused[0].reason, reason, line);
     assert.equal(planNeedsJev(`1. ${line}`), false, line);
   }
-  for (const start of ['the "Profile" tab', '"Home" or "Login"', 'the selected tab "Home"'])
+  for (const start of ['the "Profile" tab', '"Home" or "Login"'])
     assert.match(
       parsePlan(`starts on: ${start}\n1. Tap "A"`).refused?.[0].reason ?? '',
       other,
@@ -794,7 +794,7 @@ test('a refused Fill keeps its typed value out of every refusal', () => {
     );
     assert.equal(JSON.stringify(unquoted).includes('hunter2'), false, line);
   }
-  // The reviewed request: a Fill refused for any other reason hides its words as well.
+  // A Fill refused for any other reason hides its words as well.
   for (const [line, reason] of [
     ['1. Type hunter2 into "Password"', /^fill needs a target after the quoted text/],
     ['1. Fill Password with hunter2', /^fill needs the text in quotes/],

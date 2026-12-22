@@ -3762,8 +3762,6 @@ goes after the quote, or before a kind such as button or field, as in
 quote, as in `Tap the subscription "Monthly"`, it refuses. A line whose target is not in
 quotes goes to Jev with all its words.
 
-A refused Fill shows only its verb, as in `Fill •••`, because the value may stand without quotes.
-
 #### Absence checks
 
 `✓ "Promo card" is not on screen` (or `… is not visible`) passes only when the
