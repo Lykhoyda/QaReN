@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 const TESTS = [
   'every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends',
   'metro_stays_in_its_group_after_the_qaren_that_started_it_has_exited',
+  'a_killed_qaren_leaves_no_install_and_no_metro_it_did_not_record',
   'a_command_that_uses_the_private_terminal_neither_hangs_nor_leaves_what_it_prints',
   'what_a_finished_command_leaves_running_is_ended_or_named',
   'a_worker_outside_the_group_of_a_stopped_command_is_named',

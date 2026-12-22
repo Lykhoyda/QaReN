@@ -32,6 +32,9 @@ pub struct CmdSpec {
     // The child gets a private terminal (see exec/terminal.rs). Set for pnpm by `new`.
     #[serde(skip)]
     pub(crate) private_terminal: bool,
+    // The spawn_group child runs nothing until `start_held`, and ends unstarted if this process is gone before that.
+    #[serde(skip)]
+    pub(crate) held: bool,
     pub label: String,
     pub program: String,
     pub args: Vec<String>,
@@ -54,6 +57,7 @@ impl CmdSpec {
             recording_started: None,
             keep_open: None,
             private_terminal: program == "pnpm",
+            held: false,
             label: label.to_string(),
             program: program.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -78,6 +82,12 @@ impl CmdSpec {
     // For a command that reaches pnpm through another program.
     pub(crate) fn private_terminal(mut self) -> Self {
         self.private_terminal = true;
+        self
+    }
+
+    // For a server that outlives this process: the caller saves its group, then calls `start_held`.
+    pub fn held(mut self) -> Self {
+        self.held = true;
         self
     }
 
@@ -118,6 +128,31 @@ impl CmdSpec {
         parts.extend(self.args.iter().cloned());
         parts.join(" ")
     }
+}
+
+// What a shell reads before it lets its command run. The end of its input means that qaren is gone: nothing runs.
+pub(crate) const START_GATE: &str = "IFS= read -r start && [ \"$start\" = start ] || exit 4; exec";
+pub(crate) const START: &[u8] = b"start\n";
+
+// The input stays open as long as this process lives, so its end tells the guard that qaren is gone, also by SIGKILL.
+// The guard is in the command's own group: that number cannot belong to another group while the guard lives, so
+// `kill 0` needs no other proof. It ignores the hangup and its signals, which reach the group at that same moment.
+// The second subshell leaves the command no child that it did not start.
+const GUARD: &str = r#"exec 3<&0 </dev/null
+( ( trap "" HUP INT TERM; read -r _ <&3; kill -KILL 0 ) >/dev/null 2>&1 & )
+exec 3<&-; exec "$@""#;
+
+fn behind_shell(script: &str, spec: &CmdSpec) -> Command {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", script, "qaren", &spec.program])
+        .args(&spec.args);
+    cmd
+}
+
+fn direct(spec: &CmdSpec) -> Command {
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args);
+    cmd
 }
 
 #[derive(Debug, Clone, Default)]
@@ -370,6 +405,10 @@ pub trait Runner {
         spec: &CmdSpec,
         log_path: &Path,
     ) -> std::io::Result<Spawned>;
+    // Lets a `held` spawn_group child run. Err means that it is gone, or that this runner holds no such child.
+    fn start_held(&mut self, _pid: i32) -> std::io::Result<()> {
+        Err(std::io::Error::other("this runner holds no command"))
+    }
     // Err proves the command child was not spawned; post-spawn failures must retain its handle.
     fn spawn_piped_unchecked(
         &mut self,
@@ -509,6 +548,9 @@ impl Runner for DeadlineRunner<'_> {
         })?;
         self.inner.spawn_group_unchecked(&spec, log)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
+    }
     fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
         let spec = self.capped(spec).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::TimedOut, "build window expired")
@@ -590,6 +632,9 @@ impl Runner for CleanupRunner<'_> {
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.0.spawn_group_unchecked(spec, log)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.0.start_held(pid)
     }
     fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
         self.0.spawn_piped_unchecked(spec, log)
@@ -678,6 +723,8 @@ pub struct RealRunner {
     children: std::collections::HashMap<i32, (std::process::Child, String, Instant)>,
     // The children among them that lead a session on a private terminal.
     sessions: Vec<i32>,
+    // The gates of the children that wait for `start_held`.
+    held: std::collections::HashMap<i32, std::process::ChildStdin>,
     left: AllLeft,
 }
 
@@ -695,6 +742,7 @@ impl RealRunner {
             caller: None,
             children: std::collections::HashMap::new(),
             sessions: Vec::new(),
+            held: std::collections::HashMap::new(),
             left: AllLeft::default(),
         }
     }
@@ -821,9 +869,13 @@ impl Runner for RealRunner {
                 spec.recording_started.as_deref(),
                 terminal.as_ref(),
             )?;
-            let mut cmd = Command::new(&spec.program);
-            cmd.args(&spec.args)
-                .stdin(Stdio::null())
+            let (mut cmd, stdin) = if spec.held {
+                let gate = format!("{START_GATE} \"$@\" </dev/null");
+                (behind_shell(&gate, spec), Stdio::piped())
+            } else {
+                (direct(spec), Stdio::null())
+            };
+            cmd.stdin(stdin)
                 .stdout(Stdio::from(OwnedFd::from(output)))
                 .stderr(Stdio::from(OwnedFd::from(error)));
             if let Some(dir) = &spec.cwd {
@@ -839,8 +891,11 @@ impl Runner for RealRunner {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             }
             crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
-            let child = spawn_leader(&mut cmd, terminal.as_ref())?;
+            let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let pid = child.id() as i32;
+            if let Some(gate) = child.stdin.take() {
+                self.held.insert(pid, gate);
+            }
             self.logs.push(drain);
             self.children
                 .insert(pid, (child, spec.label.clone(), started));
@@ -859,6 +914,12 @@ impl Runner for RealRunner {
             );
         }
         result
+    }
+
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        let gate = self.held.remove(&pid);
+        gate.ok_or_else(|| std::io::Error::other("no such held command"))?
+            .write_all(START)
     }
 
     fn private_terminal(&mut self) -> Result<(), String> {
@@ -1198,7 +1259,9 @@ pub(crate) fn run_captured(
     if input.is_some_and(|bytes| bytes.len() > MAX_CAPTURE_BYTES) {
         return Err(std::io::Error::other("command input exceeded 16 MiB"));
     }
-    let (mut stdin, child_stdin) = if input.is_some() {
+    // Every pnpm command except one that reads input: pnpm 11 and later may install before an `exec` too.
+    let guarded = spec.private_terminal && input.is_none_or(<[u8]>::is_empty);
+    let (mut stdin, child_stdin) = if input.is_some() || guarded {
         let (writer, reader) = UnixStream::pair()?;
         writer.set_nonblocking(true)?;
         (Some(writer), Stdio::from(OwnedFd::from(reader)))
@@ -1214,9 +1277,12 @@ pub(crate) fn run_captured(
     let (mut stderr, err) = UnixStream::pair()?;
     stdout.set_nonblocking(true)?;
     stderr.set_nonblocking(true)?;
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .stdin(child_stdin)
+    let mut cmd = if guarded {
+        behind_shell(GUARD, spec)
+    } else {
+        direct(spec)
+    };
+    cmd.stdin(child_stdin)
         .stdout(Stdio::from(OwnedFd::from(out)))
         .stderr(Stdio::from(OwnedFd::from(err)));
     if let Some(dir) = &spec.cwd {
@@ -1269,7 +1335,8 @@ pub(crate) fn run_captured(
                     Err(e) => return Err(e),
                 }
             }
-            if written == input.len() {
+            // The guard's stays open until this function returns.
+            if written == input.len() && !guarded {
                 stdin = None;
             }
         }
@@ -1502,6 +1569,8 @@ pub struct MockRunner {
     pub environment: std::collections::BTreeMap<String, String>,
     pub calls: Vec<CmdSpec>,
     pub spawned_logs: Vec<PathBuf>,
+    // Pids of `held` spawns that were not let run yet.
+    pub held: Vec<i32>,
     // Everything written to each piped child's stdin, in spawn order.
     pub piped_stdin: Vec<Arc<Mutex<Vec<u8>>>>,
     pub piped_killed: Vec<Arc<Mutex<bool>>>,
@@ -1555,6 +1624,7 @@ impl MockRunner {
             environment: Default::default(),
             calls: Vec::new(),
             spawned_logs: Vec::new(),
+            held: Vec::new(),
             piped_stdin: Vec::new(),
             piped_killed: Vec::new(),
             piped_terminated: Vec::new(),
@@ -1898,6 +1968,9 @@ impl Runner for MockRunner {
                         }
                     }
                 }
+                if let (true, Ok(spawned)) = (spec.held, &result) {
+                    self.held.push(spawned.pid);
+                }
                 result
             }
             _ => panic!(
@@ -1905,6 +1978,14 @@ impl Runner for MockRunner {
                 spec.rendered()
             ),
         }
+    }
+
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        let Some(at) = self.held.iter().position(|held| *held == pid) else {
+            return Err(std::io::Error::other("no such held command"));
+        };
+        self.held.remove(at);
+        Ok(())
     }
 
     fn sleep(&mut self, duration: Duration) {

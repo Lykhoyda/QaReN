@@ -3766,6 +3766,7 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
             "metro.log"
         });
     ensure_running(ctx.runner, "build")?;
+    let spec = spec.held();
     let spawned = ctx.runner.spawn_group(&spec, &metro_log).map_err(|e| {
         Failure::new(
             "build",
@@ -3780,7 +3781,8 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
             "restarted-all-interfaces".into(),
         ));
     }
-    let identity = capture_pid_identity(ctx.runner, spawned.pid);
+    let pid = spawned.pid;
+    let identity = capture_pid_identity(ctx.runner, pid);
     ctx.record.resources.metro = Some(MetroResource {
         port,
         endpoint: format!("http://127.0.0.1:{port}"),
@@ -3790,7 +3792,8 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
     });
     ctx.record.phase = Phase::Building;
     ctx.save()?;
-    if identity.is_none() {
+    // Only now: a Metro that ran before the save would outlive a killed qaren with no record to name it.
+    if identity.is_none() || ctx.runner.start_held(pid).is_err() {
         return Err(Failure::new(
             "build",
             FailureCode::BuildFailed,
@@ -6331,18 +6334,14 @@ fn note_build_policy(ctx: &mut Ctx, label: &str, jobs: &str) {
 // The build waits for `start` on stdin, which comes once its process and group are recorded.
 pub fn gated_build(spec: &CmdSpec, niced: bool) -> CmdSpec {
     // nice execs the build, so the recorded process and group stay the build's own.
-    let exec = if niced {
-        "exec nice -n 10 \"$@\" >&2"
-    } else {
-        "exec \"$@\" >&2"
-    };
+    let nice = if niced { "nice -n 10 " } else { "" };
     let mut gated = spec.clone();
     gated.program = "/bin/bash".into();
     gated.args = vec![
         "--noprofile".into(),
         "--norc".into(),
         "-c".into(),
-        format!("IFS= read -r start && [ \"$start\" = start ] || exit 4; {exec}"),
+        format!("{} {nice}\"$@\" >&2", crate::exec::START_GATE),
         "qaren-build".into(),
         spec.program.clone(),
     ];
@@ -6436,7 +6435,7 @@ fn run_finite_build_command(
         && ctx.runner.cancellation().is_none()
         && child
             .stdin
-            .write_all(b"start\n")
+            .write_all(crate::exec::START)
             .and_then(|_| child.stdin.flush())
             .is_ok();
     drop(child.stdin);
@@ -7217,6 +7216,7 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
         }
         return Err(failure);
     }
+    let spec = spec.held();
     let spawned = match ctx.runner.spawn_group(&spec, &build_log) {
         Ok(spawned) => spawned,
         Err(error) => {
@@ -7242,7 +7242,8 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
         .as_mut()
         .expect("slot claimed")
         .work = BuildSlotWork::Metro { pgid: spawned.pgid };
-    let identity = capture_pid_identity(ctx.runner, spawned.pid);
+    let pid = spawned.pid;
+    let identity = capture_pid_identity(ctx.runner, pid);
     ctx.record.resources.metro = Some(MetroResource {
         port,
         endpoint: format!("http://127.0.0.1:{port}"),
@@ -7276,7 +7277,7 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
             format!("cannot record the native-build-slot group: {detail}"),
         )
     })?;
-    if identity.is_none() {
+    if identity.is_none() || ctx.runner.start_held(pid).is_err() {
         return Err(Failure::new(
             "build",
             FailureCode::BuildFailed,

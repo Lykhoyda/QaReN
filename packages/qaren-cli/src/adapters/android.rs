@@ -51,6 +51,7 @@ fn ssh_base(host: &str, args: &[String], label: &str, timeout_seconds: u64) -> C
         recording_started: None,
         keep_open: None,
         private_terminal: false,
+        held: false,
         label: label.to_string(),
         program: "ssh".to_string(),
         args: full,
@@ -111,6 +112,7 @@ pub fn tunnel_spec(host: &str, adb_port: u16) -> CmdSpec {
         recording_started: None,
         keep_open: None,
         private_terminal: false,
+        held: false,
         label: "ssh-tunnel".to_string(),
         program: "ssh".to_string(),
         args: vec![

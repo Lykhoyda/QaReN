@@ -263,6 +263,7 @@ fn ios_prepare_happy_path_produces_ready_receipt_and_record() {
     script_ios_prepare(&mut mock, &repo, CmdOutput::success(""));
     let receipt = prepare(&mut mock, &prepare_args(&scenario_path, false, None));
     assert_ios_ready(&mock, &repo, receipt);
+    assert!(mock.held.is_empty(), "Metro was never let run");
     let position = |label: &str| mock.calls.iter().position(|c| c.label == label).unwrap();
     // Metro starts only after the build is published and its lock released.
     assert!(position("expo-run-ios") < position("expo-start"));

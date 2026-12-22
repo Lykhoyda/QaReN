@@ -544,7 +544,9 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
                 } else {
                     build_spec(root, "emulator-5554", 5037, 8099, 60, true, None)
                 };
-                let spawned = runner.spawn_group(&app.on_path(spec), &log).unwrap();
+                let spec = app.on_path(spec).held();
+                let spawned = runner.spawn_group(&spec, &log).unwrap();
+                runner.start_held(spawned.pid).unwrap();
                 assert_eq!(app.numbers("who")[0], spawned.pgid, "{route}");
                 assert!(app.progresses(5000), "{route}");
                 if route == "metro" {
@@ -647,10 +649,50 @@ fn metro_stays_in_its_group_after_the_qaren_that_started_it_has_exited() {
 fn caller_that_starts_metro_and_exits() {
     let root = std::path::PathBuf::from(std::env::var_os("QAREN_TEST_APP").unwrap());
     let mut runner = real_runner();
-    let spec = metro(&root).env("PATH", &path_with(&root));
+    let spec = metro(&root).env("PATH", &path_with(&root)).held();
     let spawned = runner.spawn_group(&spec, &root.join("log")).unwrap();
     record_metro(&mut runner, &root, spawned.clone());
+    runner.start_held(spawned.pid).unwrap();
     std::fs::write(root.join("recorded"), spawned.pgid.to_string()).unwrap();
+}
+
+// The ask: a qaren killed with SIGKILL leaves no install running, and no Metro that its run record does not name. The
+// server ignores HUP, as an install script can, so the hangup of the private terminal alone does not end it.
+#[test]
+fn a_killed_qaren_leaves_no_install_and_no_metro_it_did_not_record() {
+    for (route, group_in) in [("install", "who"), ("metro", "spawned")] {
+        let app = Served::new();
+        let mut caller = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "caller_that_is_killed"])
+            .env("QAREN_TEST_APP", app.0.as_os_str())
+            .env("QAREN_TEST_ROUTE", route)
+            .spawn()
+            .unwrap();
+        let group = app.numbers(group_in)[0];
+        let running = live(group);
+        caller.kill().unwrap();
+        caller.wait().unwrap();
+        assert!(!running.is_empty(), "{route}: nothing ran at the kill");
+        assert!(none_live(group), "{route}: {:?}", live(group));
+        assert_eq!(app.0.join("who").exists(), route == "install");
+    }
+}
+
+#[test]
+#[ignore = "the caller half of a_killed_qaren_leaves_no_install_and_no_metro_it_did_not_record"]
+fn caller_that_is_killed() {
+    let root = std::path::PathBuf::from(std::env::var_os("QAREN_TEST_APP").unwrap());
+    let mut runner = real_runner();
+    if std::env::var("QAREN_TEST_ROUTE").unwrap() == "install" {
+        let spec = CmdSpec::new("pnpm-install", "pnpm", &["exec", "expo"], 60).cwd(&root);
+        runner.run(&spec.env("PATH", &path_with(&root)));
+        panic!("the install ended before the kill");
+    }
+    let spec = metro(&root).env("PATH", &path_with(&root)).held();
+    let spawned = runner.spawn_group(&spec, &root.join("log")).unwrap();
+    std::fs::write(root.join("spawned.new"), spawned.pgid.to_string()).unwrap();
+    std::fs::rename(root.join("spawned.new"), root.join("spawned")).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
 }
 
 // Nobody types on the private terminal, and what is printed there is read at once and kept nowhere.
