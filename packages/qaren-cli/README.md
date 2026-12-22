@@ -8047,8 +8047,10 @@ Preparation rechecks provenance before emitting `ready`; `check` and `pr`
 recheck it before and after the walk. Detected drift fails with
 `CANDIDATE_DRIFTED` and cannot return PASS. The detail names the files that
 changed, up to five and then how many more, and repeats the advice about very
-large files only when one of them changed; a moved commit is named instead. The
-run record keeps the one fingerprint, not the files behind it, so
+large files only when one of them changed; a moved commit is named instead. When
+the native inputs changed but no file of the candidate did, such as an
+environment value the app config reads, the detail names the part that changed.
+The run record keeps the one fingerprint, not the files behind it, so
 `qaren complete` names files only when the checkout was clean at the handoff.
 A candidate that cannot be read at
 all (its repository or project root is missing, a Git read fails or times out,

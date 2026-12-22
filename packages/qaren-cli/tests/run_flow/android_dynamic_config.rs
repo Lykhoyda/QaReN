@@ -479,8 +479,16 @@ fn dynamic_android_reused_build_refuses_repeated_evaluation_failure_without_rewr
 }
 
 #[test]
-fn dynamic_android_recheck_names_changed_native_parts() {
-    for part in ["rnfp", "expo"] {
+fn dynamic_android_recheck_names_the_changed_file_or_else_the_native_part() {
+    for (part, changed, expected) in [
+        (
+            "rnfp",
+            " M test-app/app.config.ts\0",
+            r#"worktree contents changed: "test-app/app.config.ts"; "#,
+        ),
+        // The config reads the environment, so it can change with no file.
+        ("expo", "", "native inputs changed during preparation: expo"),
+    ] {
         let (repo, app) = dynamic_app();
         let req = android_request(&repo, &app);
         let mut mock = android_mock();
@@ -501,6 +509,7 @@ fn dynamic_android_recheck_names_changed_native_parts() {
                 STABLE
             },
         );
+        script_changed_candidate_recheck(&mut mock, changed);
         script_failed_ready_teardown(&mut mock);
         let receipt = run(&mut mock, &req);
         let failure = receipt
@@ -508,8 +517,7 @@ fn dynamic_android_recheck_names_changed_native_parts() {
             .as_ref()
             .expect("changed native inputs must fail");
         assert_eq!(failure.code, FailureCode::CandidateDrifted);
-        assert!(failure.detail.contains("native inputs changed"));
-        assert!(failure.detail.contains(part), "{}", failure.detail);
+        assert!(failure.detail.contains(expected), "{}", failure.detail);
         assert_eq!(mock.remaining(), 0);
         // The build that was stored before the change keeps the inputs it was made from.
         assert_eq!(
@@ -532,6 +540,7 @@ fn dynamic_android_config_changed_during_the_build_is_neither_stored_nor_install
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
     script_android_finite_build(&mut mock, GRADLE, 5001, 0);
     script_fingerprint(&mut mock, Evaluation::Hashes("cccc", "bbbb"));
+    script_candidate_recheck(&mut mock);
 
     let receipt = run(&mut mock, &req);
 
@@ -565,6 +574,7 @@ fn android_manifest_drift_during_preparation_still_refuses() {
             std::fs::write(&path, r#"{"expo":{"name":"changed"}}"#).unwrap();
         }
     }));
+    script_changed_candidate_recheck(&mut mock, " M test-app/app.json\0");
     script_failed_ready_teardown(&mut mock);
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.failure.unwrap().code, FailureCode::CandidateDrifted);

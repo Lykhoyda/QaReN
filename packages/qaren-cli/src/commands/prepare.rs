@@ -5534,10 +5534,7 @@ pub(crate) fn recheck_fingerprint(
         let planned = ctx.plan_fingerprint.clone().expect("fingerprint planned");
         if !planned.parts.contains_key("expo") {
             if fp.parts.get("rnfp") != planned.parts.get("rnfp") {
-                return Err(candidate_drift(
-                    &ctx.record.run_id,
-                    "native inputs changed during preparation: rnfp".into(),
-                ));
+                return Err(native_input_drift(ctx, "rnfp"));
             }
             // Late evaluation cannot attest the build that already ran.
             return Ok(planned);
@@ -5569,24 +5566,13 @@ pub(crate) fn recheck_fingerprint(
                 .filter(|part| planned.parts.get(*part) != fp.parts.get(*part))
                 .map(String::as_str)
                 .collect::<Vec<_>>();
-            return Err(candidate_drift(
-                &ctx.record.run_id,
-                format!(
-                    "native inputs changed during preparation: {}",
-                    changed.join(", ")
-                ),
-            ));
+            return Err(native_input_drift(ctx, &changed.join(", ")));
         }
         return Ok(fp);
     }
     if fp.value != plan.fingerprint {
-        return Err(candidate_drift(
-            &ctx.record.run_id,
-            format!(
-                "native inputs changed during preparation: planned fingerprint {}, now {}",
-                plan.fingerprint, fp.value
-            ),
-        ));
+        let moved = format!("planned fingerprint {}, now {}", plan.fingerprint, fp.value);
+        return Err(native_input_drift(ctx, &moved));
     }
     Ok(fp)
 }
@@ -5990,6 +5976,18 @@ fn recheck_candidate(ctx: &mut Ctx) -> Result<(), Failure> {
             }
         }
     })
+}
+
+// The candidate names the file that changed. What moved in the native inputs stands in for a change it does not
+// hold, such as a Git-ignored file or the app config's environment.
+fn native_input_drift(ctx: &mut Ctx, moved: &str) -> Failure {
+    match recheck_candidate(ctx) {
+        Err(drift) if drift.code == FailureCode::CandidateDrifted => drift,
+        _ => candidate_drift(
+            &ctx.record.run_id,
+            format!("native inputs changed during preparation: {moved}"),
+        ),
+    }
 }
 
 fn candidate_drift(run_id: &str, detail: String) -> Failure {
