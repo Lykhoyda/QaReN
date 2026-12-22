@@ -86,6 +86,20 @@ pub fn temp_dir(prefix: &str) -> TempRepo {
     TempRepo(dir)
 }
 
+// Each case is a whole run with child processes of its own, so only a few go at a time.
+pub fn each<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while let Some(case) = cases.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    check(case);
+                }
+            });
+        }
+    });
+}
+
 // Renames `from` to `to` now and back again when the returned value drops, so a panic while the
 // path is away leaves no stray sibling of an owned folder.
 pub struct RenamedAway {
@@ -371,6 +385,7 @@ pub fn base_record(
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
     }
 }
@@ -749,8 +764,44 @@ pub struct IosBuildRunner {
     pub hardware_keyboard_read: Option<CmdOutput>,
     // The run is cancelled once this file exists, such as the final report.
     pub cancel_once_exists: Option<PathBuf>,
+    // The built core answers the preflights and runs the walk, on an app its walk fixture plays.
+    pub built_core: Option<BuiltCore>,
+    pub no_random_source: bool,
     // The build lock the last native build ran under, checked again when Metro starts.
     build_lock_dir: Option<PathBuf>,
+}
+
+pub struct BuiltCore {
+    runner: qaren::exec::RealRunner,
+    // What the played app does: a `Script` of qaren-core's mock-walk-fixture.ts, or null for a walk
+    // the test scripts itself.
+    script: serde_json::Value,
+}
+
+const WALK_FIXTURE: &str = "test/unit/qa/mock-walk-fixture.ts";
+
+impl BuiltCore {
+    pub fn playing(script: serde_json::Value) -> Self {
+        Self {
+            runner: qaren::exec::RealRunner::with_log_executable(PathBuf::from(env!(
+                "CARGO_BIN_EXE_qaren"
+            ))),
+            script,
+        }
+    }
+
+    fn spec(&self, asked: &qaren::exec::CmdSpec, entry: &str) -> qaren::exec::CmdSpec {
+        let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+        let mut spec = asked.clone();
+        spec.program = "node".into();
+        for arg in &mut spec.args {
+            if arg.ends_with("/qa/walk.js") {
+                *arg = core.join(entry).to_string_lossy().into_owned();
+            }
+        }
+        spec.env.push(("QAREN_MOCK_FIXTURE".into(), self.script.to_string()));
+        spec
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -948,6 +999,9 @@ impl qaren::exec::Runner for IosBuildRunner {
     fn left_running(&mut self) -> Option<String> {
         self.inner.left_running()
     }
+    fn random_source(&self) -> &Path {
+        Path::new(if self.no_random_source { "/nonexistent" } else { "/dev/urandom" })
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
@@ -1075,6 +1129,13 @@ impl qaren::exec::Runner for IosBuildRunner {
                 std::os::unix::fs::symlink(&outside, &source).unwrap();
             }
         }
+        if let Some(core) = self.built_core.as_mut().filter(|_| spec.label == "plan-preflight") {
+            self.inner.calls.push(spec.clone());
+            // Only the fixture has a model to answer a plan's phrases.
+            let judged = core.script.get("screens").is_some();
+            let spec = core.spec(spec, if judged { WALK_FIXTURE } else { "dist/qa/walk.js" });
+            return core.runner.execute_private(&spec, input, interruptible);
+        }
         self.inner.execute_private(spec, input, interruptible)
     }
     fn spawn_group_unchecked(
@@ -1137,6 +1198,13 @@ impl qaren::exec::Runner for IosBuildRunner {
     ) -> std::io::Result<qaren::exec::PipedChild> {
         if let Some(observe) = self.observe.as_mut() {
             observe(spec);
+        }
+        let played = |core: &&mut BuiltCore| spec.label == "core-walk" && !core.script.is_null();
+        if let Some(core) = self.built_core.as_mut().filter(played) {
+            // The scripted child only holds the walk's place among the run's commands.
+            drop(self.inner.spawn_piped_unchecked(spec, log)?);
+            let spec = core.spec(spec, WALK_FIXTURE);
+            return core.runner.spawn_piped_unchecked(&spec, log);
         }
         if let Some(fault) = self
             .build_spawn_fault

@@ -22,6 +22,8 @@ import {
   type AppAlertFacts,
 } from './app-alert.js';
 import type { AndroidFailureFront } from './android-front.js';
+import { isMockWalk, mockWorldLost } from '../domain/mock-world.js';
+import { MOCK_SCENARIO_LOST, mockRefusal } from './mock-scenario.js';
 import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
 import {
   DOUBLE_TAP_APP_ALERT_REFUSAL,
@@ -163,6 +165,7 @@ import {
   quotedTapDiagnostic,
   QUOTED_TAP_UNIQUE_ID,
   decideScreen,
+  questionIds,
   elementSelector,
   centreCovered,
   everyViewMayShow,
@@ -418,6 +421,8 @@ import {
   type LedgerRow,
   type FillMethod,
   type EntryMismatch,
+  type MockStart,
+  type RefusalCause,
   type Selector,
   type StepStart,
   REACT_GAPS,
@@ -641,7 +646,8 @@ export interface WalkerDeps {
   recoverRunner?(): Promise<RunnerRecovery>;
   now(): number;
   sleep(ms: number): Promise<void>;
-  row(row: LedgerRow): void;
+  // sent: on a mock's plan row, whether its line had sent its own action to the app by then.
+  row(row: LedgerRow, sent?: boolean): void;
   start?(start: StepStart): void;
   cancelled?(): boolean;
   diagnostic?(event: WalkerTimingDiagnostic): void;
@@ -676,7 +682,8 @@ export interface WalkerTimingDiagnostic {
     | 'ACTION_OUTCOME_UNCERTAIN'
     | 'TARGET_MOVED_BEFORE_DISPATCH'
     | 'CENTRE_COVERED'
-    | 'SCREEN_EVIDENCE_INCOMPLETE';
+    | 'SCREEN_EVIDENCE_INCOMPLETE'
+    | 'MOCK_SCENARIO_LOST';
   at: number;
   acquisitionMs: number;
   observationAgeMs: number;
@@ -947,7 +954,7 @@ export interface WalkOutcome {
   block: BlockResult;
   rows: WalkRow[];
   failure?: WalkFailure;
-  refusal?: { code: string; message: string; refusedPlanLine?: number; refusedLineSent?: true };
+  refusal?: RefusalCause & { refusedPlanLine?: number; refusedLineSent?: true };
   pressEvidence?: PressEvidence;
   // Replay only: the line whose stored selector failed before mutation authorization.
   miss?: number;
@@ -965,6 +972,9 @@ export interface WalkOptions {
   singleAttempt?: boolean;
   laterTargets?: readonly RecoveryTarget[];
   nextBlockItem?(): Item | undefined;
+  // A support walk's parent operation, and the parent's own array for the rows it leaves.
+  parent?: number;
+  rows?: WalkRow[];
   // A nested login sends under its parent item's Android front operation and never recovers itself.
   frontOperation?: AndroidFrontOperation;
 }
@@ -1133,6 +1143,8 @@ export interface WalkSequence {
   // read the first stroke was sent against: an absence check proves the draw only when its text
   // was there on that read.
   unverifiedDraw?: { line: number; before?: Screen; proving?: number; notProven?: string };
+  // Ends the plan item being walked with its own refused row, for an error that left the walk.
+  refuseActive?(cause: RefusalCause): WalkOutcome | undefined;
 }
 
 function screenshotLatch(privacy: ObservedPrivacy, deps: WalkerDeps): MediaLatch | undefined {
@@ -1362,6 +1374,10 @@ export function walkBlock(
       return outcome;
     } catch (error) {
       if (error instanceof InputPrivacyRefusal) report('refused');
+      else if (args[6]?.origin === 'plan' && !isAbort(error) && mockWorldLost()) {
+        const outcome = sequence.refuseActive?.(mockRefusal(MOCK_SCENARIO_LOST));
+        if (outcome) return outcome;
+      }
       throw error;
     }
   });
@@ -1441,7 +1457,7 @@ async function walkBlockScoped(
     item.sensitivity === 'non-secret' &&
     !privateValue &&
     (element === undefined || privateInputCause(element) !== 'secure-field');
-  const rows: WalkRow[] = [];
+  const rows: WalkRow[] = opts.rows ?? [];
   const reactGaps = new Map<number, NonNullable<LedgerRow['reactCoverage']>>();
   let reactConnections: NonNullable<LedgerRow['reactConnections']> = [];
   const privateFills: number[] = [];
@@ -1480,19 +1496,16 @@ async function walkBlockScoped(
   let pressSelector: Selector | undefined;
   let pressNeedsReadback = false;
   let activeItem: Item | undefined;
-  const refuseItem = (
-    item: Item,
-    cause: { code: string; message: string },
-  ): NonNullable<WalkOutcome['refusal']> => {
-    const { code, message } = cause;
-    if (opts.origin !== 'plan' || activeItem !== item || item.line <= 0) return { code, message };
-    const ownSend =
-      sequence.planItem?.line === item.line && (sequence.stepSends ?? 0) > sequence.planItem.sends;
+  const lineSent = (planLine: number): boolean =>
+    sequence.planItem?.line === planLine && (sequence.stepSends ?? 0) > sequence.planItem.sends;
+  const refuseItem = (item: Item, cause: RefusalCause): NonNullable<WalkOutcome['refusal']> => {
+    const { code, message, remedy } = cause;
+    const refusal = { code, message, ...(remedy && isMockWalk() ? { remedy } : {}) };
+    if (opts.origin !== 'plan' || activeItem !== item || item.line <= 0) return refusal;
     return {
-      code,
-      message,
+      ...refusal,
       refusedPlanLine: item.line,
-      ...(ownSend ? { refusedLineSent: true } : {}),
+      ...(lineSent(item.line) ? { refusedLineSent: true } : {}),
     };
   };
   let postActionTried = false;
@@ -1501,6 +1514,7 @@ async function walkBlockScoped(
   let postActionDevError: LedgerRow['devError'];
   let pressDispatch: PressRecord | undefined;
   let line = 0;
+  let currentAttempt = 1;
   let mutationStarted = false;
   // The sequence's dispatch count when the current item started: a nested recovery walk that sent
   // anything has moved it on, even before this item's own `mutationStarted` is set.
@@ -1637,6 +1651,7 @@ async function walkBlockScoped(
   const assertActive = (): void => {
     cancellationSignal();
     if (deps.cancelled?.()) throw new QaDispatchError('RUN_CANCELLED');
+    if (mockWorldLost()) throw new QaDispatchError(MOCK_SCENARIO_LOST);
   };
   const pause = async (ms: number): Promise<void> => {
     assertActive();
@@ -3415,7 +3430,46 @@ async function walkBlockScoped(
       }
     }
     rows.push(timed);
-    deps.row(valueFree(timed));
+    deps.row(
+      valueFree(timed),
+      opts.origin === 'plan' && isMockWalk() ? lineSent(row.line) : undefined,
+    );
+  };
+  // Ends the item with one failed row that carries only the refusal, not what the item last observed.
+  const refuseLine = (item: Item, refusal: RefusalCause): WalkOutcome => {
+    targetRows.delete(item.line);
+    overlayRows.delete(item.line);
+    groundProofs.delete(item.line);
+    scrollBands.delete(item.line);
+    emit({ ...base(item, currentAttempt), outcome: 'fail', reason: refusal.message });
+    return {
+      block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+      rows,
+      ...(privateFills.length ? { privateFills } : {}),
+      ...(recoveries ? { recoveries } : {}),
+      failure: { step: item.line, seen: refusal.message },
+      refusal: refuseItem(item, refusal),
+    };
+  };
+  if (opts.origin === 'plan')
+    sequence.refuseActive = (cause) => activeItem && refuseLine(activeItem, cause);
+  const refuseRunnerDown = (item: Item): WalkOutcome => {
+    const code = deps.platform === 'android' ? 'RN_ANDROID_RUNNER_DOWN' : 'RN_FAST_RUNNER_DOWN';
+    emit({
+      ...base(item, currentAttempt),
+      block: 'runner-down',
+      text: RUNNER_DOWN,
+      outcome: 'fail',
+      reason: code,
+    });
+    return {
+      block: { key: 'runner-down', outcome: 'fail', source: 'discovered' },
+      rows,
+      ...(privateFills.length ? { privateFills } : {}),
+      ...(recoveries ? { recoveries } : {}),
+      failure: { step: item.line, seen: RUNNER_DOWN },
+      refusal: refuseItem(item, { code, message: RUNNER_DOWN, remedy: 'walk-runner-down' }),
+    };
   };
   const redact = (text: string): string => privacy.redact(text);
   // A stored selector is written to the action file, so it must not carry a protected value.
@@ -5356,6 +5410,42 @@ async function walkBlockScoped(
       '; the control evidence is incomplete or unknown, so nothing was dismissed',
     'not-an-opt-in': '; the screen is not a strict permission opt-in, so nothing was dismissed',
   };
+  // Runs a support walk for the current item. Its rows join this walk's as they were emitted; a mocked
+  // walk also keeps them when the support walk throws, because its lost line is reported after them.
+  const walkSupport = async (
+    support: Block,
+    walking: WalkerDeps,
+    options: WalkOptions,
+  ): Promise<WalkOutcome> => {
+    const own: WalkRow[] = [];
+    let taken = 0;
+    let keep = isMockWalk();
+    try {
+      const nested = await walkBlock(
+        support,
+        {
+          ...walking,
+          screenshot: (name) => {
+            taken += 1;
+            return deps.screenshot(name);
+          },
+        },
+        shots,
+        typed,
+        privacy,
+        sequence,
+        { ...options, origin: 'support', recover: false, parent: operationFor(line), rows: own },
+      );
+      keep = true;
+      return nested;
+    } finally {
+      if (keep) {
+        shots += taken;
+        separateRowOperations(own);
+        rows.push(...own);
+      }
+    }
+  };
   const replayLogin = async (next: Item) => {
     const login = deps.login?.block;
     if (!login) {
@@ -5373,15 +5463,6 @@ async function walkBlockScoped(
     sequence.window = undefined;
     sequence.plannedPress = undefined;
     pressVetoed = undefined;
-    let taken = 0;
-    const counted: WalkerDeps = {
-      ...deps,
-      captureScreen,
-      screenshot: (name) => {
-        taken += 1;
-        return deps.screenshot(name);
-      },
-    };
     // The plan's own unverified draw waits for this item outside the login, and a draw inside the
     // login is proven inside it, so neither can settle or clear the other.
     const planDraw = sequence.unverifiedDraw;
@@ -5393,32 +5474,32 @@ async function walkBlockScoped(
     let loginDraw: WalkSequence['unverifiedDraw'];
     try {
       // Walk mode: a stale stored selector fails the login instead of asking for a re-walk.
-      nested = await walkBlock(login, counted, shots, typed, privacy, sequence, {
-        origin: 'support',
-        recover: false,
-        login: true,
-        nextBlockItem: () => next,
-        ...(frontOp ? { frontOperation: frontOp } : {}),
-      });
+      nested = await walkSupport(
+        login,
+        { ...deps, captureScreen },
+        {
+          login: true,
+          nextBlockItem: () => next,
+          ...(frontOp ? { frontOperation: frontOp } : {}),
+        },
+      );
     } finally {
       loginDraw = drawPending();
       sequence.unverifiedDraw = planDraw;
     }
-    shots += taken;
-    separateRowOperations(nested.rows);
-    rows.push(...nested.rows);
     // A login draw's refusal names the block and its own line, which is not the plan's.
     if (nested.refusal?.code === 'DRAW_NOT_PROVEN' && nested.failure)
       return {
         refuse: {
           code: nested.refusal.code,
           message: `${LOGIN_DRAW_NOT_PROVEN}${nested.failure.step}: ${nested.refusal.message}`,
+          remedy: 'login-draw' as const,
         },
       };
     if (nested.refusal) return { refuse: nested.refusal };
     if (!nested.failure && loginDraw) {
       const message = `${LOGIN_DRAW_NOT_PROVEN}${loginDraw.line}: the block ended before a step of its own proved the unverified draw on this line`;
-      return { refuse: { code: 'DRAW_NOT_PROVEN', message } };
+      return { refuse: { code: 'DRAW_NOT_PROVEN', message, remedy: 'login-draw' as const } };
     }
     if (nested.failure)
       return {
@@ -5837,10 +5918,9 @@ async function walkBlockScoped(
               },
             ],
           };
-          let taken = 0;
           let dispatched = false;
           let observed: Screen | undefined;
-          const nested = await walkBlock(
+          const nested = await walkSupport(
             support,
             {
               ...deps,
@@ -5895,20 +5975,9 @@ async function walkBlockScoped(
                 }
                 return result;
               },
-              screenshot: (name) => {
-                taken += 1;
-                return deps.screenshot(name);
-              },
             },
-            shots,
-            typed,
-            privacy,
-            sequence,
-            { origin: 'support', recover: false, singleAttempt: true },
+            { singleAttempt: true },
           );
-          shots += taken;
-          separateRowOperations(nested.rows);
-          rows.push(...nested.rows);
           if (nested.refusal) return { refuse: nested.refusal };
           if (nested.failure) return { fail: nested.failure.seen, ...nestedSubreason(nested) };
           const after = (await capture()).screen;
@@ -6549,6 +6618,30 @@ async function walkBlockScoped(
     return finishPress(item, attempt, pressRetryDetail(reason, disposition), reason);
   };
 
+  // The step a phrase check is decided together with: the next one, when it too needs the model.
+  const lookahead = (item: Item): Exclude<Item, { kind: 'check' }> | undefined => {
+    const next = block.items[block.items.indexOf(item) + 1];
+    return item.kind === 'check' &&
+      !item.literal &&
+      next &&
+      next.kind !== 'check' &&
+      stepTarget(next)?.quoted === undefined
+      ? next
+      : undefined;
+  };
+  const mockStart = (item: Item): MockStart => ({
+    origin: opts.origin ?? 'plan',
+    ...(opts.parent !== undefined
+      ? { support: opts.login ? 'login' : 'interruption', parent: opts.parent }
+      : {}),
+    asks: [
+      ...Object.values(
+        item.kind === 'check' ? questionIds(item, lookahead(item)) : questionIds(undefined, item),
+      ),
+      ...(opts.recover !== false && deps.interruptionVeto ? ['interruption'] : []),
+    ],
+  });
+
   items: for (const item of block.items) {
     if (opts.fromLine !== undefined && item.line < opts.fromLine) {
       if (item.kind === 'echo') declareEcho(item.input);
@@ -6688,6 +6781,7 @@ async function walkBlockScoped(
         line: item.line,
         kind: item.kind === 'check' ? 'check' : 'step',
         t: deps.now(),
+        ...(isMockWalk() ? { mock: mockStart(item) } : {}),
       });
       if (item.kind === 'echo') {
         declareEcho(item.input);
@@ -6703,7 +6797,7 @@ async function walkBlockScoped(
             before: Observation;
           }
         | undefined;
-      let currentAttempt = 1;
+      currentAttempt = 1;
       let targetPending = false;
       let terminalWaitMiss = false;
       resolvedBy = item.source === 'jev' && !replay ? 'jev' : 'exact';
@@ -6827,25 +6921,7 @@ async function walkBlockScoped(
                 emit({ ...base(item, 1), outcome: 'retry', reason: RUNNER_RELAUNCHED });
                 continue attempts;
               }
-              if (runner === 'down') {
-                const code =
-                  deps.platform === 'android' ? 'RN_ANDROID_RUNNER_DOWN' : 'RN_FAST_RUNNER_DOWN';
-                emit({
-                  ...base(item, 1),
-                  block: 'runner-down',
-                  text: RUNNER_DOWN,
-                  outcome: 'fail',
-                  reason: code,
-                });
-                return {
-                  block: { key: 'runner-down', outcome: 'fail', source: 'discovered' },
-                  rows,
-                  ...(privateFills.length ? { privateFills } : {}),
-                  ...(recoveries ? { recoveries } : {}),
-                  failure: { step: item.line, seen: RUNNER_DOWN },
-                  refusal: refuseItem(item, { code, message: RUNNER_DOWN }),
-                };
-              }
+              if (runner === 'down') return refuseRunnerDown(item);
               if (runner === 'app-changed') {
                 markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
                 return fieldFailed(processChanged().message);
@@ -6941,11 +7017,7 @@ async function walkBlockScoped(
         if (item.kind === 'check') {
           // This attempt's start: the step's, or the moment recovery started it again.
           const checkStartedAt = deps.now();
-          const next = block.items[block.items.indexOf(item) + 1];
-          const nextStep =
-            !item.literal && next && next.kind !== 'check' && stepTarget(next)?.quoted === undefined
-              ? next
-              : undefined;
+          const nextStep = lookahead(item);
           let before = await capture(nextStep, !item.literal);
           resolvedBy = item.literal ? 'exact' : 'jev';
           let decision: ScreenDecision;
@@ -9083,6 +9155,7 @@ async function walkBlockScoped(
                   refusal: refuseItem(item, {
                     code: DOUBLE_TAP_UNSUPPORTED,
                     message: DOUBLE_TAP_APP_ALERT_REFUSAL,
+                    remedy: 'double-alert',
                   }),
                 };
                 break;
@@ -10139,28 +10212,14 @@ async function walkBlockScoped(
         if (outcome) return outcome;
         continue items;
       } catch (caught) {
-        if (isAbort(caught)) throw caught;
+        if (isAbort(caught) || mockWorldLost()) throw caught;
         if (consumed) {
           // A stop ends a consumed item through cancellation, never through its runner, front or movement handling.
           assertActive();
           if (caught instanceof QaDispatchError && caught.code === 'RUN_CANCELLED') throw caught;
         }
         let error = caught instanceof CaptureDeadline ? new EvidenceExpired(true) : caught;
-        const frontRefusal = (refusal: { code: string; message: string }): WalkOutcome => {
-          targetRows.delete(item.line);
-          overlayRows.delete(item.line);
-          groundProofs.delete(item.line);
-          scrollBands.delete(item.line);
-          emit({ ...base(item, currentAttempt), outcome: 'fail', reason: refusal.message });
-          return {
-            block: { key: block.slug, outcome: 'fail', source: 'discovered' },
-            rows,
-            ...(privateFills.length ? { privateFills } : {}),
-            ...(recoveries ? { recoveries } : {}),
-            failure: { step: item.line, seen: refusal.message },
-            refusal: refuseItem(item, refusal),
-          };
-        };
+        const frontRefusal = (refusal: RefusalCause) => refuseLine(item, refusal);
         const baselineMoved = pixelMoved !== undefined && error === pixelMoved;
         const frontCandidate =
           baselineMoved ||
@@ -10214,6 +10273,7 @@ async function walkBlockScoped(
                   return frontRefusal({
                     code: named.refusal.code,
                     message: `${named.refusal.message}; hold: ${recovery.reason}`,
+                    ...(recovery.reason === 'runner-stale' ? { remedy: 'stale-front' } : {}),
                   });
                 if (recovery.reason === 'runner-stale')
                   return frontRefusal({
@@ -10317,7 +10377,7 @@ async function walkBlockScoped(
             if (recovering) return recovering;
             recoveryIdle = true;
           } catch (recoveryError) {
-            if (isAbort(recoveryError)) throw recoveryError;
+            if (isAbort(recoveryError) || mockWorldLost()) throw recoveryError;
             error =
               recoveryError instanceof NativeSnapshotIncomplete
                 ? withStepReason(recoveryError, first, held, item)
@@ -10639,29 +10699,7 @@ async function walkBlockScoped(
               interruptions.delete(item.line);
             continue attempts;
           }
-          if (runner === 'down') {
-            const code =
-              deps.platform === 'android' ? 'RN_ANDROID_RUNNER_DOWN' : 'RN_FAST_RUNNER_DOWN';
-            emit({
-              block: 'runner-down',
-              line: item.line,
-              text: RUNNER_DOWN,
-              attempt: currentAttempt,
-              kind: item.kind === 'check' ? 'check' : 'step',
-              resolvedBy,
-              t: deps.now(),
-              outcome: 'fail',
-              reason: code,
-            });
-            return {
-              block: { key: 'runner-down', outcome: 'fail', source: 'discovered' },
-              rows,
-              ...(privateFills.length ? { privateFills } : {}),
-              ...(recoveries ? { recoveries } : {}),
-              failure: { step: item.line, seen: RUNNER_DOWN },
-              refusal: refuseItem(item, { code, message: RUNNER_DOWN }),
-            };
-          }
+          if (runner === 'down') return refuseRunnerDown(item);
           if (runner === 'app-changed') {
             markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
             error = processChanged();
@@ -10966,7 +11004,7 @@ function doubleTapRefusal(act: ActResult): { code: string; message: string } | u
 }
 
 // The streamed row channel cannot be retracted, so it carries no text, reason, selector or app identifier.
-function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
+export function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
   const {
     operationId,
     origin,
@@ -11474,7 +11512,8 @@ export async function runPlan(
         }
       }
       if (store) ledger.blocksWritten = written;
-      if (ledger.verdict === 'PASS' && !outcome?.refusal && !deps.cancelled?.())
+      // A saved recipe runs against the real app, so a mocked pass never becomes one.
+      if (ledger.verdict === 'PASS' && !outcome?.refusal && !deps.cancelled?.() && !isMockWalk())
         ledger.recipe = privateFills.length
           ? { unsavable: `line ${Math.min(...privateFills)}: fills a private input` }
           : recipeMarkdown(title, blocks, privacy.privateSet('persisted'), requiredApp);
@@ -11492,6 +11531,7 @@ export async function runPlan(
             ...publication,
             code: refusal.code,
             message: refusal.message,
+            ...(refusal.remedy ? { remedy: refusal.remedy } : {}),
             ...(outcome?.pressEvidence ? { pressEvidence: outcome.pressEvidence } : {}),
             ...(refusal.refusedPlanLine === publication.failure?.step &&
             refusal.refusedPlanLine !== undefined

@@ -1,3 +1,4 @@
+import { mockWorldLost } from './mock-world.js';
 import type { ToolErrorCode } from '../types.js';
 import type { AndroidFrontOperation, AndroidSendDisposition } from './android-front-operation.js';
 
@@ -6,7 +7,8 @@ export type QaDispatchRefusal =
   | 'RUN_CANCELLED'
   | 'ACTION_CONTEXT_CHANGED'
   | 'ACTION_OUTCOME_UNCERTAIN'
-  | 'TARGET_MOVED_BEFORE_DISPATCH';
+  | 'TARGET_MOVED_BEFORE_DISPATCH'
+  | 'MOCK_SCENARIO_LOST';
 
 // Which check stopped an action before it was sent; value-free.
 const MOVED_CHECKS = {
@@ -313,6 +315,7 @@ export class QaDispatchContext {
   check(): void {
     this.assertComplete();
     if (this.cancelled()) this.refuse('RUN_CANCELLED');
+    if (mockWorldLost()) this.refuse('MOCK_SCENARIO_LOST');
     const now = this.now();
     if (!Number.isFinite(now) || !Number.isFinite(this.deadline) || this.deadline < 0) {
       this.refuse('ACTION_CONTEXT_CHANGED');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
+import { inMock, mockWorld } from './judgment-fixtures.ts';
 
 test('expiry latches before dispatch and cannot be erased by a swallowed error', () => {
   let now = 10;
@@ -44,6 +45,18 @@ test('cancellation and invalidation latch content-free refusals', () => {
   const changed = new QaDispatchContext(10, () => 1);
   assert.throws(() => changed.invalidate(), { code: 'ACTION_CONTEXT_CHANGED' });
   assert.throws(() => changed.authorize(), { code: 'ACTION_CONTEXT_CHANGED' });
+});
+
+// A named mock run never acts on an app that is no longer the one that confirmed its scenario.
+test('an action decided before the mocked app was lost is refused, and stays refused', async () => {
+  const world = mockWorld();
+  await inMock(async () => {
+    const context = new QaDispatchContext(10, () => 1);
+    context.check();
+    for (world.alive of [false, true])
+      assert.throws(() => context.authorize(), { code: 'MOCK_SCENARIO_LOST' });
+    assert.equal(context.authorizations, 0);
+  }, world);
 });
 
 test('invalid clocks and deadlines refuse before dispatch', () => {

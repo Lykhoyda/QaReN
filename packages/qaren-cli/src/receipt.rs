@@ -179,6 +179,8 @@ pub struct Receipt {
     pub held: Option<crate::runrecord::Held>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<crate::continuation::Continuation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock: Option<crate::mock_scenario::MockSummary>,
     pub next_action: String,
 }
 
@@ -239,13 +241,19 @@ impl Receipt {
             recipe: None,
             held: None,
             continuation: None,
+            mock: None,
             next_action: String::new(),
         }
     }
 
+    pub fn with_mock(mut self, mock: Option<crate::mock_scenario::MockSummary>) -> Self {
+        self.mock = mock;
+        self
+    }
+
     pub fn to_json(&self) -> String {
         crate::redact::redact_api_key(&crate::redact::durable_json(self).unwrap_or_else(|e| {
-            let fallback = serde_json::json!({
+            let mut fallback = serde_json::json!({
                 "schema": RECEIPT_SCHEMA,
                 "verb": self.verb,
                 "run_id": self.run_id,
@@ -261,6 +269,9 @@ impl Receipt {
                 },
                 "next_action": "inspect the run directory manually"
             });
+            if let Some(mock) = &self.mock {
+                fallback["mock"] = serde_json::json!(mock);
+            }
             crate::redact::durable_json(&fallback).expect("fallback receipt is plain strings")
         }))
     }

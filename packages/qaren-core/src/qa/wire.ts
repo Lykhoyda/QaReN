@@ -8,8 +8,16 @@ import { assertLoginPolicy, inputInventory } from './input-preflight.js';
 import { readBlock } from './blocks.js';
 import { isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { Ledger, LedgerRow, StepStart, WalkResult } from './ledger.js';
+import type { Ledger, LedgerRow, Remedy, StepStart, WalkResult } from './ledger.js';
 import { ledgerWithoutResult } from './ledger.js';
+import {
+  MOCK_PROTOCOL_VERSION,
+  MOCK_SCENARIO_LOST,
+  type MockUnconfirmed,
+  type MockWalkScenario,
+  mockRefusal,
+  validMockScenario,
+} from './mock-scenario.js';
 import { planRequestFixtures, type PreparedPlan } from './plan.js';
 import { parseRequestFixtures } from './request-faults.js';
 import { type JevCall, isRecord } from './questions.js';
@@ -88,8 +96,10 @@ export interface WireRequest {
   loginBlock?: string;
   loginMarker?: LoginMarker;
   loginSnapshot?: { slug: string; content: string | null };
-  // The app already installed on the device: no debugger, no bundle proof, no model.
-  appSource?: 'installed';
+  // installed: the app already on the device, with no debugger, no bundle proof and no model.
+  // mock: a development build the CLI launched into the named scenario below.
+  appSource?: 'installed' | 'mock';
+  mockScenario?: MockWalkScenario;
   // Navigation-only mode: the closed set of inputs, and the testIDs a Tap may name.
   interaction?: { policy: 'navigation-only'; targets: string[] };
   // check --continue-from: the CLI proved this process is the one an earlier run left on screen and did not
@@ -122,6 +132,12 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   message: string;
   lease: string;
   admission?: AdmissionFacts;
+  // Mocked walks only: why the app did not confirm, the advice to print, which stop ended a walk
+  // without its ledger, and a scenario loss that happened beside a more important stop.
+  unconfirmed?: MockUnconfirmed;
+  remedy?: Remedy;
+  stop?: 'cancel' | 'privacy' | 'teardown';
+  lost?: true;
   // CONTINUATION_UNPROVEN only: the closed reason, which survives the masking of the message.
   continuation?: 'app_process_changed' | 'app_reloaded' | 'app_reload_unknown';
 }
@@ -131,6 +147,26 @@ export type ResultPayload = (Ledger | Refusal) & { interaction?: 'navigation-onl
 
 export function resultForWalk(result: WalkResult, lease: string): ResultPayload {
   return result.verdict === 'REFUSED' ? { ...result, lease } : result;
+}
+
+// A lost scenario replaces the walk's verdict and keeps what the walk observed, its failed line included.
+export function lostMockResult(
+  { interaction: _interaction, ...walked }: ResultPayload,
+  lease: string,
+  failed: { line: number; sent: boolean } | undefined,
+): Refusal {
+  const { recipe: _recipe, ...observed } = walked;
+  return {
+    ...observed,
+    ...(failed && failed.line === observed.failure?.step
+      ? { refusedPlanLine: failed.line, ...(failed.sent ? { refusedLineSent: true as const } : {}) }
+      : {}),
+    // Advice for the refusal this one replaces.
+    remedy: undefined,
+    ...mockRefusal(MOCK_SCENARIO_LOST),
+    verdict: 'REFUSED',
+    lease,
+  };
 }
 
 function validInteraction(value: unknown): boolean {
@@ -324,7 +360,10 @@ export function parsePublicRequest(line: string): WireRequest {
     (p.videoPolicy !== undefined &&
       !['strict', 'non-strict', 'undeclared'].includes(p.videoPolicy)) ||
     (p.playProtectAutoDecline !== undefined && typeof p.playProtectAutoDecline !== 'boolean') ||
-    (p.appSource !== undefined && p.appSource !== 'installed') ||
+    (p.appSource !== undefined && !['installed', 'mock'].includes(p.appSource)) ||
+    (p.appSource === 'mock'
+      ? !validMockScenario(p.mockScenario, 'walk') || p.privateHistory !== undefined
+      : p.mockScenario !== undefined) ||
     (p.interaction !== undefined &&
       (p.appSource !== 'installed' || !validInteraction(p.interaction))) ||
     (p.continued !== undefined &&
@@ -382,6 +421,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'loginMarker',
     'loginSnapshot',
     'appSource',
+    'mockScenario',
     'interaction',
     'continued',
     'privateHistory',
@@ -486,9 +526,10 @@ export async function readPrivateRequest(input: AsyncIterable<Buffer | string>) 
 
 export interface WireWriter {
   diagnostic(payload: unknown): void;
-  admitted(): void;
+  admitted(mocked?: boolean): void;
   start(payload: StepStart): void;
-  row(payload: LedgerRow): void;
+  // `sent`: whether this step's own action may have reached the app; only a mocked walk says so.
+  row(payload: LedgerRow, sent?: boolean): void;
   runnerDriver(pid: number): void;
   result(payload: ResultPayload): 0 | 1 | 4;
   readonly seq: number;
@@ -525,6 +566,7 @@ export function createWriter(write: (line: string) => void, runId: string): Wire
             'label-provenance',
             'interruption-rejected',
             'press-retry',
+            'mock-phase',
           ].includes(String(clean.kind)) &&
           !(
             clean.kind === 'metric' &&
@@ -544,9 +586,11 @@ export function createWriter(write: (line: string) => void, runId: string): Wire
         // Diagnostics cannot change the run's outcome.
       }
     },
-    admitted: () => send('admitted', {}),
-    start: ({ operationId, line, kind, t }) => send('start', { operationId, line, kind, t }),
-    row: (payload) => send('row', payload),
+    admitted: (mocked = false) =>
+      send('admitted', mocked ? { mockProtocol: MOCK_PROTOCOL_VERSION } : {}),
+    start: ({ operationId, line, kind, t, mock }) =>
+      send('start', { operationId, line, kind, t, ...mock }),
+    row: (payload, sent) => send('row', sent === undefined ? payload : { ...payload, sent }),
     // The CLI records the driver's own process group before it can outlive this child.
     runnerDriver: (pid) => {
       if (!closed) send('resource', { kind: 'runner_driver', pid });

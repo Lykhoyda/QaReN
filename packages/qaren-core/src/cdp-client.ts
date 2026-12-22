@@ -1,5 +1,5 @@
 import type { Evaluation } from './cdp/send.js';
-import { withDeadline, throwIfCancelled, sleep } from './domain/cancellation.js';
+import { withDeadline, throwIfCancelled, sleep, isAbort } from './domain/cancellation.js';
 import WebSocket from 'ws';
 import { RingBuffer, DeviceBufferManager, makeDeviceKey } from './ring-buffer.js';
 import { getNetworkBufferManager } from './cdp/network-buffer-manager.js';
@@ -7,6 +7,7 @@ import { CDPMultiplexer } from './cdp/multiplexer.js';
 import type { MultiplexerOptions } from './cdp/multiplexer.js';
 import { detectBridge } from './bridge-detector.js';
 import { logger } from './logger.js';
+import { QaDispatchError } from './domain/qa-dispatch.js';
 import { performSetup, waitForReact } from './cdp/setup.js';
 import { CONTINUED_HELPER_RESET, HELPERS_VERSION, INJECTED_HELPERS } from './injected-helpers.js';
 import { resetState, setActiveFlag, clearActiveFlag } from './cdp/state.js';
@@ -150,6 +151,7 @@ export class CDPClient {
   private disposed = false;
   private lifecycleAuthority: () => boolean = () => true;
   private _helpersInjected = false;
+  private _pinnedHelperWorld?: CDPClient['_helperToken'];
   private _helperWorldGeneration = 0;
   private _helperContext: { id: number; uniqueId?: string } | null = null;
   private _helperToken: {
@@ -442,6 +444,52 @@ export class CDPClient {
     }
   }
 
+  currentHelperToken(): CDPClient['_helperToken'] | undefined {
+    const token = this._helperToken;
+    return this.isHelperWorldCurrent(token) ? token : undefined;
+  }
+
+  isHelperWorldCurrent(token: CDPClient['_helperToken']): boolean {
+    return this.isConnected && this._helpersInjected && this.isHelperTokenCurrent(token);
+  }
+
+  /**
+   * Binds this client to one runtime until it is disposed: from here it never discovers, connects to or
+   * prepares another one, including from a reconnect or poll that was already scheduled.
+   */
+  pinHelperWorld(token: CDPClient['_helperToken']): void {
+    this._pinnedHelperWorld = token;
+  }
+
+  private assertUnpinned(): void {
+    if (this._pinnedHelperWorld) throw new QaDispatchError('MOCK_SCENARIO_LOST');
+  }
+
+  /** One bounded read in exactly this runtime; its failure is a closed word, never the app's text. */
+  async readHelperWorld(
+    token: CDPClient['_helperToken'],
+    expression: string,
+    timeoutMs: number,
+  ): Promise<
+    { value: unknown } | { failure: 'disconnected' | 'world-changed' | 'timeout' | 'invalid' }
+  > {
+    try {
+      const result = await this.evaluateForHelperToken(
+        token,
+        expression,
+        timeoutMs,
+        undefined,
+        'read',
+      );
+      return 'error' in result ? { failure: 'invalid' } : { value: result.value };
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      if (!this.isConnected) return { failure: 'disconnected' };
+      if (!this.isHelperWorldCurrent(token)) return { failure: 'world-changed' };
+      return { failure: error instanceof CDPRequestTimeoutError ? 'timeout' : 'invalid' };
+    }
+  }
+
   async withPrivateHelperWorld<T>(
     operation: (
       evaluate: (
@@ -620,6 +668,7 @@ export class CDPClient {
     const token = this._helperToken;
     if (!this.isHelperTokenCurrent(token) || !this.isConnected) return false;
     if (this._helpersInjected) return true;
+    this.assertUnpinned();
     let slot = this._helperInjectionInFlight;
     if (slot?.token !== token) {
       const next = { token, promise: Promise.resolve(false) as Promise<boolean> };
@@ -777,6 +826,7 @@ export class CDPClient {
     filtersOrPlatform?: string | ConnectFilters,
     intent: ConnectIntent = 'default',
   ): Promise<string> {
+    this.assertUnpinned();
     const filters: ConnectFilters =
       typeof filtersOrPlatform === 'string'
         ? { platform: filtersOrPlatform }
@@ -989,6 +1039,7 @@ export class CDPClient {
   }
 
   private async discoverAndConnect(portHint?: number, filters?: ConnectFilters): Promise<string> {
+    this.assertUnpinned();
     const policy = this._authoritativeSessionPolicy;
     const result = await discoverAndConnectFn(
       this.buildConnectCtx(),
@@ -1025,6 +1076,7 @@ export class CDPClient {
   }
 
   async softReconnect(): Promise<string> {
+    this.assertUnpinned();
     // B132: if the proxy is active, suspend it first so the reconnect goes
     // DIRECT to Hermes (not through the potentially-stale proxy), then resume
     // on success so DevTools can reconnect. This covers auto-recovery paths
@@ -1243,6 +1295,8 @@ export class CDPClient {
     timeoutMs?: number,
     evaluation?: Evaluation,
   ): Promise<EvaluateResult> {
+    if (this._pinnedHelperWorld && !this.isHelperWorldCurrent(this._pinnedHelperWorld))
+      this.assertUnpinned();
     if (awaitPromise) {
       return this.evaluateAsync(expression, timeoutMs);
     }
@@ -1605,7 +1659,7 @@ export class CDPClient {
       // suspend→reconnect→resume sequence. softReconnect has its own wrapper
       // and does NOT go through this hook — would double-fire the resume.
       afterReconnect: () => this._resumeProxy(),
-      isAutoConnectEnabled: () => this.autoConnectState.enabled,
+      isAutoConnectEnabled: () => !this._pinnedHelperWorld && this.autoConnectState.enabled,
     };
   }
 

@@ -53,6 +53,9 @@ pub struct CoreRequest {
     pub login_marker: Option<crate::config::LoginMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_source: Option<&'static str>,
+    // The named scenario the app was launched into; only with app_source "mock".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mock_scenario: Option<CoreMockScenario>,
     // What an installed app's run keeps of its screen; the core hides the text when this is missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screen_content: Option<crate::config::ScreenContent>,
@@ -69,6 +72,23 @@ pub struct CoreRequest {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub private_history: bool,
     pub target: CoreTarget,
+}
+
+#[derive(Clone, Serialize)]
+pub struct CoreMockScenario {
+    pub v: u8,
+    pub name: String,
+    pub nonce: String,
+    // The kinds of the saved login's steps, which the CLI checks the walk against and never sends.
+    #[serde(skip)]
+    pub login_steps: Vec<String>,
+}
+
+// The nonce never reaches a log, so a request printed for debugging leaves it out.
+impl std::fmt::Debug for CoreMockScenario {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CoreMockScenario({})", self.name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -318,6 +338,9 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub refused_plan_line: Option<u64>,
+    // Set by the CLI, never by the child: the app-owned mock scenario this run was launched in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock: Option<crate::mock_scenario::MockSummary>,
     // A refusal whose plan line had already sent an action to the app: its state may have changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused_line_sent: bool,
@@ -2226,6 +2249,8 @@ pub struct CoreOutcome {
     pub announcements_complete: bool,
     // The interaction policy the child's result line says it enforced; None when it named none.
     pub interaction: Option<String>,
+    // A mocked walk's facts beyond its ledger.
+    pub(crate) mock: Option<crate::mock_scenario::walk::WalkFacts>,
 }
 
 pub fn spawn_spec(
@@ -3257,6 +3282,7 @@ pub struct CoreChild {
     faults: BTreeMap<u64, RequestFaultRule>,
     build_completion: Option<crate::native_build_slot::GradleCompletion>,
     watchdog: Option<recovery::Watchdog>,
+    mock: Option<crate::mock_scenario::walk::Walk>,
 }
 
 impl CoreChild {
@@ -3321,6 +3347,7 @@ pub fn spawn_private(
     crate::cancel::ensure_running(runner, "core")?;
     let mut core_spec = spec.clone();
     core_spec.core_log = true;
+    core_spec.withhold_log |= request.mock_scenario.is_some();
     let watchdog = recovery::Watchdog::prepare(runner, &mut core_spec, &request.run_dir);
     let mut child = runner.spawn_piped(&core_spec, stderr_log).map_err(|e| {
         Failure::new(
@@ -3400,9 +3427,10 @@ pub fn spawn_private(
         run_id: request.run_id.clone(),
         child,
         rx,
-        diagnostics: diagnostics::Sink::new(stderr_log),
+        diagnostics: diagnostics::Sink::new_for_run(stderr_log, request.mock_scenario.is_some()),
         cues: person_cues(&request.prepared),
         faults: planned_faults(&request.prepared),
+        mock: crate::mock_scenario::walk::Walk::new(request),
     })
 }
 
@@ -3421,6 +3449,7 @@ struct Inbox {
     cues: BTreeMap<u64, PersonCue>,
     faults: BTreeMap<u64, RequestFaultRule>,
     cued: BTreeSet<u64>,
+    mock: Option<crate::mock_scenario::walk::Walk>,
 }
 
 const MAX_RUNNER_DRIVERS: usize = 8;
@@ -3431,14 +3460,15 @@ impl Inbox {
             self.violation = Some(format!("output after the result line: {}", excerpt(line)));
             return false;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+        let Ok(mut value) = serde_json::from_str::<Value>(line) else {
             self.violation = Some(format!("non-JSON line on the wire: {}", excerpt(line)));
             return false;
         };
         let v = value.get("v").and_then(Value::as_u64);
         let run_id = value.get("runId").and_then(Value::as_str);
         let seq = value.get("seq").and_then(Value::as_u64);
-        let kind = value.get("type").and_then(Value::as_str);
+        let kind = value.get("type").and_then(Value::as_str).map(String::from);
+        let kind = kind.as_deref();
         if v != Some(WIRE_VERSION) || run_id != Some(self.run_id.as_str()) {
             self.violation = Some(format!(
                 "envelope for another run or wire version: {}",
@@ -3450,6 +3480,16 @@ impl Inbox {
             Some(seq) if seq > self.last_seq => self.last_seq = seq,
             _ => {
                 self.violation = Some(format!("envelope seq is not increasing: {}", excerpt(line)));
+                return false;
+            }
+        }
+        if let Some(mock) = &mut self.mock {
+            // After one broken rule nothing more is believed, but a runner it started must still be stopped.
+            if self.violation.is_some() && kind != Some("resource") {
+                return false;
+            }
+            if !mock.accepts(kind.unwrap_or(""), &mut value) {
+                self.violation = Some("a mocked walk broke its wire's rules".to_string());
                 return false;
             }
         }
@@ -3583,13 +3623,32 @@ fn excerpt(line: &str) -> String {
     redact_secrets(line).chars().take(120).collect()
 }
 
-// A missing result or deadline kill becomes a FAIL attributed to the last row.
-// `on_driver` records each announced runner driver before the walk goes on.
+// What the caller records the moment the child announces it.
+pub enum Announced {
+    Driver(i32),
+    Admitted,
+}
+
 pub fn wait(
     runner: &mut dyn Runner,
     core: CoreChild,
     budgets: Budgets,
     on_driver: &mut dyn FnMut(&mut dyn Runner, i32),
+) -> CoreOutcome {
+    wait_recording(runner, core, budgets, &mut |runner, announced| {
+        if let Announced::Driver(pid) = announced {
+            on_driver(runner, pid);
+        }
+    })
+}
+
+// A missing result or deadline kill becomes a FAIL attributed to the last row.
+// `record` saves each announced runner driver, and the admission, before the walk goes on.
+pub fn wait_recording(
+    runner: &mut dyn Runner,
+    core: CoreChild,
+    budgets: Budgets,
+    record: &mut dyn FnMut(&mut dyn Runner, Announced),
 ) -> CoreOutcome {
     let CoreChild {
         pid,
@@ -3601,6 +3660,7 @@ pub fn wait(
         faults,
         mut build_completion,
         mut watchdog,
+        mock,
     } = core;
     let started = runner.monotonic_ms();
     let mut stamp = |kind, at| {
@@ -3626,6 +3686,7 @@ pub fn wait(
         cues,
         faults,
         cued: BTreeSet::new(),
+        mock,
     };
     let mut exit: Option<i32> = None;
     let mut eof = false;
@@ -3671,7 +3732,10 @@ pub fn wait(
                     );
                 }
                 for pid in std::mem::take(&mut inbox.drivers) {
-                    on_driver(runner, pid);
+                    record(runner, Announced::Driver(pid));
+                }
+                if !admitted && inbox.admitted {
+                    record(runner, Announced::Admitted);
                 }
             }
             Ok(Msg::Oversize) => {
@@ -3801,7 +3865,14 @@ pub fn wait(
         .and_then(|result| result.get("interaction"))
         .and_then(Value::as_str)
         .map(String::from);
-    let (ledger, verdict, failure) = interpret(inbox, exit, deadline_failure, killed_after_result);
+    let (ledger, verdict, failure, mock) = match inbox.mock.take() {
+        Some(mock) => interpret_mocked(mock, inbox, exit, deadline_failure, killed_after_result),
+        None => {
+            let (ledger, verdict, failure) =
+                interpret(inbox, exit, deadline_failure, killed_after_result);
+            (ledger, verdict, failure, None)
+        }
+    };
     if let Some(record) = watchdog {
         // A missing or unreadable clock record invalidates fixture evidence, not the app verdict.
         let _ = record.save(budgets, &verdict, exit);
@@ -3817,7 +3888,59 @@ pub fn wait(
         first_step_start_ms,
         announcements_complete,
         interaction,
+        mock,
     }
+}
+
+// A mocked result is believed whole or not at all, so nothing of a refused one reaches the receipt. A
+// cancellation or a deadline that ended the walk first keeps its own cause.
+fn interpret_mocked(
+    mock: crate::mock_scenario::walk::Walk,
+    mut inbox: Inbox,
+    exit: Option<i32>,
+    deadline_failure: Option<Failure>,
+    killed_after_result: bool,
+) -> (
+    Ledger,
+    Verdict,
+    Option<Failure>,
+    Option<crate::mock_scenario::walk::WalkFacts>,
+) {
+    use crate::mock_scenario::{refusal, walk::WalkFacts, PROTOCOL};
+    // `wait` gives a broken wire this code; every other early end came from outside the child.
+    let stopped = deadline_failure
+        .as_ref()
+        .is_some_and(|failure| failure.code != FailureCode::CoreResultMissing);
+    let facts = inbox.result.as_mut().and_then(|result| mock.result(result));
+    let mut broken =
+        inbox.violation.take().is_some() || (inbox.result.is_some() && facts.is_none());
+    let believed = facts.and(inbox.result.take());
+    let jev = believed
+        .as_ref()
+        .and_then(|result| serde_json::from_value(result["jev"].clone()).ok())
+        .unwrap_or_else(|| mock.preflight_calls());
+    let complete = believed.is_some() && !stopped;
+    inbox.result = believed;
+    let rows = inbox.rows.clone();
+    let (mut ledger, mut verdict, mut failure) =
+        interpret(inbox, exit, deadline_failure, killed_after_result);
+    // With its result in hand, a walk that still has no usable one was refused by the ordinary checks.
+    broken |= complete && failure.is_some();
+    if broken && !stopped {
+        let message = refusal(PROTOCOL).map_or("", |(_, detail, _)| detail);
+        ledger = synthesized_ledger(&rows, "REFUSED", message);
+        verdict = Verdict::Refused {
+            code: PROTOCOL.to_string(),
+            message: message.to_string(),
+        };
+        failure = None;
+    }
+    ledger.jev = jev;
+    let facts = facts.filter(|_| !broken).unwrap_or_else(|| WalkFacts {
+        unsettled: mock.unsettled(),
+        ..WalkFacts::default()
+    });
+    (ledger, verdict, failure, Some(facts))
 }
 
 fn describe_last(rows: &[Row]) -> String {
@@ -4233,6 +4356,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         refused_line_sent: false,
         continuation: None,
         play_protect: None,
+        mock: None,
         request_faults: RequestFaultSummary::from_rows(&steps),
         verdict: verdict.to_string(),
         video_publication: None,

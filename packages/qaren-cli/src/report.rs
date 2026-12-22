@@ -414,6 +414,8 @@ pub struct ReportInput<'a> {
     pub ledger: &'a Ledger,
     pub video: Option<&'a VideoStatus>,
     pub installed_app: Option<InstalledAppReport<'a>>,
+    // Parent-owned named mock scenario marker, omitted on ordinary runs.
+    pub mock: Option<&'a crate::mock_scenario::MockSummary>,
 }
 
 #[derive(Clone, Copy)]
@@ -737,13 +739,17 @@ pub fn render(input: &ReportInput<'_>) -> String {
 fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> String {
     let summary = summarize_final(input.ledger, final_failure);
     let mut out = String::new();
+    let mock_heading = input
+        .mock
+        .map_or(String::new(), |m| format!(" · MOCKED · {} · {}", m.scenario, m.confirmation));
     out.push_str(&format!(
-        "# QaReN check: {}{}{}{}\n\n",
+        "# QaReN check: {}{}{}{}{}\n\n",
         if final_failure.is_some_and(|failure| failure.code.is_refusal()) {
             "REFUSED".to_string()
         } else {
             prose(&summary.verdict_label())
         },
+        mock_heading,
         reconnect_note(&summary),
         opt_in_note(&summary),
         press_guard_note(&summary)
@@ -755,6 +761,9 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         prose(input.app_id),
         prose(input.device)
     ));
+    if let Some(mock) = input.mock {
+        out.push_str(&format!("Mocked run: {}\n\n", mock.verdict_label()));
+    }
     if let Some(installed) = input.installed_app {
         let version = prose(installed.version);
         let build = prose(installed.build);
@@ -1826,6 +1835,7 @@ mod tests {
             let ledger = block_ledger(&sources);
             let input = ReportInput {
                 installed_app: None,
+                mock: None,
                 video: None,
                 run_id: "check-test",
                 platform: "ios",
@@ -1874,6 +1884,7 @@ mod tests {
             let strict = ledger.video_publication.clone().unwrap_or_default();
             let input = ReportInput {
                 installed_app: None,
+                mock: None,
                 video: Some(&video),
                 run_id: "check-test",
                 platform: "ios",
@@ -1937,6 +1948,7 @@ mod tests {
         .unwrap();
         let report = render(&ReportInput {
             installed_app: None,
+            mock: None,
             video: None,
             run_id: "check-test",
             platform: "ios",
@@ -1975,6 +1987,7 @@ mod tests {
         );
         let report = render(&ReportInput {
             installed_app: None,
+            mock: None,
             video: None,
             run_id: "check-test",
             platform: "ios",
@@ -2010,6 +2023,7 @@ mod tests {
         );
         let report = render(&ReportInput {
             installed_app: None,
+            mock: None,
             run_id: "check-test",
             platform: "ios",
             app_id: "com.example",
@@ -2074,6 +2088,7 @@ mod tests {
         .unwrap();
         let report = render(&ReportInput {
             installed_app: None,
+            mock: None,
             video: None,
             run_id: "check-test",
             platform: "ios",
@@ -2173,6 +2188,7 @@ mod tests {
         );
         let input = ReportInput {
             installed_app: None,
+            mock: None,
             run_id: "check-test",
             platform: "ios",
             app_id: "com.example",
@@ -2206,6 +2222,7 @@ mod tests {
         );
         let one_input = ReportInput {
             installed_app: None,
+            mock: None,
             ledger: &one,
             ..input
         };
@@ -2218,6 +2235,7 @@ mod tests {
         );
         let failed_input = ReportInput {
             installed_app: None,
+            mock: None,
             ledger: &failed,
             ..input
         };
@@ -2235,6 +2253,7 @@ mod tests {
             .is_none());
         let older_input = ReportInput {
             installed_app: None,
+            mock: None,
             ledger: &older,
             ..input
         };
@@ -2267,6 +2286,7 @@ mod tests {
             .unwrap();
             let input = ReportInput {
                 installed_app: None,
+                mock: None,
                 video: None,
                 run_id: "check-test",
                 platform: "ios",
@@ -2732,6 +2752,7 @@ mod tests {
         assert_eq!(summarize(&ledger).react_reconnections, vec![3]);
         let input = ReportInput {
             installed_app: None,
+            mock: None,
             video: None,
             run_id: "check-test",
             platform: "ios",
@@ -3263,6 +3284,7 @@ mod tests {
             render_pr_description(
                 &ReportInput {
                     installed_app: None,
+                    mock: None,
                     video: None,
                     run_id: "check-test",
                     platform,
@@ -3373,6 +3395,7 @@ mod tests {
                 source: source.to_string(),
             };
             let report = render(&ReportInput {
+                mock: None,
                 video: None,
                 run_id: "check-test",
                 platform: "ios",
@@ -3422,6 +3445,7 @@ mod tests {
             device: "test-device",
             ledger: &ledger,
             installed_app,
+            mock: None,
         };
         let line = "Tested the installed app (version 9.8.7, build 654): no React evidence, no model, strict media rules, no recording.";
         let report = render(&input(build(true)));
@@ -3468,6 +3492,7 @@ mod tests {
     fn press_guard_input(ledger: &Ledger) -> ReportInput<'_> {
         ReportInput {
             installed_app: None,
+            mock: None,
             video: None,
             run_id: "check-test",
             platform: "ios",

@@ -9,6 +9,7 @@ import {
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
 import { setPlayProtectPhase } from '../domain/play-protect-prompt.js';
 import type { TimingContext } from '../qa/timing.js';
+import { isMockWalk } from '../domain/mock-world.js';
 import { admitAndroidOpen, type AndroidOpenAdmission } from '../qa/android-front.js';
 import type { AndroidFrontHold } from '../qa/walker.js';
 import { promisify } from 'node:util';
@@ -310,7 +311,7 @@ interface DeviceSnapshotDependencies {
     deviceId: string,
     appId: string,
     budgetMs: number,
-    launch: () => Promise<void>,
+    launch: (() => Promise<void>) | undefined,
   ) => Promise<AndroidOpenAdmission>;
   bindRunner?: (
     platform: 'ios' | 'android',
@@ -562,14 +563,17 @@ export function createDeviceSnapshotHandler(
           };
           // Check before launch so an optional Play Protect prompt can be declined once, or left
           // in front for the operator when auto-decline is disabled.
-          const walkOpen = args.openDeadline !== undefined && !args.attachOnly;
+          // A mock walk never launches here: the CLI launched the app with its scenario.
+          const walkOpen = args.openDeadline !== undefined && (!args.attachOnly || isMockWalk());
           let launch: 'sent' | 'skipped' | undefined;
           if (walkOpen) {
             openNote('android-open runner=ready');
             const budget = Math.min(5_000, args.openDeadline! - performance.now());
             const opening: AndroidOpenAdmission =
               budget > 0
-                ? await interruptible(() => admitOpen(deviceId, appId, budget, sendLaunch))
+                ? await interruptible(() =>
+                    admitOpen(deviceId, appId, budget, args.attachOnly ? undefined : sendLaunch),
+                  )
                 : { kind: 'not-applicable' };
             if (opening.kind !== 'not-applicable') {
               openNote(`play-protect-recovery scope=open cut=admission result=${opening.kind}`);
@@ -587,7 +591,7 @@ export function createDeviceSnapshotHandler(
             await sendLaunch();
             launch = 'sent';
           }
-          if (walkOpen) openNote(`launch=${launch}`);
+          if (walkOpen) openNote(`launch=${launch ?? 'skipped'}`);
           // An ordinary runner snapshot starts the app's launcher activity when the app is not in front; an
           // attach-only open must read the app it found, never start it.
           const readiness = await interruptible(() =>

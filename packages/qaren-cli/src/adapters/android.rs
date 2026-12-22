@@ -47,6 +47,7 @@ fn ssh_base(host: &str, args: &[String], label: &str, timeout_seconds: u64) -> C
     full.extend(args.iter().cloned());
     CmdSpec {
         core_log: false,
+        withhold_log: false,
         count_lines: false,
         recording_started: None,
         keep_open: None,
@@ -108,6 +109,7 @@ pub fn farm_stop_spec(host: &str, farm_path: &str, slot: u8) -> CmdSpec {
 pub fn tunnel_spec(host: &str, adb_port: u16) -> CmdSpec {
     CmdSpec {
         core_log: false,
+        withhold_log: false,
         count_lines: false,
         recording_started: None,
         keep_open: None,
@@ -1419,29 +1421,39 @@ pub fn am_start_deeplink_spec(
     url: &str,
     app_id: &str,
 ) -> CmdSpec {
+    am_start_deeplink_spec_with_mock(adb, server_port, serial, url, app_id, None)
+}
+
+pub fn am_start_deeplink_spec_with_mock(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    url: &str,
+    app_id: &str,
+    mock: Option<&crate::mock_scenario::MockLaunchSpec>,
+) -> CmdSpec {
     let quoted_url = device_shell_quote(url);
-    adb_client(
-        "adb-am-start",
-        adb,
-        server_port,
-        &[
-            "-s",
-            serial,
-            "shell",
-            "am",
-            "start",
-            "-a",
-            "android.intent.action.VIEW",
-            // Expo's dev menu reads this extra and skips opening itself at launch.
-            "--ez",
-            "EXDevMenuDisableAutoLaunch",
-            "true",
-            "-d",
-            &quoted_url,
-            app_id,
-        ],
-        60,
-    )
+    let mut args = vec![
+        "-s",
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        // Expo's dev menu reads this extra and skips opening itself at launch.
+        "--ez",
+        "EXDevMenuDisableAutoLaunch",
+        "true",
+        "-d",
+        quoted_url.as_str(),
+    ];
+    if let Some(mock) = mock {
+        args.extend(["--es", "qaren.mock.scenario", mock.name.as_str()]);
+        args.extend(["--es", "qaren.mock.nonce", mock.nonce.as_str()]);
+    }
+    args.push(app_id);
+    adb_client("adb-am-start", adb, server_port, &args, 60)
 }
 
 fn adb_client(

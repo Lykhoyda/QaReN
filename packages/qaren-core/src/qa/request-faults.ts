@@ -3,6 +3,7 @@
 // RequestFaultSession owns a run's rules from armed to settled; the in-app script and the walker are adapters.
 import { randomUUID } from 'node:crypto';
 import type { ResultPayload } from './wire.js';
+import { MOCK_REQUEST_FAULT_CONFLICT, mockRefusal } from './mock-scenario.js';
 import {
   addExpression,
   finishExpression,
@@ -352,14 +353,18 @@ type AppReply =
   | { state: 'lost'; key: string }
   | { state: 'unreachable'; reason: string };
 
+export const hasRequestFault = (items: readonly { kind: string }[]): boolean =>
+  items.some((item) => item.kind === 'request-fault');
+
 // iOS simulator only for now; installed release builds have no debugger to reach the app's JavaScript.
 export function requestFaultRefusal(
   blocks: readonly { items: readonly { kind: string }[] }[],
   platform: string | undefined,
-  appSource: 'installed' | undefined,
+  appSource: 'installed' | 'mock' | undefined,
 ): { code: string; message: string } | undefined {
-  if (!blocks.some((block) => block.items.some((item) => item.kind === 'request-fault')))
-    return undefined;
+  if (!blocks.some((block) => hasRequestFault(block.items))) return undefined;
+  // Before the platform rule: the app's own mocks replace its network layer on either platform.
+  if (appSource === 'mock') return mockRefusal(MOCK_REQUEST_FAULT_CONFLICT);
   if (platform !== 'ios')
     return {
       code: 'REQUEST_FAULT_PLATFORM_UNSUPPORTED',

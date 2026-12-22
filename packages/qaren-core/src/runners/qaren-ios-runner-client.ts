@@ -19,6 +19,7 @@ import {
   type ProvenanceReporter,
 } from '../qa/label-provenance.js';
 import { systemModalDiagnostic } from '../domain/system-modal-diagnostic.js';
+import { prepareRunnerStart, repairRunner } from '../domain/mock-world.js';
 import { SETTLE_DEFAULT_BUDGET_MS } from '../lifecycle/settle.js';
 import { currentInputs } from '../qa/inputs.js';
 import { runnerMessage } from './runner-text.js';
@@ -1137,12 +1138,14 @@ export async function startFastRunner(
   // A hard-killed core leaves its bundle: the CLI's cleanup removes an iPhone's
   // (runners/ios-physical-build.ts), a simulator's stays until this next launch.
   removeRunnerResultBundles(runnerResultBundleDirs(physical));
+  const takeStart = await prepareRunnerStart('Fast runner');
   const signal = cancellationSignal();
   const hardDeadline = opts.readyDeadline ?? Infinity;
   const readyMs = Math.min(READY_TIMEOUT_MS, hardDeadline - performance.now());
   if (!(readyMs > 0)) throw new Error('Fast runner readiness deadline elapsed');
   assertRunnerDriverExited();
   return new Promise((resolve, reject) => {
+    takeStart();
     const child = spawn('xcodebuild', launch.args, {
       env: {
         ...process.env,
@@ -2442,11 +2445,15 @@ async function reapAndRelaunchFastRunner(
       reapDisposition,
     });
     try {
-      await ensureFastRunner(state.deviceId, state.bundleId, {
-        attachOnly: true,
-        readyDeadline: deadline,
-        ...(state.physical ? { physical: state.physical } : {}),
-      });
+      await repairRunner(
+        () =>
+          ensureFastRunner(state.deviceId, state.bundleId, {
+            attachOnly: true,
+            readyDeadline: deadline,
+            ...(state.physical ? { physical: state.physical } : {}),
+          }),
+        false,
+      );
       const launched = runnerState;
       let ready = false;
       while (launched && runnerState === launched && performance.now() < deadline) {

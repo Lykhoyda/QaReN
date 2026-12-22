@@ -1541,6 +1541,7 @@ fn request() -> CoreRequest {
         app_source: None,
         screen_content: None,
         interaction: None,
+        mock_scenario: None,
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,
@@ -2619,6 +2620,7 @@ fn react_coverage_loss_survives_the_child_receipt_and_report() {
         );
         let rendered = report::render(&ReportInput {
             installed_app: None,
+            mock: None,
             video: None,
             run_id: RUN,
             platform: "ios",
@@ -2673,6 +2675,7 @@ fn same_line_loss_and_reconnect_survive_the_child_receipt_and_report() {
     );
     let report = report::render(&ReportInput {
         installed_app: None,
+        mock: None,
         video: None,
         run_id: RUN,
         platform: "ios",
@@ -5208,6 +5211,26 @@ fn play_protect_accounting_survives_a_result_received_during_cancellation() {
         serde_json::to_value(outcome.ledger).unwrap()["playProtect"],
         summary
     );
+}
+
+// The approved design of `check --mock-scenario`: what ended the run first stays its cause, even over a
+// line that its stopped child cut short.
+#[test]
+fn a_cancelled_mocked_walk_keeps_its_cause_over_a_broken_line() {
+    let repo = common::temp_repo();
+    let mut request = request();
+    request.mock_scenario = Some(core::CoreMockScenario {
+        v: 1,
+        name: "comments-roundtrip".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
+        login_steps: Vec::new(),
+    });
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped("walk.js", 9000, &format!("{}\n", envelope(2, "row", "{}")), None);
+    let child = core::spawn(&mut mock, &spec(), &repo.join("core.log"), &request).unwrap();
+    mock.cancel_at_ms = Some((0, "received SIGTERM".into()));
+    let outcome = core::wait(&mut mock, child, budgets(), &mut |_, _| {});
+    assert_eq!(outcome.failure.unwrap().code, FailureCode::RunCancelled);
 }
 
 fn request_fault_wire() -> serde_json::Value {

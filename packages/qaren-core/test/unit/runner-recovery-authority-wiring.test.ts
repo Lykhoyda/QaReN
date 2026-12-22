@@ -11,7 +11,7 @@ const source = readFileSync(
 test('runner leak recovery unbinds stale authority and reuses production dependencies', () => {
   assert.match(
     source,
-    /await deps\.unbindRunner\?\.\(\);[\s\S]*reopenSessionForRecovery\(appId, platform, attachOnly, deviceId, deps\)/,
+    /await deps\.unbindRunner\?\.\(\);[\s\S]*reopenSessionForRecovery\(\s*appId,\s*platform,\s*attachOnly,\s*deviceId,\s*deps(?:,|\s*\))/,
   );
   assert.match(
     source,

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { inMock, mockWorld } from './qa/judgment-fixtures.ts';
 
 // The installer reads its runner directory at import: point it at a fixture first.
 const root = mkdtempSync(join(tmpdir(), 'qaren-play-protect-'));
@@ -1033,4 +1034,14 @@ test('AI-784 D26: a focus read that fails after reading the prompt does not rest
   );
   assert.deepEqual(effects.presses, []);
   assert.deepEqual(effects.aborted, ['app']);
+});
+
+test('AI-784 D27: a named mock walk whose app is gone presses nothing on a prompt it finds', async (t) => {
+  const { effects } = harness(t, { prompts: [{ token: 'aa1', holds: 'front' }] });
+  const world = Object.assign(mockWorld(), { alive: false });
+  await assert.rejects(
+    inMock(() => client.startAndroidRunner(SERIAL, 'com.example', 0), world),
+    { code: 'MOCK_SCENARIO_LOST' },
+  );
+  assert.deepEqual([effects.presses, effects.dumps], [[], 1]);
 });

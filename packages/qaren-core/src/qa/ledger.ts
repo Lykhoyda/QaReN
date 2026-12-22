@@ -146,6 +146,27 @@ export interface StepStart {
   line: number;
   kind: LedgerRow['kind'];
   t: number;
+  mock?: MockStart;
+}
+
+// What the CLI needs to accept a mocked walk's rows and questions without judging the plan itself.
+export interface MockStart {
+  origin: NonNullable<LedgerRow['origin']>;
+  // A support step's role and the plan operation it runs for.
+  support?: 'login' | 'interruption';
+  parent?: number;
+  // Every question id this step may ask the model.
+  asks: string[];
+}
+
+// Which fixed advice the CLI prints when one refusal code has several.
+export type Remedy = 'login-draw' | 'double-alert' | 'stale-front' | 'walk-runner-down';
+
+export interface RefusalCause {
+  code: string;
+  message: string;
+  // Reported on mocked walks only.
+  remedy?: Remedy;
 }
 
 export interface LedgerFailure {
@@ -281,6 +302,8 @@ export interface RefusedLedger extends Omit<Ledger, 'verdict'> {
   refusedPlanLine?: number;
   // The refused plan line had already sent an action to the app, so its state may have changed.
   refusedLineSent?: true;
+  // Mocked walks only.
+  remedy?: Remedy;
 }
 
 export type WalkResult = Ledger | RefusedLedger;

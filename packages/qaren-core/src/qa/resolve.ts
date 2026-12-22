@@ -3400,6 +3400,24 @@ function unobservedValue(
   });
 }
 
+// The questions deciding these items may put to the model, by id. A quoted target never asks one.
+export function questionIds(
+  check?: Check & { line: number },
+  step?: Step & { line: number },
+): { check?: string; target?: string; visibility?: string } {
+  const phrase = step && stepTarget(step)?.quoted === undefined && stepTarget(step);
+  const visibility = step?.kind === 'wait' || step?.kind === 'scroll';
+  return {
+    ...(check && !check.literal ? { check: `check_${check.line}` } : {}),
+    ...(phrase
+      ? {
+          [visibility ? 'visibility' : 'target']:
+            `${visibility ? 'visibility' : 'target'}_${step.line}`,
+        }
+      : {}),
+  };
+}
+
 export async function decideScreen(
   screen: Screen,
   judge: Judge,
