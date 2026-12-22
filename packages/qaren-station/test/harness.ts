@@ -1,6 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -12,7 +20,13 @@ import { change, push, read, write, type Behavior, type FakeWorld } from './fake
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const TOOL = fileURLToPath(new URL('./fakes/tool.ts', import.meta.url));
-const PATIENCE_MS = 30_000;
+// A busy computer slows the station and what a test waits for alike, so a wait is measured in the
+// station's own saves: it saves its state at every look, also after one that failed. The longest
+// wait, for ten tries at a busy simulator, takes about 120 saves, in 27 seconds or in 136.
+const MOST_SAVES = 300;
+// With a poll interval of minutes the station saves only as its job moves on, which was up to
+// 9 seconds apart at 15% of one processor.
+const STALL_MS = 30_000;
 
 export const head = (letter: string): string => letter.repeat(40);
 
@@ -200,11 +214,30 @@ export class Mac {
     return (this.state()?.jobs ?? []).filter((job) => number === undefined || job.pr === number);
   }
 
+  #savedAt(): number | undefined {
+    return statSync(join(this.root, 'state/station.json'), { throwIfNoEntry: false })?.mtimeMs;
+  }
+
   async until(what: string, met: () => boolean): Promise<void> {
-    for (const limit = Date.now() + PATIENCE_MS; !met(); ) {
-      if (Date.now() > limit || typeof this.#station?.exitCode === 'number') {
+    let saved = this.#savedAt();
+    let saves = 0;
+    let movedAt = Date.now();
+    while (!met()) {
+      const latest = this.#savedAt();
+      if (latest !== saved) {
+        saved = latest;
+        saves += 1;
+        movedAt = Date.now();
+      }
+      let end = '';
+      if (typeof this.#station?.exitCode === 'number') end = 'the station ended';
+      else if (saves > MOST_SAVES) end = `the station went on for ${saves} saves without it`;
+      else if (Date.now() - movedAt > STALL_MS) {
+        end = `the station saved nothing for ${STALL_MS / 1000} seconds`;
+      }
+      if (end) {
         const seen = JSON.stringify({ state: this.state(), events: this.events() }, null, 1);
-        throw new Error(`waited for: ${what}\n${this.output}\n${seen}`);
+        throw new Error(`waited for: ${what}; ${end}\n${this.output}\n${seen}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
