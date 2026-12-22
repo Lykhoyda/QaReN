@@ -202,7 +202,13 @@ function screen({
 
 // A capture whose React hit test runs when it carries native presence: the overlay's host takes the
 // touch at the target's centre. An ordinary capture (presence false) carries no presence.
-async function hitTested(overlay: Rect, keyboard = true, withPresence = true): Promise<Screen> {
+// pressableRole: the target is a plain native view that only React names, by this role.
+async function hitTested(
+  overlay: Rect,
+  keyboard = true,
+  withPresence = true,
+  pressableRole?: string,
+): Promise<Screen> {
   const base = nativeCapture();
   base.keyboardVisible = keyboard;
   const presence = (nodeIndex: number) => ({ ...base.nodes[1].presence, nodeIndex });
@@ -228,7 +234,7 @@ async function hitTested(overlay: Rect, keyboard = true, withPresence = true): P
       index: i + 2,
       depth: 2,
       parentIndex: 1,
-      type: 'Button',
+      type: pressableRole && view.id === 'submit' ? 'Other' : 'Button',
       identifier: view.id,
       label: view.label,
       enabled: true,
@@ -297,7 +303,16 @@ async function hitTested(overlay: Rect, keyboard = true, withPresence = true): P
     appId: 'com.test',
     native: async () => (withPresence ? base : { ...base, presenceCapture: undefined }),
     react: async () => ({
-      interactive: [],
+      interactive: pressableRole
+        ? [
+            {
+              role: pressableRole,
+              testID: 'submit',
+              text: 'Continue',
+              capabilities: { press: true, fill: false },
+            },
+          ]
+        : [],
       hostEvidence: evidence,
       verdict: { state: 'ok', path: 'interactive', complete: true },
     }),
@@ -435,13 +450,19 @@ test('T2: a real overlay cutting the band keeps the clearance scroll and its ref
 const INNER_BAR: Rect = { x: 0, y: 470, width: 400, height: 30 };
 
 // Serves the capture mode the walker asks for; the keyboard is up until the first dismissal.
-function modeAware(f: ReturnType<typeof device>, late = false, bar = INNER_BAR): boolean[] {
+function modeAware(
+  f: ReturnType<typeof device>,
+  late = false,
+  bar = INNER_BAR,
+  pressableRole?: (keyboard: boolean) => string,
+): boolean[] {
   const modes: boolean[] = [];
   f.deps.captureScreen = async (options) => {
     f.calls.push('capture');
     const presence = options?.platformPresence === true;
     modes.push(presence);
-    const s = await hitTested(bar, count(f, 'dismiss') === 0, presence);
+    const keyboard = count(f, 'dismiss') === 0;
+    const s = await hitTested(bar, keyboard, presence, pressableRole?.(keyboard));
     if (presence && late) {
       s.coverage = { ...s.coverage!, native: 'incomplete' };
       s.captureCoverage = { ...(s.captureCoverage ?? s.coverage), native: 'incomplete' };
@@ -487,6 +508,29 @@ test('T1: on real capture modes, the recapture proves nothing covers the centre:
   assert.equal(count(f, 'dismiss'), 1);
   assert.equal(count(f, 'scroll'), 0);
   assert.equal(count(f, 'press'), 1);
+});
+
+test('a button only React names keeps its identity across both kinds of read: clearance, one press', async () => {
+  const f = device();
+  modeAware(f, false, { x: 0, y: 100, width: 400, height: 40 }, () => 'button');
+  const outcome = await walkBlock(tap(), f.deps);
+  assert.equal(
+    outcome.block.outcome,
+    'pass',
+    JSON.stringify({ calls: f.calls, seen: seen(outcome) }),
+  );
+  assert.deepEqual(dispatched(f), ['dismiss-keyboard', 'press']);
+});
+
+test('a target that comes back from the clearance as another control is refused with no press', async () => {
+  const f = device();
+  modeAware(f, false, { x: 0, y: 100, width: 400, height: 40 }, (keyboard) =>
+    keyboard ? 'button' : 'link',
+  );
+  const outcome = await walkBlock(tap(), f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.deepEqual(dispatched(f), ['dismiss-keyboard']);
+  assert.match(seen(outcome), /did not settle across 4 captures/);
 });
 
 test('T2b: a late presence recapture still clears the keyboard, then presses once', async () => {
