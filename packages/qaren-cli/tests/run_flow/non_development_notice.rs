@@ -214,3 +214,21 @@ fn the_notice_reaches_the_receipt_when_a_new_build_fails_before_any_install() {
         Some(NOTICE)
     );
 }
+
+// Intent: a caller that closed stderr still gets the whole run. This run prints a notice before it borrows the
+// simulator and another after, so a print that ended it would leave no receipt and the device lease behind.
+#[test]
+fn a_default_run_that_prints_notices_finishes_when_stderr_has_no_reader() {
+    let mut worker = std::process::Command::new(std::env::current_exe().unwrap());
+    worker.args([
+        "--exact",
+        "non_development_notice::a_default_run_names_a_non_development_build_it_finds_before_it_replaces_it",
+        "--nocapture",
+    ]);
+    let done = common::readerless(&mut worker, libc::STDERR_FILENO)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+}

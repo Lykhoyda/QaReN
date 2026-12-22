@@ -854,11 +854,7 @@ impl UploadLock {
                 ));
             }
             if !told {
-                use std::io::Write;
-                // eprintln! panics on a closed or full stderr, which would end the rerun before it
-                // adopts the comment and writes its receipt.
-                let _ = writeln!(
-                    std::io::stderr(),
+                eprintln!(
                     "qaren publish: an earlier qaren publish of this run stopped while its gh pr comment was still running; waiting up to {minutes} minutes for it to end, so the report is posted once"
                 );
                 told = true;

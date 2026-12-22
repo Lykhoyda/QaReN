@@ -1,3 +1,13 @@
+// Shadows the std macro for the whole crate: std::eprintln! panics when stderr is closed or its disk is full,
+// which would end a command before its work is done and its receipt printed. It must stay above the modules
+// to reach them.
+macro_rules! eprintln {
+    ($($args:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($args)*);
+    }};
+}
+
 pub mod actions;
 pub mod adapters;
 pub mod app_file;

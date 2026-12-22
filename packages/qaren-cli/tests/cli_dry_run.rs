@@ -983,7 +983,12 @@ impl OfflineApp {
     }
 
     fn check(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_qaren"))
+        self.check_command(args).output().unwrap()
+    }
+
+    fn check_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+        command
             .current_dir(self.repo.join("test-app"))
             .env("PATH", self.repo.join("bin"))
             .env("HOME", &*self.repo)
@@ -995,9 +1000,8 @@ impl OfflineApp {
             .env_remove("QAREN_RUNTIME")
             .env_remove("TYPESAFE_API_KEY")
             .args(["check", "--installed-app", "--plan-file", "plan.md"])
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
     }
 
     fn commands(&self) -> Vec<String> {
@@ -1091,6 +1095,34 @@ fn a_check_dry_run_runs_only_host_readings_and_the_plan_checks() {
         );
         assert_eq!(app.files(), before, "{target:?}");
     }
+}
+
+// Intent: a caller that closed stderr still gets the check's receipt and exit code when the check prints
+// notices before the receipt.
+#[test]
+fn a_check_that_prints_notices_answers_when_stderr_has_no_reader() {
+    let app = OfflineApp::new(READ_ONLY_PLAN);
+    std::fs::write(
+        app.repo.join("test-app/.qaren/config.yaml"),
+        "appId: com.rndevagent.testapp\ndevClientScheme: rndatest\nvideo: non-strict\nloginBlock: sign-in\nloginMarker: { id: home }\n",
+    )
+    .unwrap();
+    let args = ["--navigation-only", "--dry-run", "--json"];
+    let readable = app.check(&args);
+    let said = String::from_utf8_lossy(&readable.stderr);
+    for notice in [
+        "navigation-only mode:",
+        "strict video rules apply",
+        "the login block is not replayed",
+    ] {
+        assert!(said.contains(notice), "{notice}: {said}");
+    }
+    let output = common::readerless(&mut app.check_command(&args), libc::STDERR_FILENO)
+        .output()
+        .unwrap();
+    let receipt = receipt_of(&output);
+    assert_eq!(receipt["result"], "planned", "{receipt}");
+    assert_eq!(output.status.code(), Some(0));
 }
 
 // The offline plan check gives the refusal, code and line numbers the run itself gives.
