@@ -3246,10 +3246,12 @@ Other covered content uses one directional scroll toward the centre
 of the target's visible clip band: its trusted clipping viewport cut off 48 pt
 above the top of an observed keyboard unless the keyboard is proven hidden, and between
 sticky overlays. A touchable, non-text element at least half the clip's width,
-outside the target's own scroll content and listed after it in the capture, that crosses the
-band's bottom edge ends the band at its top (a sticky footer); one across the
-band's top edge whose bottom stops more than 0.01 pt above the band's bottom
-starts the band below it (a sticky header). Content listed before
+outside the target's own scroll content and listed after it in the capture, that
+crosses into the band, starts more than 0.01 pt below the band's top, and reaches
+within 0.01 pt of the band's bottom ends the band at its top (a sticky footer);
+one that starts within 0.01 pt of (or above) the band's top and ends inside the
+band more than 0.01 pt above its bottom starts the band below it (a sticky
+header). Content listed before
 the list, such as a screen's rows under a sheet, never counts; for a target in no
 list, nothing listed before its window counts, such as the app screen behind a modal. A target at
 or below that band's centre scrolls down; one above it scrolls up. Sticky overlays
@@ -4269,7 +4271,7 @@ For scroll-until bands and target coverage on iOS, a later-drawn `Other` or
 supplies no press/fill hint or matched interactive entry. A handlerless entry
 without a testID that supplies only a role on a label does not count as
 interactive. Every captured descendant must have a frame wholly outside the
-list's clip; touching an edge counts as outside,
+list's clip; touching an edge within 0.01 pt counts as outside,
 and the offscreen flag alone is insufficient. A childless `Toolbar` also qualifies,
 but a childless `Other` remains a potential dim layer. Controls, partial covers,
 touch-opaque hosts, and containers with overlapping or frameless descendants
