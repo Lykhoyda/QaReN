@@ -4452,6 +4452,9 @@ impl qaren::exec::Runner for RecordProbeRunner {
     ) -> std::io::Result<Spawned> {
         self.inner.spawn_group_unchecked(spec, log_path)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
+    }
     fn spawn_piped_unchecked(
         &mut self,
         spec: &qaren::exec::CmdSpec,
@@ -9914,6 +9917,7 @@ fn ios_metro_preserves_effective_pnpm_options_or_inherited_fallback() {
                 &[&preload, &pin],
                 Some(base),
             )
+            .held()
         );
         assert_eq!(receipt.outcomes.contains_key("pnpm_node_options"), fallback);
         assert!(!receipt.to_json().contains("private-config-error"));
