@@ -381,7 +381,7 @@ jobs:
         timeout-minutes: 15
         run: |
           for v in 11.27.1 12.6.0 12.16.1; do
-            bash scripts/ci-newer-pnpm.sh "$v" "$RUNNER_TEMP/pnpm-$v" \
+            node scripts/ci-newer-pnpm.mts "$v" "$RUNNER_TEMP/pnpm-$v" \
               cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test pnpm_launch --
           done
       # 25 minutes is above the sum of the time limits of the commands the test runs (about 18 minutes if
