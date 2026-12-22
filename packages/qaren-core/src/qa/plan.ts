@@ -462,9 +462,9 @@ const NAMING = String.raw`(?:(?:labell?ed|named|called|titled|with\s+(?:the\s+)?
 // An unlisted word beside a listed kind or after the quote, as in the login button "x" or the "Monthly"
 // subscription, also names the target. The words shut out here do not: they change what the step does, to
 // which control, how often, where or when.
-const NOUN = String.raw`(?!(?:the|an?|this|that|your|my|on|off|up|down|left|right|top|bottom|upper|lower|middle|above|below|under|beneath|near|beside|behind|between|within|around|by|here|there|inside|outside|in|into|at|to|from|of|for|with|without|and|or|then|but|nor|not|no|never|if|unless|until|till|when|while|before|after|again|now|later|first|second|third|last|next|previous|other|same|each|every|any|all|once|twice|thrice|times?|more|less|too|also|only|except|instead|together|both|open|long|longer|hard|fast|quickly|slowly|briefly|repeatedly|immediately|loading|missing|absent|absence|removal|completion|dismissal|disappearance|gone|away|is|are|has|have|goes|hides|removes|deletes|dismisses|clears|ends|fades|completes|closes|finish(?:es)?|stops?|vanish(?:es)?|disappears?|leaves|[a-z]+[^e\W]ed)\b)[a-z][a-z'-]*`;
+const NOUN = String.raw`(?!(?:the|an?|this|that|your|my|on|off|up|down|left|right|top|bottom|upper|lower|middle|above|below|under|beneath|near|beside|behind|between|within|around|by|here|there|inside|outside|in|into|at|to|from|of|for|with|without|and|or|then|but|nor|not|no|never|if|unless|until|till|when|while|before|after|again|now|later|first|second|third|last|next|previous|other|same|each|every|any|all|once|twice|thrice|times|more|less|too|also|only|except|instead|together|both|open|long|longer|hard|fast|quickly|slowly|briefly|repeatedly|immediately|loading|missing|absent|absence|removal|completion|dismissal|disappearance|gone|away|is|are|has|have|goes|hides|removes|deletes|dismisses|clears|ends|fades|completes|closes|finish(?:es)?|stops|vanish(?:es)?|disappears?|leaves|[a-z]+[^e\W]ed)\b)[a-z][a-z'-]*`;
 // Names that hold a shut-out word.
-const FIXED_NAME = String.raw`(?:(?:sign|log)[\s-]+(?:in|up|out|on|off)|(?:first|middle|last)\s+name|(?:next|previous|more|open)(?=\s+(?:button|icon|arrow))|(?:up|down|left|right)(?=\s+(?:arrow|button|icon))|(?:top|bottom)(?=\s+(?:bar|sheet|tab))|loading(?=\s+(?:bar|indicator|screen|spinner|text)))`;
+const FIXED_NAME = String.raw`(?:(?:sign|log)[\s-]+(?:in|up|out|on|off)|(?:first|middle|last)\s+name|(?:next|previous|more|open)(?=\s+(?:button|icon|arrow))|(?:up|down|left|right)(?=\s+(?:arrow|button|icon))|(?:top|bottom)(?=\s+(?:bar|sheet|tab))|loading(?=\s+(?:bar|indicator|screen|spinner|text))|(?:finish|[a-z]+ed)(?=\s+${KIND}\b))`;
 const THE = String.raw`(?:the|an?|this|that|your|my)\s+`;
 const KINDS_BEFORE = String.raw`(?:${KIND}(?:\s*[=:]\s*|[\s-]+))*${NAMING}`;
 const named = (unlisted: string): string =>
@@ -494,7 +494,7 @@ const UNTIL_TARGET = new RegExp(
 );
 // Read after the first quote only: before it, "close" or "finish" names the target, as in the close button "x".
 const GONE =
-  /\b(?:not|no\s+longer|never|gone|away|to\s+(?:go|clear|end|fade|disappear|vanish|hide|close|leave|stop|finish(?!\s+loading))|goes|clear(?:s|ed)|end(?:s|ed)|fade[sd]|disappear(?:s|ed)?|vanish(?:es|ed)?|hides|hidden|invisible|closes|closed|dismissed|removed|leaves|finish(?:es|ed)(?!\s+loading)|stops|stopped)\b|n['’]t\b/i;
+  /\b(?:not|no\s+longer|never|gone|away|off[\s-]*(?:the\s+)?screen|to\s+(?:go|clear|end|fade|disappear|vanish|hide|close|leave|stop|finish(?!\s+loading))|goes|clear(?:s|ed)|end(?:s|ed)|fade[sd]|disappear(?:s|ed)?|vanish(?:es|ed)?|hides|hidden|invisible|closes|closed|dismissed|removed|leaves|finish(?:es|ed)(?!\s+loading)|stops|stopped)\b|n['’]t\b/i;
 const NOT_SEEN =
   /\b(?:not|no|nothing|never|absence|disappearance|removal|dismissal|hides|removes|deletes|clears|closes|dismisses|stops|to\s+(?:hide|remove|delete|clear|close|dismiss|stop))\b|n['’]t\b/i;
 const FILL_FIELD = new RegExp(String.raw`^(?:(?:out|into|in)\s+)?${NAMED}$`, 'i');
@@ -1095,9 +1095,10 @@ function scanPlan(
           'no verb the grammar knows (tap, type, scroll, wait, back, accept or dismiss the dialog)',
       });
     } else if ('refuse' in step) {
-      // The line named a value to type, so refusals and model questions mask it as they do for a Fill that runs.
+      // Which words are the value is unknown here, and it may stand without quotes, so refusals and model
+      // questions mask everything after the verb.
       if (step.refuse === FILL_WORDS) {
-        const values = quotedValues(text);
+        const values = [numbered![2].trim().replace(/^\S+\s+/, ''), ...quotedValues(text)];
         refusedFillValues.push(...values);
         fillValues?.push(...values);
       }

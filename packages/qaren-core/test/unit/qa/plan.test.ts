@@ -633,6 +633,7 @@ test('a line whose words beyond the quoted target would be ignored refuses befor
     ['Wait for "Loading" to disappear', gone],
     ['Wait until "Loading" disappears', gone],
     ['Wait until "Loading" is gone', gone],
+    ['Wait until "Loading" is off screen', gone],
     ['Wait until "Spinner" is not visible', gone],
     ['Wait for "Saving" to go away within 10 s', gone],
     ['Wait for "A" or "B"', other],
@@ -719,6 +720,11 @@ test('words that only describe the quoted target or its appearing keep the line 
     ['Tap the previous button "prev-btn"', 'press', 'prev-btn'],
     ['Tap the open button "open-btn"', 'press', 'open-btn'],
     ['Tap the left arrow "arrow-left"', 'press', 'arrow-left'],
+    ['Tap the time picker "start"', 'press', 'start'],
+    ['Tap the stop button "stop"', 'press', 'stop'],
+    ['Tap the finish button "finish-btn"', 'press', 'finish-btn'],
+    ['Tap the completed tab "done-tab"', 'press', 'done-tab'],
+    ['Select the "10:00" time', 'press', '10:00'],
     ['Wait for the "Welcome" screen to appear', 'wait', 'Welcome'],
     ['Wait for the "Filters" sheet to open', 'wait', 'Filters'],
     ['Wait for the "Orders" list to finish loading', 'wait', 'Orders'],
@@ -766,6 +772,20 @@ test('a refused Fill keeps its typed value out of every refusal', () => {
   );
   assert.equal(refused?.length, 2);
   assert.equal(JSON.stringify(refused).includes('hunter2'), false);
+  for (const line of [
+    'Fill "Password" with hunter2',
+    'Fill "Password" hunter2',
+    'Fill "Password" with the text "x" and hunter2',
+    'Type hunter2! into the "Password" field and submit',
+  ]) {
+    const unquoted = parsePlan(`1. ${line}`).refused;
+    assert.match(
+      unquoted?.[0].reason ?? '',
+      /misread or ignore the other words in this Fill/,
+      line,
+    );
+    assert.equal(JSON.stringify(unquoted).includes('hunter2'), false, line);
+  }
 });
 
 test('the same words inside a quoted target stay an ordinary step', () => {
