@@ -359,9 +359,11 @@ while :; do wait $child; code=$?; kill -0 $child 2>/dev/null || exit $code; done
 
 // Stands in for expo: writes its group and pid, counts, and ignores TERM and HUP. On `ask` it fills the private
 // terminal, then answers with the group of a pnpm command it starts itself. It ends by itself when the test removes
-// `alive`, or after about 60 s, so no test signals a pid from a file.
-const SERVER: &str = r#"#!/bin/sh
+// `alive`, or after about 60 s, so no test signals a pid from a file. In bash, because dash as this script's shell would
+// itself drop the scoped registry that it reports.
+const SERVER: &str = r#"#!/bin/bash
 trap '' TERM HUP
+/usr/bin/env | grep '^npm_config_@acme:registry=' > registry
 echo "$(/bin/ps -o pgid= -p $$) $$" > who.new; /bin/mv who.new who
 i=0
 while [ -e alive ] && [ $i -lt 600 ]; do
@@ -525,8 +527,11 @@ fn cleaned(app: &Served) -> String {
 }
 
 // The ask for newer pnpm without a terminal: QaReN must own and end what a newer pnpm starts, also when QaReN has no terminal.
+// The bug of a launcher in dash: a scoped registry that the user gives through the environment never reached pnpm.
 #[test]
 fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
+    let registry =
+        |spec: CmdSpec| spec.env("npm_config_@acme:registry", "https://registry.example/");
     let other = Served::new();
     let mut unrelated = Command::new(other.0.join("bin/expo"))
         .current_dir(&other.0)
@@ -544,7 +549,7 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
                 } else {
                     build_spec(root, "emulator-5554", 5037, 8099, 60, true, None)
                 };
-                let spec = app.on_path(spec).held();
+                let spec = registry(app.on_path(spec)).held();
                 let spawned = runner.spawn_group(&spec, &log).unwrap();
                 runner.start_held(spawned.pid).unwrap();
                 assert_eq!(app.numbers("who")[0], spawned.pgid, "{route}");
@@ -568,9 +573,10 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
             // The gate of every native build, with a build script that calls pnpm.
             "gate" => {
                 let build =
-                    CmdSpec::new("native-compile", "/bin/sh", &["-c", "pnpm exec expo"], 60);
+                    CmdSpec::new("native-compile", "/bin/bash", &["-c", "pnpm exec expo"], 60);
                 let gate = gated_build(&build.cwd(root), true);
-                let mut child = runner.spawn_piped(&app.on_path(gate), &log).unwrap();
+                let gate = registry(app.on_path(gate));
+                let mut child = runner.spawn_piped(&gate, &log).unwrap();
                 child.stdin.write_all(b"start\n").unwrap();
                 drop(child.stdin);
                 assert_eq!(app.numbers("who")[0], child.pid, "{route}");
@@ -580,7 +586,7 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
             }
             _ => {
                 let spec = CmdSpec::new("pnpm-install", "pnpm", &["exec", "expo"], 5).cwd(root);
-                let spec = app.on_path(spec);
+                let spec = registry(app.on_path(spec));
                 // The private one is how the native fingerprint asks Expo.
                 assert!(if route == "captured" {
                     runner.run(&spec).timed_out
@@ -593,6 +599,11 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
         };
         assert!(none_live(group), "{route}: {:?}", live(group));
         assert!(!app.progresses(600), "{route}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("registry")).unwrap(),
+            "npm_config_@acme:registry=https://registry.example/\n",
+            "{route}"
+        );
         assert_eq!(runner.left_running(), None, "{route}");
         assert!(
             other.progresses(5000),

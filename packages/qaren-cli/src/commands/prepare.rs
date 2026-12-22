@@ -6335,19 +6335,9 @@ fn note_build_policy(ctx: &mut Ctx, label: &str, jobs: &str) {
 pub fn gated_build(spec: &CmdSpec, niced: bool) -> CmdSpec {
     // nice execs the build, so the recorded process and group stay the build's own.
     let nice = if niced { "nice -n 10 " } else { "" };
-    let mut gated = spec.clone();
-    gated.program = "/bin/bash".into();
-    gated.args = vec![
-        "--noprofile".into(),
-        "--norc".into(),
-        "-c".into(),
-        format!("{} {nice}\"$@\" >&2", crate::exec::START_GATE),
-        "qaren-build".into(),
-        spec.program.clone(),
-    ];
-    gated.args.extend(spec.args.clone());
+    let gate = format!("{} {nice}\"$@\" >&2", crate::exec::START_GATE);
     // Also for a direct Xcode or Gradle build: its scripts may call pnpm.
-    gated
+    crate::exec::behind_shell(&gate, spec)
         .private_terminal()
         .env("BASH_ENV", "/dev/null")
         .env("TYPESAFE_API_KEY", "")

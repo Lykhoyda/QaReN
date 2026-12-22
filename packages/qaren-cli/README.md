@@ -5546,12 +5546,12 @@ See the [CLI cancellation boundary](src/cancel.rs) and
 [core cancellation mechanism](../qaren-core/src/domain/cancellation.ts).
 A second signal exits immediately after one line on stderr; the next run must recover retained resources through their recorded ownership proofs. `update` keeps the first signal and ignores later ones until its own teardown ends (see `qaren update`). Every other command, `watch` included, and `check`, `pr` or `update` before their handler, still stops on SIGTERM, SIGINT or SIGHUP, ended by that signal, after one line on stderr naming it. A signal the caller started qaren with ignored stays ignored, except that `check`, `pr` and `update` take over all three for cancellation. Nothing can be printed on SIGKILL, before qaren has installed these handlers at the start of the program, or when stderr is unusable, and a blocked stderr delays the exit. If qaren cannot install these handlers, it stops before doing anything, after one line. Plain output, `--version` and a receipt that cannot be written are reported on stderr with a next step.
 
-A qaren that is ended with `SIGKILL` can clean up nothing itself, so what it started
-follows two rules. A `pnpm` command that qaren waits for, such as `pnpm install`, ends
-together with qaren, except for a process that has moved to a group of its own. Metro
-runs only after its process group is saved in `run.json`, also when `expo run:android`
-builds and serves in one process: a qaren killed earlier leaves no Metro, and one killed
-later leaves a Metro that `qaren cleanup <run-id>` ends.
+A qaren that is ended with `SIGKILL` can clean up nothing itself. Native builds and Metro
+run only after their process group is saved in `run.json`, also when `expo run:android`
+builds and serves in one process: a qaren killed earlier leaves neither, and one killed
+later leaves what `qaren cleanup <run-id>` ends. Every other `pnpm` command, such as
+`pnpm install`, ends together with qaren, except for a process that has moved to a group
+of its own.
 
 Before each iOS launch, `prepare` writes the app's Expo dev-menu preferences with
 `simctl spawn <udid> defaults write <app-id>`: no floating action button, no menu

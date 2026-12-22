@@ -137,22 +137,23 @@ pub(crate) const START: &[u8] = b"start\n";
 // The input stays open as long as this process lives, so its end tells the guard that qaren is gone, also by SIGKILL.
 // The guard is in the command's own group: that number cannot belong to another group while the guard lives, so
 // `kill 0` needs no other proof. It ignores the hangup and its signals, which reach the group at that same moment.
-// The second subshell leaves the command no child that it did not start.
+// The outer subshell leaves the command no child that it did not start, and ends only once the guard ignores them.
 const GUARD: &str = r#"exec 3<&0 </dev/null
-( ( trap "" HUP INT TERM; read -r _ <&3; kill -KILL 0 ) >/dev/null 2>&1 & )
+( trap "" HUP INT TERM; ( read -r _ <&3; kill -KILL 0 ) >/dev/null 2>&1 & )
 exec 3<&-; exec "$@""#;
 
-fn behind_shell(script: &str, spec: &CmdSpec) -> Command {
-    let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", script, "qaren", &spec.program])
-        .args(&spec.args);
-    cmd
-}
-
-fn direct(spec: &CmdSpec) -> Command {
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args);
-    cmd
+// `script` ends in an exec of "$@", which is the command of `spec`.
+// Not /bin/sh: dash drops every variable whose name is not an identifier, such as npm_config_@scope:registry.
+// -p keeps this shell from running the user's BASH_ENV file and still hands that name on.
+pub(crate) fn behind_shell(script: &str, spec: &CmdSpec) -> CmdSpec {
+    let mut shell = spec.clone();
+    shell.program = "/bin/bash".into();
+    shell.args = ["--noprofile", "--norc", "-pc", script, "qaren"]
+        .map(String::from)
+        .into();
+    shell.args.push(spec.program.clone());
+    shell.args.extend(spec.args.iter().cloned());
+    shell
 }
 
 #[derive(Debug, Clone, Default)]
@@ -869,13 +870,16 @@ impl Runner for RealRunner {
                 spec.recording_started.as_deref(),
                 terminal.as_ref(),
             )?;
-            let (mut cmd, stdin) = if spec.held {
-                let gate = format!("{START_GATE} \"$@\" </dev/null");
-                (behind_shell(&gate, spec), Stdio::piped())
+            let held;
+            let (spec, stdin) = if spec.held {
+                held = behind_shell(&format!("{START_GATE} \"$@\" </dev/null"), spec);
+                (&held, Stdio::piped())
             } else {
-                (direct(spec), Stdio::null())
+                (spec, Stdio::null())
             };
-            cmd.stdin(stdin)
+            let mut cmd = Command::new(&spec.program);
+            cmd.args(&spec.args)
+                .stdin(stdin)
                 .stdout(Stdio::from(OwnedFd::from(output)))
                 .stderr(Stdio::from(OwnedFd::from(error)));
             if let Some(dir) = &spec.cwd {
@@ -1277,12 +1281,16 @@ pub(crate) fn run_captured(
     let (mut stderr, err) = UnixStream::pair()?;
     stdout.set_nonblocking(true)?;
     stderr.set_nonblocking(true)?;
-    let mut cmd = if guarded {
-        behind_shell(GUARD, spec)
+    let behind_guard;
+    let spec = if guarded {
+        behind_guard = behind_shell(GUARD, spec);
+        &behind_guard
     } else {
-        direct(spec)
+        spec
     };
-    cmd.stdin(child_stdin)
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args)
+        .stdin(child_stdin)
         .stdout(Stdio::from(OwnedFd::from(out)))
         .stderr(Stdio::from(OwnedFd::from(err)));
     if let Some(dir) = &spec.cwd {
