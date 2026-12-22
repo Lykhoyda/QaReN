@@ -953,3 +953,152 @@ test('a quoted file name from the checkout reads the file and runs nothing', (t)
   assert.equal(grep.status, 1, grep.stderr);
   assert.equal(spawnSync('test', ['-e', marker]).status, 1, 'a quoted name ran a command');
 });
+
+const route = '../using-qaren/SKILL.md#reproduce-a-review-finding';
+const reproduce = () => section(readFileSync(entry, 'utf8'), 'Reproduce a review finding');
+
+// Intent: a reviewer can ask to reproduce a finding at the commit it was made on and at its
+// fix, and every QA stage hands that request to the one procedure that owns the comparison.
+test('review finding: the entry owns one reachable route and the limited bundles only name it', () => {
+  const router = readFileSync(entry, 'utf8');
+  const rows = router
+    .split('\n')
+    .filter((line) => /^\| .*\]\(#reproduce-a-review-finding\)/.test(line));
+  assert.equal(rows.length, 1, 'the route table sends the request to the procedure once');
+  assert.match(rows[0], /^\| reproduce a review finding/);
+  assert.ok(
+    router.indexOf(rows[0]) < router.indexOf('| test a feature'),
+    'the general pull request row would take the request first',
+  );
+  assert.equal(router.match(/^## Reproduce a review finding$/gm)?.length, 1);
+  for (const stage of ['scope', 'plan', 'triage', 'report']) {
+    const file = new URL(`../${stage}/SKILL.md`, entry);
+    assert.ok(
+      readFileSync(file, 'utf8').includes(`](${route})`),
+      `${stage} does not link the route`,
+    );
+    assert.equal(new URL(route, file).pathname, entry.pathname);
+  }
+  assert.match(reproduce(), /`original_commit_id`[^\n]*Never use `commit_id`/);
+  assert.doesNotMatch(readFileSync(scope, 'utf8'), /Such a round never runs/);
+  for (const bundle of ['qaren-directory', 'qaren-codex']) {
+    const text = readFileSync(
+      new URL(`../../plugins/${bundle}/skills/using-qaren/SKILL.md`, import.meta.url),
+      'utf8',
+    );
+    const mentions = text.split('\n').filter((line) => /review finding/i.test(line));
+    assert.equal(mentions.length, 1, `${bundle} points at the full plugin once`);
+    assert.match(mentions[0], /full GitHub marketplace plugin/);
+    assert.doesNotMatch(text, /git (worktree|merge-base)|original_commit_id/);
+  }
+});
+
+// Intent: the published example fails on the wrong Home subtitle itself, on line 12, after an
+// ordinary walk to Home; a Wait, a detour or a phrase step would blur what the pair proves.
+test('review finding: the published example checks the correct subtitle on line 12 without a model', async () => {
+  const parser = new URL('../../packages/qaren-core/dist/qa/plan.js', import.meta.url);
+  assert.ok(
+    statSync(parser, { throwIfNoEntry: false })?.isFile(),
+    'Run corepack yarn build:core before this test',
+  );
+  const { parsePlan, planJevLines } = (await import(parser.href)) as {
+    parsePlan: (text: string) => {
+      blocks?: Array<{ items: Array<{ kind: string; line: number }> }>;
+      refused?: unknown[];
+    };
+    planJevLines: (text: string) => unknown[];
+  };
+  const readme = readFileSync(
+    new URL('../../packages/qaren-plugin/README.md', import.meta.url),
+    'utf8',
+  );
+  // The example holds its own `## QA` heading, so section() would cut it short.
+  const example = readme
+    .split('\n## Reproduce a review finding\n')[1]
+    ?.match(/```markdown\n([\s\S]*?)```/)?.[1];
+  assert.ok(example, 'the plugin README shows no example plan');
+  const parsed = parsePlan(example);
+  assert.equal(parsed.refused, undefined);
+  assert.deepEqual(planJevLines(example), []);
+  assert.deepEqual(
+    parsed.blocks?.map((block) => block.items.map((item) => [item.line, item.kind])),
+    [
+      [
+        [9, 'press'],
+        [10, 'press'],
+        [11, 'wait'],
+        [12, 'check'],
+      ],
+    ],
+  );
+  const lines = example.split('\n');
+  const walked = readFileSync(
+    new URL('../../packages/qaren-core/test/fixtures/plans/literal.md', import.meta.url),
+    'utf8',
+  ).split('\n');
+  assert.deepEqual(lines.slice(8, 11), walked.slice(8, 11), 'the walk to Home is the proven one');
+  assert.deepEqual(lines.slice(11), ['✓ "Your sample tasks at a glance"', '']);
+});
+
+// Intent: each side runs the code of its own commit, only while the pull request still holds
+// both commits; after a force-push the shipped check fails instead of testing other code.
+test('review finding: the shipped Git commands accept both commits of the pull request and no other', (t) => {
+  const scopeText = readFileSync(scope, 'utf8');
+  const ancestry = scopeText.match(
+    /`git (merge-base --is-ancestor) '<commit>' '<fetched head>'`([^\n]*)/,
+  );
+  assert.ok(ancestry, 'Scope gives no ancestry check');
+  assert.match(ancestry[2], /original commit first/);
+  assert.match(
+    ancestry[2],
+    /When a check fails[^.]*force-push: stop there[^.]*check no other commit/,
+  );
+  const add = reproduce().match(/^git (worktree add --detach) '<box>\/before' '<original>'$/m);
+  assert.ok(add, 'the route gives no command for the original side');
+  assert.match(reproduce(), /^git worktree add --detach '<box>\/after' '<fix>'$/m);
+
+  const root = mkdtempSync(join(tmpdir(), 'qaren-review-finding-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      [
+        ...['user.name=t', 'user.email=t@example.invalid', 'commit.gpgsign=false'].flatMap(
+          (setting) => ['-c', setting],
+        ),
+        ...args,
+      ],
+      { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim();
+  const home = 'HomeScreen.tsx';
+  const commit = (subtitle: string) => {
+    writeFileSync(join(repo, home), `<Text>${subtitle}</Text>\n`);
+    git('add', '--', home);
+    git('commit', '-q', '-m', subtitle);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  const base = commit('Your sample tasks');
+  const original = commit('Sample tasks overview');
+  const fix = commit('Your sample tasks at a glance');
+  git('checkout', '-q', '--detach', base);
+  const replacement = commit('Rewritten pull request');
+
+  const held = (pin: string, head: string) =>
+    spawnSync('git', [...ancestry[1].split(' '), pin, head], { cwd: repo }).status;
+  assert.deepEqual([held(original, fix), held(fix, fix)], [0, 0]);
+  assert.equal(held(original, replacement), 1, 'a force-pushed original must stop the route');
+  assert.equal(held('0'.repeat(40), fix), 128, 'a missing original must stop the route');
+
+  for (const [side, pin, subtitle] of [
+    ['before', original, 'Sample tasks overview'],
+    ['after', fix, 'Your sample tasks at a glance'],
+  ]) {
+    const tree = join(root, side);
+    git(...add[1].split(' '), tree, pin);
+    assert.equal(readFileSync(join(tree, home), 'utf8'), `<Text>${subtitle}</Text>\n`, side);
+  }
+  assert.equal(git('rev-parse', 'HEAD'), replacement, 'the checkout the user works in moved');
+});

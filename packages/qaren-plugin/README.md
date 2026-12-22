@@ -36,6 +36,58 @@ Plan-only requests still go through Plan's final checks. New drafts stay outside
 the tested checkout. If only one write is authorized, the agent leaves that action
 out of the executable plan and lists it separately as a manual item.
 
+## Reproduce a review finding
+
+Give your agent a review comment, its pull request and the fix commit. The agent writes
+one plan that checks the correct behavior, runs it at the commit the comment was made on
+and again at the fix, each in its own worktree, and compares the two:
+
+| Before | After | What it means |
+|---|---|---|
+| FAIL at the planned check | PASS | Reproduced, and fixed for this case |
+| FAIL at the planned check | FAIL at the same check | Reproduced, and still there |
+| PASS | any | Not reproduced; you keep the plan |
+| REFUSED, or a FAIL somewhere else | any | Undetermined, with the reason |
+
+For example, a reviewer says the Home screen of the public Test App shows the wrong
+subtitle. The plan checks the right one, so it fails on line 12 before the fix and
+passes after it:
+
+```markdown
+# Home subtitle review
+
+Start on onboarding after a fresh install.
+
+## QA
+
+### Paired review Home subtitle
+
+1. Tap "onboarding-skip"
+2. Tap "onboarding-done"
+3. Wait for "Welcome" to appear
+✓ "Your sample tasks at a glance"
+```
+
+- **What it needs.** A review comment on a line of code records its original commit. For
+  any other finding, give the full commit ID. After a force-push the pull request may no
+  longer hold that commit; the agent then stops and offers other ways to plan.
+- **What it costs.** Two checks, one after the other, on one simulator. The first can
+  include a full native build; the second reuses that build when the native inputs are
+  the same. This example reinstalls the app, so the agent asks before it removes the
+  app's data. Both sides use your reviewed config, including its video policy.
+- **Clips.** Each check records a clip when your video policy allows it. The clips stay
+  on your Mac, and nothing is posted. A withheld or missing clip is reported with its
+  reason.
+- **What it cannot show yet.** A request that leaves the app and fails later, a made-up
+  server answer, and a second tap before the screen settles. The agent names the gap
+  instead of running something else. Failed and slow requests need an iOS simulator
+  development build.
+- **Afterwards.** The agent offers the plan for regression runs and a short lesson for
+  your project profile. You decide on both.
+
+The [`using-qaren` skill](skills/using-qaren/SKILL.md#reproduce-a-review-finding) has the
+full procedure. The skills-only packages do not include it.
+
 ## Network
 
 These are the network calls used by the plugin and CLI on the paths below. This is

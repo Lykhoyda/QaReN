@@ -19,6 +19,8 @@ For each manual item, name the step, expected and observed facts, its manual out
 
 Keep one local report artifact with the table and return its location and the coverage result, or return the full report directly. Return any local defect draft locations. A short summary is not a substitute for the table. Nothing is posted as part of Report; [using-qaren](../using-qaren/SKILL.md) owns the publication confirmation boundary. Carry forward Scope's silence about a missing project profile.
 
+For a review finding run before and after its fix, take the conclusion, the clip rules and the reuse offer from [the reproduce route](../using-qaren/SKILL.md#reproduce-a-review-finding) and count the finding as one case.
+
 ## Request cases
 
 A request case counts as covered only when its own observable outcome was checked and every `Fail` or `Delay` line it planned shows the expected total in the receipt's `ledger.request_faults`, matched by plan line: exactly the planned count for `the next N`, at least one for `every`. A zero or missing total, or a refusal that leaves the total unknown, makes the case not covered; give the planned and observed numbers. A total says how many requests were shaped, not which tap started them, nor when a late failure reached the app. A failure after leaving needs its outcome checked after the step that left; a duplicate-write claim still needs the attempt witness that [Plan's request count](../plan/SKILL.md#write-a-plan) asks for.
