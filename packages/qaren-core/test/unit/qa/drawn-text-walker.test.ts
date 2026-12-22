@@ -5,7 +5,10 @@ import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
-import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
+import {
+  NativeSnapshotIncomplete,
+  PrivateInputCaptureError,
+} from '../../../dist/qa/private-input.js';
 import type { Screen } from '../../../dist/qa/screen.js';
 import type { PixelCrop } from '../../../dist/qa/tap-pixels.js';
 import type { ReadLine } from '../../../dist/qa/text-reader.js';
@@ -238,11 +241,13 @@ test('a second carrier without its own text block keeps the pass', async () => {
   assertPassed(ledger, { drawnText: 'unread', drawnCause: 'no-text-facts' });
 });
 
-// R2.10 · fails on: a confirming read whose failure refuses or fails the check
-for (const [what, error, cause] of [
-  ['runs out of time', () => new CaptureDeadline(), 'budget'],
-  ['is incomplete', () => new NativeSnapshotIncomplete(3, ['timeout']), 'screen-changed'],
-  ['throws', () => new Error('synthetic render failure'), 'screen-changed'],
+// R2.10 · fails on: a confirming read whose failure refuses or fails the check, or, by the privacy choice made in
+// the change's review, screenshots or video kept after a read that could not rule out a private input
+for (const [what, error, cause, privacyUnknown] of [
+  ['runs out of time', () => new CaptureDeadline(), 'budget', false],
+  ['is incomplete', () => new NativeSnapshotIncomplete(3, ['timeout']), 'screen-changed', true],
+  ['cannot tell private inputs', () => new PrivateInputCaptureError(), 'screen-changed', true],
+  ['throws', () => new Error('synthetic render failure'), 'screen-changed', false],
 ] as const)
   test(`a confirming capture that ${what} keeps the pass and the walk`, async () => {
     const device = app([{ capture: 'narrow' }], {
@@ -259,16 +264,18 @@ for (const [what, error, cause] of [
       ledger.steps.map(({ drawnText, drawnCause }) => [drawnText, drawnCause]),
       [
         ['unread', cause],
-        ['whole', undefined],
+        privacyUnknown ? ['not-run', 'screenshot-withheld'] : ['whole', undefined],
       ],
     );
     assert.deepEqual(ledger.drawnText, {
-      whole: 1,
+      whole: privacyUnknown ? 0 : 1,
       cut: 0,
       unread: 1,
-      notRun: 0,
-      causes: { [cause]: 1 },
+      notRun: privacyUnknown ? 1 : 0,
+      causes: { [cause]: 1, ...(privacyUnknown ? { 'screenshot-withheld': 1 } : {}) },
     });
+    assert.equal(device.shots.length, privacyUnknown ? 1 : 2);
+    assert.equal(ledger.videoPublication === 'unknown', privacyUnknown);
   });
 
 // R2.11 · fails on: recognised text in a row, failure, note or streamed row

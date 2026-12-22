@@ -4591,7 +4591,10 @@ The read does not run, and `drawnCause` says why:
 - when the step's screenshot is withheld (`screenshot-withheld`). With the default
   video policy that lasts while a protected value is on screen; with `video: strict`
   the first withheld screenshot also ends the read for the rest of the run. See
-  [withheld screenshots](#why-were-my-screenshots-withheld);
+  [withheld screenshots](#why-were-my-screenshots-withheld). A confirming read that comes
+  back incomplete, or cannot tell whether a private input is on screen, keeps the check's
+  pass but ends screenshots and drawn-text reads for the rest of the run, and the run's
+  video is withheld;
 - when the text or its element is private (`private-literal`, `private-element`), or
   only an input field's value holds it;
 - when the text reader is missing, still starting or failing (`reader-missing`,
@@ -4607,15 +4610,15 @@ It never reports these as cut, so judge them in the step screenshot:
   ellipsis and `no-text-facts` when it does.
 - a cut that draws fewer than two characters of the text, or whose text is in a script the
   reader does not return;
-- a cut at the start or in the middle, unless the reader returns the drawn parts exactly;
+- any cut whose drawn part the reader does not return exactly;
 - a cut in an element where the reader is unsure of any line;
 - text whose own `Text` block React measures at zero size, or any text on a screen whose
   text takes React 1,000 ms or more to measure (`no-text-facts`).
 
 One limit can fail text that is drawn whole: when the app itself wrote an ellipsis that
 falls at the end of a line, and the reader returns none of the lines after it, the text
-looks cut. If the screenshot shows such a text whole, check a part of it without the
-ellipsis.
+looks cut. If the screenshot shows such a text whole, check the part before the ellipsis;
+a part after it fails the same way.
 
 The other causes are fixed words too. The element's place on the screenshot or the
 element itself was not found (`no-scale`, `no-carrier`), more than four elements show the
@@ -4661,9 +4664,10 @@ starting line. `videoPublication` retains the strict verdict;
 `nonStrictPublication` supplies the separate non-strict verdict. A walk refused
 after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
-If a Wait absorbs an incomplete native read, subsequent screenshots and pixel
-comparison captures are withheld for the rest of the run, even when a later read
-completes and the Wait passes or fails. This applies under every video policy.
+If a Wait or a [drawn-text confirming read](#drawn-text-on-ios) absorbs an incomplete
+native read, or a confirming read cannot tell whether a private input is on screen,
+subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
+completes and the Wait or check passes or fails. This applies under every video policy.
 These cases and any refusal before admission report
 `videoPublication: unknown` with no `nonStrictPublication`,
 which withholds video in either mode.

@@ -3813,6 +3813,9 @@ async function walkBlockScoped(
     } catch (error) {
       if (isAbort(error) || (error instanceof QaDispatchError && error.code === 'RUN_CANCELLED'))
         throw error;
+      // The check keeps its pass, but nothing proves a private input was not on screen.
+      if (error instanceof NativeSnapshotIncomplete || error instanceof PrivateInputCaptureError)
+        sequence.captureUnknown = true;
       return drawnUnread(error instanceof CaptureDeadline ? 'budget' : 'screen-changed');
     }
   };
