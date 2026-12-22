@@ -4330,7 +4330,8 @@ names the target. It does so also when screen text is withheld, and when the
 configured login block could not be loaded. The next action is “The keyboard
 covers this text. Wait on the field or on text above the keyboard, or dismiss the
 keyboard with an in-app control first.” The verdict stays a failure, and the read
-follows its existing timing, recovery and replay. When privacy masks the labels an
+follows its existing timing, recovery and replay. A failure that names the keyboard
+leaves out the near-miss explanation above. When privacy masks the labels an
 Android literal check could have matched, the receipt names that rule separately
 from the visibility reason.
 

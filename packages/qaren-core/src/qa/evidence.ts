@@ -78,9 +78,10 @@ export function soleKeyboardMiss(
     return undefined;
   const hit = (line: string) => (match === 'contains' ? line.includes(text) : line === text);
   const carriers = screen.elements.filter((element) => element.label && hit(element.label));
-  // iOS repeats a view's label on the bare views around it; those are the same words, not a second place.
+  // iOS repeats a view's label on the bare views around it; those are the same words, not a second place. `kind` can
+  // be a React control's that this label was matched to, so only the native kind tells a bare view.
   const repeats = (wrapper: Element) =>
-    wrapper.kind === 'other' &&
+    wrapper.nativeKind === 'other' &&
     carriers.some((e) => e.label === wrapper.label && ancestorsOf(e).includes(wrapper));
   const own = carriers.filter((e) => !repeats(e));
   const occurrence = [...new Set([...named, ...own])];
@@ -99,7 +100,7 @@ export function soleKeyboardMiss(
     )
   )
     return undefined;
-  const bare = withoutKeyboard(screen, keyboard);
+  const { drawn, window, bare } = withoutKeyboard(screen, keyboard);
   const coveredByKeyboardAlone = (element: Element): boolean => {
     const frame = elementFrame(element);
     if (
@@ -112,9 +113,12 @@ export function soleKeyboardMiss(
       return false;
     const x = frame.x + frame.width / 2;
     const y = frame.y + frame.height / 2;
+    // iOS's short read lists the top window first; its full read and Android list the bottom one first. The keyboard's
+    // window is over the app's, so the side of the element it is listed on is the side of the higher windows.
+    const topFirst = !!window && screen.elements.indexOf(window) < screen.elements.indexOf(element);
     return (
-      containsPoint(keyboard, x, y) &&
-      !higherWindowMayCover(bare, element, x, y) &&
+      containsPoint(drawn, x, y) &&
+      !higherWindowMayCover(bare, element, x, y, topFirst) &&
       !behindPresentedModal(screen, element) &&
       !otherwiseCovered(element, bare)
     );
@@ -135,18 +139,21 @@ const containsPoint = (rect: Frame, x: number, y: number): boolean =>
 
 const windowOf = (element: Element): Element | undefined => ancestorsOf(element).find(isWindow);
 
-// What the screen would still show with its keyboard gone. iOS draws the keyboard in a window of its own and docks it
-// in a second full-screen one, on a layer it names `inputView`; an app's bar docked there sits above the keys.
-function withoutKeyboard(screen: Screen, frame: Frame): Screen {
+// The keyboard's drawn frame, and what the screen would still show with it gone. iOS draws the keyboard in a window of
+// its own and docks it in a second full-screen one, on a layer it names `inputView`; an app's bar docked there sits
+// above the keys. That layer reaches the screen's bottom edge; the keyboard's own frame stops short of its last row.
+function withoutKeyboard(screen: Screen, frame: Frame) {
   const keyboard = screen.elements.find((e) => nativeTypeOf(e) === 'Keyboard');
   const window = keyboard && windowOf(keyboard);
   const dock =
     window &&
     screen.elements.find((e) => e.testID === 'inputView' && holds(elementFrame(e), frame));
-  const gone = new Set([keyboard, window, dock && windowOf(dock)]);
-  gone.delete(undefined);
-  const elements = screen.elements.filter((e) => !gone.has(e) && !gone.has(windowOf(e)));
-  return { ...screen, elements, keyboardVisible: false };
+  const gone = new Set([keyboard, window, dock, dock && windowOf(dock)]);
+  const elements = screen.elements.filter(
+    (e) => !gone.has(e) && !ancestorsOf(e).some((a) => gone.has(a)),
+  );
+  const bare: Screen = { ...screen, elements, keyboardVisible: false };
+  return { drawn: (dock && elementFrame(dock)) ?? frame, window, bare };
 }
 
 const holds = (outer: Frame | undefined, inner: Frame): boolean =>
@@ -156,10 +163,18 @@ const holds = (outer: Frame | undefined, inner: Frame): boolean =>
   outer.x + outer.width >= inner.x + inner.width &&
   outer.y + outer.height >= inner.y + inner.height;
 
-// Windows arrive in ascending layer order, except an iOS app alert's, which behindAppAlert judges.
-function higherWindowMayCover({ elements }: Screen, element: Element, x: number, y: number) {
+// An iOS app alert's window can be listed out of layer order; behindAppAlert judges it.
+function higherWindowMayCover(
+  { elements }: Screen,
+  element: Element,
+  x: number,
+  y: number,
+  topFirst: boolean,
+) {
   const own = windowOf(element);
-  return elements.slice(own ? elements.indexOf(own) + 1 : 0).some((other) => {
+  const at = elements.indexOf(own ?? element);
+  const higher = topFirst ? elements.slice(0, at) : elements.slice(own ? at + 1 : 0);
+  return higher.some((other) => {
     if (!isWindow(other)) return false;
     const bounds = elementFrame(other);
     return !bounds || !(bounds.width > 0 && bounds.height > 0) || containsPoint(bounds, x, y);

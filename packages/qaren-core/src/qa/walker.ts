@@ -327,7 +327,7 @@ import {
   planLineBody,
   projectPlanLine,
 } from './privacy.js';
-import { renderReason, segments, type Reason } from './untrusted.js';
+import { renderReason, segments, type Reason, type Segment } from './untrusted.js';
 import type { RunnerRecovery } from './runner-recovery.js';
 import { NativeSnapshotIncomplete, PrivateInputCaptureError } from './private-input.js';
 import {
@@ -3655,8 +3655,13 @@ async function walkBlockScoped(
     if (interruptionWithheld?.item === item)
       reason = [...segments(reason), interruptionWithheld.clause];
     if (options?.keyboardMiss && !appAlertMiss && lastScreen.subreason !== 'duplicate-id') {
+      // The keyboard is named only as the one cause, so a near miss beside it would name a wrong second one.
+      const withoutNearMiss = (part: Segment): Segment =>
+        typeof part === 'string'
+          ? Object.values(NEAR_MISS).reduce((said, clause) => said.replace(clause, ''), part)
+          : part;
       reason = [
-        ...segments(reason),
+        ...segments(reason).map(withoutNearMiss),
         `; the on-screen keyboard covers this ${options.keyboardMiss}`,
       ];
       lastScreen = {

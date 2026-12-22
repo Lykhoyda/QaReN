@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { INPUT_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
-import { join, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
+import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
 
@@ -35,8 +35,14 @@ const FORM: {
   ),
 )['live-kb-up'];
 
-// Neither reading carries React hosts, so both screens say React had none to report.
-function screenOf(nodes: NativeNode[], presence: NativePresence, keyboardVisible: boolean): Screen {
+// No reading carries React hosts, so each screen says React had none to report. A reading without presence facts
+// proves only that the native capture was complete, as a step's own reading on iOS does.
+function screenOf(
+  nodes: NativeNode[],
+  digest: DigestEntry[],
+  presence: NativePresence | undefined,
+  keyboardVisible: boolean,
+): Screen {
   const react = {
     hosts: [],
     complete: true,
@@ -48,13 +54,18 @@ function screenOf(nodes: NativeNode[], presence: NativePresence, keyboardVisible
       nodes: [],
     },
   };
-  const coverage = { native: 'complete', react: 'complete' } as const;
-  return { ...join(nodes, [], 'app', coverage, react, presence), keyboardVisible };
+  const captureCoverage = { native: 'complete', react: 'complete' } as const;
+  const coverage = { ...captureCoverage, ...(presence ? {} : { native: 'unknown' as const }) };
+  const screen = join(nodes, digest, 'app', coverage, react, presence, 'complete');
+  return { ...screen, captureCoverage, keyboardVisible };
 }
 
 const box = ([x, y, width, height]: Frame) => ({ x, y, width, height });
 
-function ios(rows: Row[], keyboardVisible = true): Screen {
+// What React reports for the app's own buttons on that screen; the keyboard's are not among them.
+const TOUCHABLE = /, tab, |^Quick add$/;
+
+function ios(read: 'wait' | 'full', rows: Row[], keyboardVisible = true): Screen {
   const nodes = rows.map(
     ([parent, type, testID, label, frame, hittable], i): NativeNode => ({
       ref: `@e${i}`,
@@ -67,9 +78,49 @@ function ios(rows: Row[], keyboardVisible = true): Screen {
       hittable,
     }),
   );
+  const digest = rows.flatMap(([, type, testID, label]): DigestEntry[] =>
+    type === 'Button' && label && TOUCHABLE.test(label)
+      ? [
+          {
+            role: 'button',
+            ...(testID ? { testID } : {}),
+            label,
+            capabilities: { press: true, fill: false },
+          },
+        ]
+      : [],
+  );
   const seen = nodes.map(() => ({ status: 'observed', labelSource: 'direct' }) as const);
-  return screenOf(nodes, { source: 'xcui-live', nodes: seen }, keyboardVisible);
+  return screenOf(
+    nodes,
+    digest,
+    read === 'full' ? { source: 'xcui-live', nodes: seen } : undefined,
+    keyboardVisible,
+  );
 }
+
+// The same change made to both readings.
+const profileWith = (change: (rows: Row[]) => Row[]) => ({
+  wait: ios('wait', change(PROFILE.wait)),
+  full: ios('full', change(PROFILE.full)),
+});
+
+const moved = (rows: Row[], down: number, ...names: string[]) =>
+  rows.map(([parent, type, testID, label, [x, y, width, height], hittable]): Row => {
+    const named = names.includes(testID!) || names.includes(label!);
+    return [parent, type, testID, label, [x, named ? y + down : y, width, height], hittable];
+  });
+
+// Rows put in at `at`; every other row keeps its parent.
+const inserted = (rows: Row[], at: number, added: Row[]): Row[] => {
+  const kept = rows.map(
+    ([parent, ...row]): Row => [
+      parent !== null && parent >= at ? parent + added.length : parent,
+      ...row,
+    ],
+  );
+  return [...kept.slice(0, at), ...added, ...kept.slice(at)];
+};
 
 function android(): Screen {
   const nodes = FORM.nodes.map(
@@ -86,7 +137,7 @@ function android(): Screen {
     pointScale: FORM.pointScale,
     nodes: seen,
   };
-  return screenOf(nodes, presence, true);
+  return screenOf(nodes, [], presence, true);
 }
 
 // The device keeps showing one screen, and no line here may send it anything.
@@ -147,9 +198,11 @@ function namesTheKeyboard(result: Walked, what: 'text' | 'element') {
   );
   for (const said of [result.seen, result.row])
     assert.match(said, new RegExp(`the on-screen keyboard covers this ${what}`));
+  // The keyboard is the only cause given.
+  assert.doesNotMatch(result.row, /not-literal-kind|not-visible/);
 }
 
-const profile = { wait: ios(PROFILE.wait), full: ios(PROFILE.full) };
+const profile = profileWith((rows) => rows);
 
 const covered: [string, 'text' | 'element'][] = [
   ['✓ "Tasks, tab, 3 of 4"', 'text'],
@@ -174,23 +227,38 @@ for (const [line, what] of covered) {
 }
 
 test('iOS names the keyboard over a row of a list', async () => {
-  // The saved note, recorded just above the keyboard, moved 100 pt down in its list.
-  const lower = (rows: Row[]) =>
-    ios(
-      rows.map(([parent, type, testID, label, frame, hittable]): Row => {
-        const note = testID === 'profile-note-0' || label === 'Ready for the demo';
-        const [x, y, width, height] = frame;
-        return [parent, type, testID, label, [x, note ? y + 100 : y, width, height], hittable];
-      }),
-    );
-  const shown = { wait: lower(PROFILE.wait), full: lower(PROFILE.full) };
+  // The saved note was recorded just above the keyboard.
+  const shown = profileWith((rows) => moved(rows, 100, 'profile-note-0', 'Ready for the demo'));
   namesTheKeyboard(await walked('✓ "Ready for the demo"', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "Ready for the demo" to appear', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "profile-note-0" to appear', shown), 'element');
 });
 
+test('iOS names the keyboard over a button at the bottom edge of the screen', async () => {
+  // iOS draws the row with the globe and the microphone there, below the frame it reports for the keyboard.
+  const shown = profileWith((rows) => moved(rows, 90, 'quick-add-fab', 'Quick add'));
+  namesTheKeyboard(await walked('✓ "Quick add"', shown), 'text');
+  namesTheKeyboard(await walked('1. Wait for "Quick add" to appear', shown), 'text');
+});
+
+test('iOS names the keyboard over a button that has no testID', async () => {
+  // React's entry for it can then be matched only by label, which the bare view around it repeats.
+  const shown = profileWith((rows) =>
+    rows.map(
+      ([parent, type, testID, ...row]): Row => [
+        parent,
+        type,
+        testID === 'quick-add-fab' ? null : testID,
+        ...row,
+      ],
+    ),
+  );
+  namesTheKeyboard(await walked('✓ "Quick add"', shown), 'text');
+  namesTheKeyboard(await walked('1. Wait for "Quick add" to appear', shown), 'text');
+});
+
 test('iOS still passes on those targets once the keyboard is gone', async () => {
-  const gone = (rows: Row[]) => {
+  const gone = (read: 'wait' | 'full', rows: Row[]) => {
     const windowOf = (i: number): number =>
       rows[i][1] === 'Window' || rows[i][0] === null ? i : windowOf(rows[i][0]!);
     const windows = [
@@ -199,35 +267,84 @@ test('iOS still passes on those targets once the keyboard is gone', async () => 
     ];
     // Empty rows in place of the keyboard's windows keep the other rows' parents right.
     return ios(
+      read,
       rows.map((row, i) =>
         windows.includes(windowOf(i)) ? [row[0], 'Other', null, null, [0, 0, 0, 0], false] : row,
       ),
       false,
     );
   };
-  const open = { wait: gone(PROFILE.wait), full: gone(PROFILE.full) };
+  const open = { wait: gone('wait', PROFILE.wait), full: gone('full', PROFILE.full) };
   for (const [line] of covered) {
     const { outcome, seen } = await walked(line, open);
     assert.equal(outcome, 'pass', `${line}: ${seen}`);
   }
 });
 
-test("iOS keeps another reason when a window above the app's shows something over the target", async () => {
-  const over = (rows: Row[]): Screen => {
-    const windows = rows.length;
-    return ios([
-      ...rows,
-      [0, 'Window', null, null, [0, 0, 402, 874], true],
-      [windows, 'Button', 'chat-bubble', 'Chat', [220, 780, 64, 64], true],
+// Another window of the app with a button over the tab. The short reading lists the top window first, the full one last.
+const withWindow = (shown: Record<'wait' | 'full', Row[]>, layer: 'above' | 'below') => {
+  const add = (rows: Row[], at: number) =>
+    inserted(rows, at, [
+      [0, 'Window', null, 'Chat', [0, 0, 402, 874], true],
+      [at, 'Button', 'chat-bubble', 'Chat', [220, 780, 64, 64], true],
     ]);
+  const { wait, full } = shown;
+  return {
+    wait: ios('wait', add(wait, layer === 'above' ? 1 : wait.length)),
+    full: ios('full', add(full, layer === 'above' ? full.length : 1)),
   };
-  const shown = { wait: over(PROFILE.wait), full: over(PROFILE.full) };
-  for (const line of ['✓ "Tasks, tab, 3 of 4"', '1. Wait for "tab-tasks" to appear']) {
-    const result = await walked(line, shown);
-    assert.equal(result.outcome, 'fail');
-    assert.notEqual(result.subreason, 'keyboard-covered', result.seen);
-    assert.doesNotMatch(result.seen, /the on-screen keyboard covers this/);
-  }
+};
+
+// The short reading leaves the app's window out while it reads the same as the docked one; a label keeps it in.
+const appAt = PROFILE.wait.findIndex(([, , testID]) => testID === 'app-root');
+const appWindowKept = {
+  wait: inserted(PROFILE.wait, appAt, [[0, 'Window', null, 'Profile', [0, 0, 402, 874], true]]).map(
+    ([parent, ...row], i): Row => [i > appAt && parent === 0 ? appAt : parent, ...row],
+  ),
+  full: PROFILE.full,
+};
+
+for (const [windows, rows] of [
+  ["the app's own window left out", PROFILE],
+  ["the app's own window listed", appWindowKept],
+] as const) {
+  test(`iOS keeps another reason when a higher window shows something over the target, ${windows}`, async () => {
+    const shown = withWindow(rows, 'above');
+    for (const line of ['✓ "Tasks, tab, 3 of 4"', '1. Wait for "tab-tasks" to appear']) {
+      const result = await walked(line, shown);
+      assert.equal(result.outcome, 'fail');
+      assert.notEqual(result.subreason, 'keyboard-covered', result.seen);
+      assert.doesNotMatch(result.seen, /the on-screen keyboard covers this/);
+    }
+  });
+
+  test(`iOS names the keyboard when the other window is under the app's, ${windows}`, async () => {
+    const shown = withWindow(rows, 'below');
+    namesTheKeyboard(await walked('✓ "Tasks, tab, 3 of 4"', shown), 'text');
+    namesTheKeyboard(await walked('1. Wait for "tab-tasks" to appear', shown), 'element');
+  });
+}
+
+test('iOS names the keyboard when a Wait ends on a screen that keeps changing', async () => {
+  const counted = (count: number) =>
+    profileWith((rows) =>
+      rows.map(
+        ([parent, type, testID, label, ...row]): Row => [
+          parent,
+          type,
+          testID,
+          label === '1 note' ? `${count} notes` : label,
+          ...row,
+        ],
+      ),
+    );
+  const screens = [counted(2), counted(3)];
+  let reads = 0;
+  const captureScreen: WalkerDeps['captureScreen'] = async (options) =>
+    screens[reads++ % 2][options?.platformPresence ? 'full' : 'wait'];
+  const result = await walked('1. Wait for "tab-tasks" to appear', profile, { captureScreen });
+  assert.doesNotMatch(result.seen, /the screen did not change/);
+  namesTheKeyboard(result, 'element');
 });
 
 const form = { wait: android(), full: android() };
