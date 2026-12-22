@@ -95,7 +95,7 @@ test('a continued Android session opens attach-only and every snapshot through t
     const sent = [];
     const snapshots = () => async (args) => { sent.push(args); return okResult({nodes: []}); };
     const request = {runId: 'synthetic-kept', t0: Date.now(), walkBudgetMs: 8000, attachBudgetMs: 8000, platform: 'android', appId: 'com.example.synthetic', continued: {pid: 41, bundleRequests: ${JSON.stringify(counted)}}, target: {deviceId: 'synthetic-android', deviceName: 'Synthetic Android', metroPort: 8081, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(root)}}};
-    await assert.rejects(openSession(request, () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined, async () => 'loaded', snapshots, undefined, async () => 41), {message: 'synthetic stop after the hide-menu probe'});
+    await assert.rejects(openSession(request, () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined, async () => 'loaded', snapshots, undefined, async () => 41, undefined, async () => ({status: 'deferred', ms: 0})), {message: 'synthetic stop after the hide-menu probe'});
     const opened = sent.filter((args) => args.action === 'open');
     assert.equal(opened.length, 1);
     assert.equal(opened[0].attachOnly, true);
