@@ -591,9 +591,31 @@ export function probeProcessBirth(
   // NOTE: POSIX only — on Windows `uv_kill` opens the target for PROCESS_TERMINATE even
   // for signal 0, so this denies a live same-user process. An unreadable identity that is
   // not disproved this way stays `unknown`; absence is the platform branches' job.
-  if ((dependencies.platform ?? process.platform) === 'win32') return probe;
+  const platform = dependencies.platform ?? process.platform;
+  if (platform === 'win32') return probe;
+  if (platform === 'darwin' && darwinProcessHasEnded(pid, dependencies.run ?? defaultRun)) {
+    return { status: 'absent' };
+  }
   const permission = (dependencies.signalPermission ?? defaultProcessSignalPermission)(pid);
   return permission === 'denied' ? { status: 'absent', reason: 'foreign' } : probe;
+}
+
+// Asked only after the identity read failed. A process can begin its exit between the first ps and
+// that read, and the kernel stops giving its identity before it is a zombie. While the identity can
+// still be read, another thread may be finishing a write, so ps's exit mark alone is not enough.
+function darwinProcessHasEnded(
+  pid: number,
+  run: NonNullable<ProcessBirthDependencies['run']>,
+): boolean {
+  try {
+    const observed = run('/bin/ps', ['-p', String(pid), '-o', 'pid=,state=']).trim();
+    if (observed.length === 0) return true;
+    const fields = /^(\d+)\s+(\S+)$/.exec(observed);
+    // ps(1): Z first is a zombie; an E after it is a process "trying to exit".
+    return fields !== null && Number(fields[1]) === pid && /^(?:Z|.\S*E)/.test(fields[2]);
+  } catch {
+    return false;
+  }
 }
 
 function probeRecordedProcessBirth(

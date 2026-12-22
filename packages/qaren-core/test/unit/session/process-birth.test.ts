@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import {
   lstatSync,
   mkdirSync,
@@ -140,6 +142,77 @@ test('a terminated but unreaped process reads as absent, not as an unknown ident
     { status: 'absent' },
   );
 });
+
+test('macOS reads a process whose identity is gone as absent only when ps shows it has ended', () => {
+  const probe = (first: string, later: string, identity: () => string = () => assert.fail()) => {
+    const listings = [first, later];
+    return probeProcessBirth(123, {
+      platform: 'darwin',
+      ...noHostPidLookup,
+      run: (command) =>
+        command === '/bin/ps' ? listings.shift()! : 'C9D056AF-6F25-47A3-8A9A-63B86EF8519F\n',
+      runVerifiedHelper: identity,
+    });
+  };
+
+  for (const ended of ['123 ?E\n', '123 ?NEs+\n', '123 UE\n', '123 Z\n', '']) {
+    assert.deepEqual(probe('123 ?E\n', ended), { status: 'absent' }, `ending, then ${ended}`);
+    assert.deepEqual(probe('123 S\n', ended), { status: 'absent' }, `live, then ${ended}`);
+  }
+  for (const live of ['123 S\n', '123 R+\n', '123 T\n', '123 Ss\n', '123\n', '124 ?E\n']) {
+    assert.deepEqual(probe('123 S\n', live), { status: 'unknown' }, `live, then ${live}`);
+  }
+  assert.equal(probe('123 UE\n', '123 UE\n', () => '123:1784792468:345678\n').status, 'present');
+});
+
+// While the kernel closes an ending process's files, it waits 0.6 s for each terminal whose output
+// nobody has read. Ten hold a child for up to 6 s; ending the program that owns them frees it.
+const UNREAD_TERMINALS = `
+log_user 0
+for {set i 0} {$i < 10} {incr i} {
+  spawn -noecho -pty
+  close -slave
+  send_user "$spawn_out(slave,name)\\n"
+}
+gets stdin
+`;
+
+test(
+  'a real process that is ending but not yet a zombie reads as absent',
+  { skip: process.platform !== 'darwin', timeout: 30_000 },
+  async () => {
+    const terminals = spawn('/usr/bin/expect', ['-c', UNREAD_TERMINALS], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    try {
+      let names = '';
+      for await (const chunk of terminals.stdout) {
+        names += String(chunk);
+        if (names.split('\n').length > 10) break;
+      }
+      const fill = names
+        .trim()
+        .split(/\s+/)
+        .map((name, index) => `exec ${index + 10}<>${name}; printf unread >&${index + 10}`);
+      assert.equal(fill.length, 10);
+      const child = spawn('/bin/bash', ['-c', fill.join('; ')], { stdio: 'ignore' });
+      const exited = once(child, 'exit');
+      const state = () =>
+        execFileSync('/bin/ps', ['-p', String(child.pid), '-o', 'state='], { encoding: 'utf8' });
+      // `?` for the run state: the kernel no longer gives the process's identity.
+      while (!/^\?\S*E/.test(state()));
+
+      const probe = probeProcessBirth(child.pid!);
+      const after = state();
+      terminals.kill('SIGKILL');
+      assert.deepEqual(await exited, [0, null]);
+      assert.match(after, /^\?\S*E/, 'the child became a zombie before the answer');
+      assert.deepEqual(probe, { status: 'absent' });
+    } finally {
+      terminals.kill('SIGKILL');
+    }
+  },
+);
 
 test('macOS process identity refuses a replaced helper manifest', () => {
   let helperExecuted = false;

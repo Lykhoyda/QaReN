@@ -6144,7 +6144,9 @@ The request has a 1-second timeout; an accepted request gets up to 3 seconds for
 the driver to exit before falling back to `SIGTERM`, then `SIGKILL` after a
 500 ms grace. A failed or refused request goes directly to signals. Cancellation
 can skip the request or interrupt these waits. Unknown process identity refuses
-termination with `RUNNER_ADOPTION_REQUIRED` rather than authorizing signals.
+termination with `RUNNER_ADOPTION_REQUIRED` rather than authorizing signals. On
+macOS, a driver that has begun its exit counts as exited once the kernel no
+longer gives its identity.
 
 An iOS runner start waits in two stages, each with its own `READY_TIMEOUT_MS`
 window (30 seconds; `RN_FAST_RUNNER_READY_TIMEOUT_MS` is a calibration setting,
