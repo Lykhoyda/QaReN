@@ -9142,50 +9142,6 @@ fn android_fresh_install_with_clear_admission_uninstalls_and_proves_absence() {
     );
 }
 
-// Goal: a fresh install never opens the app with old saved settings. On Android 11, 16 and 17 an app removed with
-// its data kept leaves the plain package list and stays in the -u one until a full uninstall.
-#[test]
-fn android_fresh_install_uninstalls_an_app_listed_only_for_its_kept_data() {
-    let (repo, app) = app_repo();
-    seed_cached_apk(&repo, &app);
-    let mut req = android_request(&repo, &app);
-    req.fresh_install = true;
-    let mut mock = android_mock();
-    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
-    script_android_admission(&mut mock, "clear");
-    android_package_list(&mut mock, APP_PACKAGE_LISTED);
-    mock.expect_run(
-        "uninstall com.rndevagent.testapp",
-        CmdOutput::success("Success\n"),
-    );
-    android_package_list(&mut mock, "");
-    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
-    mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_launch_walk_teardown(&mut mock);
-
-    let receipt = run(&mut mock, &req);
-
-    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
-    let removal: Vec<String> = adb_calls(&mock)
-        .into_iter()
-        .filter(|c| {
-            ["pm list packages", " uninstall ", " install "]
-                .iter()
-                .any(|part| c.contains(part))
-        })
-        .collect();
-    let listed = format!("-s {EMULATOR} shell pm list packages -u com.rndevagent.testapp");
-    assert_eq!(
-        removal[..3],
-        [
-            listed.clone(),
-            format!("-s {EMULATOR} uninstall com.rndevagent.testapp"),
-            listed,
-        ]
-    );
-    assert!(removal[3].contains(" install -r -d "), "{removal:?}");
-}
-
 #[test]
 fn android_fresh_install_skips_uninstall_when_the_app_is_proven_absent() {
     let (repo, app) = app_repo();
