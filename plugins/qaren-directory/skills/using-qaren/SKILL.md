@@ -7,7 +7,7 @@ description: "Entry point for QaReN: run literal local React Native QA plans on 
 
 QaReN walks a literal Markdown QA plan on the iOS simulator, or with `--platform android` on a booted emulator or one USB-connected phone (see [Check a plan](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan)), like a user would and returns a PASS, FAIL or REFUSED receipt with the run's evidence at the artifact paths in its receipt. Run every command from the app's root directory.
 
-This slim directory bundle supports literal-only local checks (`qaren check` with quoted targets and literal `✓` checks). For natural-language phrase steps or GitHub pull request runs and publication, use the full GitHub marketplace plugin.
+This slim directory bundle supports literal-only local checks (`qaren check` with quoted targets and literal `✓` checks). For natural-language phrase steps or GitHub pull request runs and publication, use the full GitHub marketplace plugin. To reproduce a review finding before and after its fix, also use the full GitHub marketplace plugin.
 
 | The user wants to | Do |
 |---|---|
