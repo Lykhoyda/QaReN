@@ -55,3 +55,11 @@ test('gh-750: complete regex syntax includes wildcard and grouping forms', () =>
     '3.5 stars (12 ratings)',
   ]);
 });
+
+test('gh-812: finds regex text in a scroll target and in copyTextFrom', () => {
+  assert.deepEqual(
+    findRegexTextSelectors([{ scrollUntilVisible: { element: 'Log.n', direction: 'DOWN' } }]),
+    ['Log.n'],
+  );
+  assert.deepEqual(findRegexTextSelectors([{ copyTextFrom: 'Order.*' }]), ['Order.*']);
+});

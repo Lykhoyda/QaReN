@@ -1,6 +1,7 @@
 // The maintenance command rewrites saved actions in place. A migration refused because the action
 // changed keeps that change and the prior sidecar; one whose YAML write fails keeps the YAML. Neither
-// leaves a temp file.
+// leaves a temp file. A sidecar written before lastSeenMtimeMs existed keeps its history; one of
+// another version is not used.
 import '../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import {
@@ -22,6 +23,7 @@ import {
   commitMigratedActionText,
   loadActionMigrationBaseline,
 } from '../../dist/domain/action-store.js';
+import { loadOrInitSidecar } from '../../dist/domain/sidecar-io.js';
 
 const BEFORE = 'appId: com.x\n---\n# id: login\n# intent: sign in\n# status: active\n- launchApp\n';
 const MIGRATED = BEFORE.replace('- launchApp', '- launchApp:\n    clearState: false');
@@ -78,6 +80,24 @@ test('a migration keeps file modes and run history and records the new mtime', (
   assert.equal(state.runHistory[0].timestamp, '2026-06-19T10:00:00Z');
   assert.ok(state.lastSeenMtimeMs >= statSync(action.yaml).mtimeMs);
   assert.deepEqual(action.leftovers(), []);
+});
+
+test('a sidecar without lastSeenMtimeMs keeps its history and takes the YAML time', () => {
+  const { lastSeenMtimeMs: _omitted, ...older } = JSON.parse(SIDECAR);
+  const action = savedAction(JSON.stringify(older));
+
+  const state = loadActionMigrationBaseline(action.yaml).state;
+  assert.equal(state.lastSeenMtimeMs, statSync(action.yaml).mtimeMs);
+  assert.deepEqual(state.runHistory, older.runHistory);
+  assert.equal(state.revision, 3);
+});
+
+test('a sidecar of another version starts a fresh history', () => {
+  const action = savedAction(JSON.stringify({ ...JSON.parse(SIDECAR), schemaVersion: 2 }));
+
+  const state = loadOrInitSidecar(action.yaml);
+  assert.deepEqual(state.runHistory, []);
+  assert.equal(state.lastSeenMtimeMs, statSync(action.yaml).mtimeMs);
 });
 
 test('an edit made while the migration writes wins, and the prior sidecar comes back', (t) => {
