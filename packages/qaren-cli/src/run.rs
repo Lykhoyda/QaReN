@@ -2925,26 +2925,33 @@ fn finish_video(
             end,
             outcome.ledger.publication_interrupted,
         );
-        // After a login replay the last recorded frame may still be a filled login screen, so it is never held.
-        let video = match offset.zip(end) {
-            Some((start, end))
-                if video.reason() == Some(record::VideoReason::TrimFailed)
-                    && outcome.ledger.publish_from_ms.is_none() =>
-            {
-                match record::hold_last_frame(ctx.runner, run_dir, start, end) {
-                    Some((held, recorded)) => {
-                        if held == VideoStatus::Available {
-                            ctx.notes.push((
-                                "video_held_frame".into(),
-                                format!("the recorder wrote no frame after {recorded} ms and the clip starts at {start} ms; the whole clip shows the last recorded frame"),
-                            ));
-                        }
-                        held
-                    }
-                    None => video,
-                }
+        let ended_early = match offset {
+            Some(start) if video.reason() == Some(record::VideoReason::TrimFailed) => {
+                record::recording_ended_before(ctx.runner, run_dir, start)
+                    .map(|recorded| (start, recorded))
             }
-            _ => video,
+            _ => None,
+        };
+        let video = match ended_early.zip(end) {
+            // The last recorded frame can still be a filled login screen, so it is never held after a login.
+            Some(((start, recorded), _)) if outcome.ledger.publish_from_ms.is_some() => {
+                ctx.notes.push((
+                    "video_frame_not_held".into(),
+                    format!("the recorder wrote no frame after {recorded} ms and the clip starts at {start} ms, after the login replay; QaReN shows no earlier frame, because it can still show the login screen"),
+                ));
+                video
+            }
+            Some(((start, recorded), end)) => {
+                let held = record::hold_last_frame(ctx.runner, run_dir, start, end);
+                if held == VideoStatus::Available {
+                    ctx.notes.push((
+                        "video_held_frame".into(),
+                        format!("the recorder wrote no frame after {recorded} ms and the clip starts at {start} ms; the whole clip shows the last recorded frame"),
+                    ));
+                }
+                held
+            }
+            None => video,
         };
         if video == VideoStatus::Available {
             if let Some(offset) = offset.filter(|_| platform == Platform::Ios) {

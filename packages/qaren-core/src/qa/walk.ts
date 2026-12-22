@@ -345,7 +345,8 @@ interface Session {
   deps: WalkerDeps;
   close(): Promise<void>;
   requestFaults?: RequestFaultSession;
-  // Epoch ms once the bundle is proven and dev overlays are cleared; earlier frames are never published.
+  // Epoch ms once the bundle is proven and dev overlays are cleared. The published clip starts no earlier; it shows an
+  // earlier frame only when the recording ended before the clip starts and the CLI holds its last frame.
   admittedAtMs: number;
 }
 

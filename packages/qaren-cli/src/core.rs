@@ -331,7 +331,7 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub media_withheld: Option<MediaWithheld>,
-    // Epoch ms at which the walk proved the app's bundle and cleared its dev overlays; earlier recorded frames are never published.
+    // Epoch ms at which the walk proved the app's bundle and cleared its dev overlays; the published copy starts no earlier, and shows an earlier frame only when record::hold_last_frame holds the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_at_ms: Option<u64>,
     // Epoch ms after a pre-plan login replay; the uploaded copy starts here instead of admission.

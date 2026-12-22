@@ -128,10 +128,12 @@ fn a_recording_that_ends_before_the_window_publishes_its_last_frame_for_the_whol
             Some(record::VideoReason::TrimFailed),
             "start {start}"
         );
-        let held = record::hold_last_frame(&mut runner, &dir, start, end);
-        let Some((VideoStatus::Available, recorded)) = held else {
-            panic!("start {start}: {held:?}");
-        };
+        let recorded = record::recording_ended_before(&mut runner, &dir, start).unwrap();
+        assert_eq!(
+            record::hold_last_frame(&mut runner, &dir, start, end),
+            VideoStatus::Available,
+            "start {start}"
+        );
         assert!((8_200..=8_267).contains(&recorded), "recorded: {recorded}");
         let copy = record::published_video_path(&dir);
         let frames = common::checked_stdout(
@@ -143,19 +145,76 @@ fn a_recording_that_ends_before_the_window_publishes_its_last_frame_for_the_whol
         );
         let frames: Vec<&[u8]> = frames.chunks_exact(16 * 16 * 3).collect();
         let seconds = frames.len() as f64 / 30.0;
-        assert!((seconds - length).abs() < 0.05, "start {start}: {seconds} s");
         assert!(
-            frames
-                .iter()
-                .all(|f| f.chunks_exact(3).all(|p| p[1] > 80 && p[0] < 20 && p[2] < 20)),
+            (seconds - length).abs() < 0.05,
+            "start {start}: {seconds} s"
+        );
+        assert!(
+            frames.iter().all(|f| f
+                .chunks_exact(3)
+                .all(|p| p[1] > 80 && p[0] < 20 && p[2] < 20)),
             "start {start}: a frame is not the last recorded one"
         );
     }
     // A window the recording reaches is not this case.
     assert_eq!(
-        record::hold_last_frame(&mut runner, &dir, 5_000, 8_000),
+        record::recording_ended_before(&mut runner, &dir, 5_000),
         None
     );
+}
+
+// Source: review of pull request 1708. The recording ended at 20.2 s and the last row at 22.5 s, so the clip
+// lost its last two lines.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_recording_that_ends_inside_the_window_holds_its_last_frame_to_the_last_row() {
+    let dir = common::temp_repo();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let source = record::video_path(&dir);
+    common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=16x16:r=30:d=18",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=green:s=16x16:r=30:d=2.2",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source),
+        &source,
+    );
+    let mut runner = qaren::exec::RealRunner::new();
+    assert_eq!(
+        record::publication_copy(&mut runner, &dir, Some(13_600), Some(22_500), false),
+        VideoStatus::Available
+    );
+    let copy = record::published_video_path(&dir);
+    let frames = common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&copy)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]),
+        &copy,
+    );
+    let frames: Vec<&[u8]> = frames.chunks_exact(16 * 16 * 3).collect();
+    let seconds = frames.len() as f64 / 30.0;
+    assert!((seconds - 8.9).abs() < 0.05, "{seconds} s");
+    let green = |f: &&&[u8]| {
+        f.chunks_exact(3)
+            .all(|p| p[1] > 80 && p[0] < 20 && p[2] < 20)
+    };
+    let turned = frames.iter().take_while(|f| !green(f)).count() as f64 / 30.0;
+    assert!((turned - 4.4).abs() < 0.07, "green from {turned} s");
+    assert!(frames[133..].iter().all(|f| green(&f)));
 }
 
 const BURSTS: &str = "color=c=black:s=320x240:r=60:d=6,geq=lum='if(lt(N,100),20+N*5,if(lt(N,250),85+(N-180)*5,155+(N-300)*5))':cb=128:cr=128,select='lt(t,0.2)+between(t,3,3.2)+between(t,5,5.2)'";
@@ -598,7 +657,9 @@ fn ios_start_retries_once_after_the_recorder_exits_early_and_the_second_start_re
 
     let spawns = recorder_spawns(&mock);
     assert_eq!(spawns.len(), 2);
-    assert!(spawns.iter().all(|s| s.args.last().unwrap().ends_with("media/raw.mov")));
+    assert!(spawns
+        .iter()
+        .all(|s| s.args.last().unwrap().ends_with("media/raw.mov")));
     assert!(run_dir.join("logs/recorder-2.started").is_file());
     assert!(!run_dir.join("logs/recorder-1.started").exists());
     let saved = RunRecord::load(&root, &record.run_id).unwrap();

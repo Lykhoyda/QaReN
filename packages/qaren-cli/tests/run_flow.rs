@@ -18870,8 +18870,8 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         // ffmpeg exits 0 for a cut past the end and writes a file without a duration.
         mock.expect_run("ffmpeg", CmdOutput::success(""));
         mock.expect_run("ffprobe", CmdOutput::success("N/A\n"));
+        mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
         if !login {
-            mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
             mock.expect_run("tpad=stop_mode=clone", CmdOutput::success(""));
             mock.expect_run("ffprobe", CmdOutput::success("0.641\n"));
             if exit == 0 {
@@ -18888,6 +18888,10 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         if login {
             assert_eq!(receipt.outcomes["videoReason"], "trim-failed", "{name}");
             assert!(!receipt.outcomes.contains_key("video_held_frame"), "{name}");
+            assert_eq!(
+                receipt.outcomes["video_frame_not_held"],
+                "the recorder wrote no frame after 8233 ms and the clip starts at 16459 ms, after the login replay; QaReN shows no earlier frame, because it can still show the login screen"
+            );
             assert!(!clip.exists(), "{name}");
             continue;
         }

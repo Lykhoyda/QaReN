@@ -926,7 +926,10 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
     VideoStatus::TooLarge
 }
 
-// No frame before admission (launcher, server picker, relaunch) or after the last row (runner teardown) may reach the uploaded copy.
+// No frame before admission (launcher, server picker, relaunch) or after the last row (runner teardown) may
+// reach the uploaded copy; the one exception for admission is the frame hold_last_frame shows.
+// The recorder writes a frame only when the screen changes, so a recording that ends inside the window
+// is held on its last frame to the last row.
 pub fn publication_copy(
     runner: &mut dyn Runner,
     run_dir: &Path,
@@ -957,11 +960,18 @@ pub fn publication_copy(
         "-t",
         &seconds(duration),
     ];
-    encode_published(runner, &out, &input, CONSTANT_RATE)
+    encode_published(runner, &out, &input, &held_for(duration))
 }
 
 fn seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
+}
+
+fn held_for(ms: u64) -> String {
+    format!(
+        "tpad=stop_mode=clone:stop_duration={},{CONSTANT_RATE}",
+        seconds(ms)
+    )
 }
 
 fn encode_published(
@@ -984,39 +994,38 @@ fn encode_published(
     VideoStatus::Available
 }
 
-// The recorder writes a frame only when the screen changes, so a screen that stays still can end the
-// recording before the published window starts, and that cut holds no frame. The copy then shows the
-// last recorded frame for the whole window. Returns the status and where the recording ended, or None
-// when the recording reaches the window and the cut failed for another reason.
+// Where the recording ended, when a screen that stayed still ended it before the published window starts;
+// a cut there holds no frame, and neither does one inside the last frame's own time.
+pub fn recording_ended_before(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    start_offset_ms: u64,
+) -> Option<u64> {
+    probe_duration_ms(runner, &video_path(run_dir))
+        .filter(|recorded| *recorded <= start_offset_ms + FRAME_MS)
+}
+
+// Shows the last recorded frame for the whole window. That frame can predate admission, so call it only
+// after recording_ended_before, and never after a login replay.
 pub fn hold_last_frame(
     runner: &mut dyn Runner,
     run_dir: &Path,
     start_offset_ms: u64,
     end_offset_ms: u64,
-) -> Option<(VideoStatus, u64)> {
-    let source = video_path(run_dir);
-    let recorded = probe_duration_ms(runner, &source)?;
-    // A cut inside the last frame's own time also comes out empty.
-    if recorded > start_offset_ms + FRAME_MS {
-        return None;
-    }
-    let status = encode_published(
+) -> VideoStatus {
+    encode_published(
         runner,
         &published_video_path(run_dir),
         &[
             "-i",
-            &source.to_string_lossy(),
+            &video_path(run_dir).to_string_lossy(),
             "-ss",
             &seconds(start_offset_ms),
             "-t",
-            &seconds(end_offset_ms.checked_sub(start_offset_ms)?),
+            &seconds(end_offset_ms.saturating_sub(start_offset_ms)),
         ],
-        &format!(
-            "tpad=stop_mode=clone:stop_duration={},{CONSTANT_RATE}",
-            seconds(end_offset_ms)
-        ),
-    );
-    Some((status, recorded))
+        &held_for(end_offset_ms),
+    )
 }
 
 #[cfg(test)]
