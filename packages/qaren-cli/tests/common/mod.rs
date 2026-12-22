@@ -1197,6 +1197,30 @@ const THUMB_BYTES: usize = 60 * 130;
 const FRAME_S: f64 = 1.0 / 30.0;
 const EDGE_S: f64 = 0.001;
 
+// Makes `fd` a pipe whose only reader is closed, so every write to it fails. The pipe is made inside the
+// target child after fork, so no other process, such as a child another test spawns meanwhile, can inherit a
+// reader and keep it open.
+pub fn readerless(
+    command: &mut std::process::Command,
+    fd: libc::c_int,
+) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(move || {
+            let mut fds = [0; 2];
+            if libc::pipe(fds.as_mut_ptr()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fds[0]);
+            if libc::dup2(fds[1], fd) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fds[1]);
+            Ok(())
+        })
+    }
+}
+
 pub fn checked_stdout(command: &mut std::process::Command, path: &Path) -> Vec<u8> {
     let output = command
         .output()

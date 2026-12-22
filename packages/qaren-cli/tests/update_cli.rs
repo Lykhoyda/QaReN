@@ -106,7 +106,12 @@ echo "$rd/bin/qaren"
 }
 
 fn update(c: &Checkout, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_qaren"))
+    update_command(c, args).output().unwrap()
+}
+
+fn update_command(c: &Checkout, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+    command
         .arg("update")
         .args(args)
         .current_dir(&c.work)
@@ -115,9 +120,8 @@ fn update(c: &Checkout, args: &[&str]) -> Output {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("QAREN_PROGRESS")
-        .env_remove("QAREN_INSTALL_REPORT")
-        .output()
-        .unwrap()
+        .env_remove("QAREN_INSTALL_REPORT");
+    command
 }
 
 fn logs(c: &Checkout) -> usize {
@@ -213,6 +217,22 @@ fn verbose_adds_the_build_output_to_stderr_and_keeps_its_log() {
     assert!(kept.contains("yarn install noise"), "{kept}");
     assert!(!kept.contains(TOKEN), "{kept}");
     assert!(err.contains(&log.display().to_string()), "{err}");
+}
+
+#[test]
+fn a_plain_update_keeps_its_exit_code_when_stderr_has_no_reader() {
+    let c = checkout();
+    std::fs::write(c.work.join("local-edit"), "x").unwrap();
+    // The dirty checkout ends in an error block, the folder outside a checkout in the guidance note.
+    for (cwd, guides) in [(&c.work, false), (&c.user, true)] {
+        let mut command = update_command(&c, &[]);
+        command.current_dir(cwd).env("QAREN_OFFLINE", "1");
+        let done = common::readerless(&mut command, libc::STDERR_FILENO)
+            .output()
+            .unwrap();
+        assert_eq!(text(&done.stdout).contains("how to update"), guides);
+        assert_eq!(done.status.code(), Some(2), "{}", cwd.display());
+    }
 }
 
 #[test]
