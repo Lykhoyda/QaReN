@@ -80,6 +80,11 @@ for (const [reading, rows] of Object.entries(READINGS)) {
     ['behind an app bar floating above the keyboard', { over: [[0, 536, 402, 24]] }],
     ['behind a small app button', { over: [[180, 536, 42, 26]] }],
     ['behind an app bar, with no list around it', { unlisted: true, over: [[0, 520, 402, 46]] }],
+    ['behind an app bar over its whole one-row list', { rowList: true, over: [[0, 520, 402, 46]] }],
+    [
+      'behind an app bar over its whole short list',
+      { listTop: 525, listBottom: 566, over: [[0, 520, 402, 46]] },
+    ],
     ['behind a small button, with no list', { unlisted: true, over: [[180, 536, 42, 26]] }],
     ['behind a thin bar, with no list', { unlisted: true, over: [[16, 536, 370, 24]] }],
     ['behind a small button floating over its list', { floating: [180, 536, 42, 26] }],

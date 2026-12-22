@@ -1111,16 +1111,14 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
 function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const drawnTop = screen.keyboardDrawnTop;
   const frame = elementFrame(element);
-  const viewport = elementViewport(element);
-  if (drawnTop === undefined || !frame || !viewport || !inKeyboardMarginOnly(element, screen))
+  const app = applicationFrame(screen);
+  if (drawnTop === undefined || !frame || !app || !inKeyboardMarginOnly(element, screen))
     return false;
   const x = frame.x + frame.width / 2;
   const y = frame.y + frame.height / 2;
   if (y >= drawnTop) return false;
-  const open = {
-    ...viewport,
-    height: Math.min(viewport.y + viewport.height, drawnTop) - viewport.y,
-  };
+  // The app's, not the element's own clip: a bar can cover a short list whole.
+  const open = { ...app, height: drawnTop - app.y };
   const windowOf = (e: Element) => (isWindow(e) ? e : ancestorsOf(e).find(isWindow));
   const window = windowOf(element);
   const index = screen.elements.indexOf(element);
@@ -1160,7 +1158,7 @@ function inScrollIndicator(element: Element): boolean {
       nativeTypeOf(e) === 'Other' &&
       !e.testID &&
       !!frame &&
-      // Recorded strips also measure 30.0000076.
+      // Reported frames carry float rounding.
       Math.abs(Math.min(frame.width, frame.height) - thickness) < 0.001
     );
   };

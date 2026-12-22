@@ -4368,7 +4368,7 @@ unsure. The 48 pt margin above an iOS keyboard keeps a finger off its edge and
 covers nothing. So a Wait counts a testID or text centred there as visible, and
 an `Expect field` line a field, when the capture shows the keyboard drawn below
 that centre and no smaller view, such as a bar or a button, over it. A view
-over the whole open area above the keyboard does not count as a cover there,
+over the app's whole area above the keyboard does not count as a cover there,
 because a capture cannot tell whether it is opaque. iOS draws the keyboard from
 up to about 17 pt above the frame XCUI reports; an element centred in that
 strip stays covered, and so does every element in the margin when the capture
