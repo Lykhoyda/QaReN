@@ -5671,6 +5671,13 @@ See the [CLI cancellation boundary](src/cancel.rs) and
 [core cancellation mechanism](../qaren-core/src/domain/cancellation.ts).
 A second signal exits immediately after one line on stderr; the next run must recover retained resources through their recorded ownership proofs. `update` keeps the first signal and ignores later ones until its own teardown ends (see `qaren update`). Every other command, `watch` included, and `check`, `pr` or `update` before their handler, still stops on SIGTERM, SIGINT or SIGHUP, ended by that signal, after one line on stderr naming it. A signal the caller started qaren with ignored stays ignored, except that `check`, `pr` and `update` take over all three for cancellation. Nothing can be printed on SIGKILL, before qaren has installed these handlers at the start of the program, or when stderr is unusable, and a blocked stderr delays the exit. If qaren cannot install these handlers, it stops before doing anything, after one line. Plain output, `--version` and a receipt that cannot be written are reported on stderr with a next step.
 
+A qaren that is ended with `SIGKILL` can clean up nothing itself. Native builds and Metro
+run only after their process group is saved in `run.json`, also when `expo run:android`
+builds and serves in one process: a qaren killed earlier leaves neither, and one killed
+later leaves what `qaren cleanup <run-id>` ends. Every other `pnpm` command, such as
+`pnpm install`, ends together with qaren, except for a process that has moved to a group
+of its own.
+
 Before each iOS launch, `prepare` writes the app's Expo dev-menu preferences with
 `simctl spawn <udid> defaults write <app-id>`: no floating action button, no menu
 at launch, onboarding finished. A failed write is recorded as
@@ -6390,9 +6397,9 @@ replaced, as after a reboot) and whose run record (`run.json`, or a native suite
 `suite.json`) under that HOME does not exist is released by the next claim, since no
 cleanup can run for it; a run directory without its record, such as one claimed just
 before the holder died or re-created by an orphaned build writing its output, does not
-count. Before a native build or native suite is let past its start gate, its process
-group is recorded in the holder, as is a `qaren` process's own group when it leads
-one; that group must also have no live members, otherwise the refusal names the lock
+count. Before a native build, an `expo run:android` that also serves Metro, or a native
+suite is let past its start gate, its process group is recorded in the holder, as is a
+`qaren` process's own group when it leads one; that group must also have no live members, otherwise the refusal names the lock
 and the `pgrep -g` check to wait on. The iOS native-build lock and shared
 `native-build-slot` additionally
 require that group to have been recorded before the next claim releases it: its

@@ -24,6 +24,8 @@ struct TestRunner {
     sleeps_after_read: usize,
     // The scripted clock at each readiness identity probe of the expo process.
     probe_ms: Vec<u64>,
+    // At each start of a held command: its pid, and the Metro group that the saved run record and the saved slot name.
+    started: Vec<(i32, Option<i32>, Option<i32>)>,
 }
 
 impl Runner for TestRunner {
@@ -132,6 +134,18 @@ impl Runner for TestRunner {
             _ => {}
         }
         self.inner.spawn_group_unchecked(spec, log)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        let run_dir = self.inner.spawned_logs.last().unwrap().ancestors().nth(2);
+        let root = run_dir.unwrap().parent().unwrap();
+        let saved = RunRecord::load(root, "check-slot").unwrap().resources;
+        let slot = buildplan::read_holder(&root.join("locks/native-build-slot"));
+        self.started.push((
+            pid,
+            saved.metro.map(|metro| metro.spawned.pgid),
+            slot.and_then(|holder| holder.group),
+        ));
+        self.inner.start_held(pid)
     }
     fn log_lines(&mut self, log: &Path) -> Option<u64> {
         self.reads.push(log.to_path_buf());
@@ -243,6 +257,7 @@ fn fixture(name: &str, platform: Platform) -> Fixture {
             late_sleep: None,
             sleeps_after_read: 0,
             probe_ms: Vec::new(),
+            started: Vec::new(),
         },
         record,
     }
@@ -871,6 +886,7 @@ fn s12_expo_spawn_save_and_group_faults_keep_only_unproven_ownership() {
             fault != "spawn"
         );
         assert!(f.runner.saw_slot);
+        assert_eq!(f.runner.started, [], "{fault}: nobody could end this Metro");
         if fault == "save" {
             let stored = RunRecord::load(&f.root, "check-slot").unwrap();
             assert!(matches!(
@@ -879,6 +895,15 @@ fn s12_expo_spawn_save_and_group_faults_keep_only_unproven_ownership() {
             ));
         }
     }
+}
+
+// The ask: a qaren killed right after it starts Metro leaves none that its saved record does not name.
+#[test]
+fn expo_runs_only_after_the_saved_record_and_slot_name_its_group() {
+    let mut f = fixture("expo-start-gate", Platform::Android);
+    expo_script(&mut f, "compiling\n", true);
+    build_and_ready(&mut f.ctx()).unwrap();
+    assert_eq!(f.runner.started, [(6000, Some(6000), Some(6000))]);
 }
 
 #[test]

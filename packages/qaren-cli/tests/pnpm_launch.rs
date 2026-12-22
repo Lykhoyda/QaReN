@@ -359,9 +359,11 @@ while :; do wait $child; code=$?; kill -0 $child 2>/dev/null || exit $code; done
 
 // Stands in for expo: writes its group and pid, counts, and ignores TERM and HUP. On `ask` it fills the private
 // terminal, then answers with the group of a pnpm command it starts itself. It ends by itself when the test removes
-// `alive`, or after about 60 s, so no test signals a pid from a file.
-const SERVER: &str = r#"#!/bin/sh
+// `alive`, or after about 60 s, so no test signals a pid from a file. In bash, because dash as this script's shell would
+// itself drop the scoped registry that it reports.
+const SERVER: &str = r#"#!/bin/bash
 trap '' TERM HUP
+/usr/bin/env | grep '^npm_config_@acme:registry=' > registry
 echo "$(/bin/ps -o pgid= -p $$) $$" > who.new; /bin/mv who.new who
 i=0
 while [ -e alive ] && [ $i -lt 600 ]; do
@@ -525,8 +527,14 @@ fn cleaned(app: &Served) -> String {
 }
 
 // The ask for newer pnpm without a terminal: QaReN must own and end what a newer pnpm starts, also when QaReN has no terminal.
+// The bug of a launcher in dash: a scoped registry that the user gives through the environment never reached pnpm.
+// The bug of a launcher in bash: the user's TMOUT also limited how long the launcher lets a captured command run.
 #[test]
 fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
+    let from_user = |spec: CmdSpec| {
+        spec.env("npm_config_@acme:registry", "https://registry.example/")
+            .env("TMOUT", "1")
+    };
     let other = Served::new();
     let mut unrelated = Command::new(other.0.join("bin/expo"))
         .current_dir(&other.0)
@@ -544,7 +552,9 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
                 } else {
                     build_spec(root, "emulator-5554", 5037, 8099, 60, true, None)
                 };
-                let spawned = runner.spawn_group(&app.on_path(spec), &log).unwrap();
+                let spec = from_user(app.on_path(spec)).held();
+                let spawned = runner.spawn_group(&spec, &log).unwrap();
+                runner.start_held(spawned.pid).unwrap();
                 assert_eq!(app.numbers("who")[0], spawned.pgid, "{route}");
                 assert!(app.progresses(5000), "{route}");
                 if route == "metro" {
@@ -566,9 +576,10 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
             // The gate of every native build, with a build script that calls pnpm.
             "gate" => {
                 let build =
-                    CmdSpec::new("native-compile", "/bin/sh", &["-c", "pnpm exec expo"], 60);
+                    CmdSpec::new("native-compile", "/bin/bash", &["-c", "pnpm exec expo"], 60);
                 let gate = gated_build(&build.cwd(root), true);
-                let mut child = runner.spawn_piped(&app.on_path(gate), &log).unwrap();
+                let gate = from_user(app.on_path(gate));
+                let mut child = runner.spawn_piped(&gate, &log).unwrap();
                 child.stdin.write_all(b"start\n").unwrap();
                 drop(child.stdin);
                 assert_eq!(app.numbers("who")[0], child.pid, "{route}");
@@ -578,12 +589,12 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
             }
             _ => {
                 let spec = CmdSpec::new("pnpm-install", "pnpm", &["exec", "expo"], 5).cwd(root);
-                let spec = app.on_path(spec);
+                let spec = from_user(app.on_path(spec));
                 // The private one is how the native fingerprint asks Expo.
                 assert!(if route == "captured" {
                     runner.run(&spec).timed_out
                 } else {
-                    runner.run_private(&spec, b"in").timed_out()
+                    runner.run_private(&spec, b"").timed_out()
                 });
                 assert!(app.numbers("beat")[0] > 1, "{route}: the server never ran");
                 app.numbers("who")[0]
@@ -591,6 +602,11 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
         };
         assert!(none_live(group), "{route}: {:?}", live(group));
         assert!(!app.progresses(600), "{route}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("registry")).unwrap(),
+            "npm_config_@acme:registry=https://registry.example/\n",
+            "{route}"
+        );
         assert_eq!(runner.left_running(), None, "{route}");
         assert!(
             other.progresses(5000),
@@ -599,6 +615,19 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
     }
     drop(other);
     unrelated.wait().unwrap();
+}
+
+// The bug of a launcher in bash: its warning about an LC_ALL that this computer lacks counted as an error of pnpm, so
+// the dependency cache switched itself off.
+#[test]
+fn a_captured_pnpm_command_reports_no_error_but_its_own() {
+    let mut spec = CmdSpec::new("captured", "pnpm", &["/no/such/file"], 5);
+    // Launched as pnpm is, but not a shell script, which could print the same warning itself.
+    spec.program = "/bin/cat".into();
+    let output = real_runner().run(&spec.env("LC_ALL", "xx_YY.UTF-8"));
+    assert_eq!(output.exit_code, Some(1));
+    assert_eq!(output.stderr.lines().count(), 1, "{}", output.stderr);
+    assert!(output.stderr.contains("cat: /no/such/file: "));
 }
 
 // Only a pnpm launch changes: another program stays in QaReN's own session, whatever its arguments say.
@@ -647,10 +676,50 @@ fn metro_stays_in_its_group_after_the_qaren_that_started_it_has_exited() {
 fn caller_that_starts_metro_and_exits() {
     let root = std::path::PathBuf::from(std::env::var_os("QAREN_TEST_APP").unwrap());
     let mut runner = real_runner();
-    let spec = metro(&root).env("PATH", &path_with(&root));
+    let spec = metro(&root).env("PATH", &path_with(&root)).held();
     let spawned = runner.spawn_group(&spec, &root.join("log")).unwrap();
     record_metro(&mut runner, &root, spawned.clone());
+    runner.start_held(spawned.pid).unwrap();
     std::fs::write(root.join("recorded"), spawned.pgid.to_string()).unwrap();
+}
+
+// The ask: a qaren killed with SIGKILL leaves no install running, and no Metro that its run record does not name. The
+// server ignores HUP, as an install script can, so the hangup of the private terminal alone does not end it.
+#[test]
+fn a_killed_qaren_leaves_no_install_and_no_metro_it_did_not_record() {
+    for (route, group_in) in [("install", "who"), ("metro", "spawned")] {
+        let app = Served::new();
+        let mut caller = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "caller_that_is_killed"])
+            .env("QAREN_TEST_APP", app.0.as_os_str())
+            .env("QAREN_TEST_ROUTE", route)
+            .spawn()
+            .unwrap();
+        let group = app.numbers(group_in)[0];
+        let running = live(group);
+        caller.kill().unwrap();
+        caller.wait().unwrap();
+        assert!(!running.is_empty(), "{route}: nothing ran at the kill");
+        assert!(none_live(group), "{route}: {:?}", live(group));
+        assert_eq!(app.0.join("who").exists(), route == "install");
+    }
+}
+
+#[test]
+#[ignore = "the caller half of a_killed_qaren_leaves_no_install_and_no_metro_it_did_not_record"]
+fn caller_that_is_killed() {
+    let root = std::path::PathBuf::from(std::env::var_os("QAREN_TEST_APP").unwrap());
+    let mut runner = real_runner();
+    if std::env::var("QAREN_TEST_ROUTE").unwrap() == "install" {
+        let spec = CmdSpec::new("pnpm-install", "pnpm", &["exec", "expo"], 60).cwd(&root);
+        runner.run(&spec.env("PATH", &path_with(&root)));
+        panic!("the install ended before the kill");
+    }
+    let spec = metro(&root).env("PATH", &path_with(&root)).held();
+    let spawned = runner.spawn_group(&spec, &root.join("log")).unwrap();
+    std::fs::write(root.join("spawned.new"), spawned.pgid.to_string()).unwrap();
+    std::fs::rename(root.join("spawned.new"), root.join("spawned")).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
 }
 
 // Nobody types on the private terminal, and what is printed there is read at once and kept nowhere.

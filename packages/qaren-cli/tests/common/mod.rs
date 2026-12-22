@@ -1042,6 +1042,21 @@ impl qaren::exec::Runner for IosBuildRunner {
         }
         self.inner.spawn_group_unchecked(spec, log)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        let run_dir = self.inner.spawned_logs.last().unwrap().ancestors().nth(2);
+        let record: RunRecord =
+            serde_json::from_slice(&std::fs::read(run_dir.unwrap().join("run.json")).unwrap())
+                .unwrap();
+        let metro = record
+            .resources
+            .metro
+            .expect("Metro must be recorded before opening its gate");
+        assert_eq!(
+            (metro.spawned.pgid, metro.identity.unwrap().pid),
+            (pid, pid)
+        );
+        self.inner.start_held(pid)
+    }
     fn spawn_piped_unchecked(
         &mut self,
         spec: &qaren::exec::CmdSpec,

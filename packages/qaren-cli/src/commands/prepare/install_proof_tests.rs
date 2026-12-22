@@ -41,6 +41,9 @@ impl Runner for Hooked {
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.inner.spawn_group_unchecked(spec, log)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
+    }
     fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
         self.inner.spawn_piped_unchecked(spec, log)
     }

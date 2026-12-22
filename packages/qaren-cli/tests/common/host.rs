@@ -192,6 +192,9 @@ impl Runner for HostRunner {
         self.calls.push(spec.clone());
         self.inner.execute_private(spec, input, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, path: &Path) -> std::io::Result<Spawned> {
         self.calls.push(spec.clone());
         self.inner.spawn_group_unchecked(spec, path)

@@ -263,6 +263,7 @@ fn ios_prepare_happy_path_produces_ready_receipt_and_record() {
     script_ios_prepare(&mut mock, &repo, CmdOutput::success(""));
     let receipt = prepare(&mut mock, &prepare_args(&scenario_path, false, None));
     assert_ios_ready(&mock, &repo, receipt);
+    assert!(mock.held.is_empty(), "Metro was never let run");
     let position = |label: &str| mock.calls.iter().position(|c| c.label == label).unwrap();
     // Metro starts only after the build is published and its lock released.
     assert!(position("expo-run-ios") < position("expo-start"));
@@ -4450,6 +4451,9 @@ impl qaren::exec::Runner for RecordProbeRunner {
         log_path: &std::path::Path,
     ) -> std::io::Result<Spawned> {
         self.inner.spawn_group_unchecked(spec, log_path)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
     }
     fn spawn_piped_unchecked(
         &mut self,
@@ -9913,6 +9917,7 @@ fn ios_metro_preserves_effective_pnpm_options_or_inherited_fallback() {
                 &[&preload, &pin],
                 Some(base),
             )
+            .held()
         );
         assert_eq!(receipt.outcomes.contains_key("pnpm_node_options"), fallback);
         assert!(!receipt.to_json().contains("private-config-error"));

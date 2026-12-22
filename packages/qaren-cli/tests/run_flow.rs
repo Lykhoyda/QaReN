@@ -9620,6 +9620,9 @@ impl Runner for ClaimObservedRunner {
     ) -> qaren::exec::PrivateOutput {
         self.mock.execute_private(spec, input, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.mock.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.mock.spawn_group_unchecked(spec, log)
     }
@@ -10086,6 +10089,9 @@ impl Runner for LeaseObservedRunner {
             .join("installed-apps.plist")
             .exists());
         self.mock.execute_private(spec, input, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.mock.start_held(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.observe(spec);
@@ -12120,6 +12126,9 @@ fn shutdown_device_on_exit_keeps_simulator_when_cancelled_before_arm_and_stops_i
         ) -> qaren::exec::PrivateOutput {
             self.0.execute_private(spec, input, interruptible)
         }
+        fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+            self.0.start_held(pid)
+        }
         fn spawn_group_unchecked(
             &mut self,
             spec: &CmdSpec,
@@ -12477,6 +12486,9 @@ impl Runner for PrRunner {
         interruptible: bool,
     ) -> qaren::exec::PrivateOutput {
         self.inner.execute_private(spec, input, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         if matches!(
@@ -14211,6 +14223,9 @@ impl Runner for Encoding {
         }
         self.0.execute(spec, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.0.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         if spec.label == "simctl-record-video" {
             self.1 = Some(self.now_epoch_ms());
@@ -14647,6 +14662,9 @@ impl<T: Runner, F: Fn(&RunRecord) -> bool> Runner for CancelAfterRunSave<T, F> {
         interruptible: bool,
     ) -> qaren::exec::PrivateOutput {
         self.0.execute_private(spec, input, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.0.start_held(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.0.spawn_group_unchecked(spec, log)
@@ -18560,6 +18578,9 @@ impl Runner for RecordedCheck {
     ) -> qaren::exec::PrivateOutput {
         self.0.execute_private(spec, input, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.0.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         if spec.label == "simctl-record-video" {
             std::fs::write(spec.args.last().unwrap(), vec![0u8; 4096]).unwrap();
@@ -20786,6 +20807,9 @@ impl Runner for Dispatches {
     ) -> qaren::exec::PrivateOutput {
         self.see(spec);
         self.mock.execute_private(spec, input, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.mock.start_held(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.see(spec);
