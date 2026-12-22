@@ -3256,8 +3256,8 @@ fn an_app_redialing_metro_does_not_end_the_runs_own_adb_server() {
     assert_eq!(adb.mock.remaining(), 0);
 }
 
-// A removal the device never answered leaves its side of the mapping open to the app, so the server
-// stays exposed until a later cleanup finishes the removal.
+// A removal the device never answered leaves its side of the mapping open to the app, so the guard
+// has to stay up until a later cleanup finishes the removal.
 #[test]
 fn an_unanswered_mapping_removal_keeps_the_adb_server_safe_until_the_next_cleanup() {
     let repo = common::temp_repo();
