@@ -3751,6 +3751,7 @@ testID alone. When the line also says something that lookup would drop, the plan
 | `Press and hold "Row"`, `Tap anything except "Delete"`, `Toggle "Dark mode" off` | a line that quotes only the one control to tap; QaReN has no step for the rest |
 | `Tap the second "Save"`, `Tap "Save" at the bottom` | `Tap "save-footer"`, the testID of the control meant, since the text alone matches several |
 | `Wait for "A" or "B"` | a Wait for one of them |
+| `Wait until "Submit" is enabled`, `Wait for the selected tab "Orders"` | `Wait for "Submit"`, `Wait for "Orders"`; a Wait does not check a state |
 | `Fill "Email" with "me@example.com".` or `… and submit`, `Fill "Email" with the text "me@example.com"` | `Fill "Email" with "me@example.com"`, with nothing after the last quote |
 
 Words that only say what the target is or that it appears stay allowed, such as
@@ -3760,6 +3761,8 @@ goes after the quote, or before a kind such as button or field, as in
 `Tap the "Monthly" subscription` or `Tap the login button "login-btn"`; directly before the
 quote, as in `Tap the subscription "Monthly"`, it refuses. A line whose target is not in
 quotes goes to Jev with all its words.
+
+A refused Fill shows only its verb, as in `Fill •••`, because the value may stand without quotes.
 
 #### Absence checks
 

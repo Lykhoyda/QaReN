@@ -507,6 +507,15 @@ const TYPED = new RegExp(
 
 const readsWhole = (part: string, form: RegExp): boolean => form.test(maskSpans(part));
 
+// A lookup by quoted text cannot see these states. A Tap may keep them, because there they only tell the
+// reader which control is meant, while a Wait, a Scroll or a start would report a state it never checked.
+const STATE = new RegExp(
+  String.raw`\b(?:enabled|disabled|(?:un)?(?:selected|checked|ticked|locked)|focused|highlighted|expanded|collapsed|removed|deleted|dismissed|closed|hidden|invisible|(?:in)?active(?=\s+${KIND}\b))\b`,
+  'i',
+);
+const seenWhole = (part: string, form: RegExp): boolean =>
+  !STATE.test(maskSpans(part)) && readsWhole(part, form);
+
 function fillReadsWhole(rest: string, target: Target): boolean {
   const body = fillLabels(FILL.exec(rest)![1]).body;
   const field = /^(.*?)\s+with\s+input\b[^"“”]*$/i.exec(body) ?? FILL_WITH.exec(body);
@@ -543,13 +552,13 @@ function ignoredWords(rest: string, step: Step): string | undefined {
   if (step.kind === 'scroll') {
     if (step.until?.quoted === undefined) return undefined;
     const until = (SCROLL.exec(rest) ?? SWIPE.exec(rest))![2];
-    return readsWhole(until, SEEN_TARGET) ? undefined : IGNORED_WORDS;
+    return seenWhole(until, SEEN_TARGET) ? undefined : IGNORED_WORDS;
   }
   if (step.kind !== 'wait' || step.person !== undefined || step.target.quoted === undefined)
     return undefined;
   // WAIT cuts off a final "appears", which UNTIL_TARGET needs to see.
   const [, link, part] = /^wait\s+(for|until)\s+(.*)$/is.exec(withoutWaitLimit(rest))!;
-  if (readsWhole(part, link.toLowerCase() === 'until' ? UNTIL_TARGET : SEEN_TARGET))
+  if (seenWhole(part, link.toLowerCase() === 'until' ? UNTIL_TARGET : SEEN_TARGET))
     return undefined;
   const words = maskSpans(part);
   const first = words.indexOf(SPAN);
@@ -968,7 +977,6 @@ function scanPlan(
 
   const blocks: Block[] = [];
   const refused: RefusedLine[] = [...scanRequiredApp(visible).refused];
-  const refusedFillValues: string[] = [];
   let current: Block | null = null;
   let declaredAt: number | null = null;
   const fullSlugs = new Set<string>();
@@ -1033,7 +1041,7 @@ function scanPlan(
       }
       if (
         /["“”]/.test(startsOn[1]) &&
-        (target.quoted !== firstQuoted(startsOn[1]) || !readsWhole(startsOn[1], ONE_TARGET))
+        (target.quoted !== firstQuoted(startsOn[1]) || !seenWhole(startsOn[1], ONE_TARGET))
       ) {
         refused.push({ line, text, reason: IGNORED_WORDS });
         continue;
@@ -1095,13 +1103,6 @@ function scanPlan(
           'no verb the grammar knows (tap, type, scroll, wait, back, accept or dismiss the dialog)',
       });
     } else if ('refuse' in step) {
-      // Which words are the value is unknown here, and it may stand without quotes, so refusals and model
-      // questions mask everything after the verb.
-      if (step.refuse === FILL_WORDS) {
-        const values = [numbered![2].trim().replace(/^\S+\s+/, ''), ...quotedValues(text)];
-        refusedFillValues.push(...values);
-        fillValues?.push(...values);
-      }
       refused.push({ line, text, reason: step.refuse });
     } else {
       if (step.kind === 'fill' && step.text !== undefined) fillValues?.push(step.text);
@@ -1110,6 +1111,13 @@ function scanPlan(
   }
   closeDeclared();
   const items = blocks.flatMap((block) => block.items);
+  // Which words of a refused Fill are the value is unknown, and it may stand without quotes, so refusals and
+  // model questions mask everything after the verb.
+  const refusedFillValues = refused.flatMap(({ text }) => {
+    const fill = FILL.exec(text.replace(/^(?:\d+[.)]|[-*])?\s*/, ''));
+    return fill ? [fill[1], ...quotedValues(text)] : [];
+  });
+  fillValues?.push(...refusedFillValues);
   const typed = [
     ...items.flatMap((item) =>
       item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
@@ -1239,7 +1247,7 @@ function fallbackItem(text: string, kind: string): Step | Check | { refuse: stri
         return { refuse: 'scroll fallback needs an explicit until target or a bare direction' };
       const gesture = match[2].toLowerCase();
       const opposite = { up: 'down', down: 'up', left: 'right', right: 'left' } as const;
-      if (match[3] && firstQuoted(match[3]) !== undefined && !readsWhole(match[3], SEEN_TARGET))
+      if (match[3] && firstQuoted(match[3]) !== undefined && !seenWhole(match[3], SEEN_TARGET))
         return { refuse: IGNORED_WORDS };
       const direction =
         match[1].toLowerCase() === 'swipe'
