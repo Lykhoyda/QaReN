@@ -199,8 +199,9 @@ test(
       const exited = once(child, 'exit');
       const state = () =>
         execFileSync('/bin/ps', ['-p', String(child.pid), '-o', 'state='], { encoding: 'utf8' });
-      // `?` for the run state: the kernel no longer gives the process's identity.
-      while (!/^\?\S*E/.test(state()));
+      // `?` for the run state: the kernel no longer gives the process's identity. A zombie stops the
+      // wait too, because the test's timeout cannot interrupt a loop that never yields.
+      while (!/^(?:Z|\?\S*E)/.test(state()));
 
       const probe = probeProcessBirth(child.pid!);
       const after = state();
