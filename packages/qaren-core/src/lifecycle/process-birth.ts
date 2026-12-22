@@ -588,14 +588,15 @@ export function probeProcessBirth(
   if (probe.status !== 'unknown') return probe;
   // 0 and negatives address process groups, not processes.
   if (!Number.isSafeInteger(pid) || pid <= 0) return probe;
-  // NOTE: POSIX only — on Windows `uv_kill` opens the target for PROCESS_TERMINATE even
-  // for signal 0, so this denies a live same-user process. An unreadable identity that is
-  // not disproved this way stays `unknown`; absence is the platform branches' job.
   const platform = dependencies.platform ?? process.platform;
   if (platform === 'win32') return probe;
   if (platform === 'darwin' && darwinProcessHasEnded(pid, dependencies.run ?? defaultRun)) {
     return { status: 'absent' };
   }
+  // NOTE: POSIX only — on Windows `uv_kill` opens the target for PROCESS_TERMINATE even
+  // for signal 0, so this denies a live same-user process. An unreadable identity that is
+  // not disproved this way, or on macOS by ps showing that the process has ended, stays
+  // `unknown`.
   const permission = (dependencies.signalPermission ?? defaultProcessSignalPermission)(pid);
   return permission === 'denied' ? { status: 'absent', reason: 'foreign' } : probe;
 }
@@ -611,7 +612,8 @@ function darwinProcessHasEnded(
     const observed = run('/bin/ps', ['-p', String(pid), '-o', 'pid=,state=']).trim();
     if (observed.length === 0) return true;
     const fields = /^(\d+)\s+(\S+)$/.exec(observed);
-    // ps(1): Z first is a zombie; an E after it is a process "trying to exit".
+    // ps(1): the first character is the run state, Z for a zombie. An E in the characters after
+    // it, whatever the run state, marks a process "trying to exit".
     return fields !== null && Number(fields[1]) === pid && /^(?:Z|.\S*E)/.test(fields[2]);
   } catch {
     return false;
