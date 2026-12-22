@@ -12,7 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * QARE-967: a Tap on a control an in-app sheet covers is refused, naming the sheet; every other Tap goes on.
+ * A Tap on a control an in-app sheet covers is refused, naming the sheet; every other Tap goes on.
  * Frames are the ones an API 37 emulator reported for a React Native release app, its tab bar under a
  * campaign sheet, at a quarter of their size. Each test paints that screen the way the app does.
  */

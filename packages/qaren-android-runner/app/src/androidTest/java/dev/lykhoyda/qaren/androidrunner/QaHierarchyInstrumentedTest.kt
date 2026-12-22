@@ -139,7 +139,7 @@ class QaHierarchyInstrumentedTest {
         assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
     }
 
-    // QARE-967: the plain sheet takes no click and Android reports it below the raised tab it is painted over.
+    // The plain sheet takes no click and Android reports it below the raised tab it is painted over.
     @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
     fun aTabUnderAPlainSheetPaintedOverItRefusesNamingTheSheet() {
@@ -155,7 +155,7 @@ class QaHierarchyInstrumentedTest {
         }
     }
 
-    // QARE-967: draw order names the tab above the picture, but the sheet hides both.
+    // Draw order names the tab above the picture, but the sheet hides both.
     @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
     fun aPictureUnderAHiddenTabAndItsSheetRefusesNamingTheSheet() {

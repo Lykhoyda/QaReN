@@ -2662,7 +2662,7 @@ test('Android: an occluded Tap names the sheet a fresh read shows over it and sc
   assert.ok(outcome.failure?.screen?.controls.some((c) => c.id === 'campaign-dismiss'));
 });
 
-// QARE-967: the runner sees that a plain sheet hides the tab; the step still has to name it.
+// The runner sees that a plain sheet hides the tab; the step still has to name it.
 test('Android: a sheet whose body is not clickable is named as the cover and nothing is scrolled', async () => {
   const f = androidTap([tabScreen({ sheet: 'plain' })], [SHEET_OCCLUDED]);
   const outcome = await walkBlock(block('1. Tap "tab-notifications"\n'), f.deps);

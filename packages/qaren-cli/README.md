@@ -2774,8 +2774,8 @@ tab bar still works. When draw order puts the view that hides that node above th
 target too, the Tap is refused and names that view. Letting such a Tap through, or
 refusing from the screenshot, needs a second read 0.5 seconds later that agrees,
 so a fade or a screen change does not decide it. No picture is stored or
-sent, and none is taken when no view holds the target or the target has no text
-or drawn icon.
+sent. One is taken only when a view holds the whole target, or a clickable node
+that draw order puts above it, and that control has text or a drawn icon.
 
 It cannot decide, and the Tap goes on, when the target has no text or drawn icon,
 when a cover lets it show through or puts its own letters or image over all of
