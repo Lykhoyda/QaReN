@@ -327,7 +327,7 @@ import {
   planLineBody,
   projectPlanLine,
 } from './privacy.js';
-import { renderReason, segments, type Reason, type Segment } from './untrusted.js';
+import { renderReason, segments, type Reason } from './untrusted.js';
 import type { RunnerRecovery } from './runner-recovery.js';
 import { NativeSnapshotIncomplete, PrivateInputCaptureError } from './private-input.js';
 import {
@@ -3656,14 +3656,15 @@ async function walkBlockScoped(
       reason = [...segments(reason), interruptionWithheld.clause];
     if (options?.keyboardMiss && !appAlertMiss && lastScreen.subreason !== 'duplicate-id') {
       // The keyboard is named only as the one cause, so a near miss beside it would name a wrong second one.
-      const withoutNearMiss = (part: Segment): Segment =>
+      const unhinted = segments(reason).map((part) =>
         typeof part === 'string'
-          ? Object.values(NEAR_MISS).reduce((said, clause) => said.replace(clause, ''), part)
-          : part;
-      reason = [
-        ...segments(reason).map(withoutNearMiss),
-        `; the on-screen keyboard covers this ${options.keyboardMiss}`,
-      ];
+          ? Object.values(NEAR_MISS).reduce<string>(
+              (said, clause) => said.replace(clause, ''),
+              part,
+            )
+          : part,
+      );
+      reason = [...unhinted, `; the on-screen keyboard covers this ${options.keyboardMiss}`];
       lastScreen = {
         ...lastScreen,
         subreason: 'keyboard-covered',
@@ -4788,8 +4789,7 @@ async function walkBlockScoped(
   // capture, judgment or runner call, and is asked only once the verdict stands.
   const keyboardMissOf = (item: Item): KeyboardMiss | undefined => {
     const read = literalReportRead;
-    if (!read || (item.kind === 'check' ? !item.literal || item.absent : item.kind !== 'wait'))
-      return undefined;
+    if (!read || (item.kind === 'check' && (!item.literal || item.absent))) return undefined;
     const interruption = interruptions.get(item.line);
     if (
       interruptionWithheld?.item === item ||
@@ -4807,6 +4807,7 @@ async function walkBlockScoped(
     try {
       if (item.kind === 'check')
         return soleKeyboardMiss(read, item.text, 'contains', [], otherwiseCovered);
+      if (item.kind !== 'wait') return undefined;
       const { target } = item;
       const hits = captured.get(read)?.overlayHits;
       if (
