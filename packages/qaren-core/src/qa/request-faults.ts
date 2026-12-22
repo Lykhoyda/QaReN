@@ -1,4 +1,4 @@
-// Request faults: a plan step that fails or delays the app's own requests whose URL contains a text.
+// Request faults: a plan step that fails, delays or answers the app's own requests whose URL contains a text.
 // The rules live in the app's JavaScript runtime, so nothing outside the app under test is shaped.
 // RequestFaultSession owns a run's rules from armed to settled; the in-app script and the walker are adapters.
 import { randomUUID } from 'node:crypto';
@@ -34,7 +34,10 @@ const EVALUATE_TIMEOUT_MS = 2_000;
 type FailAction =
   | { kind: 'status'; status: number; afterMs?: number }
   | { kind: 'network-error'; afterMs?: number };
-export type RequestFaultAction = { kind: 'delay'; ms: number } | FailAction;
+// The request is answered with the JSON text of a file in the app's .qaren/fixtures. The rule holds the file's
+// name only; its text reaches the session apart from the plan and is never written to a row or the result.
+type AnswerAction = { kind: 'fixture'; fixtureFile: string; status: number };
+export type RequestFaultAction = { kind: 'delay'; ms: number } | FailAction | AnswerAction;
 
 export interface RequestFault {
   // next: the first `count` matching requests after the step; every: each one until the walk ends.
@@ -56,14 +59,76 @@ export const REQUEST_FAULT_DELAY = `request fault delay must be from 1 ms to ${R
 export const REQUEST_FAULT_REPAIR =
   'use Fail the next request to "/path" with status 500, Fail the next request to "/path" with a network error, or Delay the next request to "/path" by 3 seconds; write the next 3 requests for a count, or every request for all of them; end a Fail line with after 10 seconds to hold the request before it fails';
 
-// A line that starts like a fault step is decided here, never by the model.
+export const REQUEST_FIXTURE_FORM =
+  'request fixture needs Answer the next request to "text" with fixture "name.json", optionally followed by with status 200';
+export const REQUEST_FIXTURE_NAME =
+  'request fixture file must be a plain .json file name in quotes';
+export const REQUEST_FIXTURE_STATUS =
+  'request fixture status must be from 200 to 599, and not 204, 205 or 304';
+export const REQUEST_FIXTURE_HEAD = 'request fixture cannot answer HEAD, which has no body';
+// One per answered line: the most fixture references a plan may hold.
+export const REQUEST_FIXTURE_MAX_REFERENCES = 16;
+export const REQUEST_FIXTURE_MAX_BYTES = 64 * 1024;
+export const REQUEST_FIXTURE_MAX_TOTAL_BYTES = 256 * 1024;
+
+// A line that starts like a fault step is decided here, never by the model. An Answer line also needs a quoted
+// request target or a fixture clause, so a prompt such as Answer the friend request from Bob stays a phrase.
 const CLAIM = /^(?:fail|delay)\b.*\brequests?\b/i;
+const ANSWER_CLAIM =
+  /^answer\s+(?:(?:(?:(?:the\s+)?next(?:\s+\d+)?|every|all)\s+)?(?:[a-z]+\s+)?requests?\s+(?:to|for|matching)\s+["“]|.*\bwith\s+fixture\b)/i;
 const FORM =
-  /^(fail|delay)\s+(?:(every|all)|(?:the\s+)?next(?:\s+(\d+))?)\s+(?:([a-z]+)\s+)?requests?\s+(?:to|for|matching)\s+(?:"([^"]*)"|“([^”]*)”)\s*(.*)$/i;
+  /^(fail|delay|answer)\s+(?:(every|all)|(?:the\s+)?next(?:\s+(\d+))?)\s+(?:([a-z]+)\s+)?requests?\s+(?:to|for|matching)\s+(?:"([^"]*)"|“([^”]*)”)\s*(.*)$/i;
 const STATUS = /^with\s+(?:an?\s+)?(?:http\s+)?status(?:\s+code)?\s+(\d{3})$/i;
 const NETWORK = /^with\s+a\s+network\s+error$/i;
 const DELAY = /^by\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)$/i;
-const LATE = /^(.+?)\s+after\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)$/i;
+const LATE_ENDING = /^(.+?)\s+after\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)$/i;
+
+const ANSWER =
+  /^with\s+fixture\s+(?:"([^"]*)"|“([^”]*)”)(?:\s+with\s+(?:an?\s+)?(?:http\s+)?status(?:\s+code)?\s+(\d{3}))?$/i;
+const FIXTURE_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,90}\.json$/;
+// These responses carry no body.
+const BODYLESS = [204, 205, 304];
+
+function parseAnswer(ending: string, method?: string): AnswerAction | { refuse: string } {
+  const answer = ANSWER.exec(ending);
+  if (!answer) return { refuse: REQUEST_FIXTURE_FORM };
+  if (method === 'HEAD') return { refuse: REQUEST_FIXTURE_HEAD };
+  const fixtureFile = answer[1] ?? answer[2] ?? '';
+  if (!FIXTURE_FILE.test(fixtureFile)) return { refuse: REQUEST_FIXTURE_NAME };
+  const status = Number(answer[3] ?? 200);
+  if (status < 200 || status > 599 || BODYLESS.includes(status))
+    return { refuse: REQUEST_FIXTURE_STATUS };
+  return { kind: 'fixture', fixtureFile, status };
+}
+
+// The fixture table of a run, checked against the names its plan answers from. Undefined when it is not exactly
+// those files, one is not JSON within the limits, or together, counted once per reference, they are too large.
+export function parseRequestFixtures(
+  value: unknown,
+  references: readonly string[],
+): ReadonlyMap<string, string> | undefined {
+  if (value === undefined) return references.length === 0 ? new Map() : undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const table = new Map<string, unknown>(Object.entries(value));
+  if (references.length === 0 || references.length > REQUEST_FIXTURE_MAX_REFERENCES)
+    return undefined;
+  if (table.size !== new Set(references).size) return undefined;
+  let total = 0;
+  for (const name of references) {
+    const text = table.get(name);
+    if (typeof text !== 'string') return undefined;
+    const bytes = Buffer.byteLength(text);
+    total += bytes;
+    if (bytes > REQUEST_FIXTURE_MAX_BYTES || total > REQUEST_FIXTURE_MAX_TOTAL_BYTES)
+      return undefined;
+    try {
+      JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  }
+  return table as Map<string, string>;
+}
 
 // Undefined when the duration is out of bounds.
 function durationMs(amount: string, unit: string): number | undefined {
@@ -73,9 +138,10 @@ function durationMs(amount: string, unit: string): number | undefined {
 
 export function parseRequestFault(rest: string): RequestFault | { refuse: string } | null {
   const text = rest.trim();
-  if (!CLAIM.test(text)) return null;
+  const answers = ANSWER_CLAIM.test(text);
+  if (!answers && !CLAIM.test(text)) return null;
   const form = FORM.exec(text);
-  if (!form) return { refuse: REQUEST_FAULT_FORM };
+  if (!form) return { refuse: answers ? REQUEST_FIXTURE_FORM : REQUEST_FAULT_FORM };
   const [, verb, every, countText, methodText, straight, curly, tail] = form;
   const count = countText === undefined ? 1 : Number(countText);
   if (!Number.isInteger(count) || count < 1 || count > REQUEST_FAULT_MAX_COUNT)
@@ -90,12 +156,12 @@ export function parseRequestFault(rest: string): RequestFault | { refuse: string
   const match = straight ?? curly ?? '';
   if (match.length === 0 || match.length > REQUEST_FAULT_MAX_MATCH)
     return { refuse: REQUEST_FAULT_TEXT };
-  // One space for each run of spaces: LATE would otherwise take minutes over a very long run.
+  // One space for each run of spaces: LATE_ENDING would otherwise take minutes over a very long run.
   const ending = tail.trim().replace(/\s+/g, ' ');
   let action: RequestFaultAction | undefined;
   if (verb.toLowerCase() === 'fail') {
     let fail: FailAction | undefined;
-    const late = LATE.exec(ending);
+    const late = LATE_ENDING.exec(ending);
     const failure = late ? late[1] : ending;
     const status = STATUS.exec(failure);
     if (status) {
@@ -108,6 +174,10 @@ export function parseRequestFault(rest: string): RequestFault | { refuse: string
       if (fail.afterMs === undefined) return { refuse: REQUEST_FAULT_DELAY };
     }
     action = fail;
+  } else if (answers) {
+    const answer = parseAnswer(ending, method);
+    if ('refuse' in answer) return answer;
+    action = answer;
   } else {
     const delay = DELAY.exec(ending);
     if (delay) {
@@ -129,6 +199,7 @@ export interface RequestFaultRuleSummary {
   status?: number;
   delayMs?: number;
   afterMs?: number;
+  fixtureFile?: string;
   method?: RequestFaultMethod;
   scope: RequestFault['scope'];
   count?: number;
@@ -154,7 +225,13 @@ export interface RequestFaultSummary {
 }
 
 function isLate(fault: RequestFault): fault is RequestFault & { action: { afterMs: number } } {
-  return fault.action.kind !== 'delay' && fault.action.afterMs !== undefined;
+  return 'afterMs' in fault.action && fault.action.afterMs !== undefined;
+}
+
+export function answersFromFixture(fault: RequestFault): fault is RequestFault & {
+  action: AnswerAction;
+} {
+  return fault.action.kind === 'fixture';
 }
 
 export function ruleSummary(
@@ -165,7 +242,8 @@ export function ruleSummary(
   return {
     line,
     action: fault.action.kind,
-    ...(fault.action.kind === 'status' ? { status: fault.action.status } : {}),
+    ...('status' in fault.action ? { status: fault.action.status } : {}),
+    ...(answersFromFixture(fault) ? { fixtureFile: fault.action.fixtureFile } : {}),
     ...(fault.action.kind === 'delay' ? { delayMs: fault.action.ms } : {}),
     ...(isLate(fault) ? { afterMs: fault.action.afterMs } : {}),
     ...(fault.method ? { method: fault.method } : {}),
@@ -206,21 +284,28 @@ interface AppCount {
   remaining: number | null;
 }
 
-// Why a late failure was not carried out, or cannot be shown to have been, by reason. The CLI picks its advice by
-// these words (failure.rs), and the rule is named by its plan line.
+// Why a late failure or a fixture answer was not carried out, or cannot be shown to have been, by reason. The CLI
+// picks its advice by these words (failure.rs), and the rule is named by its plan line.
+const LATE = 'the late failure';
+const FIXTURE = 'the request fixture';
+type Shaping = typeof LATE | typeof FIXTURE;
 const UNAVAILABLE = {
-  'unsupported-wrapper': (which: string) =>
-    `the app's current request hooks cannot hold the late failure from ${which}; reload the development app before a new run`,
-  'pending-at-finish': (which: string) =>
-    `the walk ended while the late failure from ${which} was still waiting, so the app never got it`,
-  'unanswered-finish': (which: string) =>
-    `the app gave no answer to the walk's final read, so QaReN cannot tell whether the late failure from ${which} was still waiting`,
-  'missing-hook': (which: string) =>
-    `a request could not be given the late failure from ${which}: its XMLHttpRequest lacks a completion hook of React Native's; the request ended in the app, unsent`,
-  'response-failed': (which: string) =>
-    `a request could not be given the late failure from ${which}: its answer could not be made; the request ended in the app, unsent`,
-  'lost-while-held': (which: string) =>
-    `the app's JavaScript restarted, or another run took the app over, while the late failure from ${which} was held or still set, so QaReN cannot tell whether the app got it`,
+  'unsupported-wrapper': (what: Shaping, which: string) =>
+    `the app's current request hooks cannot ${what === LATE ? 'hold' : 'answer with'} ${what} from ${which}; reload the development app before a new run`,
+  'pending-at-finish': (what: Shaping, which: string) =>
+    `the walk ended while ${what} from ${which} was still waiting, so the app never got it`,
+  'unanswered-finish': (what: Shaping, which: string) =>
+    `the app gave no answer to the walk's final read, so QaReN cannot tell whether ${what} from ${which} was still waiting`,
+  'missing-hook': (what: Shaping, which: string) =>
+    `a request could not be given ${what} from ${which}: its XMLHttpRequest lacks a completion hook of React Native's; the request ended in the app, unsent`,
+  'response-failed': (what: Shaping, which: string) =>
+    `a request could not be given ${what} from ${which}: its answer could not be made; the request ended in the app, unsent`,
+  'lost-while-held': (what: Shaping, which: string) =>
+    `the app's JavaScript restarted, or another run took the app over, while ${what} from ${which} was held or still set, so QaReN cannot tell whether the app got it`,
+  head: (what: Shaping, which: string) =>
+    `a request could not be given ${what} from ${which}: it was a HEAD request, whose answer has no body; the request ended in the app, unsent`,
+  'response-type': (what: Shaping, which: string) =>
+    `a request could not be given ${what} from ${which}: its XMLHttpRequest asked for a response type other than text or JSON; the request ended in the app, unsent`,
 } as const;
 type UnavailableReason = keyof typeof UNAVAILABLE;
 type AppUnavailable = { key: string; reason: UnavailableReason };
@@ -296,14 +381,15 @@ export class RequestFaultFetchUnknown extends RequestFaultUnavailable {
   }
 }
 
-// The app could not carry out a late failure, or cannot show that it did. The affected request ended in the app
+// The app could not carry out a late failure or a fixture answer, or cannot show that it did. The affected request ended in the app
 // and was never sent. Its code is the general one; the message names the cause.
 export class RequestFaultActionUnavailable extends RequestFaultUnavailable {
   constructor(
     which: string,
     readonly reason: UnavailableReason,
+    readonly what: Shaping = LATE,
   ) {
-    super(UNAVAILABLE[reason](which));
+    super(UNAVAILABLE[reason](what, which));
   }
 }
 
@@ -380,7 +466,7 @@ export class RequestFaultSession {
   // so a later read that loses the count leaves these totals exact.
   private readonly frozen = new Set<string>();
   // The rule last sent to the app, which may hold it although its answer was lost.
-  private arming?: Pick<Armed, 'key' | 'line'>;
+  private arming?: Pick<Armed, 'key' | 'line' | 'fault'>;
   // The rule whose late failure the app still held at its last answer; a restart after it loses that failure.
   private held?: string;
 
@@ -388,6 +474,8 @@ export class RequestFaultSession {
     private readonly evaluate: FaultEvaluate,
     private readonly owner: string = randomUUID(),
     private readonly timers: FaultTimers = realTimers,
+    // The run's fixtures by file name, as the CLI read them once before the walk.
+    private readonly fixtures: ReadonlyMap<string, string> = new Map(),
   ) {}
 
   get armed(): boolean {
@@ -486,7 +574,7 @@ export class RequestFaultSession {
       }
       const answered = !retried && reply.state !== 'unreachable';
       const late = [...this.rules.values()].find((rule) => isLate(rule.fault));
-      if (!answered && late) this.stopLate(late.key, 'unanswered-finish');
+      if (!answered && late) this.stopAction(late.key, 'unanswered-finish');
       if (this.lose(live, answered ? 'restarted' : 'unanswered')) this.lostBy ??= 'end';
       return this.summary(answered ? 'reloaded' : 'lapsed');
     });
@@ -518,13 +606,12 @@ export class RequestFaultSession {
   // Checks the app can apply every given rule. Resolves true when its runtime held none of this session's rules.
   private async install(faults: readonly RequestFault[]): Promise<boolean> {
     this.installSent = true;
-    const needs = faults.some(isLate) ? ['lateFailure'] : [];
-    const reply = await this.evaluate(
-      installExpression(this.owner, needs),
-      EVALUATE_TIMEOUT_MS,
-    ).catch((error: unknown) => ({
-      error: error instanceof Error ? error.message : String(error),
-    }));
+    const answers = faults.some(answersFromFixture);
+    const needs = [
+      ...(faults.some(isLate) ? ['lateFailure'] : []),
+      ...(answers ? ['requestFixture'] : []),
+    ];
+    const reply = await this.read(installExpression(this.owner, needs));
     if ('error' in reply && reply.error !== undefined)
       throw new RequestFaultUnavailable(
         `the app's JavaScript could not be reached: ${reply.error}`,
@@ -540,7 +627,11 @@ export class RequestFaultSession {
         }
       | undefined;
     if (caps?.state === 'unsupported')
-      throw new RequestFaultActionUnavailable('this plan', 'unsupported-wrapper');
+      throw new RequestFaultActionUnavailable(
+        'this plan',
+        'unsupported-wrapper',
+        answers ? FIXTURE : LATE,
+      );
     if (!caps || caps.state !== 'ok')
       throw new RequestFaultUnavailable("the app's JavaScript did not accept the request hook");
     // A fresh runtime holds none of the session's rules, whatever this install goes on to refuse, so the
@@ -589,7 +680,7 @@ export class RequestFaultSession {
   private lose(gone: readonly Armed[], cause: 'restarted' | 'dropped' | 'unanswered'): boolean {
     // A late "every" rule may have held a request since the last renewal, so it is never set again.
     const late = this.held ?? gone.find((rule) => isLate(rule.fault))?.key;
-    if (cause === 'restarted' && late) this.stopLate(late, 'lost-while-held');
+    if (cause === 'restarted' && late) this.stopAction(late, 'lost-while-held');
     const lost = gone.filter((rule) => !this.frozen.has(rule.key));
     for (const rule of lost) this.uncertain.add(rule.key);
     const finite = lost.filter((one) => one.remaining !== null);
@@ -612,9 +703,10 @@ export class RequestFaultSession {
       this.stopReason = reason;
   }
 
-  private stopLate(key: string, reason: UnavailableReason): void {
-    const line = this.rules.get(key)?.line ?? this.arming?.line;
-    this.stop(new RequestFaultActionUnavailable(`line ${line}`, reason));
+  private stopAction(key: string, reason: UnavailableReason): void {
+    const rule = this.rules.get(key) ?? this.arming;
+    const what = rule && answersFromFixture(rule.fault) ? FIXTURE : LATE;
+    this.stop(new RequestFaultActionUnavailable(`line ${rule?.line}`, reason, what));
   }
 
   // Records a request the app let go out unshaped because QaReN cannot know how the app's fetch sends it, then
@@ -636,7 +728,7 @@ export class RequestFaultSession {
     }
     this.lapse(reply);
     if (reply.state === 'ok' && reply.unavailable !== undefined) {
-      this.stopLate(reply.unavailable.key, reply.unavailable.reason);
+      this.stopAction(reply.unavailable.key, reply.unavailable.reason);
       this.stopRenew?.();
       this.stopRenew = undefined;
     }
@@ -705,12 +797,17 @@ export class RequestFaultSession {
   }
 
   private appRule(rule: Armed) {
+    const { action } = rule.fault;
+    const text = action.kind === 'fixture' ? this.fixtures.get(action.fixtureFile) : undefined;
+    if (action.kind === 'fixture' && text === undefined)
+      throw new RequestFaultUnavailable(`the request fixture for line ${rule.line} is missing`);
     return {
       key: rule.key,
       scope: rule.fault.scope,
       method: rule.fault.method ?? null,
       match: rule.fault.match,
-      action: rule.fault.action,
+      action:
+        action.kind === 'fixture' ? { kind: action.kind, status: action.status, text } : action,
       matched: rule.matched,
       remaining: rule.remaining,
     };
@@ -725,16 +822,19 @@ export class RequestFaultSession {
     }
   }
 
+  // With fixtures in the run, an error is never repeated: the app's or the debugger's words may quote the
+  // expression, which holds a fixture's text.
+  private async read(expression: string): Promise<{ value?: unknown; error?: string }> {
+    const result = await this.evaluate(expression, EVALUATE_TIMEOUT_MS).catch((error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    return result.error !== undefined && this.fixtures.size > 0
+      ? { error: 'the read failed (details withheld: request fixtures)' }
+      : result;
+  }
+
   private async call(expression: string): Promise<AppReply> {
-    let result: { value?: unknown; error?: string };
-    try {
-      result = await this.evaluate(expression, EVALUATE_TIMEOUT_MS);
-    } catch (error) {
-      return {
-        state: 'unreachable',
-        reason: error instanceof Error ? error.message : String(error),
-      };
-    }
+    const result = await this.read(expression);
     if (result.error !== undefined) return { state: 'unreachable', reason: result.error };
     const value = result.value as { state?: unknown; counts?: unknown; key?: unknown } | undefined;
     if (value?.state === 'missing' || value?.state === 'foreign') return { state: value.state };

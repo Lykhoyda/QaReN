@@ -10,7 +10,8 @@ import { isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { Ledger, LedgerRow, StepStart, WalkResult } from './ledger.js';
 import { ledgerWithoutResult } from './ledger.js';
-import type { PreparedPlan } from './plan.js';
+import { planRequestFixtures, type PreparedPlan } from './plan.js';
+import { parseRequestFixtures } from './request-faults.js';
 import { type JevCall, isRecord } from './questions.js';
 import type { LoginMarker } from './recover.js';
 import { isValidActionId } from '../domain/path-safety.js';
@@ -94,6 +95,8 @@ export interface WireRequest {
   privateHistory?: true;
   // What a run of an installed app keeps of the app's screen. Missing means hide-text: an older CLI sends no key.
   screenContent?: ScreenContent;
+  // Fixture texts by file name, from the private request line only; parsePublicRequest never returns them.
+  requestFixtures?: ReadonlyMap<string, string>;
 }
 
 // Exactly one of id or text, never empty.
@@ -136,6 +139,12 @@ function validInteraction(value: unknown): boolean {
 }
 
 export class WireError extends Error {}
+
+export class RequestFixturesInvalid extends WireError {
+  constructor() {
+    super('request fixtures are invalid');
+  }
+}
 
 // The result line and the exit code must agree: 0 PASS, 1 FAIL, 4 typed refusal.
 export function exitCodeFor(result: ResultPayload): 0 | 1 | 4 {
@@ -399,6 +408,11 @@ export function parsePrivateRequest(line: string): {
   const request = parsePublicRequest(line);
   const payload = parseEnvelope(line)!.payload;
   if (!isRecord(payload)) throw new WireError('runtime inputs are invalid');
+  const fixtures = parseRequestFixtures(
+    payload.requestFixtures,
+    request.platform === 'ios' && !request.appSource ? planRequestFixtures(request.plan) : [],
+  );
+  if (!fixtures) throw new RequestFixturesInvalid();
   if (request.loginSnapshot !== undefined) {
     const snap = request.loginSnapshot;
     if (
@@ -445,7 +459,9 @@ export function parsePrivateRequest(line: string): {
     for (const text of [request.runId, request.appId, request.lease, request.loginBlock ?? ''])
       inputs.assertHashSafe(text);
   });
-  return { request, inputs, privacy };
+  if (fixtures.size === 0) return { request, inputs, privacy };
+  privacy.withholdScreens({ cause: 'request-fixture', pictures: true });
+  return { request: { ...request, requestFixtures: fixtures }, inputs, privacy };
 }
 
 export function parseRequest(line: string): WireRequest {

@@ -22,6 +22,11 @@ import {
   REQUEST_FAULT_REPAIR,
   REQUEST_FAULT_STATUS,
   REQUEST_FAULT_TEXT,
+  REQUEST_FIXTURE_FORM,
+  REQUEST_FIXTURE_HEAD,
+  REQUEST_FIXTURE_NAME,
+  REQUEST_FIXTURE_STATUS,
+  answersFromFixture,
   parseRequestFault,
 } from './request-faults.js';
 
@@ -101,6 +106,10 @@ export interface PlanDiagnostic {
 const NEEDS_MODEL = 'this line needs the model, and installed-app mode runs quoted lines only';
 const WITHHELD_FROM_MODEL =
   'this line needs the model, and no line is sent to it after the check this one continues saw private text';
+const FIXTURE_NEEDS_MODEL =
+  'this line needs the model, and a plan with an Answer step runs quoted lines only';
+const BURST = 'QaReN has no Burst step';
+const BURST_CLAIM = /^burst\s*:/i;
 const WAIT_LIMIT_FORM = 'a Wait time limit must be written as Wait for <target> within N s';
 const WAIT_LIMIT_RANGE = 'a Wait time limit must lie between 1 s and the default allowance';
 const WAIT_LIMIT_MIN_MS = 1_000;
@@ -217,6 +226,16 @@ const PLAN_REPAIRS: Record<string, string> = {
   [REQUEST_FAULT_TEXT]: 'quote a part of the request URL, such as "/api/orders"',
   [REQUEST_FAULT_STATUS]: 'use an HTTP error status from 400 to 599',
   [REQUEST_FAULT_DELAY]: 'use a delay from 1 ms to 60 seconds',
+  [REQUEST_FIXTURE_FORM]:
+    'use Answer the next GET request to "/path" with fixture "name.json", optionally followed by with status 200; write the next 3 requests for a count, or every request for all of them',
+  [REQUEST_FIXTURE_NAME]:
+    'name a file in .qaren/fixtures with letters, digits, _ or - and the ending .json, without a folder',
+  [REQUEST_FIXTURE_STATUS]:
+    'use a status from 200 to 599 whose response has a body, or leave it out',
+  [REQUEST_FIXTURE_HEAD]: 'name GET or another method, or leave the method out',
+  [FIXTURE_NEEDS_MODEL]:
+    'quote the target (its testID or exact label) or make the ✓ line a quoted literal; the model gets nothing from a run whose requests are answered from files',
+  [BURST]: 'write one Tap "target" line for each tap',
   [NEEDS_MODEL]:
     'quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app',
   [WITHHELD_FROM_MODEL]:
@@ -585,6 +604,8 @@ function ignoredWords(rest: string, step: Step): string | undefined {
 }
 
 export function parseStep(rest: string): Grammar {
+  // Refused rather than left to the model, which could read the line as one plain tap.
+  if (BURST_CLAIM.test(rest.trim())) return { refuse: BURST };
   const step = parseStepDeclaration(rest);
   if ((!step || 'kind' in step) && conditional(rest, step)) return { refuse: OPTIONAL_STEP };
   if (!step || 'refuse' in step) return step;
@@ -914,7 +935,8 @@ export function collectInputInventory(markdown: string): {
 export const planWithheldLines = (markdown: string): RefusedLine[] =>
   planJevLines(markdown).map((line) => ({ ...line, reason: WITHHELD_FROM_MODEL }));
 
-export function planJevLines(markdown: string): RefusedLine[] {
+export function planJevLines(markdown: string, answered = false): RefusedLine[] {
+  const reason = answered ? FIXTURE_NEEDS_MODEL : NEEDS_MODEL;
   const pending: RefusedLine[] = [];
   const items: Item[] = [];
   scanPlan(markdown, new Map(), pending, undefined, items);
@@ -926,9 +948,20 @@ export function planJevLines(markdown: string): RefusedLine[] {
     return false;
   };
   return [
-    ...pending.map(({ line, text }) => ({ line, text, reason: NEEDS_MODEL })),
-    ...items.filter(needsModel).map(({ line, raw }) => ({ line, text: raw, reason: NEEDS_MODEL })),
+    ...pending.map(({ line, text }) => ({ line, text, reason })),
+    ...items.filter(needsModel).map(({ line, raw }) => ({ line, text: raw, reason })),
   ].sort((a, b) => a.line - b.line);
+}
+
+// The fixture file each Answer line names, repeats included, in plan order.
+export function planRequestFixtures(markdown: string): string[] {
+  const items: Item[] = [];
+  scanPlan(markdown, new Map(), [], undefined, items);
+  return items.flatMap((item) =>
+    item.kind === 'request-fault' && answersFromFixture(item.fault)
+      ? [item.fault.action.fixtureFile]
+      : [],
+  );
 }
 
 export function planInstalledHideLines(markdown: string): RefusedLine[] {

@@ -196,6 +196,9 @@ export function recipeMarkdown(
     )
   )
     return withheld;
+  // A saved recipe is replayed without anyone choosing it, and would fail or answer the app's requests again.
+  if (blocks.some((block) => block.items.some((item) => item.kind === 'request-fault')))
+    return { unsavable: 'contains a request fault step' };
   let slug: string;
   try {
     slug = slugify(title ?? blocks[0].title);

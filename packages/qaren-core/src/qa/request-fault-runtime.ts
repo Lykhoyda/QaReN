@@ -175,6 +175,26 @@ const INSTALL = `function (owner, needs) {
   function spend(rule) {
     rule.matched++;
     if (rule.remaining !== null) rule.remaining--;
+    if (rule.remaining === 0) forget(rule);
+  }
+  // A fixture's text leaves with the last request that needs it: a request already taken keeps its own reference
+  // to the action. The rule stays for its count.
+  function forget(rule) {
+    if (rule.action.kind === 'fixture') rule.action = { kind: 'fixture', status: rule.action.status };
+  }
+  // Drops every fixture's text once the lease ends, in case the run never reaches the app again. The timer checks
+  // the owner, so one left by an earlier run cannot touch a later run's rules.
+  function forgetAtExpiry() {
+    var owner = S.owner;
+    clearTimeout(S.expiry);
+    S.expiry = null;
+    if (!S.rules.some(function (rule) { return rule.action.text !== undefined; })) return;
+    S.expiry = setTimeout(function () {
+      if (S.owner !== owner) return;
+      if (Date.now() < S.leaseUntil) return forgetAtExpiry();
+      lapsed();
+      S.rules.forEach(forget);
+    }, Math.max(0, S.leaseUntil - Date.now()));
   }
   function through(self, fn, args) {
     S.depth++;
@@ -615,8 +635,13 @@ const INSTALL = `function (owner, needs) {
         if (now === rule) break;
         rule = now;
       }
-      spend(rule);
       var action = rule.action;
+      // An answer to HEAD has no body to give; the request ends here, unspent, rather than be sent.
+      if (action.kind === 'fixture' && key === 'HEAD') {
+        unavailable(rule.key, 'head');
+        return new Promise(function (resolve, reject) { reject(new TypeError('Network request failed')); });
+      }
+      spend(rule);
       return new Promise(function (resolve, reject) {
         var timer;
         var gone = false;
@@ -635,9 +660,9 @@ const INSTALL = `function (owner, needs) {
         function fail() {
           settle(function () {
             if (action.kind === 'network-error') return reject(new TypeError('Network request failed'));
-            try { resolve(new G.Response('{}', { status: action.status, headers: { 'Content-Type': 'application/json' } })); }
+            try { resolve(new G.Response(action.kind === 'fixture' ? action.text : '{}', { status: action.status, headers: { 'Content-Type': 'application/json' } })); }
             catch (e) {
-              if (action.afterMs) unavailable(rule.key, 'response-failed');
+              if (action.afterMs || action.kind === 'fixture') unavailable(rule.key, 'response-failed');
               throw e;
             }
           });
@@ -657,7 +682,7 @@ const INSTALL = `function (owner, needs) {
     S.orig.fetch = inner;
     S.wrap.fetch = wrapper;
     G.fetch = wrapper;
-    S.caps.fetch = { hook: wrapper, lateFailure: true };
+    S.caps.fetch = { hook: wrapper, lateFailure: true, requestFixture: true };
   }
   function wrapXhr() {
     var X = G.XMLHttpRequest;
@@ -732,6 +757,7 @@ const INSTALL = `function (owner, needs) {
       var held = null;
       var ends = null;
       var responds = null;
+      var textual = null;
       // The hooks run app code, which may abort or reopen the request between two of them.
       var ours = function () { return xhr.__qarenFaultOpened === opened && !xhr._aborted; };
       var complete = function (error, timedOut) {
@@ -739,13 +765,16 @@ const INSTALL = `function (owner, needs) {
         xhr.__didCreateRequest(id);
         if (!error) {
           if (ours()) xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, target);
-          var type = ours() && xhr.responseType;
-          if (ours() && (!type || type === 'text' || type === 'json')) xhr.__didReceiveData(id, '{}');
+          if (ours() && readsText() && ours()) xhr.__didReceiveData(id, action.kind === 'fixture' ? action.text : '{}');
         }
         if (ours()) xhr.__didCompleteResponse(id, error, timedOut);
       };
+      function readsText() {
+        var type = xhr.responseType;
+        return !type || type === 'text' || type === 'json';
+      }
       var timeOut = function () { complete('The request timed out.', true); };
-      // Ends a request that lacks a hook its late failure needs, as an abort when it lacks the completion ones.
+      // Ends a request its rule cannot be applied to, as an abort when it lacks the completion hooks.
       var endUnfit = function (canEnd) {
         if (!current()) return;
         if (canEnd) complete('Network request failed', false);
@@ -761,13 +790,14 @@ const INSTALL = `function (owner, needs) {
         if (rule.action.kind !== 'delay' || limit) {
           if (ends === null) ends = hasHooks(xhr, END_HOOKS);
           ready = ends;
-          if (ready && rule.action.kind === 'status') {
+          if (ready && rule.action.kind !== 'network-error' && rule.action.kind !== 'delay') {
             if (responds === null) responds = current() && hasHooks(xhr, RESPONSE_HOOKS);
             ready = responds;
           }
         } else {
           ready = true;
         }
+        if (rule.action.kind === 'fixture' && textual === null) textual = current() && readsText();
         // Only this request's own completion hooks can end it at its deadline without sending it; a request
         // with a timeout and without them is not held.
         if (rule.action.kind === 'delay' && ready && !held && current()) {
@@ -781,9 +811,12 @@ const INSTALL = `function (owner, needs) {
         }
         if (!current()) return;
         var now = pick(key, address);
-        // A late failure this request has no hooks for ends it here, unspent, rather than let it be sent.
-        if (now === rule && !ready && rule.action.afterMs) {
-          unavailable(rule.key, 'missing-hook');
+        // A late failure or a fixture answer this request cannot take ends it here, unspent, rather than be sent.
+        var fixture = rule.action.kind === 'fixture';
+        var unfitting = fixture && key === 'HEAD' ? 'head' : fixture && !textual ? 'response-type' :
+          !ready && (fixture || rule.action.afterMs) ? 'missing-hook' : null;
+        if (now === rule && unfitting) {
+          unavailable(rule.key, unfitting);
           setTimeout(function () { endUnfit(ends); }, 0);
           return;
         }
@@ -794,8 +827,8 @@ const INSTALL = `function (owner, needs) {
         if (now === rule) break;
         rule = now;
       }
-      spend(rule);
       var action = rule.action;
+      spend(rule);
       if (action.kind === 'delay') {
         var timer;
         var gone = false;
@@ -831,9 +864,16 @@ const INSTALL = `function (owner, needs) {
         timer = limit && limit <= action.ms ? setTimeout(expire, Math.max(0, limit - spent)) : setTimeout(go, Math.max(0, action.ms - spent));
         return;
       }
-      var fail = function () { complete(action.kind === 'status' ? '' : 'Network request failed', false); };
+      var fail = function () { complete(action.kind === 'network-error' ? 'Network request failed' : '', false); };
+      var deliver = function () {
+        try { fail(); }
+        catch (e) {
+          unavailable(rule.key, 'response-failed');
+          if (ours()) xhr.abort();
+        }
+      };
       if (!action.afterMs) {
-        setTimeout(function () { if (current()) fail(); }, 0);
+        setTimeout(function () { if (current()) (action.kind === 'fixture' ? deliver : fail)(); }, 0);
         return;
       }
       hold(rule.key, since, limit ? Math.min(limit, action.afterMs) : action.afterMs, current, function () {
@@ -845,13 +885,8 @@ const INSTALL = `function (owner, needs) {
           return endUnfit(canEnd);
         }
         if (!current()) return;
-        try {
-          if (expired) timeOut();
-          else fail();
-        } catch (e) {
-          unavailable(rule.key, 'response-failed');
-          if (ours()) xhr.abort();
-        }
+        if (expired) fail = timeOut;
+        deliver();
       }, function () { if (current()) xhr.abort(); });
     };
     S.orig.open = open;
@@ -860,7 +895,7 @@ const INSTALL = `function (owner, needs) {
     S.wrap.send = sendWrapper;
     P.open = openWrapper;
     P.send = sendWrapper;
-    S.caps.send = { hook: sendWrapper, lateFailure: true };
+    S.caps.send = { hook: sendWrapper, lateFailure: true, requestFixture: true };
   }
   if (S.owner !== owner) {
     S.rules = [];
@@ -908,11 +943,12 @@ const INSTALL = `function (owner, needs) {
     return { key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
       action: rule.action, matched: rule.matched, remaining: rule.remaining };
   }
-  // True, with the rule named in every later answer, when a given late rule has a hook that cannot hold it: the
-  // app may have replaced one since the install checked them.
+  // True, with the rule named in every later answer, when a given late failure or fixture answer has a hook that
+  // cannot carry it out: the app may have replaced one since the install checked them.
   function unfit(rules) {
     for (var i = 0; i < rules.length; i++) {
-      if (!rules[i].action.afterMs || able('lateFailure', true)) continue;
+      var need = rules[i].action.afterMs ? 'lateFailure' : rules[i].action.kind === 'fixture' ? 'requestFixture' : null;
+      if (!need || able(need, true)) continue;
       unavailable(rules[i].key, 'unsupported-wrapper');
       return true;
     }
@@ -929,6 +965,7 @@ const INSTALL = `function (owner, needs) {
     kept.push(appRule(rule));
     S.rules = kept;
     S.leaseUntil = Date.now() + leaseMs;
+    forgetAtExpiry();
     return answer({ state: 'ok', counts: counts() });
   };
   // Sets the given rules in the given order in one step, so no request sees them half restored. A rule the
@@ -957,6 +994,7 @@ const INSTALL = `function (owner, needs) {
     }
     S.rules = next;
     S.leaseUntil = Date.now() + leaseMs;
+    forgetAtExpiry();
     return answer({ state: 'ok', added: added, counts: counts() });
   };
   S.renew = function (who, leaseMs) {
@@ -980,6 +1018,7 @@ const INSTALL = `function (owner, needs) {
     S.unknownWhy = null;
     S.unavailable = null;
     S.leaseUntil = 0;
+    clearTimeout(S.expiry);
     releaseAll();
     if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
     var P = G.XMLHttpRequest && G.XMLHttpRequest.prototype;
@@ -1004,7 +1043,7 @@ const literal = (value: unknown): string =>
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 
-// needs: what the run's rules require of the app's hooks, such as lateFailure.
+// needs: what the run's rules require of the app's hooks: lateFailure or requestFixture.
 export function installExpression(owner: string, needs: readonly string[] = []): string {
   return `(${INSTALL})(${literal(owner)}, ${literal(needs)})`;
 }

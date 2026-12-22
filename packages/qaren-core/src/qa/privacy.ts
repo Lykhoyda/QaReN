@@ -14,9 +14,14 @@ export const WITHHOLD_CAUSES = [
   'physical-device',
   // Not a privacy latch either: the run's own setting withholds pictures of the app.
   'run-policy',
+  // The run answers app requests from fixture files, whose content may be on any screen.
+  'request-fixture',
 ] as const;
 export type WithholdCause = (typeof WITHHOLD_CAUSES)[number];
-export type ScreenWithholdCause = Extract<WithholdCause, 'continued-private' | 'run-policy'>;
+export type ScreenWithholdCause = Extract<
+  WithholdCause,
+  'continued-private' | 'run-policy' | 'request-fixture'
+>;
 export const MEDIA_KINDS = [
   'input',
   'other',
@@ -50,6 +55,8 @@ export const CONTINUED_SCREEN_TEXT_WITHHELD =
 
 export const POLICY_SCREEN_TEXT_WITHHELD =
   "[screen text withheld: this run does not keep text from the app's screen]";
+
+export const FIXTURE_SCREEN_TEXT_WITHHELD = '[screen text withheld: request fixtures]';
 
 export const devErrorWithheld = (lines: number): string =>
   `A development error overlay was in front; ${lines} lines withheld.`;
@@ -866,7 +873,7 @@ export class ObservedPrivacy {
   }>();
   private shown: Element[] = [];
   // Why no screen of this run leaves: the kept app may show private text an earlier check learned and this process
-  // never saw, or the run's own setting says so.
+  // never saw, the run's own setting says so, or a fixture's content may show.
   private withheldFor?: ScreenWithholdCause;
   private withholdsPictures = false;
   private policyApplied = false;
@@ -882,15 +889,17 @@ export class ObservedPrivacy {
   // Every screen counts as private: its text, labels and testIDs stay in this process, and with `pictures` so does
   // all media. An inherited history names the cause ahead of the run's setting, whichever is applied first.
   withholdScreens({ cause, pictures }: { cause: ScreenWithholdCause; pictures: boolean }): void {
-    if (cause === 'run-policy') this.policyApplied = true;
+    if (cause !== 'continued-private') this.policyApplied = true;
     if (this.withheldFor !== 'continued-private') this.withheldFor = cause;
     if (!pictures) return;
     this.withholdsPictures = true;
-    // Runtime inputs are classified before the session opens; this covers more, so it names the cause.
+    // Runtime inputs and fixtures are known before the session opens; a later cause covers more, so it is named.
     const latch: MediaLatch = { reason: this.withheldFor };
-    if (this.firstLatch?.reason === 'runtime-input') this.firstLatch = latch;
-    if (this.windowLatch?.reason === 'runtime-input') this.windowLatch = latch;
-    if (this.latestLatch?.reason === 'runtime-input') this.latestLatch = latch;
+    const narrower = (held?: MediaLatch): boolean =>
+      held?.reason === 'runtime-input' || held?.reason === 'request-fixture';
+    if (narrower(this.firstLatch)) this.firstLatch = latch;
+    if (narrower(this.windowLatch)) this.windowLatch = latch;
+    if (narrower(this.latestLatch)) this.latestLatch = latch;
     this.mark(latch, true);
   }
 
@@ -906,7 +915,7 @@ export class ObservedPrivacy {
     return this.withheldFor !== undefined;
   }
 
-  // The run's own setting withholds text: errors built outside this class then keep none from the screen.
+  // The run's own setting or its fixtures withhold text: errors built outside this class then keep none from the screen.
   get policyWithheld(): boolean {
     return this.policyApplied;
   }
@@ -932,6 +941,7 @@ export class ObservedPrivacy {
       own([...values].filter((value) => !this.fieldNames.has(value) || this.reads.has(value)));
     return (
       this.withheldFor === 'continued-private' ||
+      this.withheldFor === 'request-fixture' ||
       read(this.secret) ||
       read(this.observed) ||
       read(this.concealed) ||
@@ -1242,6 +1252,7 @@ export class ObservedPrivacy {
   runTextWithheld(): string | undefined {
     if (this.withheldFor === 'continued-private') return CONTINUED_SCREEN_TEXT_WITHHELD;
     if (this.strictInputValues.size) return INPUT_SCREEN_TEXT_WITHHELD;
+    if (this.withheldFor === 'request-fixture') return FIXTURE_SCREEN_TEXT_WITHHELD;
     if (this.withheldFor === 'run-policy') return POLICY_SCREEN_TEXT_WITHHELD;
   }
 
