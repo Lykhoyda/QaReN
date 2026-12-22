@@ -16,6 +16,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -30,6 +31,10 @@ class QaHierarchyFixtureActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (intent.hasExtra(COUNTER_VISIT)) {
             launchCounterFixture()
+            return
+        }
+        if (intent.hasExtra(PAINT_ORDER)) {
+            launchPaintOrderFixture()
             return
         }
         val clear = Button(this).apply { contentDescription = CLEAR_IDENTIFIER }
@@ -95,6 +100,70 @@ class QaHierarchyFixtureActivity : Activity() {
         root.isFocusableInTouchMode = true
         setContentView(root)
         root.requestFocus()
+    }
+
+    // Raised tabs: a plain sheet is painted over the first and over a picture under that tab, a sheet with
+    // its own button over the second, and a see-through layer lies over the third.
+    private fun launchPaintOrderFixture() {
+        val root = ChildOrderLayout(this)
+        root.setBackgroundColor(WHITE)
+        val picture = ImageView(this)
+        picture.contentDescription = SHEET_PICTURE_IDENTIFIER
+        picture.isClickable = true
+        picture.setBackgroundColor(PICTURE_COLOR)
+        val pictureParams = rowParams(0, 1)
+        pictureParams.height = ROW_HEIGHT / 2
+        root.addView(picture, pictureParams)
+        root.addView(raisedTab(SHEET_TAB_IDENTIFIER, "Under the sheet"), rowParams(0, 1))
+        root.addView(barTab(), rowParams(2, 1))
+        root.addView(raisedTab(LAYER_TAB_IDENTIFIER, "Under the layer"), rowParams(3, 1))
+        val sheet = View(this)
+        sheet.contentDescription = PLAIN_SHEET_IDENTIFIER
+        sheet.setBackgroundColor(SHEET_COLOR)
+        val title = TextView(this)
+        title.setText("Spring campaign")
+        val buttonSheet = View(this)
+        buttonSheet.setBackgroundColor(SHEET_COLOR)
+        root.addView(buttonSheet, rowParams(2, 1))
+        val sheetButton = Button(this)
+        sheetButton.contentDescription = SHEET_BUTTON_IDENTIFIER
+        sheetButton.setText("See the offer")
+        sheetButton.stateListAnimator = null
+        val buttonParams = FrameLayout.LayoutParams(ROW_WIDTH, ROW_HEIGHT / 2, Gravity.TOP)
+        buttonParams.topMargin = TOP_OFFSET + ROW_HEIGHT * 2 + ROW_HEIGHT / 2
+        root.addView(sheetButton, buttonParams)
+        val layer = View(this)
+        layer.contentDescription = LAYER_IDENTIFIER
+        root.addView(sheet, rowParams(0, 2))
+        root.addView(title, rowParams(1, 1))
+        root.addView(layer, rowParams(3, 1))
+        setContentView(root)
+    }
+
+    private fun raisedTab(identifier: String, label: String): Button {
+        val tab = Button(this)
+        tab.contentDescription = identifier
+        tab.setText(label)
+        tab.stateListAnimator = null
+        tab.elevation = 24f
+        return tab
+    }
+
+    // Its label sits in the top half, clear of the sheet's button.
+    private fun barTab(): FrameLayout {
+        val tab = FrameLayout(this)
+        tab.isClickable = true
+        tab.elevation = 24f
+        val label = TextView(this)
+        label.setText("Under the button")
+        tab.addView(label, FrameLayout.LayoutParams(ROW_WIDTH, ROW_HEIGHT / 3, Gravity.TOP))
+        return tab
+    }
+
+    private fun rowParams(row: Int, rows: Int): FrameLayout.LayoutParams {
+        val params = FrameLayout.LayoutParams(ROW_WIDTH, ROW_HEIGHT * rows, Gravity.TOP)
+        params.topMargin = TOP_OFFSET + ROW_HEIGHT * row
+        return params
     }
 
     @Suppress("DEPRECATION")
@@ -185,6 +254,16 @@ class QaHierarchyFixtureActivity : Activity() {
         const val KEYBOARD_INPUT_IDENTIFIER = "qa-keyboard-input"
         const val SCROLLED_OUT_IDENTIFIER = "qa-scrolled-out"
         const val COVERED_INPUT_TEXT = "before"
+        const val PAINT_ORDER = "paint-order"
+        const val SHEET_TAB_IDENTIFIER = "qa-sheet-tab"
+        const val SHEET_PICTURE_IDENTIFIER = "qa-sheet-picture"
+        const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"
+        const val SHEET_BUTTON_IDENTIFIER = "qa-sheet-button"
+        const val PLAIN_SHEET_IDENTIFIER = "qa-plain-sheet"
+        const val LAYER_IDENTIFIER = "qa-layer"
+        const val WHITE = -1
+        const val SHEET_COLOR = 0xFFE2E8F0.toInt()
+        const val PICTURE_COLOR = 0xFF336699.toInt()
         const val COUNTER_VISIT = "counter-visit"
         const val COUNTER_REPLIES = "counter-replies"
         const val COUNTER_READY = 1

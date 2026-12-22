@@ -415,7 +415,7 @@ export interface ActResult {
   entryMismatch?: EntryMismatch;
   // A no-mutation Fill that lost the input it bound before typing, and how.
   bindingLost?: BindingLost;
-  // The control drawn over the target, as the Android runner that refused the tap read it.
+  // The view over the target, as the Android runner that refused the tap read it.
   cover?: TapCover;
   // The system dialog button the runner proved it tapped, with its frame; value-free.
   dialog?: { label: string; rect: { x: number; y: number; width: number; height: number } };
@@ -8687,7 +8687,7 @@ async function walkBlockScoped(
                   before = await captureBeforeDispatch();
                   usable(before, item);
                   if (first && before.screen.front !== 'app') continue;
-                  const owner = act.cover && tapCoverOf(act.cover, before.screen);
+                  const owner = act.cover && tapCoverOf(act.cover, before.screen, element);
                   occlusion.owner = owner;
                   const target = element;
                   const shown = before.screen.elements.filter((e) => sameIdentity(e, target));

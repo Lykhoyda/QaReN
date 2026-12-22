@@ -16,8 +16,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -135,6 +137,67 @@ class QaHierarchyInstrumentedTest {
         val clear = node(qaSnapshot(), QaHierarchyFixtureActivity.CLEAR_IDENTIFIER)
         val tapped = dispatcher.dispatch(press(QaHierarchyFixtureActivity.CLEAR_IDENTIFIER, clear))
         assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
+    // The plain sheet takes no click and Android reports it below the raised tab it is painted over.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aTabUnderAPlainSheetPaintedOverItRefusesNamingTheSheet() {
+        launchPaintOrderFixture()
+        val covered = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER)
+        try {
+            dispatcher.dispatch(press(QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER, covered))
+            fail("a tab a sheet is painted over must refuse")
+        } catch (refusal: FocusTargetOccludedException) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+            val sheet = node(qaSnapshot(), QaHierarchyFixtureActivity.PLAIN_SHEET_IDENTIFIER).getJSONObject("rect")
+            assertEquals(sheet.toString(), refusal.cover.toString())
+        }
+    }
+
+    // Draw order names the tab above the picture, but the sheet hides both.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aPictureUnderAHiddenTabAndItsSheetRefusesNamingTheSheet() {
+        launchPaintOrderFixture()
+        val picture = QaHierarchyFixtureActivity.SHEET_PICTURE_IDENTIFIER
+        val covered = node(qaSnapshot(), picture)
+        try {
+            dispatcher.dispatch(press(picture, covered, ImageView::class.java.name))
+            fail("a picture a sheet is painted over must refuse")
+        } catch (refusal: FocusTargetOccludedException) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+            val sheet = node(qaSnapshot(), QaHierarchyFixtureActivity.PLAIN_SHEET_IDENTIFIER).getJSONObject("rect")
+            assertEquals(sheet.toString(), refusal.cover.toString())
+        }
+    }
+
+    @Test
+    fun aTabThatShowsThroughALayerTakesItsTap() {
+        launchPaintOrderFixture()
+        val open = node(qaSnapshot(), QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER)
+        val tapped = dispatcher.dispatch(press(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER, open))
+        assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aSheetsOwnButtonOverAHiddenTabTakesItsTap() {
+        launchPaintOrderFixture()
+        val button = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER)
+        val tapped = dispatcher.dispatch(press(QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER, button))
+        assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
+    private fun launchPaintOrderFixture() {
+        val intent = Intent()
+            .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra(QaHierarchyFixtureActivity.PAINT_ORDER, true)
+        instrumentation.targetContext.startActivity(intent)
+        val shown = Until.hasObject(By.desc(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER))
+        assertTrue(UiDevice.getInstance(instrumentation).wait(shown, 10_000))
+        awaitFixtureWindow()
     }
 
     @Test

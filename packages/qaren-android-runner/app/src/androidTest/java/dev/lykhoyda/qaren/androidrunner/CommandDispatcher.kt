@@ -8,6 +8,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
@@ -120,6 +121,12 @@ class CommandDispatcher(
             Pattern.compile(".+\\.(\\w*EditText|\\w*AutoCompleteTextView)$")
 
         const val CLICKABLE_ANCESTOR_MAX_DEPTH = 16
+
+        // Past this many nodes the painted-cover read gives up, which leaves the tap to the other checks.
+        const val PAINT_MAX_NODES = 5_000
+
+        // Longer than the platform's own activity transition, 450 ms at normal animation speed.
+        const val PAINT_RECHECK_MS = 500L
 
         const val OCCLUDED_MESSAGE =
             "FOCUS_TARGET_OCCLUDED: the tap point is covered by another element; no tap was performed"
@@ -1559,10 +1566,14 @@ class CommandDispatcher(
     }
 
     // DISPATCH_OCCLUSION_GUARD_V1: an enabled clickable node of the target's window
-    // drawn above it, or a window above it, at the point refuses the tap.
+    // drawn above it, a window above it at the point, or a view painted over the
+    // whole target refuses the tap. Reported draw order can put a hidden node on top
+    // (see PaintedCover), so one that the screen proves hidden covers nothing, unless
+    // the view hiding it is drawn over the target too: that view is then the cover.
     private fun requireUnoccluded(
         target: AccessibilityNodeInfo,
         requested: Point,
+        rechecked: Boolean = false,
     ) {
         val targetPath = zOrderPath(target) ?: throw exactTargetZOrderUnresolved()
         val window = instrumentation.uiAutomation.windows.firstOrNull { it.id == target.windowId }
@@ -1574,6 +1585,7 @@ class CommandDispatcher(
         var sameWindow = ExactPressSafety.OcclusionVerdict.CLEAR
         val bounds = Rect()
         var cover: JSONObject? = null
+        var hiddenAbove = false
         while (stack.isNotEmpty() && visited++ < 20_000) {
             val candidate = stack.removeLast()
             for (index in 0 until candidate.childCount) {
@@ -1588,7 +1600,19 @@ class CommandDispatcher(
                     ExactPressSafety.sameWindowOcclusion(targetPath, it)
                 } ?: ExactPressSafety.OcclusionVerdict.UNKNOWN
             }
-            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) cover = coverOf(candidate, bounds)
+            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) {
+                val hiding = paintedCover(candidate, root)
+                if (hiding == null) {
+                    cover = coverOf(candidate.viewIdResourceName, bounds)
+                } else if (
+                    ExactPressSafety.sameWindowOcclusion(targetPath, hiding.path) == ExactPressSafety.OcclusionVerdict.CLEAR
+                ) {
+                    hiddenAbove = true
+                    sameWindow = ExactPressSafety.OcclusionVerdict.CLEAR
+                } else {
+                    cover = hiding.cover
+                }
+            }
             candidate.recycle()
             if (sameWindow != ExactPressSafety.OcclusionVerdict.CLEAR) break
         }
@@ -1613,13 +1637,81 @@ class CommandDispatcher(
                 "Exact Android occlusion traversal exhausted its budget; refusing partial evidence.",
             )
         }
+        val painted = paintedCover(target, root)?.cover
+        if (rechecked && painted != null) throw FocusTargetOccludedException(OCCLUDED_MESSAGE, painted)
+        if (rechecked || (painted == null && !hiddenAbove)) return
+        // An animation moves pixels before the reported frames agree, so one picture never decides. Every
+        // check runs again, because the tap may now go out later than the first ones were made.
+        SystemClock.sleep(PAINT_RECHECK_MS)
+        if (!target.refresh() || !liveTargetContains(target, requested)) throw exactTargetNotHittable()
+        requireUnoccluded(target, requested, rechecked = true)
     }
 
+    private class HidingView(val cover: JSONObject, val path: List<ExactPressSafety.ZOrderStep>)
+
+    // The screenshot stays in memory and only answers whether the target is on screen.
+    private fun paintedCover(target: AccessibilityNodeInfo, root: AccessibilityNodeInfo): HidingView? {
+        val nodes = mutableListOf<PaintedCover.Node>()
+        val steps = mutableListOf<ExactPressSafety.ZOrderStep>()
+        val identifiers = mutableListOf<String?>()
+        var targetIndex: Int? = null
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int?>>()
+        stack.addLast(AccessibilityNodeInfo.obtain(root) to null)
+        val onScreen = Rect()
+        val full = Rect()
+        while (stack.isNotEmpty()) {
+            val (node, parent) = stack.removeLast()
+            val index = nodes.size
+            if (node == target) targetIndex = index
+            node.getBoundsInScreen(onScreen)
+            // The only size a node reports before its viewport clips it.
+            @Suppress("DEPRECATION")
+            node.getBoundsInParent(full)
+            nodes.add(
+                PaintedCover.Node(
+                    parent = parent,
+                    rect = boundsOf(onScreen),
+                    visible = node.isVisibleToUser,
+                    content = PaintedCover.contentOf(node.className?.toString(), node.text?.toString()),
+                    whole = onScreen.width() >= full.width() - 1 && onScreen.height() >= full.height() - 1,
+                ),
+            )
+            identifiers.add(node.viewIdResourceName)
+            steps.add(zOrderStep(node))
+            for (child in node.childCount - 1 downTo 0) node.getChild(child)?.let { stack.addLast(it to index) }
+            node.recycle()
+            if (nodes.size >= PAINT_MAX_NODES) {
+                while (stack.isNotEmpty()) stack.removeLast().first.recycle()
+                return null
+            }
+        }
+        val bound = targetIndex ?: return null
+        val cover = PaintedCover.coverOf(nodes, bound, ::screenPixels) ?: return null
+        val rect = nodes[cover].rect
+        return HidingView(
+            coverOf(identifiers[cover], Rect(rect.left, rect.top, rect.right, rect.bottom)),
+            generateSequence(cover) { nodes[it].parent }.map { steps[it] }.toList().asReversed(),
+        )
+    }
+
+    private fun screenPixels(): PaintedCover.Pixels? {
+        val shot = instrumentation.uiAutomation.takeScreenshot() ?: return null
+        // A hardware bitmap refuses getPixels.
+        val readable = shot.copy(Bitmap.Config.ARGB_8888, false)
+        shot.recycle()
+        if (readable == null) return null
+        val argb = IntArray(readable.width * readable.height)
+        readable.getPixels(argb, 0, readable.width, 0, 0, readable.width, readable.height)
+        return PaintedCover.Pixels(readable.width, readable.height, argb).also { readable.recycle() }
+    }
+
+    private fun boundsOf(rect: Rect) = QaHierarchy.Bounds(rect.left, rect.top, rect.right, rect.bottom)
+
     // Only the resource id names it: a content description is app text.
-    private fun coverOf(node: AccessibilityNodeInfo, bounds: Rect): JSONObject {
+    private fun coverOf(resourceName: String?, bounds: Rect): JSONObject {
         val cover = JSONObject().put("x", bounds.left).put("y", bounds.top)
             .put("width", bounds.width()).put("height", bounds.height())
-        val identifier = normalizeIdentifier(node.viewIdResourceName.orEmpty())
+        val identifier = normalizeIdentifier(resourceName.orEmpty())
         return if (identifier.isBlank()) cover else cover.put("identifier", identifier)
     }
 
@@ -1695,21 +1787,17 @@ class CommandDispatcher(
             "refusing rather than pressing a possibly covered control.",
     )
 
+    private fun zOrderStep(node: AccessibilityNodeInfo) = ExactPressSafety.ZOrderStep(
+        nodeIdentity = node.hashCode(),
+        drawingOrder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) node.drawingOrder else null,
+    )
+
     private fun zOrderPath(node: AccessibilityNodeInfo): List<ExactPressSafety.ZOrderStep>? {
         val path = mutableListOf<ExactPressSafety.ZOrderStep>()
         var current: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
         var depth = 0
         while (current != null && depth++ < 64) {
-            path.add(
-                ExactPressSafety.ZOrderStep(
-                    nodeIdentity = current.hashCode(),
-                    drawingOrder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        current.drawingOrder
-                    } else {
-                        null
-                    },
-                ),
-            )
+            path.add(zOrderStep(current))
             val parent = current.parent
             current.recycle()
             current = parent

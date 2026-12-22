@@ -1057,25 +1057,29 @@ export function coverOwner(
   return ownerFrame ? { owner, frame: ownerFrame } : { gap: 'owner-without-frame' };
 }
 
-// The control the Android runner refused a tap for. Only the runner reads draw order: a capture has none, and
-// Android lists siblings by position, so a control at the tap point proves nothing without this.
+// The view the Android runner refused a tap for. Only the runner reads draw order and pixels: a capture has
+// neither, and Android lists siblings by position, so a view at the tap point proves nothing without this.
 export interface TapCover {
   frame: Rect;
   identifier?: string;
 }
 
-// That control in a later capture, by testID where it has one, since an opening sheet still changes frame.
-export function tapCoverOf(cover: TapCover, screen: Screen): Element | undefined {
-  const clickable = screen.elements.filter((e) => nativeClickability(e) === true);
-  const named = clickable.filter((e) => e.testID === cover.identifier);
-  if (cover.identifier !== undefined && named.length === 1) return named[0];
-  const placed = (cover.identifier !== undefined ? named : clickable).filter((e) =>
-    sameRect(elementFrame(e), cover.frame),
-  );
-  return placed.length === 1 ? placed[0] : undefined;
+// That view in a later capture, by testID where it has one, since an opening sheet still changes frame. A control
+// is preferred: a plain wrapper can share its frame. So can the target, which never covers itself.
+export function tapCoverOf(cover: TapCover, screen: Screen, target: Element): Element | undefined {
+  const others = screen.elements.filter((e) => !sameIdentity(e, target));
+  const find = (elements: Element[]): Element | undefined => {
+    const named = elements.filter((e) => e.testID === cover.identifier);
+    if (cover.identifier !== undefined && named.length === 1) return named[0];
+    const placed = (cover.identifier !== undefined ? named : elements).filter((e) =>
+      sameRect(elementFrame(e), cover.frame),
+    );
+    return placed.length === 1 ? placed[0] : undefined;
+  };
+  return find(others.filter((e) => nativeClickability(e) === true)) ?? find(others);
 }
 
-// Whether that control is still over the target there: a closed sheet can stay listed, off screen or moved away.
+// Whether that view is still over the target there: a closed sheet can stay listed, off screen or moved away.
 export function stillCovers(owner: Element, target: Element): boolean {
   const over = elementFrame(owner);
   const frame = elementFrame(target);
