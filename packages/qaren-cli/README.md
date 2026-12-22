@@ -8049,7 +8049,8 @@ recheck it before and after the walk. Detected drift fails with
 changed, up to five and then how many more, and repeats the advice about very
 large files only when one of them changed; a moved commit is named instead. When
 the native inputs changed but no file of the candidate did, such as an
-environment value the app config reads, the detail names the part that changed.
+environment value the app config reads, the detail names the part that changed on
+Android and gives the planned and current native fingerprints on iOS.
 The run record keeps the one fingerprint, not the files behind it, so
 `qaren complete` names files only when the checkout was clean at the handoff.
 A candidate that cannot be read at
@@ -8945,8 +8946,9 @@ the next check with available evaluations rebuilds. When both Expo parts were
 available at plan time, an unavailable recheck gets one more evaluation attempt.
 If still unavailable, the run fails with `BUILD_FAILED` and a closed detail saying
 the app config could not be evaluated again after the build, including the cause.
-Changed parts fail as `CANDIDATE_DRIFTED` and name the part. Receipt notes include
-`expo_fingerprint_ms` for the plan-time evaluations.
+Changed parts fail as `CANDIDATE_DRIFTED`, which names the changed file, or the
+part when no file of the [candidate](#candidate-provenance) changed. Receipt notes
+include `expo_fingerprint_ms` for the plan-time evaluations.
 
 An incomplete fingerprint over an existing generated native directory requires a
 clean prebuild, which deletes that directory with its installed native
