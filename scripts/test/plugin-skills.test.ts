@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -173,5 +182,52 @@ test('setup writes the selected iOS scheme into its config template', () => {
       .replace('<bundle identifier>', 'com.example.testapp')
       .replace('<selected scheme>', 'testapp');
     assert.equal(yaml, 'appId: com.example.testapp\ndevClientScheme: "testapp"', label);
+  }
+});
+
+// Intent: setup reports an unsafe .qaren/config.yaml before doctor or setup reads it, without
+// exposing where it leads. A linked config once put a file from outside the app in setup's reply.
+test('setup checks the app config by type before its first step and never prints where a link leads', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'qaren-setup-config-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outside = join(root, 'outside.yaml');
+  writeFileSync(outside, 'appId: com.example.outside\n');
+
+  const cases: { name: string; place: (config: string) => void; seen: string }[] = [
+    { name: 'link', place: (config) => symlinkSync(outside, config), seen: 'symbolic link' },
+    {
+      name: 'dangling link',
+      place: (config) => symlinkSync(join(root, 'gone.yaml'), config),
+      seen: 'symbolic link',
+    },
+    { name: 'folder', place: (config) => mkdirSync(config), seen: 'directory' },
+    {
+      name: 'regular file',
+      place: (config) => writeFileSync(config, 'appId: com.example.testapp\n'),
+      seen: 'regular file',
+    },
+    { name: 'missing', place: () => {}, seen: 'missing' },
+  ];
+
+  for (const { label, url } of pluginRoots) {
+    const skill = readFileSync(new URL('skills/setup/SKILL.md', url), 'utf8');
+    const beforeSteps = skill.split('\n## 1. ')[0] ?? '';
+    const check = /```sh\n([\s\S]*?)\n```/.exec(beforeSteps)?.[1];
+    assert.ok(check, `${label}: setup has a path check before step 1`);
+
+    for (const { name, place, seen } of cases) {
+      const app = mkdtempSync(join(root, 'app-'));
+      mkdirSync(join(app, '.qaren'));
+      place(join(app, '.qaren/config.yaml'));
+      const printed = execFileSync('sh', ['-c', check], { cwd: app, encoding: 'utf8' });
+      const lines = printed.trimEnd().split('\n');
+      assert.deepEqual(
+        lines.slice(0, 2),
+        ['.qaren: directory', `.qaren/config.yaml: ${seen}`],
+        `${label}: ${name}`,
+      );
+      if (seen === 'symbolic link')
+        assert.equal(lines.length, 2, `${label}: ${name} ends the check`);
+    }
   }
 });
