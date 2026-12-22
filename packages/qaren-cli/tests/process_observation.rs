@@ -182,20 +182,18 @@ fn an_ended_process_is_named_exited_whether_reaped_or_a_zombie() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_process_that_is_ending_but_not_yet_a_zombie_is_named_exited() {
-    use std::fs::OpenOptions;
-    use std::io::Write;
     use std::os::fd::AsRawFd;
     use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
 
     // XNU's EREDRIVEOPEN: another program was given the same new terminal, so open again. It is meant to stay inside
     // the kernel but reaches the caller when many programs open terminals at once.
     const OPEN_AGAIN: i32 = -6;
-    let open = |path: &str| loop {
-        let opened = OpenOptions::new()
+    let open_reader = || loop {
+        let opened = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOCTTY)
-            .open(path);
+            .open("/dev/ptmx");
         match opened {
             Err(error) if error.raw_os_error() == Some(OPEN_AGAIN) => continue,
             opened => break opened.unwrap(),
@@ -205,24 +203,23 @@ fn a_process_that_is_ending_but_not_yet_a_zombie_is_named_exited() {
     // read. Ten hold the child for up to 6 s; closing the reading ends lets it finish at once.
     let (readers, terminals): (Vec<_>, Vec<_>) = (0..10)
         .map(|_| {
-            let reader = open("/dev/ptmx");
-            let name = unsafe {
+            let reader = open_reader();
+            let terminal = unsafe {
                 assert_eq!(libc::grantpt(reader.as_raw_fd()), 0);
                 assert_eq!(libc::unlockpt(reader.as_raw_fd()), 0);
-                std::ffi::CStr::from_ptr(libc::ptsname(reader.as_raw_fd()))
+                std::ffi::CStr::from_ptr(libc::ptsname(reader.as_raw_fd())).to_owned()
             };
-            let mut terminal = open(name.to_str().unwrap());
-            terminal.write_all(b"unread").unwrap();
             (reader, terminal)
         })
         .unzip();
-    let inherited: Vec<i32> = terminals.iter().map(AsRawFd::as_raw_fd).collect();
     let mut command = Command::new("/usr/bin/true");
-    // Only this child may keep them open: a copy in another test's child would end the hold early.
+    // The kernel waits only at a terminal's last close, so the child opens them itself: if this process held them too,
+    // each process another test starts would get a copy, and the child could finish at once.
     unsafe {
         command.pre_exec(move || {
-            for fd in &inherited {
-                if libc::fcntl(*fd, libc::F_SETFD, 0) != 0 {
+            for terminal in &terminals {
+                let fd = libc::open(terminal.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+                if fd < 0 || libc::write(fd, b"unread".as_ptr().cast(), 6) != 6 {
                     return Err(std::io::Error::last_os_error());
                 }
             }
@@ -230,7 +227,6 @@ fn a_process_that_is_ending_but_not_yet_a_zombie_is_named_exited() {
         });
     }
     let mut child = command.spawn().unwrap();
-    drop(terminals);
     let pid = child.id();
     let listed_as_live = || unsafe {
         let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
