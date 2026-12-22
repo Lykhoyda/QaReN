@@ -1588,6 +1588,22 @@ pub fn pm_list_packages_spec(adb: &Path, server_port: u16, serial: &str, app_id:
     )
 }
 
+// -u also names an app that is gone or archived while Android keeps its data, which the next install would bring back.
+pub fn pm_list_packages_with_kept_data_spec(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    app_id: &str,
+) -> CmdSpec {
+    adb_client(
+        "adb-pm-list-packages",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "pm", "list", "packages", "-u", app_id],
+        30,
+    )
+}
+
 pub fn sha256sum_spec(adb: &Path, server_port: u16, serial: &str, apk_path: &str) -> CmdSpec {
     adb_client(
         "adb-sha256sum",

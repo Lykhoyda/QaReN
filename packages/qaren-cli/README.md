@@ -5055,9 +5055,12 @@ plan preflight -> device selection -> lease + durable run record
 Under the run's device lease, strict admission must succeed before removing the
 selected app and its data. If the app is installed, QaReN uninstalls it and
 reads the app inventory again to prove absence before installation and the walk.
-An already absent app skips uninstall. An unreadable inventory stops with
-`APP_PRESENCE_UNKNOWN`; a failed uninstall or an app still present afterward
-stops with `APP_RESET_FAILED`.
+An already absent app skips uninstall. On Android, an app that was removed or
+archived while Android kept its data is not absent: QaReN uninstalls it too. An
+unreadable inventory stops with `APP_PRESENCE_UNKNOWN`; a failed uninstall or an
+app still present afterward stops with `APP_RESET_FAILED`. Android never
+uninstalls a preinstalled system app, even one removed for a single user, so a
+fresh install of one stops the same way.
 
 On Android, strict admission runs `adb -s <serial> shell ps -A` through the
 borrowed server. A matching UIAutomator, agent-device, Maestro or instrumentation

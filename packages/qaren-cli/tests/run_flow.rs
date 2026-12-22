@@ -9067,7 +9067,7 @@ const APP_PACKAGE_LISTED: &str = "package:com.rndevagent.testapp\n";
 
 fn android_package_list(mock: &mut MockRunner, stdout: &str) {
     mock.expect_run(
-        "shell pm list packages com.rndevagent.testapp",
+        "shell pm list packages -u com.rndevagent.testapp",
         CmdOutput::success(stdout),
     );
 }
@@ -9691,14 +9691,14 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
     let cases: [(&str, Vec<(&str, CmdOutput)>, FailureCode); 4] = [
         (
             "unreadable inventory",
-            vec![("shell pm list packages", failed_list.clone())],
+            vec![("shell pm list packages -u", failed_list.clone())],
             FailureCode::AppPresenceUnknown,
         ),
         (
             "uninstall failed",
             vec![
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
                 (
@@ -9712,7 +9712,7 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
             "still installed",
             vec![
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
                 (
@@ -9720,7 +9720,7 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
                     CmdOutput::success("Success\n"),
                 ),
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
             ],
@@ -9730,14 +9730,14 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
             "absence unreadable",
             vec![
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
                 (
                     "uninstall com.rndevagent.testapp",
                     CmdOutput::success("Success\n"),
                 ),
-                ("shell pm list packages", failed_list.clone()),
+                ("shell pm list packages -u", failed_list.clone()),
             ],
             FailureCode::AppPresenceUnknown,
         ),
