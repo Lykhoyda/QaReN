@@ -528,10 +528,13 @@ fn cleaned(app: &Served) -> String {
 
 // The ask for newer pnpm without a terminal: QaReN must own and end what a newer pnpm starts, also when QaReN has no terminal.
 // The bug of a launcher in dash: a scoped registry that the user gives through the environment never reached pnpm.
+// The bug of a launcher in bash: the user's TMOUT also limited how long the launcher lets a captured command run.
 #[test]
 fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
-    let registry =
-        |spec: CmdSpec| spec.env("npm_config_@acme:registry", "https://registry.example/");
+    let from_user = |spec: CmdSpec| {
+        spec.env("npm_config_@acme:registry", "https://registry.example/")
+            .env("TMOUT", "1")
+    };
     let other = Served::new();
     let mut unrelated = Command::new(other.0.join("bin/expo"))
         .current_dir(&other.0)
@@ -549,7 +552,7 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
                 } else {
                     build_spec(root, "emulator-5554", 5037, 8099, 60, true, None)
                 };
-                let spec = registry(app.on_path(spec)).held();
+                let spec = from_user(app.on_path(spec)).held();
                 let spawned = runner.spawn_group(&spec, &log).unwrap();
                 runner.start_held(spawned.pid).unwrap();
                 assert_eq!(app.numbers("who")[0], spawned.pgid, "{route}");
@@ -575,7 +578,7 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
                 let build =
                     CmdSpec::new("native-compile", "/bin/bash", &["-c", "pnpm exec expo"], 60);
                 let gate = gated_build(&build.cwd(root), true);
-                let gate = registry(app.on_path(gate));
+                let gate = from_user(app.on_path(gate));
                 let mut child = runner.spawn_piped(&gate, &log).unwrap();
                 child.stdin.write_all(b"start\n").unwrap();
                 drop(child.stdin);
@@ -586,12 +589,12 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
             }
             _ => {
                 let spec = CmdSpec::new("pnpm-install", "pnpm", &["exec", "expo"], 5).cwd(root);
-                let spec = registry(app.on_path(spec));
+                let spec = from_user(app.on_path(spec));
                 // The private one is how the native fingerprint asks Expo.
                 assert!(if route == "captured" {
                     runner.run(&spec).timed_out
                 } else {
-                    runner.run_private(&spec, b"in").timed_out()
+                    runner.run_private(&spec, b"").timed_out()
                 });
                 assert!(app.numbers("beat")[0] > 1, "{route}: the server never ran");
                 app.numbers("who")[0]
@@ -612,6 +615,19 @@ fn every_launch_keeps_the_pnpm_command_in_the_group_qaren_records_and_ends() {
     }
     drop(other);
     unrelated.wait().unwrap();
+}
+
+// The bug of a launcher in bash: its warning about an LC_ALL that this computer lacks counted as an error of pnpm, so
+// the dependency cache switched itself off.
+#[test]
+fn a_captured_pnpm_command_reports_no_error_but_its_own() {
+    let mut spec = CmdSpec::new("captured", "pnpm", &["/no/such/file"], 5);
+    // Launched as pnpm is, but not a shell script, which could print the same warning itself.
+    spec.program = "/bin/cat".into();
+    let output = real_runner().run(&spec.env("LC_ALL", "xx_YY.UTF-8"));
+    assert_eq!(output.exit_code, Some(1));
+    assert_eq!(output.stderr.lines().count(), 1, "{}", output.stderr);
+    assert!(output.stderr.contains("cat: /no/such/file: "));
 }
 
 // Only a pnpm launch changes: another program stays in QaReN's own session, whatever its arguments say.

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -93,7 +93,6 @@ impl CmdSpec {
 
     // The caller keeps `fd` open until the run returns.
     pub(crate) fn keep_open(mut self, fd: std::os::fd::BorrowedFd<'_>) -> Self {
-        use std::os::fd::AsRawFd;
         self.keep_open = Some(fd.as_raw_fd());
         self
     }
@@ -131,7 +130,9 @@ impl CmdSpec {
 }
 
 // What a shell reads before it lets its command run. The end of its input means that qaren is gone: nothing runs.
-pub(crate) const START_GATE: &str = "IFS= read -r start && [ \"$start\" = start ] || exit 4; exec";
+// TMOUT=0 for this read alone, also in the guard: bash limits a read by the user's TMOUT, and the command still gets it.
+pub(crate) const START_GATE: &str =
+    "IFS= TMOUT=0 read -r start && [ \"$start\" = start ] || exit 4; exec";
 pub(crate) const START: &[u8] = b"start\n";
 
 // The input stays open as long as this process lives, so its end tells the guard that qaren is gone, also by SIGKILL.
@@ -139,7 +140,7 @@ pub(crate) const START: &[u8] = b"start\n";
 // `kill 0` needs no other proof. It ignores the hangup and its signals, which reach the group at that same moment.
 // The outer subshell leaves the command no child that it did not start, and ends only once the guard ignores them.
 const GUARD: &str = r#"exec 3<&0 </dev/null
-( trap "" HUP INT TERM; ( read -r _ <&3; kill -KILL 0 ) >/dev/null 2>&1 & )
+( trap "" HUP INT TERM; ( TMOUT=0 read -r _ <&3; kill -KILL 0 ) >/dev/null 2>&1 & )
 exec 3<&-; exec "$@""#;
 
 // `script` ends in an exec of "$@", which is the command of `spec`.
@@ -1281,18 +1282,23 @@ pub(crate) fn run_captured(
     let (mut stderr, err) = UnixStream::pair()?;
     stdout.set_nonblocking(true)?;
     stderr.set_nonblocking(true)?;
+    let err = OwnedFd::from(err);
     let behind_guard;
-    let spec = if guarded {
-        behind_guard = behind_shell(GUARD, spec);
-        &behind_guard
+    let (spec, shell_err) = if guarded {
+        // bash warns about an LC_ALL that this computer lacks before it runs the script, and callers read what comes
+        // through `err` as the command's own errors. So the script connects `err` itself.
+        let fd = err.as_raw_fd();
+        let script = format!("exec 2>&{fd} {fd}>&-; {GUARD}");
+        behind_guard = behind_shell(&script, spec).keep_open(err.as_fd());
+        (&behind_guard, Stdio::null())
     } else {
-        spec
+        (spec, Stdio::from(err.try_clone()?))
     };
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
         .stdin(child_stdin)
         .stdout(Stdio::from(OwnedFd::from(out)))
-        .stderr(Stdio::from(OwnedFd::from(err)));
+        .stderr(shell_err);
     if let Some(dir) = &spec.cwd {
         cmd.current_dir(dir);
     }
@@ -1321,7 +1327,7 @@ pub(crate) fn run_captured(
     let mut terminal = spec.private_terminal.then(terminal::open).transpose()?;
     let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
     let leader = child.id() as i32;
-    drop(cmd);
+    drop((cmd, err));
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut timed_out = false;
