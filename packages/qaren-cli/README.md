@@ -1200,7 +1200,9 @@ before Check selects, boots, builds or installs anything, with `CORE_REFUSED`
 carrying `REQUEST_FAULT_PLATFORM_UNSUPPORTED` or `REQUEST_FAULT_UNAVAILABLE`.
 An app QaReN cannot reach, or one that cannot be failed this way, refuses
 `REQUEST_FAULT_UNAVAILABLE` at the step, before the next step runs. A block
-holding the step is never saved; the plan itself is.
+holding the step is never saved, and a passing draft with one reports `recipe` as `not_saved`
+(`contains a request fault step`): a saved recipe would fail, delay or answer the app's requests
+again without anyone choosing it. To keep such a plan, save its file yourself.
 
 The receipt's `ledger.request_faults`, the report's Request faults section
 and a `request faults:` line on stderr name each rule by its plan line, never
@@ -1221,6 +1223,53 @@ No rule then adds the unmatched hint, whatever refusal the run ends with, since
 a matching request may have gone out in the gap. Otherwise a rule that shaped
 nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the URL text, the
 request's timing and an earlier matching rule as the possible causes.
+
+### Answer an app request from a file
+
+An `Answer` line gives the app a response you wrote, so a plan can show a list, an
+empty state or a record the test account cannot hold. Every other request stays real:
+
+```markdown
+1. Answer the next GET request to "/policies" with fixture "held-three.json"
+2. Tap "Policies"
+3. ✓ "Household"
+4. Answer every GET request to "/policies" with fixture "none.json" with status 404
+5. Tap "Refresh"
+6. ✓ "No policies yet"
+```
+
+The count, method and URL text follow the
+[request step above](#fail-or-delay-an-app-request), as do the order of overlapping
+rules, renewal, restarts, lapses, unknown `fetch` functions and the platform limits.
+`with status N` is optional: 200 unless given, from 200 to 599 except 204, 205 and
+304, which have no body. `HEAD` is refused for the same reason, and so is a matching
+`HEAD` request a line without a method takes. The app gets the file's text with that
+status and a JSON content type, through `fetch` or `XMLHttpRequest`, and the request never
+leaves the app. An `XMLHttpRequest` that asks for anything but text or JSON is
+not answered: the app gets a network error and the walk refuses
+`REQUEST_FAULT_UNAVAILABLE`.
+
+Put the files in the app's `.qaren/fixtures/`, next to its `.qaren/config.yaml`. A line names
+a file only, never a folder: letters, digits, `_` and `-`, up to 96 characters with
+`.json`. Each file holds one JSON value in UTF-8 of at most 64 KiB. A plan holds at most 16
+`Answer` lines and 256 KiB of fixtures, counting each use. A link, a hard link or a linked
+folder on the path is refused. QaReN reads the files once, before it selects a device, and
+answers from that copy, so a later edit does not change the run. `qaren pr` reads them from
+the pull request's exact commit, never from your checkout. A file it cannot use refuses
+`REQUEST_FIXTURE_INVALID` (exit 4) with the plan line, the file name and the reason.
+
+Use invented data. No QaReN output carries a fixture's content, in dev mode or with `video: strict`:
+
+- The receipt, report and stderr line name the file and plan line only, such as
+  `line 1: 1 of 1 GET request matched fixture held-three.json (200)`.
+- The whole run records no video and keeps no screenshots, with or without `--record`,
+  because QaReN cannot tell which text on a screen came from the file. The receipt gives
+  the reason `request-fixture-withheld`. For pictures, run a plan without `Answer` lines.
+- Text read from the screen, and the output of the build, Metro and other tools, are withheld as
+  in a run with a secret input. When a build fails, run a plan without `Answer` lines to read its output.
+- Nothing goes to [Jev](#check-a-plan), so every line needs a quoted target or a quoted check.
+  Any other line refuses at preflight.
+- No block or recipe is saved.
 
 ### Hide the keyboard on Android
 

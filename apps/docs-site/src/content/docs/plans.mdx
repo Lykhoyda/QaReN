@@ -72,6 +72,7 @@ copy; see the [saved-block contract](https://github.com/Lykhoyda/QaReN/blob/deve
 | Keyboard | the exact line `Hide the keyboard`, Android only                       | `Hide the keyboard`                  |
 | Draw     | sign, sign on, draw, draw on, with the drawing area in quotes           | `Sign "signature-pad"`               |
 | Request  | fail or delay the app's next request (or every one) to a quoted URL part, iOS only | `Fail the next POST request to "/save" with status 503` |
+| Answer   | answer the app's next request (or every one) to a quoted URL part from a JSON file, iOS only | `Answer the next GET request to "/items" with fixture "three-items.json"` |
 
 For plain-scroll no-op results and when to use `Scroll down until "Settings"`, see the
 [plain scroll contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).
@@ -131,11 +132,19 @@ or `with a network error`, `Delay` ends `by 4 seconds` (up to 60). Add `after 10
 line to hold the request first, so the plan can leave the screen while a save is pending and then
 wait for its failure; `Delay` sends the request instead. A quoted `Wait` lasts at most 15 seconds, so
 keep the hold short enough to end inside it. The step runs on an iOS simulator
-against a development build, and a block holding it is not saved. When the app retries a failed
+against a development build, and neither a block nor a recipe holding it is saved. When the app retries a failed
 request, fail one more than it retries: `Fail the next 2 POST requests to "/items" with a network error`
 beats one retry, while failing only the next request can pass without showing the failure. For the full grammar, its
 refusals and the receipt, see the
 [request fault contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#fail-or-delay-an-app-request).
+
+An `Answer` step gives the app a response from a JSON file in the app's `.qaren/fixtures/`, so a plan
+can show a list or an empty state the test account cannot hold. Add `with status 404` for another
+status. A second `Answer` line later in the plan changes what the app gets next. Use invented data. Such a
+run keeps no screenshots or video, withholds screen text and tool output, and needs a quoted target or
+check on every line. A missing or invalid file refuses with `REQUEST_FIXTURE_INVALID` before a device is
+chosen. See the
+[request fixture contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#answer-an-app-request-from-a-file).
 
 For real-tap verification, including already-selected controls and selection toggles, see the
 [press evidence contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#occluded-taps-and-focus).

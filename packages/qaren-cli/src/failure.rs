@@ -1754,6 +1754,8 @@ mod request_fault_next_action_tests {
             ("the walk ended while the late failure from line 3 was still waiting, so the app never got it", "Wait for"),
             ("the app's JavaScript restarted, or another run took the app over, while the late failure from line 3 was held or still set, so QaReN cannot tell whether the app got it", "until the walk ends"),
             ("a request could not be given the late failure from line 3: its answer could not be made", "standard fetch"),
+            ("the app's current request hooks cannot answer with the request fixture from line 3; reload the development app before a new run", "reload the development app"),
+            ("a request could not be given the request fixture from line 3: it was a HEAD request, whose answer has no body; the request ended in the app, unsent", "other than HEAD"),
             ("the app did not accept the rule", "--installed-app"),
         ] {
             let next = Failure::core_refusal_next_action_for(code, reason);

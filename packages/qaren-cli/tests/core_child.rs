@@ -3,7 +3,7 @@ mod common;
 use qaren::core::{self, Budgets, CoreRequest, CoreTarget, Verdict};
 use qaren::exec::{CmdOutput, CmdSpec, HoldStdout, MockRunner, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -2306,6 +2306,7 @@ fn a_real_slot_child_keeps_raw_logs_withheld_while_retaining_structured_diagnost
             &raw_log,
             &annotated,
             Some(&resolved),
+            None,
             None,
         )
         .unwrap();
@@ -5290,16 +5291,20 @@ const LATE_PLAN: &str =
     "1. Fail the next POST request to \"/save\" with status 500 after 250 ms\n";
 
 fn late_request() -> CoreRequest {
+    prepared_request(LATE_PLAN)
+}
+
+fn prepared_request(plan: &str) -> CoreRequest {
     let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core/dist/qa/plan.js");
     let script = "const {parsePlan, preparePlan} = await import('file://' + process.argv[1]); \
          const plan = process.argv[2]; console.log(JSON.stringify(preparePlan(plan, parsePlan(plan).blocks)));";
     let output = std::process::Command::new("node")
         .args(["--input-type=module", "-e", script])
-        .args([module.to_str().unwrap(), LATE_PLAN])
+        .args([module.to_str().unwrap(), plan])
         .output()
         .unwrap();
     CoreRequest {
-        plan: LATE_PLAN.into(),
+        plan: plan.into(),
         prepared: serde_json::from_slice(&output.stdout).unwrap(),
         ..request()
     }
@@ -5363,6 +5368,146 @@ fn a_late_failure_crosses_the_real_core_pipe_and_ends_as_a_pass_only_once_the_ap
             faults.summary_line(),
             "line 1: 1 of 1 POST request held to fail with 500 after 250 ms; rules cleared in the app"
         );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+// Intent: the ask that a fixture's content reaches the app only through the private pipe and stays out of every log,
+// and that an answer the receipt cannot account for is never a pass.
+const ANSWER_PLAN: &str =
+    "1. Answer the next GET request to \"/items\" with fixture \"held.json\"\n";
+const ANSWER_TEXT: &str = "{\"title\":\"PRIVATE-MARKER-ALPHA\"}";
+
+#[test]
+fn a_fixture_crosses_the_real_core_pipe_and_the_app_gets_its_text() {
+    use qaren::exec::RealRunner;
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+    // The app is a scripted JavaScript realm that asks right after the rule is armed; the stdin entry, table, walker,
+    // session, in-app hook, writer and this pipe are real.
+    let script = r#"
+        const [core, change] = process.argv.slice(1);
+        const load = (path) => import('file://' + core + path);
+        const vm = await import('node:vm');
+        const { runWalkStdin, makeRequestFaultSession } = await load('/dist/qa/walk.js');
+        const { walker, screen, element, scriptedJudge } = await load('/test/unit/qa/judgment-fixtures.ts');
+        if (change) {
+            const write = process.stdout.write.bind(process.stdout);
+            const edit = { status: (r) => { r.status = 201; }, file: (r) => { r.fixtureFile = 'other.json'; },
+                type: (r) => { r.action = 'status'; }, body: (r) => { r.text = 'PRIVATE-MARKER-ALPHA'; },
+                summary: (_r, payload) => { delete payload.requestFaults; }, input: () => {} }[change];
+            process.stdout.write = (chunk, ...rest) => {
+                const lines = String(chunk).split('\n').map((line) => {
+                    if (!line.includes('"type":"result"')) return line;
+                    const message = JSON.parse(line);
+                    edit(message.payload.requestFaults.rules[0], message.payload);
+                    return JSON.stringify(message);
+                });
+                return write(lines.join('\n'), ...rest);
+            };
+        }
+        const app = vm.createContext({ setTimeout, clearTimeout, got: '' });
+        vm.runInContext(`
+            function fetch() { throw 1; } fetch.polyfill = true;
+            function Response(body, init) { this.body = body; this.status = init.status; }
+            Response.prototype.text = function () { return Promise.resolve(this.body); };
+        `, app);
+        await runWalkStdin(undefined, async (request, row, _start, _close, privacy) => {
+            const session = makeRequestFaultSession(request, async (expression) => {
+                const value = JSON.parse(JSON.stringify(vm.runInContext(expression, app)));
+                if (expression.includes('S.add(')) {
+                    await vm.runInContext("fetch('/items').then((r) => r.text()).then((t) => { got = t; }, (e) => { got = String(e); })", app);
+                    process.stderr.write('the app got ' + app.got + '\n');
+                    if (app.got !== '{"title":"PRIVATE-MARKER-ALPHA"}') throw new Error('wrong answer');
+                }
+                return { value };
+            });
+            const { deps } = walker([], scriptedJudge(() => ({})));
+            deps.captureScreen = async () => screen([element('@row', 'Row'), element('@code', 'code', { kind: 'input' })]);
+            Object.assign(deps, { privacy, row, requestFaults: session });
+            return { deps, requestFaults: session, admittedAtMs: request.t0, close: async () => {} };
+        });
+    "#;
+    let good = BTreeMap::from([("held.json".to_string(), ANSWER_TEXT.to_string())]);
+    let unnamed = BTreeMap::from([("other.json".to_string(), ANSWER_TEXT.to_string())]);
+    for (change, table) in [
+        ("", Some(&good)),
+        ("", None),
+        ("", Some(&unnamed)),
+        ("status", Some(&good)),
+        ("file", Some(&good)),
+        ("type", Some(&good)),
+        ("body", Some(&good)),
+        ("summary", Some(&good)),
+        ("input", Some(&good)),
+    ] {
+        let repo = common::temp_repo();
+        let args = [
+            "--input-type=module",
+            "-e",
+            script,
+            core.to_str().unwrap(),
+            change,
+        ];
+        let spec = CmdSpec::new("core fixture", "node", &args, 20)
+            .env("QAREN_DEVICE_LEASE", &request().lease);
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let log = repo.join("core.log");
+        let mut request = prepared_request(ANSWER_PLAN);
+        let mut entries = vec![];
+        let mut names = vec![];
+        let mut snapshot = None;
+        if change == "input" {
+            // With a filled input and a login snapshot on the same private line.
+            request = prepared_request(&format!(
+                "{ANSWER_PLAN}2. Fill \"code\" with input CODE (test-pii)\n"
+            ));
+            request.login_block = Some("sign-in".into());
+            request.login_marker =
+                serde_json::from_value(serde_json::json!({"id": "login-screen"})).unwrap();
+            entries.push(("QAREN_INPUT_CODE".into(), "synthetic-code-123456".into()));
+            names.push("CODE".to_string());
+            snapshot = Some(serde_json::json!({"slug": "sign-in", "content": null}));
+        }
+        let scope = std::sync::Arc::new(qaren::redact::InputValues::from_entries(entries));
+        let outcome = qaren::redact::with_input_scope(scope.clone(), || {
+            let resolved = scope.admit(&names).unwrap();
+            qaren::redact::withhold_for_request_fixtures();
+            let child = core::spawn_private(
+                &mut runner,
+                &spec,
+                &log,
+                &request,
+                Some(&resolved),
+                snapshot.as_ref(),
+                table,
+            )
+            .unwrap();
+            core::wait(&mut runner, child, budgets(), &mut |_, _| {})
+        });
+        let core_log = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(!core_log.contains("PRIVATE-MARKER"), "{core_log}");
+        assert!(
+            !format!("{outcome:?}").contains("PRIVATE-MARKER"),
+            "{change}"
+        );
+        match (&outcome.verdict, change, table) {
+            (Verdict::Pass, "" | "input", Some(files)) if files == &good => assert_eq!(
+                qaren::report::summarize(&outcome.ledger)
+                    .request_faults
+                    .unwrap()
+                    .summary_line(),
+                "line 1: 1 of 1 GET request matched fixture held.json (200); rules cleared in the app"
+            ),
+            (Verdict::Refused { code, message }, "", files) if files != Some(&good) => {
+                assert_eq!((code.as_str(), message.as_str()), ("CORE_REFUSED", "request fixtures are invalid"));
+            }
+            (Verdict::Fail, "status" | "file" | "type" | "body" | "summary", _) => assert_eq!(
+                outcome.failure.as_ref().unwrap().detail.as_str(),
+                "invalid request fault accounting",
+                "{change}"
+            ),
+            other => panic!("{other:?} {:?}", outcome.failure),
+        }
         std::fs::remove_dir_all(repo).unwrap();
     }
 }
