@@ -3343,6 +3343,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   if (args.keyboardWaitMs !== undefined) body.keyboardWaitMs = args.keyboardWaitMs;
   if (args.secureInput !== undefined) body.secureInput = args.secureInput;
   if (args.operationToken !== undefined) body.operationToken = args.operationToken;
+  if (args.qaContext?.coverScreenshotAllowed) body.coverScreenshot = true;
 
   let resp: RunnerResponse;
   let recovery: TransportRecovery | undefined;

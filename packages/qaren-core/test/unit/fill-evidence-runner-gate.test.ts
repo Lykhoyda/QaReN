@@ -49,6 +49,7 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
         'A11Y_PRESENCE_V2',
         'FOCUSED_HIDDEN_INPUT_V1',
         'SCROLLABLE_FACT_V1',
+        'COVER_SCREENSHOT_OPT_IN_V1',
       ],
     ],
   ] as const) {

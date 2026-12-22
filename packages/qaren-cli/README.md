@@ -1708,7 +1708,9 @@ What the rule changes besides the text:
   `hide-all` when those must not be kept either. A physical iPhone run takes
   none under any value.
 - With `hide-all`, a Tap has no before-and-after picture comparison, and a
-  drawing passes only as `UNVERIFIED_DRAW`, which the next step must prove.
+  drawing passes only as `UNVERIFIED_DRAW`, which the next step must prove. On
+  Android a Tap or Fill can also miss
+  [a sheet that hides its control](#android-covers-without-a-screenshot).
 - A message from QaReN's device runner that could quote the screen is replaced
   by a fixed sentence. Failure codes and QaReN's own explanations stay.
 - An installed-app run saves no plan blocks under any value, because it reads no
@@ -2922,6 +2924,21 @@ It cannot decide, and the Tap goes on, when the target has no text or drawn icon
 when a cover lets it show through or puts its own letters or image over all of
 that text, when the target is only partly on screen, when the cover is hidden from
 accessibility, or in a window that blocks screenshots.
+
+<a id="android-covers-without-a-screenshot"></a>
+
+Once a run [withholds screenshots](#why-were-my-screenshots-withheld), a check that
+continues a private one included, the runner takes no such picture, not even in
+memory. Some covers then go unnoticed: a Tap or Fill may land on a control that a
+sheet hides, and the step may pass. Under strict rules an Android Fill makes the run
+withhold screenshots before its text goes out, so that Fill can miss a cover too.
+The accessibility checks above still run, and without a picture they refuse a
+sheet's own button over a raised control such as a tab bar. In such a plan, close
+the sheet before the next Tap.
+
+The core marks each Tap and Fill that may take the picture with `coverScreenshot`,
+and the runner takes none without that mark. Core requires
+`COVER_SCREENSHOT_OPT_IN_V1`; an older runner takes the rebuild path.
 
 An iOS coordinate tap whose point lies inside an open app alert is anchored on
 the frame-verified live target, or on the alert itself, so XCTest does not treat
@@ -4621,7 +4638,10 @@ data or runtime inputs to obtain strict screenshots. In non-strict mode, which i
 use the same protected-value gate and pre-plan login window as video; ordinary
 accessibility values and TEST-PII inputs do not alone withhold them. See
 [video publication](#video-publication). These diagnostics do
-not change capture, masking or publication rules. Older cores may omit them;
+not change capture, masking or publication rules. On Android, a run that withholds
+screenshots can also miss
+[a sheet that hides the control of a Tap or Fill](#android-covers-without-a-screenshot).
+Older cores may omit these diagnostics;
 the CLI passively ignores unknown withholding codes in mixed-version evidence.
 
 When a quoted target step fails, the walker attempts a value-free `quoted-target`

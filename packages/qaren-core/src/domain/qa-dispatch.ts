@@ -249,6 +249,12 @@ export class QaDispatchContext {
     return this.sends;
   }
 
+  // Whether the Android runner may look at a screenshot to find a cover over this action's target. Read at
+  // each send, and off unless the caller knows the run withholds none.
+  get coverScreenshotAllowed(): boolean {
+    return false;
+  }
+
   get refusal(): QaDispatchError | undefined {
     return this.failure;
   }
