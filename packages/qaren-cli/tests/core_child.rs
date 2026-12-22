@@ -5388,12 +5388,16 @@ fn a_late_failure_whose_row_or_total_differs_in_one_field_is_never_accepted() {
         let mut mock = MockRunner::new();
         mock.expect_spawn_piped("walk.js", 9000, &format!("{}\n", lines.join("\n")), Some(0));
         let child = core::spawn(&mut mock, &spec(), &repo.join("core.log"), &request).unwrap();
-        core::wait(&mut mock, child, budgets(), &mut |_, _| {}).verdict
+        let outcome = core::wait(&mut mock, child, budgets(), &mut |_, _| {});
+        let mut rules = outcome.ledger.request_faults.iter().flat_map(|faults| &faults.rules);
+        assert_eq!(rules.any(|rule| rule.matched.is_some()), outcome.verdict == Verdict::Pass, "only a pass shows a count");
+        outcome.verdict
     };
     assert_eq!(run(&rule, &rule, Some(&total)), Verdict::Pass);
     assert_eq!(run(&rule, &rule, None), Verdict::Fail);
     for (field, value) in [
         ("line", serde_json::json!(2)),
+        ("status", serde_json::json!(503)),
         ("afterMs", serde_json::json!(251)),
         ("afterMs", serde_json::Value::Null),
         ("url", serde_json::json!("/save")),
