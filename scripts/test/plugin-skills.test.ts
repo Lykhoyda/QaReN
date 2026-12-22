@@ -185,25 +185,33 @@ test('setup writes the selected iOS scheme into its config template', () => {
   }
 });
 
-// Intent: setup reports an unsafe .qaren/config.yaml before doctor or setup reads it, without
-// exposing where it leads. A linked config once put a file from outside the app in setup's reply.
-test('setup checks the app config by type before its first step and never prints where a link leads', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'qaren-setup-config-'));
+// Intent: setup reports an unsafe .qaren/config.yaml before doctor or setup reads it, and an unsafe
+// .qaren/plans/smoke.md before setup writes the smoke plan, without exposing where a link leads.
+// Through a link at either path, setup once put a file from outside the app in its conversation.
+test('setup checks the app config and smoke plan by type before its first step and never prints where a link leads', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'qaren-setup-paths-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const outside = join(root, 'outside.yaml');
+  const outside = join(root, 'outside');
   writeFileSync(outside, 'appId: com.example.outside\n');
 
-  const cases: { name: string; place: (config: string) => void; seen: string }[] = [
-    { name: 'link', place: (config) => symlinkSync(outside, config), seen: 'symbolic link' },
+  const targets = [
+    { path: '.qaren/config.yaml', before: ['.qaren: directory'] },
+    {
+      path: '.qaren/plans/smoke.md',
+      before: ['.qaren: directory', '.qaren/config.yaml: missing', '.qaren/plans: directory'],
+    },
+  ];
+  const cases: { name: string; place: (path: string) => void; seen: string }[] = [
+    { name: 'link', place: (path) => symlinkSync(outside, path), seen: 'symbolic link' },
     {
       name: 'dangling link',
-      place: (config) => symlinkSync(join(root, 'gone.yaml'), config),
+      place: (path) => symlinkSync(join(root, 'gone'), path),
       seen: 'symbolic link',
     },
-    { name: 'folder', place: (config) => mkdirSync(config), seen: 'directory' },
+    { name: 'folder', place: (path) => mkdirSync(path), seen: 'directory' },
     {
       name: 'regular file',
-      place: (config) => writeFileSync(config, 'appId: com.example.testapp\n'),
+      place: (path) => writeFileSync(path, 'appId: com.example.testapp\n'),
       seen: 'regular file',
     },
     { name: 'missing', place: () => {}, seen: 'missing' },
@@ -215,19 +223,18 @@ test('setup checks the app config by type before its first step and never prints
     const check = /```sh\n([\s\S]*?)\n```/.exec(beforeSteps)?.[1];
     assert.ok(check, `${label}: setup has a path check before step 1`);
 
-    for (const { name, place, seen } of cases) {
-      const app = mkdtempSync(join(root, 'app-'));
-      mkdirSync(join(app, '.qaren'));
-      place(join(app, '.qaren/config.yaml'));
-      const printed = execFileSync('sh', ['-c', check], { cwd: app, encoding: 'utf8' });
-      const lines = printed.trimEnd().split('\n');
-      assert.deepEqual(
-        lines.slice(0, 2),
-        ['.qaren: directory', `.qaren/config.yaml: ${seen}`],
-        `${label}: ${name}`,
-      );
-      if (seen === 'symbolic link')
-        assert.equal(lines.length, 2, `${label}: ${name} ends the check`);
+    for (const { path, before } of targets) {
+      for (const { name, place, seen } of cases) {
+        const app = mkdtempSync(join(root, 'app-'));
+        mkdirSync(join(app, '.qaren/plans'), { recursive: true });
+        place(join(app, path));
+        const printed = execFileSync('sh', ['-c', check], { cwd: app, encoding: 'utf8' });
+        const lines = printed.trimEnd().split('\n');
+        const expected = [...before, `${path}: ${seen}`];
+        assert.deepEqual(lines.slice(0, expected.length), expected, `${label}: ${path} ${name}`);
+        if (seen === 'symbolic link')
+          assert.equal(lines.length, expected.length, `${label}: ${path} ${name} ends the check`);
+      }
     }
   }
 });
