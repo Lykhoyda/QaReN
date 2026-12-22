@@ -170,6 +170,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::MetroBindIpv6Only
                     | FailureCode::WatchmanVolumeStalled
                     | FailureCode::CandidateUnavailable
+                    | FailureCode::PrivateTerminalUnavailable
                     | FailureCode::DeviceNotBooted
                     | FailureCode::InstalledAppMissing
                     | FailureCode::InstalledAppNotStandalone
@@ -257,7 +258,10 @@ fn report_next_action(report: String, failure: Option<&Failure>) -> String {
     }
 }
 
-pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Failure>) -> Receipt {
+pub(crate) fn finish_receipt(mut ctx: Ctx, result: ReceiptResult, failure: Option<Failure>) -> Receipt {
+    if let Some(left) = ctx.runner.left_running() {
+        ctx.notes.push(("left_running".to_string(), left));
+    }
     let now = ctx.runner.now_epoch_ms();
     let phase = ctx.record.phase.as_str().to_string();
     let next_action = match (&result, &failure) {
@@ -1114,9 +1118,8 @@ pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
     }
     ensure_running(ctx.runner, "deps")?;
     if !deps.ok() {
-        return Err(Failure::new(
-            "deps",
-            FailureCode::DepsInstallFailed,
+        return Err(crate::adapters::pnpm::deps_failure(
+            ctx.runner,
             format!(
                 "pnpm {}: {}",
                 deps_args.join(" "),
@@ -6325,21 +6328,10 @@ fn note_build_policy(ctx: &mut Ctx, label: &str, jobs: &str) {
     ));
 }
 
-fn run_finite_build_command(
-    ctx: &mut Ctx,
-    spec: &CmdSpec,
-    work: BuildWork,
-    cleanup_attempted: &mut bool,
-    own_exit: &mut bool,
-) -> Result<(), Failure> {
-    ensure_running(ctx.runner, "build")?;
-    use crate::runrecord::BuildCompletionEvidence;
-    use std::io::Write;
-    let log = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id)
-        .join("logs")
-        .join(format!("{}.log", spec.label));
+// The build waits for `start` on stdin, which comes once its process and group are recorded.
+pub fn gated_build(spec: &CmdSpec, niced: bool) -> CmdSpec {
     // nice execs the build, so the recorded process and group stay the build's own.
-    let exec = if ctx.record.scenario.build.niced() {
+    let exec = if niced {
         "exec nice -n 10 \"$@\" >&2"
     } else {
         "exec \"$@\" >&2"
@@ -6355,9 +6347,27 @@ fn run_finite_build_command(
         spec.program.clone(),
     ];
     gated.args.extend(spec.args.clone());
-    gated = gated
+    // Also for a direct Xcode or Gradle build: its scripts may call pnpm.
+    gated
+        .private_terminal()
         .env("BASH_ENV", "/dev/null")
-        .env("TYPESAFE_API_KEY", "");
+        .env("TYPESAFE_API_KEY", "")
+}
+
+fn run_finite_build_command(
+    ctx: &mut Ctx,
+    spec: &CmdSpec,
+    work: BuildWork,
+    cleanup_attempted: &mut bool,
+    own_exit: &mut bool,
+) -> Result<(), Failure> {
+    ensure_running(ctx.runner, "build")?;
+    use crate::runrecord::BuildCompletionEvidence;
+    use std::io::Write;
+    let log = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id)
+        .join("logs")
+        .join(format!("{}.log", spec.label));
+    let gated = gated_build(spec, ctx.record.scenario.build.niced());
     ctx.record.resources.begin_build()?;
     ctx.record.phase = Phase::Building;
     if let Err(failure) = ctx.save() {

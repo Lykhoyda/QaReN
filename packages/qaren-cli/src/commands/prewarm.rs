@@ -1,3 +1,4 @@
+use crate::adapters::pnpm;
 use crate::buildplan::{self, DepsPrewarm, PREWARM_SCHEMA};
 use crate::candidate::{self, Candidate};
 use crate::exec::{CmdSpec, Runner};
@@ -15,7 +16,7 @@ pub struct PrewarmArgs {
 // The prewarm record lets require-prewarm prepares run offline without persisting credentials.
 pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs) -> Receipt {
     let started_ms = runner.now_epoch_ms();
-    match prewarm_validated(runner, args, started_ms) {
+    let mut receipt = match prewarm_validated(runner, args, started_ms) {
         Ok(receipt) => receipt,
         Err(err) => {
             let (failure, cand) = *err;
@@ -36,7 +37,11 @@ pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs) -> Receipt {
             receipt.commands_executed = runner.commands_executed();
             receipt
         }
+    };
+    if let Some(left) = runner.left_running() {
+        receipt.outcomes.insert("left_running".to_string(), left);
     }
+    receipt
 }
 
 type PrewarmError = Box<(Failure, Option<Candidate>)>;
@@ -70,9 +75,8 @@ fn prewarm_validated(
     );
     if !fetch.ok() {
         return Err(Box::new((
-            Failure::new(
-                "deps",
-                FailureCode::DepsInstallFailed,
+            pnpm::deps_failure(
+                runner,
                 format!("pnpm fetch: {}", redact_secrets(&fetch.summary())),
                 "fix the dependency fetch (credentials/registry access), then re-run prewarm",
             ),
@@ -93,9 +97,8 @@ fn prewarm_validated(
     );
     if !install.ok() {
         return Err(Box::new((
-            Failure::new(
-                "deps",
-                FailureCode::DepsInstallFailed,
+            pnpm::deps_failure(
+                runner,
                 format!(
                     "pnpm install --frozen-lockfile: {}",
                     redact_secrets(&install.summary())

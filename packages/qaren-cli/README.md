@@ -72,7 +72,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `xcode`, `ios-runtime` | `xcodebuild -version`; an available iOS simulator runtime, and the configured `ios.runtime` by name or identifier |
 | `ios-toolchain-match` | Expo interface compiler comparison described above |
 | `node`, `pnpm` | `QAREN_NODE` or `node` on `PATH` is 24 or newer; a configured `nodePath` is only checked to be an executable file, never run; `pnpm` runs |
-| `pnpm-source` | The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice |
+| `pnpm-source` | The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
 | `corepack`, `cocoapods` | `corepack` and `pod` run (warnings) |
 | `disk` | The volumes holding the current directory and your home have the roughly 10 GiB free a clean iOS build needs (warning) |
 | `host-memory`, `host-devices` | Free memory, memory pressure, booted simulators and running Android emulators; conservative concurrent lane headroom on macOS and Linux |
@@ -122,12 +122,26 @@ pnpm that Corepack enabled but has not yet downloaded fails until you run
 `(cd / && pnpm --version)` once with network access; the fix line says so.
 
 Before claiming resources, `qaren check` runs a finite `pnpm exec` probe in the
-app directory. A completed probe that fails to prove group preservation refuses
-with `PNPM_PROCESS_GROUP_UNSUPPORTED` (exit 4). Select a compatible pnpm version
-whose `exec` preserves process groups (the Corepack pnpm 11.5.2 JavaScript launcher
-is supported). For a bootstrap shim, put the matching installed executable ahead
-of the shim on that command's `PATH`. Selecting the native executable alone does
-not fix a pnpm version whose own `exec` changes groups.
+app directory. pnpm 11.27.1 and later and 12.6.0 and later move each command they
+start into a process group of its own when there is no terminal. QaReN therefore
+starts pnpm on a private terminal, so `qaren` works with or without one, such as in
+CI or an agent's shell. Nobody can answer on that terminal: a prompt gets end of
+input. A completed probe that still fails to prove group preservation refuses with
+`PNPM_PROCESS_GROUP_UNSUPPORTED` (exit 4): that pnpm, or a bootstrap shim in front of
+it, moves the command by itself. Select another pnpm version, or put the matching
+installed executable ahead of the shim on that command's `PATH`. When the computer
+cannot open a private terminal, the refusal is `PRIVATE_TERMINAL_UNAVAILABLE`
+(exit 4) and changing pnpm does not help. `qaren prepare` and `qaren prewarm` run no
+probe, but refuse with the same code when their dependency install cannot get one.
+
+QaReN ends the process group it started, including what a finished `pnpm install`
+leaves in it. It does not signal a process outside that group. pnpm 12 gives the
+workers of `pnpm -r` groups of their own, and before 12.7.0 they go on when an
+install is stopped half-way. If such a process is still running at the end,
+`outcomes.left_running` in the receipt names its pid and the command it came from,
+or says `unknown` when the process list could not be read. The verdict and the
+cleanup do not change. A daemon with a session of its own, such as Gradle's or
+Watchman's, is not listed.
 
 Timeouts do not establish incompatibility. The probe's retries are bounded by
 `deadlines.install_deps_seconds`

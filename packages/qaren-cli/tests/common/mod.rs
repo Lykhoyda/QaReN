@@ -857,6 +857,12 @@ impl std::io::Write for BuildStart {
 }
 
 impl qaren::exec::Runner for IosBuildRunner {
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
+    fn left_running(&mut self) -> Option<String> {
+        self.inner.left_running()
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
@@ -1114,7 +1120,11 @@ impl qaren::exec::Runner for IosBuildRunner {
         self.inner.commands_executed()
     }
     fn cancellation(&self) -> Option<String> {
-        if self.cancel_once_exists.as_ref().is_some_and(|path| path.exists()) {
+        if self
+            .cancel_once_exists
+            .as_ref()
+            .is_some_and(|path| path.exists())
+        {
             return Some("received SIGTERM".into());
         }
         self.inner.cancellation()

@@ -1,5 +1,6 @@
+use super::terminal::Terminal;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,8 @@ pub const PAIRED_ARG: &str = "--stderr-fd3";
 const KEY_CONTROL_ARG: &str = "--redaction-key-control";
 const BUNDLE_REQUESTS_ARG: &str = "--bundle-requests";
 pub const LINE_COUNT_ARG: &str = "--line-count";
+// Two descriptor numbers: the private terminal this helper holds and reads for the command it logs.
+const TERMINAL_ARG: &str = "--terminal";
 const RECORDING_STARTED_ARG: &str = "--recording-started";
 // What `xcrun simctl io <udid> recordVideo` prints once frames are being captured.
 pub const RECORDING_STARTED: &str = "Recording started";
@@ -35,9 +38,10 @@ impl LogDrain {
         withhold: bool,
         core_log: bool,
         line_count: Option<&Path>,
+        terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream)> {
         let (drain, output, _) = Self::start(
-            executable, path, false, withhold, false, core_log, line_count, None,
+            executable, path, false, withhold, false, core_log, line_count, None, terminal,
         )?;
         Ok((drain, output))
     }
@@ -50,6 +54,7 @@ impl LogDrain {
         count_bundle_requests: bool,
         line_count: Option<&Path>,
         recording_started: Option<&Path>,
+        terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream, UnixStream)> {
         let (drain, output, error) = Self::start(
             executable,
@@ -60,6 +65,7 @@ impl LogDrain {
             false,
             line_count,
             recording_started,
+            terminal,
         )?;
         Ok((
             drain,
@@ -77,6 +83,7 @@ impl LogDrain {
         core_log: bool,
         line_count: Option<&Path>,
         recording_started: Option<&Path>,
+        terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream, Option<UnixStream>)> {
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
@@ -142,6 +149,23 @@ impl LogDrain {
                         }
                     } else if libc::dup2(fd, 3) < 0 {
                         return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        if let Some(terminal) = terminal {
+            let ends = terminal.descriptors();
+            command
+                .arg(TERMINAL_ARG)
+                .args(ends.map(|fd| fd.to_string()));
+            // SAFETY: only async-signal-safe fcntl runs between fork and exec, on the child's own copies.
+            unsafe {
+                command.pre_exec(move || {
+                    for fd in ends {
+                        if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
                     }
                     Ok(())
                 });
@@ -602,6 +626,17 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
         .position(|arg| arg == RECORDING_STARTED_ARG)
         .and_then(|at| args.get(at + 1))
         .map(PathBuf::from);
+    let ends: Option<[RawFd; 2]> = args
+        .iter()
+        .position(|arg| arg == TERMINAL_ARG)
+        .and_then(|at| {
+            Some([
+                args.get(at + 1)?.parse().ok()?,
+                args.get(at + 2)?.parse().ok()?,
+            ])
+        });
+    // SAFETY: this process inherited both numbers for this one use. The terminal closes when the helper ends.
+    let mut terminal = ends.map(|ends| unsafe { Terminal::from_descriptors(ends) });
     let mut log = Sink {
         start: file.metadata()?.len(),
         file,
@@ -626,7 +661,7 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
                 Err(e) => return Err(e),
             }
         }
-        let mut progress = false;
+        let mut progress = Terminal::keep_empty(&mut terminal);
         for _ in 0..128 {
             let mut read_any = false;
             for (input, lines, eof) in streams.iter_mut().filter(|(_, _, eof)| !*eof) {

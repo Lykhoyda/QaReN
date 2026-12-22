@@ -2574,6 +2574,31 @@ fn incompatible_pnpm_refuses_before_claim_install_or_metro_launch() {
     }
 }
 
+#[test]
+fn a_missing_private_terminal_refuses_with_its_own_code_and_no_pnpm_advice() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.no_terminal = Some("cannot give the command a private terminal (No space left on device)".into());
+    script_preflight_to_pnpm(
+        &mut mock,
+        &repo,
+        "simctl list devices -j",
+        &booted_json(),
+        UNTRACKED_PLAN,
+        CmdOutput::failed(1, ""),
+    );
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(serde_json::to_value(failure.code).unwrap(), "PRIVATE_TERMINAL_UNAVAILABLE");
+    assert!(failure.code.is_refusal());
+    assert!(failure.detail.contains("No space left on device"), "{}", failure.detail);
+    assert!(failure.next_action.contains("terminal sessions"));
+    assert!(!failure.next_action.contains("pnpm version"));
+    assert!(mock.spawned_logs.is_empty());
+    assert!(!repo.join(".locks").exists());
+}
+
 fn probe_timed_out() -> CmdOutput {
     CmdOutput {
         timed_out: true,
@@ -2662,6 +2687,45 @@ fn probe_timeout_once_then_proved_continues_and_records_the_retry() {
         "process group proved; timeout_seconds=60"
     );
     assert_eq!(receipt.timings_ms["pnpm-group-probe_attempt_1"], 30_000);
+}
+
+#[test]
+fn what_a_command_left_running_is_told_in_the_receipt_and_owes_no_cleanup() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight_to_pnpm(
+        &mut mock,
+        &repo,
+        "simctl list devices -j",
+        &booted_json(),
+        UNTRACKED_PLAN,
+        CmdOutput::success(qaren::adapters::pnpm::GROUP_OK),
+    );
+    let left = "unresolved: 1 still running outside the process group QaReN stops, not signalled: 4242 (from metro)";
+    mock.left = Some(left.into());
+    mock.expect_run("df", df_ok());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n")); // self lstart
+    mock.expect_run("ps", CmdOutput::success("qaren check\n")); // self command
+    mock.expect_run("lsof", free_port());
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Pass,
+        "failure: {:?}",
+        receipt.failure
+    );
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["left_running"], left);
+    assert!(!receipt.cleanup.contains_key("left_running"));
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
 }
 
 #[test]

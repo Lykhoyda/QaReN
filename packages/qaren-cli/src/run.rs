@@ -944,6 +944,9 @@ fn run_inner(
                     crate::adapters::pnpm::GROUP_FIX,
                 ));
             }
+            crate::adapters::pnpm::GroupOutcome::NoTerminal(reason) => {
+                return Err(crate::adapters::pnpm::no_terminal("prereqs", &reason));
+            }
             crate::adapters::pnpm::GroupOutcome::TimedOut => {
                 let durations: Vec<String> = probe
                     .attempts

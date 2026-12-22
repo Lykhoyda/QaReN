@@ -50,6 +50,7 @@ fn ssh_base(host: &str, args: &[String], label: &str, timeout_seconds: u64) -> C
         count_lines: false,
         recording_started: None,
         keep_open: None,
+        private_terminal: false,
         label: label.to_string(),
         program: "ssh".to_string(),
         args: full,
@@ -109,6 +110,7 @@ pub fn tunnel_spec(host: &str, adb_port: u16) -> CmdSpec {
         count_lines: false,
         recording_started: None,
         keep_open: None,
+        private_terminal: false,
         label: "ssh-tunnel".to_string(),
         program: "ssh".to_string(),
         args: vec![
@@ -1733,6 +1735,7 @@ pub fn build_spec(
         let mut args = vec!["-n", "10", "pnpm"];
         args.extend(expo);
         CmdSpec::new("expo-run-android", "nice", &args, deadline_seconds)
+            .private_terminal()
     } else {
         CmdSpec::new("expo-run-android", "pnpm", &expo, deadline_seconds)
     }

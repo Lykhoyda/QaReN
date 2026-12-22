@@ -812,11 +812,12 @@ fn tool(
     fix: &str,
 ) -> Check {
     // Outside any project, so corepack neither refuses nor downloads a repository-pinned version.
-    let output = runner.run(
-        &CmdSpec::new(&format!("{program}-version"), program, &["--version"], 10)
-            .cwd(Path::new("/"))
-            .env("COREPACK_ENABLE_NETWORK", "0"),
-    );
+    let mut spec = CmdSpec::new(&format!("{program}-version"), program, &["--version"], 10)
+        .cwd(Path::new("/"))
+        .env("COREPACK_ENABLE_NETWORK", "0");
+    // So a host with no free terminal is reported by pnpm-source alone, not as a missing pnpm.
+    spec.private_terminal = false;
+    let output = runner.run(&spec);
     if output.ok() {
         let version = output.stdout.trim().lines().next().unwrap_or_default();
         return Check::pass(id, format!("{program} {version}"));
@@ -860,6 +861,11 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path) -> Check {
             "pnpm-source",
             format!("{detail}; PNPM_PROCESS_GROUP_UNSUPPORTED: exec did not prove process-group preservation ({})", output.summary()),
             pnpm::GROUP_FIX,
+        ),
+        pnpm::GroupOutcome::NoTerminal(ref reason) => Check::warn(
+            "pnpm-source",
+            format!("{detail}; PRIVATE_TERMINAL_UNAVAILABLE: {reason}"),
+            pnpm::TERMINAL_FIX,
         ),
         pnpm::GroupOutcome::TimedOut => Check::warn(
             "pnpm-source",
@@ -3109,6 +3115,17 @@ mod tests {
                 "the fix finishes the download doctor's offline probe needs"
             );
         }
+    }
+
+    // A missing terminal must never read as a missing pnpm.
+    #[test]
+    fn a_host_without_a_free_terminal_still_reads_the_pnpm_version() {
+        let mut runner = MockRunner::new();
+        runner.no_terminal = Some("No space left on device".into());
+        runner.expect_run("pnpm --version", CmdOutput::success("11.27.1\n"));
+        let check = tool(&mut runner, "pnpm", "pnpm", Status::Fail, "unused");
+        assert_eq!(check.status, Status::Pass, "{check:?}");
+        assert_eq!(check.detail, "pnpm 11.27.1");
     }
 
     #[test]
