@@ -4373,16 +4373,17 @@ itself, in about half a second: the ones it polls leave out a view with no
 label, testID or value. QaReN finds the element's own view by its testID, or
 else by an equal frame. Where it finds none, or has no evidence from React, as
 in a release build, the element stays covered; only inside an app's alert, which
-React does not draw, does the list decide alone. Another listed view that would
-take that touch itself lies under the element or is its own content, so it is no
-cover. An SVG icon in the element's middle still counts as one, because iOS
-lists its shapes in frames React does not report. A view that lets touches
-through, or a native one that React does not list, can hide the element and the
-line still passes, when that view spans the app's whole area above the keyboard,
-or when it holds the element whole and iOS lists it before the element. iOS
-lists the see-through views React Native apps lay over every screen, and the
-card around an element, the same way, and neither reading tells whether a view
-is opaque.
+React does not draw, does the list decide alone. A `box-only` view takes the
+touch for everything it holds, so inside one QaReN asks which view would get it
+otherwise. Another listed view that would take that touch without the element
+lies under it or is its own content, so it is no cover. An SVG icon in the
+element's middle still counts as one, because iOS lists its shapes in frames
+React does not report. A view that lets touches through, or a native one that
+React does not list, can hide the element and the line still passes, when that
+view spans the app's whole area above the keyboard, or when it holds the element
+whole and iOS lists it before the element. iOS lists the see-through views React
+Native apps lay over every screen, and the card around an element, the same way,
+and neither reading tells whether a view is opaque.
 iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
 element centred in that strip stays covered, and so does every element in the
 margin when the capture does not show the strip. Tap, Fill and scroll-until keep

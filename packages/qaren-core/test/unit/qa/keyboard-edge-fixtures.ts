@@ -240,6 +240,8 @@ export interface NoteScreen {
   barPassesTouches?: 'none' | 'box-none' | 'in a layer';
   // A view of the screen that the note is drawn over, listed before it: its type, testID and frame.
   under?: readonly [string, string | null, Frame];
+  // The view, by testID, that keeps touches from all it holds.
+  boxOnly?: 'app-root' | 'profile-note-0';
   // A button the app floats over the note's list, captured right after it: this list hides its indicators.
   floating?: Frame;
   // Views the app docks to the keyboard, captured in the window that holds the keyboard's input view.
@@ -274,6 +276,7 @@ export async function noteScreen(
     earlyBar,
     barPassesTouches,
     under,
+    boxOnly,
     floating,
     docked = [],
     alertButton,
@@ -388,7 +391,11 @@ export async function noteScreen(
         roleSource: 'none',
         capabilities: {},
         ...(testID ? { testID } : {}),
-        ...(pointerEvents ? { pointerEvents } : {}),
+        ...(testID === boxOnly
+          ? { pointerEvents: 'box-only' }
+          : pointerEvents
+            ? { pointerEvents }
+            : {}),
         order,
       })),
       typography: {

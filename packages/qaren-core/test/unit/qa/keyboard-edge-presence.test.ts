@@ -39,6 +39,14 @@ const shown: [string, NoteScreen][] = [
   ['over a button of the screen', { under: ['Button', 'row-like', [180, 536, 42, 26]] }],
   ['over a card that ends under it', { under: ['Other', 'feed-card', [16, 440, 370, 115]] }],
   ['over an untagged card that ends under it', { under: ['Other', null, [16, 440, 370, 115]] }],
+  [
+    'over a button, on a screen that keeps touches from its content',
+    { under: ['Button', 'row-like', [180, 536, 42, 26]], boxOnly: 'app-root' },
+  ],
+  [
+    'with a picture of its own that it keeps touches from',
+    { state: 'a picture of its own', boxOnly: 'profile-note-0' },
+  ],
 ];
 for (const [where, shape] of shown)
   test(`a Wait passes on a note shown whole above the keyboard ${where}`, async () => {
@@ -108,6 +116,12 @@ test('a Wait and an Expect field fail on a button behind an app bar above the ke
   const shape: NoteScreen = { inRow: [[358, 536, 26, 26]], over: [[0, 536, 402, 24]] };
   assert.match((await wait('in-row-0', shape)).seen, /has its centre covered \(overlay\)/);
   assert.match((await field('in-row-0', shape)).seen, /^FIELD_PRESENCE_UNSURE: covered;/);
+});
+
+test("a Wait keeps failing on a note's text behind the note's own button", async () => {
+  const inRow: NoteScreen['inRow'] = [[180, 536, 42, 26]];
+  for (const boxOnly of [undefined, 'profile-note-0'] as const)
+    assert.equal((await wait('Ready for the demo', { inRow, boxOnly })).verdict, 'FAIL');
 });
 
 test('a Wait keeps failing on a button React does not list, behind a backdrop', async () => {
@@ -181,6 +195,15 @@ const hidden: [string, NoteScreen][] = [
       barPassesTouches: 'none',
     },
   ],
+  [
+    'behind an app bar, on a screen that keeps touches from its content',
+    { over: [[0, 536, 402, 24]], boxOnly: 'app-root' },
+  ],
+  [
+    'behind an unnamed bar iOS lists before it, on such a screen',
+    { earlyBar: [0, 520, 402, 30], boxOnly: 'app-root' },
+  ],
+  ['behind a backdrop over the whole of such a screen', { backdrop: 'empty', boxOnly: 'app-root' }],
   ['behind an unnamed bar as large as its text', { earlyBar: [26.33, 540, 349, 17] }],
   ['behind a toolbar docked to the keyboard', { docked: [[0, 536, 402, 30]] }],
   ['behind a backdrop over the whole screen', { backdrop: 'empty' }],

@@ -1151,12 +1151,12 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     // area over every React Native screen. It lists the views of a list by position, so the card around an element can
     // stand beside it, before it.
     if (holds(rect, open) || (i < listedAt && holds(rect, frame))) return false;
-    // The touch goes to the element, so a view that would take it here lies under the element or is its own content.
+    // The element is on top, so a view that would take the touch without it lies under it or is its own content.
     return !touch?.takenBy(other) && !inScrollIndicator(other);
   });
 }
 
-// Where React Native sends a touch at a point; undefined without React's evidence.
+// Which of the app's views lies on top at a point, of those that take touches; undefined without React's evidence.
 function reactTouchAt(screen: Screen, x: number, y: number) {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
@@ -1178,12 +1178,16 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
     );
     return views.length > 0 && views.every(({ hostIndex }) => holdsFor(hostIndex));
   };
-  const hit = reactHitTest(evidence, native, true, true)(x, y);
+  // A box-only view takes the touch for all it holds, which would hide that one of those views lies over another.
+  const hosts = evidence.hosts.map((host) =>
+    host.pointerEvents === 'box-only' ? { ...host, pointerEvents: 'auto' as const } : host,
+  );
+  const hit = reactHitTest({ ...evidence, hosts }, native, true, true)(x, y);
   const pointerEvents = (host: number) => evidence.hosts[host].pointerEvents;
   return {
-    // The touch goes to the element's own view, one inside it or one around it.
+    // On top is the element's own view, one inside it or one around it.
     reaches: (element: Element) => everyViewOf(element, (i) => touchReaches(evidence, i, hit)),
-    // The touch would go to the element's own view if nothing lay over it.
+    // The element's own view takes touches, so it would be on top if nothing lay over it.
     takenBy: (element: Element) =>
       everyViewOf(
         element,
