@@ -328,6 +328,200 @@ fn bursty_capture_keeps_each_picture_at_its_time() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+fn frame_colours(video: &std::path::Path) -> Vec<[u8; 3]> {
+    common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(video)
+            .args([
+                "-vf",
+                "scale=1:1:flags=area",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "-",
+            ]),
+        video,
+    )
+    .chunks_exact(3)
+    .map(|p| [p[0], p[1], p[2]])
+    .collect()
+}
+
+fn green(colour: &[u8; 3]) -> bool {
+    colour[1] > 80 && colour[0] < 40 && colour[2] < 40
+}
+
+// Source: a passing run whose video ended before its last screen change. Its recording held the change in a
+// last frame stored with a display time of 17 ms, 4 s after the frame before it.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_last_frame_with_a_short_display_time_stays_in_the_video() {
+    // Frame 251 of a 60 fps clock starts at 4.183 s, where rounding to 30 fps gives its start and end one slot.
+    for last in [250, 251, 252, 253] {
+        let dir = common::temp_repo();
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let raw = dir.join("media/raw.mov");
+        common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color=red:s=320x240:r=60:d=5,drawbox=color=green:t=fill:enable='gte(t,1)',select='lt(t,0.4)+eq(n,{last})'"))
+                .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p"])
+                .arg(&raw),
+            &raw,
+        );
+        let mut runner = qaren::exec::RealRunner::new();
+        assert_eq!(
+            record::finalize(&mut runner, &dir),
+            VideoStatus::Available,
+            "{last}"
+        );
+        let frames = frame_colours(&record::video_path(&dir));
+        assert!(green(frames.last().unwrap()), "{last}: {:?}", frames.last());
+        let changed = frames.iter().position(green).unwrap() as f64 / 30.0;
+        assert!(
+            (changed - f64::from(last) / 60.0).abs() < 0.034,
+            "{last}: changed at {changed} s"
+        );
+        // A longer file would hide a recording that ended before the published window.
+        assert!(frames.iter().filter(|c| green(c)).count() <= 2, "{last}");
+        assert_eq!(
+            record::publication_copy(&mut runner, &dir, Some(1_000), Some(6_000), false),
+            VideoStatus::Available,
+            "{last}"
+        );
+        let held = frame_colours(&record::published_video_path(&dir));
+        assert!(
+            held[97..].iter().all(green),
+            "{last}: the change is not held to the last row"
+        );
+    }
+}
+
+// Source: the published iOS video of a passing walk ends on the final screen, or on the final step's own
+// picture. Sizes and places are those of an iPhone 17 screen: its Dynamic Island, which only the video draws,
+// and one line of text that changed last.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_clip_that_ends_on_another_screen_closes_with_the_last_picture() {
+    const ISLAND: &str = "drawbox=x=414:y=42:w=378:h=111:color=black:t=fill";
+    const OLD_LINE: &str = "drawbox=x=250:y=1440:w=300:h=45:color=black:t=fill";
+    const NEW_LINE: &str = "drawbox=x=250:y=1440:w=210:h=45:color=black:t=fill";
+    for (name, picture, closes) in [
+        (
+            "same screen",
+            format!("color=white:s=1206x2622,{OLD_LINE}"),
+            false,
+        ),
+        (
+            "changed line",
+            format!("color=white:s=1206x2622,{NEW_LINE}"),
+            true,
+        ),
+        ("turned device", "color=green:s=2622x1206".to_string(), true),
+    ] {
+        let dir = common::temp_repo();
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        std::fs::create_dir_all(dir.join("screenshots")).unwrap();
+        let clip = record::published_video_path(&dir);
+        let shot = dir.join("screenshots/01-line7.png");
+        common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!(
+                    "color=white:s=1206x2622:r=30:d=1,{OLD_LINE},{ISLAND}"
+                ))
+                .args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .arg(&clip),
+            &clip,
+        );
+        common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &picture,
+                    "-frames:v",
+                    "1",
+                ])
+                .arg(&shot),
+            &shot,
+        );
+        let recorded = std::fs::read(&clip).unwrap();
+        let ledger: qaren::core::Ledger = serde_json::from_value(serde_json::json!({
+            "verdict":"PASS", "path":"walk", "videoPublication":"eligible",
+            "blocks":[{"key":"plan","outcome":"pass","source":"discovered"}],
+            "steps":[{"block":"plan","line":7,"attempt":1,"kind":"check","resolvedBy":"exact","t":900,
+                      "outcome":"pass","screenshot":"screenshots/01-line7.png"}],
+            "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0
+        }))
+        .unwrap();
+        let mut runner = qaren::exec::RealRunner::new();
+
+        let note = record::end_on_last_picture(&mut runner, &dir, &ledger);
+
+        assert_eq!(note.is_some(), closes, "{name}: {note:?}");
+        if !closes {
+            assert_eq!(std::fs::read(&clip).unwrap(), recorded, "{name}");
+            continue;
+        }
+        assert!(note.unwrap().contains("closes with 1 s"), "{name}");
+        // Every frame shrunk to 201x437, so one line of text is still 7 pixels high.
+        let grey = |source: &std::path::Path, fit: &str| {
+            common::checked_stdout(
+                std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-i"])
+                    .arg(source)
+                    .args([
+                        "-vf",
+                        &format!("{fit}scale=201:437:flags=area,format=gray"),
+                        "-f",
+                        "rawvideo",
+                        "-",
+                    ]),
+                source,
+            )
+        };
+        let frames = grey(&clip, "");
+        let frames: Vec<&[u8]> = frames.chunks_exact(201 * 437).collect();
+        assert_eq!(
+            frames.len(),
+            60,
+            "{name}: 1 s recorded and 1 s of the picture"
+        );
+        let whole = grey(
+            &shot,
+            "scale=1206:2622:force_original_aspect_ratio=decrease,pad=1206:2622:(ow-iw)/2:(oh-ih)/2,",
+        );
+        let apart = |frame: &[u8]| {
+            frame
+                .iter()
+                .zip(&whole)
+                .filter(|(a, b)| a.abs_diff(**b) > 60)
+                .count()
+        };
+        assert!(
+            frames[..30].iter().all(|f| apart(f) > 300),
+            "{name}: the recorded part changed"
+        );
+        assert!(
+            frames[30..].iter().all(|f| apart(f) == 0),
+            "{name}: the end is not the picture"
+        );
+    }
+}
+
 fn decodes_out_of_order_by_default(raw: &std::path::Path) -> bool {
     let output = std::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-i"])

@@ -3112,6 +3112,11 @@ fn finish_video(
                         },
                     ));
                 }
+                if let Some(added) =
+                    record::end_on_last_picture(ctx.runner, run_dir, &outcome.ledger)
+                {
+                    ctx.notes.push(("video_end_picture".into(), added));
+                }
             }
             if let Some((start, end)) = offset.zip(end).and_then(|(start, end)| {
                 let admitted = outcome.ledger.admitted_at_ms?;

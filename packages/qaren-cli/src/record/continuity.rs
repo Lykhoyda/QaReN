@@ -65,7 +65,7 @@ fn frozen_intervals(log: &str, duration_ms: u64) -> Option<Vec<(u64, u64)>> {
     Some(intervals)
 }
 
-fn screenshot_path(run_dir: &Path, relative: &str) -> Option<PathBuf> {
+pub(super) fn screenshot_path(run_dir: &Path, relative: &str) -> Option<PathBuf> {
     let path = Path::new(relative);
     if path.is_absolute()
         || !path.components().all(|c| matches!(c, Component::Normal(_)))
@@ -80,7 +80,7 @@ fn screenshot_path(run_dir: &Path, relative: &str) -> Option<PathBuf> {
     (shot.starts_with(root) && shot.is_file()).then_some(shot)
 }
 
-fn video_dimensions(runner: &mut dyn Runner, video: &Path) -> Option<(u32, u32)> {
+pub(super) fn video_dimensions(runner: &mut dyn Runner, video: &Path) -> Option<(u32, u32)> {
     let output = runner.run(&CmdSpec::new(
         "ffprobe-video-dimensions",
         "ffprobe",
@@ -162,12 +162,20 @@ fn pixels_differ(
     }
 }
 
-fn plan_screenshot(row: &crate::core::Row, ledger: &Ledger) -> bool {
+pub(super) fn plan_screenshot(row: &crate::core::Row, ledger: &Ledger) -> bool {
     row.line > 0
         && matches!(row.outcome.as_str(), "pass" | "fail")
         && row.screenshot.is_some()
         && row.screenshot_withheld.is_none()
         && ledger.blocks.iter().any(|b| b.key == row.block)
+}
+
+pub(super) fn publishable(ledger: &Ledger) -> bool {
+    let strict = ledger.video_publication.clone().unwrap_or_default();
+    ledger
+        .video_policy
+        .publication(&strict, ledger.non_strict_publication.as_ref())
+        == VideoPublication::Eligible
 }
 
 fn withheld_spans(
@@ -203,12 +211,7 @@ pub fn detect_continuity(
     publication_offset_ms: u64,
     row_origin_ms: u64,
 ) -> Option<Vec<VideoStall>> {
-    let strict = ledger.video_publication.clone().unwrap_or_default();
-    if ledger
-        .video_policy
-        .publication(&strict, ledger.non_strict_publication.as_ref())
-        != VideoPublication::Eligible
-    {
+    if !publishable(ledger) {
         return None;
     }
     let mut shots = ledger
@@ -338,13 +341,13 @@ fn detect(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::exec::{CmdOutput, MockRunner};
 
     const FREEZE: &str = "[freezedetect @ 0x123] lavfi.freezedetect.freeze_start: 2.5\n[freezedetect @ 0x123] lavfi.freezedetect.freeze_duration: 8\n[freezedetect @ 0x123] lavfi.freezedetect.freeze_end: 10.5\n";
 
-    fn fixture() -> (crate::test_tmp::TestDir, Ledger) {
+    pub(in crate::record) fn fixture() -> (crate::test_tmp::TestDir, Ledger) {
         let dir = super::super::tests::temp_run_dir();
         std::fs::create_dir_all(dir.join("screenshots")).unwrap();
         for name in ["a", "b"] {

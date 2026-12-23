@@ -2061,8 +2061,8 @@ Nothing is uploaded from `check`; `qaren publish` refuses a check run because it
 has no pull request record. A recorded check can leave these files in the run directory:
 
 - `media/video-published.mp4`: the trimmed copy, starting at admission (or after
-  the login replay) and ending at the last row. This is the only file the
-  receipt names.
+  the login replay) and ending at the last row, or one second later when
+  `video_end_picture` applies. This is the only file the receipt names.
 - `media/video.mp4`: the full recording, including setup and any login replay.
   It stays private: no policy verdict applies to it; do not share it.
 - `media/raw.mov` (iOS) or `media/raw.mp4` (Android): the raw capture, kept
@@ -2085,6 +2085,13 @@ The receipt's `outcomes` gains these keys:
   the last recorded frame, held still, and this line says where the recording
   ended and where the copy starts, both measured from the recording's start.
   That frame can be from before admission.
+- `video_end_picture` (iOS): only when the trimmed copy's last frame was not
+  proven to show the last plan line's screen. The simulator's recorder can drop
+  frames on a busy computer. The copy then closes with one second of that line's
+  own screenshot, and this line names the plan line, or says that QaReN could not
+  add the picture. The two pictures are compared by brightness; the Dynamic Island
+  is left out, because only the video shows it. A line whose screenshot was
+  withheld is never compared, and no earlier line's screenshot is used instead.
 - `video_frame_not_held`: the recording ended before the trimmed copy's start and
   a login replay came first. The status is then `unavailable`, because the last
   recorded frame can still show the login screen.
@@ -8469,7 +8476,8 @@ API <34 stops screen recording at 180 seconds.
 Both platforms encode the capture to `media/video.mp4` (H.264, 30 fps), using
 `ffmpeg` and checking playable duration with `ffprobe`. Each frame keeps the
 capture's presentation time; the capture's decode timestamps are ignored, so
-the published trim lands on the recorded moment. If these tools are
+the published trim lands on the recorded moment. The last captured frame is
+always kept, however short its stored display time. If these tools are
 unavailable, capture cannot start, or finalization fails, the walk can still
 complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
@@ -8678,7 +8686,9 @@ can be calculated without overflow or underflow. When the recording ended before
 that window, the whole copy shows the last recorded frame and the receipt says so
 in [`video_held_frame`](#record-a-check). When the recording ended inside the
 window, because the screen no longer changed, the copy holds its last frame until
-the last row.
+the last row. When an eligible iOS copy does not end on the last plan line's screen,
+one second of that line's kept screenshot follows, as the receipt's
+[`video_end_picture`](#record-a-check) says; `video_window` does not count that second.
 
 After preparing an eligible published iOS copy, QaReN checks for frozen video intervals
 of at least two seconds. If an interval contains two or more eligible plan rows whose saved
@@ -8699,8 +8709,9 @@ not evaluated. A failed or gated detector produces no note. The receipt-only
 `video_continuity: examined` marker records successful detector completion without
 proving continuity, including when every interval was skipped; absence of a note
 does not prove continuity. The detector reads only the prepared publication copy
-and kept screenshots, writes no media and uploads nothing new. Strict run-wide
-screenshot withholding can leave no kept plan screenshots to compare after login.
+and kept screenshots, before any closing screenshot is added; it writes no media and
+uploads nothing new. Strict run-wide screenshot withholding can leave no kept plan
+screenshots to compare after login.
 
 A successful saved login replay before any plan step passes moves the uploaded
 copy's start to the end of that replay if later than the first step's start.
