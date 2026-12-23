@@ -634,7 +634,7 @@ fn doctor_reads_the_native_cache_folder_the_environment_names() {
     std::fs::create_dir(&store).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
     for (value, expected) in [
-        ("relative".as_ref(), "invalid absolute path"),
+        (std::ffi::OsStr::new("relative"), "invalid absolute path"),
         #[cfg(target_os = "macos")]
         (store.as_os_str(), "has mode 0755 and needs mode 0700"),
     ] {

@@ -585,6 +585,12 @@ pub fn held_note(lock_root: &Path, runs_root: &Path, udid: &str) -> Option<Strin
     ))
 }
 
+fn writable(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(folder.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 })
+}
+
 // The folder rules a check applies to the iOS build store, read without creating the folder.
 pub fn native_cache_row(root: Result<PathBuf, String>) -> Check {
     const ID: &str = "native-cache";
@@ -602,13 +608,28 @@ pub fn native_cache_row(root: Result<PathBuf, String>) -> Check {
         return Check::skip(ID, "used by iOS builds only, which need a Mac");
     }
     let shown = printable(&root.display().to_string());
+    let fix = crate::buildplan::NATIVE_ROOT_FIX;
     let fault = match crate::buildplan::inspect_native_root(&root) {
-        Ok(true) => return Check::pass(ID, format!("{shown} is private, mode 0700")),
-        Ok(false) => {
-            return Check::pass(
-                ID,
-                format!("{shown} does not exist yet; the first stored iOS build creates it"),
-            )
+        Ok(exists) => {
+            let deepest = root.ancestors().find(|folder| folder.is_dir());
+            let deepest = deepest.unwrap_or(Path::new("/"));
+            return if !writable(deepest) {
+                Check::warn(
+                    ID,
+                    format!(
+                        "no iOS build can be stored in {shown}: you cannot write to {}; iOS checks still run, but keep no build for reuse",
+                        printable(&deepest.display().to_string())
+                    ),
+                    format!("connect the drive it is on, or {fix} that you can write to"),
+                )
+            } else if exists {
+                Check::pass(ID, format!("{shown} is private, mode 0700"))
+            } else {
+                Check::pass(
+                    ID,
+                    format!("{shown} does not exist yet; the first stored iOS build creates it"),
+                )
+            };
         }
         Err(fault) => fault,
     };
@@ -625,7 +646,6 @@ pub fn native_cache_row(root: Result<PathBuf, String>) -> Check {
         }),
         _ => None,
     };
-    let fix = crate::buildplan::NATIVE_ROOT_FIX;
     Check::fail(
         ID,
         format!(
@@ -5384,10 +5404,7 @@ mod native_cache_row_tests {
         for (case, reason) in [
             ("mode", "it has mode 0755 and needs mode 0700"),
             ("sticky", "it has mode 1700 and needs mode 0700"),
-            (
-                "above",
-                "a path above it has mode 0775 and needs mode 0755",
-            ),
+            ("above", "a path above it has mode 0775 and needs mode 0755"),
             (
                 "acl",
                 "it has access rules (an ACL) that let others in or cannot be read",
@@ -5478,6 +5495,27 @@ mod native_cache_row_tests {
         assert_eq!(row.status, Status::Pass);
         assert!(row.detail.contains("does not exist yet"), "{}", row.detail);
         assert!(!dir.join("a").exists());
+    }
+
+    #[test]
+    fn a_missing_folder_you_cannot_create_warns_and_names_the_folder_above_it() {
+        let dir = TestDir::new("qaren-doctor-native-cache");
+        let closed = private(dir.join("closed"));
+        set_mode(&closed, 0o500);
+        for (root, folder) in [
+            (closed.join("a/b"), closed.as_path()),
+            // A drive that is not connected: root owns the folder drives appear in.
+            (
+                PathBuf::from("/Volumes/qaren-absent-drive/cache"),
+                Path::new("/Volumes"),
+            ),
+        ] {
+            let row = native_cache_row(Ok(root));
+            assert_eq!(row.status, Status::Warn, "{}", row.detail);
+            let named = format!("you cannot write to {};", folder.display());
+            assert!(row.detail.contains(&named), "{}", row.detail);
+            assert!(row.fix.unwrap().contains("that you can write to"));
+        }
     }
 
     #[test]
