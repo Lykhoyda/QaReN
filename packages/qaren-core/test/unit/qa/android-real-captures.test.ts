@@ -348,6 +348,26 @@ for (const name of ['live-home-top', 'live-home-pager'])
     );
   });
 
+// The bug: a phrase Tap went to a view drawn over its target. React Native draws a raised view over everything in its
+// layer, so a suggestion list inside the search row covers the buttons listed after that row.
+test('live Home: a raised suggestion list inside the search row covers the buttons under it', () => {
+  const hosts = captures['live-home-top'].hosts;
+  const row = hosts.find((h) => h.testID === 'home-search-btn')!.parent!;
+  const home = load('live-home-top', [
+    {
+      hostType: 'RCTView',
+      parent: row,
+      rect: [14, 110, 383, 110],
+      zIndex: 2,
+      order: hosts.filter((h) => h.parent === row).length,
+    },
+  ]);
+  const press = (id: string) => home.screen().elements[home.native(id)].semantic?.press;
+  assert.equal(press('qa-open-capture-size'), 'unsupported');
+  assert.equal(press('home-qa-acceptance-btn'), 'unsupported');
+  assert.equal(press('home-login-btn'), 'supported', 'below the list');
+});
+
 test('live Home: the same overlay with pointerEvents none leaves Home exactly as without it', () => {
   const plain = load('live-home-top');
   const none = load('live-home-top', [overlay('live-home-top', 'none')]);

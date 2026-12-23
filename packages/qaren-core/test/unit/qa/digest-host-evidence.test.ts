@@ -12,6 +12,7 @@ interface FiberSpec {
   name?: string;
   hostType?: string;
   props?: Record<string, unknown>;
+  stateNode?: object;
   children?: FiberSpec[];
 }
 
@@ -570,8 +571,11 @@ test('a host with display contents says no zIndex and no layer of its own', () =
 
 // A Wait must keep passing on a note over a view whose zIndex React Native holds inside such a view.
 test('a host says when it is a layer of its own: collapsable false or an opacity below 1', () => {
+  // React Native's renderer takes only the props its view config lists.
+  const viewConfig = { uiViewClassName: 'RCTView', validAttributes: { collapsable: true } };
+  const stateNode = { canonical: { viewConfig } };
   const result = digest([
-    { hostType: 'RCTView', props: devFreeze({ collapsable: false }) },
+    { hostType: 'RCTView', stateNode, props: devFreeze({ collapsable: false }) },
     { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ opacity: 0.99 }) }) },
     { hostType: 'RCTView', props: { collapsable: true, style: { opacity: 1 } } },
     { hostType: 'RCTView', props: { style: { opacity: Number.NaN } } },

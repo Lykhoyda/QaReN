@@ -4230,13 +4230,13 @@ clickable node without a draw order, stays unknown.
 On Android, `observed` proves that the native rule above passes at the node's
 centre and that the core's React Native
 [hit test](../qaren-core/src/qa/react-hit-test.ts) reaches the node's associated
-React host, one of its descendants or an ancestor. The hit test orders siblings
-by `zIndex`, then fiber order. It skips accessibility-hidden and
+React host, one of its descendants or an ancestor. The hit test orders views as
+[React Native draws them](#react-native-drawing-order). It skips accessibility-hidden and
 `pointerEvents="none"` subtrees, passes touches through `box-none` views to
 their children, and keeps a `box-only` view's children out. The React capture
-supplies each host's `pointerEvents`, `zIndex` and fiber-order rank, reading a
+supplies each host's `pointerEvents`, `zIndex`, layer facts and fiber-order rank, reading a
 development build's frozen props as it reads other display facts. An unreadable
-`pointerEvents` counts as `auto`, a cover; an unreadable `zIndex` leaves that
+`pointerEvents` counts as `auto`, a cover; an unreadable `zIndex` or layer fact leaves that
 host without a rank. A sibling without a unique rank leaves the hit unresolved
 only when its subtree holds a frame over the point, and more than one React root
 always does. A node
@@ -4247,6 +4247,23 @@ fill in that capture. A phrase step naming it refuses, and other targets stay
 usable. Native nodes without a React host rely on the native rule alone. Neither
 rule sees a native touch listener on a non-clickable view or a cover hidden from
 accessibility; assert a tap's expected result with the plan's next step.
+
+<a id="react-native-drawing-order"></a>
+The React hit test serves an Android observation, the iOS cover lookup and the iOS
+press of an unnamed button. It follows the drawing order of React Native 0.85. A view
+with a `zIndex` is drawn among everything in the nearest layer around it, so it can
+cover a view outside the plain views that hold it. Equal places keep fiber order. A
+view with `position: 'static'` is drawn under its siblings, and its `zIndex` is
+ignored. A `Modal` lies over every other view. A `View` has a layer of its own when,
+for example, it has a `zIndex`, a `nativeID` or a touch, press or pointer handler, is
+`accessible`, sets `collapsable={false}`, clips, fades or transforms what it holds, or
+casts a shadow; [draw-facts.ts](../qaren-core/src/runtime/fiber-access/draw-facts.ts)
+owns the list. So has every native view that is not a `View`. A prop the platform's
+renderer does not list, such as `elevation` on iOS, gives no layer. Before React
+Native's current renderer, a `zIndex` sorts only siblings. Two limits remain. A clear
+`View` that React Native never draws still counts as one that takes touches. And a
+target that a negative `zIndex` draws below a painted plain view around it still
+counts as reached, because a touch on a view around the target does.
 
 Android phrase steps resolve against these observations. A valid capture whose
 interactive React hosts cannot all be associated (inputs the keyboard covers, or
@@ -4515,11 +4532,9 @@ with no label, testID or value. QaReN finds the element's own view by its
 testID, or else by an equal frame. Where it finds none, or has no evidence from
 React, as in a release build, the element stays covered; only inside an app's
 alert, which React does not draw, does the list decide alone. React Native can
-draw a view with a `zIndex` over everything around the plain views that hold it.
-QaReN takes a view for plain unless it has a `zIndex` of its own,
-`collapsable={false}`, an opacity below 1 or a native type of its own; one with
-`display: 'contents'` is always plain. So where such a view may lie over the
-element, the element stays covered, even if the view lies under it. React Native
+draw a view with a `zIndex` over everything around the plain views that hold it
+([drawing order](#react-native-drawing-order)). So where such a view may lie over
+the element, the element stays covered, even if the view lies under it. React Native
 draws a view with `position: 'static'` under its siblings, so any of them that
 takes touches there covers such an element. A view that takes touches there
 covers the element even when it shows nothing: one that is clear, has opacity 0,
@@ -7948,7 +7963,8 @@ predicate also records the inferred band cutter's capture-local ref, kind, frame
 and band edges before and after the cut; the failed step cites it as the "inferred band
 cutter". The cutter is inferred, not the proven cover. On iOS the cover is named only when
 React Native's own hit test at the target's centre, over the capture's React hosts,
-gives the touch to another view with its own native node: `pointerEvents` none
+gives the touch to another view with its own native node, in the order
+[React Native draws them](#react-native-drawing-order): `pointerEvents` none
 views are skipped and box-none views pass the touch to their children. The step
 row's `coveredBy` then records that view's ref, kind and frame, with a label only from
 QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>".

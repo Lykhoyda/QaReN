@@ -11,6 +11,7 @@
   var descriptorValue = __rt.descriptorValue;
   var QA_POINTER_EVENTS = __rt.QA_POINTER_EVENTS;
   var qaStyleFact = __rt.qaStyleFact;
+  var qaDrawFacts = __rt.qaDrawFacts;
   var qaHostType = __rt.qaHostType;
   var imageSourcePlaceholderFacts = __rt.imageSourcePlaceholderFacts;
   var HOST_KIND_LOOKUP = __rt.HOST_KIND_LOOKUP;
@@ -528,38 +529,20 @@
 
   // A host view's touch facts, public and value-free, read like the display facts: devFrozen accepts the
   // dev renderer's frozen prop values. pointerEvents falls back to eligibilityPointerEvents and reads an
-  // unknown or invalid value as auto (a cover); zIndexKnown false leaves the host without an order.
+  // unknown or invalid value as auto (a cover); without readable draw facts the host has no order.
   function qaTouchFacts(fiber) {
-    var props = qaData(fiber, 'memoizedProps', true);
     var pointerEvents = null;
     try {
+      var props = qaData(fiber, 'memoizedProps', true);
       pointerEvents = qaData(props, 'pointerEvents', true);
       if (pointerEvents == null) pointerEvents = qaStyleFact(qaData(props, 'style', true), 'pointerEvents', 0);
     } catch (_) {
       try { pointerEvents = eligibilityPointerEvents(fiber); } catch (_) { pointerEvents = null; }
     }
     if (QA_POINTER_EVENTS.indexOf(pointerEvents) === -1) pointerEvents = null;
-    var zIndex = null;
-    var zIndexKnown = true;
-    try {
-      zIndex = qaStyleFact(qaData(props, 'style', true), 'zIndex', 0);
-      if (zIndex == null) zIndex = null;
-      else if (typeof zIndex !== 'number' || !isFinite(zIndex)) zIndexKnown = false;
-    } catch (_) { zIndexKnown = false; }
-    var positionStatic = false;
-    var ownLayer = false;
-    try { positionStatic = qaStyleFact(qaData(props, 'style', true), 'position', 0) === 'static'; } catch (_) {}
-    try {
-      ownLayer = qaData(props, 'collapsable', true) === false;
-      var opacity = qaStyleFact(qaData(props, 'style', true), 'opacity', 0);
-      if (typeof opacity === 'number' && opacity < 1) ownLayer = true;
-      // React Native never draws a view with display contents, so nothing makes it a layer.
-      if (qaStyleFact(qaData(props, 'style', true), 'display', 0) === 'contents') {
-        zIndex = null;
-        ownLayer = false;
-      }
-    } catch (_) { ownLayer = false; }
-    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown, positionStatic: positionStatic, ownLayer: ownLayer };
+    var draw = null;
+    try { draw = qaDrawFacts(fiber); } catch (_) {}
+    return { pointerEvents: pointerEvents, draw: draw };
   }
 
   var qaCaptureSlot = null;
@@ -1567,10 +1550,10 @@
         try {
           var touch = qaTouchFacts(fiber);
           if (touch.pointerEvents !== null) host.pointerEvents = touch.pointerEvents;
-          if (touch.zIndex !== null) host.zIndex = touch.zIndex;
-          if (touch.positionStatic) host.positionStatic = true;
-          if (touch.ownLayer) host.ownLayer = true;
-          touchKnown = touch.zIndexKnown;
+          touchKnown = touch.draw !== null;
+          if (touchKnown && touch.draw.zIndex !== null) host.zIndex = touch.draw.zIndex;
+          if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;
+          if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;
         } catch (_) {}
         hostEvidence.hosts.push(host);
         hostTouchKnown[hostEvidence.hosts.length - 1] = touchKnown;

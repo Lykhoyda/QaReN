@@ -17,13 +17,29 @@ function inside(rect: Rect, x: number, y: number): boolean {
   );
 }
 
+// React Native ignores the zIndex of a static view.
+function zIndexOf({ hosts }: ReactHostEvidence, at: number): number | undefined {
+  return hosts[at].positionStatic ? undefined : hosts[at].zIndex;
+}
+
+/** Whether React Native sorts the views inside a host among themselves only. It flattens any other View. */
+function keepsLayer(evidence: ReactHostEvidence, at: number): boolean {
+  const { ownLayer, pointerEvents } = evidence.hosts[at];
+  return (
+    ownLayer === true ||
+    zIndexOf(evidence, at) !== undefined ||
+    pointerEvents === 'none' ||
+    pointerEvents === 'box-only' ||
+    evidence.typography?.nodes[at].hostType !== 'RCTView'
+  );
+}
+
 /**
- * React Native's own hit test over one capture's hosts, at a point in [frame]'s space: siblings from the
- * top of their paint order (zIndex, then fiber order), children before their parent, `none` and hidden
- * subtrees skipped, `box-none` passing to its children and `box-only` keeping them out. A sibling without
- * a known paint position (a missing or repeated order) leaves the hit unresolved only when its subtree
- * holds a frame over the point; elsewhere it cannot take the touch.
- * Hidden subtrees are skipped unless hiddenIntercepts is set.
+ * React Native's own hit test over one capture's hosts, at a point in [frame]'s space: the views of one layer from the
+ * last drawn to the first, the views inside a view before that view, `none` and hidden subtrees skipped, `box-none`
+ * passing to its children and `box-only` keeping them out. A `Modal` comes before all of them. A host without a known
+ * paint position (a missing or repeated order) leaves the hit unresolved only when its subtree holds a frame over the
+ * point; elsewhere it cannot take the touch. Hidden subtrees are skipped unless hiddenIntercepts is set.
  */
 export function reactHitTest(
   evidence: ReactHostEvidence,
@@ -40,23 +56,47 @@ export function reactHitTest(
     siblings.push(node.hostIndex);
     children.set(node.parentHostIndex, siblings);
   }
-  // Topmost first among the siblings with a known paint position; a lone child needs none.
-  const ranked = new Map<number, { painted: number[]; unknown: number[] }>();
-  const rank = (parent: number) => {
-    const cached = ranked.get(parent);
+  // Presented over the whole app, wherever it stands in the tree; the last one is on top.
+  const modal = (i: number) => MODAL_HOST_TYPES.has(nodes[i].hostType ?? '') && children.has(i);
+  const modals = nodes
+    .map((node) => node.hostIndex)
+    .filter(modal)
+    .reverse();
+  const skipped = (i: number) => evidence.hosts[i].hidden === true && !hiddenIntercepts;
+  // The views drawn in a host's own layer, the first drawn first, and those whose place there is not known.
+  const layers = new Map<number, { drawn: number[]; unknown: number[] }>();
+  const layerOf = (top: number) => {
+    const cached = layers.get(top);
     if (cached) return cached;
-    const siblings = children.get(parent) ?? [];
-    const order = (i: number) => evidence.hosts[i]?.order;
-    const placed = (i: number) =>
-      siblings.length === 1 ||
-      (order(i) !== undefined && siblings.filter((j) => order(j) === order(i)).length === 1);
-    const z = (i: number) => evidence.hosts[i].zIndex ?? 0;
-    const result = {
-      painted: siblings.filter(placed).sort((a, b) => z(b) - z(a) || order(b)! - order(a)!),
-      unknown: siblings.filter((i) => !placed(i)),
+    const drawn: number[] = [];
+    const unknown: number[] = [];
+    // React Native puts a static view, and what it holds, at the start of the views around it; [start] moves with each.
+    const add = (parent: number, start: { at: number }) => {
+      const siblings = children.get(parent) ?? [];
+      const order = (i: number) => evidence.hosts[i].order;
+      // A lone view needs no order in its own layer; beyond it, a missing order may be a zIndex that lifts it out.
+      const placed = (i: number) =>
+        order(i) === undefined
+          ? siblings.length === 1 && parent === top
+          : siblings.filter((j) => order(j) === order(i)).length === 1;
+      unknown.push(...siblings.filter((i) => !placed(i)));
+      for (const i of siblings.filter(placed).sort((a, b) => order(a)! - order(b)!)) {
+        if (skipped(i) || modal(i)) continue;
+        const flat = !keepsLayer(evidence, i);
+        if (evidence.hosts[i].positionStatic) {
+          drawn.splice(start.at++, 0, i);
+          if (flat) add(i, start);
+        } else {
+          drawn.push(i);
+          if (flat) add(i, { at: drawn.length });
+        }
+      }
     };
-    ranked.set(parent, result);
-    return result;
+    add(top, { at: 0 });
+    const z = (i: number) => zIndexOf(evidence, i) ?? 0;
+    const layer = { drawn: drawn.sort((a, b) => z(a) - z(b)), unknown };
+    layers.set(top, layer);
+    return layer;
   };
   const unmeasured = (i: number) =>
     unmeasuredIntercepts && !nodes[i].rect && nodes[i].text.kind === 'none';
@@ -74,25 +114,33 @@ export function reactHitTest(
       }
       return holds.get(i)!;
     };
+    const itself = (i: number): ReactHit => {
+      if (evidence.hosts[i].pointerEvents === 'box-none') return 'none';
+      const rect = nodes[i].rect;
+      if (unmeasured(i)) return 'unresolved';
+      return rect && inside(frame(rect), x, y) ? i : 'none';
+    };
     const visit = (i: number): ReactHit => {
-      const host = evidence.hosts[i];
-      const pointerEvents = host.pointerEvents ?? 'auto';
-      if ((host.hidden && !hiddenIntercepts) || pointerEvents === 'none') return 'none';
+      const { pointerEvents } = evidence.hosts[i];
+      if (skipped(i) || pointerEvents === 'none') return 'none';
       if (pointerEvents !== 'box-only') {
-        const { painted, unknown } = rank(i);
+        const { drawn, unknown } = layerOf(i);
         if (unknown.some(holdsPoint)) return 'unresolved';
-        for (const child of painted) {
-          const hit = visit(child);
+        for (const view of [...drawn].reverse()) {
+          const hit = keepsLayer(evidence, view) ? visit(view) : itself(view);
           if (hit !== 'none') return hit;
         }
       }
-      const rect = nodes[i].rect;
-      if (pointerEvents !== 'box-none' && unmeasured(i)) return 'unresolved';
-      return pointerEvents !== 'box-none' && rect && inside(frame(rect), x, y) ? i : 'none';
+      return itself(i);
     };
     // Separate roots carry no paint order between them.
     const roots = children.get(null) ?? [];
-    return roots.length === 1 ? visit(roots[0]) : 'unresolved';
+    if (roots.length !== 1) return 'unresolved';
+    for (const top of [...modals, roots[0]]) {
+      const hit = visit(top);
+      if (hit !== 'none') return hit;
+    }
+    return 'none';
   };
 }
 
@@ -107,9 +155,8 @@ export function touchReaches(evidence: ReactHostEvidence, target: number, hit: R
 
 /**
  * Whether one host may be drawn over another; its own content never is. React Native sorts a view with a zIndex among
- * everything in its layer, so out of the plain views that hold it. The evidence tells only some of the views that have
- * a layer of their own, so each side has a lowest and a highest place where their paths part, and what stays open
- * counts as over.
+ * everything in its layer, so out of the plain views that hold it. Such a plain view may be painted at its own place
+ * too, so each side has a lowest and a highest place where their paths part, and what stays open counts as over.
  */
 export function mayLieOver(evidence: ReactHostEvidence, other: number, host: number): boolean {
   const { typography, hosts } = evidence;
@@ -120,17 +167,15 @@ export function mayLieOver(evidence: ReactHostEvidence, other: number, host: num
   if (fork < 0) return false;
   // Separate roots carry no paint order between them.
   if (fork === 0) return true;
-  const zIndex = (at: number) => (hosts[at].positionStatic ? undefined : hosts[at].zIndex);
+  const zIndex = (at: number) => zIndexOf(evidence, at);
   const type = (at: number) => typography.nodes[at].hostType ?? '';
-  const layer = (at: number) =>
-    zIndex(at) !== undefined || hosts[at].ownLayer || type(at) !== 'RCTView';
   const places = (path: number[]): [number, number] => {
     // Presented over the whole app, wherever it stands in the tree.
     if (path.some((at) => MODAL_HOST_TYPES.has(type(at)))) return [Infinity, Infinity];
     // No order: the capture could not read a zIndex there.
     if (path.some((at) => hosts[at].order === undefined)) return [-Infinity, Infinity];
     const own = zIndex(path[0]) ?? 0;
-    const stop = path.find(layer);
+    const stop = path.find((at) => keepsLayer(evidence, at));
     const lifted = stop === undefined ? 0 : (zIndex(stop) ?? 0);
     return [Math.min(own, lifted), Math.max(own, lifted)];
   };

@@ -502,7 +502,7 @@ export interface ReactHostObservation {
   zIndex?: number;
   // React Native draws a static view under its siblings and ignores its zIndex.
   positionStatic?: true;
-  // Opacity below 1 or collapsable false, either of which keeps the zIndex of a view inside it from sorting outside it.
+  // A View that keeps the zIndex of what it holds inside it, for a reason other than a zIndex or pointerEvents of its own.
   ownLayer?: true;
   // Rank among the parent host's host children in fiber (paint) order; host indices are breadth-first.
   order?: number;
