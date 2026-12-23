@@ -168,7 +168,7 @@ pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
 // selects it.
 pub const INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT: &str =
     "re-run once; if it repeats, report the code with the run id";
-pub const APP_NOT_RESPONDING_NEXT: &str =
+const APP_NOT_RESPONDING_NEXT: &str =
     "Android's own \"isn't responding\" dialog is in front, and it is about the app under test: the app stopped answering Android. QaReN never answers the dialog. Press Close app in the dialog on the device, then run again. If it comes back, look for what blocks the app's main thread at that point.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";

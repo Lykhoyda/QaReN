@@ -2632,11 +2632,17 @@ async function walkBlockScoped(
       });
       return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
     }
-    const code = captureRefusal ?? result.code;
-    const message = captureRefusal
-      ? 'The screen could not be read completely for Hide the keyboard; nothing was sent.'
-      : result.message;
-    const outcome = ended(message, { refusal: refuseItem(item, { code, message }) });
+    const covering =
+      captureRefusal && captureRefusal !== 'PRIVATE_INPUT_CAPTURE_UNKNOWN'
+        ? await coveringFront()
+        : undefined;
+    const refusal = covering ?? {
+      code: captureRefusal ?? result.code,
+      message: captureRefusal
+        ? 'The screen could not be read completely for Hide the keyboard; nothing was sent.'
+        : result.message,
+    };
+    const outcome = ended(refusal.message, { refusal: refuseItem(item, refusal) });
     return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
   };
   // Authored Sign or Draw on: its own line outcome. Strokes go out once; no recovery, retry or
@@ -3387,6 +3393,14 @@ async function walkBlockScoped(
           : 'Tap the alert button you intend by its quoted label.';
     }
     return outcome;
+  };
+  // For a line that ends itself, outside the step loop's own catch: what Android has in front when the
+  // screen could not be read and the line sent nothing.
+  const coveringFront = async (): Promise<AndroidFailureFront['refusal'] | undefined> => {
+    if (deps.platform !== 'android' || itemDispatched || deps.cancelled?.()) return undefined;
+    const front = await deps.failureFront?.(1_000);
+    assertActive();
+    return front?.refusal;
   };
   const captureRefusal = (
     item: Item,
@@ -6429,14 +6443,21 @@ async function walkBlockScoped(
             return failed(item, 1, error.message, latest, undefined, undefined, false, false);
           const code = (error as { code?: unknown }).code;
           if (typeof code !== 'string') throw error;
+          const covering =
+            error instanceof NativeCaptureError || error instanceof NativeSnapshotIncomplete
+              ? await coveringFront()
+              : undefined;
           // A read that failed mid-line ends it: strokes already sent are never sent again.
-          const message =
-            error instanceof ResolutionError
-              ? error.message.slice(code.length + 2)
-              : 'the screen could not be read while drawing; no stroke was sent again';
+          const refusal = covering ?? {
+            code,
+            message:
+              error instanceof ResolutionError
+                ? error.message.slice(code.length + 2)
+                : 'the screen could not be read while drawing; no stroke was sent again',
+          };
           return {
-            ...failed(item, 1, `${code}: ${message}`, latest, undefined),
-            refusal: refuseItem(item, { code, message }),
+            ...failed(item, 1, `${refusal.code}: ${refusal.message}`, latest, undefined),
+            refusal: refuseItem(item, refusal),
           };
         }
         if (outcome) return outcome;
@@ -6583,6 +6604,15 @@ async function walkBlockScoped(
           await pause(Math.min(WAIT_POLL_MS, remaining));
         }
         const elapsed = deps.now() - itemStartedAt;
+        if (
+          last === undefined ||
+          last instanceof NativeSnapshotIncomplete ||
+          last instanceof NativeCaptureError
+        ) {
+          const covering = await coveringFront();
+          if (covering)
+            return { ...fieldFailed(covering.message), refusal: refuseItem(item, covering) };
+        }
         if (last instanceof NativeSnapshotIncomplete)
           return captureRefusal(item, 1, last.withReads(started, elapsed));
         if (last instanceof NativeCaptureError) return captureRefusal(item, 1, last);

@@ -8,6 +8,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { runDrawLine, type DrawLinePort, type DrawPixels } from '../../../dist/qa/draw.js';
 import { DRAW_REPAIR, parseDrawStep, parsePlan } from '../../../dist/qa/plan.js';
 import { readBlock, serializeBlock, storedFits, writeBlock } from '../../../dist/qa/blocks.js';
+import { NativeCaptureError } from '../../../dist/qa/capture.js';
 import { bindSurface } from '../../../dist/qa/resolve.js';
 import { elementFrame, join } from '../../../dist/qa/screen.js';
 import type { DigestEntry, NativeNode, Screen } from '../../../dist/qa/screen.js';
@@ -1590,6 +1591,33 @@ test('a saved Sign whose stored testID names nothing re-walks from its words and
     assert.equal(w.actions.filter((a) => a.startsWith('draw')).length, 8);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a Sign whose screen cannot be read names the window Android has in front only before its first stroke', async () => {
+  const refusal = {
+    code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+    message: 'front: system-dialog; reason: not-responding; process: system-ui',
+  };
+  for (const strokesFirst of [false, true]) {
+    const w = walker();
+    const read = w.deps.captureScreen;
+    let asked = 0;
+    w.deps.platform = 'android';
+    w.deps.captureScreen = async (input) => {
+      if (!strokesFirst || w.actions.length > 0) throw new NativeCaptureError();
+      return read(input);
+    };
+    w.deps.failureFront = async () => {
+      asked++;
+      return { refusal, clause: `; ${refusal.message}` };
+    };
+    const result = await runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps);
+    assert.equal(result.verdict, 'REFUSED');
+    assert.equal(result.code, strokesFirst ? 'NATIVE_CAPTURE_UNAVAILABLE' : refusal.code);
+    assert.equal(w.actions.length > 0, strokesFirst);
+    assert.equal(asked, strokesFirst ? 0 : 1);
+    if (!strokesFirst) assert.equal(result.message, refusal.message);
   }
 });
 

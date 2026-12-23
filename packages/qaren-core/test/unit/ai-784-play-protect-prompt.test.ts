@@ -858,7 +858,41 @@ test('AI-784 D23: a refusal reached after the install ended on its own leaves th
   assert.deepEqual(effects.aborted, []);
 });
 
-// --- The press command itself, under a real shell -----------------------------------------------
+// --- The device commands themselves, under a real shell ----------------------------------------
+
+test('the focus command reads the live line, never the focus an earlier not-responding report saved', () => {
+  assert.ok(guard, 'the Play Protect guard module is missing');
+  const stuck = 'Window{6854d5d u0 Application Not Responding: com.example}';
+  const saved = '  mCurrentFocus=Window{a1b2c3 u0 com.example/com.example.MainActivity}';
+  const live = `  mCurrentFocus=${stuck}`;
+  const full = ['WINDOW MANAGER LAST ANR (dumpsys window lastanr)', saved, live];
+  // Which section holds the live line; the full dump prints the saved one before it on both.
+  for (const [android, sections] of [
+    ['10 to 14', { displays: ['  Display: mDisplayId=0', live], windows: ['  Window #0'] }],
+    ['9 and older', { displays: ['  Display: mDisplayId=0'], windows: ['  Window #0', live] }],
+    ['none focused', { displays: ['  mCurrentFocus=null'], windows: ['  Window #0'] }],
+    ['no focus line', { displays: [], windows: [] }],
+  ] as const) {
+    const print = (lines: readonly string[]) =>
+      lines.map((line) => `echo '${line}'`).join('; ') || ':';
+    const read = childProcess.spawnSync(
+      '/bin/sh',
+      [
+        '-c',
+        `dumpsys() { case "$*" in "window displays") ${print(sections.displays)};; "window windows") ${print(sections.windows)};; *) ${print(full)};; esac; }; ${guard.FOCUS_COMMAND}`,
+      ],
+      { encoding: 'utf8' },
+    );
+    const focus = pureDomain().parseFocusedWindow(read.stdout);
+    if (android === 'none focused' || android === 'no focus line') {
+      assert.equal(read.status, android === 'none focused' ? 0 : 1);
+      assert.notEqual(focus.state, 'window', android);
+    } else {
+      assert.equal(read.stdout.trim(), live.trim(), android);
+      assert.equal(focus.state === 'window' && focus.notResponding, 'com.example', android);
+    }
+  }
+});
 
 test('AI-784 P5: the device-side press checks the window, the label and its place before it taps', async (t) => {
   assert.ok(guard, 'the Play Protect guard module is missing');

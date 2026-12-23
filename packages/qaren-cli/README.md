@@ -1333,8 +1333,9 @@ sent, and nothing is sent twice.
 
 Before anything is sent, a problem refuses with a typed code and exit 4:
 `KEYBOARD_HIDE_UNAVAILABLE`, `ACTION_CONTEXT_CHANGED` when the app is not
-proven in front in the same process, the usual screen-read codes, or the
-development-overlay refusal. After an action may have been sent, a failure is
+proven in front in the same process, the usual screen-read codes or, instead of
+them, [the window in front](#android-failure-front), or the development-overlay
+refusal. After an action may have been sent, a failure is
 `PLAN_STEP_FAILED` with `ACTION_OUTCOME_UNCERTAIN` and one of the subreasons
 `keyboard-visible`, `deadline-expired`, `context-unverified` or
 `app-process-changed`. The last applies only when a timely check after the
@@ -3272,9 +3273,10 @@ do not change.
 On Android, a planned `Go back` that ends `ACTION_OUTCOME_UNCERTAIN` with
 `context-unverified` (for example, the app's window was no longer in front
 when QaReN read the screen after the Back) is judged from one read of what is
-in front: the device's focused window (`dumpsys window`, the same focus line the
-Play Protect guard reads); when that window belongs to another package, the
-device's home activity (the package manager's answer for the HOME intent, read
+in front: the device's focused window (the live focus line of
+`dumpsys window displays`, or of `dumpsys window windows` before Android 10, which
+the Play Protect guard reads too); when that window belongs to another package,
+the device's home activity (the package manager's answer for the HOME intent, read
 at most once per run); and, only when that home activity is in front, whether
 the app's process is still running. With the home activity in front and the
 app's process running, the outcome is known: the step is a plain
@@ -3318,15 +3320,17 @@ the step may have run, its uncertain failure, subreason and advice to review
 the available evidence without repeating the action stay in force, with
 `; front: …` added to `failure.seen` and the detail. No other package, window
 title or text is printed. The app's own window, an unreadable focus or a read
-that runs out of time adds nothing. QaReN withholds the failed step's still
-when the read shows a foreign window.
+that runs out of time adds nothing. A drawing that already sent a stroke and a
+selection press that was sent keep their own refusal and name no window. QaReN
+withholds the failed step's still when the read shows a foreign window.
 
 <a id="android-not-responding"></a>
 Android's own "isn't responding" dialog stays above the app until someone
-answers it or the stuck process answers again, so the app cannot come to the
-front. QaReN recognizes the dialog by the window title that Android sets in
-code, which is the same in every device language, and never presses its buttons.
-The refusal is
+answers it, so the app cannot come to the front. After a missed touch it can
+also close by itself once the stuck process answers again: Android 16 does that,
+Android 11 leaves it up. QaReN recognizes the dialog by the window title that
+Android sets in code, which is the same in every device language, and never
+presses its buttons. The refusal is
 `ANDROID_WALK_NOT_RESPONDING_IN_FRONT` with
 `front: system-dialog; reason: not-responding; process: …`, where the last word
 is `app-under-test`, `system-ui` or `other`; the process name is not printed.
@@ -3337,8 +3341,10 @@ several of these dialogs, one behind the other, most often while it starts.
 Without an emulator window,
 `adb -s <serial> shell input keyevent KEYCODE_DPAD_DOWN KEYCODE_DPAD_DOWN KEYCODE_ENTER`
 presses Wait in a dialog that offers Close app and Wait, and
-`adb -s <serial> shell dumpsys window | grep mCurrentFocus` shows what is in
-front afterwards.
+`adb -s <serial> shell dumpsys window displays | grep mCurrentFocus` shows what is
+in front afterwards (`dumpsys window windows` before Android 10). A plain
+`dumpsys window` can first print the focus that Android saved when an earlier
+dialog of this kind came up.
 
 <a id="android-play-protect-recovery"></a>
 On Android the runner checks, just before each tap, Back, key or gesture it
@@ -6316,7 +6322,9 @@ Gap results use `FIELD_PRESENCE_UNSURE`. In `--installed-app` mode only natively
 controls can pass, and an absent testID cannot produce `FIELD_ABSENT`. On iOS, `covered`
 uses capture geometry; the assertion does not probe a live hit to override it.
 An incomplete native snapshot, unavailable capture or development error overlay keeps
-its existing typed refusal. An app restart or unknown app process keeps its existing
+its existing typed refusal. On Android, when the last read failed or no read came back,
+QaReN first asks once [what is in front](#android-failure-front) and refuses with that
+window when it can name one. An app restart or unknown app process keeps its existing
 result. The line performs no app recovery, replay or dismissal within the assertion.
 QaReN can ask its own runner once to recover from a failed capture or an allowance
 with no admitted read. On relaunch it restarts the read window and excludes the

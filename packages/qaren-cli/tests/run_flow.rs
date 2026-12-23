@@ -20442,7 +20442,7 @@ fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
          "Android's own \"isn't responding\" dialog is in front of the app, and QaReN never answers it. Press Wait on the device, in every such dialog, and check that none comes back; then run again. If one comes back on an emulator, stop other heavy work on the computer or restart the emulator first."),
         ("ANDROID_WALK_NOT_RESPONDING_IN_FRONT", "not-responding-dialog",
          "front: system-dialog; reason: not-responding; process: app-under-test",
-         qaren::failure::APP_NOT_RESPONDING_NEXT),
+         "Android's own \"isn't responding\" dialog is in front, and it is about the app under test: the app stopped answering Android. QaReN never answers the dialog. Press Close app in the dialog on the device, then run again. If it comes back, look for what blocks the app's main thread at that point."),
         ("ANDROID_WALK_OTHER_APP_IN_FRONT", "other-app", "front: other-app",
          "Bring the app under test to the front, then run again."),
         ("ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT", "system-dialog", "front: system-dialog",

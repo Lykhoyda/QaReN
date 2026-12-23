@@ -99,6 +99,9 @@ interface Device {
   emptyFirstSampleAt?: number;
   // This capture runs past the line's whole budget and then fails (1-based).
   captureOverrunAt?: number;
+  // The screen cannot be read from this capture on (1-based), and what Android then names in front.
+  unreadableFrom?: number;
+  front?: { code: string; message: string };
   // QaReN's own runner stops answering at the first screen read after the blur, and what asking
   // the runner recovery port then answers; without it the walker has no recovery port.
   runnerDiesAfterBlur?: boolean;
@@ -404,6 +407,8 @@ async function run(
     captures++;
     if (d.runnerDiesAfterBlur && d.log.includes('blur') && !d.log.includes('recover'))
       throw new NativeCaptureError();
+    if (d.unreadableFrom !== undefined && captures >= d.unreadableFrom)
+      throw new NativeCaptureError();
     if (d.captureOverrunAt === captures) {
       d.shift = (d.shift ?? 0) + 20_000;
       throw new Error('the capture ran out of time');
@@ -458,6 +463,13 @@ async function run(
       d.focusedWindow = 5;
     return screen;
   };
+  if (d.front) {
+    const refusal = d.front;
+    fixture.deps.failureFront = async () => {
+      d.log.push('front');
+      return { refusal, clause: `; ${refusal.message}` };
+    };
+  }
   if (d.recover) {
     const answer = d.recover;
     fixture.deps.recoverRunner = async () => {
@@ -1297,6 +1309,33 @@ test('a Hide read keeps its first empty native sample terminal, never retried in
     outcome.seen,
     'The screen could not be read completely for Hide the keyboard; nothing was sent.',
   );
+});
+
+test('an unreadable screen before Hide sends anything is refused with the window Android has in front', async () => {
+  const front = {
+    code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+    message: 'front: system-dialog; reason: not-responding; process: system-ui',
+  };
+  // The first read, the read that confirms a hidden keyboard, and the read just before the send.
+  for (const [keyboard, unreadableFrom] of [
+    [true, 1],
+    [false, 2],
+    [true, 2],
+  ] as const) {
+    const at = `keyboard=${keyboard} read=${unreadableFrom}`;
+    const named = await run(device({ keyboard, unreadableFrom, front }));
+    assert.equal(named.verdict, 'REFUSED', at);
+    assert.equal(named.code, front.code, at);
+    assert.equal(named.seen, front.message, at);
+    assert.equal(named.sends, 0, at);
+    assert.equal(named.log.filter((entry) => entry === 'front').length, 1, at);
+    const unnamed = await run(device({ keyboard, unreadableFrom }));
+    assert.equal(unnamed.code, 'NATIVE_CAPTURE_UNAVAILABLE', at);
+  }
+  const sent = await run(device({ runnerDiesAfterBlur: true, front }));
+  assert.equal(sent.verdict, 'FAIL');
+  assert.match(sent.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN: /);
+  assert.equal(sent.log.includes('front'), false);
 });
 
 test('a status shell must say ok: true before its journal entry can attest a keyboard state', async () => {
