@@ -60,7 +60,12 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
   const positionStatic = style('position') === 'static';
   // Never drawn as a view, so neither its zIndex nor anything else makes it a layer.
   if (style('display') === 'contents') return { zIndex: null, positionStatic, ownLayer: false };
-  const opacity = style('opacity') as number;
+  // React Native takes a value that is no number as the default, null included.
+  const numberStyle = (key: string, usual: number) => {
+    const value = style(key);
+    return typeof value === 'number' ? value : usual;
+  };
+  const opacity = numberStyle('opacity', 1);
   const overflow = style('overflow');
   const shadow = style('shadowColor');
   const other = (value: unknown, usual: string) => value != null && value !== usual;
@@ -85,7 +90,7 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
     other(style('mixBlendMode'), 'normal') ||
     style('isolation') === 'isolate' ||
     hasFunctionOrEntry(prop('experimental_accessibilityOrder')) ||
-    (!!style('elevation') && listed('elevation')) ||
+    (!!numberStyle('elevation', 0) && listed('elevation')) ||
     Object.keys((props as object) ?? {}).some(
       (key) => VIEW_EVENT.test(key) && prop(key) != null && prop(key) !== false,
     ) ||

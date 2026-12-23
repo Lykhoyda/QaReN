@@ -70,11 +70,12 @@ export function reactHitTest(
     if (cached) return cached;
     const drawn: number[] = [];
     const unknown: number[] = [];
-    // React Native puts a static view, and what it holds, at the start of the views around it; [start] moves with each.
+    // React Native puts a static view at the start of the views around it, after the static ones before it, and any other
+    // view at the end. So of what a flat static view holds, only the static views stay with it; [start] moves with each.
     const add = (parent: number, start: { at: number }) => {
       const siblings = children.get(parent) ?? [];
       const order = (i: number) => evidence.hosts[i].order;
-      // A lone view needs no order in its own layer; beyond it, a missing order may be a zIndex that lifts it out.
+      // A lone view needs no order in its own layer; beyond it, a missing order may hide a zIndex that lifts it out.
       const placed = (i: number) =>
         order(i) === undefined
           ? siblings.length === 1 && parent === top
@@ -155,8 +156,9 @@ export function touchReaches(evidence: ReactHostEvidence, target: number, hit: R
 
 /**
  * Whether one host may be drawn over another; its own content never is. React Native sorts a view with a zIndex among
- * everything in its layer, so out of the plain views that hold it. Such a plain view may be painted at its own place
- * too, so each side has a lowest and a highest place where their paths part, and what stays open counts as over.
+ * everything in its layer, so out of the plain views that hold it. Each side gets a range, from its place where their
+ * paths part to that of the first layer on its path. The range is wider than what React Native draws, and what it leaves
+ * open counts as over, so a Wait fails rather than passes on a covered element.
  */
 export function mayLieOver(evidence: ReactHostEvidence, other: number, host: number): boolean {
   const { typography, hosts } = evidence;
@@ -172,7 +174,7 @@ export function mayLieOver(evidence: ReactHostEvidence, other: number, host: num
   const places = (path: number[]): [number, number] => {
     // Presented over the whole app, wherever it stands in the tree.
     if (path.some((at) => MODAL_HOST_TYPES.has(type(at)))) return [Infinity, Infinity];
-    // No order: the capture could not read a zIndex there.
+    // No order: the capture could not read how React Native draws it.
     if (path.some((at) => hosts[at].order === undefined)) return [-Infinity, Infinity];
     const own = zIndex(path[0]) ?? 0;
     const stop = path.find((at) => keepsLayer(evidence, at));

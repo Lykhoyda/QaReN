@@ -122,12 +122,16 @@ export const INJECTED_HELPERS = `
       if (beforeFabric(fiber)) return { zIndex: raised, positionStatic: false, ownLayer: true };
       const positionStatic = style("position") === "static";
       if (style("display") === "contents") return { zIndex: null, positionStatic, ownLayer: false };
-      const opacity = style("opacity");
+      const numberStyle = (key, usual) => {
+        const value = style(key);
+        return typeof value === "number" ? value : usual;
+      };
+      const opacity = numberStyle("opacity", 1);
       const overflow = style("overflow");
       const shadow = style("shadowColor");
       const other = (value, usual) => value != null && value !== usual;
       const nativeID = prop("nativeID");
-      const ownLayer = prop("collapsable") === false || prop("accessible") === true || typeof nativeID === "string" && nativeID !== "" || opacity < 1 || opacity > 1 || hasFunctionOrEntry(style("transform")) || style("display") === "none" || overflow === "hidden" || overflow === "scroll" || shadow != null && !(typeof shadow === "string" && CLEAR_COLOR.test(shadow.trim())) || prop("accessibilityElementsHidden") === true || prop("accessibilityViewIsModal") === true || other(prop("importantForAccessibility"), "auto") || prop("removeClippedSubviews") === true || other(style("cursor"), "auto") || hasFunctionOrEntry(style("filter")) || other(style("mixBlendMode"), "normal") || style("isolation") === "isolate" || hasFunctionOrEntry(prop("experimental_accessibilityOrder")) || !!style("elevation") && listed("elevation") || Object.keys(props != null ? props : {}).some(
+      const ownLayer = prop("collapsable") === false || prop("accessible") === true || typeof nativeID === "string" && nativeID !== "" || opacity < 1 || opacity > 1 || hasFunctionOrEntry(style("transform")) || style("display") === "none" || overflow === "hidden" || overflow === "scroll" || shadow != null && !(typeof shadow === "string" && CLEAR_COLOR.test(shadow.trim())) || prop("accessibilityElementsHidden") === true || prop("accessibilityViewIsModal") === true || other(prop("importantForAccessibility"), "auto") || prop("removeClippedSubviews") === true || other(style("cursor"), "auto") || hasFunctionOrEntry(style("filter")) || other(style("mixBlendMode"), "normal") || style("isolation") === "isolate" || hasFunctionOrEntry(prop("experimental_accessibilityOrder")) || !!numberStyle("elevation", 0) && listed("elevation") || Object.keys(props != null ? props : {}).some(
         (key) => VIEW_EVENT.test(key) && prop(key) != null && prop(key) !== false
       ) || parentKeepsChildren(fiber);
       return { zIndex: raised, positionStatic, ownLayer };
@@ -1723,7 +1727,7 @@ export const INJECTED_HELPERS = `
           && (props.editable == null || props.editable === true)
           && (props.readOnly == null || props.readOnly === false)
           && (props['aria-readonly'] == null || props['aria-readonly'] === false)) host.capabilities.fill = true;
-        // An unreadable zIndex (a registered style id, say) leaves this host without an order: the core
+        // An unreadable draw fact (a registered style id, say) leaves this host without an order: the core
         // cannot rank it among its siblings, so a hit its subtree could take stays unresolved.
         var touchKnown = false;
         try {

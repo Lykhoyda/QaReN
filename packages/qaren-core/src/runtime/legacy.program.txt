@@ -1544,7 +1544,7 @@
           && (props.editable == null || props.editable === true)
           && (props.readOnly == null || props.readOnly === false)
           && (props['aria-readonly'] == null || props['aria-readonly'] === false)) host.capabilities.fill = true;
-        // An unreadable zIndex (a registered style id, say) leaves this host without an order: the core
+        // An unreadable draw fact (a registered style id, say) leaves this host without an order: the core
         // cannot rank it among its siblings, so a hit its subtree could take stays unresolved.
         var touchKnown = false;
         try {

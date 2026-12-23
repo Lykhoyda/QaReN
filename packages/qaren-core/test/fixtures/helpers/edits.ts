@@ -136,6 +136,11 @@ export const DECLARED_EDITS: EditList = {
       count: 1,
     },
     {
+      from: '        // An unreadable zIndex (a registered style id, say) leaves this host without an order: the core\n',
+      to: '        // An unreadable draw fact (a registered style id, say) leaves this host without an order: the core\n',
+      count: 1,
+    },
+    {
       from:
         '          if (touch.zIndex !== null) host.zIndex = touch.zIndex;\n' +
         '          touchKnown = touch.zIndexKnown;\n',

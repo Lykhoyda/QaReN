@@ -132,6 +132,26 @@ test('an order-unknown sibling whose subtree holds a frame over the point leaves
   }
 });
 
+// The bug: a Tap went to a view drawn over its target. A zIndex that could not be read may lift a lone view out of the
+// plain view that holds it, over a button listed later; a holder with a layer of its own keeps it under the button.
+test('a lone view without an order leaves the hit unresolved only while a plain view holds it', () => {
+  const at = (zIndex?: number, y = 20) =>
+    reaches(
+      [
+        { parent: null, rect: full, order: 0, pointerEvents: 'box-none' },
+        { parent: 0, rect: full, order: 0, zIndex },
+        { parent: 0, rect: button, order: 1 },
+        { parent: 1, rect: full },
+      ],
+      2,
+      50,
+      y,
+    );
+  assert.deepEqual(at(), { hit: 'unresolved', reaches: false });
+  assert.deepEqual(at(0), { hit: 2, reaches: true });
+  assert.deepEqual(at(0, 60), { hit: 3, reaches: false }, 'beside the button');
+});
+
 test('zIndex outranks fiber order among siblings; equal zIndex keeps fiber order', () => {
   const hosts = (zIndex: number): Host[] => [
     { parent: null, rect: full, order: 0, pointerEvents: 'box-none' },

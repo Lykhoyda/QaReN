@@ -579,11 +579,12 @@ test('a host says when it is a layer of its own: collapsable false or an opacity
     { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ opacity: 0.99 }) }) },
     { hostType: 'RCTView', props: { collapsable: true, style: { opacity: 1 } } },
     { hostType: 'RCTView', props: { style: { opacity: Number.NaN } } },
+    { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ opacity: null }) }) },
     { hostType: 'RCTView' },
   ]);
   assert.deepEqual(
     result.hostEvidence.hosts.map(({ ownLayer }) => ownLayer),
-    [true, true, undefined, undefined, undefined],
+    [true, true, undefined, undefined, undefined, undefined],
   );
 });
 

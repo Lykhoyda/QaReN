@@ -108,6 +108,12 @@ test('a prop the platform does not know gives no layer', () => {
   assert.equal(layered({ style: { elevation: 0 } }, 'android'), false);
 });
 
+// The bug: a view with opacity null read as a layer, so a raised view inside it was not seen over the target.
+test('a number style that is no number is the default, as in React Native', () => {
+  for (const value of [null, '0.5'])
+    assert.equal(layered({ style: { opacity: value, elevation: value } }, 'android'), false);
+});
+
 test('a parent that keeps its children gives each of them a layer, through the components between them', () => {
   const list = { tag: 5, type: 'RCTView', memoizedProps: { collapsableChildren: false } };
   assert.equal(qaDrawFacts(fabric({}, 'ios', list))?.ownLayer, true);
