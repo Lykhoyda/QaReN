@@ -1,4 +1,4 @@
-import { hostPath } from './host-association.js';
+import { hostPath, MODAL_HOST_TYPES } from './host-association.js';
 import type { NativeNode, ReactHostEvidence } from './screen.js';
 
 type Rect = NonNullable<NativeNode['rect']>;
@@ -102,5 +102,46 @@ export function touchReaches(evidence: ReactHostEvidence, target: number, hit: R
   return (
     !!hostPath(evidence.typography, hit)?.includes(target) ||
     !!hostPath(evidence.typography, target)?.includes(hit)
+  );
+}
+
+/**
+ * Whether one host may be drawn over another; its own content never is. React Native sorts a view with a zIndex among
+ * everything in its layer, so out of the plain views that hold it. The evidence tells only some of the views that have
+ * a layer of their own, so each side has a lowest and a highest place where their paths part, and what stays open
+ * counts as over.
+ */
+export function mayLieOver(evidence: ReactHostEvidence, other: number, host: number): boolean {
+  const { typography, hosts } = evidence;
+  const theirs = typography && hostPath(typography, other)?.reverse();
+  const ours = typography && hostPath(typography, host)?.reverse();
+  if (!theirs || !ours) return true;
+  const fork = ours.findIndex((at, depth) => at !== theirs[depth]);
+  if (fork < 0) return false;
+  // Separate roots carry no paint order between them.
+  if (fork === 0) return true;
+  const zIndex = (at: number) => (hosts[at].positionStatic ? undefined : hosts[at].zIndex);
+  const type = (at: number) => typography.nodes[at].hostType ?? '';
+  const layer = (at: number) =>
+    zIndex(at) !== undefined || hosts[at].ownLayer || type(at) !== 'RCTView';
+  const places = (path: number[]): [number, number] => {
+    // Presented over the whole app, wherever it stands in the tree.
+    if (path.some((at) => MODAL_HOST_TYPES.has(type(at)))) return [Infinity, Infinity];
+    // No order: the capture could not read a zIndex there.
+    if (path.some((at) => hosts[at].order === undefined)) return [-Infinity, Infinity];
+    const own = zIndex(path[0]) ?? 0;
+    const stop = path.find(layer);
+    const lifted = stop === undefined ? 0 : (zIndex(stop) ?? 0);
+    return [Math.min(own, lifted), Math.max(own, lifted)];
+  };
+  const [lowest] = places(ours.slice(fork));
+  // A view around the host lies under it, unless the host may be sorted below it.
+  if (fork === theirs.length) return lowest < 0;
+  // React Native draws a static view under its siblings, so one listed before the host may lie over it.
+  if (ours.slice(fork).some((at) => hosts[at].positionStatic)) return true;
+  const [, highest] = places(theirs.slice(fork));
+  return (
+    highest > lowest ||
+    (highest === lowest && hosts[theirs[fork]].order! > hosts[ours[fork]].order!)
   );
 }

@@ -119,6 +119,11 @@ export interface Screen {
   appProcessIdentifier?: number;
   keyboardVisible?: boolean;
   keyboardFrame?: NonNullable<NativeNode['rect']>;
+  // iOS draws the keyboard from higher up than keyboardFrame reports; absent when the capture does not show where.
+  keyboardDrawnTop?: number;
+  // `read`: the read listed every view. An ordinary iOS read leaves out a view with no label, testID or value, so it
+  // never shows that nothing lies over an element. `assumed` asks of an ordinary read what such a read could show.
+  everyView?: 'read' | 'assumed';
   // A captured keyboard without its keys (Android's synthetic node); its presence alone is the visible change.
   keylessKeyboard?: true;
   // Literal text and merged labels not painted under the keyboard; present only when one is captured.
@@ -471,6 +476,10 @@ export interface ReactHostObservation {
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
   zIndex?: number;
+  // React Native draws a static view under its siblings and ignores its zIndex.
+  positionStatic?: true;
+  // Opacity below 1 or collapsable false, either of which keeps the zIndex of a view inside it from sorting outside it.
+  ownLayer?: true;
   // Rank among the parent host's host children in fiber (paint) order; host indices are breadth-first.
   order?: number;
 }
@@ -510,7 +519,7 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ['testID', 'nativeID'].some(
         (key) => host[key] !== undefined && typeof host[key] !== 'string',
       ) ||
-      ['disabled', 'readOnly', 'hidden'].some(
+      ['disabled', 'readOnly', 'hidden', 'positionStatic', 'ownLayer'].some(
         (key) => host[key] !== undefined && host[key] !== true,
       ) ||
       (host.pointerEvents !== undefined &&
@@ -534,6 +543,8 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
         ? { pointerEvents: host.pointerEvents as (typeof POINTER_EVENTS)[number] }
         : {}),
       ...(host.zIndex !== undefined ? { zIndex: host.zIndex as number } : {}),
+      ...(host.positionStatic === true ? { positionStatic: true as const } : {}),
+      ...(host.ownLayer === true ? { ownLayer: true as const } : {}),
       ...(host.order !== undefined ? { order: host.order as number } : {}),
     });
   }
@@ -837,6 +848,24 @@ function androidDescendantLabels(
   return derived;
 }
 
+// The container holding iOS's Keyboard element starts where the keyboard is drawn. Full-screen hosts around it say
+// nothing, and a keyboard with no such container, as on Android, leaves the drawn top unknown.
+function drawnKeyboardTop(nodes: NativeNode[], keyboard: number): number | undefined {
+  const tops: number[] = [];
+  let child = keyboard;
+  let p = nodes[keyboard].parentIndex;
+  while (p !== undefined && p >= 0 && p < child && nodes[p].type !== 'Window') {
+    const y = nodes[p].rect?.y;
+    if (y !== undefined) tops.push(y);
+    child = p;
+    p = nodes[p].parentIndex;
+  }
+  const window = p !== undefined && p >= 0 && p < child ? nodes[p].rect : undefined;
+  if (!window) return undefined;
+  const above = tops.filter((y) => y > window.y && y < nodes[keyboard].rect!.y);
+  return above.length ? Math.min(...above) : undefined;
+}
+
 export function join(
   nodes: NativeNode[],
   digest: DigestEntry[],
@@ -866,6 +895,7 @@ export function join(
     (n) => n.type === 'Keyboard' && !!n.rect && n.rect.width > 0 && n.rect.height > 0,
   );
   const keyboardFrame = keyboardIndex >= 0 ? nodes[keyboardIndex].rect : undefined;
+  const keyboardDrawnTop = keyboardIndex >= 0 ? drawnKeyboardTop(nodes, keyboardIndex) : undefined;
   const keylessKeyboard = keyboardIndex >= 0 && !nodes.some((n) => n.parentIndex === keyboardIndex);
   const windowOf = (index: number): number | undefined => {
     for (
@@ -1670,6 +1700,7 @@ export function join(
     elements: elements.filter((_, i) => !duplicates.has(i)),
     visibleText,
     ...(keyboardFrame ? { keyboardFrame, uncoveredText, uncoveredLabelText } : {}),
+    ...(keyboardDrawnTop !== undefined ? { keyboardDrawnTop } : {}),
     ...(keylessKeyboard ? { keylessKeyboard: true as const } : {}),
     paintedText,
     ...(labelText.length ? { labelText } : {}),

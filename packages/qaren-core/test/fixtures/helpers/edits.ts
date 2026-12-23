@@ -52,7 +52,7 @@ export const DECLARED_EDITS: EditList = {
     { name: 'hostKind' },
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 111;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 112;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -99,6 +99,34 @@ export const DECLARED_EDITS: EditList = {
     {
       from: '      var iOut = { interactive: salient, totalNodes: iScanned, rootsSeeded: iRoots.length };\n',
       to: "      if (privateCapture) {\n        for (var ei = 0; ei < salient.length; ei++) {\n          var emptiness = inputEmptiness.get(salient[ei]);\n          var ownHosts = salient[ei].inputHostIndices;\n          if (emptiness && emptiness.proven && !emptiness.contradicted && ownHosts && ownHosts.length === 1 && hostTextEmpty[ownHosts[0]] === true) salient[ei].empty = true;\n          if (salient[ei].role === 'textinput' && provenOwnLabel(salient[ei])) salient[ei].labelOwn = true;\n        }\n      }\n      var iOut = { interactive: salient, totalNodes: iScanned, rootsSeeded: iRoots.length };\n",
+      count: 1,
+    },
+    // Version 112: a host whose position is static, or that keeps its views in a layer of its own, says so.
+    {
+      from: '    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown };\n',
+      to:
+        '    var positionStatic = false;\n' +
+        '    var ownLayer = false;\n' +
+        "    try { positionStatic = qaStyleFact(qaData(props, 'style', true), 'position', 0) === 'static'; } catch (_) {}\n" +
+        '    try {\n' +
+        "      ownLayer = qaData(props, 'collapsable', true) === false;\n" +
+        "      var opacity = qaStyleFact(qaData(props, 'style', true), 'opacity', 0);\n" +
+        "      if (typeof opacity === 'number' && opacity < 1) ownLayer = true;\n" +
+        '      // React Native never draws a view with display contents, so nothing makes it a layer.\n' +
+        "      if (qaStyleFact(qaData(props, 'style', true), 'display', 0) === 'contents') {\n" +
+        '        zIndex = null;\n' +
+        '        ownLayer = false;\n' +
+        '      }\n' +
+        '    } catch (_) { ownLayer = false; }\n' +
+        '    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown, positionStatic: positionStatic, ownLayer: ownLayer };\n',
+      count: 1,
+    },
+    {
+      from: '          if (touch.zIndex !== null) host.zIndex = touch.zIndex;\n',
+      to:
+        '          if (touch.zIndex !== null) host.zIndex = touch.zIndex;\n' +
+        '          if (touch.positionStatic) host.positionStatic = true;\n' +
+        '          if (touch.ownLayer) host.ownLayer = true;\n',
       count: 1,
     },
   ],

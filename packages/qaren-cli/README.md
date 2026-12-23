@@ -4364,8 +4364,38 @@ do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict
-unsure. An uncovered occurrence still satisfies the wait, and missing geometry
-alone does not prove coverage. An eligible unmet wait can enter
+unsure. The 48 pt margin above an iOS keyboard keeps a finger off its edge and
+covers nothing. So a Wait counts a testID or text centred there as visible, and
+an `Expect field` line a field, when a list of every view shows the keyboard
+drawn below that centre and no other view over it, and React reports no view
+that takes touches and may lie over the element's own view. The line takes that
+extra reading itself, in about half a second: the ones it polls leave out a view
+with no label, testID or value. QaReN finds the element's own view by its
+testID, or else by an equal frame. Where it finds none, or has no evidence from
+React, as in a release build, the element stays covered; only inside an app's
+alert, which React does not draw, does the list decide alone. React Native can
+draw a view with a `zIndex` over everything around the plain views that hold it.
+QaReN takes a view for plain unless it has a `zIndex` of its own,
+`collapsable={false}`, an opacity below 1 or a native type of its own; one with
+`display: 'contents'` is always plain. So where such a view may lie over the
+element, the element stays covered, even if the view lies under it. React Native
+draws a view with `position: 'static'` under its siblings, so any of them that
+takes touches there covers such an element. A view that takes touches there
+covers the element even when it shows nothing: one that is clear, has opacity 0,
+or lies in a view folded to no height. A listed view that takes touches and is
+not over the element lies under it or is its own content, so it is no cover. An
+SVG icon in the element's middle still counts as one, because iOS lists its
+shapes in frames React does not report. A view that lets touches through, or a
+native one that React does not list, can hide the element and the line still
+passes, when that view spans the app's whole area above the keyboard, or when it
+holds the element whole and iOS lists it before the element. iOS lists the
+see-through views React Native apps lay over every screen, and the card around
+an element, the same way, and neither reading tells whether a view is opaque.
+iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
+element centred in that strip stays covered, and so does every element in the
+margin when the capture does not show the strip. Tap, Fill and scroll-until keep
+the whole margin. An uncovered occurrence still satisfies the wait, and missing
+geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
 Quoted and phrase target resolution scrolls up when the target's centre lies at

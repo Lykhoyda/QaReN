@@ -141,6 +141,7 @@ import {
   decideScreen,
   elementSelector,
   centreCovered,
+  everyViewMayShow,
   inKeyboardMarginOnly,
   inferredOverlayCoverage,
   overlayProbeCoverage,
@@ -490,6 +491,7 @@ export interface WalkerDeps {
   captureScreen(options?: {
     observation?: number;
     platformPresence?: boolean;
+    everyView?: boolean;
     typography?: boolean;
     timing?: TimingObserver;
     // A wait's remaining time: the capture rejects with CaptureDeadline once it is spent.
@@ -1520,7 +1522,7 @@ async function walkBlockScoped(
     step?: Exclude<Item, { kind: 'check' }>,
     assertion = false,
     recovery = false,
-    purpose: 'resolve' | 'provenance' | 'modal' = 'resolve',
+    purpose: 'resolve' | 'provenance' | 'modal' | 'every-view' = 'resolve',
     until?: number,
     startPressGuardRead?: () => void,
     droppedReread = false,
@@ -1585,6 +1587,7 @@ async function walkBlockScoped(
                 ...(startPressGuardRead ? { pressGuardRead: true } : {}),
                 ...(platformPresence ? { platformPresence: true } : {}),
                 ...(purpose === 'modal' ? { typography: true } : {}),
+                ...(purpose === 'every-view' ? { everyView: true } : {}),
                 ...(timingObserver ? { timing: timingObserver } : {}),
                 ...(until === undefined ? {} : { budgetMs: Math.max(0, until - readStartedAt) }),
                 ...(droppedReread ? { droppedReread: true } : {}),
@@ -1726,12 +1729,37 @@ async function walkBlockScoped(
     }
   };
   // Keep the run's privacy observation intact; only fixed presence facts cross into the assertion.
-  const readField = async (testID: string, until: number): Promise<FieldView> =>
-    fieldView(
-      (await captureOnce(undefined, false, false, 'resolve', until)).screen,
-      testID,
-      deps.platform,
-    );
+  const readField = async (testID: string, until: number): Promise<FieldView> => {
+    const read = await captureOnce(undefined, false, false, 'resolve', until);
+    const view = fieldView(read.screen, testID, deps.platform);
+    const verdict = fieldPresence(view);
+    if (verdict.verdict !== 'unsure' || verdict.gap !== 'covered') return view;
+    const listed = await everyViewRead({ quoted: testID, phrase: testID }, read, until);
+    const shown = listed && fieldView(listed.screen, testID, deps.platform);
+    return shown && fieldPresence(shown).verdict === 'present' ? shown : view;
+  };
+  // One more read that lists every view, for a target an ordinary read cannot show to be uncovered: right above the
+  // iOS keyboard. It answers only when it shows the target; otherwise the ordinary read stands and its polls go on.
+  const everyViewRead = async (
+    target: Target,
+    { screen, overlayHits }: Observation,
+    until: number,
+  ): Promise<Observation | undefined> => {
+    if (screen.everyView || !everyViewMayShow(target, screen, overlayHits)) return undefined;
+    try {
+      // No item: a wait's own capture would read an incomplete list again and again until its deadline.
+      const listed = await captureOnce(undefined, false, false, 'every-view', until);
+      return everyViewMayShow(target, listed.screen) ? listed : undefined;
+    } catch (error) {
+      if (
+        error instanceof CaptureDeadline ||
+        error instanceof NativeSnapshotIncomplete ||
+        (error instanceof ResolutionError && error.code === 'SCREEN_EVIDENCE_INCOMPLETE')
+      )
+        return undefined;
+      throw error;
+    }
+  };
   // The one bounded platform-presence recapture for cover evidence an ordinary capture cannot carry;
   // a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
   const presenceRecapture = async (
@@ -4014,6 +4042,15 @@ async function walkBlockScoped(
               });
             } catch {}
             return { observation, found: true };
+          }
+          const listed =
+            evidence !== 'pass' && item.kind === 'wait'
+              ? await everyViewRead(target, observation, deadline)
+              : undefined;
+          if (listed) {
+            observation = listed;
+            decision = undefined;
+            continue;
           }
           const scrollEvidence =
             item.kind === 'scroll'
