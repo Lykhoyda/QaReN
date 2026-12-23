@@ -4619,6 +4619,8 @@ It never reports these as cut, so judge them in the step screenshot:
   `…and all of your other policies` (`not-a-cut`);
 - a cut whose `Text` block has room for another line under the ellipsis and something
   drawn in that room, such as a photo behind the text (`not-a-cut`);
+- a cut one-line text with a menu button's dots within about 6 pt of its edge, when the
+  reader returns those dots after the ellipsis (`not-a-cut`);
 - text whose own `Text` block React measures at zero size, or any text on a screen whose
   text takes React 1,000 ms or more to measure (`no-text-facts`).
 
