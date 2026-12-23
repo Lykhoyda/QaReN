@@ -18839,11 +18839,11 @@ fn recorded_ios_check(
 }
 
 // Source: the published iOS video of a passing walk ends on the final screen, or on the final step's own picture.
-// 127 and 5 are the readings of a kept run that lost its last change and of a complete one.
+// 109 and 5 are the readings of a kept run that lost its last change and of a complete one.
 #[test]
 fn a_recorded_ios_check_closes_the_clip_with_the_last_picture_only_when_the_recording_lost_it() {
     for (reading, note) in [
-        (127, Some("the last recorded frame was not proven to show line 2's screen; the clip closes with 1 s of that line's picture")),
+        (109, Some("the last recorded frame was not proven to show line 2's screen; the clip closes with 1 s of that line's picture")),
         (5, None),
     ] {
         let (repo, app) = app_repo();

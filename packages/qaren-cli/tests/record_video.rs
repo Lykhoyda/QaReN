@@ -399,62 +399,104 @@ fn a_last_frame_with_a_short_display_time_stays_in_the_video() {
     }
 }
 
+type Filled = ((usize, usize), (usize, usize), [u8; 3]);
+
+fn white_screen_with(filled: &[Filled], image: &std::path::Path) {
+    const WIDTH: usize = 1206;
+    const HEIGHT: usize = 2622;
+    let mut pixels = vec![255u8; WIDTH * HEIGHT * 3];
+    for ((x, y), (width, height), colour) in filled {
+        for row in *y..y + height {
+            for pixel in pixels[(row * WIDTH + x) * 3..][..width * 3].chunks_exact_mut(3) {
+                pixel.copy_from_slice(colour);
+            }
+        }
+    }
+    let mut bytes = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
+    bytes.extend(pixels);
+    std::fs::write(image, bytes).unwrap();
+}
+
 // Source: the published iOS video of a passing walk ends on the final screen, or on the final step's own
-// picture. Sizes and places are those of an iPhone 17 screen: its Dynamic Island, which only the video draws,
-// and one line of text that changed last.
+// picture. Sizes, places and colours are those of the Test App's settings on an iPhone 17: the Dynamic
+// Island, which only the video draws, solid accent colours, and one line of text that changed last.
 #[test]
 #[ignore = "requires ffmpeg and ffprobe on PATH"]
 fn a_clip_that_ends_on_another_screen_closes_with_the_last_picture() {
-    const ISLAND: &str = "drawbox=x=414:y=42:w=378:h=111:color=black:t=fill";
-    const OLD_LINE: &str = "drawbox=x=250:y=1440:w=300:h=45:color=black:t=fill";
-    const NEW_LINE: &str = "drawbox=x=250:y=1440:w=210:h=45:color=black:t=fill";
-    for (name, picture, closes) in [
+    const BLACK: [u8; 3] = [0; 3];
+    const ISLAND: Filled = ((414, 42), (378, 111), BLACK);
+    const OLD_LINE: Filled = ((250, 1440), (300, 45), BLACK);
+    const NEW_LINE: Filled = ((250, 1440), (210, 45), BLACK);
+    const GREEN: Filled = ((180, 1765), (110, 110), [34, 197, 94]);
+    const PURPLE: Filled = ((320, 1765), (110, 110), [168, 85, 247]);
+    const RED: Filled = ((460, 1765), (110, 110), [239, 68, 68]);
+    const WHOLE: Filled = ((0, 0), (1206, 2622), [34, 197, 94]);
+    for (name, pictured, rotation, closes) in [
         (
             "same screen",
-            format!("color=white:s=1206x2622,{OLD_LINE}"),
+            &[OLD_LINE, GREEN, PURPLE, RED][..],
+            "null",
             false,
         ),
         (
             "changed line",
-            format!("color=white:s=1206x2622,{NEW_LINE}"),
+            &[NEW_LINE, GREEN, PURPLE, RED][..],
+            "null",
             true,
         ),
-        ("turned device", "color=green:s=2622x1206".to_string(), true),
+        ("turned device", &[WHOLE][..], "transpose", true),
     ] {
         let dir = common::temp_repo();
         std::fs::create_dir_all(dir.join("media")).unwrap();
         std::fs::create_dir_all(dir.join("screenshots")).unwrap();
         let clip = record::published_video_path(&dir);
         let shot = dir.join("screenshots/01-line7.png");
-        common::checked_stdout(
-            std::process::Command::new("ffmpeg")
-                .args(["-v", "error", "-f", "lavfi", "-i"])
-                .arg(format!(
-                    "color=white:s=1206x2622:r=30:d=1,{OLD_LINE},{ISLAND}"
-                ))
-                .args([
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-pix_fmt",
-                    "yuv420p",
-                ])
-                .arg(&clip),
-            &clip,
-        );
+        let image = dir.join("screen.ppm");
+        white_screen_with(&[ISLAND, OLD_LINE, GREEN, PURPLE, RED], &image);
+        // The simulator records in BT.709, while a screenshot is plain RGB.
         common::checked_stdout(
             std::process::Command::new("ffmpeg")
                 .args([
                     "-v",
                     "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    &picture,
-                    "-frames:v",
+                    "-loop",
                     "1",
+                    "-framerate",
+                    "30",
+                    "-t",
+                    "1",
+                    "-i",
                 ])
+                .arg(&image)
+                .args([
+                    "-vf",
+                    "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                ])
+                .args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-colorspace",
+                    "bt709",
+                ])
+                .args([
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_range",
+                    "tv",
+                ])
+                .arg(&clip),
+            &clip,
+        );
+        white_screen_with(pictured, &image);
+        common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&image)
+                .args(["-vf", rotation])
                 .arg(&shot),
             &shot,
         );

@@ -4,14 +4,15 @@ use crate::core::Ledger;
 use crate::exec::{CmdSpec, Runner};
 use std::path::Path;
 
-// Mean brightness difference of the most different block. Ten kept iOS runs read 4 or 5 when the video
-// ended on the last picture's screen, 27 for a blinking text cursor and 127 for one changed line of text.
+// Mean brightness difference of the most different block. Ten kept iOS runs read 2 to 5 when the video
+// ended on the last picture's screen, 24 for a blinking text cursor and 109 for one changed line of text.
 const SAME_SCREEN: f64 = 12.0;
 
-// Brightness only, because the simulator's video and its screenshots differ in colour. The middle of the top
-// edge is left out, because the video draws the Dynamic Island there and a screenshot does not.
-const COMPARED: &str =
-    "scale=480:960:flags=area,format=gray,drawbox=x=iw/3:y=0:w=iw/3:h=ih/14:color=black:t=fill";
+// Brightness only, because the simulator's video and its screenshots differ in colour. Both sides name one
+// colour matrix, because older ffmpeg versions otherwise give the same solid colour two brightness values:
+// with 4.4, those ten runs' complete videos read 18 or 19. The middle of the top edge is left out, because the
+// video draws the Dynamic Island there and a screenshot does not.
+const COMPARED: &str = "scale=480:960:flags=area:out_color_matrix=bt709:out_range=tv,format=yuv420p,drawbox=x=iw/3:y=0:w=iw/3:h=ih/14:color=black:t=fill";
 
 /// Closes the published copy with the last plan line's own picture unless the copy already ends on that
 /// screen: the simulator's recorder drops frames on a busy computer, and the copy ends slightly before the

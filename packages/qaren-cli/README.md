@@ -2090,8 +2090,10 @@ The receipt's `outcomes` gains these keys:
   frames on a busy computer. The copy then closes with one second of that line's
   own screenshot, and this line names the plan line, or says that QaReN could not
   add the picture. The two pictures are compared by brightness; the Dynamic Island
-  is left out, because only the video shows it. A line whose screenshot was
-  withheld is never compared, and no earlier line's screenshot is used instead.
+  is left out, because only the video shows it. A line without a kept screenshot,
+  because it was withheld or never taken, is not compared, and no earlier line's
+  screenshot is used instead; so a receipt without `video_end_picture` does not
+  prove how the copy ends.
 - `video_frame_not_held`: the recording ended before the trimmed copy's start and
   a login replay came first. The status is then `unavailable`, because the last
   recorded frame can still show the login screen.
