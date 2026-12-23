@@ -52,7 +52,7 @@ All required adapter fields are now wired and covered hermetically, including th
 
 ```sh
 corepack yarn build:core
-node --test packages/qaren-core/test/unit/qa/calibration-*.test.ts packages/qaren-core/test/unit/runners/calibration-adapters.test.ts
+node --test --import=./packages/qaren-core/test/helpers/private-home.ts packages/qaren-core/test/unit/qa/calibration-*.test.ts packages/qaren-core/test/unit/runners/calibration-adapters.test.ts
 ```
 
 The pipeline regression walks the fixed plan using real capture, Jev and native adapters against in-memory transport responses, then parses the production logger's emitted records and exercises the offline analyzer CLI with temporary receipt files. It also removes/truncates actual records to prove fail-closed behavior. Synthetic analyzer fixtures and temporary test receipts are not live campaign evidence.

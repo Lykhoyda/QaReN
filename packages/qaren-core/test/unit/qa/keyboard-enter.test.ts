@@ -318,7 +318,7 @@ test('stock private preflight exits 4 with the typed refusal and no prepared pla
     const child = spawnSync(process.execPath, [fileURLToPath(walkUrl), '--preflight-stdin'], {
       input: `${JSON.stringify(planPreflight('1. Go back\n2. Keyboard Done', platform))}\n`,
       encoding: 'utf8',
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, QAREN_HOME: process.env.QAREN_HOME },
     });
     assert.equal(child.status, 4, child.stderr);
     const value = JSON.parse(child.stdout);
@@ -433,7 +433,7 @@ test('stock private preflight exits 4 for an iOS Hide plan and passes the Androi
     const child = spawnSync(process.execPath, [fileURLToPath(walkUrl), '--preflight-stdin'], {
       input: `${JSON.stringify(planPreflight('1. Tap "Name"\n2. Hide the keyboard', platform))}\n`,
       encoding: 'utf8',
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, QAREN_HOME: process.env.QAREN_HOME },
     });
     const value = JSON.parse(child.stdout);
     if (platform === 'ios') {

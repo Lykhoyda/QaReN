@@ -166,7 +166,7 @@ test('the stock plan preflight refuses a fault plan on Android or an installed a
     const child = spawnSync(process.execPath, [walk, '--preflight-stdin'], {
       input: `${JSON.stringify({ v: 1, phase: 'plan-preflight', plan, platform, appId: 'com.example', inputProtocol: 1, inputs: {}, ...extra })}\n`,
       encoding: 'utf8',
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, QAREN_HOME: process.env.QAREN_HOME },
     });
     const value = JSON.parse(child.stdout);
     if (code) {
