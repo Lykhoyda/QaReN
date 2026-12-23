@@ -4366,15 +4366,23 @@ the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict
 unsure. The 48 pt margin above an iOS keyboard keeps a finger off its edge and
 covers nothing. So a Wait counts a testID or text centred there as visible, and
-an `Expect field` line a field, when the capture shows the keyboard drawn below
-that centre and no smaller view, such as a bar or a button, over it. A view
-over the app's whole area above the keyboard does not count as a cover there,
-because a capture cannot tell whether it is opaque. iOS draws the keyboard from
-up to about 17 pt above the frame XCUI reports; an element centred in that
-strip stays covered, and so does every element in the margin when the capture
-does not show the strip. Tap, Fill and scroll-until keep the whole margin. An
-uncovered occurrence still satisfies the wait, and missing geometry alone does
-not prove coverage. An eligible unmet wait can enter
+an `Expect field` line a field, when a list of every view shows the keyboard
+drawn below that centre and no other view over it. The line takes that extra
+reading itself, in about half a second: the ones it polls leave out a view with
+no label, testID or value. Three limits apply there. iOS lists an element's own
+content as it lists a view drawn over it, so a button, field, icon or picture in
+the element's middle counts as a cover unless the list holds it under the
+element. A cover at least as large as the element that iOS lists before it looks
+like the card around the element, so the element passes. A view over the app's
+whole area above the keyboard counts as a cover when React reports that it takes
+the touch at that centre; one that lets touches through does not, because React
+Native apps lay see-through views of that size over every screen. Without
+React's evidence, as in a release build, such a view always counts as a cover.
+iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
+element centred in that strip stays covered, and so does every element in the
+margin when the capture does not show the strip. Tap, Fill and scroll-until keep
+the whole margin. An uncovered occurrence still satisfies the wait, and missing
+geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
 Quoted and phrase target resolution scrolls up when the target's centre lies at

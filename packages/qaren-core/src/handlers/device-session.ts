@@ -99,6 +99,8 @@ interface SnapshotArgs {
   iosPhysical?: IosPhysicalTarget;
   platformPresence?: boolean;
   presenceBudgetMs?: number;
+  /** iOS: list every view, also one with no label, testID or value. */
+  everyView?: boolean;
 }
 
 /**
@@ -868,6 +870,7 @@ export function createDeviceSnapshotHandler(
       args.qaReadOnly,
       args.presenceBudgetMs,
       args.qaTiming,
+      args.everyView,
     );
     const nodes = parseSnapshotNodes(result);
 
@@ -925,6 +928,7 @@ export function createDeviceSnapshotHandler(
               args.qaReadOnly,
               args.presenceBudgetMs,
               args.qaTiming,
+              args.everyView,
             ),
           parseNodes: parseSnapshotNodes,
           reacquire:
@@ -1056,11 +1060,15 @@ async function rawSnapshot(
   qaReadOnly?: boolean,
   presenceBudgetMs?: number,
   qaTiming?: TimingContext,
+  everyView?: boolean,
 ): Promise<ToolResult> {
+  const platform = getActiveSession()?.platform;
   return runNative(
-    platformPresence === true && presencePlatform(getActiveSession()?.platform)
+    platformPresence === true && presencePlatform(platform)
       ? ['snapshot', '--platform-presence']
-      : ['snapshot', '-i'],
+      : everyView === true && platform === 'ios'
+        ? ['snapshot', '--raw']
+        : ['snapshot', '-i'],
     { qaContext, qaReadOnly, presenceBudgetMs, qaTiming },
   );
 }

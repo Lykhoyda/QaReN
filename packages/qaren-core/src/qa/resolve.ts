@@ -14,6 +14,7 @@ import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
 import { hostPath } from './host-association.js';
+import { reactHitTest } from './react-hit-test.js';
 import {
   type Element,
   type Screen,
@@ -1106,47 +1107,62 @@ export function probeIdentifiable(element: Element, screen: Screen): boolean {
 }
 
 // The drag margin above the iOS keyboard keeps a finger off its edge; it hides nothing. So a Wait counts an element
-// centred there as seen when the capture shows the keyboard drawn below that centre and no other view over it, not
-// even a narrow or same-window view, which clearanceBand skips.
+// centred there as seen when a reading of every view shows the keyboard drawn below that centre and no other view over
+// it, not even a narrow or same-window view, which clearanceBand skips.
 function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const drawnTop = screen.keyboardDrawnTop;
   const frame = elementFrame(element);
   const app = applicationFrame(screen);
-  if (drawnTop === undefined || !frame || !app || !inKeyboardMarginOnly(element, screen))
+  if (
+    !screen.everyView ||
+    drawnTop === undefined ||
+    !frame ||
+    !app ||
+    !inKeyboardMarginOnly(element, screen)
+  )
     return false;
   const x = frame.x + frame.width / 2;
   const y = frame.y + frame.height / 2;
   if (y >= drawnTop) return false;
   // The app's, not the element's own clip: a bar can cover a short list whole.
   const open = { ...app, height: drawnTop - app.y };
-  const windowOf = (e: Element) => (isWindow(e) ? e : ancestorsOf(e).find(isWindow));
-  const window = windowOf(element);
-  const index = screen.elements.indexOf(element);
-  const content = ownContent(element, frame, screen.elements.slice(index + 1));
   const inAlert = insideAlert(element);
+  const letsThrough = screen.everyView === 'assumed' || reactLetsThrough(screen, open, x, y);
+  const listedAt = screen.elements.indexOf(element);
   return !screen.elements.some((other, i) => {
-    // A Wait's short reading lists the keyboard's windows first, so another window counts in any order.
-    if (i <= index && windowOf(other) === window) return false;
-    if (other.kind === 'text' || other.offscreen || content.has(other)) return false;
+    // Only a row listed under the element is proven its own content: iOS can list a field inside it and a view drawn
+    // over it the same way, both beside it and inside its frame.
+    if (
+      other === element ||
+      other.kind === 'text' ||
+      other.offscreen ||
+      ancestorsOf(other).includes(element) ||
+      ancestorsOf(element).includes(other)
+    )
+      return false;
     if (inAlert && behindAppAlert(other, screen)) return false;
     const rect = elementFrame(other);
     if (!rect || !pointInside(x, y, rect)) return false;
-    // A view over the whole open area says nothing: a capture does not tell an opaque one from the transparent
-    // hosts iOS lists above every screen.
-    return !holds(rect, open) && !inScrollIndicator(other);
+    if (holds(rect, open)) return !letsThrough;
+    // iOS lists the views of a list side by side in reading order, not in drawing order, so an earlier one can lie over
+    // the element too. One that holds the element whole is taken for the card around it, a cover that large included.
+    if (i < listedAt && holds(rect, frame)) return false;
+    return !inScrollIndicator(other);
   });
 }
 
-// The rows after an element that are its own content. A capture lists them right after it, but may list them beside
-// it instead of under it; those stay inside its frame. The first row that does neither ends them.
-function ownContent(element: Element, frame: Rect, after: Element[]): Set<Element> {
-  const [parent] = ancestorsOf(element);
-  const end = after.findIndex((other) => {
-    const rect = elementFrame(other);
-    const lineage = ancestorsOf(other);
-    return !lineage.includes(element) && !(rect && holds(frame, rect) && lineage.includes(parent));
-  });
-  return new Set(end < 0 ? after : after.slice(0, end));
+// Whether no view over the whole open area takes the touch at a point. iOS lists see-through hosts of that size above
+// every React Native screen, and lists a backdrop over the screen the same way; only React knows which of them take
+// touches. Without its evidence the answer is no.
+function reactLetsThrough(screen: Screen, open: Rect, x: number, y: number): boolean {
+  const evidence = screen.reactHostEvidence;
+  const typography = evidence?.typography;
+  if (!evidence?.complete || !typography?.complete) return false;
+  // On iOS a React frame is its native frame without the window's origin.
+  const native = (rect: Rect) => ({ ...rect, x: rect.x + open.x, y: rect.y + open.y });
+  const hit = reactHitTest(evidence, native, true, true)(x, y);
+  const rect = typeof hit === 'number' ? typography.nodes[hit].rect : undefined;
+  return !!rect && !holds(native(rect), open);
 }
 
 // iOS lists a scroll view's two indicators as see-through strips 30 pt thick directly under it, each holding a 3 pt
@@ -2538,6 +2554,20 @@ export function wrapperPresence(
 ): Element | undefined {
   const wrapper = wrapperIdentity(target, screen);
   return wrapper && idSeen(wrapper.testID, screen, hits) ? wrapper : undefined;
+}
+
+// Whether a reading of every view could count a Wait's target as seen where this ordinary one does not: right above the
+// iOS keyboard, with none of the views listed here over it.
+export function everyViewMayShow(target: Target, screen: Screen, hits?: OverlayHits): boolean {
+  if (screen.keyboardDrawnTop === undefined) return false;
+  const listed = { ...screen, everyView: screen.everyView ?? ('assumed' as const) };
+  try {
+    return targetVisible(target, listed, hits) || !!wrapperPresence(target, listed, hits);
+  } catch (error) {
+    // A stored target that no single element here matches: another kind of reading would not change that.
+    if (error instanceof ResolutionError) return false;
+    throw error;
+  }
 }
 
 const CONTROL_KINDS: ReadonlySet<Element['kind']> = new Set(['input', 'button', 'switch', 'link']);

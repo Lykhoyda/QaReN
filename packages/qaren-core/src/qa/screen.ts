@@ -121,6 +121,9 @@ export interface Screen {
   keyboardFrame?: NonNullable<NativeNode['rect']>;
   // iOS draws the keyboard from higher up than keyboardFrame reports; absent when the capture does not show where.
   keyboardDrawnTop?: number;
+  // `read`: the read listed every view. An ordinary iOS read leaves out a view with no label, testID or value, so it
+  // never shows that nothing lies over an element. `assumed` asks of an ordinary read what such a read could show.
+  everyView?: 'read' | 'assumed';
   // A captured keyboard without its keys (Android's synthetic node); its presence alone is the visible change.
   keylessKeyboard?: true;
   // Literal text and merged labels not painted under the keyboard; present only when one is captured.

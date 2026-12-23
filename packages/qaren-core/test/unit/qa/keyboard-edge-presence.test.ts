@@ -3,99 +3,175 @@ import '../../helpers/private-tmp.ts';
 // above the keyboard, as "has its centre covered (overlay)"; what the keyboard or the app hides must keep failing.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fieldPresence } from '../../../dist/qa/field-presence.js';
-import {
-  centreCovered,
-  fieldView,
-  scrollUntilEvidence,
-  targetEvidence,
-} from '../../../dist/qa/resolve.js';
-import type { Screen } from '../../../dist/qa/screen.js';
-import { noteScreen, READINGS, type NoteScreen } from './keyboard-edge-fixtures.ts';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { centreCovered, scrollUntilEvidence, targetVisible } from '../../../dist/qa/resolve.js';
+import { runPlan } from '../../../dist/qa/walker.js';
+import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import { noteScreen, RECORDED, type NoteScreen } from './keyboard-edge-fixtures.ts';
 
-const waits = (quoted: string, screen: Screen) =>
-  targetEvidence({ quoted, phrase: quoted }, screen) === 'pass';
-// What an Expect field line reads for the same testID.
-const field = (testID: string, screen: Screen) => fieldPresence(fieldView(screen, testID, 'ios'));
+// Runs one plan line on a screen that stays as it is, and lists the readings the line took.
+async function check(line: string, shape: NoteScreen = {}, truncated = false) {
+  const { deps } = walker(
+    [],
+    scriptedJudge(() => assert.fail('a quoted line is model-free')),
+  );
+  const readings: string[] = [];
+  deps.platform = 'ios';
+  deps.captureScreen = async (options) => {
+    assert.ok(!options?.platformPresence, 'a slow reading would outlast the line');
+    const everyView = options?.everyView === true;
+    readings.push(everyView ? 'every view' : 'short');
+    await deps.sleep(100);
+    return noteScreen(everyView, shape, everyView && truncated);
+  };
+  const result = await runPlan(parsePlan(`1. ${line}`).blocks!, deps);
+  return { verdict: result.verdict, seen: result.failure?.seen ?? '', readings };
+}
+const wait = (quoted: string, shape?: NoteScreen) => check(`Wait for "${quoted}" to appear`, shape);
+const field = (testID: string, shape?: NoteScreen) =>
+  check(`Expect field "${testID}" on screen`, shape);
 
-for (const [reading, rows] of Object.entries(READINGS)) {
-  const shown: [string, NoteScreen][] = [
-    ['in its list', {}],
-    ['on a screen without a list', { unlisted: true }],
-    ['with a button of its own at its centre', { inRow: [[180, 536, 42, 26]] }],
-    ['in a list that ends at the keyboard', { listBottom: 566 }],
-    ['in a sideways list one row high', { rowList: true }],
-  ];
-  for (const [where, shape] of shown)
-    test(`a Wait passes on a note shown whole above the keyboard ${where} (${reading} reading)`, () => {
-      const screen = noteScreen(rows, shape);
-      assert.equal(waits('profile-note-0', screen), true);
-    });
-
-  test(`a Wait passes on the note's text above the keyboard (${reading} reading)`, () => {
-    assert.equal(waits('Ready for the demo', noteScreen(rows)), true);
+const shown: [string, NoteScreen][] = [
+  ['in its list', {}],
+  ['on a screen without a list', { unlisted: true }],
+  ['in a list that ends at the keyboard', { listBottom: 566 }],
+  ['in a sideways list one row high', { rowList: true }],
+];
+for (const [where, shape] of shown)
+  test(`a Wait passes on a note shown whole above the keyboard ${where}`, async () => {
+    const { verdict, seen, readings } = await wait('profile-note-0', shape);
+    assert.equal(verdict, 'PASS', seen);
+    assert.deepEqual(readings, ['short', 'every view']);
   });
 
-  test(`a Wait and an Expect field pass on a button under the list's scroll indicator (${reading} reading)`, () => {
-    // Centred at x 397.5, under both the strip and the thumb inside it.
-    const screen = noteScreen(rows, { inRow: [[389, 536, 17, 26]] });
-    assert.equal(waits('in-row-0', screen), true);
-    assert.deepEqual(field('in-row-0', screen), { verdict: 'present' });
+// Thirteen states of the note recorded on the simulator, and what a Wait on it and on its text answers.
+const recorded: [keyof typeof RECORDED, 'PASS' | 'FAIL', ('PASS' | 'FAIL')?][] = [
+  ['only its text', 'PASS', 'PASS'],
+  ['a word of its own with a testID', 'PASS', 'PASS'],
+  ['a plain bar over its middle', 'FAIL', 'FAIL'],
+  ['a bar with a testID over its middle', 'FAIL', 'FAIL'],
+  ['a picture over its middle', 'FAIL', 'FAIL'],
+  ['a button over its middle', 'FAIL', 'FAIL'],
+  // Known limit: iOS lists a view of the note's own as it lists one drawn over it, so the note counts as covered.
+  ['an icon of its own with a testID', 'FAIL', 'PASS'],
+  ['an icon of its own', 'FAIL', 'PASS'],
+  ['a picture of its own', 'FAIL', 'PASS'],
+  ['a button of its own', 'FAIL', 'PASS'],
+  ['a field of its own', 'FAIL'],
+  ['a field of its own with a testID', 'FAIL'],
+  // Known limit: iOS lists this cover before the text it hides, just as it lists the card around a text, so the text
+  // passes though nobody sees it. An ordinary Wait elsewhere on the screen passes it too.
+  ['a view over the whole of it', 'FAIL', 'PASS'],
+];
+for (const [state, note, text] of recorded)
+  test(`a Wait on a note recorded with ${state}: ${note}${text ? `, on its text: ${text}` : ''}`, async () => {
+    assert.equal((await wait('profile-note-0', { state })).verdict, note);
+    if (text) assert.equal((await wait('Ready for the demo', { state })).verdict, text);
   });
 
-  test(`a Wait and an Expect field fail on a button behind an app bar above the keyboard (${reading} reading)`, () => {
-    const screen = noteScreen(rows, { inRow: [[358, 536, 26, 26]], over: [[0, 536, 402, 24]] });
-    assert.equal(waits('in-row-0', screen), false);
-    assert.deepEqual(field('in-row-0', screen), { verdict: 'unsure', gap: 'covered' });
-  });
+test('a Wait passes on what stands in the middle of the note, the views under it included', async () => {
+  for (const [quoted, state] of [
+    ['phosphor-react-native-heart-fill', 'an icon of its own'],
+    ['own-input', 'a field of its own with a testID'],
+    ['own-picture', 'a picture of its own'],
+    ['own-button', 'a button of its own'],
+  ] as const) {
+    const { verdict, seen } = await wait(quoted, { state });
+    assert.equal(verdict, 'PASS', `${quoted}: ${seen}`);
+  }
+});
 
-  test(`a Wait passes on an alert's button above the keyboard, over the app's own bar (${reading} reading)`, () => {
-    const screen = noteScreen(rows, {
-      alertButton: [57, 514, 288, 48],
-      over: [[0, 520, 402, 40]],
-    });
-    assert.equal(waits('OK', screen), true);
-  });
+test("a Wait and an Expect field pass on a button under the list's scroll indicator", async () => {
+  // Centred at x 397.5, under both the strip and the thumb inside it.
+  const shape: NoteScreen = { inRow: [[389, 536, 17, 26]] };
+  for (const line of [wait, field]) {
+    const { verdict, seen } = await line('in-row-0', shape);
+    assert.equal(verdict, 'PASS', seen);
+  }
+});
 
-  test(`a Wait keeps failing on an alert's button behind the drawn top of the keyboard (${reading} reading)`, () => {
-    // Centre at y 574, as for the note below.
-    const screen = noteScreen(rows, { alertButton: [57, 550, 288, 48] });
-    assert.equal(waits('OK', screen), false);
-  });
+test('a Wait and an Expect field fail on a button behind an app bar above the keyboard', async () => {
+  const shape: NoteScreen = { inRow: [[358, 536, 26, 26]], over: [[0, 536, 402, 24]] };
+  assert.match((await wait('in-row-0', shape)).seen, /has its centre covered \(overlay\)/);
+  assert.match((await field('in-row-0', shape)).seen, /^FIELD_PRESENCE_UNSURE: covered;/);
+});
 
-  test(`a Tap or a scroll still keeps that note clear of the keyboard's edge (${reading} reading)`, () => {
-    const screen = noteScreen(rows);
+test("a Wait passes on an alert's button above the keyboard, over the app's own bar and backdrop", async () => {
+  const { verdict, seen } = await wait('OK', {
+    alertButton: [57, 514, 288, 48],
+    over: [[0, 520, 402, 40]],
+    backdrop: true,
+  });
+  assert.equal(verdict, 'PASS', seen);
+});
+
+test("a Wait keeps failing on an alert's button behind the drawn top of the keyboard", async () => {
+  // Centre at y 574, as for the note below.
+  assert.equal((await wait('OK', { alertButton: [57, 550, 288, 48] })).verdict, 'FAIL');
+});
+
+test("a Tap or a scroll still keeps that note clear of the keyboard's edge", async () => {
+  for (const shape of [{}, { unlisted: true }]) {
+    const screen = await noteScreen(true, shape);
     const note = screen.elements.find((e) => e.testID === 'profile-note-0')!;
     assert.equal(centreCovered(note, screen), true);
     for (const quoted of ['profile-note-0', 'Ready for the demo'])
       assert.notEqual(scrollUntilEvidence({ quoted, phrase: quoted }, screen), 'pass');
+  }
+});
+
+const hidden: [string, NoteScreen][] = [
+  // Centre at y 574, under the keyboard's drawn background but above its Keyboard element.
+  ['behind the drawn top of the keyboard', { noteY: 555 }],
+  ['behind a taller keyboard, in a list that starts there', { drawnTop: 520, listTop: 525 }],
+  ['behind the keys', { noteY: 600 }],
+  ['behind an app bar resting on the keyboard', { over: [[0, 536, 402, 30]] }],
+  ['behind an app bar floating above the keyboard', { over: [[0, 536, 402, 24]] }],
+  ['behind a small app button', { over: [[180, 536, 42, 26]] }],
+  ['behind an app bar, with no list around it', { unlisted: true, over: [[0, 520, 402, 46]] }],
+  ['behind an app bar over its whole one-row list', { rowList: true, over: [[0, 520, 402, 46]] }],
+  [
+    'behind an app bar over its whole short list',
+    { listTop: 525, listBottom: 566, over: [[0, 520, 402, 46]] },
+  ],
+  ['behind a small button, with no list', { unlisted: true, over: [[180, 536, 42, 26]] }],
+  ['behind a thin bar, with no list', { unlisted: true, over: [[16, 536, 370, 24]] }],
+  ['behind a small button floating over its list', { floating: [180, 536, 42, 26] }],
+  ['behind an unnamed bar iOS lists before it', { earlyBar: [0, 520, 402, 30] }],
+  ['behind a toolbar docked to the keyboard', { docked: [[0, 536, 402, 30]] }],
+  ['behind a backdrop over the whole screen', { backdrop: true }],
+  ['where React does not tell a backdrop from its see-through layers', { noReact: true }],
+  ['above a keyboard whose drawn top the capture lacks', { bareKeyboard: true }],
+];
+for (const [where, shape] of hidden)
+  test(`a Wait keeps failing on a note ${where}`, async () => {
+    assert.equal((await wait('profile-note-0', shape)).verdict, 'FAIL');
+    assert.equal((await wait('Ready for the demo', shape)).verdict, 'FAIL');
   });
 
-  const hidden: [string, NoteScreen][] = [
-    // Centre at y 574, under the keyboard's drawn background but above its Keyboard element.
-    ['behind the drawn top of the keyboard', { noteY: 555 }],
-    ['behind a taller keyboard, in a list that starts there', { drawnTop: 520, listTop: 525 }],
-    ['behind the keys', { noteY: 600 }],
-    ['behind an app bar resting on the keyboard', { over: [[0, 536, 402, 30]] }],
-    ['behind an app bar floating above the keyboard', { over: [[0, 536, 402, 24]] }],
-    ['behind a small app button', { over: [[180, 536, 42, 26]] }],
-    ['behind an app bar, with no list around it', { unlisted: true, over: [[0, 520, 402, 46]] }],
-    ['behind an app bar over its whole one-row list', { rowList: true, over: [[0, 520, 402, 46]] }],
-    [
-      'behind an app bar over its whole short list',
-      { listTop: 525, listBottom: 566, over: [[0, 520, 402, 46]] },
-    ],
-    ['behind a small button, with no list', { unlisted: true, over: [[180, 536, 42, 26]] }],
-    ['behind a thin bar, with no list', { unlisted: true, over: [[16, 536, 370, 24]] }],
-    ['behind a small button floating over its list', { floating: [180, 536, 42, 26] }],
-    ['behind an app bar inside its list', { listBar: [0, 534, 402, 30] }],
-    ['behind a toolbar docked to the keyboard', { docked: [[0, 536, 402, 30]] }],
-    ['above a keyboard whose drawn top the capture lacks', { bareKeyboard: true }],
-  ];
-  for (const [where, shape] of hidden)
-    test(`a Wait keeps failing on a note ${where} (${reading} reading)`, () => {
-      const screen = noteScreen(rows, shape);
-      assert.equal(waits('profile-note-0', screen), false);
-      assert.equal(waits('Ready for the demo', screen), false);
-    });
-}
+test('an ordinary reading never shows the note uncovered, even with what React knows', async () => {
+  const shape: NoteScreen = { state: 'a plain bar over its middle' };
+  const { reactHostEvidence } = await noteScreen(true, shape);
+  const short = { ...(await noteScreen(false, shape)), reactHostEvidence };
+  assert.equal(targetVisible({ quoted: 'profile-note-0', phrase: 'profile-note-0' }, short), false);
+});
+
+test('a Wait keeps failing above the keyboard while the list of every view is cut short', async () => {
+  const { verdict, readings } = await check('Wait for "profile-note-0" to appear', {}, true);
+  assert.equal(verdict, 'FAIL');
+  assert.ok(readings.filter((reading) => reading === 'short').length > 1);
+});
+
+test('a Wait or an Expect field for something clear of the keyboard, or not there, lists no more views', async () => {
+  assert.deepEqual((await wait('profile-notes-save')).readings, ['short']);
+  assert.deepEqual((await field('profile-notes-input')).readings, ['short']);
+  for (const { verdict, readings } of [
+    // The Save view is no field, wherever it stands.
+    await field('profile-notes-save'),
+    await wait('profile-note-9'),
+    await field('profile-note-9'),
+  ]) {
+    assert.equal(verdict, 'FAIL');
+    assert.ok(!readings.includes('every view'));
+  }
+});
