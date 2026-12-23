@@ -4618,9 +4618,15 @@ It never reports these as cut, so judge them in the step screenshot:
 - text whose own `Text` block React measures at zero size, or any text on a screen whose
   text takes React 1,000 ms or more to measure (`no-text-facts`).
 
-Text drawn whole can still look cut when something else draws dots right beside it, such as
-a menu button, and the reader misses the end of the text. If the screenshot shows such a
-text whole, check the part the reader returns.
+Text drawn whole can still look cut in two cases:
+
+- the app's own ellipsis stands at the very start or end of the text and the reader misses
+  the characters beside it, such as `Learn more ℹ️…`;
+- something else draws dots right beside the text, such as a menu button, and the reader
+  misses the end of the text.
+
+If the screenshot shows such a text whole, check the part the failure's suggestion quotes,
+or another part the screen draws in full.
 
 The other causes are fixed words too. The element's place on the screenshot or the
 element itself was not found (`no-scale`, `no-carrier`), more than four elements show the
