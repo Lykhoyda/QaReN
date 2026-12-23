@@ -65,10 +65,7 @@ fn a_check_waits_for_the_lock_service_then_runs_on_a_device_without_a_lock() {
 
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0);
-    assert_eq!(
-        receipt.outcomes["device_lock"],
-        "Android's lock-screen service answered after 8 s"
-    );
+    assert_eq!(receipt.outcomes["lock_service"], "answered after 8 s");
 }
 
 #[test]
@@ -110,6 +107,8 @@ fn a_check_waits_for_the_lock_service_of_android_17() {
 
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0);
+    // Android 17 never tells whether the lock is secure, so the read before the install leaves its own note.
+    assert_eq!(receipt.outcomes["lock_service"], "answered after 2 s");
 }
 
 #[test]

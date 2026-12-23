@@ -872,10 +872,10 @@ with or without one. Android 7 to 16 leave out the service's
 sends nothing and repeats every 2 seconds, for up to 180 seconds. Android corrects
 the values one at a time once the service answers, so a state that would refuse
 `device-locked` does so only after it has read that way for 10 seconds.
-`device_lock` says how long selection waited. A service that has not answered at
-the limit refuses `lock-service-not-ready`, whose next step is to try again. On
-Android 17 a SIM PIN prompt reads like a service that has not answered and gets
-that refusal too.
+The receipt's `lock_service` outcome says how long selection waited. A service
+that has not answered at the limit refuses `lock-service-not-ready`, whose next
+step is to try again. On Android 17 a SIM PIN prompt reads like a service that
+has not answered and gets that refusal too.
 
 A phone run also takes the `usb-<serial>` claim that `prepare`'s `android_usb:`
 route and its handoff take, so the two never drive one phone: a held claim

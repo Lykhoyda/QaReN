@@ -190,8 +190,8 @@ pub(crate) struct Device {
     needs_boot: bool,
     // Wall-clock time the inventory showed the simulator Booted.
     booted_at_ms: Option<u64>,
-    // Set when the selection's lock read could not tell; the run proceeds and says so.
-    lock_note: Option<String>,
+    // The receipt outcome of the selection's lock read: how long it waited, or that it could not tell.
+    lock_note: Option<(String, String)>,
 }
 
 // The stderr notice for a config without a `video` key (dev mode); an explicit policy prints none.
@@ -1215,12 +1215,7 @@ fn run_inner(
         }))
         .chain(adb_server_started.map(adb_server_note))
         .chain(interaction.iter().flat_map(Resolved::outcomes))
-        .chain(
-            device
-                .lock_note
-                .clone()
-                .map(|note| ("device_lock".to_string(), note)),
-        )
+        .chain(device.lock_note.clone())
         .collect(),
         verb: verb(req),
         bundle_requests_at_launch: None,
@@ -4848,10 +4843,12 @@ pub(crate) fn borrow_android(
         needs_boot: false,
         booted_at_ms: None,
         lock_note: match answered_after {
-            Some(seconds) => Some(format!("Android's lock-screen service answered after {seconds} s")),
-            None => lock
-                .unknown()
-                .then(|| format!("unknown at selection ({}); proceeding", lock.describe())),
+            // A key of its own: the lock read before the install writes device_lock again.
+            Some(seconds) => Some(("lock_service".into(), format!("answered after {seconds} s"))),
+            None => lock.unknown().then(|| {
+                let note = format!("unknown at selection ({}); proceeding", lock.describe());
+                ("device_lock".into(), note)
+            }),
         },
     })
 }
