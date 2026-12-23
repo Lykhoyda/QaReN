@@ -1128,11 +1128,13 @@ test('on Android a failed check keeps its own reason when recovery has no presen
   );
 });
 
-test('with presence capture available the incomplete recovery read still refuses', async () => {
+// #1172: only Android skips recovery without presence evidence. A quoted check reads again and keeps its own
+// result (C37 in check-settle.test.ts); a Tap does not.
+test('with presence capture available a failed Tap still refuses on an incomplete recovery read', async () => {
   const f = app(withoutPresence());
   const logs: string[] = [];
   f.deps.note = (line) => logs.push(line);
-  const result = await runPlan(parsePlan('✓ "Settings"').blocks!, f.deps);
+  const result = await runPlan(parsePlan('1. Tap "Settings"').blocks!, f.deps);
   assert.match(result.failure?.seen ?? '', /SCREEN_EVIDENCE_INCOMPLETE: NATIVE_PRESENCE_UNUSABLE/);
   assert.deepEqual(f.actions, []);
   assert.equal(logs.filter((line) => line.startsWith('recovery-skipped=')).length, 0);
