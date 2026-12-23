@@ -1678,7 +1678,12 @@ function hostsUntilDrag(container: Element, screen: Screen): boolean {
     applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
   if (!band || !root) return false;
   const keyboardTop = screen.keyboardVisible !== false ? (screen.keyboardFrame?.y ?? null) : null;
-  const gesture = trimScrollBand(band, root, keyboardTop);
+  // Only Android captures carry a point scale; the drag keeps those edges clear, not the iOS ones.
+  const insets =
+    screen.pointScale === undefined
+      ? undefined
+      : androidVerticalInsets(screen.pointScale, screen.statusBarBottom);
+  const gesture = trimScrollBand(band, root, keyboardTop, insets);
   return !scrollBandTooSmall(gesture) && !!computeScrollFromDirection('down', 0.5, gesture);
 }
 

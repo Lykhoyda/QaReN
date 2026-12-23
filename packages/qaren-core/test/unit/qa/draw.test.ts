@@ -1626,6 +1626,32 @@ test('ink threshold: 0.2% of the crop and at least 48 pixels, on a stable crop',
   assert.equal(blankCrop(crop(0, 9)), false);
 });
 
+// Intent: on Android, strokes stay off the status bar, which the runner's touch guard
+// refuses to cross. A 150 dp pad at the top edge of a Pixel 5 with a 136 px bar (camera cutout).
+for (const [text, strokes] of [
+  ['Sign "Sign here"', 8],
+  ['Draw on "Sign here"', 4],
+] as const)
+  test(`Android: ${text} stays below a status bar over the top of the pad`, async () => {
+    const root: Rect = { x: 0, y: 0, width: 1080, height: 2340 };
+    const nodes: ProjectedNode[] = [
+      { type: 'Application', rect: root, depth: 0 },
+      { type: 'Window', rect: root, depth: 1, parentIndex: 0 },
+      pad({ x: 0, y: 0, width: 1080, height: 413 }),
+    ];
+    const screen = join(
+      nodes.map((n, index) => ({ hittable: true, ...n, index, ref: `@${index}` })),
+      [],
+    );
+    screen.coverage = { native: 'complete', react: 'complete' };
+    Object.assign(screen, { keyboardVisible: false, pointScale: 2.75, statusBarBottom: 136 });
+    const f = fake([screen], { pixels: ink(), text });
+    f.port.platform = 'android';
+    assert.equal((await runDrawLine(f.port)).kind, 'pass');
+    assert.equal(f.sent.length, strokes);
+    for (const { y1, y2 } of f.sent) assert.ok(Math.min(y1, y2) >= 136, `${y1} -> ${y2}`);
+  });
+
 test('Android draws each stroke as one runner drag between rounded pixel points', () => {
   assert.deepEqual(drawCliArgs({ x1: 10.4, y1: 20.6, x2: 300, y2: 40.5 }), [
     'scroll',

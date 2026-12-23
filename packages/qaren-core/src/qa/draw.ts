@@ -8,6 +8,7 @@ import {
   segmentCrosses,
   strokePlan,
 } from '../domain/stroke-path.js';
+import { androidVerticalInsets } from '../domain/scroll-gesture.js';
 import type { Target } from './plan.js';
 import { KEYBOARD_EDGE_INSET, bindSurface, describeCandidate, surfaceLabels } from './resolve.js';
 import {
@@ -151,11 +152,9 @@ const CROP_GAP_MS = 250;
 const SETTLE_TRIES = 2;
 // Controls are kept this far from any stroke, in points.
 const BLOCKER_PADDING = 8;
-// System gesture areas, in points: the iOS home indicator band, and Android's back-gesture edges
-// and navigation band.
+// System gesture areas, in points: the iOS home indicator band, and Android's back-gesture edges.
 const IOS_HOME_INDICATOR = 34;
 const ANDROID_BACK_EDGE = 24;
-const ANDROID_NAV_BAND = 48;
 
 type Rect = NonNullable<ReturnType<typeof elementFrame>>;
 
@@ -256,7 +255,7 @@ export function drawBlockers(
     const bottom = root.y + root.height;
     if (platform === 'android') {
       const edge = ANDROID_BACK_EDGE * scale;
-      const band = ANDROID_NAV_BAND * scale;
+      const { top, bottom: band } = androidVerticalInsets(scale, screen.statusBarBottom);
       blockers.push(
         {
           kind: 'inset',
@@ -272,6 +271,11 @@ export function drawBlockers(
             width: edge,
             height: root.height,
           },
+        },
+        {
+          kind: 'inset',
+          what: gestures,
+          frame: { x: root.x, y: root.y, width: root.width, height: top },
         },
         {
           kind: 'inset',
