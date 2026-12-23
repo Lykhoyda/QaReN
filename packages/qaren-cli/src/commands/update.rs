@@ -26,6 +26,13 @@ use release::ReleasePort;
 pub(crate) const INSTALLER: &str = "scripts/install-qaren-from-source.sh";
 pub(crate) const PLUGIN_MANIFEST: &str = "packages/qaren-plugin/.claude-plugin/plugin.json";
 const PLUGIN_INSTALLER: &str = "packages/qaren-plugin/scripts/ensure-qaren.sh";
+/// The installer's manifest row for the system this binary runs on; ensure-qaren.sh still checks
+/// the host itself (Apple silicon, or x86_64 Linux with glibc 2.35 or newer).
+pub(crate) const HOST_PLATFORM: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    "linux-x64-gnu"
+} else {
+    "darwin-arm64"
+};
 // The installer names a source build with the same command: <release>-dev.<commit>.
 pub(crate) const DEV_COMMIT: [&str; 3] = ["rev-parse", "--short=12", "HEAD"];
 // Build output lines kept for a failure's tail.
@@ -900,8 +907,8 @@ impl Run<'_> {
                 .map_err(|e| format!("cannot read {PLUGIN_INSTALLER}: {e}"))?;
                 let manifest = serde_json::json!({
                     "version": version,
-                    "assets": { "qaren": { "darwin-arm64": {
-                        "name": format!("qaren-{version}-darwin-arm64.tar.gz"),
+                    "assets": { "qaren": { (HOST_PLATFORM): {
+                        "name": format!("qaren-{version}-{HOST_PLATFORM}.tar.gz"),
                         "sha256": sha,
                         "bytes": 1,
                     }}},

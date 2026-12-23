@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Builds a reproducible macOS CLI runtime; copyDarwinNative owns its native-helper inventory.
+// Builds a reproducible CLI runtime for one platform; NATIVE_HELPERS owns each platform's native-helper inventory.
 //
 // Usage:
-//   node scripts/build-qaren-tarball.ts --version <v> --platform darwin-arm64 \
+//   node scripts/build-qaren-tarball.ts --version <v> --platform darwin-arm64|linux-x64-gnu \
 //     (--runner-manifest <runner-manifest.json> --android-runner-zip <zip> | --local-android-runner) \
 //     [--out-dir <dir>]
 //
@@ -11,6 +11,8 @@
 //
 // Prints name=, sha256= and bytes= lines on stdout; build logs go to stderr.
 // Two builds of one commit with the same toolchain produce identical bytes.
+// A linux-x64-gnu archive claims the glibc floor of the system it was linked on; CI builds it in
+// an ubuntu:22.04 container (glibc 2.35).
 
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
@@ -42,8 +44,28 @@ const CLI_DIR = join(ROOT, 'packages', 'qaren-cli');
 
 export const RUST_TARGETS = {
   'darwin-arm64': 'aarch64-apple-darwin',
+  'linux-x64-gnu': 'x86_64-unknown-linux-gnu',
 } as const;
 export type QarenPlatform = keyof typeof RUST_TARGETS;
+
+// Each runtime ships only the helpers its own system runs (qaren-core/src/lifecycle/process-birth.ts).
+export const NATIVE_HELPERS: Record<QarenPlatform, readonly string[]> = {
+  'darwin-arm64': [
+    'darwin-process-birth',
+    'darwin-process-birth.json',
+    'darwin-text-reader',
+    'darwin-text-reader.json',
+  ],
+  'linux-x64-gnu': ['linux-conditional-publication-x64', 'linux-conditional-publication-x64.json'],
+};
+
+// The Apple linker's debug map names std's rlibs by absolute path and LC_UUID is hashed over it,
+// so drop that map: the UUID then no longer depends on where the toolchain is installed.
+// GNU ld takes no such argument; the path remaps alone keep the Linux binary host-independent.
+const LINK_ARGS: Record<QarenPlatform, readonly string[]> = {
+  'darwin-arm64': ['-C', 'link-arg=-Wl,-S'],
+  'linux-x64-gnu': [],
+};
 
 // Every entry the CLI spawns from its runtime directory (packages/qaren-cli/src/core.rs).
 export const SPAWNED_ENTRIES = [
@@ -239,10 +261,7 @@ function buildCli(platform: QarenPlatform, version: string): string {
     `--remap-path-prefix=${cargoHome}=/cargo`,
     `--remap-path-prefix=${targetDir}=/target`,
     ...rustSourceRemap(),
-    // The linker's debug map names std's rlibs by absolute path and LC_UUID is hashed over it,
-    // so drop that map: the UUID then no longer depends on where the toolchain is installed.
-    '-C',
-    'link-arg=-Wl,-S',
+    ...LINK_ARGS[platform],
   ];
   const env = {
     ...process.env,
@@ -302,15 +321,10 @@ function copyTrackedRunnerSources(runtimeDir: string): void {
   }
 }
 
-export function copyDarwinNative(nativeDir: string, runtimeDir: string): void {
+export function copyNative(platform: QarenPlatform, nativeDir: string, runtimeDir: string): void {
   const dest = join(runtimeDir, 'native');
   mkdirSync(dest, { recursive: true });
-  for (const name of [
-    'darwin-process-birth',
-    'darwin-process-birth.json',
-    'darwin-text-reader',
-    'darwin-text-reader.json',
-  ]) {
+  for (const name of NATIVE_HELPERS[platform]) {
     copyFileSync(join(nativeDir, name), join(dest, name));
   }
 }
@@ -328,9 +342,9 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const version = args.version;
   const platform = args.platform as QarenPlatform;
-  if (!version || !VERSION_RE.test(version) || !(platform in RUST_TARGETS)) {
+  if (!version || !VERSION_RE.test(version) || !Object.hasOwn(RUST_TARGETS, platform)) {
     console.error(
-      'usage: build-qaren-tarball.ts --version <v> --platform darwin-arm64 ' +
+      'usage: build-qaren-tarball.ts --version <v> --platform darwin-arm64|linux-x64-gnu ' +
         '(--runner-manifest <path> --android-runner-zip <zip> | --local-android-runner) [--out-dir <dir>]',
     );
     process.exit(2);
@@ -372,7 +386,7 @@ async function main(): Promise<void> {
     mkdirSync(join(top, 'bin'), { recursive: true });
     copyFileSync(binary, join(top, 'bin', 'qaren'));
     await bundleEntries(runtimeDir);
-    copyDarwinNative(join(CORE_DIST, 'native'), runtimeDir);
+    copyNative(platform, join(CORE_DIST, 'native'), runtimeDir);
     copyTrackedRunnerSources(runtimeDir);
     // Bundled modules resolve <runtime>/runner-manifest.json and <runtime>/package.json
     // from import.meta.dirname (qaren-core/src/runners/runtime-paths.ts).

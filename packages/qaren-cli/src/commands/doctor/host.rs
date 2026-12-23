@@ -58,6 +58,54 @@ pub(super) fn checks(runner: &mut dyn Runner, os: &str) -> Vec<Check> {
     ]
 }
 
+// The Android emulator on Linux needs KVM, Gradle builds need Java, and the Metro checks read
+// ports with lsof. Each row warns: a check refuses on its own when what it needs is missing.
+pub(super) fn linux_rows(runner: &mut dyn Runner, os: &str, kvm: &Path) -> Vec<Check> {
+    if os != "linux" {
+        return Vec::new();
+    }
+    let java = probe(runner, "java", &["-version"], 10);
+    let lsof = probe(runner, "lsof", &["-v"], 10);
+    vec![
+        kvm_row(kvm),
+        tool_row(
+            "java",
+            &java,
+            "install a Java 17 JDK and put java on PATH, or set JAVA_HOME",
+        ),
+        tool_row(
+            "lsof",
+            &lsof,
+            "install lsof (`sudo apt-get install lsof` on Ubuntu)",
+        ),
+    ]
+}
+
+fn kvm_row(kvm: &Path) -> Check {
+    match std::fs::OpenOptions::new().read(true).write(true).open(kvm) {
+        Ok(_) => Check::pass("kvm", format!("{} is readable and writable", kvm.display())),
+        Err(e) => Check::warn(
+            "kvm",
+            format!("{} cannot be opened for reading and writing: {e}", kvm.display()),
+            "the Android emulator needs KVM: enable virtualization and give this user access to /dev/kvm (the kvm group or a udev rule)",
+        ),
+    }
+}
+
+fn tool_row(id: &'static str, output: &CmdOutput, fix: &str) -> Check {
+    if !output.ok() {
+        return Check::warn(id, format!("{id} did not run: {}", output.summary()), fix);
+    }
+    // java -version and lsof -v print their version on stderr.
+    let text = format!("{}{}", output.stderr, output.stdout);
+    let version = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && *line != "lsof version information:")
+        .unwrap_or_default();
+    Check::pass(id, version.to_string())
+}
+
 const HELPER_LIMIT: &str = "while any emulator runs or starts, every helper counts as served by it";
 
 fn helper_row(runner: &mut dyn Runner, processes: &CmdOutput) -> Check {
@@ -302,6 +350,7 @@ mod tests {
     use super::*;
     use crate::device_helpers::ps_line as ps;
     use crate::exec::MockRunner;
+    use std::os::unix::fs::PermissionsExt;
 
     const UDID: &str = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
     const VM: &str = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 655360.\nPages inactive: 0.\nPages speculative: 0.\nPages occupied by compressor: 786432.\n";
@@ -334,6 +383,68 @@ mod tests {
         CmdOutput::success(&format!(
             r#"{{"devices":{{"ios":[{{"name":"iPhone","udid":"{UDID}","state":"Booted"}},{{"name":"other","udid":"other","state":"Shutdown"}}]}}}}"#
         ))
+    }
+
+    // Ask: run QaReN's Android checks on Linux CI; doctor names KVM, Java and lsof there.
+    #[test]
+    fn linux_rows_read_kvm_java_and_lsof_and_macos_reads_none() {
+        let mut runner = MockRunner::new();
+        assert!(linux_rows(&mut runner, "macos", Path::new("/dev/kvm")).is_empty());
+        assert!(runner.calls.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("qaren-kvm-row-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kvm = dir.join("kvm");
+        std::fs::write(&kvm, "").unwrap();
+        let java = "openjdk version \"17.0.13\" 2024-10-15\nOpenJDK Runtime Environment Temurin-17.0.13+11 (build 17.0.13+11)\n";
+        let lsof = "lsof version information:\n    revision: 4.95.0\n";
+        runner.expect_run(
+            "java -version",
+            CmdOutput {
+                stderr: java.into(),
+                ..CmdOutput::success("")
+            },
+        );
+        runner.expect_run(
+            "lsof -v",
+            CmdOutput {
+                stderr: lsof.into(),
+                ..CmdOutput::success("")
+            },
+        );
+        let rows = linux_rows(&mut runner, "linux", &kvm);
+        assert_eq!(row(&rows, "kvm").status, Status::Pass, "{rows:?}");
+        assert_eq!(row(&rows, "java").status, Status::Pass);
+        assert_eq!(
+            row(&rows, "java").detail,
+            "openjdk version \"17.0.13\" 2024-10-15"
+        );
+        assert_eq!(row(&rows, "lsof").status, Status::Pass);
+        assert_eq!(row(&rows, "lsof").detail, "revision: 4.95.0");
+
+        // A hosted Ubuntu runner keeps /dev/kvm root:kvm 0660 until a udev rule opens it.
+        std::fs::set_permissions(&kvm, std::fs::Permissions::from_mode(0o400)).unwrap();
+        runner.expect_run("java -version", CmdOutput::failed(127, "java: not found"));
+        runner.expect_run("lsof -v", CmdOutput::failed(127, "lsof: not found"));
+        let rows = linux_rows(&mut runner, "linux", &kvm);
+        let _ = std::fs::remove_dir_all(&dir);
+        for id in ["java", "lsof"] {
+            assert_eq!(row(&rows, id).status, Status::Warn, "{rows:?}");
+            assert!(row(&rows, id).detail.contains("not found"), "{rows:?}");
+        }
+        // Root opens any file, so the permission leg proves nothing when the tests run as root.
+        if !std::fs::read_to_string("/proc/self/status")
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.starts_with("Uid:") && line.split_whitespace().nth(1) == Some("0"))
+        {
+            assert_eq!(row(&rows, "kvm").status, Status::Warn, "{rows:?}");
+            assert!(row(&rows, "kvm")
+                .fix
+                .as_deref()
+                .unwrap_or_default()
+                .contains("/dev/kvm"));
+        }
     }
 
     #[test]

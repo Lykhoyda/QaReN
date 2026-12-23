@@ -75,6 +75,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `pnpm-source` | The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
 | `corepack`, `cocoapods` | `corepack` and `pod` run (warnings) |
 | `disk` | The volumes holding the current directory and your home have the roughly 10 GiB free a clean iOS build needs (warning) |
+| `kvm`, `java`, `lsof` | Linux only: `/dev/kvm` opens for reading and writing, as the Android emulator needs; `java -version` and `lsof -v` run (warnings) |
 | `host-memory`, `host-devices` | Free memory, memory pressure, booted simulators and running Android emulators; conservative concurrent lane headroom on macOS and Linux |
 | `device-helpers` | Android SDK emulator helpers and their safety classes; [explains automatic orphan recovery](#emulator-helper-processes) |
 | `simulator-service` | A five-second `simctl list devices -j` probe on macOS; attributable uninterruptible simulator process evidence when unresponsive |
@@ -491,8 +492,16 @@ began (`build-failed`, `no-build-record`, `install-incomplete`) or the update wa
 ### Plugin runtime installation
 
 The plugin's [runtime installer](../qaren-plugin/scripts/ensure-qaren.sh)
-supports Apple silicon Macs with Node 24 or newer on PATH. Once the matching
-release asset is available, run it from the installed plugin directory:
+supports Apple silicon Macs and x86_64 Linux with glibc 2.35 or newer, each with
+Node 24 or newer on PATH. It picks the manifest row for the host (`darwin-arm64`
+or `linux-x64-gnu`) and refuses arm64 Linux, musl, older glibc and root by name;
+`ensure-qaren.sh --check-host` runs the same checks, and the source install asks it before
+building. Releases carry no Linux row yet, so on Linux it names the source install from the
+`develop` branch (`bash scripts/install-qaren-from-source.sh --link`) instead; see
+[Run QaReN in Linux CI](https://github.com/Lykhoyda/QaReN/blob/develop/apps/docs-site/src/content/docs/linux-ci.mdx).
+`check --platform ios` on Linux refuses with `PLATFORM_UNSUPPORTED` (exit 4)
+after the plan checks a dry run makes and before it reads the app or takes a device lease.
+Once the matching release asset is available, run it from the installed plugin directory:
 
 ```sh
 bash scripts/ensure-qaren.sh --install
