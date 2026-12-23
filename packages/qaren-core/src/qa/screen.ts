@@ -137,6 +137,14 @@ export function forwardedInputOf(element: Element): string | undefined {
   return forwardedInputs.get(element);
 }
 
+// A presence read keeps a control's native kind as its evidence, while an ordinary read names a generic view by its
+// React role. One step can use both reads, so a presence read also keeps the kind an ordinary one gives.
+const ordinaryKinds = new WeakMap<Element, Kind>();
+
+export function ordinaryKindOf(element: Element): Kind {
+  return ordinaryKinds.get(element) ?? element.kind;
+}
+
 // The one fill-capable React host a React-only element is proven to be or to contain.
 const reactInputHosts = new WeakMap<Element, number>();
 
@@ -1240,7 +1248,8 @@ export function join(
       if (!presenceMode && match?.capabilities?.press === true) capabilities.press = 'supported';
       if (!presenceMode && match?.capabilities?.fill === true) capabilities.fill = 'supported';
     }
-    if (!presenceMode && kind === 'other' && match) kind = kindOfRole(match.role);
+    const ordinaryKind = kind === 'other' && match ? kindOfRole(match.role) : kind;
+    if (!presenceMode) kind = ordinaryKind;
     const element: Element = {
       ref: n.ref,
       kind,
@@ -1395,6 +1404,7 @@ export function join(
     } catch {
       // Diagnostics cannot change host association.
     }
+    if (ordinaryKind !== kind) ordinaryKinds.set(element, ordinaryKind);
     localCapabilities.set(element, local);
     if (hints.press || hints.fill || reactCandidates.some((d) => !(d.handlerless && !d.testID)))
       reactInteractive.add(element);

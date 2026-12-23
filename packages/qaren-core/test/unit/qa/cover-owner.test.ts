@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import { coverOwner } from '../../../dist/qa/resolve.js';
 import { touchOwnerAt } from '../../../dist/qa/screen.js';
-import type { ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
+import type { DigestEntry, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import { nativeCapture } from './platform-presence-fixtures.ts';
@@ -54,13 +54,20 @@ const sticky = (cover: PointerEvents = 'auto'): View[] => [
 async function capture(
   views: View[],
   // presence: false is an ordinary capture, which carries no native presence and no React typography.
-  options: { hosts?: boolean; order?: boolean; presence?: boolean; secondRoot?: boolean } = {},
+  options: {
+    hosts?: boolean;
+    order?: boolean;
+    presence?: boolean;
+    secondRoot?: boolean;
+    interactive?: DigestEntry[];
+  } = {},
 ): Promise<Screen> {
   const {
     hosts = true,
     order = true,
     presence: platformPresence = true,
     secondRoot = false,
+    interactive = [],
   } = options;
   const base = nativeCapture();
   const presence = (index: number) => ({ ...base.nodes[1].presence, nodeIndex: index });
@@ -158,7 +165,7 @@ async function capture(
     appId: 'com.test',
     native: async () => (platformPresence ? base : { ...base, presenceCapture: undefined }),
     react: async () => ({
-      interactive: [],
+      interactive,
       ...(hosts ? { hostEvidence: evidence } : {}),
       verdict: { state: 'ok', path: 'interactive', complete: hosts },
     }),
@@ -207,6 +214,8 @@ async function walkCoveredTap(
   identity: 'testID' | 'label' = 'testID',
   recapturedMatches: 0 | 1 | 2 = 1,
   kind: 'press' | 'fill' = 'press',
+  // The row is a plain native view that only React names a button.
+  reactButton = false,
 ) {
   const w = walker(
     [],
@@ -219,7 +228,13 @@ async function walkCoveredTap(
     modes.push(presence);
     const views = sticky();
     if (kind === 'fill') views[1].type = 'TextField';
-    const screen = await capture(views, { presence });
+    if (reactButton) views[1].type = 'Other';
+    const screen = await capture(views, {
+      presence,
+      ...(reactButton
+        ? { interactive: [{ role: 'button', testID: 'qa-hi-row-1', text: 'Row 1' }] }
+        : {}),
+    });
     const target = screen.elements.find((element) => element.testID === 'qa-hi-row-1')!;
     if (identity === 'label') delete target.testID;
     if (presence && recapturedMatches === 0)
@@ -273,6 +288,14 @@ test('a covered quoted tap names the sticky cover from one presence recapture', 
   assert.deepEqual(streamed.at(-1)?.coveredBy, row?.coveredBy, 'the streamed row carries it too');
   assert.match(String(row?.reason), /covered by button at 0,110,402,201/);
   assert.doesNotMatch(String(row?.reason), /covered by \w+ at 0,116,402,758|no cover named/);
+  assert.deepEqual(gaps, [null]);
+});
+
+test('a covered button only React names gets its cover named too', async () => {
+  const { row, modes, gaps } = await walkCoveredTap('complete', 'testID', 1, 'press', true);
+  assert.equal(modes.filter(Boolean).length, 1, JSON.stringify(modes));
+  assert.equal(row?.outcome, 'fail', JSON.stringify(row));
+  assert.match(String(row?.reason), /covered by button at 0,110,402,201/);
   assert.deepEqual(gaps, [null]);
 });
 
