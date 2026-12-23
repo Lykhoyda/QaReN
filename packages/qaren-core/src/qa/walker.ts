@@ -857,6 +857,9 @@ function lineLimitNote(item: Item, unfinished: string): string {
     : '';
 }
 export const WAIT_POLL_MS = 500;
+// The least time a failed literal check leaves its first read after recovery, so a busy computer that
+// slows an ordinary read to a few seconds does not cut the one read that decides the check.
+const FRESH_READ_MIN_MS = 5_000;
 // Drawn text: the wait for an unfinished reader warm-up, then the time and rounds that confirm a cut.
 const READER_WAIT_MS = 60_000;
 const CUT_CONFIRM_MS = 20_000;
@@ -5293,6 +5296,9 @@ async function walkBlockScoped(
     reason: string,
     until?: number,
     proof?: InterruptionProof,
+    // Set only by a caller that reads the screen again before it decides: recovery's own read then
+    // reports here that it could not finish, instead of ending the step.
+    unread?: (error: NativeSnapshotIncomplete | ResolutionError) => void,
   ): Promise<'retry' | 'accepted' | WalkOutcome | undefined> => {
     const first = recovered.get(item);
     if (opts.recover === false || !deps.hideDevMenu) return undefined;
@@ -5306,13 +5312,20 @@ async function walkBlockScoped(
           ? await capture(undefined, true, true)
           : await captureOnce(undefined, true, true, 'resolve', captureDeadline);
     } catch (error) {
-      if (item.kind === 'wait' && error instanceof NativeSnapshotIncomplete) {
+      if ((item.kind === 'wait' || unread) && error instanceof NativeSnapshotIncomplete) {
         sequence.captureUnknown = true;
+        if (unread) {
+          interruptionWithheld = {
+            item,
+            clause: '; recovery could not read the whole screen, so nothing was dismissed',
+          };
+          unread(error);
+        }
         return undefined;
       }
       if (error instanceof CaptureDeadline) return undefined;
       if (
-        !deps.presenceUnavailable ||
+        (!deps.presenceUnavailable && !unread) ||
         !(error instanceof ResolutionError) ||
         error.code !== 'SCREEN_EVIDENCE_INCOMPLETE'
       )
@@ -5327,6 +5340,7 @@ async function walkBlockScoped(
         clause:
           "; recovery could not read the screen's presence evidence, so nothing was dismissed",
       };
+      unread?.(error);
       return undefined;
     }
     if (fresh.screen.front === 'dev-redbox') {
@@ -6665,8 +6679,24 @@ async function walkBlockScoped(
             decision.check === 'unsure'
               ? 'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask'
               : `"${item.text}" is not satisfied on screen${nearMiss ? NEAR_MISS[nearMiss] : ''}`;
+          // A failed literal check decides on a read taken after recovery's, so a recovery read that
+          // could not finish does not end it. Any other check has no later read to decide on.
+          const rereads =
+            item.literal && decision.check === 'fail' && before.screen.front === 'app';
+          const recoveryRead: { unread?: NativeSnapshotIncomplete | ResolutionError } = {};
           if (decision.check === 'unsure' || decision.check === 'fail') {
-            const recovering = await recovery(item, 1, reason, undefined, 'absent-surface');
+            const recovering = await recovery(
+              item,
+              1,
+              reason,
+              undefined,
+              'absent-surface',
+              rereads
+                ? (error) => {
+                    recoveryRead.unread = error;
+                  }
+                : undefined,
+            );
             if (recovering === 'accepted') continue items;
             if (recovering === 'retry') continue attempts;
             if (recovering) return recovering;
@@ -6687,29 +6717,26 @@ async function walkBlockScoped(
             // A diagnosis that fails leaves the check to its wait below.
           }
           // Recovery found nothing to act on: a failed literal check read on the app reads the screen
-          // again, sending nothing, until its text appears or 15 s from this attempt's start. Text the
-          // app hides from accessibility is already mounted, so waiting cannot make it readable.
+          // again, sending nothing, until its text appears or 15 s from this attempt's start. Recovery's
+          // slow read can use that up on a large screen and its content may be out of date by its end, so
+          // one ordinary read after it always gets its own time. Text the app hides from accessibility
+          // is already mounted, so waiting cannot make it readable.
           let failShot = shot;
           // The failure's text and screenshot describe the newest read the wait admitted.
           let failScreen = before.screen;
           // The wait's last admitted read could not decide the check either.
           let undecided = false;
-          if (
-            !hidden &&
-            item.literal &&
-            decision.check === 'fail' &&
-            before.screen.front === 'app' &&
-            opts.recover !== false &&
-            deps.hideDevMenu
-          ) {
+          if (!hidden && rereads && opts.recover !== false && deps.hideDevMenu) {
             const deadline = checkStartedAt + WAIT_BUDGET_MS;
+            // When the wait's first completed read must end; later reads keep to the allowance.
+            let freshUntil = deadline;
             const settleStartedAt = deps.now();
             let ended: Exclude<Screen['front'], 'app'> | undefined;
             let reads = 0;
             let admitted = 0;
-            // A read is started only with as long left as the latest completed read took.
+            // After the wait's first completed read, a read starts only with as long left as the latest one took.
             let readMs = before.timing.completedAt - before.timing.startedAt;
-            // A read the allowance cut short; the wait then ends.
+            // A read its deadline cut short; the wait then ends.
             let cut = false;
             // The wait's last admitted read, and whether its decision was unsure.
             let lastRead: Observation | undefined;
@@ -6717,16 +6744,24 @@ async function walkBlockScoped(
             // The last read the wait took decides how it ends, as a Wait's last read does.
             let incomplete: NativeSnapshotIncomplete | undefined;
             try {
+              await pause(WAIT_POLL_MS);
+              freshUntil = Math.max(
+                deadline,
+                deps.now() + Math.max(FRESH_READ_MIN_MS, 2 * Math.max(0, readMs)),
+              );
               // The poll count bounds the wait too, so a clock that does not advance cannot hold it open.
               for (let polls = 0; polls <= WAIT_BUDGET_MS / WAIT_POLL_MS; polls += 1) {
-                const pauseMs = Math.min(WAIT_POLL_MS, deadline - deps.now());
-                if (deadline - deps.now() - pauseMs <= Math.max(0, readMs)) break;
-                await pause(pauseMs);
-                if (deadline - deps.now() <= Math.max(0, readMs)) break;
+                const until = admitted === 0 ? freshUntil : deadline;
+                if (polls > 0) {
+                  const pauseMs = Math.min(WAIT_POLL_MS, until - deps.now());
+                  if (until - deps.now() - pauseMs <= Math.max(0, readMs)) break;
+                  await pause(pauseMs);
+                  if (until - deps.now() <= Math.max(0, readMs)) break;
+                }
                 reads += 1;
                 let read: Observation;
                 try {
-                  read = await captureOnce(undefined, false, false, 'resolve', deadline);
+                  read = await captureOnce(undefined, false, false, 'resolve', until);
                 } catch (error) {
                   if (!(error instanceof NativeSnapshotIncomplete)) throw error;
                   sequence.captureUnknown = true;
@@ -6758,6 +6793,9 @@ async function walkBlockScoped(
               implicitWaitMs = deps.now() - settleStartedAt;
             }
             if (incomplete) throw incomplete.withReads(reads, Math.round(implicitWaitMs));
+            // Neither recovery's read nor one after it finished, so only a read from before recovery is left,
+            // and that is too old to fail the app on.
+            if (admitted === 0 && recoveryRead.unread) throw recoveryRead.unread;
             if (lastRead) failScreen = lastRead.screen;
             // No read follows a cut one here, so the read the failure shows is also the one that explains it.
             if (cut) literalReportRead = lastRead?.screen;
@@ -6768,10 +6806,16 @@ async function walkBlockScoped(
                 (admitted > 0
                   ? ended
                     ? `; the check stopped looking for it when ${SETTLE_ENDED_BY[ended]} came in front`
-                    : `; the check did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance`
-                  : cut
-                    ? `; the check's next read of the screen did not finish within its ${WAIT_BUDGET_MS / 1000} s allowance`
-                    : `; the check had too little of its ${WAIT_BUDGET_MS / 1000} s allowance left to read the screen again`);
+                    : `; the check did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance${
+                        lastRead && lastRead.timing.completedAt > deadline
+                          ? ' or in one more read after recovery'
+                          : ''
+                      }`
+                  : `; the check's next read of the screen did not finish ${
+                      freshUntil > deadline
+                        ? 'in the time left for it after recovery'
+                        : `within its ${WAIT_BUDGET_MS / 1000} s allowance`
+                    }`);
             // The failure's screenshot shows the newest read, as its screen does, when that read was the last.
             if (admitted > 0 && !cut) failShot = await shoot(item);
           }
