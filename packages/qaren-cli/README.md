@@ -4335,7 +4335,10 @@ advice instead. The next action is “The keyboard covers this text. Wait on the
 field or on text above the keyboard, or dismiss the keyboard with an in-app
 control first.” When the covered target is itself a field, it does not advise
 waiting on the field: “The keyboard covers this element. Dismiss the keyboard
-with an in-app control first, or wait on text above the keyboard.” The verdict
+with an in-app control first, or wait on text above the keyboard.” When a saved
+login block replayed by [recovery](#step-recovery) fails that way, the failure of
+the step it interrupted carries the same next action, prefixed
+`in the saved login block:`, without the `keyboard-covered` subreason. The verdict
 stays a failure, and the read follows its existing timing, recovery and replay.
 A failure that names the keyboard leaves out the near-miss explanation above.
 When privacy masks the labels an Android literal check could have matched, the

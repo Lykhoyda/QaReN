@@ -4948,8 +4948,10 @@ async function walkBlockScoped(
             ? `${LOGIN_BLOCK_FAILED}${nested.failure.seen}`
             : [LOGIN_BLOCK_FAILED, ...segments(nested.failure.seen)],
         ...nestedSubreason(nested),
-        // The saved login block's own fixed edit for a hidden-in-place miss names that block's line.
-        ...(isHiddenInPlaceSuggestion(nested.failure.suggestion)
+        // These fixed edits are about the login block's target, not the interrupted step's: the prefix says so, and
+        // the interrupted step gets no keyboard-covered subreason.
+        ...(isHiddenInPlaceSuggestion(nested.failure.suggestion) ||
+        nested.failure.subreason === 'keyboard-covered'
           ? { suggestion: `in the saved login block: ${nested.failure.suggestion}` }
           : {}),
       };

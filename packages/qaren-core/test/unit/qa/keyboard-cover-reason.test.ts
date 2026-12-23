@@ -1,15 +1,17 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
+import { readBlock, serializeBlock, type StoredBlock } from '../../../dist/qa/blocks.js';
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { INPUT_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
-import { runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
 
 // Intent: when the on-screen keyboard is why a Wait or a literal check missed its target, the failure
 // and its next step say so, on iOS as on Android, also when the screen's text is withheld or a login
@@ -574,6 +576,45 @@ test('Android names the keyboard when the configured login block could not be lo
   namesTheKeyboard(result, 'element', true);
   assert.match(result.seen, /the login block did not pass/);
 });
+
+// Recovery replays the saved login block when a step meets the login screen.
+for (const [line, platform, next] of [
+  [
+    '1. Wait for "Quick add" to appear',
+    'ios',
+    'The keyboard covers this element. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.',
+  ],
+  [
+    '✓ "Quick add"',
+    'ios',
+    'The keyboard covers this text. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.',
+  ],
+  [
+    FIELD,
+    'android',
+    'The keyboard covers this element. Dismiss the keyboard with an in-app control first, or wait on text above the keyboard.',
+  ],
+] as const) {
+  test(`${platform} names the keyboard over the target of a saved login block: ${line}`, async () => {
+    const [clear, shown, marker] =
+      platform === 'ios'
+        ? [keyboardClosed, profile, 'profile-notes-input']
+        : [{ wait: android(false), full: android(false) }, form, 'qa-kb-input-1'];
+    const [block] = parsePlan(`### Login\n${line}\n`).blocks!;
+    const { steps } = await runPlan([block], device(clear, { platform }));
+    const saved = serializeBlock(block, steps!, { appId: 'com.example.app', platform });
+    assert.ok('yaml' in saved, JSON.stringify(saved));
+    const stored = readBlock(saved.yaml) as StoredBlock;
+    const login = { marker: { id: marker }, block: loginBlock('login', stored) };
+    const result = await walked('1. Wait for "home-title" to appear', shown, { platform, login });
+    assert.equal(result.outcome, 'fail');
+    assert.match(
+      result.seen,
+      /^the login block did not pass: .*the on-screen keyboard covers this (element|text)/,
+    );
+    assert.equal(result.next, `in the saved login block: ${next}`);
+  });
+}
 
 test('Android blames a login block that ran and failed, not the keyboard', async () => {
   const [block] = parsePlan('### Login\n✓ "Welcome back"\n').blocks!;
