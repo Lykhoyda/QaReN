@@ -121,6 +121,8 @@ export interface Screen {
   keyboardFrame?: NonNullable<NativeNode['rect']>;
   // iOS draws the keyboard from higher up than keyboardFrame reports; absent when the capture does not show where.
   keyboardDrawnTop?: number;
+  // What the keyboard hides: its frame, and down to the screen's bottom edge when it is docked at full width.
+  keyboardCover?: NonNullable<NativeNode['rect']>;
   // `read`: the read listed every view. An ordinary iOS read leaves out a view with no label, testID or value, so it
   // never shows that nothing lies over an element. `assumed` asks of an ordinary read what such a read could show.
   everyView?: 'read' | 'assumed';
@@ -205,6 +207,7 @@ const alerts = new WeakSet<Element>();
 const actionSheets = new WeakSet<Element>();
 const sheets = new WeakSet<Element>();
 const keyboards = new WeakSet<Element>();
+const keyboardWindowElements = new WeakSet<Element>();
 const applications = new WeakSet<Element>();
 // Press/fill from the element's own React evidence, without the screen-wide capability gaps.
 const localCapabilities = new WeakMap<
@@ -332,6 +335,14 @@ const labelledFrameHosts = new WeakMap<Element, number>();
 // The React control a labelled native control without a test ID is proven to be.
 export function labelledFrameHostOf(element: Element): number | undefined {
   return labelledFrameHosts.get(element);
+}
+
+// The part of the screen where this element would be under the keyboard. The globe and microphone buttons, which iOS
+// draws below the frame it reports, are in the keyboard's own window and in plain view.
+export function keyboardAreaOver(element: Element, screen: Screen): Screen['keyboardFrame'] {
+  return keyboardWindowElements.has(element)
+    ? screen.keyboardFrame
+    : (screen.keyboardCover ?? screen.keyboardFrame);
 }
 
 export function keyboardCoversElement(element: Element): boolean {
@@ -925,12 +936,18 @@ export function join(
     keyboardWindow !== undefined && nodes.findIndex((n) => n.type === 'Window') !== keyboardWindow;
   const screenRect = nodes[0]?.type === 'Application' ? nodes[0].rect : undefined;
   // A docked full-width keyboard paints its chrome below the frame XCUI reports, to the screen bottom.
-  const keyboardBottom =
+  const keyboardCover =
     keyboardFrame && screenRect && keyboardFrame.width >= screenRect.width
-      ? Math.max(keyboardFrame.y + keyboardFrame.height, screenRect.y + screenRect.height)
-      : keyboardFrame && keyboardFrame.y + keyboardFrame.height;
+      ? {
+          ...keyboardFrame,
+          height: Math.max(
+            keyboardFrame.height,
+            screenRect.y + screenRect.height - keyboardFrame.y,
+          ),
+        }
+      : keyboardFrame;
   const underKeyboard = (n: NativeNode, i: number): boolean => {
-    if (!keyboardFrame || keyboardBottom === undefined || !n.rect) return false;
+    if (!keyboardCover || !n.rect) return false;
     if (ownWindow && windowOf(i) === keyboardWindow) return false;
     if (n.type === 'Keyboard') return false;
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
@@ -938,10 +955,10 @@ export function join(
     const x = n.rect.x + n.rect.width / 2;
     const y = n.rect.y + n.rect.height / 2;
     return (
-      x >= keyboardFrame.x &&
-      x < keyboardFrame.x + keyboardFrame.width &&
-      y >= keyboardFrame.y &&
-      y < keyboardBottom
+      x >= keyboardCover.x &&
+      x < keyboardCover.x + keyboardCover.width &&
+      y >= keyboardCover.y &&
+      y < keyboardCover.y + keyboardCover.height
     );
   };
   // Android reports a node the keyboard covers as not visible to the user; it is covered, not scrolled out.
@@ -1675,6 +1692,8 @@ export function join(
     const windowRect = ownWindowIndex !== undefined ? nodes[ownWindowIndex].rect : appWindow;
     if (windowRect) elementWindowOrigins.set(elements[i], { x: windowRect.x, y: windowRect.y });
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
+    if (keyboardWindow !== undefined && windowOf(i) === keyboardWindow)
+      keyboardWindowElements.add(elements[i]);
     const ancestors: Element[] = [];
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
       ancestors.push(elements[p]);
@@ -1685,9 +1704,7 @@ export function join(
       n.rect,
       screenRect,
       bounds,
-      keyboardFrame && keyboardBottom !== undefined && underKeyboard(n, i)
-        ? { ...keyboardFrame, height: keyboardBottom - keyboardFrame.y }
-        : undefined,
+      underKeyboard(n, i) ? keyboardCover : undefined,
     );
     // A frame its own on-screen descendant contradicts proves no reach either way.
     if (reach && !contradicted.has(i)) reaches.set(elements[i], reach);
@@ -1728,7 +1745,7 @@ export function join(
     ...(presence?.pointScale !== undefined ? { pointScale: presence.pointScale } : {}),
     elements: elements.filter((_, i) => !duplicates.has(i)),
     visibleText,
-    ...(keyboardFrame ? { keyboardFrame, uncoveredText, uncoveredLabelText } : {}),
+    ...(keyboardFrame ? { keyboardFrame, keyboardCover, uncoveredText, uncoveredLabelText } : {}),
     ...(keyboardDrawnTop !== undefined ? { keyboardDrawnTop } : {}),
     ...(keylessKeyboard ? { keylessKeyboard: true as const } : {}),
     paintedText,
