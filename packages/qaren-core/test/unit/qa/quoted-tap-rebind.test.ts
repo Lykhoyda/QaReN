@@ -419,6 +419,70 @@ test('L7/L9: a target with a testID binds by the ID even when the quote is a lab
   }
 });
 
+// Android reports a control that has no testID under its spoken label.
+const spoken = (ref: string, rect = CLEAR) => button(ref, rect, { identifier: 'Continue' });
+
+test('L11: a button identified by its label binds after one clearance scroll', async () => {
+  const f = fixture(
+    screen([spoken('@next')]),
+    '1. Tap "Continue"',
+    screen([spoken('@original', COVERED)], true),
+  );
+  const { result, reason } = await f.run();
+  assert.equal(result.verdict, 'PASS', reason);
+  assert.deepEqual(f.actions, ['scroll down', 'press @next']);
+});
+
+test('L11: two buttons identified by one label refuse with their count and no press', async () => {
+  const twin = spoken('@twin', { ...CLEAR, y: 300, height: SIZE.height + 20 });
+  const f = fixture(
+    screen([spoken('@next'), twin]),
+    '1. Tap "Continue"',
+    screen([spoken('@original', COVERED)], true),
+  );
+  const { result, reason } = await f.run();
+  assert.equal(result.verdict, 'FAIL');
+  assert.ok(
+    reason.includes(
+      'TARGET_AMBIGUOUS: "Continue" names 2 controls on the next read, and no testID tells them apart, so nothing was tapped. Give the button a testID, or quote text only one of them carries; stayed off screen after one scroll',
+    ),
+    reason,
+  );
+  assert.deepEqual(f.actions, ['scroll down']);
+});
+
+test('L11: a repeated testID, a Fill or a stored target keeps the identity refusal', () => {
+  const shared = (identifier: string) =>
+    screen([
+      button('@next', CLEAR, { identifier }),
+      button('@twin', { ...CLEAR, y: 300 }, { identifier }),
+    ]);
+  const refused = original(spoken('@original', COVERED));
+  assert.deepEqual(
+    bindDispatchIdentity(
+      tap,
+      shared('continue-btn'),
+      original(button('@original', COVERED, { identifier: 'continue-btn' })),
+      true,
+    ),
+    missing,
+  );
+  assert.deepEqual(bindDispatchIdentity(tap, shared('Continue'), refused), missing);
+  assert.deepEqual(
+    bindDispatchIdentity(
+      { kind: 'fill', target: tap.target, text: 'golf' },
+      shared('Continue'),
+      refused,
+      true,
+    ),
+    missing,
+  );
+  assert.deepEqual(
+    bindDispatchIdentity({ ...tap, declared: tap.target }, shared('Continue'), refused, true),
+    missing,
+  );
+});
+
 test('L10: a late ambiguous label ends the original quote-bound press', async () => {
   const f = fixture(screen([button()]));
   f.deps.press = async (ref, context) => {

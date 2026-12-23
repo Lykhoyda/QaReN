@@ -733,11 +733,25 @@ class CommandDispatcher(
         return mask
     }
 
+    // Android refreshes a cached node only when the app sends an accessibility event for it. React Native
+    // sends none when a testID changes, so a cached read can keep the old one. Dropping the cache only when
+    // a testID is missing is not enough: the old one still matches, on a control that no longer has it.
+    // Below API 34, setting the service info again is the only public call that drops the cache.
+    private fun dropCachedNodes() {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= 34) {
+            automation.clearCache()
+        } else {
+            automation.serviceInfo?.let { automation.serviceInfo = it }
+        }
+    }
+
     // presenceBudgetMs: when set, the A11Y_PRESENCE_V2 pass runs after enumeration within that budget.
     private fun qaSnapshot(appPackage: String, presenceBudgetMs: Int?): JSONObject {
         val started = SystemClock.uptimeMillis()
         val generation = reserveGeneration()
         val deadline = started + 10_000
+        dropCachedNodes()
         while (QaHierarchy.front(liveWindows(), appPackage) == null && SystemClock.uptimeMillis() < deadline) {
             SystemClock.sleep(100)
         }

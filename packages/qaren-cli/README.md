@@ -3647,10 +3647,13 @@ whole new read, off screen included and alerts excluded, matches the plan's quot
 with the original kind and label, no testID, and width and height each within
 1 pt of the original frame. Position may differ, so a sole same-size replacement
 button receives the press. Two or more such buttons refuse `TARGET_AMBIGUOUS`
-with their count and nothing tapped. Fill, hidden-text presses and stored-selector
-replays keep the strict rule. After an executed quote-bound press, a further
-attempt resolves the plan line afresh. Otherwise a missing or nonunique identity
-refuses `TARGET_NOT_FOUND` with “stayed off screen after one scroll”. The
+with their count and nothing tapped. Android identifies a control that has no
+testID by its spoken label, so that Tap rebinds by the identifier; when two or
+more controls share the label as their identifier, it refuses the same way. Fill,
+hidden-text presses and stored-selector replays keep the strict rule. After an
+executed quote-bound press, a further attempt resolves the plan line afresh.
+Otherwise a missing or nonunique identity refuses `TARGET_NOT_FOUND` with
+“stayed off screen after one scroll”. The
 [quoted-tap rebind regressions](../qaren-core/test/unit/qa/quoted-tap-rebind.test.ts)
 pin these cases.
 Phrase press/fill steps may scroll toward a uniquely name-matched off-screen target
@@ -4199,8 +4202,12 @@ the requested capture budget. The version-2 capture uses `android-a11y-live`,
 app, capture and generation identities, the requested budget and complete,
 in-budget evidence. An incomplete capture resets every node to `unknown`.
 
-An Android QA read refreshes each visible, app-owned, resource-identified
-TextView leaf that is neither editable nor a password field once before copying
+An Android QA read starts by dropping the screen copy that Android keeps for
+the runner. Android updates that copy only when the app sends an accessibility
+event, and React Native sends none when a testID changes, so a kept copy could
+still report the old testID, or report it on a control that no longer has it.
+The read then refreshes each visible, app-owned, resource-identified TextView
+leaf that is neither editable nor a password field once before copying
 its text, and keeps it only while it is still under the same parent. One request
 shares 1 s of this sampling across its windows and reads; a leaf whose refresh
 fails or runs past that allowance leaves the read incomplete. The presence pass
