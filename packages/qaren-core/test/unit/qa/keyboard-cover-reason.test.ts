@@ -717,7 +717,7 @@ test('Android blames a login block that ran and failed, not the keyboard', async
 
 // Intent: on a screen too large for recovery's read to finish, a literal check still does not count text the
 // keyboard covers.
-test('a check for covered text fails when recovery cannot finish its read', async () => {
+test('a check for covered text fails and names the keyboard when recovery cannot finish its read', async () => {
   const shown = device(profile);
   const reads: boolean[] = [];
   const result = await walked('✓ "Tasks, tab, 3 of 4"', profile, {
@@ -727,7 +727,7 @@ test('a check for covered text fails when recovery cannot finish its read', asyn
       return shown.captureScreen(options);
     },
   });
-  assert.equal(result.outcome, 'fail', result.seen);
+  namesTheKeyboard(result, 'text');
   assert.match(result.seen, /recovery could not read the whole screen/);
   assert.deepEqual(reads.slice(0, 3), [false, true, false]);
 });

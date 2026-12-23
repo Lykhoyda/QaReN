@@ -654,13 +654,15 @@ test('C29: a pause the host stretches leaves too little time, so the wait starts
   assert.ok(device.clock() - device.startOf(2)! <= WAIT_BUDGET_MS);
 });
 
-// Intent for C30 to C36: a literal check fails or passes on an ordinary read taken after recovery's, whether or
+// Intent for C30 to C39: a literal check fails or passes on an ordinary read taken after recovery's, whether or
 // not recovery's read finished, and never on recovery's own read. The two screens are saved iOS reads of the
 // Test App; the durations are the ones measured on its 215-element Tasks screen.
 const ORDINARY_MS = 413;
 const RECOVERY_MS = 15_200;
 const RECOVERY_CUT_MS = 22_002;
 const LATE_TEXT = 'Delta plan, 48 EUR';
+// The heading of the second screen; the first screen's recovery read holds it in a view hidden from accessibility.
+const HIDDEN_THEN_SHOWN = 'Hidden children card';
 const withoutText = hiddenCard('g5-obs25-ordinary');
 const withText = hiddenCard('p1-obs21-ordinary');
 // The same two screens as recovery reads them, with presence.
@@ -797,4 +799,34 @@ test('C37: an iOS recovery read that finishes without presence evidence leaves t
   assert.ok(seen.includes(ONE_MORE_READ), seen);
   assert.ok(seen.includes("recovery could not read the screen's presence evidence"), seen);
   assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+});
+
+// C38 · fails on: base; a hidden copy in recovery's read ending the check (FAIL)
+test("C38: text recovery's read found only in a hidden view passes when the next ordinary read shows it", async () => {
+  const device = largeScreen(
+    (t, recovery) => (recovery ? recoveryWithoutText : t < RECOVERY_MS ? withoutText : withText),
+    { ms: RECOVERY_MS },
+  );
+  const ledger = await ledgerOf(`✓ "${HIDDEN_THEN_SHOWN}"\n`, device.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+});
+
+// C39 · fails on: base; a definite failure decided on the read from before a slow recovery
+test('C39: a cut read after a slow recovery leaves the check unsure, not failed on the old read', async () => {
+  const device = largeScreen((_, recovery) => (recovery ? recoveryWithText : withoutText), {
+    ms: RECOVERY_MS,
+  });
+  const inner = device.deps.captureScreen;
+  device.deps.captureScreen = async (options) => {
+    if (device.reads.length === 2) await device.deps.sleep(20_000);
+    return inner(options);
+  };
+  const ledger = await ledgerOf(`✓ "${LATE_TEXT}"\n`, device.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.match(
+    seenOf(ledger),
+    /CHECK_UNSURE: the check's read of the screen after recovery did not finish/,
+  );
+  assert.notEqual(ledger.failure?.kind, 'step');
 });

@@ -4939,7 +4939,9 @@ async function walkBlockScoped(
   // The veto recovery reported on its latest read of this item; a dismissal record on the line does not hide it.
   let recoveryVeto: { item: Item; veto: InterruptionDiagnostic['veto'] } | undefined;
   // Explanations are local to this attempt, never part of the receipt or structured event.
-  let interruptionWithheld: { item: Item; clause: string } | undefined;
+  // `reread`: the step decides on a complete read taken after recovery's, so the clause leaves that read's
+  // own findings standing.
+  let interruptionWithheld: { item: Item; clause: string; reread?: boolean } | undefined;
   // `✓ "X" is not on screen`. It reads the screen until absence holds on one unchanged read of the intended screen
   // for ABSENCE_SETTLE_MS, inside the literal check's allowance, with or without recovery enabled. No recovery runs
   // for it: dismissing an in-app interruption could close the very surface the line says is gone.
@@ -5064,7 +5066,7 @@ async function walkBlockScoped(
     if (!read || (item.kind === 'check' && (!item.literal || item.absent))) return undefined;
     const interruption = interruptions.get(item.line);
     if (
-      interruptionWithheld?.item === item ||
+      (interruptionWithheld?.item === item && !interruptionWithheld.reread) ||
       pressVetoed === item ||
       (interruption &&
         (interruption.outcome !== 'vetoed' || interruption.provenance === 'ownership'))
@@ -5318,6 +5320,7 @@ async function walkBlockScoped(
           interruptionWithheld = {
             item,
             clause: '; recovery could not read the whole screen, so nothing was dismissed',
+            reread: true,
           };
           unread(error);
         }
@@ -5339,6 +5342,7 @@ async function walkBlockScoped(
         item,
         clause:
           "; recovery could not read the screen's presence evidence, so nothing was dismissed",
+        reread: unread !== undefined,
       };
       unread?.(error);
       return undefined;
@@ -6719,14 +6723,14 @@ async function walkBlockScoped(
           // Recovery found nothing to act on: a failed literal check read on the app reads the screen
           // again, sending nothing, until its text appears or 15 s from this attempt's start. Recovery's
           // slow read can use that up on a large screen and its content may be out of date by its end, so
-          // one ordinary read after it always gets its own time. Text the app hides from accessibility
-          // is already mounted, so waiting cannot make it readable.
+          // one ordinary read after it always gets its own time. Text recovery's read showed only as hidden
+          // from accessibility gets that one read too, as it may be shown by then or elsewhere, and no more.
           let failShot = shot;
           // The failure's text and screenshot describe the newest read the wait admitted.
           let failScreen = before.screen;
           // The wait's last admitted read could not decide the check either.
           let undecided = false;
-          if (!hidden && rereads && opts.recover !== false && deps.hideDevMenu) {
+          if (rereads && opts.recover !== false && deps.hideDevMenu) {
             const deadline = checkStartedAt + WAIT_BUDGET_MS;
             // When the wait's first completed read must end; later reads keep to the allowance.
             let freshUntil = deadline;
@@ -6785,6 +6789,7 @@ async function walkBlockScoped(
                   ended = read.screen.front;
                   break;
                 }
+                if (hidden) break;
               }
             } catch (error) {
               if (!(error instanceof CaptureDeadline)) throw error;
@@ -6799,23 +6804,25 @@ async function walkBlockScoped(
             if (lastRead) failScreen = lastRead.screen;
             // No read follows a cut one here, so the read the failure shows is also the one that explains it.
             if (cut) literalReportRead = lastRead?.screen;
-            undecided = unsure && !ended;
-            reason = undecided
-              ? 'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask'
-              : reason +
-                (admitted > 0
-                  ? ended
-                    ? `; the check stopped looking for it when ${SETTLE_ENDED_BY[ended]} came in front`
-                    : `; the check did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance${
-                        lastRead && lastRead.timing.completedAt > deadline
-                          ? ' or in one more read after recovery'
-                          : ''
-                      }`
-                  : `; the check's next read of the screen did not finish ${
-                      freshUntil > deadline
-                        ? 'in the time left for it after recovery'
-                        : `within its ${WAIT_BUDGET_MS / 1000} s allowance`
-                    }`);
+            // As above when recovery's slow read finished and used up the allowance: only the old read is left.
+            const unreadSince = admitted === 0 && freshUntil > deadline;
+            undecided = (unsure && !ended) || unreadSince;
+            const allowance = `${WAIT_BUDGET_MS / 1000} s allowance`;
+            if (unreadSince)
+              reason =
+                "CHECK_UNSURE: the check's read of the screen after recovery did not finish in the time left for it";
+            else if (undecided)
+              reason =
+                'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask';
+            else if (ended)
+              reason += `; the check stopped looking for it when ${SETTLE_ENDED_BY[ended]} came in front`;
+            else if (admitted === 0)
+              reason += `; the check's next read of the screen did not finish within its ${allowance}`;
+            else if (!hidden) {
+              reason += `; the check did not find it within its ${allowance}`;
+              if (lastRead && lastRead.timing.completedAt > deadline)
+                reason += ' or in one more read after recovery';
+            }
             // The failure's screenshot shows the newest read, as its screen does, when that read was the last.
             if (admitted > 0 && !cut) failShot = await shoot(item);
           }
@@ -6823,7 +6830,7 @@ async function walkBlockScoped(
           const checkFailure = failed(
             item,
             1,
-            hidden ? reason + hiddenTextClause(hidden, item.text, privacy) : reason,
+            hidden && !undecided ? reason + hiddenTextClause(hidden, item.text, privacy) : reason,
             failScreen,
             failShot,
             undefined,
