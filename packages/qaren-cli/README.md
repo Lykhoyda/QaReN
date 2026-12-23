@@ -9738,13 +9738,17 @@ simulator can be borrowed instead; see
   absence is proven on the same live connection by two reads: `pm path`
   completing with an exit code, no `package:` line and empty stderr
   (silent exit `1` is accepted for an unknown package), and `pm list
-  packages <app-id>` exiting `0` with empty stderr and without the exact
+  packages -u <app-id>` exiting `0` with empty stderr and without the exact
   `package:<app-id>` line; substring siblings such as `<app-id>.dev` do not
-  count. A timeout, failed read or any stderr from either probe leaves
-  absence unknown. `removed` requires both uninstall `Success` and proven
-  absence; a still-present package or unproven absence is `unresolved`.
-  If both probes prove absence before uninstall, the leg is `absent` and
-  records uninstall as `not issued`.
+  count. With `-u` Android also lists an app that was removed or archived
+  while it kept the app's data. A timeout, failed read or any stderr from
+  either probe leaves absence unknown. `removed` requires both uninstall
+  `Success` and proven absence; a still-present package, kept data or unproven
+  absence is `unresolved`. If both probes prove absence before uninstall, the leg is
+  `absent` and records uninstall as `not issued`. If `pm path` names no APK but
+  the list still names the app, there is no base.apk to match to this run: the
+  leg is refused, issues no uninstall, and names the `adb uninstall` command
+  that deletes the data.
   The attempt (timestamp, observed installed sha256, and command evidence
   for uninstall / `pm path` / package list) is persisted to `run.json` at
   `resources.app_install.removal` before any lease release; command evidence
