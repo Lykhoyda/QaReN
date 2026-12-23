@@ -28,7 +28,7 @@ if (!process.env.QAREN_APK_RECOVERY_TEST_CHILD) {
           timeout: 5 * 60_000,
         },
       );
-      assert.match(result.stdout, /tests 9/);
+      assert.match(result.stdout, /tests 11/);
       assert.match(result.stdout, /fail 0/);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -127,6 +127,53 @@ if (!process.env.QAREN_APK_RECOVERY_TEST_CHILD) {
     assert.equal(await withAndroidRunnerApkLock(lock, async () => 'installed'), 'installed');
     assert.equal(system.sleepCalls, 0, 'dead owner was waited on instead of reclaimed');
     assert.deepEqual(system.signals, []);
+  });
+
+  test('an owner that ends between its identity read and its group listing is reclaimed, even after a failed read', async (t) => {
+    const system = apkLockSystem(t);
+    const lock = join(root, 'ends-between-reads', 'lock');
+    const owner = heldOwner(lock, system);
+    const entry = system.processes.get(owner.birth.pid)!;
+    const { started } = entry;
+    entry.started = NaN;
+    const listed = system.processes.keys.bind(system.processes);
+    system.processes.keys = () => {
+      if (Number.isNaN(entry.started)) entry.started = started;
+      else system.processes.delete(owner.birth.pid);
+      return listed();
+    };
+    assert.equal(await withAndroidRunnerApkLock(lock, async () => 'installed'), 'installed');
+    assert.equal(system.sleepCalls, 0, 'an ended owner was waited on instead of reclaimed');
+  });
+
+  test('a writer that can never be identified is not signaled and keeps the fence', async (t) => {
+    const system = apkLockSystem(t);
+    const lock = join(root, 'unknown-writer', 'lock');
+    const writer = process.pid + 1;
+    system.addProcess(writer, process.pid);
+    const controller = new AbortController();
+    const reason = new Error('cancelled build');
+    const cancelled = assert.rejects(
+      withAndroidRunnerApkLock(
+        lock,
+        async () => {
+          // Not a start time, so the writer is still listed but has no identity.
+          system.processes.get(writer)!.started = NaN;
+          controller.abort(reason);
+          throw reason;
+        },
+        { signal: controller.signal },
+      ),
+      (error) => error === reason,
+    );
+    await Promise.resolve();
+    system.advance(30_000);
+    await cancelled;
+    assert.deepEqual(system.signals, []);
+    await assert.rejects(
+      withAndroidRunnerApkLock(lock, async () => assert.fail('a live writer lost its fence')),
+      (error: Error & { code: string }) => error.code === 'ANDROID_RUNNER_APK_LOCK_UNPROVEN',
+    );
   });
 
   test('ANT-597: live-owner overlap waits with owner/path progress and both starts succeed', async (t) => {

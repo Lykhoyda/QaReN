@@ -1,4 +1,4 @@
-import { execFileSync } from '../device-exec.js';
+import { execFileSync, spawnSync } from '../device-exec.js';
 import { readdirSync, readFileSync } from 'node:fs';
 import { probeProcessBirth } from '../lifecycle/process-birth.js';
 import type { ProcessBirth } from '../lifecycle/process-birth.js';
@@ -37,19 +37,24 @@ export function readAndroidProvisioningProcesses(): AndroidProvisioningProcess[]
       return processes;
     }
     if (process.platform === 'darwin') {
-      const output = execFileSync('/bin/ps', ['-axo', 'pid=,pgid=,state='], {
+      const ps = spawnSync('/bin/ps', ['-axo', 'pid=,pgid=,state='], {
         encoding: 'utf8',
         timeout: 2_000,
         maxBuffer: 10 * 1024 * 1024,
       });
-      return output
-        .trim()
-        .split('\n')
-        .map((line) => {
-          const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
-          if (!match) throw new Error('unreadable process group');
-          return { pid: Number(match[1]), pgid: Number(match[2]), state: match[3] };
-        });
+      if (ps.error || ps.status !== 0) return undefined;
+      return (
+        ps.stdout
+          .trim()
+          .split('\n')
+          .map((line) => {
+            const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
+            if (!match) throw new Error('unreadable process group');
+            return { pid: Number(match[1]), pgid: Number(match[2]), state: match[3] };
+          })
+          // This ps inherits the caller's group, so it lists itself there as a live member.
+          .filter((entry) => entry.pid !== ps.pid)
+      );
     }
   } catch {}
   return undefined;
@@ -78,12 +83,56 @@ export function androidProvisioningProcessGroup(pid: number): number | undefined
   }
 }
 
+// True for a process that had ended when it was listed. macOS's ps marks an ending process with an E
+// before it is a zombie, and the birth probe says when nothing of it can still write. A process
+// listed without the mark may have started another one since, so its end takes a newer listing.
+function hadEnded(entry: AndroidProvisioningProcess): boolean {
+  if (entry.state.startsWith('Z')) return true;
+  if (!entry.state.includes('E')) return false;
+  const probe = probeProcessBirth(entry.pid);
+  return probe.status === 'absent' && probe.reason !== 'foreign';
+}
+
 export function androidProvisioningGroupPresence(pgid: number): 'live' | 'absent' | 'unknown' {
   const processes = readAndroidProvisioningProcesses();
   if (!processes) return 'unknown';
-  return processes.some((entry) => entry.pgid === pgid && !entry.state.startsWith('Z'))
-    ? 'live'
-    : 'absent';
+  return processes.some((entry) => entry.pgid === pgid && !hadEnded(entry)) ? 'live' : 'absent';
+}
+
+// One pass: true once no child is left, false when a read disproves the ownership, and undefined
+// while a child is still there or a read failed. Only a later pass can settle those.
+function signalAndroidProvisioningChildren(
+  owner: ProcessBirth,
+  pgid: number,
+  deadline: number,
+): boolean | undefined {
+  const self = probeProcessBirth(owner.pid);
+  if (self.status === 'unknown') return undefined;
+  if (self.status !== 'present' || self.birth.token !== owner.token) return false;
+  const processes = readAndroidProvisioningProcesses();
+  if (!processes) return undefined;
+  if (!processes.some((entry) => entry.pid === owner.pid && entry.pgid === pgid)) return false;
+  const children = processes.filter(
+    (entry) => entry.pgid === pgid && entry.pid !== owner.pid && !hadEnded(entry),
+  );
+  if (!children.length) return true;
+  for (const child of children) {
+    if (performance.now() >= deadline) return false;
+    // A pid can be reused between inventory and signaling. Bind both birth
+    // and current group membership before stopping an owned writer.
+    const before = probeProcessBirth(child.pid);
+    if (before.status !== 'present') continue;
+    const current = readAndroidProvisioningProcesses()?.find((entry) => entry.pid === child.pid);
+    const after = probeProcessBirth(child.pid);
+    if (!current || after.status !== 'present') continue;
+    if (current.pgid !== pgid || after.birth.token !== before.birth.token) return false;
+    try {
+      process.kill(child.pid, 'SIGKILL');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+    }
+  }
+  return undefined;
 }
 
 export async function stopAndroidProvisioningChildren(
@@ -95,37 +144,8 @@ export async function stopAndroidProvisioningChildren(
   if (owner.pid !== process.pid || pgid !== owner.pid) return false;
   const deadline = performance.now() + 30_000; // existing Android rebuild cleanup bound
   for (;;) {
-    const birth = probeProcessBirth(owner.pid);
-    if (birth.status !== 'present' || birth.birth.token !== owner.token) return false;
-    const processes = readAndroidProvisioningProcesses();
-    if (!processes || !processes.some((entry) => entry.pid === owner.pid && entry.pgid === pgid))
-      return false;
-    const children = processes.filter(
-      (entry) => entry.pgid === pgid && entry.pid !== owner.pid && !entry.state.startsWith('Z'),
-    );
-    if (!children.length) return true;
-    for (const child of children) {
-      // A pid can be reused between inventory and signaling. Bind both birth
-      // and current group membership before stopping an owned writer.
-      const before = probeProcessBirth(child.pid);
-      if (before.status === 'absent') continue;
-      if (before.status !== 'present') return false;
-      const current = readAndroidProvisioningProcesses()?.find((entry) => entry.pid === child.pid);
-      const after = probeProcessBirth(child.pid);
-      if (after.status === 'absent') continue;
-      if (
-        !current ||
-        current.pgid !== pgid ||
-        after.status !== 'present' ||
-        after.birth.token !== before.birth.token
-      )
-        return false;
-      try {
-        process.kill(child.pid, 'SIGKILL');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
-      }
-    }
+    const stopped = signalAndroidProvisioningChildren(owner, pgid, deadline);
+    if (stopped !== undefined) return stopped;
     if (performance.now() >= deadline) return false;
     // Cleanup must finish even after the caller's cancellation scope aborts.
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
