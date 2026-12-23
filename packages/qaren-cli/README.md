@@ -2119,8 +2119,9 @@ always records; any other verb rejects it with the usage text.
 Nothing is uploaded from `check`; `qaren publish` refuses a check run because it
 has no pull request record. A recorded check can leave these files in the run directory:
 
-- `media/video-published.mp4`: the trimmed copy, starting at admission (or after
-  the login replay) and ending at the last row, or one second later when
+- `media/video-published.mp4`: the trimmed copy, starting at admission (or, after
+  a login replay before the first plan step passes, no earlier than the first frame
+  recorded after that replay) and ending at the last row, or one second later when
   `video_end_picture` applies. This is the only file the receipt names.
 - `media/video.mp4`: the full recording, including setup and any login replay.
   It stays private: no policy verdict applies to it; do not share it.
@@ -2153,9 +2154,16 @@ The receipt's `outcomes` gains these keys:
   because it was withheld or never taken, is not compared, and no earlier line's
   screenshot is used instead; so a receipt without `video_end_picture` does not
   prove how the copy ends.
-- `video_frame_not_held`: the recording ended before the trimmed copy's start and
-  a login replay came first. The status is then `unavailable`, because the last
-  recorded frame can still show the login screen.
+- `video_late_start`: only after such a login replay. The recorder wrote no frame
+  between the end of the replay and the trimmed copy's usual start, so the copy
+  starts at the first later frame. A frame from before the end can still show the
+  login screen, so it is never shown, and a screen that stayed still after the
+  login is missing from the copy until its first change. This line gives both
+  moments, measured from the recording's start.
+- `video_frame_not_held`: such a login replay came first and QaReN found no frame
+  recorded between its end and the last row, as when the plan only checks a
+  still screen. The status is then `unavailable`, because the last recorded frame
+  can still show the login screen.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
@@ -8844,10 +8852,12 @@ if the step start is earlier or unavailable.
 The first step's start and last-row end use the existing ledger bounds as
 recording offsets, accepting up to the recorder-start delay of lead-in rather
 than moving the end cut into teardown. Admission and login recording offsets
-remain lower bounds. Nothing before the login boundary is published. Nothing
-before admission is published either, with one exception: when the recording ended
-before the copy starts, the copy shows the last recorded frame, which can be from
-before admission.
+remain lower bounds. Nothing before the login boundary is published: after a login
+replay the copy starts no earlier than the first frame recorded after that boundary,
+as the receipt's [`video_late_start`](#record-a-check) says, and without such a frame
+there is no copy. Nothing before admission is published either, with one exception:
+when the recording ended before the copy starts, the copy shows the last recorded
+frame, which can be from before admission.
 Sensitive observations from admission onwards withhold it. The uploaded copy
 ends at the conservative last-row offset, which can precede that row's recorded
 frame by the recorder-start delay, so device session closing after the walk never
@@ -8885,9 +8895,9 @@ and kept screenshots, before any closing screenshot is added; it writes no media
 uploads nothing new. Strict run-wide screenshot withholding can leave no kept plan
 screenshots to compare after login.
 
-A successful saved login replay before any plan step passes moves the uploaded
-copy's start to the end of that replay if later than the first step's start.
-Its fills alone do not withhold the video.
+After a successful saved login replay before any plan step passes, the uploaded
+copy starts no earlier than the first frame recorded after that replay ended, and
+without such a frame there is no copy. Its fills alone do not withhold the video.
 The last observed login screen must be clean: a typed or private value still
 visible there, or observed at any later capture, withholds the video for the rest
 of that window. Complete values of three or more characters also withhold capture

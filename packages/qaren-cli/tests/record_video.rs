@@ -328,27 +328,6 @@ fn bursty_capture_keeps_each_picture_at_its_time() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-fn frame_colours(video: &std::path::Path) -> Vec<[u8; 3]> {
-    common::checked_stdout(
-        std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"])
-            .arg(video)
-            .args([
-                "-vf",
-                "scale=1:1:flags=area",
-                "-pix_fmt",
-                "rgb24",
-                "-f",
-                "rawvideo",
-                "-",
-            ]),
-        video,
-    )
-    .chunks_exact(3)
-    .map(|p| [p[0], p[1], p[2]])
-    .collect()
-}
-
 fn green(colour: &[u8; 3]) -> bool {
     colour[1] > 80 && colour[0] < 40 && colour[2] < 40
 }
@@ -377,7 +356,7 @@ fn a_last_frame_with_a_short_display_time_stays_in_the_video() {
             VideoStatus::Available,
             "{last}"
         );
-        let frames = frame_colours(&record::video_path(&dir));
+        let frames = common::frame_colours(&record::video_path(&dir));
         assert!(green(frames.last().unwrap()), "{last}: {:?}", frames.last());
         let changed = frames.iter().position(green).unwrap() as f64 / 30.0;
         assert!(
@@ -391,7 +370,7 @@ fn a_last_frame_with_a_short_display_time_stays_in_the_video() {
             VideoStatus::Available,
             "{last}"
         );
-        let held = frame_colours(&record::published_video_path(&dir));
+        let held = common::frame_colours(&record::published_video_path(&dir));
         assert!(
             held[97..].iter().all(green),
             "{last}: the change is not held to the last row"

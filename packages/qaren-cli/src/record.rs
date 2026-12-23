@@ -1007,6 +1007,53 @@ fn encode_published(
     VideoStatus::Available
 }
 
+// When the first frame inside the range was recorded, both measured from the recording's start. Ask the raw
+// capture: the encoded copy repeats a frame until the next one, so a login frame reaches past the login's end
+// there whenever the recorder paused or stored a long display time for its last frame. ffmpeg starts the encoded
+// copy's clock at the file's own start time, and an edit list can hide a packet ("D"), which the copy never shows.
+pub fn first_frame_between(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    from_ms: u64,
+    end_ms: u64,
+) -> Option<u64> {
+    let output = runner.run(&CmdSpec::new(
+        "ffprobe-frames",
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-fflags",
+            "+igndts",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time,flags:format=start_time",
+            "-of",
+            "csv",
+            &raw_capture(&media_dir(run_dir)).to_string_lossy(),
+        ],
+        60,
+    ));
+    let mut start = None;
+    let mut times: Vec<f64> = Vec::new();
+    for line in output.ok().then_some(output.stdout.as_str())?.lines() {
+        let mut fields = line.trim().split(',');
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some("packet"), Some(_), Some(flags)) if flags.contains('D') => {}
+            (Some("packet"), Some(time), _) => times.push(time.parse().ok()?),
+            (Some("format"), Some(time), _) => start = time.parse::<f64>().ok(),
+            _ => {}
+        }
+    }
+    let start = start?;
+    times
+        .into_iter()
+        .map(|time| ((time - start) * 1000.0) as u64)
+        .filter(|at| (from_ms..end_ms).contains(at))
+        .min()
+}
+
 // Where the recording ended, when a screen that stayed still ended it before the published window starts;
 // a cut there holds no frame, and neither does one inside the last frame's own time.
 pub fn recording_ended_before(
@@ -1019,7 +1066,7 @@ pub fn recording_ended_before(
 }
 
 // Shows the last recorded frame for the whole window. That frame can predate admission, so call it only
-// after recording_ended_before, and never after a login replay.
+// after recording_ended_before, and after a login replay only when first_frame_between found a later frame.
 pub fn hold_last_frame(
     runner: &mut dyn Runner,
     run_dir: &Path,
@@ -1363,6 +1410,54 @@ mod tests {
         assert!(mock.calls.is_empty());
         assert!(!published_video_path(&run_dir).exists());
         assert!(video_path(&run_dir).is_file());
+    }
+
+    // Source: ffprobe on simulator recordings, where packets are listed in decode order.
+    #[test]
+    fn the_first_frame_after_a_moment_counts_only_what_the_capture_proves() {
+        let run_dir = temp_run_dir();
+        write_raw(&run_dir, 10);
+        let frames = "packet,0.000000,K__\npacket,6.050000,___\npacket,10.200000,___\npacket,10.166667,___\n";
+        let started = format!("{frames}format,0.000000\n");
+        for (name, output, from, first) in [
+            ("decode order", CmdOutput::success(&started), 8_000, Some(10_166)),
+            ("a frame at the moment itself", CmdOutput::success(&started), 6_050, Some(6_050)),
+            ("no frame after the moment", CmdOutput::success(&started), 10_201, None),
+            (
+                "a later frame only at the end",
+                CmdOutput::success("packet,0.000000,K__\npacket,12.000000,___\nformat,0.000000\n"),
+                8_000,
+                None,
+            ),
+            (
+                "a file that starts at 2 s",
+                CmdOutput::success(&format!("{frames}format,2.000000\n")),
+                8_000,
+                Some(8_166),
+            ),
+            (
+                "a hidden frame",
+                CmdOutput::success("packet,6.050000,K__\npacket,9.000000,_D_\nformat,0.000000\n"),
+                8_000,
+                None,
+            ),
+            (
+                "a frame without a time",
+                CmdOutput::success("packet,N/A,K__\npacket,9.000000,___\nformat,0.000000\n"),
+                8_000,
+                None,
+            ),
+            ("no start time", CmdOutput::success(frames), 8_000, None),
+            ("unreadable", CmdOutput::failed(1, "moov atom not found"), 8_000, None),
+        ] {
+            let mut mock = MockRunner::new();
+            mock.expect_run("raw.mov", output);
+            assert_eq!(
+                first_frame_between(&mut mock, &run_dir, from, 12_000),
+                first,
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -1299,6 +1299,28 @@ fn frame_times(path: &Path) -> Vec<f64> {
     times
 }
 
+/// The average colour of each decoded frame.
+pub fn frame_colours(video: &Path) -> Vec<[u8; 3]> {
+    checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(video)
+            .args([
+                "-vf",
+                "scale=1:1:flags=area",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "-",
+            ]),
+        video,
+    )
+    .chunks_exact(3)
+    .map(|p| [p[0], p[1], p[2]])
+    .collect()
+}
+
 fn frame_thumbs(path: &Path, count: usize) -> Vec<Vec<u8>> {
     let stdout = checked_stdout(
         std::process::Command::new("ffmpeg")
