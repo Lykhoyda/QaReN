@@ -14,8 +14,6 @@ import {
   mentionsPrivateValue,
 } from '../../../dist/qa/privacy.js';
 import { applyNativePrivateInputs } from '../../../dist/qa/private-input.js';
-import { describeError } from '../../../dist/qa/adapt.js';
-import { runnerMessage } from '../../../dist/runners/runner-text.js';
 import { join } from '../../../dist/qa/screen.js';
 import { screenNow, targetMissDiagnostic } from '../../../dist/qa/target-miss.js';
 import { withheldJudge } from '../../../dist/qa/questions.js';
@@ -496,14 +494,13 @@ test('a continued walk with private history asks Jev nothing and refuses a phras
   assert.equal(withheldJudge.calls.length, 0);
 });
 
-test('the request accepts private history and answered requests only as true, on iOS or Android, for an app QaReN built', () => {
-  for (const platform of [{}, { platform: 'android' }]) {
-    const { request } = parsePrivateRequest(
-      requestLine({ privateHistory: true, answeredRequests: true, ...platform }),
+test('the request accepts private history only as true, on iOS or Android, for an app QaReN built', () => {
+  for (const platform of [{}, { platform: 'android' }])
+    assert.equal(
+      parsePrivateRequest(requestLine({ privateHistory: true, ...platform })).request
+        .privateHistory,
+      true,
     );
-    assert.equal(request.privateHistory, true);
-    assert.equal(request.answeredRequests, true);
-  }
   assert.equal(parsePrivateRequest(requestLine({})).request.privateHistory, undefined);
   assert.equal(
     parsePrivateRequest(requestLine({ appSource: 'installed' })).request.appSource,
@@ -514,30 +511,6 @@ test('the request accepts private history and answered requests only as true, on
     { privateHistory: 'yes' },
     { privateHistory: true, appSource: 'installed' },
     { privateHistory: true, platform: 'android', appSource: 'installed' },
-    { answeredRequests: false },
-    { answeredRequests: true, appSource: 'installed' },
-    { answeredRequests: true, platform: 'android', appSource: 'installed' },
   ])
     assert.throws(() => parsePrivateRequest(requestLine(bad)), JSON.stringify(bad));
-});
-
-// Intent: the ask that a fixture's content never reaches an output. A kept app may still show it, and the platform's
-// own error may quote the screen, so the mark withholds it even without the private history sent beside it.
-test('the answered requests mark alone keeps out error text QaReN did not write', () => {
-  for (const answered of [true, false]) {
-    const { inputs, privacy } = parsePrivateRequest(
-      requestLine(answered ? { answeredRequests: true } : {}),
-    );
-    const errors = withInputs(inputs, () => [
-      runnerMessage(`no node for "${LEARNED}"`, undefined, {}),
-      describeError(new TypeError(`saw ${LEARNED}`)).message,
-      runnerMessage('the press was not sent', 'PRESS_REFUSED', {}),
-    ]);
-    assert.deepEqual(
-      errors.map((text) => text.includes(LEARNED)),
-      [!answered, !answered, false],
-    );
-    assert.equal(errors[2], 'the press was not sent');
-    assert.equal(privacy.screenshotLatch()?.reason, answered ? 'request-fixture' : undefined);
-  }
 });

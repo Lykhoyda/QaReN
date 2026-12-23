@@ -141,21 +141,19 @@ for (const [end, exit, cleanup] of [
 
 // Intent: the ask that a fixture's content never leaves a run that answers from it, in either privacy mode. The real
 // stdin reader, fixture table, walker, privacy and wire run; only the app's debugger and screen are scripted.
-// A continued run answers nothing itself, but its app already shows the fixture's row.
-for (const videoPolicy of ['strict', 'non-strict', 'continued'] as const)
-  test(`a ${videoPolicy} run whose app holds a fixture lets none of it out`, (t) => {
+for (const videoPolicy of ['strict', 'non-strict'] as const)
+  test(`a ${videoPolicy} run answers from the fixture on its private pipe and lets none of it out`, (t) => {
     const root = mkdtempSync(join(tmpdir(), 'qaren-request-fixture-entry-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const marker = 'PRIVATE-MARKER-ALPHA';
-    const continued = videoPolicy === 'continued';
-    const plan = `1. ${continued ? 'Tap "Save"' : 'Answer the next request to "/items" with fixture "a.json"'}\n2. Tap "Save"\n✓ "Never shown"`;
+    const plan =
+      '1. Answer the next request to "/items" with fixture "a.json"\n2. Tap "Save"\n✓ "Never shown"';
     const script = `
       import { existsSync, writeFileSync } from 'node:fs';
       import { runWalkStdin, makeRequestFaultSession } from ${JSON.stringify(walk)};
       import { element, screen, walker, scriptedJudge } from ${JSON.stringify(fixtures)};
       await runWalkStdin(undefined, async (request, row, _start, _close, privacy) => {
-        let text = ${JSON.stringify(continued ? JSON.stringify({ title: marker }) : undefined)};
-        if (text) process.stderr.write('app says ' + text + '\\n');
+        let text;
         const session = makeRequestFaultSession(request, async (expression) => {
           if (expression.includes('S.add(')) {
             text = JSON.parse(expression.match(/"text":("(?:[^"\\\\]|\\\\.)*")/)[1]);
@@ -187,7 +185,7 @@ for (const videoPolicy of ['strict', 'non-strict', 'continued'] as const)
       appRoot: root,
       runDir: root,
       lease,
-      videoPolicy: continued ? 'non-strict' : videoPolicy,
+      videoPolicy,
       target: {
         deviceId: 'synthetic',
         deviceName: 'Synthetic',
@@ -195,9 +193,7 @@ for (const videoPolicy of ['strict', 'non-strict', 'continued'] as const)
         metroUrlForDevice: 'http://127.0.0.1:8081',
         worktree: root,
       },
-      ...(continued
-        ? { privateHistory: true, answeredRequests: true }
-        : { requestFixtures: { 'a.json': JSON.stringify({ title: marker }) } }),
+      requestFixtures: { 'a.json': JSON.stringify({ title: marker }) },
     };
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
       input: `${JSON.stringify({ v: 1, runId: payload.runId, seq: 1, type: 'request', payload })}\n`,
@@ -218,5 +214,5 @@ for (const videoPolicy of ['strict', 'non-strict', 'continued'] as const)
     const result = lines.at(-1).payload;
     // The scripted close failed with the fixture's text in its error; only the fixed refusal leaves.
     assert.equal(result.message, 'private run teardown refused');
-    if (!continued) assert.equal(result.requestFaults.rules[0].fixtureFile, 'a.json');
+    assert.deepEqual(result.requestFaults.rules[0].fixtureFile, 'a.json');
   });

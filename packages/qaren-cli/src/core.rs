@@ -63,9 +63,6 @@ pub struct CoreRequest {
     // The source run saw private text the core cannot mask: no screen leaves for Jev, media or reports.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub private_history: bool,
-    // The app may still hold fixture text the source run was answered with: no error text from it leaves either.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub answered_requests: bool,
     pub target: CoreTarget,
 }
 

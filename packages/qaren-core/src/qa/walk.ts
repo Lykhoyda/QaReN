@@ -182,7 +182,6 @@ import {
   type ResultPayload,
   type WireRequest,
   createWriter,
-  mayHoldFixtureText,
   missingResult,
   parsePrivateRequest,
   RequestFixturesInvalid,
@@ -1840,9 +1839,9 @@ export async function runWalkStdin(
       }),
     );
   }
-  const fixtureText = mayHoldFixtureText(parsed.request);
-  privateRun = parsed.inputs.hasInputs || fixtureText;
-  guardCoreLog(parsed.inputs, fixtureText);
+  const answers = parsed.request.requestFixtures !== undefined;
+  privateRun = parsed.inputs.hasInputs || answers;
+  guardCoreLog(parsed.inputs, answers);
   parsed.inputs.onRefusal((reason) => stop.begin(reason));
   return withFixture(parsed.request, () =>
     withInputs(parsed.inputs, () =>
@@ -1919,7 +1918,7 @@ export async function mainRequest(
         `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : requestFaults.stopped instanceof RequestFaultActionUnavailable ? `a late failure it could not carry out (${requestFaults.stopped.reason})` : "a next rule's count unknown"}`,
       );
     payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
-    if ((currentInputs()?.hasInputs || mayHoldFixtureText(request)) && close) {
+    if ((currentInputs()?.hasInputs || request.requestFixtures) && close) {
       try {
         await close();
       } catch {

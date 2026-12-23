@@ -1825,7 +1825,6 @@ fn run_inner(
                         .map(|metro| crate::exec::log::bundle_requests_path(&metro.log)),
                 }),
             private_history: inherited_history,
-            answered_requests: inherited_answers,
             target: CoreTarget {
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),

@@ -864,9 +864,6 @@ fn a_check_continued_from_answered_requests_withholds_its_logs_and_passes_that_o
         let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
         let kept = record.app_process.unwrap();
         assert_eq!((kept.answered_requests, kept.private_history), (answered, true));
-        let sent = core_request_payload(&mock);
-        let told = sent.get("answeredRequests").is_some_and(|value| value == true);
-        assert_eq!(told, answered, "{sent}");
     }
 }
 

@@ -248,7 +248,6 @@ fn request(dir: &Path) -> CoreRequest {
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,
-        answered_requests: false,
         target: CoreTarget {
             device_id: "AAAA-1111".into(),
             device_name: "qaren-check".into(),

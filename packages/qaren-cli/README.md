@@ -2034,7 +2034,8 @@ result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
 check (continued or relaunched) sends no screen to Jev, withholds screenshots and
 screen text with the cause `continued-private`, even when it also holds runtime
-inputs, masks every control identifier in `failure.screen`, target-miss
+inputs, withholds the text of errors QaReN did not write itself, such as a test
+runner's own message, masks every control identifier in `failure.screen`, target-miss
 candidates and the candidate lists of failure reasons, lets only the quoted words of the plan's lines leave as a selector in
 step rows, the ledger and saved blocks (a replayed step keeps the selector its
 saved block already holds, lines walked again after a replay miss store only
@@ -2051,8 +2052,7 @@ neither the Jev probe nor the plan's classification is sent.
 
 When the source run [answered app requests from a file](#answer-an-app-request-from-a-file), the app may
 still hold that file's content and print it. The second check (continued or relaunched) therefore also
-withholds its logs, the output of the build, Metro and other tools, and the text of errors QaReN did
-not write itself, such as a test runner's own message. `run.json` records
+withholds its logs and the output of the build, Metro and other tools. `run.json` records
 `app_process.answered_requests` with no content, which passes this on to a check continuing from it. A
 relaunch that cannot read the source run's app record withholds the same output. To read that output, run
 a check without `--continue-from` or `Answer` lines.
