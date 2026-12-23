@@ -52,7 +52,7 @@ for (const [name, script] of Object.entries(scripts)) {
     writeFileSync(join(bin, 'yarn'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     writeFileSync(join(cwd, 'package.json'), '{"type":"module"}');
     const files = [...script.matchAll(/test\/[\w./*-]+\.test\.[jt]s/g)].map(([pattern]) =>
-      join(cwd, pattern.replace('**', 'nested').replace('*', 'stand-in')),
+      join(cwd, pattern.replaceAll('**', 'nested').replaceAll('*', 'stand-in')),
     );
     for (const file of files) {
       mkdirSync(dirname(file), { recursive: true });
