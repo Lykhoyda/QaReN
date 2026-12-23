@@ -1859,8 +1859,12 @@ fn app_removal_commands_are_exact_and_routed_through_the_private_server() {
     );
     let apk = "/data/app/~~AbC==/com.rndevagent.testapp-XyZ==/base.apk";
 
-    let list =
-        android::pm_list_packages_spec(adb, 15037, "127.0.0.1:5555", "com.rndevagent.testapp");
+    let list = android::pm_list_packages_with_kept_data_spec(
+        adb,
+        15037,
+        "127.0.0.1:5555",
+        "com.rndevagent.testapp",
+    );
     assert_eq!(list.label, "adb-pm-list-packages");
     assert_eq!(list.program, "/sdk/platform-tools/adb");
     assert_eq!(
@@ -1872,6 +1876,7 @@ fn app_removal_commands_are_exact_and_routed_through_the_private_server() {
             "pm",
             "list",
             "packages",
+            "-u",
             "com.rndevagent.testapp"
         ]
     );
