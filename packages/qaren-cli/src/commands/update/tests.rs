@@ -579,10 +579,21 @@ fn link_on_an_installed_commit_links_without_a_rebuild() {
     )
     .unwrap();
     assert_eq!(manifest["version"], version.as_str());
-    assert_eq!(manifest["assets"]["qaren"]["darwin-arm64"]["sha256"], NEW);
+    // Ask: run QaReN on hosted x86_64 Linux CI; the link manifest names this system's own row.
+    let platform = if cfg!(target_os = "linux") {
+        "linux-x64-gnu"
+    } else {
+        "darwin-arm64"
+    };
     assert_eq!(
-        manifest["assets"]["qaren"]["darwin-arm64"]["name"],
-        format!("qaren-{version}-darwin-arm64.tar.gz").as_str()
+        manifest["assets"]["qaren"].as_object().unwrap().len(),
+        1,
+        "{manifest}"
+    );
+    assert_eq!(manifest["assets"]["qaren"][platform]["sha256"], NEW);
+    assert_eq!(
+        manifest["assets"]["qaren"][platform]["name"],
+        format!("qaren-{version}-{platform}.tar.gz").as_str()
     );
     let link = report.link.as_ref().unwrap();
     assert_eq!(link.status, LinkStatus::Linked, "{progress}");

@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import {
-  copyDarwinNative,
+  copyNative,
   embeddedRunnerManifest,
   packDirectory,
   releaseOf,
@@ -175,7 +175,8 @@ test('the Apple silicon archive ships both Darwin helpers and manifests and pass
         5,
       );
       try {
-        copyDarwinNative(
+        copyNative(
+          platform,
           join(root, 'packages', 'qaren-core', 'native'),
           join(stage, top, 'runtime'),
         );
@@ -273,21 +274,47 @@ test('the Apple silicon archive ships both Darwin helpers and manifests and pass
   }
 });
 
-test('the tarball builder refuses Intel before building a runtime', () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      join(import.meta.dirname, '..', 'build-qaren-tarball.ts'),
-      '--version',
-      '1.2.3',
-      '--platform',
-      'darwin-x64',
-    ],
-    { encoding: 'utf8' },
-  );
-  assert.equal(result.status, 2);
-  assert.equal(result.stdout, '');
-  assert.match(result.stderr, /usage: build-qaren-tarball/);
+// Ask: run QaReN on hosted x86_64 Linux CI; the Linux runtime runs only its own helper.
+test('the Linux runtime ships the x64 publication helper and its record, and no Darwin helper', () => {
+  const root = join(import.meta.dirname, '..', '..');
+  const native = join(root, 'packages', 'qaren-core', 'native');
+  const runtime = mkdtempSync(join(tmpdir(), 'qaren-linux-native-'));
+  try {
+    copyNative('linux-x64-gnu', native, runtime);
+    const shipped = execFileSync('ls', ['-1', join(runtime, 'native')], { encoding: 'utf8' })
+      .trim()
+      .split('\n');
+    assert.deepEqual(shipped, [
+      'linux-conditional-publication-x64',
+      'linux-conditional-publication-x64.json',
+    ]);
+    const helper = readFileSync(join(runtime, 'native', 'linux-conditional-publication-x64'));
+    const record = JSON.parse(
+      readFileSync(join(native, 'linux-conditional-publication-x64.json'), 'utf8'),
+    ) as { binarySha256: string };
+    assert.equal(createHash('sha256').update(helper).digest('hex'), record.binarySha256);
+  } finally {
+    rmSync(runtime, { recursive: true, force: true });
+  }
+});
+
+test('the tarball builder refuses Intel Macs and arm64 Linux before building a runtime', () => {
+  for (const platform of ['darwin-x64', 'linux-arm64-gnu', 'linux-x64-musl', 'toString']) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, '..', 'build-qaren-tarball.ts'),
+        '--version',
+        '1.2.3',
+        '--platform',
+        platform,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 2, platform);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /usage: build-qaren-tarball/);
+  }
 });
 
 test('the runtime manifest names only the runner zips, never a qaren tarball', () => {

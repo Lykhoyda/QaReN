@@ -330,6 +330,92 @@ jobs:
           GOT=$(env -u QAREN_RUNTIME qaren --version)
           [ "$GOT" = "qaren $DEV" ] || { echo "::error::qaren from PATH printed '$GOT' after update" >&2; exit 1; }
 
+  qaren-tarball-linux:
+    name: qaren tarball smoke (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      # A pull request's head commit, not the merge preview, so the smoke proves the commit under review.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — Phase 134.5 SHA pin
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0 — Phase 134.5 SHA pin
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: yarn.lock
+      - run: corepack enable
+      # The binary links in an ubuntu:22.04 container, so it runs on glibc 2.35 and newer.
+      - name: Build the Linux archive in the pinned container
+        run: |
+          test "$(id -u)" != 0
+          RELEASE=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)
+          V="$RELEASE-dev.$(git rev-parse --short=12 HEAD)"
+          echo "V=$V" >> "$GITHUB_ENV"
+          echo "TARBALL=$RUNNER_TEMP/linux/qaren-$V-linux-x64-gnu.tar.gz" >> "$GITHUB_ENV"
+          bash scripts/build-linux-qaren-tarball.sh --version "$V" --out-dir "$RUNNER_TEMP/linux"
+      - name: The archive holds only Linux helpers, no builder paths, and needs glibc 2.35 at most
+        run: bash scripts/check-linux-qaren-tarball.sh "$TARBALL"
+      - name: SessionStart hook, verified install from this job's manifest, then qaren --version (no device)
+        run: |
+          umask 022
+          PLUGIN="$RUNNER_TEMP/plugin"
+          cp -R packages/qaren-plugin "$PLUGIN"
+          node scripts/build-runner-manifest.mts --version "$V" --qaren-linux-x64-gnu "$TARBALL" --out "$PLUGIN/runner-manifest.json"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          HOOK=$(bash "$PLUGIN/scripts/ensure-qaren.sh" --print-bin)
+          echo "$HOOK"
+          case "$HOOK" in *"--install"*) ;; *) echo "::error::the hook did not print the install command" >&2; exit 1 ;; esac
+          BIN=$(bash "$PLUGIN/scripts/ensure-qaren.sh" --install --from-file "$TARBALL")
+          [ "$(bash "$PLUGIN/scripts/ensure-qaren.sh" --print-bin)" = "$BIN" ]
+          GOT=$(env -u QAREN_RUNTIME "$BIN" --version)
+          [ "$GOT" = "qaren $V" ] || { echo "::error::qaren --version printed '$GOT'" >&2; exit 1; }
+          bash scripts/check-installed-linux-helper.sh "$(dirname "$(dirname "$BIN")")"
+          KIB=$(du -sk "$(dirname "$(dirname "$BIN")")" | cut -f1)
+          echo "installed runtime: $KIB KiB"
+          [ "$KIB" -lt 262144 ] || { echo "::error::the runtime unpacks to $KIB KiB, above half the 512 MiB ceiling" >&2; exit 1; }
+          LINKED=$(command -v qaren || true)
+          if [ -n "$LINKED" ] && [ "$(readlink "$LINKED")" = "$BIN" ]; then rm "$LINKED"; fi
+      - name: Source install links qaren onto PATH and doctor reads the Linux host
+        run: |
+          umask 022
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home2"
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          BIN=$(bash scripts/install-qaren-from-source.sh --link)
+          [ "$BIN" = "$(cd -P "$HOME" && pwd -P)/.qaren/runtime/$V/bin/qaren" ] || { echo "::error::the source build installed to $BIN" >&2; exit 1; }
+          [ "$(readlink "$HOME/.local/bin/qaren")" = "$BIN" ] || { echo "::error::qaren is not linked at ~/.local/bin/qaren" >&2; exit 1; }
+          GOT=$(env -u QAREN_RUNTIME qaren --version)
+          [ "$GOT" = "qaren $V" ] || { echo "::error::qaren from PATH printed '$GOT'" >&2; exit 1; }
+          bash scripts/check-installed-linux-helper.sh "$(dirname "$(dirname "$BIN")")"
+          # Doctor fails the iOS rows on Linux, so read the rows this host is checked by.
+          code=0; env -u QAREN_RUNTIME qaren doctor --json > "$RUNNER_TEMP/doctor.json" || code=$?
+          echo "doctor exit $code"
+          node -e '
+            const report = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const rows = Object.fromEntries(report.checks.map((c) => [c.id, c]));
+            for (const id of ["kvm", "java", "lsof", "installed-build", "node"]) {
+              const row = rows[id];
+              console.log(`${id}: ${row ? row.status + " " + row.detail : "missing"}`);
+              if (!row) process.exitCode = 1;
+            }
+            for (const id of ["installed-build", "node", "java", "lsof"]) {
+              if (rows[id]?.status !== "pass") process.exitCode = 1;
+            }
+          ' "$RUNNER_TEMP/doctor.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        with:
+          name: qaren-linux-x64-gnu
+          path: ${{ env.TARBALL }}
+          retention-days: 7
+
   metro-bind:
     name: Metro bind smoke (macOS)
     runs-on: macos-15
@@ -492,7 +578,7 @@ jobs:
 
   test:
     name: Build & Test
-    needs: [core-tests, install-tests, unit-tests, cargo-test, qaren-tarball, metro-bind]
+    needs: [core-tests, install-tests, unit-tests, cargo-test, qaren-tarball, qaren-tarball-linux, metro-bind]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -503,6 +589,7 @@ jobs:
           UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
           CARGO_TEST_RESULT: ${{ needs.cargo-test.result }}
           QAREN_TARBALL_RESULT: ${{ needs.qaren-tarball.result }}
+          QAREN_TARBALL_LINUX_RESULT: ${{ needs.qaren-tarball-linux.result }}
           METRO_BIND_RESULT: ${{ needs.metro-bind.result }}
         run: |
           echo "Core/integration/docs: $CORE_TESTS_RESULT"
@@ -510,12 +597,14 @@ jobs:
           echo "Five unit-test batches: $UNIT_TESTS_RESULT"
           echo "cargo test: $CARGO_TEST_RESULT"
           echo "qaren tarball smoke: $QAREN_TARBALL_RESULT"
+          echo "qaren tarball smoke (Linux): $QAREN_TARBALL_LINUX_RESULT"
           echo "Metro bind smoke: $METRO_BIND_RESULT"
           test "$CORE_TESTS_RESULT" = success
           test "$INSTALL_TESTS_RESULT" = success
           test "$UNIT_TESTS_RESULT" = success
           test "$CARGO_TEST_RESULT" = success
           test "$QAREN_TARBALL_RESULT" = success
+          test "$QAREN_TARBALL_LINUX_RESULT" = success
           test "$METRO_BIND_RESULT" = success
 
   lint-format:

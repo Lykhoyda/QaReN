@@ -1,0 +1,178 @@
+---
+title: Run QaReN in Linux CI
+description: Check an Android plan on a hosted x86_64 Linux runner with a fresh emulator, and copy a working GitHub Actions workflow.
+---
+
+`qaren check --platform android` gives a verdict on an x86_64 Linux machine with glibc 2.35 or
+newer, such as GitHub's `ubuntu-24.04` runner. iOS checks need Xcode, so on Linux they refuse
+with `PLATFORM_UNSUPPORTED` before they touch a device.
+
+## What the runner needs
+
+- x86_64 Linux with glibc 2.35 or newer, as a regular user. Arm64 Linux, musl systems and root
+  are refused by name before anything is built or installed.
+- `umask 022` or `umask 002`. The commands below set 022, the hosted runner's default. QaReN keeps
+  its device locks, dependency cache and helper files writable by you alone with either one, and
+  refuses any that the group or other users can write to.
+- KVM access for that user, Java 17, `lsof`, Node 24 with Corepack, and Rust to build QaReN.
+- An Android SDK with an x86_64 system image, and a fresh emulator that the job starts and stops.
+- An app that pins pnpm through Corepack in its `packageManager` field. The Expo fixture QaReN
+  checks itself with pins pnpm 11.5.2.
+
+Only GitHub's hosted `ubuntu-24.04` x86_64 runner, with the SDK packages below, has been tested.
+Other distributions, self-hosted runners and container jobs are untested.
+
+## Check the host with doctor
+
+On Linux, `qaren doctor` adds `kvm`, `java` and `lsof` rows. Its Xcode and iOS rows fail there,
+so doctor exits non-zero even on a ready Linux host: read the Linux and Android rows.
+
+- The `android-sdk` row reads the SDK only when `.qaren/config.yaml` has an `android:` section;
+  without one, doctor skips the Android rows. With `android:` and `avd: <name>`, the
+  `android-sdk` and `android-avd` rows pass once `ANDROID_HOME` holds adb and the emulator and the
+  AVD exists.
+- `qaren doctor --device emulator-5554` adds an `android-target` row. It passes only when that
+  emulator is listed on the adb server and has finished booting, as `qaren check --device` admits it.
+  Doctor reads the adb server but does not start one, so start it with the SDK's own `adb` first.
+
+## Install QaReN from source
+
+Releases carry no Linux build yet. Build one from a QaReN commit you choose on the `develop` branch:
+
+```sh
+umask 022
+git clone --branch develop https://github.com/Lykhoyda/QaReN.git
+git -C QaReN checkout <commit>
+bash QaReN/scripts/install-qaren-from-source.sh --link
+```
+
+The script installs `qaren` as `<release>-dev.<commit>` and links it at `~/.local/bin/qaren`.
+The plugin installer refuses a release without a Linux build and prints this command.
+
+## A copyable workflow
+
+This workflow checks `plan.md` in an Expo dev-client app on every pull request. These SDK and
+image versions produced PASS and FAIL verdicts on a hosted `ubuntu-24.04` runner. The emulator
+gets five minutes to become ready, so the job keeps time to stop it. The app's
+`.qaren/config.yaml` names the AVD the job creates, so doctor checks the SDK and the AVD:
+
+```yaml
+android:
+  avd: ci
+```
+
+```yaml
+name: QaReN Android check
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
+      SERIAL: emulator-5554
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
+        with:
+          node-version: 24
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: KVM, lsof and Corepack
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          command -v lsof || sudo apt-get install -y lsof
+          corepack enable
+      - name: Install QaReN from source
+        timeout-minutes: 20
+        run: |
+          umask 022
+          git clone --branch develop https://github.com/Lykhoyda/QaReN.git "$RUNNER_TEMP/qaren"
+          git -C "$RUNNER_TEMP/qaren" checkout <commit>
+          bash "$RUNNER_TEMP/qaren/scripts/install-qaren-from-source.sh" --link
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Android SDK owned by the job
+        timeout-minutes: 15
+        run: |
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk"
+          # Only licenses the runner image already accepted; sdkmanager stops at any other.
+          cp -R "$ANDROID_HOME/licenses" "$sdk/licenses"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --install \
+            "cmdline-tools;latest" platform-tools emulator "platforms;android-35" "platforms;android-36" \
+            "build-tools;34.0.0" "build-tools;35.0.0" "build-tools;36.0.0" \
+            "ndk;27.1.12297006" "cmake;3.22.1" "$SYSTEM_IMAGE" < /dev/null
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+      - name: Start a fresh emulator and wait until QaReN admits it
+        timeout-minutes: 8
+        run: |
+          umask 022
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ci -k "$SYSTEM_IMAGE" -d pixel_6 --force
+          test "$(command -v adb)" = "$ANDROID_HOME/platform-tools/adb"
+          timeout 30 adb start-server
+          timeout 60 qaren doctor --json 2> /dev/null \
+            | jq -e '[.checks[] | select(.id == "android-sdk" or .id == "android-avd") | .status] == ["pass", "pass"]'
+          nohup emulator -avd ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo "EMULATOR_PID=$!" >> "$GITHUB_ENV"
+          end=$(( $(date +%s) + 300 ))
+          until timeout 20 qaren doctor --device "$SERIAL" --json 2> /dev/null \
+            | jq -e '.checks[] | select(.id == "android-target" and .status == "pass")' > /dev/null; do
+            [ "$(date +%s)" -lt "$end" ] || { echo "the emulator was not ready within five minutes"; exit 1; }
+            sleep 3
+          done
+      - name: Check the plan
+        timeout-minutes: 30
+        run: |
+          umask 022
+          receipt="$RUNNER_TEMP/receipt.json"
+          code=0
+          qaren check --platform android --device "$SERIAL" --fresh-install --no-hold --plan-file plan.md --json > "$receipt" || code=$?
+          cat "$receipt"
+          # A failed build's log is lost with the runner, so print its end here. Metro's log is left
+          # out, because it may hold your app's own console lines.
+          log=$(jq -r 'select(.failure.code == "BUILD_FAILED") | .failure.log.file // empty
+            | select(test("/(gradle-assemble|expo-prebuild)[.]log$"))' "$receipt" 2> /dev/null) || log=""
+          [ -z "$log" ] || tail -n 300 "$log" || true
+          exit "$code"
+      - name: Stop the emulator
+        if: always()
+        timeout-minutes: 2
+        run: |
+          [ -n "${EMULATOR_PID:-}" ] || exit 0
+          timeout 20 adb -s "$SERIAL" emu kill || kill "$EMULATOR_PID" || true
+          for _ in $(seq 1 30); do kill -0 "$EMULATOR_PID" 2> /dev/null || exit 0; sleep 2; done
+          echo "the emulator is still running"; exit 1
+```
+
+Replace `<commit>` with the full QaReN commit you tested. The exit code is the verdict: 0 PASS,
+1 FAIL, and 4 when QaReN refused to give one; the receipt names the refusal and its next step.
+
+## Notes
+
+- When Expo prebuild or Gradle fails, the check step prints the end of that tool's log. Anyone who can
+  read the job can read it, which on a public repository is everyone. It can hold paths, source lines
+  and anything else the build prints. QaReN masks the credentials it recognizes, but one it does not
+  recognize can pass through. QaReN's other logs stay on the runner and are lost with it.
+- Run the emulator only on a disposable hosted runner. A cancelled job can leave it running on a
+  machine you keep.
+- `--fresh-install` removes the app and its data from the selected emulator before the check, so
+  every run starts from a clean install. It does not force a new build: a cached APK for the same
+  native fingerprint is reused. The first run on a runner still builds the app with Gradle, which
+  takes several minutes.
+- If the emulator stops during a check, QaReN refuses with exit 4, keeps its claim on the device
+  and names `qaren cleanup <run id>` as the next step; start the same emulator again before that cleanup.
+- The [plan readiness contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan)
+  applies on Linux as on a Mac.

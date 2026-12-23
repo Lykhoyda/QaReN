@@ -215,6 +215,9 @@ Suite records and redacted logs live in `native-suites/<run-id>` under the [QaRe
 - `ci.yml`, `codeql.yml` and `native-tests.yml` trigger on `main` and
   `develop`; `release.yml` and `deploy-docs.yml` trigger on `main` only, so
   nothing releases or deploys from `develop`.
+- `linux-android.yml` (develop pushes, runtime-path pull requests, manual runs of up to ten
+  emulator jobs) builds the Linux archive in a pinned `ubuntu:22.04` container and checks the
+  Expo compat fixture on a job-owned emulator. It is not a required check.
 - On a `main` push, `release.yml` stages and verifies a draft with the exact
   candidate's runner zips, Apple silicon `qaren` tarball and trust root. Follow
   the [Release workflow](.github/workflows/release.yml) handoff and partial-draft

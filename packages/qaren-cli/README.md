@@ -75,6 +75,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `pnpm-source` | The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
 | `corepack`, `cocoapods` | `corepack` and `pod` run (warnings) |
 | `disk` | The volumes holding the current directory and your home have the roughly 10 GiB free a clean iOS build needs (warning) |
+| `kvm`, `java`, `lsof` | Linux only: `/dev/kvm` opens for reading and writing, as the Android emulator needs; `java -version` and `lsof -v` run (warnings) |
 | `host-memory`, `host-devices` | Free memory, memory pressure, booted simulators and running Android emulators; conservative concurrent lane headroom on macOS and Linux |
 | `device-helpers` | Android SDK emulator helpers and their safety classes; [explains automatic orphan recovery](#emulator-helper-processes) |
 | `simulator-service` | A five-second `simctl list devices -j` probe on macOS; attributable uninterruptible simulator process evidence when unresponsive |
@@ -491,8 +492,16 @@ began (`build-failed`, `no-build-record`, `install-incomplete`) or the update wa
 ### Plugin runtime installation
 
 The plugin's [runtime installer](../qaren-plugin/scripts/ensure-qaren.sh)
-supports Apple silicon Macs with Node 24 or newer on PATH. Once the matching
-release asset is available, run it from the installed plugin directory:
+supports Apple silicon Macs and x86_64 Linux with glibc 2.35 or newer, each with
+Node 24 or newer on PATH. It picks the manifest row for the host (`darwin-arm64`
+or `linux-x64-gnu`) and refuses arm64 Linux, musl, older glibc and root by name;
+`ensure-qaren.sh --check-host` runs the same checks, and the source install asks it before
+building. Releases carry no Linux row yet, so on Linux it names the source install from the
+`develop` branch (`bash scripts/install-qaren-from-source.sh --link`) instead; see
+[Run QaReN in Linux CI](https://github.com/Lykhoyda/QaReN/blob/develop/apps/docs-site/src/content/docs/linux-ci.mdx).
+`check --platform ios` on Linux refuses with `PLATFORM_UNSUPPORTED` (exit 4)
+after the plan checks a dry run makes and before it reads the app or takes a device lease.
+Once the matching release asset is available, run it from the installed plugin directory:
 
 ```sh
 bash scripts/ensure-qaren.sh --install
@@ -2052,8 +2061,8 @@ Nothing is uploaded from `check`; `qaren publish` refuses a check run because it
 has no pull request record. A recorded check can leave these files in the run directory:
 
 - `media/video-published.mp4`: the trimmed copy, starting at admission (or after
-  the login replay) and ending at the last row. This is the only file the
-  receipt names.
+  the login replay) and ending at the last row, or one second later when
+  `video_end_picture` applies. This is the only file the receipt names.
 - `media/video.mp4`: the full recording, including setup and any login replay.
   It stays private: no policy verdict applies to it; do not share it.
 - `media/raw.mov` (iOS) or `media/raw.mp4` (Android): the raw capture, kept
@@ -2076,6 +2085,15 @@ The receipt's `outcomes` gains these keys:
   the last recorded frame, held still, and this line says where the recording
   ended and where the copy starts, both measured from the recording's start.
   That frame can be from before admission.
+- `video_end_picture` (iOS): only when the trimmed copy's last frame was not
+  proven to show the last plan line's screen. The simulator's recorder can drop
+  frames on a busy computer. The copy then closes with one second of that line's
+  own screenshot, and this line names the plan line, or says that QaReN could not
+  add the picture. The two pictures are compared by brightness; the Dynamic Island
+  is left out, because only the video shows it. A line without a kept screenshot,
+  because it was withheld or never taken, is not compared, and no earlier line's
+  screenshot is used instead; so a receipt without `video_end_picture` does not
+  prove how the copy ends.
 - `video_frame_not_held`: the recording ended before the trimmed copy's start and
   a login replay came first. The status is then `unavailable`, because the last
   recorded frame can still show the login screen.
@@ -3873,7 +3891,7 @@ age (`ageMs`) and whether a device action ran after it (`afterDispatch`);
 `counts` covers all controls in the first 2,000 captured elements, before the
 20-control cap. Failed checks after interruption recovery was considered also
 carry `failure.screen` from the newest admitted observation, without target-miss
-`subreason` or `suggestion` other than the Android `keyboard-covered` diagnosis
+`subreason` or `suggestion` other than the `keyboard-covered` diagnosis
 below; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
@@ -4352,13 +4370,29 @@ the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
 
-On Android, a failed quoted Wait or literal check reports `keyboard-covered`
-when its last admitted observation shows exactly one matching label and keyboard
-cover is the sole reason the text did not count. The next action is “The keyboard
-covers this text. Wait on the field or on text above the keyboard, or dismiss the
-keyboard with an in-app control first.” The read follows its existing timing,
-recovery and replay. When privacy masks the candidate labels, the receipt names
-that rule separately from the visibility reason.
+A failed quoted Wait or literal check reports `keyboard-covered` when its last
+admitted observation shows the target in one place and the on-screen keyboard is
+the sole reason it did not count, on Android and iOS. The target is the quoted
+text or, for a Wait, the quoted testID or the one a saved block stored for it. A
+control and the one text it shows count as one place, as do the bare views iOS
+gives the same label. For a Wait the keyboard includes the strip iOS draws above
+the frame XCUI reports. The failure adds “the on-screen keyboard covers this
+text”, or “this element” when only a testID names the target. It does so also
+when screen text is withheld, when a later line's target is on the same screen,
+and when the configured login block could not be loaded. A control on the screen
+that would dismiss an interruption and that a later line taps keeps its own
+advice instead. The next action is “The keyboard covers this text. Wait on the
+field or on text above the keyboard, or dismiss the keyboard with an in-app
+control first.” When the covered target is itself a field, it does not advise
+waiting on the field: “The keyboard covers this element. Dismiss the keyboard
+with an in-app control first, or wait on text above the keyboard.” When a saved
+login block replayed by [recovery](#step-recovery) fails that way, the failure of
+the step it interrupted carries the same next action, prefixed
+`in the saved login block:`, without the `keyboard-covered` subreason. The verdict
+stays a failure, and the read follows its existing timing, recovery and replay.
+A failure that names the keyboard leaves out the near-miss explanation above.
+When privacy masks the labels an Android literal check could have matched, the
+receipt names that rule separately from the visibility reason.
 
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,
@@ -8460,7 +8494,8 @@ API <34 stops screen recording at 180 seconds.
 Both platforms encode the capture to `media/video.mp4` (H.264, 30 fps), using
 `ffmpeg` and checking playable duration with `ffprobe`. Each frame keeps the
 capture's presentation time; the capture's decode timestamps are ignored, so
-the published trim lands on the recorded moment. If these tools are
+the published trim lands on the recorded moment. The last captured frame is
+always kept, however short its stored display time. If these tools are
 unavailable, capture cannot start, or finalization fails, the walk can still
 complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
@@ -8669,7 +8704,9 @@ can be calculated without overflow or underflow. When the recording ended before
 that window, the whole copy shows the last recorded frame and the receipt says so
 in [`video_held_frame`](#record-a-check). When the recording ended inside the
 window, because the screen no longer changed, the copy holds its last frame until
-the last row.
+the last row. When an eligible iOS copy does not end on the last plan line's screen,
+one second of that line's kept screenshot follows, as the receipt's
+[`video_end_picture`](#record-a-check) says; `video_window` does not count that second.
 
 After preparing an eligible published iOS copy, QaReN checks for frozen video intervals
 of at least two seconds. If an interval contains two or more eligible plan rows whose saved
@@ -8690,8 +8727,9 @@ not evaluated. A failed or gated detector produces no note. The receipt-only
 `video_continuity: examined` marker records successful detector completion without
 proving continuity, including when every interval was skipped; absence of a note
 does not prove continuity. The detector reads only the prepared publication copy
-and kept screenshots, writes no media and uploads nothing new. Strict run-wide
-screenshot withholding can leave no kept plan screenshots to compare after login.
+and kept screenshots, before any closing screenshot is added; it writes no media and
+uploads nothing new. Strict run-wide screenshot withholding can leave no kept plan
+screenshots to compare after login.
 
 A successful saved login replay before any plan step passes moves the uploaded
 copy's start to the end of that replay if later than the first step's start.

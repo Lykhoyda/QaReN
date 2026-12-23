@@ -280,6 +280,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         continuation: None,
         team: None,
         dry_run: false,
+        host_os: "macos",
         no_build: false,
         app_file: None,
     }
@@ -14556,6 +14557,10 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                                     "filter_complex",
                                     CmdOutput::failed(1, "later pixels failed"),
                                 );
+                                mock.expect_run(
+                                    "signalstats",
+                                    CmdOutput::success("lavfi.signalstats.YMAX=5\n"),
+                                );
                             }
                         }
                     }
@@ -18630,8 +18635,9 @@ fn android_check_never_selects_or_addresses_a_listed_wireless_connection() {
 }
 
 // A recorded check's tools: the recorder writes its raw capture and each successful encode writes its output.
-// With the flag set, the run is cancelled at the first host probe after the recorder spawned.
-struct RecordedCheck(MockRunner, bool);
+// With the first flag set, the run is cancelled at the first host probe after the recorder spawned; with the
+// second, the walk kept the pictures of lines 1 and 2.
+struct RecordedCheck(MockRunner, bool, bool);
 
 impl Runner for RecordedCheck {
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
@@ -18643,7 +18649,15 @@ impl Runner for RecordedCheck {
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
         let output = self.0.execute(spec, interruptible);
         if output.ok() && matches!(spec.label.as_str(), "ffmpeg-encode" | "adb-pull") {
-            std::fs::write(spec.args.last().unwrap(), vec![0u8; 64]).unwrap();
+            let written = Path::new(spec.args.last().unwrap());
+            std::fs::write(written, vec![0u8; 64]).unwrap();
+            if self.2 {
+                let pictures = written.parent().unwrap().with_file_name("screenshots");
+                std::fs::create_dir_all(&pictures).unwrap();
+                for line in ["01", "02"] {
+                    std::fs::write(pictures.join(format!("{line}.png")), "picture").unwrap();
+                }
+            }
         }
         output
     }
@@ -18804,7 +18818,7 @@ fn recorded_ios_check(
     common::TempRepo,
 ) {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), false);
+    let mut runner = RecordedCheck(MockRunner::new(), false, false);
     let mock = &mut runner.0;
     let admitted = mock.now_epoch_ms() + 4_100;
     script_preflight(mock, &repo);
@@ -18822,6 +18836,50 @@ fn recorded_ios_check(
     }
     let (receipt, events) = run_with_events(&mut runner, &record_request(&repo, &app));
     (receipt, events, runner, repo)
+}
+
+// Source: the published iOS video of a passing walk ends on the final screen, or on the final step's own picture.
+// 109 and 5 are the readings of a kept run that lost its last change and of a complete one.
+#[test]
+fn a_recorded_ios_check_closes_the_clip_with_the_last_picture_only_when_the_recording_lost_it() {
+    for (reading, note) in [
+        (109, Some("the last recorded frame was not proven to show line 2's screen; the clip closes with 1 s of that line's picture")),
+        (5, None),
+    ] {
+        let (repo, app) = app_repo();
+        let mut runner = RecordedCheck(MockRunner::new(), false, true);
+        let mock = &mut runner.0;
+        let admitted = mock.now_epoch_ms() + 4_100;
+        script_preflight(mock, &repo);
+        script_provision(mock);
+        script_drift_status(mock);
+        script_recorder_start(mock);
+        script_host_probe(mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
+        script_core_identity(mock);
+        script_recorded_check_teardown(mock);
+        script_encode(mock, CmdOutput::success(""));
+        mock.expect_run("ffprobe", CmdOutput::failed(1, "no duration"));
+        mock.expect_run(
+            "screenshots/02.png",
+            CmdOutput::success(&format!("frame:0 pts:0 pts_time:0\nlavfi.signalstats.YMAX={reading}\n")),
+        );
+        if note.is_some() {
+            mock.expect_run("ffprobe", CmdOutput::success("1206x2622\n"));
+            mock.expect_run("screenshots/02.png", CmdOutput::success(""));
+            mock.expect_run("ffprobe", CmdOutput::success("1.1\n"));
+        }
+
+        let receipt = run(&mut runner, &record_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(runner.0.remaining(), 0, "{reading}");
+        assert_eq!(receipt.outcomes["video"], "available");
+        assert_eq!(receipt.outcomes.get("video_end_picture").map(String::as_str), note, "{reading}");
+        let media = repo.join("runs").join(run_id()).join("media");
+        assert!(media.join("video-published.mp4").is_file());
+        assert!(!media.join("video-closed.mp4").exists());
+    }
 }
 
 // R2
@@ -18901,7 +18959,7 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         ("login replay", pass_stdout(), 0, ReceiptResult::Pass, 17_100, true),
     ] {
         let (repo, app) = app_repo();
-        let mut runner = RecordedCheck(MockRunner::new(), false);
+        let mut runner = RecordedCheck(MockRunner::new(), false, false);
         let mock = &mut runner.0;
         let admitted = mock.now_epoch_ms() + 4_100;
         let mut messages: Vec<serde_json::Value> = stdout
@@ -19001,7 +19059,7 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
 #[test]
 fn a_recorded_check_cancelled_after_the_recorder_started_says_the_video_was_not_finalized() {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), true);
+    let mut runner = RecordedCheck(MockRunner::new(), true, false);
     let mock = &mut runner.0;
     script_preflight(mock, &repo);
     script_provision(mock);
@@ -19036,7 +19094,7 @@ fn a_recorded_check_cancelled_after_the_recorder_started_says_the_video_was_not_
 #[test]
 fn a_recorded_check_cancelled_after_the_walk_keeps_the_provisional_video_note() {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), false);
+    let mut runner = RecordedCheck(MockRunner::new(), false, false);
     let mock = &mut runner.0;
     let admitted = mock.now_epoch_ms() + 4_100;
     script_preflight(mock, &repo);
@@ -19375,7 +19433,7 @@ fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
         let (repo, app) = app_repo();
         let mut req = android_request(&repo, &app);
         req.record = true;
-        let mut runner = RecordedCheck(android_mock(), false);
+        let mut runner = RecordedCheck(android_mock(), false, false);
         let mock = &mut runner.0;
         script_android_preflight_api(mock, &repo, ONE_EMULATOR, EMULATOR, &[], &[], api);
         mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
