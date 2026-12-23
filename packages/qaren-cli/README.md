@@ -75,6 +75,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `pnpm-source` | The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
 | `corepack`, `cocoapods` | `corepack` and `pod` run (warnings) |
 | `disk` | The volumes holding the current directory and your home have the roughly 10 GiB free a clean iOS build needs (warning) |
+| `kvm`, `java`, `lsof` | Linux only: `/dev/kvm` opens for reading and writing, as the Android emulator needs; `java -version` and `lsof -v` run (warnings) |
 | `host-memory`, `host-devices` | Free memory, memory pressure, booted simulators and running Android emulators; conservative concurrent lane headroom on macOS and Linux |
 | `device-helpers` | Android SDK emulator helpers and their safety classes; [explains automatic orphan recovery](#emulator-helper-processes) |
 | `simulator-service` | A five-second `simctl list devices -j` probe on macOS; attributable uninterruptible simulator process evidence when unresponsive |
@@ -491,8 +492,16 @@ began (`build-failed`, `no-build-record`, `install-incomplete`) or the update wa
 ### Plugin runtime installation
 
 The plugin's [runtime installer](../qaren-plugin/scripts/ensure-qaren.sh)
-supports Apple silicon Macs with Node 24 or newer on PATH. Once the matching
-release asset is available, run it from the installed plugin directory:
+supports Apple silicon Macs and x86_64 Linux with glibc 2.35 or newer, each with
+Node 24 or newer on PATH. It picks the manifest row for the host (`darwin-arm64`
+or `linux-x64-gnu`) and refuses arm64 Linux, musl, older glibc and root by name;
+`ensure-qaren.sh --check-host` runs the same checks, and the source install asks it before
+building. Releases carry no Linux row yet, so on Linux it names the source install from the
+`develop` branch (`bash scripts/install-qaren-from-source.sh --link`) instead; see
+[Run QaReN in Linux CI](https://github.com/Lykhoyda/QaReN/blob/develop/apps/docs-site/src/content/docs/linux-ci.mdx).
+`check --platform ios` on Linux refuses with `PLATFORM_UNSUPPORTED` (exit 4)
+after the plan checks a dry run makes and before it reads the app or takes a device lease.
+Once the matching release asset is available, run it from the installed plugin directory:
 
 ```sh
 bash scripts/ensure-qaren.sh --install
@@ -887,9 +896,24 @@ the app and the device. An install refused with
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` means the device holds the app from another
 signer; the next step names `--fresh-install`, which deletes that app's data.
 
-The Metro reverse is created with `adb reverse --no-rebind`: when the device
-already maps that port, the run refuses `DEVICE_BUSY` before the walk and
-leaves the mapping alone. Teardown, and `qaren cleanup <run-id>` after a crash
+The app reaches Metro through the Metro port of the device, so right after the
+lease, before dependencies and the native build, the run reads which ports the
+device already listens on (`/proc/net/tcp` and `/proc/net/tcp6`). The Metro port
+counts as used when something listens on it on any address, because Android 11
+and later open an adb mapping on every address. The run then refuses
+`DEVICE_BUSY` with subreason `metro-port`, stops nothing on the device, and names
+the cause and the next step:
+
+| What uses the port on the device | `failure.detail` | `failure.next_action` |
+|---|---|---|
+| A process of the device or an app, for example Android's own Bluetooth on port 8872 of an API 36 emulator image | its uid, and the packages of that uid when the device lists them: up to three by name, or one name and the number of others | set `metroPort` to a port that is free on the device and on this computer; QaReN looks at the next five ports and names the first free one, or none when all five are taken or the tables were read only in part |
+| A mapping that something else made with `adb reverse` | that the port is already reversed | remove that mapping, or choose another Metro port |
+
+When the tables cannot be read, the run goes on and records
+`outcomes.device_metro_port`. The Metro reverse itself is created after the
+install with `adb reverse --no-rebind`; a port taken since the first look ends
+the run there with the same refusal, in phase `build`, and leaves the port and
+any mapping alone. Teardown, and `qaren cleanup <run-id>` after a crash
 or `SIGKILL`, release what the run put on the device, and only while the run
 still holds the device lease; otherwise those legs are refused and no adb
 command runs. On a phone, device commands also require the run's matching USB
@@ -1708,7 +1732,9 @@ What the rule changes besides the text:
   `hide-all` when those must not be kept either. A physical iPhone run takes
   none under any value.
 - With `hide-all`, a Tap has no before-and-after picture comparison, and a
-  drawing passes only as `UNVERIFIED_DRAW`, which the next step must prove.
+  drawing passes only as `UNVERIFIED_DRAW`, which the next step must prove. On
+  Android a Tap or Fill can also miss
+  [a sheet that hides its control](#android-covers-without-a-screenshot).
 - A message from QaReN's device runner that could quote the screen is replaced
   by a fixed sentence. Failure codes and QaReN's own explanations stay.
 - An installed-app run saves no plan blocks under any value, because it reads no
@@ -2035,8 +2061,8 @@ Nothing is uploaded from `check`; `qaren publish` refuses a check run because it
 has no pull request record. A recorded check can leave these files in the run directory:
 
 - `media/video-published.mp4`: the trimmed copy, starting at admission (or after
-  the login replay) and ending at the last row. This is the only file the
-  receipt names.
+  the login replay) and ending at the last row, or one second later when
+  `video_end_picture` applies. This is the only file the receipt names.
 - `media/video.mp4`: the full recording, including setup and any login replay.
   It stays private: no policy verdict applies to it; do not share it.
 - `media/raw.mov` (iOS) or `media/raw.mp4` (Android): the raw capture, kept
@@ -2059,6 +2085,15 @@ The receipt's `outcomes` gains these keys:
   the last recorded frame, held still, and this line says where the recording
   ended and where the copy starts, both measured from the recording's start.
   That frame can be from before admission.
+- `video_end_picture` (iOS): only when the trimmed copy's last frame was not
+  proven to show the last plan line's screen. The simulator's recorder can drop
+  frames on a busy computer. The copy then closes with one second of that line's
+  own screenshot, and this line names the plan line, or says that QaReN could not
+  add the picture. The two pictures are compared by brightness; the Dynamic Island
+  is left out, because only the video shows it. A line without a kept screenshot,
+  because it was withheld or never taken, is not compared, and no earlier line's
+  screenshot is used instead; so a receipt without `video_end_picture` does not
+  prove how the copy ends.
 - `video_frame_not_held`: the recording ended before the trimmed copy's start and
   a login replay came first. The status is then `unavailable`, because the last
   recorded frame can still show the login screen.
@@ -2922,6 +2957,21 @@ It cannot decide, and the Tap goes on, when the target has no text or drawn icon
 when a cover lets it show through or puts its own letters or image over all of
 that text, when the target is only partly on screen, when the cover is hidden from
 accessibility, or in a window that blocks screenshots.
+
+<a id="android-covers-without-a-screenshot"></a>
+
+Once a run [withholds screenshots](#why-were-my-screenshots-withheld), a check that
+continues a private one included, the runner takes no such picture, not even in
+memory. Some covers then go unnoticed: a Tap or Fill may land on a control that a
+sheet hides, and the step may pass. Under strict rules an Android Fill makes the run
+withhold screenshots before its text goes out, so that Fill can miss a cover too.
+The accessibility checks above still run, and without a picture they refuse a
+sheet's own button over a raised control such as a tab bar. In such a plan, close
+the sheet before the next Tap.
+
+The core marks each Tap and Fill that may take the picture with `coverScreenshot`,
+and the runner takes none without that mark. Core requires
+`COVER_SCREENSHOT_OPT_IN_V1`; an older runner takes the rebuild path.
 
 An iOS coordinate tap whose point lies inside an open app alert is anchored on
 the frame-verified live target, or on the alert itself, so XCTest does not treat
@@ -4758,7 +4808,10 @@ data or runtime inputs to obtain strict screenshots. In non-strict mode, which i
 use the same protected-value gate and pre-plan login window as video; ordinary
 accessibility values and TEST-PII inputs do not alone withhold them. See
 [video publication](#video-publication). These diagnostics do
-not change capture, masking or publication rules. Older cores may omit them;
+not change capture, masking or publication rules. On Android, a run that withholds
+screenshots can also miss
+[a sheet that hides the control of a Tap or Fill](#android-covers-without-a-screenshot).
+Older cores may omit these diagnostics;
 the CLI passively ignores unknown withholding codes in mixed-version evidence.
 
 When a quoted target step fails, the walker attempts a value-free `quoted-target`
@@ -8532,7 +8585,8 @@ API <34 stops screen recording at 180 seconds.
 Both platforms encode the capture to `media/video.mp4` (H.264, 30 fps), using
 `ffmpeg` and checking playable duration with `ffprobe`. Each frame keeps the
 capture's presentation time; the capture's decode timestamps are ignored, so
-the published trim lands on the recorded moment. If these tools are
+the published trim lands on the recorded moment. The last captured frame is
+always kept, however short its stored display time. If these tools are
 unavailable, capture cannot start, or finalization fails, the walk can still
 complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
@@ -8741,7 +8795,9 @@ can be calculated without overflow or underflow. When the recording ended before
 that window, the whole copy shows the last recorded frame and the receipt says so
 in [`video_held_frame`](#record-a-check). When the recording ended inside the
 window, because the screen no longer changed, the copy holds its last frame until
-the last row.
+the last row. When an eligible iOS copy does not end on the last plan line's screen,
+one second of that line's kept screenshot follows, as the receipt's
+[`video_end_picture`](#record-a-check) says; `video_window` does not count that second.
 
 After preparing an eligible published iOS copy, QaReN checks for frozen video intervals
 of at least two seconds. If an interval contains two or more eligible plan rows whose saved
@@ -8762,8 +8818,9 @@ not evaluated. A failed or gated detector produces no note. The receipt-only
 `video_continuity: examined` marker records successful detector completion without
 proving continuity, including when every interval was skipped; absence of a note
 does not prove continuity. The detector reads only the prepared publication copy
-and kept screenshots, writes no media and uploads nothing new. Strict run-wide
-screenshot withholding can leave no kept plan screenshots to compare after login.
+and kept screenshots, before any closing screenshot is added; it writes no media and
+uploads nothing new. Strict run-wide screenshot withholding can leave no kept plan
+screenshots to compare after login.
 
 A successful saved login replay before any plan step passes moves the uploaded
 copy's start to the end of that replay if later than the first step's start.
@@ -9482,7 +9539,10 @@ after their process group is proven gone. `expo run:android` releases it on
 a complete Gradle `BUILD SUCCESSFUL in …` or `BUILD FAILED in …` line in this
 run's build log, or after its entire Metro process group is proven absent.
 A dead group leader and a free Metro port do not prove group absence. App readiness,
-cancellation and timeout alone do not release it. The slot uses a private claim
+cancellation and timeout alone do not release it. A qaren killed before it saved that
+group had started no build, so `qaren cleanup <run-id>` frees its slot. A qaren of 2.6.0
+or older started `expo run:android` before it saved the group: a run of such a version
+killed at that moment keeps the slot, because its build may still run. The slot uses a private claim
 token saved before acquisition and reused through group recording and cleanup,
 so matching run ids in separate homes cannot release each other's slot. Public
 queue output shows only the run id.
@@ -9875,13 +9935,17 @@ simulator can be borrowed instead; see
   absence is proven on the same live connection by two reads: `pm path`
   completing with an exit code, no `package:` line and empty stderr
   (silent exit `1` is accepted for an unknown package), and `pm list
-  packages <app-id>` exiting `0` with empty stderr and without the exact
+  packages -u <app-id>` exiting `0` with empty stderr and without the exact
   `package:<app-id>` line; substring siblings such as `<app-id>.dev` do not
-  count. A timeout, failed read or any stderr from either probe leaves
-  absence unknown. `removed` requires both uninstall `Success` and proven
-  absence; a still-present package or unproven absence is `unresolved`.
-  If both probes prove absence before uninstall, the leg is `absent` and
-  records uninstall as `not issued`.
+  count. With `-u` Android also lists an app that was removed or archived
+  while it kept the app's data. A timeout, failed read or any stderr from
+  either probe leaves absence unknown. `removed` requires both uninstall
+  `Success` and proven absence; a still-present package, kept data or unproven
+  absence is `unresolved`. If both probes prove absence before uninstall, the leg is
+  `absent` and records uninstall as `not issued`. If `pm path` names no APK but
+  the list still names the app, there is no base.apk to match to this run: the
+  leg is refused, issues no uninstall, and names the `adb uninstall` command
+  that deletes the data.
   The attempt (timestamp, observed installed sha256, and command evidence
   for uninstall / `pm path` / package list) is persisted to `run.json` at
   `resources.app_install.removal` before any lease release; command evidence

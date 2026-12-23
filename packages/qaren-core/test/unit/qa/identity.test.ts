@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from '../../../dist/qa/screen.js';
 import type { DigestEntry, NativeNode, Screen } from '../../../dist/qa/screen.js';
-import { exactIdentities, wrapperEquivalence } from '../../../dist/qa/identity.js';
+import { exactIdentities, sameIdentity, wrapperEquivalence } from '../../../dist/qa/identity.js';
 import {
   bindFillIdentity,
   decideTarget,
@@ -542,5 +542,40 @@ for (const [name, digest, hosts, expected] of [
     );
     const fill: Step = { kind: 'fill', target: { quoted: 'notes', phrase: 'notes' }, text: 'x' };
     assert.equal(outcome(prepareTarget(fill, screen)), expected);
+  });
+}
+
+for (const identifier of ['send', undefined]) {
+  test(`an ordinary and a presence read agree on a React-named view by ${identifier ? 'testID' : 'label'}`, () => {
+    const read = (presence: boolean, role?: string) => {
+      const nodes = node(root(), { type: 'Other', identifier, label: 'Send', y: 100 });
+      const screen = join(
+        nodes,
+        role ? [{ role, testID: identifier, text: 'Send' }] : [],
+        'app',
+        { native: 'complete', react: 'complete' },
+        undefined,
+        presence
+          ? {
+              source: 'xcui-live',
+              nodes: nodes.map(() => ({ status: 'observed', labelSource: 'direct' })),
+            }
+          : undefined,
+      );
+      return screen.elements.find((e) => e.label === 'Send')!;
+    };
+    const presence = read(true, 'button');
+    assert.equal(presence.kind, 'other', 'a presence read keeps the native kind as its evidence');
+    for (const [other, same] of [
+      [read(false, 'button'), true],
+      [read(true, 'button'), true],
+      [read(false), true],
+      [read(false, 'link'), false],
+    ] as const) {
+      assert.equal(sameIdentity(other, presence), same, other.kind);
+      assert.equal(sameIdentity(presence, other), same, other.kind);
+    }
+    assert.equal(sameIdentity(read(false, 'button'), read(false)), false);
+    assert.equal(sameIdentity(read(false, 'button'), read(true)), false);
   });
 }

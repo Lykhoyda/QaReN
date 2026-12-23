@@ -1194,6 +1194,62 @@ fn a_check_that_prints_notices_answers_when_stderr_has_no_reader() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+// Ask: run QaReN on hosted Linux CI. An iOS check there runs only what its dry run runs, the
+// host readings and the plan checks, then refuses as unsupported before any device tool, lease
+// or run folder.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_ios_check_off_macos_is_refused_before_any_device_command() {
+    for (target, installed) in [
+        (&[][..], false),
+        (&["--platform", "ios"][..], false),
+        (PHONE_TARGET, true),
+    ] {
+        let app = OfflineApp::new(READ_ONLY_PLAN);
+        let before = app.files();
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .current_dir(app.repo.join("test-app"))
+            .env("PATH", app.repo.join("bin"))
+            .env("HOME", &*app.repo)
+            .env("QAREN_HOME", app.repo.join("qaren-home"))
+            .env("QAREN_LOCK_ROOT", app.repo.join("locks"))
+            .env("QAREN_NATIVE_CACHE_ROOT", app.repo.join("store"))
+            .env_remove("QAREN_RUNTIME")
+            .args(["check", "--plan-file", "plan.md", "--json"])
+            .args(installed.then_some("--installed-app"))
+            .args(target)
+            .output()
+            .unwrap();
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(4), "{target:?} {receipt}");
+        assert_eq!(receipt["result"], "refused");
+        assert_eq!(receipt["run_id"], "none");
+        assert_eq!(receipt["failure"]["code"], "PLATFORM_UNSUPPORTED");
+        assert_eq!(
+            receipt["failure"]["detail"],
+            format!(
+                "iOS checks need Xcode on a Mac; this host runs {}",
+                std::env::consts::OS
+            )
+        );
+        assert_eq!(
+            app.commands(),
+            [
+                "cat /proc/meminfo",
+                "cat /proc/loadavg /proc/stat",
+                "ps -axww -o pid=,ppid=,uid=,pcpu=,stat=,lstart=,ucomm=,args=",
+                "node --version",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "cat /proc/meminfo",
+                "cat /proc/loadavg /proc/stat",
+            ],
+            "{target:?}"
+        );
+        assert_eq!(app.files(), before, "{target:?}");
+    }
+}
+
 // The offline plan check gives the refusal, code and line numbers the run itself gives.
 #[test]
 fn a_check_dry_run_refuses_what_the_run_refuses() {

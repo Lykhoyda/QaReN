@@ -610,9 +610,9 @@ bounded "no manifest"
 check "no manifest: one diagnostic" "qaren: this plugin carries no runner-manifest.json" "$out"
 
 write_manifest
-FAKE_OS=Linux hook "not macOS"
-bounded "not macOS"
-check "not macOS: says so" yes "$(contains "$out" "macOS runtime only")"
+FAKE_OS=Linux hook "arm64 Linux"
+bounded "arm64 Linux"
+check "arm64 Linux: says so" yes "$(contains "$out" "arm64 Linux has no build")"
 
 printf '#!/bin/sh\nprintf "%%s node\\n" "$$" >> "$TEST_CHECK_PIDS"\n/bin/ps -o pgid= -p $$ | while read -r pid; do printf "%%s check\\n" "$pid" >> "$TEST_CHECK_PIDS"; done\necho "$$" > "%s/slow-node.pid"\nexec "%s" -e '\''process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'\''\n' "$tmp" "$NODE" > "$tmp/slow-node"
 chmod +x "$tmp/slow-node"

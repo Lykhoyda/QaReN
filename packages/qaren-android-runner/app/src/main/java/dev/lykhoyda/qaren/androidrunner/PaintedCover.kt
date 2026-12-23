@@ -61,9 +61,11 @@ object PaintedCover {
 
     /**
      * The node that hides [target], or null when the pixels do not prove it hidden. [capture] runs only when
-     * the tree leaves a refusal possible, because a screenshot is slow.
+     * the tree leaves a refusal possible, because a screenshot is slow, and never without [screenshotAllowed]:
+     * a run that withholds screenshots for privacy misses these covers instead.
      */
-    fun coverOf(nodes: List<Node>, target: Int, capture: () -> Pixels?): Int? {
+    fun coverOf(nodes: List<Node>, target: Int, screenshotAllowed: Boolean, capture: () -> Pixels?): Int? {
+        if (!screenshotAllowed) return null
         val frame = nodes[target].rect
         val lineage = BooleanArray(nodes.size)
         var ancestor: Int? = target

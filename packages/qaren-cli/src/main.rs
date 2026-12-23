@@ -786,6 +786,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                         }),
                         team,
                         dry_run,
+                        host_os: std::env::consts::OS,
                         no_build,
                         app_file,
                     };

@@ -103,7 +103,8 @@ class QaHierarchyFixtureActivity : Activity() {
     }
 
     // Raised tabs: a plain sheet is painted over the first and over a picture under that tab, a sheet with
-    // its own button over the second, and a see-through layer lies over the third.
+    // its own button over the second, and a see-through layer lies over the third. An input under them has a
+    // plain sheet of its own.
     private fun launchPaintOrderFixture() {
         val root = ChildOrderLayout(this)
         root.setBackgroundColor(WHITE)
@@ -117,6 +118,7 @@ class QaHierarchyFixtureActivity : Activity() {
         root.addView(raisedTab(SHEET_TAB_IDENTIFIER, "Under the sheet"), rowParams(0, 1))
         root.addView(barTab(), rowParams(2, 1))
         root.addView(raisedTab(LAYER_TAB_IDENTIFIER, "Under the layer"), rowParams(3, 1))
+        root.addView(sheetInput(), rowParams(4, 1))
         val sheet = View(this)
         sheet.contentDescription = PLAIN_SHEET_IDENTIFIER
         sheet.setBackgroundColor(SHEET_COLOR)
@@ -137,7 +139,21 @@ class QaHierarchyFixtureActivity : Activity() {
         root.addView(sheet, rowParams(0, 2))
         root.addView(title, rowParams(1, 1))
         root.addView(layer, rowParams(3, 1))
+        val inputSheet = View(this)
+        inputSheet.setBackgroundColor(SHEET_COLOR)
+        root.addView(inputSheet, rowParams(4, 1))
+        // The input never starts focused, so every fill needs its focus tap.
+        root.isFocusableInTouchMode = true
         setContentView(root)
+        root.requestFocus()
+    }
+
+    private fun sheetInput(): EditText {
+        val input = EditText(this)
+        input.contentDescription = SHEET_INPUT_IDENTIFIER
+        input.showSoftInputOnFocus = false
+        input.setText(COVERED_INPUT_TEXT)
+        return input
     }
 
     private fun raisedTab(identifier: String, label: String): Button {
@@ -259,6 +275,7 @@ class QaHierarchyFixtureActivity : Activity() {
         const val SHEET_PICTURE_IDENTIFIER = "qa-sheet-picture"
         const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"
         const val SHEET_BUTTON_IDENTIFIER = "qa-sheet-button"
+        const val SHEET_INPUT_IDENTIFIER = "qa-sheet-input"
         const val PLAIN_SHEET_IDENTIFIER = "qa-plain-sheet"
         const val LAYER_IDENTIFIER = "qa-layer"
         const val WHITE = -1

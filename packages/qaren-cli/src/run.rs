@@ -86,6 +86,8 @@ pub struct RunRequest {
     pub team: Option<String>,
     // qaren check --installed-app --dry-run: stop before the first device read.
     pub dry_run: bool,
+    // The system this check runs on (std::env::consts::OS); iOS checks need macOS.
+    pub host_os: &'static str,
     // qaren check --no-build: refuse NATIVE_BUILD_REQUIRED when the build decision is not Reuse.
     pub no_build: bool,
     // qaren check --app <path.apk>: install a verified copy of this development APK instead of building one.
@@ -206,6 +208,21 @@ fn platform_str(platform: Platform) -> &'static str {
         Platform::Ios => "ios",
         Platform::Android => "android",
     }
+}
+
+/// iOS checks drive Xcode's simulator and device tools, which exist only on macOS. A check on any
+/// other host is refused after the plan checks a dry run also makes and before it borrows a
+/// device, so a config or plan error still reads as itself.
+pub fn refuse_ios_off_macos(host_os: &str, platform: Platform) -> Result<(), Failure> {
+    if platform != Platform::Ios || host_os == "macos" {
+        return Ok(());
+    }
+    Err(Failure::new(
+        "preflight",
+        FailureCode::PlatformUnsupported,
+        format!("iOS checks need Xcode on a Mac; this host runs {host_os}"),
+        "run iOS checks on a Mac, or pass --platform android",
+    ))
 }
 
 pub fn validate_boot_device(
@@ -756,6 +773,7 @@ fn run_inner(
     if req.dry_run {
         return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
     }
+    refuse_ios_off_macos(req.host_os, req.platform)?;
     // Read before any device is borrowed, so a file aapt2 cannot read never costs a lease.
     let supplied_apk = match &req.app_file {
         Some(path) => Some(crate::app_file::read(
@@ -1236,6 +1254,11 @@ fn run_inner(
         // The `usb-<serial>` claim `prepare android_usb` and handoff take, so the two routes exclude each other.
         if let Some(phone) = device.android.as_ref().filter(|a| a.physical) {
             if let Err(f) = prepare::claim_usb_device(&mut ctx, &req.lock_root, &phone.serial) {
+                return finish_failed(ctx, f);
+            }
+        }
+        if device.android.is_some() && !req.installed_app {
+            if let Err(f) = prepare::check_device_metro_port(&mut ctx) {
                 return finish_failed(ctx, f);
             }
         }
@@ -3088,6 +3111,11 @@ fn finish_video(
                                 .join("; ")
                         },
                     ));
+                }
+                if let Some(added) =
+                    record::end_on_last_picture(ctx.runner, run_dir, &outcome.ledger)
+                {
+                    ctx.notes.push(("video_end_picture".into(), added));
                 }
             }
             if let Some((start, end)) = offset.zip(end).and_then(|(start, end)| {
