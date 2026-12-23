@@ -771,7 +771,8 @@ export const INJECTED_HELPERS = `
     return reply;
   }
 
-  function beginQaCapture(typography) {
+  // absent: an absence check's words; only codes leave.
+  function beginQaCapture(typography, absent) {
     releaseQaCapture(qaCaptureSlot);
     qaCaptureCounter = (qaCaptureCounter + 1) % 0x100000000;
     var start = Date.now();
@@ -788,7 +789,7 @@ export const INJECTED_HELPERS = `
       slot.capture = null;
     }
     try {
-      slot.capture = createTypographyCapture(start, inputs, typography === true);
+      slot.capture = createTypographyCapture(start, inputs, typography === true, absent);
       slot.timer = setTimeout(function() { releaseQaCapture(slot); }, 1500);
       var tree = getTree({ interactiveOnly: true, semanticEvidence: true, typographyEvidence: typography === true }, slot.capture);
       if (slot.capture.renderError === true) {
@@ -814,7 +815,7 @@ export const INJECTED_HELPERS = `
     return reply;
   }
 
-  function createTypographyCapture(start, privateInputs, measureTypography) {
+  function createTypographyCapture(start, privateInputs, measureTypography, asked) {
     var deadline = start + 1000;
     var evidence = { version: 1, complete: true, durationMs: 0, coordinateSpace: 'window-points', nodes: [] };
     var records = new WeakMap();
@@ -1030,6 +1031,14 @@ export const INJECTED_HELPERS = `
       } catch (_) { return true; }
     }
 
+    // An animation can set words natively, past what React holds.
+    function animatedPropsOwner(fiber) {
+      try {
+        var label = ownData(fiber.memoizedProps, 'accessibilityLabel');
+        return ownData(fiber.memoizedProps, 'animatedProps') != null || (label != null && typeof label !== 'string');
+      } catch (_) { return true; }
+    }
+
     function observe(fiber, frame, hostIndex) {
       var record = {
         fiber: fiber, props: fiber.memoizedProps, parent: fiber.return,
@@ -1040,6 +1049,7 @@ export const INJECTED_HELPERS = `
         childParent: fiber.child && fiber.child.return,
         siblingParent: fiber.sibling && fiber.sibling.return,
         animated: (!privateInputs || measureTypography) && (frame.animatedTypography === true || animatedTypographyOwner(fiber)),
+        animatedProps: asked && (frame.animatedProps || animatedPropsOwner(fiber)),
         canonical: fiber.stateNode && fiber.stateNode.canonical
       };
       if (privateInputs) record.primitiveProps = propertyFacts(fiber);
@@ -1103,10 +1113,12 @@ export const INJECTED_HELPERS = `
       return { fontSize: size, allowFontScaling: allow, maxFontSizeMultiplier: max };
     }
 
-    function blockText(owner) {
-      if (owner.animated) return { kind: 'unsupported' };
+    // plain: words only, any style. Runs after all styled reads, so it may restart the total.
+    function blockText(owner, plain) {
+      if (owner.animated && !plain) return { kind: 'unsupported' };
+      if (plain) totalChars = 0;
       // RN TextAttributes::defaultTextAttributes uses 14 points before scaling.
-      var base = textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });
+      var base = plain ? {} : textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });
       if (!base) return { kind: 'unsupported' };
       var content = '';
       var runs = [];
@@ -1117,7 +1129,7 @@ export const INJECTED_HELPERS = `
         if (++visits > 256 || ++textVisits > 5000 || Date.now() >= deadline) return { kind: 'unsupported' };
         var entry = stack.pop();
         var record = records.get(entry.fiber);
-        if (!record || record.animated || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };
+        if (!record || (record.animated && !plain) || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };
         seen.add(entry.fiber);
         if (record.sibling) stack.push({ fiber: record.sibling, style: entry.style });
         var style = entry.style;
@@ -1138,13 +1150,47 @@ export const INJECTED_HELPERS = `
         } else {
           if (isHostFiber(record.fiber)) {
             if (record.hostType !== 'RCTVirtualText') return { kind: 'unsupported' };
-            style = textStyle(record.props || {}, style);
+            if (!plain) style = textStyle(record.props || {}, style);
             if (!style || style.allowFontScaling !== base.allowFontScaling || style.maxFontSizeMultiplier !== base.maxFontSizeMultiplier) return { kind: 'unsupported' };
           } else if (record.tag === 4 || (record.tag === 22 && record.fiber.memoizedState != null)) return { kind: 'unsupported' };
           if (record.child) stack.push({ fiber: record.child, style: style });
         }
       }
       return { kind: 'block', content: content, runs: runs, scaling: { allowFontScaling: base.allowFontScaling, maxFontSizeMultiplier: base.maxFontSizeMultiplier } };
+    }
+
+    function carries(value) { return typeof value === 'string' && value.indexOf(asked) !== -1; }
+
+    // An unread style may change letter case and, in some locales, marks.
+    function folded(words) { return words.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/\\s+/g, ' '); }
+
+    function ownedText(owner) {
+      if (owner.absentText) return owner.absentText;
+      var known = owner.node.text.kind === 'block';
+      var words = (known ? owner.node.text : blockText(owner, true)).content;
+      return (owner.absentText = words == null ? 'unread' : carries(words) ? 'match'
+        : owner.animatedProps || (!known && folded(words).indexOf(folded(asked)) !== -1) ? 'unread' : 'clear');
+    }
+
+    function hiddenWords(record, hosts) {
+      function own(key) { return ownData(record.props, key); }
+      var text = record.node.text;
+      if (record.hostType === 'RCTVirtualText') return text.kind !== 'inline' ? 'unread'
+        : hosts[text.ownerHostIndex].hidden ? 'clear' : ownedText(hostRecords[text.ownerHostIndex]);
+      var answer = record.hostType === 'RCTText' ? ownedText(record) : 'clear';
+      var spoken = ['text', 'now', 'min', 'max'].map(function(key) { return ownData(own('accessibilityValue'), key); });
+      if (answer === 'match' || own('tabBarItemTestID') === asked || carries(spoken[0])
+        || ['accessibilityLabel', 'aria-label', 'title', 'backTitle', 'placeholder', 'badgeValue', 'tabBarItemAccessibilityLabel'].map(own).some(carries)) return 'match';
+      var label = record.node.accessibility.authoredLabel;
+      // A typed value is never compared, only found empty.
+      return (HOST_KIND_LOOKUP[record.hostType] === 'textinput' && (record.animatedProps || own('text') !== '' || own('value') !== ''))
+        // Numbers are spoken without letters.
+        || spoken.some(function(value, i) { return value != null && (typeof value !== (i ? 'number' : 'string') || (i && asked.toLowerCase() === asked.toUpperCase())); })
+        // An untitled tab shows the system's word.
+        || (own('title') == null && ['systemItem', 'tabRole'].map(own).some(function(value) { return (value || 'none') !== 'none'; }))
+        || [].concat(own('headerLeftBarButtonItems') || [], own('headerRightBarButtonItems') || []).length
+        || (record.animatedProps && label !== 'absent')
+        || label === 'unknown' || own('accessibilityLabelledBy') != null || own('aria-labelledby') != null ? 'unread' : answer;
     }
 
     function findRendererExport() {
@@ -1252,12 +1298,18 @@ export const INJECTED_HELPERS = `
           if (record.hostType !== 'RCTVirtualText') tasks.push(record);
         } catch (_) { record.node.text = { kind: 'unsupported' }; evidence.complete = false; }
       }
+      var hosts = out.hostEvidence.hosts;
+      function compare(index) {
+        try { hosts[index].words = hiddenWords(hostRecords[index], hosts); } catch (_) { hosts[index].words = 'unread'; }
+      }
+      if (asked) hosts.forEach(function(host, index) { if (host.hidden) compare(index); });
       record = null;
       out.hostEvidence.typography = evidence;
       return new Promise(function(resolve) {
         var next = 0;
         var active = 0;
         var done = false;
+        var flat = false;
         var timer;
         function settle(timedOut) {
           if (done) return;
@@ -1282,6 +1334,7 @@ export const INJECTED_HELPERS = `
           }
           evidence.durationMs = Math.max(0, Date.now() - start);
           if (evidence.durationMs >= 1000) evidence.complete = false;
+          if (flat && evidence.complete) evidence.complete = !(evidence.zeroSizeOnly = true);
           resolve(evidenceJson(out));
         }
         function measure(record, measurementIndex) {
@@ -1294,7 +1347,10 @@ export const INJECTED_HELPERS = `
             if (!measured) { settle(true); return; }
             if ([x, y, width, height].every(function(v) { return typeof v === 'number' && Number.isFinite(v); }) && width >= 0 && height >= 0) {
               measured.node.rect = { x: x, y: y, width: width, height: height };
-              if (measured.requiredMeasurement && (width === 0 || height === 0)) evidence.complete = false;
+              if (measured.requiredMeasurement && (width === 0 || height === 0)) {
+                if (asked && measured.hostType === 'RCTText') { flat = true; compare(measurementIndex); }
+                else evidence.complete = false;
+              }
             } else if (measured.requiredMeasurement) evidence.complete = false;
             active--;
             Promise.resolve().then(pump);
@@ -1858,7 +1914,7 @@ export const INJECTED_HELPERS = `
         var childOrdinal = 0;
         while (ich) {
           if (typography && (++iEnqueued > iBudget || Date.now() >= typography.deadline)) { iEnqueueTruncated = true; break; }
-          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
+          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, animatedProps: hostIndex === null && typographyRecord && typographyRecord.animatedProps, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
           ich = ich.sibling;
         }
       }

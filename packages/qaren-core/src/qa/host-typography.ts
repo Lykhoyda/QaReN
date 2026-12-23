@@ -18,6 +18,9 @@ type BlockText = {
 export interface HostTypography {
   version: 1;
   complete: boolean;
+  // Not complete, and only because a text has no width or no height. An absence read compares that text's
+  // words instead; every other use still treats the read as incomplete.
+  zeroSizeOnly?: true;
   durationMs: number;
   coordinateSpace: 'window-points';
   nodes: Array<{
@@ -120,7 +123,8 @@ export function validateHostTypography(
     typeof value.complete !== 'boolean' ||
     !finite(value.durationMs) ||
     value.durationMs < 0 ||
-    (value.complete && value.durationMs >= 1000) ||
+    ((value.complete || value.zeroSizeOnly !== undefined) && value.durationMs >= 1000) ||
+    (value.zeroSizeOnly !== undefined && (value.zeroSizeOnly !== true || value.complete)) ||
     value.coordinateSpace !== 'window-points' ||
     !Array.isArray(value.nodes) ||
     value.nodes.length !== hostCount ||

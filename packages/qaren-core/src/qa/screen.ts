@@ -561,6 +561,8 @@ export interface ReactHostObservation {
   disabled?: true;
   readOnly?: true;
   hidden?: true;
+  // A hidden or zero-size host's own words against ReactHostEvidence.wordsOf, compared in the app.
+  words?: (typeof HIDDEN_WORDS)[number];
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
   zIndex?: number;
@@ -574,13 +576,21 @@ export interface ReactHostObservation {
 
 const POINTER_EVENTS = ['auto', 'none', 'box-none', 'box-only'] as const;
 
+// 'match' carries the asked words, 'clear' was read and lacks them, 'unread' may carry them.
+const HIDDEN_WORDS = ['match', 'clear', 'unread'] as const;
+
 export interface ReactHostEvidence {
+  // The quoted words this read compared hidden hosts with; set by the capture, never by the app.
+  wordsOf?: string;
   hosts: ReactHostObservation[];
   complete: boolean;
   typography?: HostTypography;
 }
 
-export function validateReactHostEvidence(value: unknown): ReactHostEvidence | undefined {
+export function validateReactHostEvidence(
+  value: unknown,
+  wordsOf?: string,
+): ReactHostEvidence | undefined {
   if (
     !isRecord(value) ||
     typeof value.complete !== 'boolean' ||
@@ -610,6 +620,8 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ['disabled', 'readOnly', 'hidden', 'positionStatic', 'ownLayer'].some(
         (key) => host[key] !== undefined && host[key] !== true,
       ) ||
+      (host.words !== undefined &&
+        !HIDDEN_WORDS.includes(host.words as (typeof HIDDEN_WORDS)[number])) ||
       (host.pointerEvents !== undefined &&
         !POINTER_EVENTS.includes(host.pointerEvents as (typeof POINTER_EVENTS)[number])) ||
       (host.zIndex !== undefined &&
@@ -627,6 +639,7 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ...(host.disabled === true ? { disabled: true } : {}),
       ...(host.readOnly === true ? { readOnly: true } : {}),
       ...(host.hidden === true ? { hidden: true as const } : {}),
+      ...(host.words !== undefined ? { words: host.words as (typeof HIDDEN_WORDS)[number] } : {}),
       ...(host.pointerEvents !== undefined
         ? { pointerEvents: host.pointerEvents as (typeof POINTER_EVENTS)[number] }
         : {}),
@@ -641,7 +654,12 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ? undefined
       : validateHostTypography(value.typography, hosts.length);
   if (value.typography !== undefined && !typography) return undefined;
-  return { hosts, complete: value.complete, ...(typography ? { typography } : {}) };
+  return {
+    hosts,
+    complete: value.complete,
+    ...(typography ? { typography } : {}),
+    ...(wordsOf === undefined ? {} : { wordsOf }),
+  };
 }
 
 const IOS_KINDS: Record<string, Kind> = {

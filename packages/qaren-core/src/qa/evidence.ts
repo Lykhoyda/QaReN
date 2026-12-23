@@ -11,6 +11,7 @@ import {
   type Element,
   type Screen,
 } from './screen.js';
+import type { HostTypography } from './host-typography.js';
 import { oversizedView } from './resolve.js';
 
 export type LiteralVerdict = 'pass' | 'unsure' | 'fail';
@@ -202,6 +203,8 @@ export type AbsenceCause =
   | 'front'
   // The native snapshot was not complete, or the text sits on a frame whose visibility is unresolved.
   | 'incomplete'
+  // React's per-host text, which carries views hidden from accessibility, was not read completely.
+  | 'react'
   // A node still carries the text or testID but is not shown: outside the visible area, under the keyboard,
   // hidden in place, hidden from accessibility, or known only to React.
   | 'mounted'
@@ -214,7 +217,9 @@ export type AbsenceMatch = 'text' | 'label' | 'testID';
 export type AbsenceEvidence =
   | { verdict: 'absent' }
   | { verdict: 'present'; via: AbsenceMatch }
-  | { verdict: 'unsure'; cause: AbsenceCause };
+  | { verdict: 'unsure'; cause: AbsenceCause }
+  // Hidden views or texts without a size whose words a complete read could not read.
+  | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
 export type AbsenceAnchor =
@@ -248,29 +253,111 @@ export function anchorMounted(screen: Screen, anchor: AbsenceAnchor): boolean {
   );
 }
 
+// Native views that show no words beyond the ones the app compares, by the package that ships them. Each was checked
+// against that package's own native spec. A view that can draw other words (web view, map, picker, SVG text) stays
+// out, and so does every view not listed: it is unread. Add a view only with the spec that shows it.
+const READ_HOST_TYPES: ReadonlySet<string> = new Set([
+  // react-native
+  'RCTText',
+  'RCTVirtualText',
+  'RCTView',
+  'RCTImageView',
+  'RCTSinglelineTextInputView',
+  'RCTMultilineTextInputView',
+  'AndroidTextInput',
+  'RCTScrollView',
+  'RCTScrollContentView',
+  'AndroidHorizontalScrollView',
+  'AndroidHorizontalScrollContentView',
+  'RCTRefreshControl',
+  'AndroidSwipeRefreshLayout',
+  'RCTActivityIndicatorView',
+  'AndroidProgressBar',
+  'RCTSwitch',
+  'AndroidSwitch',
+  'RCTSafeAreaView',
+  'RCTModalHostView',
+  'RCTInputAccessoryView',
+  'AndroidDrawerLayout',
+  // react-native-screens
+  'RNSScreen',
+  'RNSModalScreen',
+  'RNSScreenContainer',
+  'RNSScreenNavigationContainer',
+  'RNSScreenStack',
+  'RNSScreenContentWrapper',
+  'RNSScreenFooter',
+  'RNSScreenStackHeaderConfig',
+  'RNSScreenStackHeaderSubview',
+  'RNSFullWindowOverlay',
+  'RNSSafeAreaView',
+  'RNSTabsHostIOS',
+  'RNSTabsScreenIOS',
+  // gesture handler, safe area, keyboard controller
+  'RNGestureHandlerRootView',
+  'RNGestureHandlerButton',
+  'RNCSafeAreaProvider',
+  'RNCSafeAreaView',
+  'KeyboardControllerView',
+  'KeyboardGestureArea',
+  // images, gradients, pagers, masks
+  'FastImageView',
+  'BVLinearGradient',
+  'RNCViewPager',
+  'RNCMaskedView',
+]);
+// Every react-native-svg shape but its text, and Expo's image, gradient and blur; Expo may add the app's identifier.
+const READ_HOST_FAMILIES =
+  /^(RNSVG(?!Text|TSpan)\w+|ViewManagerAdapter_(ExpoImage|ExpoLinearGradient|ExpoBlur_ExpoBlur(Target)?View|ExpoGlassEffect_Glass(View|Container))(_.+)?)$/;
+
+// A text laid out with no width or no height: the native tree may leave it out. A view without a size is not read
+// this way, because the views inside it can still be drawn: its read stays incomplete.
+const collapsed = ({ nodes }: HostTypography, index: number): boolean => {
+  const { text } = nodes[index];
+  const node = text.kind === 'inline' ? nodes[text.ownerHostIndex] : nodes[index];
+  return node?.hostType === 'RCTText' && (node.rect?.width === 0 || node.rect?.height === 0);
+};
+// UIKit adds a tab of its own, with a word of its own, beyond five.
+const tabScreens = (typography: HostTypography, host: number): number =>
+  typography.nodes.filter((n) => n.parentHostIndex === host && n.hostType === 'RNSTabsScreenIOS')
+    .length;
+
 // iOS leaves a subtree hidden from accessibility out of its native tree; only React's per-host text still has it.
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
-// A complete read can still mark one host's text unsupported (animated text, unknown styles): that host is unread.
-// React records only whether a host has an authored accessibility label, not its words, so a hidden host with one,
-// or without that fact, is unread too. A nested text run (RCTVirtualText) never carries a label of its own.
-function hiddenReactCarrier(screen: Screen, text: string): 'carrier' | 'none' | 'unknown' {
+// The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
+// is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
+// Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread.
+function hiddenReactCarrier(screen: Screen, text: string): 'carrier' | 'unread' | string[] {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
-  if (!evidence?.complete || !typography?.complete) return 'unknown';
-  let unread = false;
+  if (!evidence || !typography) return 'unread';
+  const compared = evidence.wordsOf === text;
+  let answered = compared;
+  const open: string[] = [];
   for (const [index, host] of evidence.hosts.entries()) {
-    if (host.hidden !== true) continue;
-    if (host.testID === text) return 'carrier';
     const node = typography.nodes[index];
+    if (host.hidden !== true && !collapsed(typography, index)) continue;
+    if (host.testID === text || (compared && host.words === 'match')) return 'carrier';
     let words = node?.text;
     // A nested run's words live in the block of the host that owns it.
     if (words?.kind === 'inline') words = typography.nodes[words.ownerHostIndex]?.text;
     if (words?.kind === 'block' && words.content.includes(text)) return 'carrier';
-    if (words?.kind === 'unsupported') unread = true;
-    if (node?.hostType !== 'RCTVirtualText' && node?.accessibility?.authoredLabel !== 'absent')
-      unread = true;
+    // A run of a shown text has no answer of its own: the text it belongs to gives one.
+    if (host.hidden !== true && node.text.kind === 'inline') continue;
+    if (host.words === undefined) answered = false;
+    const type = node?.hostType ?? '';
+    if (
+      !compared ||
+      host.words !== 'clear' ||
+      !(READ_HOST_TYPES.has(type) || READ_HOST_FAMILIES.test(type)) ||
+      (type === 'RNSTabsHostIOS' && tabScreens(typography, index) > 5)
+    )
+      open.push(type);
   }
-  return unread ? 'unknown' : 'none';
+  // A view found above is proof even in a read cut short; finding none is not.
+  if (!evidence.complete || !(typography.complete || typography.zeroSizeOnly === true))
+    return 'unread';
+  return answered || open.length === 0 ? open : 'unread';
 }
 
 // One read's evidence for `✓ "X" is not on screen`: the literal check's rule inverted, widened to every node that
@@ -295,7 +382,7 @@ export function absenceEvidence(
   if (byLabel.some(shownElement)) return present('label');
   if (literal.verdict === 'unsure') return { verdict: 'unsure', cause: 'incomplete' };
   const painted = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
-  const hidden = react === 'required' ? hiddenReactCarrier(screen, text) : 'none';
+  const hidden = react === 'required' ? hiddenReactCarrier(screen, text) : [];
   if (
     byId.length > 0 ||
     byLabel.length > 0 ||
@@ -303,7 +390,14 @@ export function absenceEvidence(
     hidden === 'carrier'
   )
     return { verdict: 'unsure', cause: 'mounted' };
-  if (hidden === 'unknown') return { verdict: 'unsure', cause: 'incomplete' };
+  if (hidden === 'unread') return { verdict: 'unsure', cause: 'react' };
+  if (hidden.length > 0)
+    return {
+      verdict: 'unsure',
+      cause: 'hidden-unread',
+      views: hidden.length,
+      types: [...new Set(hidden)],
+    };
   if (unscoped) return { verdict: 'unsure', cause: 'anchor' };
   return { verdict: 'absent' };
 }

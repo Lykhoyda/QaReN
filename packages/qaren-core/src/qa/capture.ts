@@ -277,6 +277,8 @@ export interface ReactObservation {
   truncated?: unknown;
   verdict?: unknown;
   hostEvidence?: unknown;
+  // The quoted words the app compared; set by the capture beside the app's reply, never read from it.
+  wordsOf?: string;
   reconnected?: true;
 }
 
@@ -943,7 +945,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         nativeReads,
         Math.round(now() - started),
       );
-    const hostEvidence = validateReactHostEvidence(react.hostEvidence);
+    const hostEvidence = validateReactHostEvidence(react.hostEvidence, react.wordsOf);
     const nativePresence =
       captureCoverage.native === 'complete'
         ? validateNativePresence(

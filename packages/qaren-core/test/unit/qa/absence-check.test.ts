@@ -424,6 +424,50 @@ test('a sighting with no time left for a pass fails definitely; a late absent or
   }
 });
 
+// Intent: the check sends its quoted words into the private React read.
+test('only the absence check sends its quoted words with the read', async () => {
+  const device = app(() => home);
+  const inner = device.deps.captureScreen;
+  const asked: (string | undefined)[] = [];
+  device.deps.captureScreen = async (options) => {
+    asked.push(options?.absent);
+    return inner(options);
+  };
+  assert.equal((await ledgerOf(PLAN, device.deps)).verdict, 'PASS');
+  assert.equal(asked[0], undefined, 'the anchor Wait asks nothing');
+  assert.deepEqual([...new Set(asked.slice(1))], ['Try premium']);
+});
+
+// Intent: the message names what could not be read.
+test('hidden views QaReN cannot read end unsure with their number and kind, not as an incomplete read', async () => {
+  const unread = {
+    role: null,
+    roleSource: 'none',
+    capabilities: {},
+    hidden: true,
+    words: 'unread',
+  } as const;
+  const node = (hostIndex: number, hostType: string) => ({
+    hostIndex,
+    parentHostIndex: null,
+    rootIndex: 0,
+    hostType,
+    text: { kind: 'none' },
+  });
+  const nodes = [node(0, 'RNCWebView'), node(1, 'AndroidTextInput')] as HostTypography['nodes'];
+  const evidence = {
+    ...reactRead([unread, unread] as never, typography(nodes)),
+    wordsOf: 'Try premium',
+  };
+  const device = app(() => view([welcome], { reactHostEvidence: evidence }));
+  const seen = seenOf(await ledgerOf(PLAN, device.deps));
+  assert.match(
+    seen,
+    /cannot read all words of 2 hidden or zero-size views \(RNCWebView, AndroidTextInput\)/,
+  );
+  assert.doesNotMatch(seen, /incomplete/);
+});
+
 test('absence on a screen that keeps changing never settles and ends CHECK_UNSURE', async () => {
   let reads = 0;
   const device = app(() => view([welcome, text('@clock', `Tick ${reads++}`)]));
@@ -588,19 +632,23 @@ test('a view hidden from accessibility is read from React text, and missing Reac
   });
   assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), { verdict: 'absent' });
 
+  // The app answers for the quoted words, one code per hidden host.
+  const answered = (words: 'clear' | 'unread', node: HostTypography['nodes'][number]) =>
+    view([welcome], {
+      reactHostEvidence: {
+        ...reactRead([{ ...hiddenHost, words }], typography([node])),
+        wordsOf: 'Try premium',
+      },
+    });
   // React marks text it cannot read, such as animated text, as unsupported inside an otherwise complete read.
-  const unreadable = view([welcome], {
-    reactHostEvidence: reactRead(
-      [hiddenHost],
-      typography([{ ...promoText(0), text: { kind: 'unsupported' } }]),
-    ),
-  });
+  const unreadable = answered('unread', { ...promoText(0), text: { kind: 'unsupported' } });
   assert.deepEqual(absenceEvidence(unreadable, 'Try premium', anchor), {
     verdict: 'unsure',
-    cause: 'incomplete',
+    cause: 'hidden-unread',
+    views: 1,
+    types: ['RCTText'],
   });
-  // React reports only whether a host has an authored accessibility label, never its words, so a hidden
-  // labelled view (an image labelled "Try premium") cannot be ruled out.
+  // Without an answer for these words, a hidden labelled view (an image labelled "Try premium") cannot be ruled out.
   for (const authoredLabel of ['present', 'unknown'] as const) {
     const labelled = view([welcome], {
       reactHostEvidence: reactRead(
@@ -617,21 +665,14 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     });
     assert.deepEqual(absenceEvidence(labelled, 'Try premium', anchor), {
       verdict: 'unsure',
-      cause: 'incomplete',
+      cause: 'react',
     });
   }
-  const unlabelled = view([welcome], {
-    reactHostEvidence: reactRead(
-      [hiddenHost],
-      typography([
-        {
-          ...promoText(0),
-          hostType: 'RCTView',
-          accessibility: { accessible: 'absent', authoredLabel: 'absent' },
-          text: { kind: 'none' },
-        },
-      ]),
-    ),
+  const unlabelled = answered('clear', {
+    ...promoText(0),
+    hostType: 'RCTView',
+    accessibility: { accessible: 'absent', authoredLabel: 'absent' },
+    text: { kind: 'none' },
   });
   assert.deepEqual(absenceEvidence(unlabelled, 'Try premium', anchor), { verdict: 'absent' });
   // A hidden nested text run carries its owner's words.
@@ -659,7 +700,7 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     const partial = view([welcome], { reactHostEvidence });
     assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor), {
       verdict: 'unsure',
-      cause: 'incomplete',
+      cause: 'react',
     });
     // An installed release build has no React evidence at all; its limit is the native tree.
     assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor, 'unavailable'), {

@@ -151,6 +151,150 @@ export const DECLARED_EDITS: EditList = {
         '          if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;\n',
       count: 1,
     },
+    // Version 113: a check for absent words compares them inside the app and answers only codes.
+    {
+      from: '  function beginQaCapture(typography) {\n',
+      to:
+        "  // absent: an absence check's words; only codes leave.\n" +
+        '  function beginQaCapture(typography, absent) {\n',
+      count: 1,
+    },
+    {
+      from: '      slot.capture = createTypographyCapture(start, inputs, typography === true);\n',
+      to: '      slot.capture = createTypographyCapture(start, inputs, typography === true, absent);\n',
+      count: 1,
+    },
+    {
+      from: '  function createTypographyCapture(start, privateInputs, measureTypography) {\n',
+      to: '  function createTypographyCapture(start, privateInputs, measureTypography, asked) {\n',
+      count: 1,
+    },
+    {
+      from: '    function observe(fiber, frame, hostIndex) {\n',
+      to:
+        '    // An animation can set words natively, past what React holds.\n' +
+        '    function animatedPropsOwner(fiber) {\n' +
+        '      try {\n' +
+        "        var label = ownData(fiber.memoizedProps, 'accessibilityLabel');\n" +
+        "        return ownData(fiber.memoizedProps, 'animatedProps') != null || (label != null && typeof label !== 'string');\n" +
+        '      } catch (_) { return true; }\n' +
+        '    }\n' +
+        '\n' +
+        '    function observe(fiber, frame, hostIndex) {\n',
+      count: 1,
+    },
+    {
+      from: '        canonical: fiber.stateNode && fiber.stateNode.canonical\n',
+      to:
+        '        animatedProps: asked && (frame.animatedProps || animatedPropsOwner(fiber)),\n' +
+        '        canonical: fiber.stateNode && fiber.stateNode.canonical\n',
+      count: 1,
+    },
+    {
+      from:
+        '    function blockText(owner) {\n' +
+        "      if (owner.animated) return { kind: 'unsupported' };\n",
+      to:
+        '    // plain: words only, any style. Runs after all styled reads, so it may restart the total.\n' +
+        '    function blockText(owner, plain) {\n' +
+        "      if (owner.animated && !plain) return { kind: 'unsupported' };\n" +
+        '      if (plain) totalChars = 0;\n',
+      count: 1,
+    },
+    {
+      from: '      var base = textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });\n',
+      to: '      var base = plain ? {} : textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });\n',
+      count: 1,
+    },
+    {
+      from: "        if (!record || record.animated || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };\n",
+      to: "        if (!record || (record.animated && !plain) || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };\n",
+      count: 1,
+    },
+    {
+      from: '            style = textStyle(record.props || {}, style);\n',
+      to: '            if (!plain) style = textStyle(record.props || {}, style);\n',
+      count: 1,
+    },
+    {
+      from: '    }\n' + '\n' + '    function findRendererExport() {\n',
+      to:
+        '    }\n' +
+        '\n' +
+        "    function carries(value) { return typeof value === 'string' && value.indexOf(asked) !== -1; }\n" +
+        '\n' +
+        '    // An unread style may change letter case and, in some locales, marks.\n' +
+        "    function folded(words) { return words.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/\\s+/g, ' '); }\n" +
+        '\n' +
+        '    function ownedText(owner) {\n' +
+        '      if (owner.absentText) return owner.absentText;\n' +
+        "      var known = owner.node.text.kind === 'block';\n" +
+        '      var words = (known ? owner.node.text : blockText(owner, true)).content;\n' +
+        "      return (owner.absentText = words == null ? 'unread' : carries(words) ? 'match'\n" +
+        "        : owner.animatedProps || (!known && folded(words).indexOf(folded(asked)) !== -1) ? 'unread' : 'clear');\n" +
+        '    }\n' +
+        '\n' +
+        '    function hiddenWords(record, hosts) {\n' +
+        '      function own(key) { return ownData(record.props, key); }\n' +
+        '      var text = record.node.text;\n' +
+        "      if (record.hostType === 'RCTVirtualText') return text.kind !== 'inline' ? 'unread'\n" +
+        "        : hosts[text.ownerHostIndex].hidden ? 'clear' : ownedText(hostRecords[text.ownerHostIndex]);\n" +
+        "      var answer = record.hostType === 'RCTText' ? ownedText(record) : 'clear';\n" +
+        "      var spoken = ['text', 'now', 'min', 'max'].map(function(key) { return ownData(own('accessibilityValue'), key); });\n" +
+        "      if (answer === 'match' || own('tabBarItemTestID') === asked || carries(spoken[0])\n" +
+        "        || ['accessibilityLabel', 'aria-label', 'title', 'backTitle', 'placeholder', 'badgeValue', 'tabBarItemAccessibilityLabel'].map(own).some(carries)) return 'match';\n" +
+        '      var label = record.node.accessibility.authoredLabel;\n' +
+        '      // A typed value is never compared, only found empty.\n' +
+        "      return (HOST_KIND_LOOKUP[record.hostType] === 'textinput' && (record.animatedProps || own('text') !== '' || own('value') !== ''))\n" +
+        '        // Numbers are spoken without letters.\n' +
+        "        || spoken.some(function(value, i) { return value != null && (typeof value !== (i ? 'number' : 'string') || (i && asked.toLowerCase() === asked.toUpperCase())); })\n" +
+        "        // An untitled tab shows the system's word.\n" +
+        "        || (own('title') == null && ['systemItem', 'tabRole'].map(own).some(function(value) { return (value || 'none') !== 'none'; }))\n" +
+        "        || [].concat(own('headerLeftBarButtonItems') || [], own('headerRightBarButtonItems') || []).length\n" +
+        "        || (record.animatedProps && label !== 'absent')\n" +
+        "        || label === 'unknown' || own('accessibilityLabelledBy') != null || own('aria-labelledby') != null ? 'unread' : answer;\n" +
+        '    }\n' +
+        '\n' +
+        '    function findRendererExport() {\n',
+      count: 1,
+    },
+    {
+      from: '      record = null;\n',
+      to:
+        '      var hosts = out.hostEvidence.hosts;\n' +
+        '      function compare(index) {\n' +
+        "        try { hosts[index].words = hiddenWords(hostRecords[index], hosts); } catch (_) { hosts[index].words = 'unread'; }\n" +
+        '      }\n' +
+        '      if (asked) hosts.forEach(function(host, index) { if (host.hidden) compare(index); });\n' +
+        '      record = null;\n',
+      count: 1,
+    },
+    {
+      from: '        var timer;\n',
+      to: '        var flat = false;\n' + '        var timer;\n',
+      count: 1,
+    },
+    {
+      from: '          resolve(evidenceJson(out));\n',
+      to:
+        '          if (flat && evidence.complete) evidence.complete = !(evidence.zeroSizeOnly = true);\n' +
+        '          resolve(evidenceJson(out));\n',
+      count: 1,
+    },
+    {
+      from: '              if (measured.requiredMeasurement && (width === 0 || height === 0)) evidence.complete = false;\n',
+      to:
+        '              if (measured.requiredMeasurement && (width === 0 || height === 0)) {\n' +
+        "                if (asked && measured.hostType === 'RCTText') { flat = true; compare(measurementIndex); }\n" +
+        '                else evidence.complete = false;\n' +
+        '              }\n',
+      count: 1,
+    },
+    {
+      from: '          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });\n',
+      to: '          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, animatedProps: hostIndex === null && typographyRecord && typographyRecord.animatedProps, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });\n',
+      count: 1,
+    },
   ],
   insertion: {
     after: '  if (globalThis.__QAREN) delete globalThis.__QAREN;\n',

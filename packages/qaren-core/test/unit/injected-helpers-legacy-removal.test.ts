@@ -219,9 +219,12 @@ function surfaceOf(program: string) {
   });
 }
 
-test('E: every key keeps its descriptor flags, type and function shape from the base helpers', () => {
+test('E: every key keeps its descriptor flags, type and function shape from the base helpers, but for the words of an absence check', () => {
   const base = surfaceOf(baseline.program);
   const current = surfaceOf(INJECTED_HELPERS);
+  // An absence check also sends the words it compares inside the app.
+  const begin = base.find(({ key }) => key === 'beginQaCapture')!;
+  begin.shape = { ...begin.shape!, length: 2 };
   assert.deepEqual(current, base);
   assert.deepEqual(
     current.map(({ key }) => key),
