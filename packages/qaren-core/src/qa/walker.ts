@@ -3641,7 +3641,15 @@ async function walkBlockScoped(
       }
     }
     const interruption = interruptions.get(item.line);
-    if (interruption?.veto === 'later-target' && interruption.targetLine !== undefined)
+    // The keyboard is named only as the one cause: a withheld dismissal or a near miss beside it would name a wrong
+    // second one.
+    const keyboardMiss =
+      appAlertMiss || lastScreen.subreason === 'duplicate-id' ? undefined : options?.keyboardMiss;
+    if (
+      interruption?.veto === 'later-target' &&
+      interruption.targetLine !== undefined &&
+      !keyboardMiss
+    )
       reason = [
         ...segments(reason),
         `; an app screen is in front; automatic app dismissal was withheld because the later planned item at line ${interruption.targetLine} may target it`,
@@ -3654,8 +3662,7 @@ async function walkBlockScoped(
       };
     if (interruptionWithheld?.item === item)
       reason = [...segments(reason), interruptionWithheld.clause];
-    if (options?.keyboardMiss && !appAlertMiss && lastScreen.subreason !== 'duplicate-id') {
-      // The keyboard is named only as the one cause, so a near miss beside it would name a wrong second one.
+    if (keyboardMiss) {
       const unhinted = segments(reason).map((part) =>
         typeof part === 'string'
           ? Object.values(NEAR_MISS).reduce<string>(
@@ -3664,11 +3671,11 @@ async function walkBlockScoped(
             )
           : part,
       );
-      reason = [...unhinted, `; the on-screen keyboard covers this ${options.keyboardMiss}`];
+      reason = [...unhinted, `; the on-screen keyboard covers this ${keyboardMiss}`];
       lastScreen = {
         ...lastScreen,
         subreason: 'keyboard-covered',
-        suggestion: `The keyboard covers this ${options.keyboardMiss}. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.`,
+        suggestion: `The keyboard covers this ${keyboardMiss}. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.`,
       };
     }
     const withheld = privacy.textWithheld(last);
@@ -4795,9 +4802,7 @@ async function walkBlockScoped(
       interruptionWithheld?.item === item ||
       pressVetoed === item ||
       (interruption &&
-        (interruption.outcome !== 'vetoed' ||
-          interruption.veto === 'later-target' ||
-          interruption.provenance === 'ownership'))
+        (interruption.outcome !== 'vetoed' || interruption.provenance === 'ownership'))
     )
       return undefined;
     const otherwiseCovered = (element: Element, withoutKeyboard: Screen) =>

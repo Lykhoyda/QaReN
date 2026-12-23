@@ -63,7 +63,7 @@ function screenOf(
 const box = ([x, y, width, height]: Frame) => ({ x, y, width, height });
 
 // What React reports for the app's own buttons on that screen; the keyboard's are not among them.
-const TOUCHABLE = /, tab, |^Quick add$/;
+const TOUCHABLE = /, tab, |^(Quick add|Not now)$/;
 
 function ios(read: 'wait' | 'full', rows: Row[], keyboardVisible = true): Screen {
   const nodes = rows.map(
@@ -385,8 +385,40 @@ test('iOS names the keyboard when a Wait ends on a screen that keeps changing', 
   namesTheKeyboard(result, 'element');
 });
 
+test('iOS keeps the reason of a dismiss button on the screen that a later line taps', async () => {
+  const shown = profileWith((rows) =>
+    moved(rows, -500, 'quick-add-fab', 'Quick add').map(
+      ([parent, type, testID, label, ...row]): Row => [
+        parent,
+        type,
+        testID,
+        label === 'Quick add' ? 'Not now' : label,
+        ...row,
+      ],
+    ),
+  );
+  const result = await walked('1. Wait for "tab-tasks" to appear\n2. Tap "Not now"', shown);
+  assert.equal(result.outcome, 'fail');
+  assert.match(result.next ?? '', /^line 2 targets this control/);
+  assert.doesNotMatch(result.seen, /the on-screen keyboard covers this/);
+});
+
 const form = { wait: android(), full: android() };
 const FIELD = '1. Wait for "qa-kb-input-6" to appear';
+
+test('the keyboard is named also when what a later line looks for is on the screen', async () => {
+  const later: [Promise<Walked>, 'text' | 'element'][] = [
+    [walked('1. Wait for "tab-tasks" to appear\n✓ "1 note"', profile), 'element'],
+    [walked('✓ "Tasks, tab, 3 of 4"\n✓ "1 note"', profile), 'text'],
+    [walked(`${FIELD}\n2. Tap "qa-kb-input-1"`, form, { platform: 'android' }), 'element'],
+  ];
+  for (const [result, what] of later) {
+    const read = await result;
+    namesTheKeyboard(read, what);
+    // Nothing was in front to dismiss.
+    assert.doesNotMatch(read.seen, /an app screen is in front/);
+  }
+});
 
 test('Android names the keyboard over a field a Wait names by its testID', async () => {
   namesTheKeyboard(await walked(FIELD, form, { platform: 'android' }), 'element');

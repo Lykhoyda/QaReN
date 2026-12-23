@@ -4327,14 +4327,16 @@ text or, for a Wait, the quoted testID. A control and the one text it shows coun
 as one place, as do the bare views iOS gives the same label. For a Wait the
 keyboard includes the strip iOS draws above the frame XCUI reports. The failure
 adds “the on-screen keyboard covers this text”, or “this element” when only a
-testID names the target. It does so also when screen text is withheld, and when
-the configured login block could not be loaded. The next action is “The keyboard
-covers this text. Wait on the field or on text above the keyboard, or dismiss the
-keyboard with an in-app control first.” The verdict stays a failure, and the read
-follows its existing timing, recovery and replay. A failure that names the keyboard
-leaves out the near-miss explanation above. When privacy masks the labels an
-Android literal check could have matched, the receipt names that rule separately
-from the visibility reason.
+testID names the target. It does so also when screen text is withheld, when a
+later line's target is on the same screen, and when the configured login block
+could not be loaded. A control on the screen that would dismiss an interruption
+and that a later line taps keeps its own advice instead. The next action is “The
+keyboard covers this text. Wait on the field or on text above the keyboard, or
+dismiss the keyboard with an in-app control first.” The verdict stays a failure,
+and the read follows its existing timing, recovery and replay. A failure that
+names the keyboard leaves out the near-miss explanation above. When privacy masks
+the labels an Android literal check could have matched, the receipt names that
+rule separately from the visibility reason.
 
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,
