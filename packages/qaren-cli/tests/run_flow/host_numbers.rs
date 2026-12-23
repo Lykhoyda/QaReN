@@ -251,12 +251,9 @@ fn e4_run_start_helper_stop_records_typed_outcome_without_private_facts() {
         "{text}"
     );
     // The temporary path carries numbers of its own; take it out before looking for the process.
-    let repo_path = repo.display().to_string();
-    let text = text.replace(&repo_path, "<repo>");
+    let text = text.replace(&repo.display().to_string(), "<repo>");
     assert!(!text.contains("canary") && !text.contains("4243"), "{text}");
-    let report = std::fs::read_to_string(&receipt.artifacts["report"])
-        .unwrap()
-        .replace(&repo_path, "<repo>");
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
     let lines: Vec<_> = report
         .lines()
         .filter(|l| l.contains("netsimd (pid 4242"))
