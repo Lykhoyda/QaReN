@@ -236,8 +236,10 @@ export interface NoteScreen {
   nativeButton?: Frame;
   // An untagged bar the app draws over the note where iOS, which lists the views of a list by position, lists it first.
   earlyBar?: Frame;
-  // That bar lets touches through.
-  barPassesTouches?: boolean;
+  // How that bar, or one of `over`, lets touches through: by itself, or as the content of a full-screen layer that does.
+  barPassesTouches?: 'none' | 'box-none' | 'in a layer';
+  // A view of the screen that the note is drawn over, listed before it: its type, testID and frame.
+  under?: readonly [string, string | null, Frame];
   // A button the app floats over the note's list, captured right after it: this list hides its indicators.
   floating?: Frame;
   // Views the app docks to the keyboard, captured in the window that holds the keyboard's input view.
@@ -271,6 +273,7 @@ export async function noteScreen(
     nativeButton,
     earlyBar,
     barPassesTouches,
+    under,
     floating,
     docked = [],
     alertButton,
@@ -341,6 +344,7 @@ export async function noteScreen(
       [3, 'RNSScreen', null, [0, 0, 402, 791], 'box-none'],
       [4, 'RCTScrollView', null, [0, listTop, 402, listHeight]],
       ...(rowList ? [[5, 'RCTScrollView', null, [0, noteY, 402, 38]] as const] : []),
+      ...(under ? [[at, 'RCTView', under[1], under[2]] as const] : []),
       [at, 'RCTView', 'profile-note-0', moved([16, 529.67, 370, 38])],
       ...NOTE_HOSTS[state].map(
         ([depth, type, testID, frame]): Host => [at + 1 + depth, type, testID, moved(frame)],
@@ -353,13 +357,18 @@ export async function noteScreen(
         ? [[at + 1, 'RNCSegmentedControl', null, moved([26, 535, 350, 28])] as const]
         : []),
       ...(nextButton ? [[at, 'RCTView', 'own-button', NEXT_BUTTON] as const] : []),
-      ...(earlyBar
-        ? [[at, 'RCTView', null, earlyBar, barPassesTouches ? 'none' : undefined] as const]
+      ...(earlyBar && barPassesTouches !== 'in a layer'
+        ? [[at, 'RCTView', null, earlyBar, barPassesTouches] as const]
         : []),
       ...(floating ? [[4, 'RCTView', 'floating', floating] as const] : []),
-      ...over.map((frame, n): Host => [4, 'RCTView', `over-${n}`, frame]),
+      ...over.map((frame, n): Host => {
+        return [4, 'RCTView', `over-${n}`, frame, barPassesTouches === 'none' ? 'none' : undefined];
+      }),
       // The two full-screen layers drawn after the screen let touches through.
       [2, 'RCTView', null, FULL, 'none'],
+      ...(earlyBar && barPassesTouches === 'in a layer'
+        ? [[3, 'RCTView', null, earlyBar] as const]
+        : []),
       [2, 'RCTView', null, FULL, 'box-none'],
       ...(backdrop ? [[2, 'RCTView', null, FULL] as const, ...BACKDROPS[backdrop]] : []),
     ];
@@ -421,6 +430,7 @@ export async function noteScreen(
       add(parent, 'ScrollView', [0, noteY, 402, 38]);
       parent = nodes.length - 1;
     }
+    if (i === note && under) add(parent, under[0], under[2], under[1]);
     if (i === note && earlyBar) add(parent, 'Other', earlyBar);
     placed.set(i, nodes.length);
     add(parent, type, placedFrame(i), testID, label);

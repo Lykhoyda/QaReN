@@ -36,6 +36,9 @@ const shown: [string, NoteScreen][] = [
   ['on a screen without a list', { unlisted: true }],
   ['in a list that ends at the keyboard', { listBottom: 566 }],
   ['in a sideways list one row high', { rowList: true }],
+  ['over a button of the screen', { under: ['Button', 'row-like', [180, 536, 42, 26]] }],
+  ['over a card that ends under it', { under: ['Other', 'feed-card', [16, 440, 370, 115]] }],
+  ['over an untagged card that ends under it', { under: ['Other', null, [16, 440, 370, 115]] }],
 ];
 for (const [where, shape] of shown)
   test(`a Wait passes on a note shown whole above the keyboard ${where}`, async () => {
@@ -52,13 +55,13 @@ const recorded: [keyof typeof RECORDED, 'PASS' | 'FAIL', ('PASS' | 'FAIL')?][] =
   ['a bar with a testID over its middle', 'FAIL', 'FAIL'],
   ['a picture over its middle', 'FAIL', 'FAIL'],
   ['a button over its middle', 'FAIL', 'FAIL'],
-  // Known limit: iOS lists a view of the note's own as it lists one drawn over it, so the note counts as covered.
+  ['a picture of its own', 'PASS', 'PASS'],
+  ['a button of its own', 'PASS', 'PASS'],
+  ['a field of its own', 'PASS'],
+  ['a field of its own with a testID', 'PASS'],
+  // Known limit: iOS lists the shapes an SVG draws, in frames React does not report, so the note counts as covered.
   ['an icon of its own with a testID', 'FAIL', 'PASS'],
   ['an icon of its own', 'FAIL', 'PASS'],
-  ['a picture of its own', 'FAIL', 'PASS'],
-  ['a button of its own', 'FAIL', 'PASS'],
-  ['a field of its own', 'FAIL'],
-  ['a field of its own with a testID', 'FAIL'],
   ['a view over the whole of it', 'FAIL', 'FAIL'],
 ];
 for (const [state, note, text] of recorded)
@@ -147,6 +150,10 @@ const hidden: [string, NoteScreen][] = [
   ['behind an app bar, with no list around it', { unlisted: true, over: [[0, 520, 402, 46]] }],
   ['behind an app bar over its whole one-row list', { rowList: true, over: [[0, 520, 402, 46]] }],
   [
+    'behind a bar over its whole one-row list that lets touches through',
+    { rowList: true, over: [[0, 520, 402, 46]], barPassesTouches: 'none' },
+  ],
+  [
     'behind an app bar over its whole short list',
     { listTop: 525, listBottom: 566, over: [[0, 520, 402, 46]] },
   ],
@@ -156,7 +163,23 @@ const hidden: [string, NoteScreen][] = [
   ['behind an unnamed bar iOS lists before it', { earlyBar: [0, 520, 402, 30] }],
   [
     'behind an unnamed bar iOS lists before it that lets touches through',
-    { earlyBar: [0, 520, 402, 30], barPassesTouches: true },
+    { earlyBar: [0, 520, 402, 30], barPassesTouches: 'none' },
+  ],
+  [
+    'behind such a bar whose content alone takes touches',
+    { earlyBar: [0, 520, 402, 30], barPassesTouches: 'box-none' },
+  ],
+  [
+    'behind such a bar inside a layer that lets touches through',
+    { earlyBar: [141, 537.67, 120, 18], barPassesTouches: 'in a layer' },
+  ],
+  [
+    'behind such a bar as large as the card under both',
+    {
+      under: ['Other', null, [16, 440, 370, 115]],
+      earlyBar: [16, 440, 370, 115],
+      barPassesTouches: 'none',
+    },
   ],
   ['behind an unnamed bar as large as its text', { earlyBar: [26.33, 540, 349, 17] }],
   ['behind a toolbar docked to the keyboard', { docked: [[0, 536, 402, 30]] }],
@@ -176,7 +199,8 @@ for (const [where, shape] of hidden)
   });
 
 test('an ordinary reading never shows the note uncovered, even with what React knows', async () => {
-  const shape: NoteScreen = { state: 'a plain bar over its middle' };
+  // The short reading leaves this bar out, and React sends the touch through it.
+  const shape: NoteScreen = { earlyBar: [0, 520, 402, 30], barPassesTouches: 'none' };
   const { reactHostEvidence } = await noteScreen(true, shape);
   const short = { ...(await noteScreen(false, shape)), reactHostEvidence };
   assert.equal(targetVisible({ quoted: 'profile-note-0', phrase: 'profile-note-0' }, short), false);

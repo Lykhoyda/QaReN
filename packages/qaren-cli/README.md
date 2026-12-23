@@ -4373,13 +4373,16 @@ itself, in about half a second: the ones it polls leave out a view with no
 label, testID or value. QaReN finds the element's own view by its testID, or
 else by an equal frame. Where it finds none, or has no evidence from React, as
 in a release build, the element stays covered; only inside an app's alert, which
-React does not draw, does the list decide alone. iOS lists an element's own
-content as it lists a view drawn over it, so a button, field, icon or picture in
-the element's middle counts as a cover unless the list holds it under the
-element. It lists a backdrop over the app's whole area as it lists the
-see-through views of that size that React Native apps lay over every screen, and
-a cover as large as the element can look like the card around it. React's answer
-tells those apart, so one that lets touches through goes unseen.
+React does not draw, does the list decide alone. Another listed view that would
+take that touch itself lies under the element or is its own content, so it is no
+cover. An SVG icon in the element's middle still counts as one, because iOS
+lists its shapes in frames React does not report. A view that lets touches
+through, or a native one that React does not list, can hide the element and the
+line still passes, when that view spans the app's whole area above the keyboard,
+or when it holds the element whole and iOS lists it before the element. iOS
+lists the see-through views React Native apps lay over every screen, and the
+card around an element, the same way, and neither reading tells whether a view
+is opaque.
 iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
 element centred in that strip stays covered, and so does every element in the
 margin when the capture does not show the strip. Tap, Fill and scroll-until keep

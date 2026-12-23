@@ -1124,16 +1124,18 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const x = frame.x + frame.width / 2;
   const y = frame.y + frame.height / 2;
   if (y >= drawnTop) return false;
+  // An ordinary reading does not tell a view over the element from one under it.
+  if (screen.everyView === 'assumed') return true;
   // The app's, not the element's own clip: a bar can cover a short list whole.
   const open = { ...app, height: drawnTop - app.y };
   const inAlert = insideAlert(element);
+  const touch = reactTouchAt(screen, x, y);
   // Nothing of the app lies over its alert, and React knows none of the alert's views.
-  if (screen.everyView === 'read' && !inAlert && !touchReachesElement(element, screen))
-    return false;
+  if (!inAlert && !touch?.reaches(element)) return false;
   const listedAt = screen.elements.indexOf(element);
   return !screen.elements.some((other, i) => {
-    // Only a row listed under the element is proven its own content: iOS can list a field inside it and a view drawn
-    // over it the same way, both beside it and inside its frame.
+    // iOS alone proves only a row listed under the element to be its content: it can list a field inside the element and
+    // a view drawn over it the same way, both beside the element and inside its frame.
     if (
       other === element ||
       other.kind === 'text' ||
@@ -1149,32 +1151,47 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     // area over every React Native screen. It lists the views of a list by position, so the card around an element can
     // stand beside it, before it.
     if (holds(rect, open) || (i < listedAt && holds(rect, frame))) return false;
-    return !inScrollIndicator(other);
+    // The touch goes to the element, so a view that would take it here lies under the element or is its own content.
+    return !touch?.takenBy(other) && !inScrollIndicator(other);
   });
 }
 
-// Whether React Native hands a touch at the element's centre to the element's own view, one inside it or one around it.
-// Without React's evidence, or a view known to be the element's, the answer is no.
-function touchReachesElement(element: Element, screen: Screen): boolean {
-  const frame = elementFrame(element);
-  const app = applicationFrame(screen);
+// Where React Native sends a touch at a point; undefined without React's evidence.
+function reactTouchAt(screen: Screen, x: number, y: number) {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
-  if (!frame || !app || !evidence?.complete || !typography?.complete) return false;
-  const x = frame.x + frame.width / 2;
-  const y = frame.y + frame.height / 2;
+  const app = applicationFrame(screen);
+  if (!app || !evidence?.complete || !typography?.complete) return undefined;
   // On iOS a React frame is its native frame without the window's origin.
   const native = (rect: Rect) => ({ ...rect, x: rect.x + app.x, y: rect.y + app.y });
-  const atCentre = typography.nodes.filter(({ rect }) => rect && pointInside(x, y, native(rect)));
-  const own = atCentre.filter(({ hostIndex, rect }) =>
-    // iOS reports a field inside its border, so a testID needs no equal frame.
-    element.testID
-      ? evidence.hosts[hostIndex].testID === element.testID
-      : sameFrame(rect, frame, { scale: 1, x: app.x, y: app.y, tolerance: 0 }),
-  );
+  // Asks every view at the point that can be the element's, since a cover can share the element's frame. For an element
+  // React does not list the answer is no.
+  const everyViewOf = (element: Element, holdsFor: (host: number) => boolean): boolean => {
+    const views = typography.nodes.filter(
+      ({ hostIndex, rect }) =>
+        rect &&
+        pointInside(x, y, native(rect)) &&
+        // iOS reports a field inside its border, so a testID needs no equal frame.
+        (element.testID
+          ? evidence.hosts[hostIndex].testID === element.testID
+          : sameFrame(rect, elementFrame(element), { scale: 1, x: app.x, y: app.y, tolerance: 0 })),
+    );
+    return views.length > 0 && views.every(({ hostIndex }) => holdsFor(hostIndex));
+  };
   const hit = reactHitTest(evidence, native, true, true)(x, y);
-  // Every one, since a cover can share the element's frame.
-  return own.length > 0 && own.every(({ hostIndex }) => touchReaches(evidence, hostIndex, hit));
+  const pointerEvents = (host: number) => evidence.hosts[host].pointerEvents;
+  return {
+    // The touch goes to the element's own view, one inside it or one around it.
+    reaches: (element: Element) => everyViewOf(element, (i) => touchReaches(evidence, i, hit)),
+    // The touch would go to the element's own view if nothing lay over it.
+    takenBy: (element: Element) =>
+      everyViewOf(
+        element,
+        (i) =>
+          pointerEvents(i) !== 'box-none' &&
+          hostPath(typography, i)?.some((at) => pointerEvents(at) === 'none') === false,
+      ),
+  };
 }
 
 // iOS lists a scroll view's two indicators as see-through strips 30 pt thick directly under it, each holding a 3 pt
@@ -2569,7 +2586,7 @@ export function wrapperPresence(
 }
 
 // Whether a reading of every view could count a Wait's target as seen where this ordinary one does not: right above the
-// iOS keyboard, with none of the views listed here over it.
+// iOS keyboard.
 export function everyViewMayShow(target: Target, screen: Screen, hits?: OverlayHits): boolean {
   if (screen.keyboardDrawnTop === undefined) return false;
   const listed = { ...screen, everyView: screen.everyView ?? ('assumed' as const) };
