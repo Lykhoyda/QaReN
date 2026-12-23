@@ -6,6 +6,8 @@ mod android_continue;
 mod android_dynamic_config;
 #[path = "run_flow/android_kept_build.rs"]
 mod android_kept_build;
+#[path = "run_flow/android_metro_port.rs"]
+mod android_metro_port;
 #[path = "run_flow/android_native_cap.rs"]
 mod android_native_cap;
 #[path = "run_flow/app_file.rs"]

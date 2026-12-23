@@ -1863,6 +1863,7 @@ impl Runner for MockRunner {
                 | "device-helpers"
                 | "driver-preflight"
                 | "driver-attach-check"
+                | "adb-tcp-tables"
                 | crate::host_capacity::BUILD_PROBE
         ) && !self
             .script

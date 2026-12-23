@@ -487,6 +487,7 @@ pub fn not_attached(serial: &str, port: u16) -> DeviceProblem {
 }
 
 pub const DEVICE_GONE: &str = "device-gone";
+pub const METRO_PORT_HELD: &str = "metro-port";
 
 pub fn device_gone(serial: &str, physical: bool) -> DeviceProblem {
     (
@@ -1262,11 +1263,114 @@ pub fn adb_reverse_list_spec(adb: &Path, server_port: u16, serial: &str) -> CmdS
 // `reverse --list` lines are `<transport> <device> tcp:<host>`; the device side names the mapping,
 // here the Metro mapping or its guard.
 pub fn reverse_listed(stdout: &str, port: u16) -> bool {
-    let names = [format!("tcp:{port}"), reverse_guard(port)];
+    reverse_names(stdout, &reverse_guard(port)) || reverse_names(stdout, &format!("tcp:{port}"))
+}
+
+pub fn reverse_names(stdout: &str, mapping: &str) -> bool {
     stdout
         .lines()
         .filter_map(|line| line.split_whitespace().nth(1))
-        .any(|device| names.iter().any(|name| name == device))
+        .any(|device| device == mapping)
+}
+
+fn tcp_tables_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec {
+    adb_client(
+        "adb-tcp-tables",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "cat",
+            "/proc/net/tcp",
+            "/proc/net/tcp6",
+        ],
+        10,
+    )
+}
+
+// The device ports `adb reverse` cannot take, each with the uid that listens on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPorts {
+    // Both tables were read whole: only then does a port missing from `held` count as free.
+    pub complete: bool,
+    held: Vec<(u16, u32)>,
+}
+
+impl HeldPorts {
+    pub fn holder(&self, port: u16) -> Option<u32> {
+        let row = self.held.iter().find(|(held, _)| *held == port);
+        row.map(|(_, uid)| *uid)
+    }
+}
+
+const TCP_LISTEN: &str = "0A";
+
+// Since Android 11 the device opens a mapping on every address, so a listener on any address stops it. Android 10
+// and older open it on the loopback only; a listener elsewhere counts there too, although the mapping would work.
+pub fn parse_held_ports(output: &CmdOutput) -> HeldPorts {
+    let mut tables = 0;
+    let mut held = Vec::new();
+    for line in output.stdout.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.first() == Some(&"sl") {
+            tables += 1;
+            continue;
+        }
+        let [_, local, _, TCP_LISTEN, _, _, _, uid, ..] = fields[..] else {
+            continue;
+        };
+        let port = local
+            .rsplit_once(':')
+            .and_then(|(_, port)| u16::from_str_radix(port, 16).ok());
+        if let (Some(port), Ok(uid)) = (port, uid.parse()) {
+            held.push((port, uid));
+        }
+    }
+    HeldPorts {
+        complete: output.ok() && tables == 2,
+        held,
+    }
+}
+
+pub fn read_held_ports(
+    runner: &mut dyn crate::exec::Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+) -> HeldPorts {
+    parse_held_ports(&runner.run(&tcp_tables_spec(adb, server_port, serial)))
+}
+
+pub fn pm_list_uid_spec(adb: &Path, server_port: u16, serial: &str, uid: u32) -> CmdSpec {
+    adb_client(
+        "adb-pm-list-uid",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "pm",
+            "list",
+            "packages",
+            "--uid",
+            &uid.to_string(),
+        ],
+        10,
+    )
+}
+
+// `pm list packages --uid` lines are `package:<name> uid:<uid>`; several packages can share one uid.
+pub fn parse_uid_packages(stdout: &str) -> Vec<&str> {
+    let mut names: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("package:"))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 // adb joins the arguments of `shell` with spaces and the device shell parses the line.

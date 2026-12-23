@@ -1239,6 +1239,11 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
         }
+        if device.android.is_some() && !req.installed_app {
+            if let Err(f) = prepare::check_device_metro_port(&mut ctx) {
+                return finish_failed(ctx, f);
+            }
+        }
         // AI-468: on the leased simulator QaReN acts at most twice across both driver checks of the run: it stops a
         // foreign runner app, and stops and removes one that came back after its stop. Each action first proves
         // this run still holds the lease.
