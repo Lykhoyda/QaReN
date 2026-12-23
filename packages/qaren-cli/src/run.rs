@@ -4824,7 +4824,7 @@ pub(crate) fn borrow_android(
         .ok_or_else(|| malformed("AVD name"))?
     };
     // Read only, before the lease: a showing secure lock cannot be recovered, so stop before any build.
-    let lock = android::read_lock_state(runner, &adb, port, &serial);
+    let (lock, answered_after) = settled_lock_state(runner, &adb, port, &serial, "device")?;
     if lock.secure_lock_showing() {
         return Err(device_refusal(android::device_locked(
             &serial,
@@ -4845,10 +4845,55 @@ pub(crate) fn borrow_android(
         }),
         needs_boot: false,
         booted_at_ms: None,
-        lock_note: lock
-            .unknown()
-            .then(|| format!("unknown at selection ({}); proceeding", lock.describe())),
+        lock_note: if lock.unknown() {
+            Some(format!("unknown at selection ({}); proceeding", lock.describe()))
+        } else {
+            answered_after.map(|seconds| {
+                format!("Android's lock-screen service answered after {seconds} s ({})", lock.describe())
+            })
+        },
     })
+}
+
+// The slowest measured emulator connected the service 71 s after sys.boot_completed read 1.
+const LOCK_SERVICE_WAIT_MS: u64 = 180_000;
+const LOCK_SERVICE_POLL_MS: u64 = 2_000;
+
+// The lock state once Android's lock-screen service has answered, and the seconds that took when it had
+// not at the first read. A system UI that restarts disconnects the service again, so a later read can wait too.
+pub(crate) fn settled_lock_state(
+    runner: &mut dyn Runner,
+    adb: &Path,
+    port: u16,
+    serial: &str,
+    phase: &str,
+) -> Result<(android::LockState, Option<u64>), Failure> {
+    let started = runner.monotonic_ms();
+    let mut lock = android::read_lock_state(runner, adb, port, serial);
+    if !lock.assumed() {
+        return Ok((lock, None));
+    }
+    let progress = "android-lock-service";
+    crate::progress::started(progress, true);
+    let settled = loop {
+        if let Err(cancelled) = ensure_running(runner, phase) {
+            break Err(cancelled);
+        }
+        let waited = runner.monotonic_ms().saturating_sub(started);
+        // A read that fails while the device is this busy is no answer either.
+        if lock.service.is_some() && !lock.assumed() {
+            break Ok((lock, Some(waited / 1000)));
+        }
+        if waited >= LOCK_SERVICE_WAIT_MS {
+            break Err(device_refusal(android::lock_service_not_ready(serial, waited / 1000)));
+        }
+        runner.sleep(std::time::Duration::from_millis(
+            LOCK_SERVICE_POLL_MS.min(LOCK_SERVICE_WAIT_MS - waited),
+        ));
+        lock = android::read_lock_state(runner, adb, port, serial);
+    };
+    crate::progress::finished(progress, settled.is_ok());
+    settled
 }
 
 // A phone's one cause on the run's port (None when it is `device` there). An offline or absent phone

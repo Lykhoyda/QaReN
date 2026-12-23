@@ -680,11 +680,19 @@ pub struct LockState {
     pub awake: Option<bool>,
     pub showing: Option<bool>,
     pub secure: Option<bool>,
+    // Whether Android's lock-screen service is connected; None without a KeyguardServiceDelegate block.
+    pub service: Option<bool>,
 }
 
 impl LockState {
     pub fn secure_lock_showing(&self) -> bool {
         self.showing == Some(true) && self.secure == Some(true)
+    }
+
+    // Until the service connects, Android assumes a secure lock is showing (KeyguardServiceDelegate's
+    // KeyguardState.reset): those two values say nothing about this device.
+    pub fn assumed(&self) -> bool {
+        self.service == Some(false) && self.secure_lock_showing()
     }
 
     pub fn unknown(&self) -> bool {
@@ -703,7 +711,8 @@ impl LockState {
 }
 
 // `dumpsys power` mWakefulness=, then `dumpsys window policy`'s KeyguardServiceDelegate block: exact keys only,
-// so showingAndNotOccluded= and the nested KeyguardStateMonitor's mIsShowing= never count.
+// so showingAndNotOccluded= and the nested KeyguardStateMonitor's mIsShowing= never count. Android 7 to 16
+// print that nested block only while the lock-screen service is connected.
 pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState {
     let awake = power.and_then(|text| {
         text.lines()
@@ -712,6 +721,7 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
     });
     let mut showing = None;
     let mut secure = None;
+    let mut service = None;
     if let Some(text) = window {
         let mut lines = text.lines();
         if let Some(head) = lines
@@ -719,6 +729,7 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
             .find(|l| l.trim() == "KeyguardServiceDelegate")
         {
             let depth = head.len() - head.trim_start().len();
+            service = Some(false);
             for line in lines {
                 let indent = line.len() - line.trim_start().len();
                 if line.trim().is_empty() || indent <= depth {
@@ -729,7 +740,9 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
                     "false" => Some(false),
                     _ => None,
                 };
-                if let Some(v) = line.trim().strip_prefix("showing=") {
+                if line.trim() == "KeyguardStateMonitor" {
+                    service = Some(true);
+                } else if let Some(v) = line.trim().strip_prefix("showing=") {
                     showing = flag(v);
                 } else if let Some(v) = line.trim().strip_prefix("secure=") {
                     secure = flag(v);
@@ -741,6 +754,7 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
         awake,
         showing,
         secure,
+        service,
     }
 }
 
@@ -770,6 +784,18 @@ pub fn device_locked(serial: &str, state: &LockState, tried: &str) -> DeviceProb
             state.describe()
         ),
         "unlock the device; for a dedicated test phone set Screen lock to None or Swipe; then re-run"
+            .to_string(),
+    )
+}
+
+// Nothing is known about a lock here, so the next step never names one.
+pub fn lock_service_not_ready(serial: &str, waited_seconds: u64) -> DeviceProblem {
+    (
+        "lock-service-not-ready",
+        format!(
+            "{serial} has finished booting, but Android's lock-screen service did not answer in {waited_seconds} s, so QaReN cannot tell whether the device is locked"
+        ),
+        "wait until the device shows its home or lock screen, then try again; if this repeats, restart the device and re-run"
             .to_string(),
     )
 }

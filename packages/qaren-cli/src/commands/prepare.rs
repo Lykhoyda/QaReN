@@ -5672,7 +5672,7 @@ fn install_failure(
 
 fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
-    let mut state = android::read_lock_state(ctx.runner, adb, port, serial);
+    let (mut state, _) = crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build")?;
     let wake = state.awake != Some(true);
     let dismiss = state.showing == Some(true);
     if wake {
@@ -5683,7 +5683,7 @@ fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result
             .run(&android::dismiss_keyguard_spec(adb, port, serial));
     }
     if wake || dismiss {
-        state = android::read_lock_state(ctx.runner, adb, port, serial);
+        (state, _) = crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build")?;
     }
     let sent = match (wake, dismiss) {
         (true, true) => "woke the device once and dismissed its keyguard once",

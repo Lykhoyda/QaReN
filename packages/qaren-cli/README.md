@@ -864,6 +864,15 @@ and leave the phone unlocked, or use a test phone without a secure lock. The
 one-time steps a person does are accepting "Allow USB debugging" on the phone
 and, on Linux, an administrator's udev rule for the account whose server opens it.
 
+Android sets `sys.boot_completed` before its lock-screen service is connected.
+Until then `dumpsys window policy` reads `showing=true secure=true` on every
+device, with or without a lock, and leaves out the service's own
+`KeyguardStateMonitor` block. While that block is missing, a lock read sends
+nothing and repeats every 2 seconds, for up to 180 seconds, and the first answer
+decides; `device_lock` then says how long selection waited. A service that has
+not answered at the limit refuses `lock-service-not-ready`, whose next step is to
+try again.
+
 A phone run also takes the `usb-<serial>` claim that `prepare`'s `android_usb:`
 route and its handoff take, so the two never drive one phone: a held claim
 refuses `DEVICE_CLAIM_CONTENDED`. Its record names the phone under
@@ -5889,7 +5898,7 @@ the build's remaining time. With less than one second left, no second install
 starts. The recovery wait itself has its own 180-second limit. On a borrowed
 device, the lock check runs again after the wait and before that budget check,
 because a device that stopped answering may have restarted locked; it can refuse
-`device-locked` before the second install.
+`device-locked` or `lock-service-not-ready` before the second install.
 
 Missing verdicts can mean a dropped transport or a committed install whose
 acknowledgement was lost; three good probes do not prove the first install never
