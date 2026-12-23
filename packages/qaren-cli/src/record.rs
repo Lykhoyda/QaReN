@@ -1415,7 +1415,13 @@ mod tests {
         for (name, output, from, first) in [
             ("decode order", CmdOutput::success(&started), 8_000, Some(10_166)),
             ("a frame at the moment itself", CmdOutput::success(&started), 6_050, Some(6_050)),
-            ("only frames past the end", CmdOutput::success(&started), 10_201, None),
+            ("no frame after the moment", CmdOutput::success(&started), 10_201, None),
+            (
+                "a later frame only at the end",
+                CmdOutput::success("packet,0.000000,K__\npacket,12.000000,___\nformat,0.000000\n"),
+                8_000,
+                None,
+            ),
             (
                 "a file that starts at 2 s",
                 CmdOutput::success(&format!("{frames}format,2.000000\n")),
