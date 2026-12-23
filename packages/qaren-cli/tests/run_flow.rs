@@ -21,6 +21,8 @@ mod host_numbers;
 mod installed_app;
 #[path = "run_flow/installed_app_physical.rs"]
 mod installed_app_physical;
+#[path = "run_flow/login_clip.rs"]
+mod login_clip;
 #[path = "run_flow/no_build.rs"]
 mod no_build;
 #[path = "run_flow/non_development_notice.rs"]
@@ -14359,6 +14361,8 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         (true, Some(12_000), Some(20_000), 22_850, 559, "off"),
         (true, Some(12_000), Some(5_000), 12_000, 559, "off"),
         (true, None, Some(20_000), 22_850, 559, "off"),
+        // The recorder wrote its first frame after the login 2,150 ms late.
+        (true, None, Some(20_000), 25_000, 559, "off"),
         (true, Some(33_000), None, 33_000, 559, "off"),
         (true, Some(10_000), None, 10_000, 8_000, "off"),
         (true, None, None, 2_850, 559, "no-freeze"),
@@ -14506,6 +14510,16 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         if encodes {
             mock.expect_run("ffmpeg", CmdOutput::success(""));
             mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
+            if login.is_some() {
+                mock.expect_run(
+                    "packet=pts_time",
+                    CmdOutput::success(&format!(
+                        "packet,7.850000,K__\npacket,{}.{:03}000,___\nformat,0.000000\n",
+                        expected_offset / 1000,
+                        expected_offset % 1000
+                    )),
+                );
+            }
             if diagnostic == "trim-failed" {
                 mock.expect_run("ffmpeg", CmdOutput::failed(1, "trim failed"));
                 mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
@@ -14718,6 +14732,12 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                     "start={}; end={}",
                     recording_from + expected_offset - admitted,
                     recording_from + 33_526 - admitted
+                )
+            );
+            assert_eq!(
+                receipt.outcomes.get("video_late_start").map(String::as_str),
+                (expected_offset == 25_000).then_some(
+                    "the recorder wrote no frame between 22850 ms, when the login replay ended, and 25000 ms; the clip starts there, because an earlier frame can still show the login screen"
                 )
             );
             assert_eq!(receipt.outcomes["reclaimed"], "media/raw.mov: 4096 bytes");
@@ -18636,8 +18656,9 @@ fn android_check_never_selects_or_addresses_a_listed_wireless_connection() {
 
 // A recorded check's tools: the recorder writes its raw capture and each successful encode writes its output.
 // With the first flag set, the run is cancelled at the first host probe after the recorder spawned; with the
-// second, the walk kept the pictures of lines 1 and 2.
-struct RecordedCheck(MockRunner, bool, bool);
+// second, the walk kept the pictures of lines 1 and 2. With a recording, the recorder leaves a copy of that file
+// and the real ffmpeg and ffprobe read it.
+struct RecordedCheck(MockRunner, bool, bool, Option<PathBuf>);
 
 impl Runner for RecordedCheck {
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
@@ -18647,9 +18668,16 @@ impl Runner for RecordedCheck {
         self.0.env_var(name)
     }
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        if self.3.is_some() && matches!(spec.program.as_str(), "which" | "ffmpeg" | "ffprobe") {
+            return qaren::exec::RealRunner::new().execute(spec, interruptible);
+        }
         let output = self.0.execute(spec, interruptible);
         if output.ok() && matches!(spec.label.as_str(), "ffmpeg-encode" | "adb-pull") {
             let written = Path::new(spec.args.last().unwrap());
+            if let Some(recording) = &self.3 {
+                std::fs::copy(recording, written).unwrap();
+                return output;
+            }
             std::fs::write(written, vec![0u8; 64]).unwrap();
             if self.2 {
                 let pictures = written.parent().unwrap().with_file_name("screenshots");
@@ -18674,7 +18702,11 @@ impl Runner for RecordedCheck {
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         if spec.label == "simctl-record-video" {
-            std::fs::write(spec.args.last().unwrap(), vec![0u8; 4096]).unwrap();
+            let raw = spec.args.last().unwrap();
+            match &self.3 {
+                Some(recording) => drop(std::fs::copy(recording, raw).unwrap()),
+                None => std::fs::write(raw, vec![0u8; 4096]).unwrap(),
+            }
         }
         self.0.spawn_group_unchecked(spec, log)
     }
@@ -18818,7 +18850,7 @@ fn recorded_ios_check(
     common::TempRepo,
 ) {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), false, false);
+    let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
     let mock = &mut runner.0;
     let admitted = mock.now_epoch_ms() + 4_100;
     script_preflight(mock, &repo);
@@ -18847,7 +18879,7 @@ fn a_recorded_ios_check_closes_the_clip_with_the_last_picture_only_when_the_reco
         (5, None),
     ] {
         let (repo, app) = app_repo();
-        let mut runner = RecordedCheck(MockRunner::new(), false, true);
+        let mut runner = RecordedCheck(MockRunner::new(), false, true, None);
         let mock = &mut runner.0;
         let admitted = mock.now_epoch_ms() + 4_100;
         script_preflight(mock, &repo);
@@ -18955,11 +18987,11 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
     for (name, stdout, exit, result, last_row, login) in [
         ("failing check", failing, 1, ReceiptResult::Fail, 32_230, false),
         ("passing check", pass_stdout(), 0, ReceiptResult::Pass, 17_100, false),
-        // The last recorded frame can be the filled login screen, so nothing is held after a login replay.
+        // No frame was recorded after the login replay, so the last one can be the filled login screen: no cut is tried.
         ("login replay", pass_stdout(), 0, ReceiptResult::Pass, 17_100, true),
     ] {
         let (repo, app) = app_repo();
-        let mut runner = RecordedCheck(MockRunner::new(), false, false);
+        let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
         let mock = &mut runner.0;
         let admitted = mock.now_epoch_ms() + 4_100;
         let mut messages: Vec<serde_json::Value> = stdout
@@ -19013,11 +19045,16 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         mock.expect_run("which ffmpeg", CmdOutput::success("/opt/ffmpeg\n"));
         mock.expect_run("ffmpeg", CmdOutput::success(""));
         mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
-        // ffmpeg exits 0 for a cut past the end and writes a file without a duration.
-        mock.expect_run("ffmpeg", CmdOutput::success(""));
-        mock.expect_run("ffprobe", CmdOutput::success("N/A\n"));
-        mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
-        if !login {
+        if login {
+            mock.expect_run(
+                "packet=pts_time",
+                CmdOutput::success("packet,0.000000,K__\npacket,3.800000,___\nformat,0.000000\n"),
+            );
+        } else {
+            // ffmpeg exits 0 for a cut past the end and writes a file without a duration.
+            mock.expect_run("ffmpeg", CmdOutput::success(""));
+            mock.expect_run("ffprobe", CmdOutput::success("N/A\n"));
+            mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
             mock.expect_run("tpad=stop_mode=clone", CmdOutput::success(""));
             mock.expect_run("ffprobe", CmdOutput::success("0.641\n"));
             if exit == 0 {
@@ -19036,7 +19073,7 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
             assert!(!receipt.outcomes.contains_key("video_held_frame"), "{name}");
             assert_eq!(
                 receipt.outcomes["video_frame_not_held"],
-                "the recorder wrote no frame after 8233 ms and the clip starts at 16459 ms, after the login replay; QaReN shows no earlier frame, because it can still show the login screen"
+                "QaReN found no frame recorded between 3850 ms, when the login replay ended, and 17100 ms, the last line; it shows no earlier frame, because it can still show the login screen"
             );
             assert!(!clip.exists(), "{name}");
             continue;
@@ -19059,7 +19096,7 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
 #[test]
 fn a_recorded_check_cancelled_after_the_recorder_started_says_the_video_was_not_finalized() {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), true, false);
+    let mut runner = RecordedCheck(MockRunner::new(), true, false, None);
     let mock = &mut runner.0;
     script_preflight(mock, &repo);
     script_provision(mock);
@@ -19094,7 +19131,7 @@ fn a_recorded_check_cancelled_after_the_recorder_started_says_the_video_was_not_
 #[test]
 fn a_recorded_check_cancelled_after_the_walk_keeps_the_provisional_video_note() {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), false, false);
+    let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
     let mock = &mut runner.0;
     let admitted = mock.now_epoch_ms() + 4_100;
     script_preflight(mock, &repo);
@@ -19426,6 +19463,59 @@ fn record_leaves_the_core_request_unchanged() {
     assert_eq!(with, without);
 }
 
+// Everything a recorded Android check runs before its encode; `walk` gets the admission time and gives the core's lines.
+fn script_recorded_android_check(
+    mock: &mut MockRunner,
+    repo: &Path,
+    api: u16,
+    walk: impl FnOnce(u64) -> String,
+) {
+    script_android_preflight_api(mock, repo, ONE_EMULATOR, EMULATOR, &[], &[], api);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(mock, PREBUILD, 5000, 0);
+    script_android_gradle_build(mock, GRADLE);
+    script_android_launch(mock, 0);
+    script_android_app_tick(mock, CmdOutput::success("4242\n"));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_drift_status(mock);
+    if api >= 34 {
+        mock.expect_run("shell rm -f", CmdOutput::success(""));
+        mock.expect_spawn(
+            "shell screenrecord --time-limit 0 --bit-rate 4000000",
+            Spawned {
+                pid: 7100,
+                pgid: 7100,
+            },
+        );
+        mock.expect_run("ps", CmdOutput::success(LSTART));
+        mock.expect_run("ps", CmdOutput::success("adb shell screenrecord"));
+        mock.expect_run("shell pgrep -f", CmdOutput::success("42\n"));
+    }
+    let stdout = walk(mock.now_epoch_ms() + 4_100);
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    script_core_identity(mock);
+    script_drift_status(mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    if api >= 34 {
+        mock.expect_run(
+            "adb version",
+            CmdOutput::success("Android Debug Bridge version 1.0.41"),
+        );
+        mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
+        mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        mock.expect_run("pull", CmdOutput::success(""));
+        mock.expect_run("shell rm -f", CmdOutput::success(""));
+    }
+    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+    script_metro_teardown(mock, EMULATOR, None);
+    script_borrowed_release(mock, false);
+}
+
 // R3
 #[test]
 fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
@@ -19433,52 +19523,9 @@ fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
         let (repo, app) = app_repo();
         let mut req = android_request(&repo, &app);
         req.record = true;
-        let mut runner = RecordedCheck(android_mock(), false, false);
+        let mut runner = RecordedCheck(android_mock(), false, false, None);
         let mock = &mut runner.0;
-        script_android_preflight_api(mock, &repo, ONE_EMULATOR, EMULATOR, &[], &[], api);
-        mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
-        mock.expect_run("ls-files", CmdOutput::success(""));
-        mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
-        script_android_finite_build(mock, PREBUILD, 5000, 0);
-        script_android_gradle_build(mock, GRADLE);
-        script_android_launch(mock, 0);
-        script_android_app_tick(mock, CmdOutput::success("4242\n"));
-        mock.expect_run("ls-files", CmdOutput::success(""));
-        script_drift_status(mock);
-        if api >= 34 {
-            mock.expect_run("shell rm -f", CmdOutput::success(""));
-            mock.expect_spawn(
-                "shell screenrecord --time-limit 0 --bit-rate 4000000",
-                Spawned {
-                    pid: 7100,
-                    pgid: 7100,
-                },
-            );
-            mock.expect_run("ps", CmdOutput::success(LSTART));
-            mock.expect_run("ps", CmdOutput::success("adb shell screenrecord"));
-            mock.expect_run("shell pgrep -f", CmdOutput::success("42\n"));
-        }
-        let admitted = mock.now_epoch_ms() + 4_100;
-        mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
-        script_core_identity(mock);
-        script_drift_status(mock);
-        mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
-        mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
-        if api >= 34 {
-            mock.expect_run(
-                "adb version",
-                CmdOutput::success("Android Debug Bridge version 1.0.41"),
-            );
-            mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
-            mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
-            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
-            mock.expect_run("pull", CmdOutput::success(""));
-            mock.expect_run("shell rm -f", CmdOutput::success(""));
-        }
-        script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
-        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
-        script_metro_teardown(mock, EMULATOR, None);
-        script_borrowed_release(mock, false);
+        script_recorded_android_check(mock, &repo, api, recorded_check_stdout);
         if api >= 34 {
             script_encode(mock, CmdOutput::success(""));
         }
