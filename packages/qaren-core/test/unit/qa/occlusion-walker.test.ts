@@ -2256,14 +2256,12 @@ for (const label of ['Return', 'Done']) {
   });
 }
 
-for (const scenario of ['hidden', 'floating', 'chrome'] as const) {
+for (const scenario of ['hidden', 'floating'] as const) {
   test(`ordinary content retains the existing ${scenario} keyboard boundary`, async () => {
     const screen = explicitKeyboard(false, (nodes) =>
       nodes.map((node) => {
         if (scenario === 'floating' && node.ref === '@keyboard')
           return { ...node, rect: { x: 250, y: 583, width: 152, height: 233 } };
-        if (scenario === 'chrome' && node.ref === '@submit')
-          return { ...node, rect: { x: 21, y: 820, width: 360, height: 38 } };
         return node;
       }),
     );
@@ -2277,6 +2275,26 @@ for (const scenario of ['hidden', 'floating', 'chrome'] as const) {
     );
   });
 }
+
+test("an app button under the keyboard's bottom row refuses before dispatch", async () => {
+  // iOS draws the globe and the microphone there, below the frame it reports; a press lands on them.
+  const screen = explicitKeyboard(false, (nodes) =>
+    nodes.map((node) =>
+      node.ref === '@submit' ? { ...node, rect: { x: 21, y: 820, width: 360, height: 38 } } : node,
+    ),
+  );
+  const f = fake([screen], {});
+  const outcome = await walkBlock(block('1. Tap "login_submit"\n'), f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.match(
+    renderReason(outcome.failure?.seen ?? '', (text) => text),
+    /stayed off screen after one scroll: its centre is past the visible area or under the keyboard/,
+  );
+  assert.deepEqual(
+    f.calls.filter((call) => call !== 'capture'),
+    ['scroll down'],
+  );
+});
 
 test('a keyboard-owned key outside its trusted viewport still refuses', async () => {
   const screen = explicitKeyboard(false, (nodes) =>
