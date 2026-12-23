@@ -4770,6 +4770,10 @@ It never reports these as cut, so judge them in the step screenshot:
   reader does not return;
 - any cut whose drawn part the reader does not return exactly, such as text with German
   quotes (`„Hausrat“`), whose closing quote it returns as a straight one, or an emoji;
+- a cut where the reader adds letters that are not drawn. In one app it returned two extra
+  letters before `Household contents and glass breakage at school and at home`, so that cut
+  passed (`not-a-cut`);
+- a cut the reader returns nothing for, which is rare (`not-read`);
 - a cut in an element where the reader is unsure of any line;
 - a cut that falls exactly on an ellipsis, a run of dots or a run of bullets the app wrote
   itself, such as `Wait… loading your documents` drawn as `Wait…` (`not-a-cut`);

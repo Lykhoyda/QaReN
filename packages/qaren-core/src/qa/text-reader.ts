@@ -285,29 +285,20 @@ function parseLines(stdout: string): ReadLine[] | undefined {
       line.box.length !== 4
     )
       return undefined;
-    const [x, y, width, height]: unknown[] = line.box;
-    if (
-      (!normalized(x) && !(typeof x === 'number' && x >= -1e-9 && x < 0)) ||
-      !normalized(y) ||
-      !normalized(width) ||
-      !normalized(height) ||
-      width === 0 ||
-      height === 0
-    )
-      return undefined;
-    // Vision can report subpixel round-off at the left boundary. Keep the measured right edge.
-    const left = x < 0 ? 0 : x;
-    const admittedWidth = x < 0 ? x + width : width;
-    if (
-      admittedWidth <= 0 ||
-      left + admittedWidth > 1 + Number.EPSILON ||
-      y + height > 1 + Number.EPSILON
-    )
-      return undefined;
+    const sides: unknown[] = line.box;
+    if (!sides.every((side) => typeof side === 'number')) return undefined;
+    const [x, y, width, height] = sides;
+    // Vision reads only the crop, but the box it puts round a line can reach past it: by 17 px at the largest text
+    // size, by round-off at the top. Keep the part inside; a box mostly outside cannot be a line of this crop.
+    const left = Math.max(0, x);
+    const top = Math.max(0, y);
+    const insideWidth = width - (left - x) - Math.max(0, x + width - 1);
+    const insideHeight = height - (top - y) - Math.max(0, y + height - 1);
+    if (!(insideWidth > width / 2 && insideHeight > height / 2)) return undefined;
     lines.push({
       text: line.text,
       confidence: line.confidence,
-      box: { x: left, y, width: admittedWidth, height },
+      box: { x: left, y: top, width: insideWidth, height: insideHeight },
     });
   }
   return lines;
