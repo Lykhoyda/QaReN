@@ -53,7 +53,6 @@ fn assert_nothing_installed_or_changed(mock: &MockRunner) {
     }
 }
 
-// The recorded failure: 86 seconds of build, then DEVICE_UNAVAILABLE and advice to retry.
 #[test]
 fn a_metro_port_held_on_the_device_refuses_before_the_dependency_install() {
     let (repo, app) = repo_with_metro_port(8872);

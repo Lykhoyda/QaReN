@@ -897,7 +897,7 @@ the cause and the next step:
 
 | What uses the port on the device | `failure.detail` | `failure.next_action` |
 |---|---|---|
-| A process of the device or an app, for example Android's own Bluetooth on port 8872 of an API 36 emulator image | its uid and up to three packages of that uid | set `metroPort` to the port it names; QaReN looks at the next five ports and names the first one free on the device and on this computer |
+| A process of the device or an app, for example Android's own Bluetooth on port 8872 of an API 36 emulator image | its uid, and the packages of that uid when the device lists them: up to three by name, or one name and the number of others | set `metroPort` to a port that is free on the device and on this computer; QaReN looks at the next five ports and names the first free one, or none when all five are taken or the tables were read only in part |
 | A mapping that something else made with `adb reverse` | that the port is already reversed | remove that mapping, or choose another Metro port |
 
 When the tables cannot be read, the run goes on and records
