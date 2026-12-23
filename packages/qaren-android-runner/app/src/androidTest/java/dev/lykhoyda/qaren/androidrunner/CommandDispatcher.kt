@@ -98,6 +98,11 @@ class CommandDispatcher(
             "tap", "press", "type", "fill", "drag", "swipe", "scroll", "back",
             "dismissKeyboard", "keyboard", "longPress", "pinch", "systemAlertTap",
         )
+        // The reads that follow an answered press. A refusal here cancels a press that may have landed.
+        private val SETTLE_READS = setOf("isWindowUpdating", "snapshot")
+
+        // A closing full-screen sheet left the app without a readable window for 254 ms on a loaded API 37 emulator.
+        private const val APP_WINDOW_RETURN_MS = 2_000L
         private const val OTHER_LABEL = "\u0000"
 
         // GH #378: cold-start-only relaunch wait. The windows-based fast-path below
@@ -177,7 +182,10 @@ class CommandDispatcher(
                         KeyboardHidePolicy.STATE_COMMAND,
                     )
                 }
-                ?.let { QaHierarchy.front(liveWindows(), it) }
+                ?.let {
+                    val budgetMs = if (command in SETTLE_READS) APP_WINDOW_RETURN_MS else 0L
+                    QaHierarchy.awaitFront(it, budgetMs, SystemClock::uptimeMillis, SystemClock::sleep, ::liveWindows)
+                }
                 ?: return error("ACTION_CONTEXT_CHANGED", "QA read requires the unchanged foreground target; no recovery attempted")
             if (edgeApp != null && front is QaHierarchy.Front.Alert && front.window.packageName == PlayProtectPrompt.OWNER) {
                 return error(

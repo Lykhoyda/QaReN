@@ -21,6 +21,7 @@ package dev.lykhoyda.qaren.androidrunner
 object QaHierarchy {
     const val MAX_NODES = 600
     const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+    private const val FRONT_POLL_MS = 50L
 
     // The packages whose front window is a system dialog: the permission controllers and the framework.
     val SYSTEM_DIALOG_OWNERS = setOf(
@@ -197,6 +198,28 @@ object QaHierarchy {
             }
             .maxByOrNull { it.layer }
         return if (foreign != null) Front.Alert(foreign, keyboard) else Front.App(appWindows, keyboard)
+    }
+
+    /**
+     * [front], waiting out the moment a closing full-screen window of the app is still listed with its
+     * root already gone, before Android lists the app's window behind it again. A named application
+     * window of another package ends the wait at once: the app is not coming back by itself.
+     */
+    fun awaitFront(
+        appPackage: String,
+        budgetMs: Long,
+        now: () -> Long,
+        sleep: (Long) -> Unit,
+        windows: () -> List<RawWindow>,
+    ): Front? {
+        val deadline = now() + budgetMs
+        while (true) {
+            val listed = windows()
+            front(listed, appPackage)?.let { return it }
+            val left = deadline - now()
+            if (left <= 0 || listed.any { it.kind == WindowKind.APPLICATION && it.packageName != null }) return null
+            sleep(minOf(FRONT_POLL_MS, left))
+        }
     }
 
     /**

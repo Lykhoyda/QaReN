@@ -186,6 +186,38 @@ class QaHierarchyTest {
         assertNull(QaHierarchy.front(listOf(other), app))
     }
 
+    // Keeps a press that closes a full-screen sheet confirmed. The first list is an API 37 emulator's
+    // reading right after such a press: the sheet's window is still focused, but its root is gone. The
+    // app's own window was listed again 254 ms later.
+    private val closingSheet get() = listOf(statusBar, RawWindow(58, WindowKind.APPLICATION, 0, null, full, focused = true))
+    private val launcher = RawWindow(3, WindowKind.APPLICATION, 1, "com.example.launcher", full, node("Launcher"))
+
+    private fun awaited(returnsAtMs: Long, then: List<RawWindow>): Pair<QaHierarchy.Front?, Long> {
+        var clock = 0L
+        val front = QaHierarchy.awaitFront(app, 2_000, { clock }, { clock += it }) {
+            if (clock < returnsAtMs) closingSheet else then
+        }
+        return front to clock
+    }
+
+    @Test fun aClosingSheetsWindowWithoutARootIsWaitedOutUntilTheAppIsListedAgain() {
+        val (front, waited) = awaited(254, listOf(statusBar, appWindow(node("Home"), id = 51)))
+
+        assertEquals(listOf(51), (front as QaHierarchy.Front.App).windows.map { it.id })
+        assertTrue("waited $waited ms", waited in 254L..354L)
+    }
+
+    @Test fun anAppWindowThatNeverReturnsEndsTheWaitWithNoFront() {
+        assertEquals(null to 2_000L, awaited(Long.MAX_VALUE, emptyList()))
+    }
+
+    @Test fun anotherAppTakingTheFrontEndsTheWaitAtOnce() {
+        assertEquals(null to 0L, awaited(0, listOf(statusBar, launcher)))
+        val (front, waited) = awaited(200, listOf(statusBar, launcher))
+        assertNull(front)
+        assertTrue("waited $waited ms", waited in 200L..300L)
+    }
+
     @Test fun moreThanSixHundredNodesIsTruncated() {
         val leaves = (1..597).map { node("Leaf$it") }
         val exactly = QaHierarchy.assemble(listOf(appWindow(node("Root", children = leaves))), app, display)
