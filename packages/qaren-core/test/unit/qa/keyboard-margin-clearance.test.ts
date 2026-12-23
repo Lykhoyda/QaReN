@@ -1522,7 +1522,9 @@ test('B0 competing cause: duplicate same-spelling identifiers', async () => {
   assert.notEqual(result.failure?.suggestion, B0_NEXT);
 });
 
-test('B0 rejected Wait poll is not revived by the admitted recovery read', async () => {
+// A Wait that fails under the keyboard says so, also when its time limit cut its last poll: the complete read after it
+// shows the text still covered.
+test('B0 a cut Wait poll leaves the miss to the complete read after it', async () => {
   const f = device(screen(B0_TITLE));
   f.deps.platform = 'android';
   const capture = f.deps.captureScreen;
@@ -1534,8 +1536,8 @@ test('B0 rejected Wait poll is not revived by the admitted recovery read', async
   const result = await walkBlock(b0Plan('wait'), f.deps);
   assert.equal(reads, 4);
   assert.equal(result.block.outcome, 'fail');
-  assert.notEqual(result.failure?.subreason, 'keyboard-covered');
-  assert.notEqual(result.failure?.suggestion, B0_NEXT);
+  assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+  assert.equal(result.failure?.suggestion, B0_NEXT);
 });
 
 for (const kind of ['check', 'wait'] as const) {
@@ -1707,7 +1709,7 @@ test('B0 parity keeps verdicts and dependency calls', async (t) => {
     assert.deepEqual(calls, B0_CALLS[name], name);
     if (name === '550 ms deadline')
       assert.match(seen(result), /ITEM_DEADLINE_EXCEEDED|VISIBILITY_UNSURE/);
-    if (platform === 'ios') assert.notEqual(result.failure?.subreason, 'keyboard-covered');
+    if (platform === 'ios') assert.equal(result.failure?.subreason, 'keyboard-covered', name);
   }
 
   for (const selector of [{ text: 'Continue' }, { id: 'submit' }] as const) {

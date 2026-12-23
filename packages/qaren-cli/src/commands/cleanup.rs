@@ -1547,7 +1547,7 @@ fn probe_evidence(output: &CmdOutput) -> crate::redact::OutputText {
     ))
 }
 
-// A silent `pm path` exit 1 can mean absence; require an independent package-list read.
+// A silent `pm path` exit 1 can mean absence; require an independent package-list read that also names kept data.
 fn absence_proven(path: &CmdOutput, list: &CmdOutput, app_id: &str) -> Result<bool, String> {
     if path.timed_out || path.exit_code.is_none() {
         return Err(format!("pm path: {}", path.summary()));
@@ -1721,7 +1721,9 @@ fn remove_app_install(
     }
     let apk_path = match paths.as_slice() {
         [] => {
-            let list = runner.run(&android::pm_list_packages_spec(adb, port, serial, app_id));
+            let list = runner.run(&android::pm_list_packages_with_kept_data_spec(
+                adb, port, serial, app_id,
+            ));
             return match absence_proven(&path_before, &list, app_id) {
                 Ok(true) => (
                     Outcome::Absent,
@@ -1735,10 +1737,11 @@ fn remove_app_install(
                     }),
                 ),
                 Ok(false) => (
-                    Outcome::Refused(
-                        "pm path reports no path while the package list still names the package; not guessing"
-                            .to_string(),
-                    ),
+                    Outcome::Refused(format!(
+                        "Android still lists {app_id} without an APK, as it does while it keeps a removed app's data; with no APK to match to this run, nothing was uninstalled; to delete that data, start {remote} on {host} and run adb -s {remote} uninstall {app_id} there",
+                        remote = farm.remote_serial,
+                        host = farm.ssh_host,
+                    )),
                     None,
                 ),
                 Err(reason) => (
@@ -1797,14 +1800,18 @@ fn remove_app_install(
     let at = timefmt::iso8601_utc(runner.now_epoch_ms());
     let uninstall = runner.run(&android::uninstall_spec(adb, port, serial, app_id));
     let path_after = runner.run(&android::pm_path_spec(adb, port, serial, app_id, 30));
-    let list_after = runner.run(&android::pm_list_packages_spec(adb, port, serial, app_id));
+    let list_after = runner.run(&android::pm_list_packages_with_kept_data_spec(
+        adb, port, serial, app_id,
+    ));
     let reported_success = uninstall.ok() && uninstall.stdout.contains("Success");
     let outcome = match (
         reported_success,
         absence_proven(&path_after, &list_after, app_id),
     ) {
         (true, Ok(true)) => Outcome::Removed,
-        (_, Ok(false)) => Outcome::Unresolved("package still present after uninstall".to_string()),
+        (_, Ok(false)) => Outcome::Unresolved(
+            "package or its kept data still present after uninstall".to_string(),
+        ),
         (false, Ok(true)) => Outcome::Unresolved(format!(
             "uninstall did not report Success ({}) although the package now probes absent",
             uninstall.summary()

@@ -1859,8 +1859,12 @@ fn app_removal_commands_are_exact_and_routed_through_the_private_server() {
     );
     let apk = "/data/app/~~AbC==/com.rndevagent.testapp-XyZ==/base.apk";
 
-    let list =
-        android::pm_list_packages_spec(adb, 15037, "127.0.0.1:5555", "com.rndevagent.testapp");
+    let list = android::pm_list_packages_with_kept_data_spec(
+        adb,
+        15037,
+        "127.0.0.1:5555",
+        "com.rndevagent.testapp",
+    );
     assert_eq!(list.label, "adb-pm-list-packages");
     assert_eq!(list.program, "/sdk/platform-tools/adb");
     assert_eq!(
@@ -1872,6 +1876,7 @@ fn app_removal_commands_are_exact_and_routed_through_the_private_server() {
             "pm",
             "list",
             "packages",
+            "-u",
             "com.rndevagent.testapp"
         ]
     );
@@ -2890,6 +2895,45 @@ fn reverse_listed_matches_the_device_side_port_only() {
     let spec =
         android::adb_reverse_list_spec(Path::new("/sdk/platform-tools/adb"), 5147, "emulator-5554");
     assert_eq!(spec.args, ["-s", "emulator-5554", "reverse", "--list"]);
+}
+
+// The port tables of an API 36 emulator, and the rows of listeners that `adb reverse` refused there.
+#[test]
+fn a_device_port_is_held_by_a_listener_on_any_address() {
+    let tables = include_str!("fixtures/android-tcp-tables.txt");
+    let boot = android::parse_held_ports(&CmdOutput::success(tables));
+    assert!(boot.complete);
+    assert_eq!(boot.holder(8872), Some(1002));
+    assert_eq!(boot.holder(5555), Some(2000));
+    // Its row is an outgoing connection.
+    assert_eq!(boot.holder(33808), None);
+    assert_eq!(boot.holder(8805), None);
+    for (address, listener) in [
+        ("127.0.0.1", "   1: 0100007F:2265 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 24137 1 0000000000000000 100 0 0 10 0"),
+        ("0.0.0.0", "   1: 00000000:2265 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 22270 1 0000000000000000 100 0 0 10 0"),
+        ("10.0.2.15", "   0: 0F02000A:2265 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 23468 1 0000000000000000 100 0 0 10 0"),
+        ("::", "   0: 00000000000000000000000000000000:2265 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 22424 1 0000000000000000 100 0 0 10 0"),
+        ("::1", "   1: 00000000000000000000000001000000:2265 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 24597 1 0000000000000000 100 0 0 10 0"),
+    ] {
+        let held = android::parse_held_ports(&CmdOutput::success(&format!("{tables}{listener}\n")));
+        assert_eq!(held.holder(8805), Some(2000), "{address}");
+    }
+}
+
+// `cat` prints the table it can read and exits 1 for the other: a listener found is proof, a port not found is not.
+#[test]
+fn half_read_port_tables_still_prove_a_listener() {
+    let tables = include_str!("fixtures/android-tcp-tables.txt");
+    let ipv6 = tables.rfind("  sl ").unwrap();
+    let half = CmdOutput {
+        exit_code: Some(1),
+        stdout: tables[..ipv6].to_string(),
+        stderr: "cat: /proc/net/tcp6: No such file or directory".to_string(),
+        ..Default::default()
+    };
+    let held = android::parse_held_ports(&half);
+    assert_eq!(held.holder(8872), Some(1002));
+    assert!(!held.complete);
 }
 
 #[test]

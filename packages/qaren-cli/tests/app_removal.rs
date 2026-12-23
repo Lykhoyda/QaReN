@@ -119,7 +119,7 @@ fn expect_installed_matching(mock: &mut MockRunner) {
 fn expect_absence_probes(mock: &mut MockRunner) {
     mock.expect_run(&format!("-s {SERIAL} shell pm path {APP}"), exit1_silent());
     mock.expect_run(
-        &format!("-s {SERIAL} shell pm list packages {APP}"),
+        &format!("-s {SERIAL} shell pm list packages -u {APP}"),
         CmdOutput::success(""),
     );
 }
@@ -1000,7 +1000,7 @@ fn uninstall_failure_leaves_a_durable_unresolved_outcome_and_still_cleans_resour
         CmdOutput::success(&format!("package:{APK_PATH}\n")),
     );
     mock.expect_run(
-        &format!("-s {SERIAL} shell pm list packages {APP}"),
+        &format!("-s {SERIAL} shell pm list packages -u {APP}"),
         CmdOutput::success(&format!("package:{APP}\n")),
     );
     expect_teardown_alive(&mut mock);
@@ -1013,7 +1013,7 @@ fn uninstall_failure_leaves_a_durable_unresolved_outcome_and_still_cleans_resour
     );
     assert_eq!(
         receipt.cleanup.get("app_install").unwrap(),
-        "unresolved: package still present after uninstall"
+        "unresolved: package or its kept data still present after uninstall"
     );
     assert_eq!(receipt.cleanup.get("farm_lease").unwrap(), "removed");
     assert_eq!(receipt.cleanup.get("adb_server").unwrap(), "removed");
@@ -1022,7 +1022,7 @@ fn uninstall_failure_leaves_a_durable_unresolved_outcome_and_still_cleans_resour
     let removal = reloaded.resources.app_install.unwrap().removal.unwrap();
     assert_eq!(
         removal.outcome,
-        "unresolved: package still present after uninstall"
+        "unresolved: package or its kept data still present after uninstall"
     );
     assert_eq!(
         removal.uninstall,
@@ -1047,7 +1047,7 @@ fn package_still_present_after_a_reported_success_is_unresolved() {
     mock.expect_run(&format!("-s {SERIAL} shell pm path {APP}"), exit1_silent());
     // The exact package list still names it: the pm path silence proves nothing.
     mock.expect_run(
-        &format!("-s {SERIAL} shell pm list packages {APP}"),
+        &format!("-s {SERIAL} shell pm list packages -u {APP}"),
         CmdOutput::success(&format!("package:{APP}.dev\npackage:{APP}\n")),
     );
     expect_teardown_alive(&mut mock);
@@ -1055,7 +1055,7 @@ fn package_still_present_after_a_reported_success_is_unresolved() {
     assert_eq!(receipt.result, ReceiptResult::Failed);
     assert_eq!(
         receipt.cleanup.get("app_install").unwrap(),
-        "unresolved: package still present after uninstall"
+        "unresolved: package or its kept data still present after uninstall"
     );
 }
 
@@ -1076,7 +1076,7 @@ fn absence_probe_transport_errors_are_unknown_not_absent() {
         CmdOutput::failed(1, "error: device offline"),
     );
     mock.expect_run(
-        &format!("-s {SERIAL} shell pm list packages {APP}"),
+        &format!("-s {SERIAL} shell pm list packages -u {APP}"),
         CmdOutput::failed(1, "error: device offline"),
     );
     expect_teardown_alive(&mut mock);
@@ -1124,7 +1124,7 @@ fn absence_probe_stderr_never_proves_absence_before_or_after_uninstall() {
                     list.stderr = stderr.to_string();
                 }
                 mock.expect_run(&format!("-s {SERIAL} shell pm path {APP}"), path);
-                mock.expect_run(&format!("-s {SERIAL} shell pm list packages {APP}"), list);
+                mock.expect_run(&format!("-s {SERIAL} shell pm list packages -u {APP}"), list);
                 expect_teardown_alive(&mut mock);
 
                 let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
@@ -1142,6 +1142,50 @@ fn absence_probe_stderr_never_proves_absence_before_or_after_uninstall() {
                 assert_eq!(mock.remaining(), 0);
             }
         }
+    }
+}
+
+// Android's own answers on 11, 16 and 17: `pm path` is silent with exit 1 whether an app left its data behind or left
+// nothing, and only `pm list packages -u` tells the two apart.
+#[test]
+fn an_app_gone_before_removal_is_absent_only_when_android_kept_none_of_its_data() {
+    for kept in [true, false] {
+        let repo = common::temp_repo();
+        owned_record(&repo).save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        expect_ownership_proof(&mut mock);
+        mock.expect_run(&format!("-s {SERIAL} shell pm path {APP}"), exit1_silent());
+        mock.expect_run(
+            &format!("-s {SERIAL} shell pm list packages -u {APP}"),
+            CmdOutput::success(&if kept {
+                format!("package:{APP}\n")
+            } else {
+                String::new()
+            }),
+        );
+        expect_teardown_alive(&mut mock);
+
+        let receipt = cleanup_with(&mut mock, &repo, "androidrun1", Some(CONFIRM));
+        let leg = &receipt.cleanup["app_install"];
+        let saved = RunRecord::load(&repo, "androidrun1").unwrap();
+        let removal = saved.resources.app_install.unwrap().removal;
+        if kept {
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{leg}");
+            assert!(leg.starts_with("refused: "), "{leg}");
+            assert!(
+                leg.contains(&format!("start emulator-5554 on nuc and run adb -s emulator-5554 uninstall {APP}")),
+                "{leg}"
+            );
+            assert_ne!(saved.phase, Phase::Cleaned);
+            assert!(removal.is_none());
+        } else {
+            assert_eq!(receipt.result, ReceiptResult::Cleaned, "{leg}");
+            assert_eq!(leg, "absent");
+            assert_eq!(removal.unwrap().outcome, "absent");
+        }
+        assert_eq!(receipt.cleanup["farm_lease"], "removed");
+        assert!(!mock.calls.iter().any(|c| c.label == "adb-uninstall"));
+        assert_eq!(mock.remaining(), 0);
     }
 }
 
@@ -1216,7 +1260,7 @@ fn removal_evidence_preserves_complete_streams_in_record_and_receipt() {
         (format!("-s {SERIAL} uninstall {APP}"), &outputs[0]),
         (format!("-s {SERIAL} shell pm path {APP}"), &outputs[1]),
         (
-            format!("-s {SERIAL} shell pm list packages {APP}"),
+            format!("-s {SERIAL} shell pm list packages -u {APP}"),
             &outputs[2],
         ),
     ] {
@@ -1267,7 +1311,7 @@ fn sibling_package_in_list_does_not_hide_absence() {
     );
     mock.expect_run(&format!("-s {SERIAL} shell pm path {APP}"), exit1_silent());
     mock.expect_run(
-        &format!("-s {SERIAL} shell pm list packages {APP}"),
+        &format!("-s {SERIAL} shell pm list packages -u {APP}"),
         CmdOutput::success(&format!("package:{APP}.dev\n")),
     );
     expect_teardown_alive(&mut mock);
@@ -1291,7 +1335,7 @@ fn removal_evidence_redacts_dotenv_output_before_saving_the_record() {
     for command in [
         format!("-s {SERIAL} uninstall {APP}"),
         format!("-s {SERIAL} shell pm path {APP}"),
-        format!("-s {SERIAL} shell pm list packages {APP}"),
+        format!("-s {SERIAL} shell pm list packages -u {APP}"),
     ] {
         mock.expect_run(
             &command,
@@ -1335,7 +1379,7 @@ fn uninstall_probe_evidence_withholds_a_key_split_across_streams() {
             CmdOutput::success(&format!("package:{APK_PATH}\n")),
         );
         mock.expect_run(
-            &format!("-s {SERIAL} shell pm list packages {APP}"),
+            &format!("-s {SERIAL} shell pm list packages -u {APP}"),
             CmdOutput::success(&format!("package:{APP}\n")),
         );
         expect_teardown_alive(&mut mock);

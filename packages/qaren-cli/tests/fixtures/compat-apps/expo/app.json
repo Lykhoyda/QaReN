@@ -1,0 +1,9 @@
+{
+  "expo": {
+    "name": "QaReN Compat",
+    "slug": "qaren-compat-expo",
+    "scheme": "qarencompat",
+    "android": { "package": "dev.qaren.compat.expo" },
+    "ios": { "bundleIdentifier": "dev.qaren.compat.expo" }
+  }
+}

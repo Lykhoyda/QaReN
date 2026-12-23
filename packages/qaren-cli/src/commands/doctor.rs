@@ -294,6 +294,11 @@ pub fn doctor(
         &names,
     ));
     checks.extend(host::checks(runner, std::env::consts::OS));
+    checks.extend(host::linux_rows(
+        runner,
+        std::env::consts::OS,
+        Path::new("/dev/kvm"),
+    ));
     checks.push(expo_mode(runner));
     checks.extend(watchman::checks(
         runner,
@@ -2644,7 +2649,13 @@ mod tests {
                 runner.expect_run(command, CmdOutput::failed(1, "unavailable"));
             }
         } else {
-            for command in ["/proc/meminfo", "/proc/loadavg /proc/stat", "/proc/stat"] {
+            for command in [
+                "/proc/meminfo",
+                "/proc/loadavg /proc/stat",
+                "/proc/stat",
+                "java -version",
+                "lsof -v",
+            ] {
                 runner.expect_run(command, CmdOutput::failed(1, "unavailable"));
             }
         }
@@ -3540,7 +3551,9 @@ mod tests {
                 "pass"
             }
         );
-        assert_eq!(parsed["checks"].as_array().unwrap().len(), 39);
+        // Linux adds the kvm, java and lsof rows.
+        let rows = if cfg!(target_os = "linux") { 42 } else { 39 };
+        assert_eq!(parsed["checks"].as_array().unwrap().len(), rows);
     }
 
     #[test]
