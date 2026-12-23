@@ -1981,6 +1981,12 @@ async function walkBlockScoped(
     if (insideAlert(matches[0]) || centreCovered(matches[0], screen)) return 'covered';
     return matches[0].hittable ? 'unproven' : 'not-hittable';
   };
+  const picturesWithheld = (): boolean =>
+    sequence.captureUnknown === true ||
+    screenshotLatch(privacy, deps) !== undefined ||
+    (deps.videoPolicy === 'non-strict'
+      ? currentInputs()?.hasStrictInputs
+      : currentInputs()?.hasInputs) === true;
   // opened: the caller found the target on the read it holds, so that read opens the bracket around the
   // screenshot and only the closing read is taken here.
   const pixelShot = async (
@@ -1994,13 +2000,7 @@ async function walkBlockScoped(
     observation?: Observation;
   }> => {
     assertActive();
-    const allowed = () =>
-      !sequence.captureUnknown &&
-      !screenshotLatch(privacy, deps) &&
-      !metadataOnly &&
-      !(deps.videoPolicy === 'non-strict'
-        ? currentInputs()?.hasStrictInputs
-        : currentInputs()?.hasInputs);
+    const allowed = () => !metadataOnly && !picturesWithheld();
     if (!allowed() || !deps.comparisonScreenshot) return { stable: true };
     // A consumed saved first Tap's closing read is its last evidence before the one Tap: its own fault, a stop or
     // another surface ends the item as itself, never as movement.
@@ -2271,6 +2271,9 @@ async function walkBlockScoped(
         sequence.stepSends = (sequence.stepSends ?? 0) + count;
     };
     const context = new (class extends QaDispatchContext {
+      override get coverScreenshotAllowed(): boolean {
+        return !picturesWithheld();
+      }
       override authorize(): void {
         if (spent?.pressAuthorized) this.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
         super.authorize();

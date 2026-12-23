@@ -59,7 +59,7 @@ class PaintedCoverTest {
     private fun Canvas.openSheet() = fill(Bounds(0, 0, 270, 324), 0xFF909090.toInt()).fill(sheet, WHITE)
         .write(nodes[4].rect).fill(offer, 0xFFCBD5E1.toInt())
 
-    private fun coverOf(on: List<Node>, screen: Canvas) = PaintedCover.coverOf(on, target) { screen.pixels() }
+    private fun coverOf(on: List<Node>, screen: Canvas) = PaintedCover.coverOf(on, target, screenshotAllowed = true) { screen.pixels() }
 
     @Test fun aSheetPaintedOverTheTabIsItsCover() =
         assertEquals(3, coverOf(nodes, home().openSheet()))
@@ -101,7 +101,7 @@ class PaintedCoverTest {
             Node(4, Bounds(115, 385, 155, 402), true, Content.IMAGE),
         )
         val canvas = Canvas(display).write(screen[1].rect).fill(button, 0xFFCBD5E1.toInt()).write(Bounds(118, 387, 152, 400))
-        assertNull(PaintedCover.coverOf(screen, 2) { canvas.pixels() })
+        assertNull(PaintedCover.coverOf(screen, 2, screenshotAllowed = true) { canvas.pixels() })
     }
 
     @Test fun aSheetThatBlendsIntoThePageIsNamedBeforeTheWrapperAroundIt() {
@@ -121,7 +121,20 @@ class PaintedCoverTest {
 
     @Test fun aControlWithoutTextOfItsOwnIsDecidedWithoutAScreenshot() {
         val image = nodes.map { if (it.parent == target) it.copy(content = Content.IMAGE) else it }
-        assertNull(PaintedCover.coverOf(image, target) { throw AssertionError("a screenshot was taken") })
+        assertNull(PaintedCover.coverOf(image, target, screenshotAllowed = true) { throw AssertionError("a screenshot was taken") })
+    }
+
+    // The same screen names its sheet when the run allows the picture, so only the missing leave decides here.
+    @Test fun aRunThatWithholdsScreenshotsTakesNoneAndLetsTheCoveredTabPass() {
+        val screen = home().openSheet()
+        assertEquals(3, coverOf(nodes, screen))
+        var pictures = 0
+        val cover = PaintedCover.coverOf(nodes, target, screenshotAllowed = false) {
+            pictures += 1
+            screen.pixels()
+        }
+        assertEquals(0, pictures)
+        assertNull(cover)
     }
 
     @Test fun aScreenPaintedOverEverythingIsNamedByItsOwnNode() {
