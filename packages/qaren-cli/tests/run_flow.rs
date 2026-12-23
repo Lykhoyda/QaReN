@@ -7065,6 +7065,13 @@ fn script_lock_read(mock: &mut MockRunner, power: &str, window: &str) {
     mock.expect_run("shell dumpsys window policy", CmdOutput::success(window));
 }
 
+// A lock state that refuses is believed once it has read that way for 10 s: at once, then every 2 s.
+fn script_refusing_lock_reads(mock: &mut MockRunner, power: &str, window: &str) {
+    for _ in 0..6 {
+        script_lock_read(mock, power, window);
+    }
+}
+
 // Node, plan preflight, the borrow, candidate, prereqs, disk and self identity, then the Metro port after the lease.
 fn script_android_preflight(mock: &mut MockRunner, repo: &Path, devices: &str, serial: &str) {
     script_android_preflight_requiring(mock, repo, devices, serial, &[], &[]);
@@ -8799,7 +8806,7 @@ fn android_check_phone_refusals_name_the_cause_and_take_no_lease() {
                     CmdOutput::success("Test Phone 5\n"),
                 );
                 let showing = secure_hidden().replace("      showing=false", "      showing=true");
-                script_lock_read(mock, POWER, &showing);
+                script_refusing_lock_reads(mock, POWER, &showing);
             },
             Some("device-locked"),
             "unlock the device",
@@ -9323,7 +9330,11 @@ fn android_check_wakes_and_dismisses_a_swipe_keyguard_once_and_decides_on_the_re
             if window.contains("      showing=true") {
                 mock.expect_run("wm dismiss-keyguard", CmdOutput::success(""));
             }
-            script_lock_read(&mut mock, read_power, read_window);
+            if passes {
+                script_lock_read(&mut mock, read_power, read_window);
+            } else {
+                script_refusing_lock_reads(&mut mock, read_power, read_window);
+            }
         }
         if passes {
             script_android_app_not_installed(&mut mock);
@@ -16706,7 +16717,7 @@ fn android_install_recovery_reads_the_lock_again_before_the_retry() {
             script_lock_read(&mut mock, &asleep, &showing);
             mock.expect_run("input keyevent KEYCODE_WAKEUP", CmdOutput::success(""));
             mock.expect_run("wm dismiss-keyguard", CmdOutput::success(""));
-            script_lock_read(&mut mock, POWER, &showing);
+            script_refusing_lock_reads(&mut mock, POWER, &showing);
         } else {
             script_lock_read(&mut mock, &asleep, WINDOW_POLICY);
             mock.expect_run("input keyevent KEYCODE_WAKEUP", CmdOutput::success(""));

@@ -5672,7 +5672,9 @@ fn install_failure(
 
 fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
-    let (mut state, _) = crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build")?;
+    let refuses = |s: &android::LockState| s.showing == Some(true) || s.awake == Some(false);
+    let (mut state, _) =
+        crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build", |_| false)?;
     let wake = state.awake != Some(true);
     let dismiss = state.showing == Some(true);
     if wake {
@@ -5683,7 +5685,8 @@ fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result
             .run(&android::dismiss_keyguard_spec(adb, port, serial));
     }
     if wake || dismiss {
-        (state, _) = crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build")?;
+        (state, _) =
+            crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build", refuses)?;
     }
     let sent = match (wake, dismiss) {
         (true, true) => "woke the device once and dismissed its keyguard once",
@@ -5691,7 +5694,7 @@ fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result
         (false, true) => "dismissed the keyguard once",
         (false, false) => "",
     };
-    if state.showing == Some(true) || state.awake == Some(false) {
+    if refuses(&state) {
         return Err(crate::run::device_refusal(android::device_locked(
             serial,
             &state,

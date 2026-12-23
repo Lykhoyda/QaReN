@@ -4,6 +4,11 @@ use super::*;
 
 // A cold-booted API 36 emulator without a screen lock, read as sys.boot_completed turned 1.
 const SERVICE_ABSENT: &str = include_str!("../fixtures/android-window-policy-lock-service-absent.txt");
+// A cold-booted Android 17 emulator without a screen lock, before and after its lock-screen service answered.
+const ANDROID_17_UNANSWERED: &str =
+    include_str!("../fixtures/android-17-window-policy-lock-service-unanswered.txt");
+const ANDROID_17_ANSWERED: &str =
+    include_str!("../fixtures/android-17-window-policy-lock-service-answered.txt");
 
 fn secure_showing() -> String {
     secure_hidden().replace("      showing=false", "      showing=true")
@@ -46,7 +51,9 @@ fn a_check_waits_for_the_lock_service_then_runs_on_a_device_without_a_lock() {
     script_lock_read(&mut mock, POWER, SERVICE_ABSENT);
     // A read the busy device does not finish is no answer.
     script_unreadable_lock(&mut mock);
-    script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+    // Just connected: the recorded emulators read secure=true for up to 5 s more.
+    script_lock_read(&mut mock, POWER, &secure_showing());
+    script_lock_read(&mut mock, POWER, &secure_hidden());
     script_android_after_borrow(&mut mock, &repo);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
@@ -60,8 +67,49 @@ fn a_check_waits_for_the_lock_service_then_runs_on_a_device_without_a_lock() {
     assert_eq!(mock.remaining(), 0);
     assert_eq!(
         receipt.outcomes["device_lock"],
-        "Android's lock-screen service answered after 6 s (awake=true keyguard showing=false secure=false)"
+        "Android's lock-screen service answered after 8 s"
     );
+}
+
+#[test]
+fn a_check_that_starts_as_the_lock_service_connects_does_not_believe_the_first_lock_it_reads() {
+    let (req, mut mock, _repo) = before_the_lock_read();
+    script_lock_read(&mut mock, POWER, &secure_showing());
+    script_lock_read(&mut mock, POWER, &secure_hidden());
+    stop_after_borrow(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0, "{:?}", receipt.failure);
+    assert_ne!(
+        receipt.failure.unwrap().code,
+        FailureCode::DeviceUnavailable
+    );
+}
+
+// Android 17 prints neither secure= nor the KeyguardStateMonitor block.
+#[test]
+fn a_check_waits_for_the_lock_service_of_android_17() {
+    let (req, mut mock, repo) = before_the_lock_read();
+    script_lock_read(&mut mock, POWER, ANDROID_17_UNANSWERED);
+    script_lock_read(&mut mock, POWER, ANDROID_17_ANSWERED);
+    script_android_after_borrow(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_lock_read(&mut mock, POWER, ANDROID_17_UNANSWERED);
+    // Just answered: the recorded emulator read showing=true for 3 s more.
+    let still_showing = ANDROID_17_ANSWERED.replace("      showing=false", "      showing=true");
+    script_lock_read(&mut mock, POWER, &still_showing);
+    mock.expect_run("wm dismiss-keyguard", CmdOutput::success(""));
+    script_lock_read(&mut mock, POWER, &still_showing);
+    script_lock_read(&mut mock, POWER, ANDROID_17_ANSWERED);
+    script_android_app_not_installed(&mut mock);
+    script_android_install_fallback(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
 }
 
 #[test]
@@ -95,10 +143,10 @@ fn a_lock_service_that_never_answers_is_refused_at_the_limit_without_lock_advice
 }
 
 #[test]
-fn a_real_lock_is_refused_as_soon_as_the_lock_service_answers() {
+fn a_real_lock_is_refused_once_the_lock_service_has_confirmed_it() {
     let (req, mut mock, _repo) = before_the_lock_read();
     script_lock_read(&mut mock, POWER, SERVICE_ABSENT);
-    script_lock_read(&mut mock, POWER, &secure_showing());
+    script_refusing_lock_reads(&mut mock, POWER, &secure_showing());
 
     let receipt = run(&mut mock, &req);
 

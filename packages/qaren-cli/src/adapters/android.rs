@@ -680,19 +680,14 @@ pub struct LockState {
     pub awake: Option<bool>,
     pub showing: Option<bool>,
     pub secure: Option<bool>,
-    // Whether Android's lock-screen service is connected; None without a KeyguardServiceDelegate block.
-    pub service: Option<bool>,
+    // False while Android prints the values it assumes until its lock-screen service answers
+    // (showing and secure: KeyguardServiceDelegate's reset); None when this output cannot tell.
+    pub answered: Option<bool>,
 }
 
 impl LockState {
     pub fn secure_lock_showing(&self) -> bool {
         self.showing == Some(true) && self.secure == Some(true)
-    }
-
-    // Until the service connects, Android assumes a secure lock is showing (KeyguardServiceDelegate's
-    // KeyguardState.reset): those two values say nothing about this device.
-    pub fn assumed(&self) -> bool {
-        self.service == Some(false) && self.secure_lock_showing()
     }
 
     pub fn unknown(&self) -> bool {
@@ -712,7 +707,8 @@ impl LockState {
 
 // `dumpsys power` mWakefulness=, then `dumpsys window policy`'s KeyguardServiceDelegate block: exact keys only,
 // so showingAndNotOccluded= and the nested KeyguardStateMonitor's mIsShowing= never count. Android 7 to 16
-// print that nested block only while the lock-screen service is connected.
+// print that nested block only while the lock-screen service is connected. Android 17 prints neither it nor
+// secure=, but the assumed values themselves: a SIM PIN prompt is the one real state that reads the same.
 pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState {
     let awake = power.and_then(|text| {
         text.lines()
@@ -721,7 +717,7 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
     });
     let mut showing = None;
     let mut secure = None;
-    let mut service = None;
+    let (mut monitor, mut restricted, mut sim_secure) = (false, None, None);
     if let Some(text) = window {
         let mut lines = text.lines();
         if let Some(head) = lines
@@ -729,7 +725,6 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
             .find(|l| l.trim() == "KeyguardServiceDelegate")
         {
             let depth = head.len() - head.trim_start().len();
-            service = Some(false);
             for line in lines {
                 let indent = line.len() - line.trim_start().len();
                 if line.trim().is_empty() || indent <= depth {
@@ -741,7 +736,11 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
                     _ => None,
                 };
                 if line.trim() == "KeyguardStateMonitor" {
-                    service = Some(true);
+                    monitor = true;
+                } else if let Some(v) = line.trim().strip_prefix("inputRestricted=") {
+                    restricted = flag(v);
+                } else if let Some(v) = line.trim().strip_prefix("simSecure=") {
+                    sim_secure = flag(v);
                 } else if let Some(v) = line.trim().strip_prefix("showing=") {
                     showing = flag(v);
                 } else if let Some(v) = line.trim().strip_prefix("secure=") {
@@ -750,11 +749,17 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
             }
         }
     }
+    let showing_now = showing == Some(true);
+    let answered = match (secure, sim_secure) {
+        (Some(secure), _) => Some(monitor || !(showing_now && secure)),
+        (None, Some(sim_secure)) => Some(!(showing_now && sim_secure && restricted == Some(true))),
+        (None, None) => None,
+    };
     LockState {
         awake,
         showing,
         secure,
-        service,
+        answered,
     }
 }
 
