@@ -3298,7 +3298,8 @@ HOME entry is an activity alias can resolve to the alias while the focused
 window names the real class; the step then stays uncertain with
 `; front: launcher` and no package, and is not named `back-left-app`. With the
 app's own window in front, or when the focused window cannot be read or has no
-component, the step is exactly as before. QaReN sends no second Back and does
+component, the step is exactly as before; Android's own "isn't responding" dialog
+has no component and is still [named](#android-not-responding). QaReN sends no second Back and does
 not reopen the app inside the step; the next run launches the app as usual.
 iOS has no system Back and is unchanged.
 
@@ -3309,8 +3310,8 @@ reads the device's focused window once more (the same focus line, within one
 second and the remaining step and walk budgets, never a screen hierarchy) and
 can name a foreign window in the receipt. When no input can have reached the
 app, the run refuses `DEVICE_UNAVAILABLE` (exit 4) with `subreason`
-`system-dialog`, `other-app`, `launcher` or `play-protect-prompt`, a detail
-such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
+`system-dialog`, `not-responding-dialog`, `other-app`, `launcher` or
+`play-protect-prompt`, a detail such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
 to clear that window and run again. For a Play Protect dialog the detail reads
 `front: system-dialog (com.android.vending); reason: play-protect-prompt`. If
 the step may have run, its uncertain failure, subreason and advice to review
@@ -3319,6 +3320,25 @@ the available evidence without repeating the action stay in force, with
 title or text is printed. The app's own window, an unreadable focus or a read
 that runs out of time adds nothing. QaReN withholds the failed step's still
 when the read shows a foreign window.
+
+<a id="android-not-responding"></a>
+Android's own "isn't responding" dialog stays above the app until someone
+answers it or the stuck process answers again, so the app cannot come to the
+front. QaReN recognizes the dialog by the window title that Android sets in
+code, which is the same in every device language, and never presses its buttons.
+The refusal is
+`ANDROID_WALK_NOT_RESPONDING_IN_FRONT` with
+`front: system-dialog; reason: not-responding; process: …`, where the last word
+is `app-under-test`, `system-ui` or `other`; the process name is not printed.
+For the app under test, press Close app and run again. For System UI or another
+app, press Wait, check that the dialog stays closed, then run again; Close app
+would end that process. An emulator that is short of processor time can show
+several of these dialogs, one behind the other, most often while it starts.
+Without an emulator window,
+`adb -s <serial> shell input keyevent KEYCODE_DPAD_DOWN KEYCODE_DPAD_DOWN KEYCODE_ENTER`
+presses Wait in a dialog that offers Close app and Wait, and
+`adb -s <serial> shell dumpsys window | grep mCurrentFocus` shows what is in
+front afterwards.
 
 <a id="android-play-protect-recovery"></a>
 On Android the runner checks, just before each tap, Back, key or gesture it

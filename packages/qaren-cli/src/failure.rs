@@ -168,6 +168,8 @@ pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
 // selects it.
 pub const INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT: &str =
     "re-run once; if it repeats, report the code with the run id";
+pub const APP_NOT_RESPONDING_NEXT: &str =
+    "Android's own \"isn't responding\" dialog is in front, and it is about the app under test: the app stopped answering Android. QaReN never answers the dialog. Press Close app in the dialog on the device, then run again. If it comes back, look for what blocks the app's main thread at that point.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1056,6 +1058,9 @@ impl Failure {
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" =>
                 "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id.",
+            // Android's own dialog about a stuck process; core_refusal_next_action_for tells the app's own apart.
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT" =>
+                "Android's own \"isn't responding\" dialog is in front of the app, and QaReN never answers it. Press Wait on the device, in every such dialog, and check that none comes back; then run again. If one comes back on an emulator, stop other heavy work on the computer or restart the emulator first.",
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" =>
                 "Resolve the system dialog on the device. Run again when the app is in front.",
             "ANDROID_WALK_OTHER_APP_IN_FRONT" =>
@@ -1178,6 +1183,11 @@ impl Failure {
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_APP_ALERT_REFUSAL {
             return DOUBLE_TAP_APP_ALERT_NEXT;
         }
+        if code == "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"
+            && message.contains("process: app-under-test")
+        {
+            return APP_NOT_RESPONDING_NEXT;
+        }
         if let Some(next) = message
             .contains("auto-decline: disabled")
             .then(|| Self::play_protect_opt_out_next_action(code))
@@ -1220,6 +1230,7 @@ impl Failure {
             "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
             "ANDROID_DEVICE_LOW_MEMORY" => Some(Self::DEVICE_LOW_MEMORY.to_string()),
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("play-protect-prompt".to_string()),
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT" => Some("not-responding-dialog".to_string()),
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => Some("system-dialog".to_string()),
             "ANDROID_WALK_OTHER_APP_IN_FRONT" => Some("other-app".to_string()),
             "ANDROID_WALK_LAUNCHER_IN_FRONT" => Some("launcher".to_string()),

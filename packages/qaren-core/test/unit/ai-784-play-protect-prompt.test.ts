@@ -420,7 +420,7 @@ test('AI-784 P1: the focus line names a Play Protect prompt only for the Play St
   assert.deepEqual(d.parseFocusedWindow('  mCurrentFocus=null\n'), { state: 'none' });
   assert.deepEqual(
     d.parseFocusedWindow('mCurrentFocus=Window{3 u0 Application Not Responding: com.example}'),
-    { state: 'window', token: '3' },
+    { state: 'window', token: '3', notResponding: 'com.example' },
   );
   assert.deepEqual(d.parseFocusedWindow('garbage'), { state: 'unreadable' });
 });

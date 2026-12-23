@@ -19,6 +19,7 @@ import {
   classifyFront,
   confirmRestoredAndroidHome,
   frontNeedsHome,
+  frontReason,
   parseHomeActivity,
   type BackFront,
   type FrontWord,
@@ -132,6 +133,13 @@ async function nameFront(
   if (named.front === 'unknown' && frontNeedsHome(focus, appId))
     named = classifyFront(focus, appId, await homeActivity(serial, deps));
   if (named.front === 'app' || named.front === 'unknown') return undefined;
+  if (named.notResponding !== undefined) {
+    const message = `front: ${named.front}${frontReason(named)}`;
+    return {
+      clause: `; ${message}`,
+      refusal: { code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT', message },
+    };
+  }
   const prompt = isPlayProtectPrompt(focus);
   if (prompt) recordPromptRead(serial, focus.token);
   const owner = prompt ? ` (${PLAY_STORE_PACKAGE})` : '';
