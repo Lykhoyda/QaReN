@@ -1290,6 +1290,9 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
                 VideoReason::NoAdmittedFrame | VideoReason::NoWindow => {
                     "the walk ended before any admitted frame; re-run"
                 }
+                VideoReason::NoFrameAfterLogin => {
+                    "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then re-run qaren pr"
+                }
                 VideoReason::PublishedCopyMissing => {
                     "the published copy is missing; re-run `qaren pr`"
                 }

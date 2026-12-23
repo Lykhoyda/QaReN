@@ -14609,6 +14609,11 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
     for (encodes, first_start, login_offset, expected_offset, recorder_delay, diagnostic) in [
         (true, None, None, 2_850, 559, "off"),
         (true, None, None, 2_850, 559, "trim-failed"),
+        // The recorder wrote its last frame before the login ended and no line kept a picture.
+        (true, None, Some(20_000), 7_850, 559, "no-frame-after-login"),
+        // A device run wrote its first frame after the login 27 ms before the last line.
+        (true, None, Some(20_000), 33_499, 559, "short-login"),
+        (true, None, Some(20_000), 33_499, 559, "short-login-trim-failed"),
         (true, None, None, 2_850, 559, "stall"),
         (false, None, None, 2_850, 559, "off"),
         (true, Some(0), None, 2_850, 559, "off"),
@@ -14632,7 +14637,19 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         // PR #1613 review: after a silent first recorder start, the copy still starts at admission.
         (true, None, None, 2_850, 559, "retried-recorder"),
     ] {
-        let stall = !matches!(diagnostic, "off" | "trim-failed" | "retried-recorder");
+        let unavailable = match diagnostic {
+            "trim-failed" | "short-login-trim-failed" => Some((
+                qaren::record::VideoReason::TrimFailed,
+                "Video not published: the admitted part of the recording could not be prepared; check ffmpeg and re-run qaren pr",
+            )),
+            "no-frame-after-login" => Some((
+                qaren::record::VideoReason::NoFrameAfterLogin,
+                "Video not published: no frame was recorded after the login; the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then re-run qaren pr",
+            )),
+            _ => None,
+        };
+        let stall = unavailable.is_none()
+            && !matches!(diagnostic, "off" | "short-login" | "retried-recorder");
 
         let (repo, app) = app_repo();
         // The cases without a stall pinned strict rules through the absent key, which is now dev mode.
@@ -14681,7 +14698,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        if diagnostic == "trim-failed" {
+        if unavailable.is_some() {
             messages.last_mut().unwrap()["payload"]["videoPublication"] = "eligible".into();
         }
         if stall {
@@ -14778,7 +14795,9 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             if diagnostic == "trim-failed" {
                 mock.expect_run("ffmpeg", CmdOutput::failed(1, "trim failed"));
                 mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
-            } else {
+            } else if diagnostic == "short-login-trim-failed" {
+                mock.expect_run("ffmpeg", CmdOutput::failed(1, "trim failed"));
+            } else if diagnostic != "no-frame-after-login" {
                 mock.expect_run("ffmpeg", CmdOutput::success(""));
                 mock.expect_run("ffprobe", CmdOutput::success("0.1\n"));
             }
@@ -14907,15 +14926,17 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             "encodes={encodes}"
         );
         assert!(other.exists(), "another run's capture is never touched");
-        if diagnostic == "trim-failed" {
+        if let Some((reason, summary)) = unavailable {
             assert!(media.join("video.mp4").is_file());
             assert!(!media.join("video-published.mp4").exists());
-            assert_eq!(
-                pr.video_reason,
-                Some(qaren::record::VideoReason::TrimFailed)
-            );
-            assert_eq!(receipt.outcomes["videoReason"], "trim-failed");
+            assert_eq!(pr.video_reason, Some(reason));
+            assert_eq!(receipt.outcomes["videoReason"], reason.as_str());
             assert_eq!(receipt.outcomes["video"], pr.video.to_string());
+            assert_eq!(receipt.outcomes["video_summary"], summary);
+            // These lines describe a clip, and there is none.
+            for clip in ["video_late_start", "video_held_frame", "video_window"] {
+                assert!(!receipt.outcomes.contains_key(clip), "{diagnostic}: {clip}");
+            }
             let run_dir = repo.join("runs").join(run_id());
             let local = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
             let ledger: qaren::core::Ledger =
@@ -14968,19 +14989,27 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                 let at = args.iter().position(|a| a == flag).unwrap();
                 (args[at + 1].parse::<f64>().unwrap() * 1000.0).round() as u64
             };
-            // Keep the ledger end conservative; the short walk must retain 526 ms.
-            assert_eq!(ms("-ss") + ms("-t"), 33_526);
+            let filter = &args[args.iter().position(|a| a == "-vf").unwrap() + 1];
+            let short = diagnostic == "short-login";
+            if short {
+                assert_eq!(ms("-t"), 1_000);
+                assert!(filter.contains("trim=start=33.499:end=33.533,"), "{filter}");
+            } else {
+                // Keep the ledger end conservative; the short walk must retain 526 ms.
+                assert_eq!(ms("-ss") + ms("-t"), 33_526);
+                assert_eq!(ms("-ss"), expected_offset);
+                assert!(ms("-ss") >= admitted - runner.1.unwrap());
+                assert!(login.is_none_or(|login| ms("-ss") >= login - runner.1.unwrap()));
+            }
+            assert_eq!(
+                receipt.outcomes.get("video_held_frame").map(String::as_str),
+                short.then_some("the last line came 27 ms after the clip's start at 33499 ms; the clip holds its last frame until it is 1 s long")
+            );
             let request: serde_json::Value =
                 serde_json::from_str(runner.0.inner.piped_stdin_text(1).trim()).unwrap();
             let t0 = request["payload"]["t0"].as_u64().unwrap();
             let recording_from = runner.1.unwrap();
             assert_eq!(t0 - recording_from, recorder_delay);
-            assert_eq!(ms("-ss"), expected_offset);
-            assert_eq!(ms("-t"), 33_526 - expected_offset);
-            assert!(ms("-ss") >= admitted - recording_from);
-            if let Some(login) = login {
-                assert!(ms("-ss") >= login - recording_from);
-            }
             assert_eq!(
                 receipt.outcomes["video_window"],
                 format!(
@@ -14991,9 +15020,11 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             );
             assert_eq!(
                 receipt.outcomes.get("video_late_start").map(String::as_str),
-                (expected_offset == 25_000).then_some(
-                    "the recorder wrote no frame between 22850 ms, when the login replay ended, and 25000 ms; the clip starts there, because an earlier frame can still show the login screen"
-                )
+                match expected_offset {
+                    25_000 => Some("the recorder wrote no frame between 22850 ms, when the login replay ended, and 25000 ms; the clip starts there, because an earlier frame can still show the login screen"),
+                    33_499 => Some("the recorder wrote no frame between 22850 ms, when the login replay ended, and 33499 ms; the clip starts there, because an earlier frame can still show the login screen"),
+                    _ => None,
+                }
             );
             assert_eq!(receipt.outcomes["reclaimed"], "media/raw.mov: 4096 bytes");
         } else {
@@ -18915,6 +18946,24 @@ fn android_check_never_selects_or_addresses_a_listed_wireless_connection() {
 // and the real ffmpeg and ffprobe read it.
 struct RecordedCheck(MockRunner, bool, bool, Option<PathBuf>);
 
+impl RecordedCheck {
+    // The walk's own pictures lie beside the given recording when a test made them.
+    fn keep_pictures(&self, encode: &CmdSpec) {
+        let written = Path::new(encode.args.last().unwrap());
+        let Some(from) = self.3.as_deref().filter(|_| written.ends_with("media/video.mp4")) else {
+            return;
+        };
+        let pictures = written.parent().unwrap().with_file_name("screenshots");
+        std::fs::create_dir_all(&pictures).unwrap();
+        for picture in ["01.png", "02.png"] {
+            let made = from.with_file_name(picture);
+            if made.is_file() {
+                std::fs::copy(made, pictures.join(picture)).unwrap();
+            }
+        }
+    }
+}
+
 impl Runner for RecordedCheck {
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
         self.0.adb_server_version(port)
@@ -18924,6 +18973,7 @@ impl Runner for RecordedCheck {
     }
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
         if self.3.is_some() && matches!(spec.program.as_str(), "which" | "ffmpeg" | "ffprobe") {
+            self.keep_pictures(spec);
             return qaren::exec::RealRunner::new().execute(spec, interruptible);
         }
         let output = self.0.execute(spec, interruptible);
@@ -19242,7 +19292,8 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
     for (name, stdout, exit, result, last_row, login) in [
         ("failing check", failing, 1, ReceiptResult::Fail, 32_230, false),
         ("passing check", pass_stdout(), 0, ReceiptResult::Pass, 17_100, false),
-        // No frame was recorded after the login replay, so the last one can be the filled login screen: no cut is tried.
+        // No frame was recorded after the login replay, so the last one can be the filled login screen: no cut is tried,
+        // and no line proves that it took its picture after the replay.
         ("login replay", pass_stdout(), 0, ReceiptResult::Pass, 17_100, true),
     ] {
         let (repo, app) = app_repo();
@@ -19324,7 +19375,12 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         assert_eq!(runner.0.remaining(), 0, "{name}");
         let clip = repo.join("runs").join(run_id()).join("media/video-published.mp4");
         if login {
-            assert_eq!(receipt.outcomes["videoReason"], "trim-failed", "{name}");
+            assert_eq!(receipt.outcomes["videoReason"], "no-frame-after-login", "{name}");
+            assert_eq!(
+                receipt.outcomes["video_next_step"],
+                "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record",
+                "{name}"
+            );
             assert!(!receipt.outcomes.contains_key("video_held_frame"), "{name}");
             assert_eq!(
                 receipt.outcomes["video_frame_not_held"],
