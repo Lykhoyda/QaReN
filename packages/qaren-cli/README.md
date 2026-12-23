@@ -9345,7 +9345,10 @@ after their process group is proven gone. `expo run:android` releases it on
 a complete Gradle `BUILD SUCCESSFUL in …` or `BUILD FAILED in …` line in this
 run's build log, or after its entire Metro process group is proven absent.
 A dead group leader and a free Metro port do not prove group absence. App readiness,
-cancellation and timeout alone do not release it. The slot uses a private claim
+cancellation and timeout alone do not release it. A qaren killed before it saved that
+group had started no build, so `qaren cleanup <run-id>` frees its slot. A qaren of 2.6.0
+or older started `expo run:android` before it saved the group: a run of such a version
+killed at that moment keeps the slot, because its build may still run. The slot uses a private claim
 token saved before acquisition and reused through group recording and cleanup,
 so matching run ids in separate homes cannot release each other's slot. Public
 queue output shows only the run id.
