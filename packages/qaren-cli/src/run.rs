@@ -4876,12 +4876,13 @@ pub(crate) fn settled_lock_state(
 ) -> Result<(android::LockState, Option<u64>), Failure> {
     let started = runner.monotonic_ms();
     let mut lock = android::read_lock_state(runner, adb, port, serial);
-    let mut unanswered = lock.answered == Some(false);
-    if !unanswered && !refuses(&lock) {
+    if lock.answered != Some(false) && !refuses(&lock) {
         return Ok((lock, None));
     }
     let progress = "android-lock-service";
     crate::progress::started(progress, true);
+    // Whether this device's output can tell: then a read that says nothing has failed, and settles nothing.
+    let mut tells = lock.answered.is_some();
     let mut refusing_since = None;
     let settled = loop {
         if let Err(cancelled) = ensure_running(runner, phase) {
@@ -4892,10 +4893,9 @@ pub(crate) fn settled_lock_state(
             if waited - *refusing_since.get_or_insert(waited) >= LOCK_REFUSAL_SETTLE_MS {
                 break Ok((lock, Some(waited / 1000)));
             }
-        } else if lock.answered == Some(true) || !unanswered {
+        } else if lock.answered == Some(true) || !tells {
             break Ok((lock, Some(waited / 1000)));
         } else {
-            // Not answered, or a read the busy device did not finish.
             refusing_since = None;
             if waited >= LOCK_SERVICE_WAIT_MS {
                 break Err(device_refusal(android::lock_service_not_ready(serial, waited / 1000)));
@@ -4903,7 +4903,7 @@ pub(crate) fn settled_lock_state(
         }
         runner.sleep(std::time::Duration::from_millis(LOCK_SERVICE_POLL_MS));
         lock = android::read_lock_state(runner, adb, port, serial);
-        unanswered |= lock.answered == Some(false);
+        tells |= lock.answered.is_some();
     };
     crate::progress::finished(progress, settled.is_ok());
     settled

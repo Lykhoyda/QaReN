@@ -161,6 +161,22 @@ fn a_real_lock_is_refused_once_the_lock_service_has_confirmed_it() {
     assert_eq!(touches_the_device(&mock), Vec::<String>::new());
 }
 
+// Guards a real lock that one failed read on a busy device made the check forget.
+#[test]
+fn a_real_lock_is_still_refused_when_a_read_fails_before_it_is_confirmed() {
+    let (req, mut mock, _repo) = before_the_lock_read();
+    script_lock_read(&mut mock, POWER, &secure_showing());
+    script_unreadable_lock(&mut mock);
+    script_refusing_lock_reads(&mut mock, POWER, &secure_showing());
+
+    let receipt = run(&mut mock, &req);
+
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.subreason.as_deref(), Some("device-locked"));
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(touches_the_device(&mock), Vec::<String>::new());
+}
+
 #[test]
 fn a_cancelled_check_stops_waiting_for_the_lock_service() {
     let (req, mut mock, _repo) = before_the_lock_read();
