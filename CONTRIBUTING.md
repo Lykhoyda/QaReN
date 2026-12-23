@@ -91,6 +91,14 @@ line of `#!` followed by the Node path fails when that path holds a space.
 A core test whose code runs `adb` with no stand-in imports `test/helpers/no-adb.ts`, which
 empties the test's `PATH`. Otherwise it can start a real `adb` server, or read an attached device.
 
+The core test commands give each test file its own QaReN home, so a test never reads or changes
+yours. When a core test starts the core with an environment of its own, pass `QAREN_HOME` on. To run
+one test file, load the same helper from `packages/qaren-core`, after `corepack yarn build:core`:
+
+```sh
+node --test --import=./test/helpers/private-home.ts test/unit/with-session.test.js
+```
+
 If your change affects what happens on a device, say in the
 pull request whether you tried it on a simulator, and how.
 

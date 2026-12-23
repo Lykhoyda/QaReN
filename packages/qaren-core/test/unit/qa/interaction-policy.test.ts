@@ -109,7 +109,7 @@ test('the preflight child refuses on the wire, and confirms the mode when it adm
       {
         input: `${JSON.stringify(value)}\n`,
         encoding: 'utf8',
-        env: { PATH: process.env.PATH },
+        env: { PATH: process.env.PATH, QAREN_HOME: process.env.QAREN_HOME },
       },
     );
     return { status: child.status, reply: JSON.parse(child.stdout) };

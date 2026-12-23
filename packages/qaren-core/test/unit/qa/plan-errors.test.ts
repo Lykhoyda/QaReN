@@ -156,7 +156,7 @@ test('private stdin returns safe plan diagnostics without literal values or sour
           plan: '### private-heading-canary\n1. Type "private-value-canary" into "field"\n### private-heading-canary\n1. Type private-unquoted-canary',
         }) + '\n',
       encoding: 'utf8',
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, QAREN_HOME: process.env.QAREN_HOME },
     },
   );
   assert.equal(result.status, 4, result.stderr);
