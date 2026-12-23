@@ -114,6 +114,27 @@ fn script_plan_requiring(
     script_plan_replies(mock, repo, required, non_secret, None, None);
 }
 
+// What the core prepares for the plan's Answer lines, whose grammar only the core reads.
+fn answer_blocks(plan: &[u8]) -> serde_json::Value {
+    let text = String::from_utf8_lossy(plan);
+    let items: Vec<serde_json::Value> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let file = line.split("with fixture \"").nth(1)?.split('"').next()?;
+            Some(
+                serde_json::json!({"line": i + 1, "kind": "request-fault", "fault": {
+                "action": {"kind": "fixture", "fixtureFile": file, "status": 200},
+                "method": "GET", "text": "/items", "scope": "next", "count": 1}}),
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        return serde_json::json!([]);
+    }
+    serde_json::json!([{ "items": items }])
+}
+
 // The plan replies of an installed-app run under the default settings: only such a run asks for the plan's requires
 // app line and has a core repeat what it keeps of the screen.
 fn script_installed_plan(mock: &mut MockRunner, repo: &Path, required_app: serde_json::Value) {
@@ -133,7 +154,7 @@ fn script_plan_replies(
         .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
     let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
     let output = serde_json::json!({"ok":true,"prepared":{
-        "hash":qaren::candidate::sha256_hex(&plan),"blocks":[]
+        "hash":qaren::candidate::sha256_hex(&plan),"blocks":answer_blocks(&plan)
     },"jev":probe_json()});
     let config = std::fs::read_to_string(repo.join("test-app/.qaren/config.yaml")).unwrap();
     let login = config
@@ -722,9 +743,22 @@ fn continued_walk(
     exit: i32,
     cancel_after_report: bool,
 ) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
+    continued_walk_from(stdout, exit, cancel_after_report, |_, _| {})
+}
+
+// The same walk, once `arrange` has changed the source run's record or the mock.
+fn continued_walk_from(
+    stdout: &str,
+    exit: i32,
+    cancel_after_report: bool,
+    arrange: impl FnOnce(&mut qaren::continuation::AppProcessRecord, &mut MockRunner),
+) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
     let (repo, _app, mut req, artifact) = seeded_continue_check(false);
     req.hold = Some(false);
     let mut mock = MockRunner::new();
+    let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    arrange(source.app_process.as_mut().unwrap(), &mut mock);
+    source.save(&req.runs_root).unwrap();
     if cancel_after_report {
         mock.cancel_once_exists =
             Some(RunRecord::run_dir(&req.runs_root, &run_id()).join("report.md"));
@@ -796,6 +830,44 @@ fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
     );
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
     assert_eq!(record.continuation.as_ref(), Some(continuation));
+}
+
+// Intent: the ask that a fixture's content never reaches a log. The kept app may still hold and print it, so the next
+// check withholds from its first install on and says so to the one after. Private text alone keeps the logs readable.
+#[test]
+fn a_check_continued_from_answered_requests_withholds_its_logs_and_passes_that_on() {
+    for answered in [true, false] {
+        let modes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = modes.clone();
+        let scope = std::sync::Arc::new(qaren::redact::InputValues::from_entries([]));
+        let (_repo, req, mock, receipt) = qaren::redact::with_input_scope(scope, || {
+            continued_walk_from(&pass_stdout(), 0, false, |source, mock| {
+                source.private_history = true;
+                source.answered_requests = answered;
+                mock.observe = Some(Box::new(move |spec| {
+                    seen.lock().unwrap().push((
+                        spec.label.clone(),
+                        qaren::redact::private_output_mode(),
+                        qaren::redact::withholds_command_output(),
+                    ));
+                }));
+            })
+        });
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0);
+        let modes = modes.lock().unwrap();
+        let from_install = modes
+            .iter()
+            .skip_while(|(label, ..)| label != "pnpm-install")
+            .collect::<Vec<_>>();
+        assert!(from_install.len() > 1, "{modes:?}");
+        for (label, core_log, command_output) in from_install {
+            assert_eq!((*core_log, *command_output), (answered, answered), "{label}");
+        }
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        let kept = record.app_process.unwrap();
+        assert_eq!((kept.answered_requests, kept.private_history), (answered, true));
+    }
 }
 
 // The walk reports a process change at a field or press step as an ordinary failure, and a later refusal can
@@ -1284,7 +1356,8 @@ fn a_relaunch_from_a_source_without_an_app_record_counts_as_private_history() {
         serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
     assert_eq!(sent["payload"]["privateHistory"], serde_json::json!(true));
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
-    assert!(record.app_process.as_ref().unwrap().private_history);
+    let kept = record.app_process.as_ref().unwrap();
+    assert!(kept.private_history && kept.answered_requests);
 }
 
 // A recording cannot mask private text the source run learned, so a check inheriting it records nothing and says so
@@ -1369,6 +1442,183 @@ fn a_check_inheriting_private_history_records_no_video() {
                 .unwrap()
                 .private_history
         );
+    }
+}
+
+const ANSWER_PLAN: &str =
+    "1. Answer the next GET request to \"/items\" with fixture \"held.json\"\n2. Tap \"Tasks\"\n✓ \"Tasks\"\n";
+const FIXTURE_TEXT: &str = "{ \"title\": \"PRIVATE-MARKER-ALPHA\" }\n";
+
+fn assert_no_file_holds(dir: &Path, marker: &str) {
+    for entry in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+        if entry.path().is_dir() {
+            assert_no_file_holds(&entry.path(), marker);
+        } else {
+            let text = String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap()).into_owned();
+            assert!(!text.contains(marker), "{}", entry.path().display());
+        }
+    }
+}
+
+// Intent: the product choice that a run with fixture answers keeps no screenshot and no video, and the ask that a
+// fixture's content reaches the core only through its private pipe.
+#[test]
+fn a_run_with_a_request_fixture_sends_it_privately_and_records_nothing() {
+    for record in [true, false] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join("plan.md"), ANSWER_PLAN).unwrap();
+        std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
+        std::fs::write(app.join(".qaren/fixtures/held.json"), FIXTURE_TEXT).unwrap();
+        let mut req = request(&repo, &app, 30);
+        req.record = record;
+        let rule = serde_json::json!({"line": 1, "action": "fixture", "status": 200, "fixtureFile": "held.json",
+            "method": "GET", "scope": "next", "count": 1});
+        let mut total = rule.clone();
+        total["matched"] = 1.into();
+        let result = serde_json::json!({"verdict": "PASS", "path": "walk", "blocks": [],
+            "steps": [{"block": "b", "line": 1, "attempt": 1, "kind": "step", "resolvedBy": "exact", "t": 0,
+                "outcome": "pass", "requestFault": rule}],
+            "jev": {"calls": 0, "medianMs": 0}, "llmTurns": 0, "escapes": 0, "recoveries": 0,
+            "requestFaults": {"rules": [total], "cleanup": "cleared"}});
+        let mut mock = MockRunner::new();
+        script_admitted_result(&mut mock, &repo, &result.to_string(), 0);
+        script_teardown(&mut mock);
+        let scope = std::sync::Arc::new(qaren::redact::InputValues::from_entries([]));
+        let ((receipt, events), withheld) = qaren::redact::with_input_scope(scope, || {
+            assert!(!qaren::redact::private_output_mode());
+            let ran = run_with_events(&mut mock, &req);
+            (
+                ran,
+                qaren::redact::private_output_mode() && qaren::redact::withholds_command_output(),
+            )
+        });
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        assert!(withheld, "command and core logs stay withheld");
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        assert!(record.app_process.unwrap().answered_requests);
+        let sent = core_request_payload(&mock);
+        assert_eq!(
+            sent["requestFixtures"],
+            serde_json::json!({"held.json": FIXTURE_TEXT})
+        );
+        assert_eq!(recording_stages(&events), ["skipped"]);
+        assert_eq!(
+            receipt.outcomes["video"],
+            "unavailable(request fixtures withhold recording)"
+        );
+        assert_eq!(receipt.outcomes["videoReason"], "request-fixture-withheld");
+        assert_eq!(
+            receipt.outcomes["video_next_step"],
+            "Use a separate run without request fixtures for visual evidence."
+        );
+        let receipt = serde_json::to_string(&receipt).unwrap();
+        assert!(
+            receipt.contains("held.json") && !receipt.contains("PRIVATE-MARKER"),
+            "{receipt}"
+        );
+        let run_dir = req.runs_root.join(run_id());
+        assert!(!run_dir.join("media").exists());
+        assert_no_file_holds(&run_dir, "PRIVATE-MARKER");
+        let report = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
+        assert!(
+            report.contains("line 1: 1 of 1 GET request matched fixture held.json (200); rules cleared in the app"),
+            "{report}"
+        );
+    }
+}
+
+// Intent: the ask that a missing or invalid fixture refuses with a typed code before the walk; nothing was borrowed yet.
+#[test]
+fn a_missing_request_fixture_refuses_before_any_device_is_read() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join("plan.md"), ANSWER_PLAN).unwrap();
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_plan(&mut mock, &repo);
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::RequestFixtureInvalid);
+    assert_eq!(
+        failure.detail.as_str(),
+        "line 1: the request fixture \"held.json\" cannot be used: it is not in .qaren/fixtures"
+    );
+    assert!(!repo.join(".locks").exists());
+    assert!(!repo.join("runs").exists());
+}
+
+// Intent: a pull request run uses the pull request's own file, never the one in the owner's checkout, and takes it from
+// beside the selected config, as the README says, also when the run starts at the workspace root.
+#[test]
+fn a_pull_request_reads_its_fixture_at_the_head_and_refuses_a_checkout_that_differs() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join("plan.md"), ANSWER_PLAN).unwrap();
+    std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
+    std::fs::write(app.join(".qaren/fixtures/held.json"), FIXTURE_TEXT).unwrap();
+    let mut req = pr_request(&repo, &app);
+    let blob = "c".repeat(40);
+    let missing = "it is not in .qaren/fixtures";
+    let differs = "the checked-out file differs from the pull request's commit";
+    for (from_root, committed, staged, reason) in [
+        (false, false, false, missing),
+        (false, true, false, missing),
+        (true, false, false, missing),
+        (true, true, true, differs),
+    ] {
+        req.project_root = if from_root {
+            repo.to_path_buf()
+        } else {
+            app.clone()
+        };
+        if staged {
+            std::fs::write(app.join("staged-fixture.json"), "{}").unwrap();
+        }
+        let mut runner = PrRunner {
+            inner: MockRunner::new(),
+            app: app.clone(),
+            recorder_persisted_before_spawn: None,
+            fail_core_spawn: false,
+            planted_worktree_config: None,
+            worktree_config_planted: false,
+            fail_host_checkpoint: false,
+        };
+        let mock = &mut runner.inner;
+        script_pr_fetch_head(mock, &repo);
+        script_plan(mock, &repo);
+        for path in ["test-app", "test-app/.qaren", "test-app/.qaren/fixtures"] {
+            mock.expect_run(
+                &format!("--literal-pathspecs ls-tree -z -l {PR_HEAD} -- {path}"),
+                CmdOutput::success(&format!("040000 tree {PR_HEAD}       -\t{path}\0")),
+            );
+        }
+        let file = "test-app/.qaren/fixtures/held.json";
+        let entry = format!("100644 blob {blob}       2\t{file}\0");
+        mock.expect_run(
+            file,
+            CmdOutput::success(if committed { &entry } else { "" }),
+        );
+        if committed {
+            mock.expect_run(&format!("cat-file blob {blob}"), CmdOutput::success("[]"));
+            mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+            // Without a staged file the checkout holds no fixture at all, as a sparse checkout could leave it.
+            mock.expect_run("worktree add --detach", CmdOutput::success(""));
+            mock.expect_run("du -sk", CmdOutput::success("4\n"));
+            mock.expect_run("worktree remove --force", CmdOutput::success(""));
+        }
+        let receipt = run(&mut runner, &req);
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Refused,
+            "{:?}",
+            receipt.failure
+        );
+        assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, FailureCode::RequestFixtureInvalid);
+        assert!(failure.detail.ends_with(reason), "{}", failure.detail);
+        assert!(!repo.join(".locks").exists());
     }
 }
 
@@ -12488,6 +12738,11 @@ impl PrRunner {
         if committed_block.is_file() {
             std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
             std::fs::copy(committed_block, app.join(PR_TASKS_BLOCK_PATH)).unwrap();
+        }
+        let staged = self.app.join("staged-fixture.json");
+        if staged.is_file() {
+            std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
+            std::fs::copy(staged, app.join(".qaren/fixtures/held.json")).unwrap();
         }
         if let Some(yaml) = &self.planted_worktree_config {
             let config = app.join(".qaren");

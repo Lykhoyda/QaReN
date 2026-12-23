@@ -2,6 +2,7 @@ use crate::commands::cleanup::Outcome;
 use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
 use crate::github::PrInfo;
+use crate::request_fixtures::{self, Invalid};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -181,6 +182,113 @@ pub fn safe_slug(slug: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+// The one entry `git ls-tree` names at `path`, as its header fields; None when the commit has none there.
+fn tree_entry(
+    runner: &mut dyn Runner,
+    repo: &Path,
+    label: &str,
+    listing: &[&str],
+    path: &str,
+) -> Result<Option<Vec<String>>, ()> {
+    let args = [listing, &["--", path]].concat();
+    let output = runner.run_private(&CmdSpec::new(label, "git", &args, 30).cwd(repo), b"");
+    if !output.clean() {
+        return Err(());
+    }
+    let raw = output.stdout();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let (header, actual) = raw
+        .strip_suffix('\0')
+        .and_then(|line| line.split_once('\t'))
+        .ok_or(())?;
+    if actual != path || header.contains('\0') {
+        return Err(());
+    }
+    let fields: Vec<String> = header.split_whitespace().map(String::from).collect();
+    (fields.len() >= 3).then_some(Some(fields)).ok_or(())
+}
+
+fn regular_blob(entry: &[String]) -> bool {
+    (entry[0] == "100644" || entry[0] == "100755") && entry[1] == "blob"
+}
+
+// Whether every folder of `parent` is a plain one in the commit; false when one is absent. A link, a submodule or a
+// file in its place is Err(None).
+fn normal_folders<E>(
+    parent: &str,
+    mut inspect: impl FnMut(&str) -> Result<Option<Vec<String>>, E>,
+) -> Result<bool, Option<E>> {
+    let mut path = String::new();
+    for component in Path::new(parent).components() {
+        let std::path::Component::Normal(component) = component else {
+            return Err(None);
+        };
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(component.to_str().ok_or(None)?);
+        match inspect(&path).map_err(Some)? {
+            None => return Ok(false),
+            Some(entry) if entry[0] == "040000" && entry[1] == "tree" => {}
+            _ => return Err(None),
+        }
+    }
+    Ok(true)
+}
+
+fn in_app(app_rel: &str, rest: &str) -> String {
+    if app_rel == "." {
+        rest.to_string()
+    } else {
+        format!("{app_rel}/{rest}")
+    }
+}
+
+// One request fixture's bytes at the pull request's exact commit, never the owner's checkout.
+pub fn fixture_at_head(
+    runner: &mut dyn Runner,
+    repo: &Path,
+    sha: &str,
+    app_rel: &str,
+    name: &str,
+) -> Result<Vec<u8>, Invalid> {
+    let listing = ["--literal-pathspecs", "ls-tree", "-z", "-l", sha];
+    let mut inspect = |path: &str| {
+        tree_entry(runner, repo, "git-fixture-tree", &listing, path)
+            .map_err(|()| Invalid::Unreadable)
+    };
+    let parent = in_app(app_rel, &request_fixtures::FOLDERS.join("/"));
+    if !normal_folders(&parent, &mut inspect).map_err(|e| e.unwrap_or(Invalid::NotRegular))? {
+        return Err(Invalid::Missing);
+    }
+    let entry = inspect(&format!("{parent}/{name}"))?.ok_or(Invalid::Missing)?;
+    if !regular_blob(&entry) {
+        return Err(Invalid::NotRegular);
+    }
+    let size: u64 = entry
+        .get(3)
+        .and_then(|size| size.parse().ok())
+        .ok_or(Invalid::Unreadable)?;
+    if size > request_fixtures::MAX_BYTES {
+        return Err(Invalid::TooLarge);
+    }
+    // By object id, so no path, filter or attribute is resolved again after the checks above.
+    let output = runner.run_private(
+        &CmdSpec::new("git-fixture-blob", "git", &["cat-file", "blob", &entry[2]], 30).cwd(repo),
+        b"",
+    );
+    if !output.clean() {
+        return Err(Invalid::Unreadable);
+    }
+    let text = output.exact_stdout().ok_or(Invalid::NotJson)?;
+    if text.len() as u64 != size {
+        return Err(Invalid::Unreadable);
+    }
+    Ok(text.as_bytes().to_vec())
+}
+
 pub fn login_at_head(
     runner: &mut dyn Runner,
     repo: &Path,
@@ -199,69 +307,20 @@ pub fn login_at_head(
     if !safe_slug(slug) {
         return Err(refused());
     }
-    let prefix = if app_rel == "." {
-        String::new()
-    } else {
-        format!("{app_rel}/")
+    let parent = in_app(app_rel, ".qaren/actions");
+    let inspect = |runner: &mut dyn Runner, path: &str| {
+        tree_entry(runner, repo, "git-login-tree", &["ls-tree", "-z", sha], path)
+            .map_err(|()| refused())
     };
-    let parent = format!("{prefix}.qaren/actions");
-    let mut path = String::new();
-    let inspect =
-        |runner: &mut dyn Runner, path: &str| -> Result<Option<(String, String)>, Failure> {
-            let output = runner.run_private(
-                &CmdSpec::new(
-                    "git-login-tree",
-                    "git",
-                    &["ls-tree", "-z", sha, "--", path],
-                    30,
-                )
-                .cwd(repo),
-                b"",
-            );
-            if !output.clean() {
-                return Err(refused());
-            }
-            let raw = output.stdout();
-            if raw.is_empty() {
-                return Ok(None);
-            }
-            let (header, actual) = raw
-                .strip_suffix('\0')
-                .and_then(|line| line.split_once('\t'))
-                .ok_or_else(refused)?;
-            if actual != path || header.contains('\0') {
-                return Err(refused());
-            }
-            let fields: Vec<_> = header.split_whitespace().collect();
-            if fields.len() != 3 {
-                return Err(refused());
-            }
-            Ok(Some((fields[0].into(), fields[1].into())))
-        };
-    for component in Path::new(&parent).components() {
-        let std::path::Component::Normal(component) = component else {
-            return Err(refused());
-        };
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(component.to_str().ok_or_else(refused)?);
-        match inspect(runner, &path)? {
-            None => return Ok(None),
-            Some((mode, kind)) if mode == "040000" && kind == "tree" => {}
-            _ => return Err(refused()),
-        }
+    if !normal_folders(&parent, |path| inspect(runner, path)).map_err(|e| e.unwrap_or_else(refused))? {
+        return Ok(None);
     }
     let mut chosen = None;
     for extension in ["yaml", "yml"] {
         let file = format!("{parent}/{slug}.{extension}");
         match inspect(runner, &file)? {
             None => {}
-            Some((mode, kind))
-                if (mode == "100644" || mode == "100755") && kind == "blob" && chosen.is_none() =>
-            {
-                chosen = Some(file)
-            }
+            Some(entry) if regular_blob(&entry) && chosen.is_none() => chosen = Some(file),
             _ => return Err(refused()),
         }
     }

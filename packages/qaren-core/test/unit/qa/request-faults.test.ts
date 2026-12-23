@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import vm from 'node:vm';
-import { parsePlan } from '../../../dist/qa/plan.js';
-import { serializeBlock } from '../../../dist/qa/blocks.js';
+import { parsePlan, planDiagnostics } from '../../../dist/qa/plan.js';
+import { recipeMarkdown, serializeBlock } from '../../../dist/qa/blocks.js';
 import { runPlan } from '../../../dist/qa/walker.js';
+import { parsePrivateRequest, parsePublicRequest } from '../../../dist/qa/wire.js';
 import {
   parseRequestFault,
   REQUEST_FAULT_COUNT,
@@ -15,6 +16,10 @@ import {
   REQUEST_FAULT_METHOD,
   REQUEST_FAULT_STATUS,
   REQUEST_FAULT_TEXT,
+  REQUEST_FIXTURE_FORM,
+  REQUEST_FIXTURE_HEAD,
+  REQUEST_FIXTURE_NAME,
+  REQUEST_FIXTURE_STATUS,
   RequestFaultActionUnavailable,
   RequestFaultCountUnknown,
   RequestFaultFetchUnknown,
@@ -199,6 +204,14 @@ interface AppXhr {
   readyState: number;
 }
 
+// An app's clock stands still once its test ends, so a timer that waits for the app's lease would set itself
+// again for ever and keep this file's process open.
+const appTimers = new Set<ReturnType<typeof setTimeout>>();
+afterEach(() => {
+  appTimers.forEach((timer) => clearTimeout(timer));
+  appTimers.clear();
+});
+
 function appRuntime() {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
@@ -210,7 +223,11 @@ function appRuntime() {
   // How long the network takes to answer; a send whose own timeout is shorter times out instead.
   const network = { latency: 0 };
   const context = vm.createContext({
-    setTimeout,
+    setTimeout: (run: () => void, ms?: number) => {
+      const timer = setTimeout(run, ms);
+      appTimers.add(timer);
+      return timer;
+    },
     clearTimeout,
     AbortController,
     Promise,
@@ -6161,4 +6178,368 @@ test('a fault step without a reachable app refuses the walk with REQUEST_FAULT_U
     ['REFUSED', 'REQUEST_FAULT_UNAVAILABLE', 'the app did not accept the rule'],
   );
   assert.deepEqual(f.actions, []);
+});
+
+// ---------------------------------------------------------------- request fixtures
+
+// Intent for this section: the ask that a plan line answers matching requests with a JSON file of the app's
+// .qaren/fixtures, leaves every other request real, and never lets the file's content out of the run.
+
+const FIXTURE_TEXT = '{"items":[{"title":"PRIVATE-MARKER-ALPHA"}]}';
+const answered = (status = 200) =>
+  ({ kind: 'fixture', status, text: FIXTURE_TEXT }) as unknown as RequestFault['action'];
+
+test('an Answer line parses into a rule that names its fixture file and status', () => {
+  assert.deepEqual(
+    parseRequestFault('Answer the next GET request to "/policies" with fixture "held-three.json"'),
+    {
+      scope: 'next',
+      count: 1,
+      method: 'GET',
+      match: '/policies',
+      action: { kind: 'fixture', fixtureFile: 'held-three.json', status: 200 },
+    },
+  );
+  assert.deepEqual(
+    parseRequestFault(
+      'answer every request matching “/cards” with fixture “a_1.json” with an HTTP status 422',
+    ),
+    {
+      scope: 'every',
+      match: '/cards',
+      action: { kind: 'fixture', fixtureFile: 'a_1.json', status: 422 },
+    },
+  );
+});
+
+test('an Answer line out of bounds refuses with the exact repair and never repeats its words', () => {
+  const line = (file: string, tail = '') =>
+    `Answer the next request to "/a" with fixture "${file}"${tail}`;
+  const cases: [string, string][] = [
+    [line('../a.json'), REQUEST_FIXTURE_NAME],
+    [line('.a.json'), REQUEST_FIXTURE_NAME],
+    [line('a b.json'), REQUEST_FIXTURE_NAME],
+    [line('a.JSON'), REQUEST_FIXTURE_NAME],
+    [line(`${'a'.repeat(92)}.json`), REQUEST_FIXTURE_NAME],
+    [line('a.json', ' with status 199'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 204'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 205'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 304'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 600'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' after 2 seconds'), REQUEST_FIXTURE_FORM],
+    [line('a.json', ' now'), REQUEST_FIXTURE_FORM],
+    ['Answer the next HEAD request to "/a" with fixture "a.json"', REQUEST_FIXTURE_HEAD],
+    ['Answer the next 21 requests to "/a" with fixture "a.json"', REQUEST_FAULT_COUNT],
+    ['Answer the next FETCH request to "/a" with fixture "a.json"', REQUEST_FAULT_METHOD],
+    ['Answer with fixture "a.json"', REQUEST_FIXTURE_FORM],
+    ['Answer GET requests to "/a" with status 200', REQUEST_FIXTURE_FORM],
+    ['Answer requests to "/a"', REQUEST_FIXTURE_FORM],
+  ];
+  for (const [text, refuse] of cases) {
+    assert.deepEqual(parseRequestFault(text), { refuse }, text);
+    const { refused } = parsePlan(`1. ${text}`);
+    const [diagnostic] = planDiagnostics(refused!);
+    assert.equal(diagnostic.reason, refuse, text);
+    assert.notEqual(diagnostic.nextAction, '');
+  }
+});
+
+test('a prompt that only sounds like an Answer line stays a phrase', () => {
+  for (const text of [
+    'Answer the friend request from Bob',
+    'Answer the next friend request from Bob',
+    'Answer the question about a fixture',
+    'Tap "Answer the next request"',
+  ])
+    assert.equal(parseRequestFault(text), null, text);
+});
+
+test('a plan with an Answer line refuses each line that needs the model before the model is asked', () => {
+  const walk = fileURLToPath(new URL('../../../dist/qa/walk.js', import.meta.url));
+  const answer = '1. Answer the next request to "/a" with fixture "a.json"';
+  for (const [plan, lines] of [
+    [`${answer}\n2. Tap the blue button\n✓ the list looks right`, [2, 3]],
+    [`${answer}\n2. Tap "Save"\n✓ "Saved"`, undefined],
+  ] as const) {
+    const child = spawnSync(process.execPath, [walk, '--preflight-stdin'], {
+      input: `${JSON.stringify({ v: 1, phase: 'plan-preflight', plan, platform: 'ios', appId: 'com.example', inputProtocol: 1, inputs: {} })}\n`,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
+    const value = JSON.parse(child.stdout);
+    if (!lines) {
+      assert.equal(value.ok, true, child.stdout);
+      continue;
+    }
+    assert.equal(value.code, 'PLAN_UNPARSEABLE');
+    assert.deepEqual(
+      value.refused.map((entry: { line: number }) => entry.line),
+      lines,
+    );
+    assert.match(value.refused[0].reason, /a plan with an Answer step runs quoted lines only/);
+  }
+});
+
+// Intent: the plan's words that ordinary and late rules keep their defaults, so only a plan that needs a fixture file
+// gives no recipe, while a protected value keeps its own, stricter refusal.
+test('a passed plan gives no recipe when a step answers from a fixture, and still gives one for a failed or delayed request', () => {
+  const recipe = (step: string, values: Parameters<typeof recipeMarkdown>[2]['values'] = []) =>
+    recipeMarkdown('Plan', parsePlan(`### One\n1. Tap "Save"\n### Two\n1. ${step}`).blocks!, {
+      values,
+    });
+  for (const step of [
+    'Fail the next request to "/a" with status 500',
+    'Fail the next request to "/a" with a network error after 2 seconds',
+    'Delay the next request to "/a" by 1 second',
+  ])
+    assert.deepEqual(recipe(step), {
+      slug: 'plan',
+      markdown: `# Plan\n\n## QA\n\n### One\n1. Tap "Save"\n\n### Two\n1. ${step}\n`,
+    });
+  const answer = 'Answer the next request to "/a" with fixture "a.json"';
+  assert.deepEqual(recipe(answer), { unsavable: 'contains an Answer step' });
+  assert.deepEqual(recipe(answer, [{ text: 'Plan', provenance: 'input' }]), {
+    unsavable: 'contains a protected plan-typed value',
+  });
+});
+
+test('a matching fetch and XMLHttpRequest get the fixture and its status, and every other request stays real', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 3, method: 'GET', match: '/items', action: answered(203) }),
+  );
+  const fetched = await app.fetch('https://api.example/items');
+  assert.deepEqual([fetched.status, fetched.body], [203, FIXTURE_TEXT]);
+  const loaded = await app.xhr('GET', 'https://api.example/items');
+  assert.deepEqual([loaded.event, loaded.status, loaded.text], ['load', 203, FIXTURE_TEXT]);
+  assert.equal((await app.xhr('GET', 'https://api.example/items', 'json')).text, FIXTURE_TEXT);
+  assert.deepEqual(app.sent, []);
+  await app.fetch('https://api.example/other');
+  await app.xhr('POST', 'https://api.example/items');
+  assert.equal((await app.fetch('https://api.example/items')).body, '{"ok":true}');
+  assert.equal(app.sent.length, 3);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 3, remaining: 0 }]);
+});
+
+test('a request a fixture cannot answer fails locally, unsent and unspent, and names why', async () => {
+  for (const [reason, send] of [
+    [
+      'head',
+      (app) => app.fetch('https://api.example/items', { method: 'HEAD' }).catch(() => 'failed'),
+    ],
+    ['head', async (app) => (await app.xhr('HEAD', 'https://api.example/items')).event],
+    [
+      'response-type',
+      async (app) => (await app.xhr('GET', 'https://api.example/items', 'blob')).event,
+    ],
+  ] as [string, (app: ReturnType<typeof appRuntime>) => Promise<unknown>][]) {
+    const app = appRuntime();
+    arm(app, rule('a:1', { scope: 'next', match: '/items', action: answered() }));
+    assert.match(String(await send(app)), /^(failed|error)$/, reason);
+    assert.deepEqual(app.sent, []);
+    const reply = app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(reply.unavailable, { key: 'a:1', reason });
+    assert.deepEqual(reply.counts, [{ key: 'a:1', matched: 0, remaining: 1 }]);
+  }
+});
+
+const holdsText = (app: ReturnType<typeof appRuntime>) =>
+  JSON.stringify(app.read('__QAREN_REQUEST_FAULTS__.rules')).includes('PRIVATE-MARKER');
+
+test('a fixture’s text leaves the app with its last request, at the end, and when the lease runs out', async () => {
+  const spent = appRuntime();
+  arm(spent, rule('a:1', { scope: 'next', match: '/items', action: answered() }));
+  assert.equal(holdsText(spent), true);
+  const pending = spent.fetch('https://api.example/items');
+  assert.equal(holdsText(spent), false);
+  assert.equal((await pending).body, FIXTURE_TEXT);
+
+  const ended = appRuntime();
+  arm(ended, rule('a:1', { scope: 'every', match: '/items', action: answered() }));
+  ended.read(finishExpression('run-1'));
+  assert.equal(
+    JSON.stringify(ended.read('globalThis.__QAREN_REQUEST_FAULTS__')).includes('MARKER'),
+    false,
+  );
+
+  // The run never reaches the app again: the app's own timer drops the text, after a renewal only once that ends.
+  const lost = appRuntime();
+  lost.read(installExpression('run-1'));
+  lost.read(
+    addExpression(
+      'run-1',
+      rule('a:1', { scope: 'every', match: '/items', action: answered() }),
+      20,
+    ),
+  );
+  lost.read(renewExpression('run-1', 60));
+  lost.clock.now += 30;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(holdsText(lost), true);
+  lost.clock.now += 40;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(holdsText(lost), false);
+});
+
+const answerItems: RequestFault = {
+  scope: 'every',
+  match: '/items',
+  action: { kind: 'fixture', fixtureFile: 'a.json', status: 200 },
+};
+const table = new Map([['a.json', FIXTURE_TEXT]]);
+
+test('a session answers from its fixture, sets it again after a restart, and names only the file', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers, table);
+  await session.arm('qa:3', 3, answerItems);
+  assert.equal((await app.fetch('https://api.example/items')).body, FIXTURE_TEXT);
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/items')).body, FIXTURE_TEXT);
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'fixture', status: 200, fixtureFile: 'a.json', scope: 'every' }],
+    cleanup: 'cleared',
+    rearmed: 1,
+  });
+});
+
+test('no error of a run with fixtures repeats what the app or the debugger said, returned or thrown', async () => {
+  const good = appRuntime();
+  for (const broken of ['S.add(', 'function (owner, needs)'])
+    for (const thrown of [true, false]) {
+      const session = new RequestFaultSession(
+        async (expression) => {
+          if (
+            !expression.includes(broken) ||
+            (broken !== 'S.add(' && expression.includes('S.add('))
+          )
+            return good.evaluate(expression);
+          if (thrown) throw new Error(`failed at ${expression} ${FIXTURE_TEXT}`);
+          return { error: `failed at ${expression} ${FIXTURE_TEXT}` };
+        },
+        'run-1',
+        manualTimers().timers,
+        table,
+      );
+      await assert.rejects(session.arm('qa:3', 3, answerItems), (error: Error) => {
+        assert.ok(error instanceof RequestFaultUnavailable);
+        assert.match(error.message, /details withheld: request fixtures/);
+        assert.equal(error.message.includes('MARKER'), false);
+        return true;
+      });
+    }
+});
+
+test('a request a fixture cannot answer stops the walk and names the line and the fixture, not a late failure', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers, table);
+  await session.arm('qa:3', 3, answerItems);
+  await app.fetch('https://api.example/items', { method: 'HEAD' }).catch(() => undefined);
+  await session.settle();
+  assert.ok(session.stopped instanceof RequestFaultActionUnavailable);
+  assert.equal(
+    session.stopped.message,
+    'a request could not be given the request fixture from line 3: it was a HEAD request, whose answer has no body; the request ended in the app, unsent',
+  );
+});
+
+function requestLine(plan: string, extra: Record<string, unknown>) {
+  const payload = {
+    runId: 'r',
+    t0: 1,
+    walkBudgetMs: 1000,
+    attachBudgetMs: 1000,
+    plan,
+    platform: 'ios',
+    appId: 'com.example',
+    appRoot: '/synthetic',
+    runDir: '/synthetic',
+    lease: 'l',
+    target: {
+      deviceId: 'd',
+      deviceName: 'Phone',
+      metroPort: 8081,
+      metroUrlForDevice: 'http://127.0.0.1:8081',
+      worktree: '/synthetic',
+    },
+    ...extra,
+  };
+  return JSON.stringify({ v: 1, runId: 'r', seq: 1, type: 'request', payload });
+}
+
+test('the private request takes exactly the fixtures its plan names, withholds every screen, and the public one never has them', () => {
+  const answer = (n: number, file: string) =>
+    `${n}. Answer the next request to "/a" with fixture "${file}"`;
+  const plan = answer(1, 'a.json');
+  const good = requestLine(plan, { requestFixtures: { 'a.json': FIXTURE_TEXT } });
+  const { request, privacy } = parsePrivateRequest(good);
+  assert.deepEqual([...request.requestFixtures!], [['a.json', FIXTURE_TEXT]]);
+  assert.equal(privacy.canScreenshot(), false);
+  assert.deepEqual(privacy.screenText(screen([element('@row', 'PRIVATE-MARKER-ALPHA')])), [
+    '[screen text withheld: request fixtures]',
+  ]);
+  assert.equal(privacy.learnedPrivate, true);
+  assert.equal(JSON.stringify(parsePublicRequest(good)).includes('MARKER'), false);
+  // A continued run's inherited history keeps its own, wider cause.
+  privacy.inheritHistory();
+  assert.equal(privacy.screenshotLatch()?.reason, 'continued-private');
+
+  const big = JSON.stringify('x'.repeat(64 * 1024 - 2));
+  const five = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}.json`);
+  const all = (names: string[], text: string) =>
+    Object.fromEntries(names.map((name) => [name, text]));
+  const four = five.slice(0, 4);
+  assert.ok(
+    parsePrivateRequest(
+      requestLine(four.map((file, i) => answer(i + 1, file)).join('\n'), {
+        requestFixtures: all(four, big),
+      }),
+    ).request.requestFixtures,
+  );
+  const refusedTables: [string, unknown][] = [
+    [plan, undefined],
+    [plan, { 'b.json': '{}' }],
+    [plan, { 'a.json': '{}', 'b.json': '{}' }],
+    [plan, { 'a.json': '{"secret":"PRIVATE-MARKER-ALPHA"' }],
+    [plan, { 'a.json': `\uFEFF{}` }],
+    [plan, { 'a.json': {} }],
+    [plan, { 'a.json': JSON.stringify('x'.repeat(64 * 1024 - 1)) }],
+    [plan, []],
+    ['1. Tap "Save"', { 'a.json': '{}' }],
+    [five.map((file, i) => answer(i + 1, file)).join('\n'), all(five, big)],
+    // Repeats count toward the total and the number of references.
+    [five.map((_, i) => answer(i + 1, 'a.json')).join('\n'), { 'a.json': big }],
+    [Array.from({ length: 17 }, (_, i) => answer(i + 1, 'a.json')).join('\n'), { 'a.json': '{}' }],
+  ];
+  for (const [source, requestFixtures] of refusedTables)
+    assert.throws(
+      () => parsePrivateRequest(requestLine(source, { requestFixtures })),
+      { message: 'request fixtures are invalid' },
+      source,
+    );
+});
+
+test('a walk with an Answer line saves no block and no recipe, though its other blocks passed', async () => {
+  const f = walker(
+    [screen([element('@save', 'Save')])],
+    scriptedJudge(() => ({})),
+  );
+  f.deps.requestFaults = { async arm() {}, check() {} };
+  const { blocks } = parsePlan(
+    '### Set up\n1. Answer the next request to "/a" with fixture "a.json"\n### Save\n1. Tap "Save"',
+  );
+  const result = await runPlan(blocks!, f.deps, [], {
+    appRoot: '/nonexistent-qaren-test-root',
+    platform: 'ios',
+    appId: 'com.example',
+  });
+  assert.equal(result.verdict, 'PASS');
+  assert.equal(result.blocksWritten, undefined);
+  assert.deepEqual(result.recipe, { unsavable: 'contains an Answer step' });
 });

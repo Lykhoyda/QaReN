@@ -26,6 +26,7 @@ use crate::recipes;
 use crate::record::{self, VideoStatus};
 use crate::redact::OutputText;
 use crate::report::{self, ReportInput};
+use crate::request_fixtures;
 use crate::required_app::RequiredApp;
 use crate::runrecord::{
     capture_pid_identity, BorrowedAndroid, BorrowedDeviceResource, BorrowedEmulatorResource,
@@ -701,11 +702,11 @@ fn run_inner(
     resolved_inputs.declare_test_pii(&test_pii);
     // Like its inputs, the source run's private text reaches this run however it opens the app. A relaunch from a
     // source with no readable app record cannot know what that run typed or saw, and the relaunched app keeps its
-    // data, so it counts as private history.
-    let inherited_history = match &continued_from {
-        Some(Ok(source)) => source.private_history,
-        Some(Err(_)) => true,
-        None => false,
+    // data, so it counts as private history and as answered requests.
+    let (inherited_history, inherited_answers) = match &continued_from {
+        Some(Ok(source)) => (source.private_history, source.answered_requests),
+        Some(Err(_)) => (true, true),
+        None => (false, false),
     };
     // A run continued from this one inherits every name this run masked, its own and the ones it inherited.
     let input_record = crate::continuation::InputRecord {
@@ -754,6 +755,28 @@ fn run_inner(
             ),
             "leave the plan file alone during the run, then re-run",
         ));
+    }
+    let fixture_lines = request_fixtures::references(&prepared);
+    let fixtures = match (fixture_lines.is_empty(), &prepared_pr) {
+        (true, _) => None,
+        (false, Some(pr)) => Some(request_fixtures::read_at_head(
+            runner,
+            &pr.repo_root,
+            &pr.info.head_ref_oid,
+            &selected_app_rel(req, &pr.repo_root)?,
+            &fixture_lines,
+        )),
+        (false, None) => Some(request_fixtures::read_local(
+            &app_root_for(&req.config_path, &req.project_root)?,
+            &fixture_lines,
+        )),
+    };
+    // A cancelled git command reads like a file that cannot be read.
+    ensure_running(runner, "preflight")?;
+    let fixtures = fixtures.transpose()?;
+    let answered_requests = fixtures.is_some() || inherited_answers;
+    if answered_requests {
+        crate::redact::withhold_for_request_fixtures();
     }
     if req.pr.is_none()
         && config.login_block.is_some()
@@ -908,6 +931,11 @@ fn run_inner(
         if actual != inventory {
             return Err(input_refused());
         }
+    }
+    if let (Some(pinned), Some(pr)) = (&fixtures, &pr_state) {
+        let staged =
+            worktree::pr_worktree_path(&run_dir).join(selected_app_rel(req, &pr.repo_root)?);
+        request_fixtures::verify_checkout(&staged, &fixture_lines, pinned)?;
     }
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
     let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
@@ -1686,6 +1714,12 @@ fn run_inner(
             video = Some(VideoStatus::unavailable(
                 "inherited private history withholds recording".to_string(),
             ));
+        } else if fixtures.is_some() {
+            // Any text of a fixture may reach the screen, so nothing is recorded, and --record cannot change that.
+            events::stage("recording", StageState::Skipped, None, None);
+            video = Some(VideoStatus::unavailable(
+                "request fixtures withhold recording".to_string(),
+            ));
         } else if !recording_requested {
             events::stage("recording", StageState::Skipped, None, None);
         } else if resolved_inputs.has_inputs()
@@ -1731,7 +1765,13 @@ fn run_inner(
                     "not recorded: installed-app mode makes no recording".to_string()
                 }
                 Some(status)
-                    if status.reason() == Some(record::VideoReason::PrivateHistoryWithheld) =>
+                    if matches!(
+                        status.reason(),
+                        Some(
+                            record::VideoReason::PrivateHistoryWithheld
+                                | record::VideoReason::RequestFixtureWithheld
+                        )
+                    ) =>
                 {
                     status.to_string()
                 }
@@ -1895,8 +1935,10 @@ fn run_inner(
             &spec,
             &core_log,
             &core_request,
-            (resolved_inputs.has_inputs() || login_snapshot.is_some()).then_some(&resolved_inputs),
+            (resolved_inputs.has_inputs() || login_snapshot.is_some() || fixtures.is_some())
+                .then_some(&resolved_inputs),
             login_snapshot.as_ref(),
+            fixtures.as_ref(),
         ) {
             Ok(child) => child,
             Err(f) => {
@@ -2330,6 +2372,7 @@ fn run_inner(
                 private_history: inherited_history
                     || outcome.ledger.private_history
                     || tier_unreported,
+                answered_requests,
             });
         }
         let runner_simulator = ctx
@@ -3038,7 +3081,9 @@ fn finish_video(
     let withheld = matches!(
         video.reason(),
         Some(
-            record::VideoReason::RuntimeInputWithheld | record::VideoReason::PrivateHistoryWithheld
+            record::VideoReason::RuntimeInputWithheld
+                | record::VideoReason::PrivateHistoryWithheld
+                | record::VideoReason::RequestFixtureWithheld
         )
     );
     let video = if video == VideoStatus::Available
@@ -3304,6 +3349,16 @@ pub fn app_root_for(config_path: &Path, project_root: &Path) -> Result<PathBuf, 
         .filter(|dir| dir.starts_with(&project))
         .unwrap_or(project);
     Ok(root)
+}
+
+// The folder of the app whose config is selected, relative to the repository. That config lies in the owner's
+// checkout, so only this path finds the same app in a pull request's commit or its worktree.
+fn selected_app_rel(req: &RunRequest, repo_root: &Path) -> Result<String, Failure> {
+    let app = app_root_for(&req.config_path, &req.project_root)?;
+    Ok(match app.strip_prefix(repo_root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        _ => ".".to_string(),
+    })
 }
 
 pub fn worktree_status(runner: &mut dyn Runner, app_root: &Path) -> Option<BTreeSet<String>> {

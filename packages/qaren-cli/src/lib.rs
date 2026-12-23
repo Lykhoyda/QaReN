@@ -47,6 +47,7 @@ pub mod recipes;
 pub mod record;
 pub mod redact;
 pub mod report;
+pub mod request_fixtures;
 pub mod required_app;
 pub mod run;
 pub mod runrecord;

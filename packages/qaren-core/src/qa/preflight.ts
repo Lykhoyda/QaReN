@@ -18,6 +18,7 @@ import {
   planNeedsJev,
   planAppLineFaults,
   planPersonLines,
+  planRequestFixtures,
   preparePlan,
 } from './plan.js';
 
@@ -61,8 +62,10 @@ export async function preflightPlan(
     compares: options.comparesRequiredApp === true,
   });
   if (appLineFaults.length > 0) return unparseable(appLineFaults, judge);
-  if (options.quotedOnly) {
-    const lines = planJevLines(markdown);
+  // A screen filled from a fixture never reaches the model, so such a plan is refused before Jev is asked anything.
+  const answered = planRequestFixtures(markdown).length > 0;
+  if (options.quotedOnly || answered) {
+    const lines = planJevLines(markdown, answered && !options.quotedOnly);
     if (lines.length > 0)
       return {
         ok: false,
@@ -71,7 +74,8 @@ export async function preflightPlan(
         refused: planDiagnostics(lines),
         jev: summarizeJev(judge.calls),
       };
-  } else {
+  }
+  if (!options.quotedOnly) {
     const lines = planPersonLines(markdown);
     if (lines.length > 0) return unparseable(lines, judge);
   }

@@ -30,6 +30,7 @@ import {
   slugify,
 } from './plan.js';
 import type { LedgerRow, Selector } from './ledger.js';
+import { answersFromFixture } from './request-faults.js';
 import { WAIT_BUDGET_MS } from './timing.js';
 import { type PrivateSet, matchPrivate, planLineBody, projectPlanLine } from './privacy.js';
 
@@ -196,6 +197,13 @@ export function recipeMarkdown(
     )
   )
     return withheld;
+  // The plan needs its fixture file, which a recipe does not carry.
+  if (
+    blocks.some((block) =>
+      block.items.some((item) => item.kind === 'request-fault' && answersFromFixture(item.fault)),
+    )
+  )
+    return { unsavable: 'contains an Answer step' };
   let slug: string;
   try {
     slug = slugify(title ?? blocks[0].title);

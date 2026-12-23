@@ -276,9 +276,9 @@ These seven values are the whole list; write them exactly as shown.
 
 | Reason | Use when |
 |---|---|
-| `android-request-fault` | the case needs a failed or delayed request on Android, where request faults refuse |
+| `android-request-fault` | the case needs a failed, delayed or answered request on Android, where request steps refuse |
 | `native-request` | the request does not go through the app's JavaScript `fetch` or `XMLHttpRequest`, such as an image load or a native SDK call |
-| `needs-fixture` | the case needs server data the test account cannot hold |
+| `needs-fixture` | the case needs server data the test account cannot hold, and no `Answer` line can give it: no fixture file exists and the user has not asked for one, or it is Android, an installed build or a native request |
 | `needs-burst-tap` | a second tap must land before the screen settles, and no request can be delayed to hold that moment open |
 | `needs-deep-link` | the case can only start from an externally launched link |
 | `ranked-out` | reachable, but cut by the stated budget |

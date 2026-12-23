@@ -688,6 +688,7 @@ fn clean(value: &Value) -> Option<Value> {
                 "continued-private",
                 "run-policy",
                 "physical-device",
+                "request-fixture",
             ]),
             "source" => Some(&["typed", "observed", "concealed", "secret", "code", "input"]),
             "readinessReason" => Some(NATIVE_READINESS_REASONS),
@@ -745,7 +746,7 @@ impl Sink {
     pub(super) fn new(log: &Path) -> Self {
         let path = log.with_file_name("core-diagnostics.jsonl");
         Self {
-            file: crate::redact::input_namespace_present()
+            file: crate::redact::withholds_command_output()
                 .then(|| private_file(&path))
                 .flatten(),
             path,

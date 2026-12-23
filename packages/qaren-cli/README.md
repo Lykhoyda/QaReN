@@ -1224,7 +1224,8 @@ before Check selects, boots, builds or installs anything, with `CORE_REFUSED`
 carrying `REQUEST_FAULT_PLATFORM_UNSUPPORTED` or `REQUEST_FAULT_UNAVAILABLE`.
 An app QaReN cannot reach, or one that cannot be failed this way, refuses
 `REQUEST_FAULT_UNAVAILABLE` at the step, before the next step runs. A block
-holding the step is never saved; the plan itself is.
+holding the step is never saved; the plan itself is, unless it holds an
+[`Answer` line](#answer-an-app-request-from-a-file).
 
 The receipt's `ledger.request_faults`, the report's Request faults section
 and a `request faults:` line on stderr name each rule by its plan line, never
@@ -1245,6 +1246,56 @@ No rule then adds the unmatched hint, whatever refusal the run ends with, since
 a matching request may have gone out in the gap. Otherwise a rule that shaped
 nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the URL text, the
 request's timing and an earlier matching rule as the possible causes.
+
+### Answer an app request from a file
+
+An `Answer` line gives the app a response you wrote, so a plan can show a list, an
+empty state or a record the test account cannot hold. Every other request stays real:
+
+```markdown
+1. Answer the next GET request to "/policies" with fixture "held-three.json"
+2. Tap "Policies"
+3. ✓ "Household"
+4. Answer every GET request to "/policies" with fixture "none.json" with status 404
+5. Tap "Refresh"
+6. ✓ "No policies yet"
+```
+
+The count, method and URL text follow the
+[request step above](#fail-or-delay-an-app-request), as do the order of overlapping
+rules, renewal, restarts, lapses, unknown `fetch` functions and the platform limits.
+`with status N` is optional: 200 unless given, from 200 to 599 except 204, 205 and
+304, which have no body. `HEAD` is refused for the same reason, and so is a matching
+`HEAD` request a line without a method takes. The app gets the file's text with that
+status and a JSON content type, through `fetch` or `XMLHttpRequest`, and the request never
+leaves the app. An `XMLHttpRequest` that asks for anything but text or JSON is
+not answered: the app gets a network error and the walk refuses
+`REQUEST_FAULT_UNAVAILABLE`.
+
+Put the files in the app's `.qaren/fixtures/`, next to its `.qaren/config.yaml`. A line names
+a file only, never a folder: letters, digits, `_` and `-`, up to 96 characters with
+`.json`. Each file holds one JSON value in UTF-8 of at most 64 KiB. A plan holds at most 16
+`Answer` lines and 256 KiB of fixtures, counting each use. A link, a hard link or a linked
+folder on the path is refused. QaReN reads the files once, before it selects a device, and
+answers from that copy, so a later edit does not change the answers. Still, leave the files alone
+during a run: when the app sits inside a larger repository, such an edit ends the run as
+`CANDIDATE_DRIFTED`. `qaren pr` reads them from
+the pull request's exact commit, never from your checkout. A file it cannot use refuses
+`REQUEST_FIXTURE_INVALID` (exit 4) with the plan line, the file name and the reason.
+
+Use invented data. No QaReN output carries a fixture's content, in dev mode or with `video: strict`:
+
+- The receipt, report and stderr line name the file and plan line only, such as
+  `line 1: 1 of 1 GET request matched fixture held-three.json (200)`.
+- The whole run records no video and keeps no screenshots, with or without `--record`,
+  because QaReN cannot tell which text on a screen came from the file. The receipt gives
+  the reason `request-fixture-withheld`. For pictures, run a plan without `Answer` lines.
+- Text read from the screen, and the output of the build, Metro and other tools, are withheld as
+  in a run with a secret input. When a build fails, run a plan without `Answer` lines to read its output.
+  A check that [continues from this run](#continue-a-check-on-the-kept-app) withholds them too.
+- Nothing goes to [Jev](#check-a-plan), so every line needs a quoted target or a quoted check.
+  Any other line refuses at preflight.
+- No block or recipe is saved: a passing draft reports `recipe` as `not_saved` (`contains an Answer step`).
 
 ### Hide the keyboard on Android
 
@@ -2009,7 +2060,8 @@ result, or left no readable app record for `--relaunch-if-unproven` to read,
 `run.json` records `app_process.private_history` with no values, and the second
 check (continued or relaunched) sends no screen to Jev, withholds screenshots and
 screen text with the cause `continued-private`, even when it also holds runtime
-inputs, masks every control identifier in `failure.screen`, target-miss
+inputs, withholds the text of errors QaReN did not write itself, such as a test
+runner's own message, masks every control identifier in `failure.screen`, target-miss
 candidates and the candidate lists of failure reasons, lets only the quoted words of the plan's lines leave as a selector in
 step rows, the ledger and saved blocks (a replayed step keeps the selector its
 saved block already holds, lines walked again after a replay miss store only
@@ -2023,6 +2075,13 @@ that needs a judgment refuses with `CORE_REFUSED` naming `JEV_WITHHELD`. On
 Android that refusal comes in preflight, before any device is borrowed, and
 names each such plan line. That preflight starts without the Jev key, so
 neither the Jev probe nor the plan's classification is sent.
+
+When the source run [answered app requests from a file](#answer-an-app-request-from-a-file), the app may
+still hold that file's content and print it. The second check (continued or relaunched) therefore also
+withholds its logs and the output of the build, Metro and other tools. `run.json` records
+`app_process.answered_requests` with no content, which passes this on to a check continuing from it. A
+relaunch that cannot read the source run's app record withholds the same output. To read that output, run
+a check without `--continue-from` or `Answer` lines.
 
 The receipt and `run.json` carry `continuation`, which `qaren status` shows:
 `from_run`, `state` (`continued`, `lost` or `relaunched`), and, when one
@@ -4803,6 +4862,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
 | `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
+| `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
 | `run-policy` | The config says `installedApp.screenContent: hide-all`. | Expected for that setting; see [Screen text of an installed app](#screen-text-of-an-installed-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
@@ -7087,7 +7147,7 @@ added meanwhile are kept, so concurrent iOS and Android runs both keep their mar
 The receipt's `recipe` field reports `{outcome, path?, reason?}` and stderr prints
 `plan: <outcome> <path or reason>`; neither changes the result or exit code. Outcomes are `saved`,
 `unchanged`, `flagged`, `cleared`, `not_saved` (`disabled`, `pull request run`, a privacy reason,
-`contains a runtime input value`, `unsafe .qaren/plans`, `could not write`, `too many variants`)
+`contains a runtime input value`, `contains an Answer step`, `unsafe .qaren/plans`, `could not write`, `too many variants`)
 and `not_marked` (`disabled`, `local changes`, `not the default-branch commit`,
 `default branch unknown`, `not a definite step failure`, `changed during the run`, `could not write`). A
 draft run that does not pass has no `recipe` field. Set `savePlans: false` in `.qaren/config.yaml` to turn off saving and
@@ -8595,7 +8655,7 @@ complete and the receipt's `video` outcome says why, after the published copy is
 prepared, so a failed trim is reported rather than `available`. An unavailable
 video also carries a closed `videoReason` code (`not-recorded`,
 `recorder-failed`, `ffmpeg-missing`, `encode-failed`, `no-playable-duration`,
-`cancelled`, `runtime-input-withheld`, `private-history-withheld`, `interrupted`, `no-admitted-frame`,
+`cancelled`, `runtime-input-withheld`, `request-fixture-withheld`, `private-history-withheld`, `interrupted`, `no-admitted-frame`,
 `no-window`, `trim-failed`, `android-unsupported`, `published-copy-missing`,
 `other`) in the receipt and `pr.json`, keeping the detail text unchanged; a
 too-large recording is its own outcome, and unrecognized detail text in older

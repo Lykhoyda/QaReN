@@ -1086,6 +1086,9 @@ mod tests {
 pub struct InputValues {
     entries: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
     test_pii_only: std::sync::atomic::AtomicBool,
+    // This run, or one it continues from, answered app requests from fixture files, whose text no redaction value
+    // covers once the app shows it.
+    request_fixtures: std::sync::atomic::AtomicBool,
 }
 
 pub struct ResolvedInputs<'a> {
@@ -1112,6 +1115,7 @@ impl InputValues {
                 .filter(|(key, _)| key.as_encoded_bytes().starts_with(b"QAREN_INPUT_"))
                 .collect(),
             test_pii_only: Default::default(),
+            request_fixtures: Default::default(),
         }
     }
 
@@ -1127,6 +1131,11 @@ impl InputValues {
 
     pub fn has_namespace(&self) -> bool {
         !self.entries.is_empty()
+    }
+
+    fn answers_requests(&self) -> bool {
+        self.request_fixtures
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn values(&self) -> Vec<String> {
@@ -1478,15 +1487,26 @@ pub fn with_input_scope<T>(
 
 pub fn private_output_mode() -> bool {
     capture_input_scope().is_some_and(|scope| {
-        scope.has_namespace()
-            && !scope
-                .test_pii_only
-                .load(std::sync::atomic::Ordering::SeqCst)
+        scope.answers_requests()
+            || scope.has_namespace()
+                && !scope
+                    .test_pii_only
+                    .load(std::sync::atomic::Ordering::SeqCst)
     })
 }
 
-pub fn input_namespace_present() -> bool {
-    capture_input_scope().is_some_and(|scope| scope.has_namespace())
+// Command output, excerpts and logs are withheld whole in such a run, because an app or a tool may print private text.
+pub fn withholds_command_output() -> bool {
+    capture_input_scope().is_some_and(|scope| scope.has_namespace() || scope.answers_requests())
+}
+
+// From here to the end of this run, as if it held a secret input. Set before any app process starts.
+pub fn withhold_for_request_fixtures() {
+    if let Some(scope) = capture_input_scope() {
+        scope
+            .request_fixtures
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 // What a log helper must redact when its output is not withheld.

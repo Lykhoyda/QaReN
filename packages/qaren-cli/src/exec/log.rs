@@ -114,7 +114,7 @@ impl LogDrain {
             || if core_log {
                 crate::redact::private_output_mode()
             } else {
-                crate::redact::input_namespace_present()
+                crate::redact::withholds_command_output()
             };
         let mut redaction_values = if core_log && !withheld {
             crate::redact::log_redaction_values()

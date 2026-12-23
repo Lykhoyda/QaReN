@@ -419,6 +419,7 @@ import {
   RequestFaultUnavailable,
   ruleSummary,
   type RequestFaultSession,
+  answersFromFixture,
 } from './request-faults.js';
 
 export interface ActResult {
@@ -10802,7 +10803,14 @@ export async function runPlan(
   requiredApp?: RequiredApp,
 ): Promise<WalkResult> {
   // A saved block presses its stored selector, which the plan's listed testID did not name.
-  const store = deps.interaction?.mode === 'navigation-only' ? undefined : savedBlocks;
+  // Nothing seen on a screen a fixture may have filled is saved either.
+  const store =
+    deps.interaction?.mode === 'navigation-only' ||
+    blocks.some((block) =>
+      block.items.some((item) => item.kind === 'request-fault' && answersFromFixture(item.fault)),
+    )
+      ? undefined
+      : savedBlocks;
   return measureTiming(deps.timing, deps.now, 'walk', async () => {
     const walking = withRowTiming(deps);
     const results: BlockResult[] = [];

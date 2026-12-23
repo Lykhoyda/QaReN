@@ -184,6 +184,7 @@ import {
   createWriter,
   missingResult,
   parsePrivateRequest,
+  RequestFixturesInvalid,
   parsePublicRequest,
   readPrivateLine,
   resultForWalk,
@@ -206,11 +207,18 @@ const log = (message: string): void => {
   );
 };
 
-export function guardCoreLog(inputs: RunInputs): void {
-  if (!inputs.hasInputs) return;
+export const makeRequestFaultSession = (
+  request: Pick<WireRequest, 'requestFixtures'>,
+  evaluate: ConstructorParameters<typeof RequestFaultSession>[0],
+): RequestFaultSession =>
+  new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
+
+// withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
+export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
+  if (!inputs.hasInputs && !withholdAll) return;
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
-    if (inputs.hasStrictInputs) {
+    if (inputs.hasStrictInputs || withholdAll) {
       const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
       return write('[private output withheld]\n', callback);
     }
@@ -1466,7 +1474,7 @@ export async function openSession(
   // Rules reach the app through the debugger, which an installed release build does not offer.
   const requestFaults = installed
     ? undefined
-    : new RequestFaultSession((expression, timeoutMs) =>
+    : makeRequestFaultSession(request, (expression, timeoutMs) =>
         cdp.evaluate(expression, false, timeoutMs, 'requestFault'),
       );
   const deps: WalkerDeps = {
@@ -1484,10 +1492,11 @@ export async function openSession(
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
     // An empty key refuses every question before any request; undefined would read the environment.
-    judge: request.privateHistory
-      ? withheldJudge
-      : createJev({ apiKey: installed ? '' : apiKey, now, timing }),
-    interruptionVeto: !installed && !request.privateHistory && !!apiKey,
+    judge:
+      request.privateHistory || request.requestFixtures
+        ? withheldJudge
+        : createJev({ apiKey: installed ? '' : apiKey, now, timing }),
+    interruptionVeto: !installed && !request.privateHistory && !request.requestFixtures && !!apiKey,
     ...(installed ? { releaseApp: true } : {}),
     presenceUnavailable: platform === 'android',
     drawnText: !textReader
@@ -1824,29 +1833,40 @@ async function main(): Promise<void> {
   if (process.argv[2] === '--compile') return compileOnly(process.argv.slice(3));
   if (process.argv[2] === '--parse' || process.argv[2] === '--preflight')
     return parseOnly(process.argv[3] ?? '', process.argv[2] === '--preflight', apiKey);
+  return runWalkStdin(apiKey);
+}
+
+export async function runWalkStdin(
+  apiKey: string | undefined,
+  open?: typeof openSession,
+): Promise<void> {
   const cliParent = process.ppid;
   const line = await readPrivateLine(process.stdin);
   let parsed: ReturnType<typeof parsePrivateRequest>;
   try {
     parsed = parsePrivateRequest(line);
-  } catch {
+  } catch (error) {
     const publicRequest = parsePublicRequest(line);
     const writer = createWriter((line) => process.stdout.write(line), publicRequest.runId);
     return exitAfterDrain(
       writer.result({
         verdict: 'REFUSED',
         code: 'CORE_REFUSED',
-        message: 'runtime inputs are invalid',
+        message:
+          error instanceof RequestFixturesInvalid ? error.message : 'runtime inputs are invalid',
         lease: publicRequest.lease,
         videoPublication: 'unknown',
       }),
     );
   }
-  privateRun = parsed.inputs.hasInputs;
-  guardCoreLog(parsed.inputs);
+  const answers = parsed.request.requestFixtures !== undefined;
+  privateRun = parsed.inputs.hasInputs || answers;
+  guardCoreLog(parsed.inputs, answers);
   parsed.inputs.onRefusal((reason) => stop.begin(reason));
   return withFixture(parsed.request, () =>
-    withInputs(parsed.inputs, () => mainRequest(parsed.request, parsed.privacy, cliParent, apiKey)),
+    withInputs(parsed.inputs, () =>
+      mainRequest(parsed.request, parsed.privacy, cliParent, apiKey, open),
+    ),
   );
 }
 
@@ -1918,7 +1938,7 @@ export async function mainRequest(
         `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : requestFaults.stopped instanceof RequestFaultActionUnavailable ? `a late failure it could not carry out (${requestFaults.stopped.reason})` : "a next rule's count unknown"}`,
       );
     payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
-    if (currentInputs()?.hasInputs && close) {
+    if ((currentInputs()?.hasInputs || request.requestFixtures) && close) {
       try {
         await close();
       } catch {
