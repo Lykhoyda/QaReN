@@ -179,8 +179,10 @@ impl<'a> Ctx<'a> {
                     | FailureCode::NativeBuildRequired
                     | FailureCode::AppFileUnsuitable
                     | FailureCode::LaneNotWarm
-            ) || failure.subreason.as_deref() == Some(android::DEVICE_GONE)
-            {
+            ) || matches!(
+                failure.subreason.as_deref(),
+                Some(android::DEVICE_GONE | android::METRO_PORT_HELD)
+            ) {
                 format!("{cleanup}; then {}", failure.next_action)
             } else {
                 let limit = failure.limit.as_deref().map(LimitFacts::remedy);
@@ -1246,6 +1248,99 @@ pub(crate) fn check_port_free(runner: &mut dyn Runner, port: u16) -> Result<(), 
             "ensure lsof works on this host, then re-run prepare",
         )),
     }
+}
+
+// `adb reverse` answers for the port only after the install, so the run looks at the device first, and changes
+// nothing on it. A look that proves nothing goes on: the mapping itself still refuses a held port.
+pub(crate) fn check_device_metro_port(ctx: &mut Ctx) -> Result<(), Failure> {
+    let (adb, serial, server_port) = ctx.record.resources.adb_endpoint().expect("allocated");
+    let held = android::read_held_ports(ctx.runner, &adb, server_port, &serial);
+    let port = qaren_metro_port(&ctx.record.scenario);
+    if held.holder(port).is_some() {
+        return Err(device_metro_port_held(ctx, "preflight", &held));
+    }
+    if !held.complete {
+        ctx.notes.push((
+            "device_metro_port".into(),
+            "unknown before the build; proceeding".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn device_metro_port_held(ctx: &mut Ctx, phase: &str, held: &android::HeldPorts) -> Failure {
+    let (adb, serial, server_port) = ctx.record.resources.adb_endpoint().expect("allocated");
+    let port = qaren_metro_port(&ctx.record.scenario);
+    let mappings = ctx
+        .runner
+        .run(&android::adb_reverse_list_spec(&adb, server_port, &serial));
+    if mappings.ok() && android::reverse_names(&mappings.stdout, &format!("tcp:{port}")) {
+        return device_metro_port_mapped(phase, &serial, port);
+    }
+    let holder = match held.holder(port) {
+        Some(uid) => {
+            let listed =
+                ctx.runner
+                    .run(&android::pm_list_uid_spec(&adb, server_port, &serial, uid));
+            let packages = android::parse_uid_packages(&listed.stdout);
+            match packages.len() {
+                0 => format!("a process with uid {uid}"),
+                1..=3 => format!("a process with uid {uid} ({})", packages.join(", ")),
+                more => format!(
+                    "a process with uid {uid} ({} and {} more packages)",
+                    packages[0],
+                    more - 1
+                ),
+            }
+        }
+        None => "a process QaReN could not read".to_string(),
+    };
+    let key = match ctx.verb {
+        "prepare" => "metro.port in the scenario",
+        _ => "metroPort in the config file",
+    };
+    let next = match free_metro_port_above(ctx, port, held) {
+        Some(free) => format!(
+            "set {key} to {free}, which is free on the device and on this computer, then re-run"
+        ),
+        None => format!(
+            "set {key} to a port that is free on the device and on this computer, then re-run"
+        ),
+    };
+    metro_port_held(
+        phase,
+        format!("port {port}, the Metro port of this run, is already in use on {serial} by {holder}; the app reaches Metro through that port of the device, and QaReN does not stop what holds it"),
+        next,
+    )
+}
+
+fn device_metro_port_mapped(phase: &str, serial: &str, port: u16) -> Failure {
+    metro_port_held(
+        phase,
+        format!("tcp:{port} is already reversed on {serial} by something else; qaren does not take it over"),
+        format!("remove that mapping (adb -s {serial} reverse --remove tcp:{port}) or choose another Metro port, then re-run"),
+    )
+}
+
+fn metro_port_held(phase: &str, detail: String, next: String) -> Failure {
+    let mut failure = Failure::new(phase, FailureCode::DeviceBusy, detail, next);
+    failure.subreason = Some(android::METRO_PORT_HELD.to_string());
+    failure
+}
+
+const METRO_PORT_SUGGESTIONS: u16 = 5;
+
+fn free_metro_port_above(ctx: &mut Ctx, port: u16, held: &android::HeldPorts) -> Option<u16> {
+    if !held.complete {
+        return None;
+    }
+    (1..=METRO_PORT_SUGGESTIONS)
+        .filter_map(|step| port.checked_add(step))
+        .filter(|next| held.holder(*next).is_none())
+        .find(|next| {
+            let owner = ctx.runner.run(&metro::port_owner_spec(*next));
+            metro::parse_port_owner(&owner) == metro::PortOwners::Free
+        })
 }
 
 // `pool` = (pool root, device lock root): create a pool member under the creation lock instead of a temporary.
@@ -4160,16 +4255,14 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                 // Not this run's mapping, so cleanup must never remove it.
                 ctx.record.resources.adb_reverse_port = None;
                 ctx.save()?;
-                return Err(Failure::new(
-                    "build",
-                    FailureCode::DeviceBusy,
-                    format!(
-                        "tcp:{metro_port} is already reversed on {serial} by something else; qaren does not take it over"
-                    ),
-                    format!(
-                        "remove that mapping (adb -s {serial} reverse --remove tcp:{metro_port}) or choose another Metro port, then re-run"
-                    ),
-                ));
+                return Err(device_metro_port_mapped("build", &serial, metro_port));
+            }
+            if !reversed.ok() && reverse_port_in_use(&reversed) {
+                // The device made no mapping, so cleanup has none to remove.
+                ctx.record.resources.adb_reverse_port = None;
+                ctx.save()?;
+                let held = android::read_held_ports(ctx.runner, &adb, server_port, &serial);
+                return Err(device_metro_port_held(ctx, "build", &held));
             }
             if !reversed.ok() {
                 return Err(Failure::new(
@@ -5689,6 +5782,12 @@ pub(crate) fn recheck_fingerprint(
 // adb's own refusal of `reverse --no-rebind` for a port the device already maps.
 fn reverse_already_bound(output: &crate::exec::CmdOutput) -> bool {
     output.stdout.contains("cannot rebind") || output.stderr.contains("cannot rebind")
+}
+
+// The device's own refusal to listen on a port that something other than adb holds.
+fn reverse_port_in_use(output: &crate::exec::CmdOutput) -> bool {
+    let refused = "Address already in use";
+    output.stdout.contains(refused) || output.stderr.contains(refused)
 }
 
 fn locate_built_apk(project_root: &Path) -> Result<(PathBuf, ArtifactKind), String> {

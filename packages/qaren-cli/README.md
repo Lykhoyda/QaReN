@@ -887,9 +887,24 @@ the app and the device. An install refused with
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` means the device holds the app from another
 signer; the next step names `--fresh-install`, which deletes that app's data.
 
-The Metro reverse is created with `adb reverse --no-rebind`: when the device
-already maps that port, the run refuses `DEVICE_BUSY` before the walk and
-leaves the mapping alone. Teardown, and `qaren cleanup <run-id>` after a crash
+The app reaches Metro through the Metro port of the device, so right after the
+lease, before dependencies and the native build, the run reads which ports the
+device already listens on (`/proc/net/tcp` and `/proc/net/tcp6`). The Metro port
+counts as used when something listens on it on any address, because Android 11
+and later open an adb mapping on every address. The run then refuses
+`DEVICE_BUSY` with subreason `metro-port`, stops nothing on the device, and names
+the cause and the next step:
+
+| What uses the port on the device | `failure.detail` | `failure.next_action` |
+|---|---|---|
+| A process of the device or an app, for example Android's own Bluetooth on port 8872 of an API 36 emulator image | its uid and up to three packages of that uid | set `metroPort` to the port it names; QaReN looks at the next five ports and names the first one free on the device and on this computer |
+| A mapping that something else made with `adb reverse` | that the port is already reversed | remove that mapping, or choose another Metro port |
+
+When the tables cannot be read, the run goes on and records
+`outcomes.device_metro_port`. The Metro reverse itself is created after the
+install with `adb reverse --no-rebind`; a port taken since the first look ends
+the run there with the same refusal, in phase `build`, and leaves the port and
+any mapping alone. Teardown, and `qaren cleanup <run-id>` after a crash
 or `SIGKILL`, release what the run put on the device, and only while the run
 still holds the device lease; otherwise those legs are refused and no adb
 command runs. On a phone, device commands also require the run's matching USB
