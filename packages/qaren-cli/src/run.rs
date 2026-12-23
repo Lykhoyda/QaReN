@@ -763,7 +763,7 @@ fn run_inner(
             runner,
             &pr.repo_root,
             &pr.info.head_ref_oid,
-            &pr.app_rel,
+            &selected_app_rel(req, &pr.repo_root)?,
             &fixture_lines,
         )),
         (false, None) => Some(request_fixtures::read_local(
@@ -932,8 +932,9 @@ fn run_inner(
             return Err(input_refused());
         }
     }
-    if let Some(pinned) = fixtures.as_ref().filter(|_| pr_state.is_some()) {
-        let staged = app_root_for(&req.config_path, &project_root)?;
+    if let (Some(pinned), Some(pr)) = (&fixtures, &pr_state) {
+        let staged =
+            worktree::pr_worktree_path(&run_dir).join(selected_app_rel(req, &pr.repo_root)?);
         request_fixtures::verify_checkout(&staged, &fixture_lines, pinned)?;
     }
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
@@ -3348,6 +3349,16 @@ pub fn app_root_for(config_path: &Path, project_root: &Path) -> Result<PathBuf, 
         .filter(|dir| dir.starts_with(&project))
         .unwrap_or(project);
     Ok(root)
+}
+
+// The folder of the app whose config is selected, relative to the repository. That config lies in the owner's
+// checkout, so only this path finds the same app in a pull request's commit or its worktree.
+fn selected_app_rel(req: &RunRequest, repo_root: &Path) -> Result<String, Failure> {
+    let app = app_root_for(&req.config_path, &req.project_root)?;
+    Ok(match app.strip_prefix(repo_root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        _ => ".".to_string(),
+    })
 }
 
 pub fn worktree_status(runner: &mut dyn Runner, app_root: &Path) -> Option<BTreeSet<String>> {

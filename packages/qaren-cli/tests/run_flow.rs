@@ -1460,7 +1460,7 @@ fn assert_no_file_holds(dir: &Path, marker: &str) {
     }
 }
 
-// Intent: the captain's choice that a run with fixture answers keeps no screenshot and no video, and the ask that a
+// Intent: the product choice that a run with fixture answers keeps no screenshot and no video, and the ask that a
 // fixture's content reaches the core only through its private pipe.
 #[test]
 fn a_run_with_a_request_fixture_sends_it_privately_and_records_nothing() {
@@ -1549,16 +1549,32 @@ fn a_missing_request_fixture_refuses_before_any_device_is_read() {
     assert!(!repo.join("runs").exists());
 }
 
-// Intent: a pull request run uses the pull request's own file, never the one in the owner's checkout.
+// Intent: a pull request run uses the pull request's own file, never the one in the owner's checkout, and takes it from
+// beside the selected config, as the README says, also when the run starts at the workspace root.
 #[test]
 fn a_pull_request_reads_its_fixture_at_the_head_and_refuses_a_checkout_that_differs() {
     let (repo, app) = app_repo();
     std::fs::write(app.join("plan.md"), ANSWER_PLAN).unwrap();
     std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
     std::fs::write(app.join(".qaren/fixtures/held.json"), FIXTURE_TEXT).unwrap();
-    let req = pr_request(&repo, &app);
+    let mut req = pr_request(&repo, &app);
     let blob = "c".repeat(40);
-    for committed in [false, true] {
+    let missing = "it is not in .qaren/fixtures";
+    let differs = "the checked-out file differs from the pull request's commit";
+    for (from_root, committed, staged, reason) in [
+        (false, false, false, missing),
+        (false, true, false, missing),
+        (true, false, false, missing),
+        (true, true, true, differs),
+    ] {
+        req.project_root = if from_root {
+            repo.to_path_buf()
+        } else {
+            app.clone()
+        };
+        if staged {
+            std::fs::write(app.join("staged-fixture.json"), "{}").unwrap();
+        }
         let mut runner = PrRunner {
             inner: MockRunner::new(),
             app: app.clone(),
@@ -1586,7 +1602,7 @@ fn a_pull_request_reads_its_fixture_at_the_head_and_refuses_a_checkout_that_diff
         if committed {
             mock.expect_run(&format!("cat-file blob {blob}"), CmdOutput::success("[]"));
             mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
-            // This checkout holds no fixture at all, as a sparse checkout could leave it.
+            // Without a staged file the checkout holds no fixture at all, as a sparse checkout could leave it.
             mock.expect_run("worktree add --detach", CmdOutput::success(""));
             mock.expect_run("du -sk", CmdOutput::success("4\n"));
             mock.expect_run("worktree remove --force", CmdOutput::success(""));
@@ -1599,10 +1615,9 @@ fn a_pull_request_reads_its_fixture_at_the_head_and_refuses_a_checkout_that_diff
             receipt.failure
         );
         assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
-        assert_eq!(
-            receipt.failure.unwrap().code,
-            FailureCode::RequestFixtureInvalid
-        );
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, FailureCode::RequestFixtureInvalid);
+        assert!(failure.detail.ends_with(reason), "{}", failure.detail);
         assert!(!repo.join(".locks").exists());
     }
 }
@@ -12723,6 +12738,11 @@ impl PrRunner {
         if committed_block.is_file() {
             std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
             std::fs::copy(committed_block, app.join(PR_TASKS_BLOCK_PATH)).unwrap();
+        }
+        let staged = self.app.join("staged-fixture.json");
+        if staged.is_file() {
+            std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
+            std::fs::copy(staged, app.join(".qaren/fixtures/held.json")).unwrap();
         }
         if let Some(yaml) = &self.planted_worktree_config {
             let config = app.join(".qaren");
