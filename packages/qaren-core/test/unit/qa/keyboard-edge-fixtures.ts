@@ -158,32 +158,67 @@ export const RECORDED = {
   'a button over its middle': [...text(WHOLE_LINE), [0, 'Button', 'cover-button', 'Add', MIDDLE]],
 } satisfies Record<string, Listed[]>;
 
-// React's hosts on that screen, less those of no use here: [parent, host type, testID, pointerEvents, paint order,
-// frame]. The two full-screen layers drawn after the screen let touches through.
-const HOSTS: readonly (readonly [
-  number | null,
-  string,
-  string | null,
-  string | null,
-  number,
-  Frame,
-])[] = [
-  [null, 'RCTView', null, 'box-none', 0, [0, 0, 402, 874]],
-  [0, 'RCTView', 'app-root', null, 0, [0, 0, 402, 874]],
-  [1, 'RCTView', null, null, 1, [0, 0, 402, 874]],
-  [2, 'RNSScreen', null, 'box-none', 0, [0, 0, 402, 791]],
-  [3, 'RCTScrollView', null, null, 0, [0, 116, 402, 675]],
-  [4, 'RCTView', 'profile-note-0', null, 2, [16, 529.67, 370, 38]],
-  [5, 'RCTText', null, null, 0, WHOLE_LINE],
-  [1, 'RCTView', null, 'none', 3, [0, 0, 402, 874]],
-  [1, 'RCTView', null, 'box-none', 4, [0, 0, 402, 874]],
+// React's view: [depth, host type, testID, frame, pointerEvents], each listed under its parent in the order React Native
+// draws them, so a later one lies over an earlier one beside it.
+type Host = readonly [number, string, string | null, Frame, ('none' | 'box-none')?];
+
+const LINE_BOX: Frame = [26.67, 540.33, 349, 17];
+const besideAnIcon = (...own: Host[]): Host[] => [
+  [0, 'RCTView', null, LINE_BOX],
+  [1, 'RCTText', null, BESIDE_AN_ICON],
+  ...own,
 ];
+const wholeLine = (...covers: Host[]): Host[] => [[0, 'RCTText', null, WHOLE_LINE], ...covers];
+const reactIcon = (depth: number): Host[] => [
+  [depth, 'RNSVGSvgView', 'phosphor-react-native-heart-fill', ICON],
+  [depth + 1, 'RNSVGGroup', null, ICON],
+  [depth + 2, 'RNSVGGroup', null, ICON],
+  [depth + 3, 'RNSVGPath', null, ICON],
+];
+
+// React's views of the note in each state, by depth below the note: a view drawn over it stands beside it, at -1.
+const NOTE_HOSTS: Record<keyof typeof RECORDED, Host[]> = {
+  'only its text': wholeLine(),
+  'a plain bar over its middle': wholeLine([-1, 'RCTView', null, MIDDLE]),
+  'a bar with a testID over its middle': wholeLine([-1, 'RCTView', 'cover-view', MIDDLE]),
+  'an icon of its own with a testID': besideAnIcon(
+    [1, 'RCTView', 'own-icon', ICON],
+    ...reactIcon(2),
+  ),
+  'a field of its own': [[0, 'RCTSinglelineTextInputView', null, WHOLE_LINE]],
+  'a field of its own with a testID': [[0, 'RCTSinglelineTextInputView', 'own-input', WHOLE_LINE]],
+  'a word of its own with a testID': [
+    [0, 'RCTView', null, LINE_BOX],
+    [1, 'RCTText', null, BESIDE_A_WORD],
+    [1, 'RCTText', 'own-label', [181.33, 540.33, 39.67, 17]],
+  ],
+  'an icon of its own': besideAnIcon(...reactIcon(1)),
+  'a picture of its own': besideAnIcon([1, 'RCTImageView', 'own-picture', ICON]),
+  'a button of its own': [
+    [0, 'RCTView', null, LINE_BOX],
+    [1, 'RCTText', null, BESIDE_A_WORD],
+    [1, 'RCTView', 'own-button', [181.33, 540.33, 40, 17]],
+  ],
+  'a view over the whole of it': wholeLine([-1, 'RCTView', 'cover-whole', [16, 529.67, 370, 38]]),
+  'a picture over its middle': wholeLine([-1, 'RCTImageView', 'cover-image', MIDDLE]),
+  'a button over its middle': wholeLine([-1, 'RCTView', 'cover-button', MIDDLE]),
+};
+
+const FULL: Frame = [0, 0, 402, 874];
+const NEXT_BUTTON: Frame = [181.33, 586.33, 40, 17];
+// What a backdrop holds over the note: a text, listed by iOS too, or a padded wrapper that only React lists.
+const BACKDROPS = {
+  empty: [],
+  'holding a text': [[3, 'RCTText', null, [120, 536, 162, 24]]],
+  'holding a padded wrapper': [[3, 'RCTView', null, [16, 500, 370, 66]]],
+} satisfies Record<string, Host[]>;
 
 export interface NoteScreen {
   // One of the recorded states of the note.
   state?: keyof typeof RECORDED;
-  // A view the app draws over its whole screen that takes the touches; iOS lists it as it lists the see-through layers.
-  backdrop?: boolean;
+  // A view the app draws over its whole screen that takes the touches, and what it holds; iOS lists the view itself as it
+  // lists the see-through layers.
+  backdrop?: keyof typeof BACKDROPS;
   // The capture without React's hosts, as in a release build.
   noReact?: boolean;
   // Where the note's 38 pt frame starts; the recorded one starts at 529.67.
@@ -192,8 +227,17 @@ export interface NoteScreen {
   over?: Frame[];
   // Buttons of the note's row, captured right after the note.
   inRow?: Frame[];
+  // A field of the note's row with a 1 pt border, by React's frame: iOS reports it inside the border, as it does the
+  // screen's own field.
+  borderedField?: Frame;
+  // The next row's button, behind the keyboard, with the testID and label of the note's own.
+  nextButton?: boolean;
+  // A button inside a native control of the note's row, of which React lists only the control.
+  nativeButton?: Frame;
   // An untagged bar the app draws over the note where iOS, which lists the views of a list by position, lists it first.
   earlyBar?: Frame;
+  // That bar lets touches through.
+  barPassesTouches?: boolean;
   // A button the app floats over the note's list, captured right after it: this list hides its indicators.
   floating?: Frame;
   // Views the app docks to the keyboard, captured in the window that holds the keyboard's input view.
@@ -222,7 +266,11 @@ export async function noteScreen(
     noteY = 529.67,
     over = [],
     inRow = [],
+    borderedField,
+    nextButton,
+    nativeButton,
     earlyBar,
+    barPassesTouches,
     floating,
     docked = [],
     alertButton,
@@ -237,36 +285,6 @@ export async function noteScreen(
   truncated = false,
 ): Promise<Screen> {
   const rows = everyView ? EVERY : SHORT;
-  const hostEvidence = () => {
-    const hosts = backdrop
-      ? [...HOSTS, [1, 'RCTView', null, null, 5, [0, 0, 402, 874]] as const]
-      : HOSTS;
-    return {
-      complete: true,
-      hosts: hosts.map(([, , testID, pointerEvents, order]) => ({
-        role: null,
-        roleSource: 'none',
-        capabilities: {},
-        ...(testID ? { testID } : {}),
-        ...(pointerEvents ? { pointerEvents } : {}),
-        order,
-      })),
-      typography: {
-        version: 1,
-        complete: true,
-        durationMs: 1,
-        coordinateSpace: 'window-points',
-        nodes: hosts.map(([parentHostIndex, hostType, , , , [x, y, width, height]], hostIndex) => ({
-          hostIndex,
-          parentHostIndex,
-          rootIndex: 0,
-          hostType,
-          rect: { x, y, width, height },
-          text: { kind: hostType === 'RCTText' ? 'unsupported' : 'none' },
-        })),
-      },
-    };
-  };
   const row = (test: (row: Row) => boolean): number => {
     const i = rows.findIndex(test);
     if (i < 0) throw new Error('the recorded screen lost a row this fixture builds on');
@@ -302,7 +320,7 @@ export async function noteScreen(
     });
   };
   const listHeight = listBottom - listTop;
-  const moved = ([x, y, width, height]: Frame): Frame => [x, y + noteY - 529.67, width, height];
+  const moved = ([x, y, width, height]: Frame): Frame => [x, y + (noteY - 529.67), width, height];
   const placedFrame = (i: number): Frame => {
     const [x, y, width, height] = rows[i][4];
     if (i === note) return moved(rows[i][4]);
@@ -311,6 +329,74 @@ export async function noteScreen(
     if (y === 758 || y === 785) return [x, y + listBottom - 791, width, height];
     if (y === 566) return [x, drawnTop, width, 874 - drawnTop];
     return rows[i][4];
+  };
+  // React's hosts on that screen, less those of no use here. Views of the keyboard's window and of an alert are not the
+  // app's, so React knows none of them.
+  const hosts = (): Host[] => {
+    const at = rowList ? 6 : unlisted ? 4 : 5;
+    return [
+      [0, 'RCTView', null, FULL, 'box-none'],
+      [1, 'RCTView', 'app-root', FULL],
+      [2, 'RCTView', null, FULL],
+      [3, 'RNSScreen', null, [0, 0, 402, 791], 'box-none'],
+      [4, 'RCTScrollView', null, [0, listTop, 402, listHeight]],
+      ...(rowList ? [[5, 'RCTScrollView', null, [0, noteY, 402, 38]] as const] : []),
+      [at, 'RCTView', 'profile-note-0', moved([16, 529.67, 370, 38])],
+      ...NOTE_HOSTS[state].map(
+        ([depth, type, testID, frame]): Host => [at + 1 + depth, type, testID, moved(frame)],
+      ),
+      ...inRow.map((frame, n): Host => [at + 1, 'RCTView', `in-row-${n}`, frame]),
+      ...(borderedField
+        ? [[at + 1, 'RCTSinglelineTextInputView', 'bordered-field', borderedField] as const]
+        : []),
+      ...(nativeButton
+        ? [[at + 1, 'RNCSegmentedControl', null, moved([26, 535, 350, 28])] as const]
+        : []),
+      ...(nextButton ? [[at, 'RCTView', 'own-button', NEXT_BUTTON] as const] : []),
+      ...(earlyBar
+        ? [[at, 'RCTView', null, earlyBar, barPassesTouches ? 'none' : undefined] as const]
+        : []),
+      ...(floating ? [[4, 'RCTView', 'floating', floating] as const] : []),
+      ...over.map((frame, n): Host => [4, 'RCTView', `over-${n}`, frame]),
+      // The two full-screen layers drawn after the screen let touches through.
+      [2, 'RCTView', null, FULL, 'none'],
+      [2, 'RCTView', null, FULL, 'box-none'],
+      ...(backdrop ? [[2, 'RCTView', null, FULL] as const, ...BACKDROPS[backdrop]] : []),
+    ];
+  };
+  const hostEvidence = () => {
+    const listed = hosts();
+    const path: number[] = [];
+    const parents = listed.map(([depth], i) => {
+      path.length = depth;
+      path.push(i);
+      return depth ? path[depth - 1] : null;
+    });
+    return {
+      complete: true,
+      hosts: listed.map(([, , testID, , pointerEvents], order) => ({
+        role: null,
+        roleSource: 'none',
+        capabilities: {},
+        ...(testID ? { testID } : {}),
+        ...(pointerEvents ? { pointerEvents } : {}),
+        order,
+      })),
+      typography: {
+        version: 1,
+        complete: true,
+        durationMs: 1,
+        coordinateSpace: 'window-points',
+        nodes: listed.map(([, hostType, , [x, y, width, height]], hostIndex) => ({
+          hostIndex,
+          parentHostIndex: parents[hostIndex],
+          rootIndex: 0,
+          hostType,
+          rect: { x, y, width, height },
+          text: { kind: hostType === 'RCTText' ? 'unsupported' : 'none' },
+        })),
+      },
+    };
   };
   // Its rows beside the note, or under the row before them.
   const addState = (list: number) => {
@@ -346,7 +432,13 @@ export async function noteScreen(
     }
     if (i === note) {
       inRow.forEach((frame, n) => add(parent, 'Button', frame, `in-row-${n}`));
+      if (borderedField) {
+        const [x, y, width, height] = borderedField;
+        add(parent, 'TextField', [x + 1, y + 1, width - 2, height - 2], 'bordered-field');
+      }
+      if (nativeButton) add(parent, 'Button', nativeButton, null, 'Week');
       addState(parent!);
+      if (nextButton) add(parent, 'Button', NEXT_BUTTON, 'own-button', 'Share');
       if (rowList) {
         add(parent, 'Other', [369, noteY, 30, 38], null, 'Vertical scroll bar, 1 page');
         add(parent, 'Other', [0, noteY + 5, 402, 30], null, 'Horizontal scroll bar, 1 page');
@@ -357,7 +449,12 @@ export async function noteScreen(
       docked.forEach((frame, n) => add(placed.get(windowOf(i))!, 'Other', frame, `docked-${n}`));
   });
   over.forEach((frame, n) => add(placed.get(app)!, 'Other', frame, `over-${n}`));
-  if (backdrop) add(placed.get(app)!, 'Other', [0, 0, 402, 874]);
+  if (backdrop) {
+    // iOS labels a view that holds a text with it.
+    const label = backdrop === 'holding a text' ? 'Saving' : null;
+    add(placed.get(app)!, 'Other', FULL, null, label);
+    if (label) add(nodes.length - 1, 'StaticText', BACKDROPS['holding a text'][0][3], null, label);
+  }
   return captureScreen({
     everyView,
     requirePrivateInputs: true,

@@ -4367,17 +4367,19 @@ proves that carrier has a hit point; matching unresolved text keeps the verdict
 unsure. The 48 pt margin above an iOS keyboard keeps a finger off its edge and
 covers nothing. So a Wait counts a testID or text centred there as visible, and
 an `Expect field` line a field, when a list of every view shows the keyboard
-drawn below that centre and no other view over it. The line takes that extra
-reading itself, in about half a second: the ones it polls leave out a view with
-no label, testID or value. Three limits apply there. iOS lists an element's own
+drawn below that centre and no other view over it, and React reports that a
+touch there reaches the element's own view. The line takes that extra reading
+itself, in about half a second: the ones it polls leave out a view with no
+label, testID or value. QaReN finds the element's own view by its testID, or
+else by an equal frame. Where it finds none, or has no evidence from React, as
+in a release build, the element stays covered; only inside an app's alert, which
+React does not draw, does the list decide alone. iOS lists an element's own
 content as it lists a view drawn over it, so a button, field, icon or picture in
 the element's middle counts as a cover unless the list holds it under the
-element. A cover at least as large as the element that iOS lists before it looks
-like the card around the element, so the element passes. A view over the app's
-whole area above the keyboard counts as a cover when React reports that it takes
-the touch at that centre; one that lets touches through does not, because React
-Native apps lay see-through views of that size over every screen. Without
-React's evidence, as in a release build, such a view always counts as a cover.
+element. It lists a backdrop over the app's whole area as it lists the
+see-through views of that size that React Native apps lay over every screen, and
+a cover as large as the element can look like the card around it. React's answer
+tells those apart, so one that lets touches through goes unseen.
 iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
 element centred in that strip stays covered, and so does every element in the
 margin when the capture does not show the strip. Tap, Fill and scroll-until keep

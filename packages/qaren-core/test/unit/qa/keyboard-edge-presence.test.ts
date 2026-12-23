@@ -59,9 +59,7 @@ const recorded: [keyof typeof RECORDED, 'PASS' | 'FAIL', ('PASS' | 'FAIL')?][] =
   ['a button of its own', 'FAIL', 'PASS'],
   ['a field of its own', 'FAIL'],
   ['a field of its own with a testID', 'FAIL'],
-  // Known limit: iOS lists this cover before the text it hides, just as it lists the card around a text, so the text
-  // passes though nobody sees it. An ordinary Wait elsewhere on the screen passes it too.
-  ['a view over the whole of it', 'FAIL', 'PASS'],
+  ['a view over the whole of it', 'FAIL', 'FAIL'],
 ];
 for (const [state, note, text] of recorded)
   test(`a Wait on a note recorded with ${state}: ${note}${text ? `, on its text: ${text}` : ''}`, async () => {
@@ -81,11 +79,24 @@ test('a Wait passes on what stands in the middle of the note, the views under it
   }
 });
 
+test("a Wait passes on a button's label though the next row's, of the same testID, is behind the keyboard", async () => {
+  const { verdict, seen } = await wait('Share', { state: 'a button of its own', nextButton: true });
+  assert.equal(verdict, 'PASS', seen);
+});
+
 test("a Wait and an Expect field pass on a button under the list's scroll indicator", async () => {
   // Centred at x 397.5, under both the strip and the thumb inside it.
   const shape: NoteScreen = { inRow: [[389, 536, 17, 26]] };
   for (const line of [wait, field]) {
     const { verdict, seen } = await line('in-row-0', shape);
+    assert.equal(verdict, 'PASS', seen);
+  }
+});
+
+test('a Wait and an Expect field pass on a field with a border', async () => {
+  const shape: NoteScreen = { borderedField: [26, 536, 300, 26] };
+  for (const line of [wait, field]) {
+    const { verdict, seen } = await line('bordered-field', shape);
     assert.equal(verdict, 'PASS', seen);
   }
 });
@@ -96,11 +107,16 @@ test('a Wait and an Expect field fail on a button behind an app bar above the ke
   assert.match((await field('in-row-0', shape)).seen, /^FIELD_PRESENCE_UNSURE: covered;/);
 });
 
+test('a Wait keeps failing on a button React does not list, behind a backdrop', async () => {
+  const shape: NoteScreen = { nativeButton: [26, 535, 175, 28], backdrop: 'holding a text' };
+  assert.equal((await wait('Week', shape)).verdict, 'FAIL');
+});
+
 test("a Wait passes on an alert's button above the keyboard, over the app's own bar and backdrop", async () => {
   const { verdict, seen } = await wait('OK', {
     alertButton: [57, 514, 288, 48],
     over: [[0, 520, 402, 40]],
-    backdrop: true,
+    backdrop: 'empty',
   });
   assert.equal(verdict, 'PASS', seen);
 });
@@ -138,8 +154,18 @@ const hidden: [string, NoteScreen][] = [
   ['behind a thin bar, with no list', { unlisted: true, over: [[16, 536, 370, 24]] }],
   ['behind a small button floating over its list', { floating: [180, 536, 42, 26] }],
   ['behind an unnamed bar iOS lists before it', { earlyBar: [0, 520, 402, 30] }],
+  [
+    'behind an unnamed bar iOS lists before it that lets touches through',
+    { earlyBar: [0, 520, 402, 30], barPassesTouches: true },
+  ],
+  ['behind an unnamed bar as large as its text', { earlyBar: [26.33, 540, 349, 17] }],
   ['behind a toolbar docked to the keyboard', { docked: [[0, 536, 402, 30]] }],
-  ['behind a backdrop over the whole screen', { backdrop: true }],
+  ['behind a backdrop over the whole screen', { backdrop: 'empty' }],
+  ['behind a backdrop with a text of its own over the note', { backdrop: 'holding a text' }],
+  [
+    'behind a backdrop with a padded wrapper over the note',
+    { backdrop: 'holding a padded wrapper' },
+  ],
   ['where React does not tell a backdrop from its see-through layers', { noReact: true }],
   ['above a keyboard whose drawn top the capture lacks', { bareKeyboard: true }],
 ];

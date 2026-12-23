@@ -13,8 +13,8 @@ import type { Check, Step, Target } from './plan.js';
 import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
-import { hostPath } from './host-association.js';
-import { reactHitTest } from './react-hit-test.js';
+import { hostPath, sameFrame } from './host-association.js';
+import { reactHitTest, touchReaches } from './react-hit-test.js';
 import {
   type Element,
   type Screen,
@@ -1127,7 +1127,9 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   // The app's, not the element's own clip: a bar can cover a short list whole.
   const open = { ...app, height: drawnTop - app.y };
   const inAlert = insideAlert(element);
-  const letsThrough = screen.everyView === 'assumed' || reactLetsThrough(screen, open, x, y);
+  // Nothing of the app lies over its alert, and React knows none of the alert's views.
+  if (screen.everyView === 'read' && !inAlert && !touchReachesElement(element, screen))
+    return false;
   const listedAt = screen.elements.indexOf(element);
   return !screen.elements.some((other, i) => {
     // Only a row listed under the element is proven its own content: iOS can list a field inside it and a view drawn
@@ -1143,26 +1145,36 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     if (inAlert && behindAppAlert(other, screen)) return false;
     const rect = elementFrame(other);
     if (!rect || !pointInside(x, y, rect)) return false;
-    if (holds(rect, open)) return !letsThrough;
-    // iOS lists the views of a list side by side in reading order, not in drawing order, so an earlier one can lie over
-    // the element too. One that holds the element whole is taken for the card around it, a cover that large included.
-    if (i < listedAt && holds(rect, frame)) return false;
+    // Neither of these tells a cover, so React's answer above stands for both. iOS lists see-through views of the whole
+    // area over every React Native screen. It lists the views of a list by position, so the card around an element can
+    // stand beside it, before it.
+    if (holds(rect, open) || (i < listedAt && holds(rect, frame))) return false;
     return !inScrollIndicator(other);
   });
 }
 
-// Whether no view over the whole open area takes the touch at a point. iOS lists see-through hosts of that size above
-// every React Native screen, and lists a backdrop over the screen the same way; only React knows which of them take
-// touches. Without its evidence the answer is no.
-function reactLetsThrough(screen: Screen, open: Rect, x: number, y: number): boolean {
+// Whether React Native hands a touch at the element's centre to the element's own view, one inside it or one around it.
+// Without React's evidence, or a view known to be the element's, the answer is no.
+function touchReachesElement(element: Element, screen: Screen): boolean {
+  const frame = elementFrame(element);
+  const app = applicationFrame(screen);
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
-  if (!evidence?.complete || !typography?.complete) return false;
+  if (!frame || !app || !evidence?.complete || !typography?.complete) return false;
+  const x = frame.x + frame.width / 2;
+  const y = frame.y + frame.height / 2;
   // On iOS a React frame is its native frame without the window's origin.
-  const native = (rect: Rect) => ({ ...rect, x: rect.x + open.x, y: rect.y + open.y });
+  const native = (rect: Rect) => ({ ...rect, x: rect.x + app.x, y: rect.y + app.y });
+  const atCentre = typography.nodes.filter(({ rect }) => rect && pointInside(x, y, native(rect)));
+  const own = atCentre.filter(({ hostIndex, rect }) =>
+    // iOS reports a field inside its border, so a testID needs no equal frame.
+    element.testID
+      ? evidence.hosts[hostIndex].testID === element.testID
+      : sameFrame(rect, frame, { scale: 1, x: app.x, y: app.y, tolerance: 0 }),
+  );
   const hit = reactHitTest(evidence, native, true, true)(x, y);
-  const rect = typeof hit === 'number' ? typography.nodes[hit].rect : undefined;
-  return !!rect && !holds(native(rect), open);
+  // Every one, since a cover can share the element's frame.
+  return own.length > 0 && own.every(({ hostIndex }) => touchReaches(evidence, hostIndex, hit));
 }
 
 // iOS lists a scroll view's two indicators as see-through strips 30 pt thick directly under it, each holding a 3 pt
