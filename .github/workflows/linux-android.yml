@@ -313,7 +313,8 @@ jobs:
           # reject: the check's first failed proof; the remaining proof is still collected.
           FIRST=""
           reject() { [ -n "$FIRST" ] || FIRST=$1; note "$CHECK rejected: $1"; }
-          # Public lines carry fixed words, numbers and counts; tool output goes to raw/ only.
+          # Public lines carry fixed words, numbers and counts; tool output goes to raw/. The one
+          # exception is a failed build, whose log end is printed in the job log.
           # Every probe tells an empty answer from a failed read; a failed read fails the proof.
           # claim: absent once the run released it, kept (held by this run) while a lost run keeps it.
           prove_resources() {
@@ -480,9 +481,10 @@ jobs:
             note "$name live_metro_capture=$captured exit=$code seconds=$(( $(date +%s) - start ))"
             node "$judge" project progress "$raw/$name.stderr" "$ev/$name-progress.json" || reject "no progress"
             node "$judge" project receipt "$raw/$name.json" "$ev/$name-receipt.json" || reject "no receipt"
-            # The log of a failed build is the only record of why, and the runner takes it along. It
-            # holds tool output about the public fixture.
-            build_log=$(jq -r 'select(.failure.code == "BUILD_FAILED") | .failure.log.file // empty' "$raw/$name.json" 2> /dev/null) || build_log=""
+            # The log of a failed build is the only record of why, and it is lost with the runner.
+            # BUILD_FAILED can also name Metro's log, which may hold the app's own console lines, so
+            # only the two build tools' logs are printed.
+            build_log=$(jq -r 'select(.failure.code == "BUILD_FAILED") | .failure.log.file // empty | select(test("/(gradle-assemble|expo-prebuild)[.]log$"))' "$raw/$name.json" 2> /dev/null) || build_log=""
             [ -z "$build_log" ] || tail -n 300 "$build_log" || true
             if [ "$name" = lost ] && [ "$stopped" != stopped ]; then reject "the emulator was not stopped during the walk"; fi
             if [ "$name" = lost ]; then
