@@ -46,21 +46,32 @@ export function drawnCapture(name: DrawnCapture, edit?: (args: JoinArgs) => void
 
 export const drawnScreenshot = (name: DrawnCapture): Uint8Array => file(`${name}.png`);
 
+interface RecordedLine {
+  text: string;
+  confidence: number;
+  box: [number, number, number, number];
+}
+const readLines = (lines: RecordedLine[]): ReadLine[] =>
+  lines.map(({ text, confidence, box: [x, y, width, height] }) => ({
+    text,
+    confidence,
+    box: { x, y, width, height },
+  }));
+
 const recorded = new Map<string, ReadLine[]>(
   JSON.parse(file('reads.json').toString('utf8')).map(
-    (read: {
-      crop: number[];
-      lines: { text: string; confidence: number; box: [number, number, number, number] }[];
-    }) => [
-      read.crop.join(),
-      read.lines.map(({ text, confidence, box: [x, y, width, height] }) => ({
-        text,
-        confidence,
-        box: { x, y, width, height },
-      })),
-    ],
+    (read: { crop: number[]; lines: RecordedLine[] }) => [read.crop.join(), readLines(read.lines)],
   ),
 );
+
+// What the shipped reader returned for texts with dots of their own. All are drawn whole except the last
+// simulator row, which the system cut. The macOS rows are drawn text, not a device's.
+export const ownDotsReads: { text: string; lines: ReadLine[] }[] = JSON.parse(
+  file('own-dots.json').toString('utf8'),
+).map(({ text, lines }: { text: string; lines: RecordedLine[] }) => ({
+  text,
+  lines: readLines(lines),
+}));
 
 // The recorded read of one crop; a rectangle nobody recorded is a changed rule, not an empty read.
 export function recordedRead(crop: Pick<PixelCrop, 'x' | 'y' | 'width' | 'height'>): ReadLine[] {

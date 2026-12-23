@@ -4610,15 +4610,17 @@ It never reports these as cut, so judge them in the step screenshot:
   ellipsis and `no-text-facts` when it does.
 - a cut that draws fewer than two characters of the text, or whose text is in a script the
   reader does not return;
-- any cut whose drawn part the reader does not return exactly;
+- any cut whose drawn part the reader does not return exactly, such as text with German
+  quotes (`„Hausrat“`), whose closing quote it returns as a straight one, or an emoji;
 - a cut in an element where the reader is unsure of any line;
+- a cut that falls exactly on an ellipsis or a run of dots the app wrote itself, such as
+  `Wait… loading your documents` drawn as `Wait…` (`not-a-cut`);
 - text whose own `Text` block React measures at zero size, or any text on a screen whose
   text takes React 1,000 ms or more to measure (`no-text-facts`).
 
-One limit can fail text that is drawn whole: when the app itself wrote an ellipsis that
-falls at the end of a line, and the reader returns none of the lines after it, the text
-looks cut. If the screenshot shows such a text whole, check the part before the ellipsis;
-a part after it fails the same way.
+Text drawn whole can still look cut when something else draws dots right beside it, such as
+a menu button, and the reader misses the end of the text. If the screenshot shows such a
+text whole, check the part the reader returns.
 
 The other causes are fixed words too. The element's place on the screenshot or the
 element itself was not found (`no-scale`, `no-carrier`), more than four elements show the

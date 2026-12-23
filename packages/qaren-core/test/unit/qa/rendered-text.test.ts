@@ -15,6 +15,7 @@ import type { ReadLine } from '../../../dist/qa/text-reader.js';
 import {
   drawnCapture,
   drawnScreenshot,
+  ownDotsReads,
   recordedRead,
   type DrawnCapture,
   type JoinArgs,
@@ -127,6 +128,29 @@ test('an ellipsis that drops one letter is a cut', () => {
     judgeDrawn({ content, literal: content, hostLines: lines, insideLines: lines }),
     { outcome: 'cut', shape: 'ellipsis-end', drawn: 14, of: 15, shown: 14 },
   );
+});
+
+const CUT_WITH_OWN_DOTS = 'Loading… your documents and all open invoices';
+const judgedOwnDots = ({ text, lines }: (typeof ownDotsReads)[number]) =>
+  judgeDrawn({ content: text, literal: text, hostLines: lines, insideLines: lines });
+
+// fails on: a rule that takes the app's own dots for the system's ellipsis when the reader misses an emoji
+// or a short line beside them
+for (const read of ownDotsReads.filter(({ text }) => text !== CUT_WITH_OWN_DOTS))
+  test(`a whole text with its own dots is never a cut: ${JSON.stringify(read.text)}`, () => {
+    assert.deepEqual(judgedOwnDots(read), { outcome: 'unread' });
+  });
+
+// fails on: a rule that lets every text with its own dots pass
+test('a text cut away from its own ellipsis is still a cut', () => {
+  const read = ownDotsReads.find(({ text }) => text === CUT_WITH_OWN_DOTS);
+  assert.deepEqual(judgedOwnDots(read!), {
+    outcome: 'cut',
+    shape: 'ellipsis-end',
+    drawn: 23,
+    of: 39,
+    shown: 25,
+  });
 });
 
 test('a beginning the screen draws in full is whole beside an ellipsis', () => {

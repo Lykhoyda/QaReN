@@ -68,7 +68,7 @@ const CONFIDENT = 0.5;
 const MEASURING_DEADLINE_MS = 1000;
 
 const normal = (text: string): string =>
-  text.normalize('NFC').replaceAll('…', '...').replace(/\s/gu, '');
+  text.normalize('NFC').replaceAll('…', '...').replaceAll('‥', '..').replace(/\s/gu, '');
 const core = (text: string): string => normal(text).replace(/^\.+|\.+$/g, '');
 const letters = (text: string): number => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
 
@@ -270,6 +270,8 @@ export function judgeDrawn(input: {
   const undrawn = content.slice(head, content.length - tail);
   if (
     letters(undrawn) < 1 ||
+    // The dots read stand where the app wrote its own: the reader missed what is beside them, such as an emoji.
+    /^\.{2}|\.{2}$/.test(undrawn) ||
     content.slice(0, head).includes(wanted) ||
     content.slice(content.length - tail).includes(wanted)
   )
