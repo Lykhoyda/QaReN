@@ -17,6 +17,8 @@ import {
   drawnCapture,
   drawnScreenshot,
   recordedRead,
+  underTheDots,
+  withKeyboard,
   type DrawnCapture,
   type JoinArgs,
 } from './drawn-text-captures.ts';
@@ -215,6 +217,42 @@ for (const [what, literal, drawn] of [
     assert.equal(device.crops.length, 1);
     assert.deepEqual(device.decoded, [device.shots[0]], 'the screenshot is decoded once');
     assert.equal(ledger.steps.at(-1)?.screenshot, device.shots[0]);
+  });
+
+// Intent: while the iOS keyboard is open, a cut text above it fails and a whole one keeps its pass.
+// fails on: a check that stops at the second window iOS lists for the keyboard
+test('a literal cut off above the open keyboard fails its check', async () => {
+  const device = app([{ capture: 'narrow', edit: withKeyboard }]);
+  assertCut(await check(POLICY, device), device);
+});
+
+// fails on: a whole text above the keyboard that cannot be tied to its text block, or one early cut read failing it
+test('a text the confirming read shows whole above the open keyboard passes', async () => {
+  const device = app([
+    { capture: 'narrow', edit: withKeyboard },
+    { capture: 'wide', edit: withKeyboard },
+  ]);
+  assertPassed(await check(POLICY, device), { drawnText: 'whole' });
+  assert.equal(typographyReads(device), 1);
+});
+
+// fails on: a menu icon's dots beside a whole text taken for the system's ellipsis above the keyboard
+// A plan cannot quote the recorded text that holds a line break.
+for (const { text, drawn, rect, lines } of underTheDots.filter(({ text }) => !text.includes('\n')))
+  test(`above the open keyboard, beside dots, ${rect.height.toFixed()} high, drawn ${drawn}: ${JSON.stringify(text)}`, async () => {
+    const place = { x: 16, y: 132, width: rect.width, height: rect.height };
+    const edit = (args: JoinArgs) => {
+      withKeyboard(args);
+      const button = args.nodes.find(({ identifier }) => identifier === 'cut-text-ellipsis')!;
+      Object.assign(button, { label: text, rect: place });
+      const own = args.reactHostEvidence.typography!.nodes[46];
+      Object.assign(own, { rect: { ...place }, text: { ...own.text, content: text } });
+    };
+    const device = app([{ capture: 'narrow', edit }], { read: async () => lines });
+    const ledger = await check(text, device);
+    assert.ok(typographyReads(device) > 0, 'the first read was not enough');
+    if (drawn === 'cut') assert.equal(ledger.failure?.subreason, 'text-cut');
+    else assertPassed(ledger, { drawnText: 'unread', drawnCause: 'not-a-cut' });
   });
 
 // R2.5 · fails on: one cut read deciding the check

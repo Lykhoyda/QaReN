@@ -1647,19 +1647,22 @@ export function join(
     if (visibleText[visibleText.length - 1] !== line) visibleText.push(line);
   }
   const textDescendants = new Map<number, number[]>();
-  const windowNodes = nodes.filter((n) => n.type === 'Window');
+  // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
+  // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of
+  // them start where the application does.
+  const windowRects = nodes.filter((n) => n.type === 'Window').map((n) => n.rect);
+  const [firstWindow] = windowRects;
+  const appWindow =
+    windowRects.length === 1 ||
+    [screenRect, ...windowRects].every((r) => r?.x === firstWindow?.x && r?.y === firstWindow?.y)
+      ? firstWindow
+      : undefined;
   nodes.forEach((n, i) => {
     if (n.type) nativeTypes.set(elements[i], n.type);
     if (typeof n.clickable === 'boolean') nativeClicks.set(elements[i], n.clickable);
     if (n.rect) elementFrames.set(elements[i], n.rect);
-    // Ordinary iOS reads list the window as a childless sibling of the app's elements, off their parent path.
     const ownWindowIndex = nativeWindowIndex(nodes, i);
-    const windowRect =
-      ownWindowIndex !== undefined
-        ? nodes[ownWindowIndex].rect
-        : windowNodes.length === 1
-          ? windowNodes[0].rect
-          : undefined;
+    const windowRect = ownWindowIndex !== undefined ? nodes[ownWindowIndex].rect : appWindow;
     if (windowRect) elementWindowOrigins.set(elements[i], { x: windowRect.x, y: windowRect.y });
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
     const ancestors: Element[] = [];

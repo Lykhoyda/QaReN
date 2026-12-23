@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   countedLines,
   cutWords,
+  hostReads,
   judgeDrawn,
   literalCarriers,
   paddedRect,
@@ -18,6 +19,7 @@ import {
   ownDotsReads,
   recordedRead,
   underTheDots,
+  withKeyboard,
   type DrawnCapture,
   type JoinArgs,
 } from './drawn-text-captures.ts';
@@ -90,6 +92,33 @@ test('a button without a testID is tied to its text block through the only windo
       { host: 46, content: POLICY, rect: { x: 16, y: 132, width: 160, height: 24 } },
     ]);
   }
+});
+
+// Intent: while the iOS keyboard is open, a cut text above it still fails its check.
+// fails on: a window origin known only while iOS lists one window
+test('a text above the open keyboard is tied to its text block', () => {
+  assert.deepEqual(hostsOf(drawnCapture('narrow', withKeyboard), POLICY), [
+    { host: 46, content: POLICY, rect: { x: 16, y: 132, width: 160, height: 24 } },
+  ]);
+});
+
+// fails on: a rule that takes the frame iOS reports for the keyboard as all it draws
+test('a text the drawn keyboard touches is covered', () => {
+  // The keyboard is drawn from y 566 and reported from y 583.
+  const readsAt = (y: number) => {
+    const screen = drawnCapture('narrow', (args) => {
+      withKeyboard(args);
+      args.nodes.find(({ identifier }) => identifier === 'cut-text-ellipsis')!.rect!.y = y;
+      args.reactHostEvidence.typography!.nodes[46].rect!.y = y;
+    });
+    const carrier = literalCarriers(screen, POLICY).find(
+      ({ testID }) => testID === 'cut-text-ellipsis',
+    )!;
+    return hostReads(screen, carrier, textHosts(screen, carrier, POLICY)[0]);
+  };
+  const above = { x: 16, y: 542, width: 160, height: 24 };
+  assert.deepEqual(readsAt(542), { whole: above, inside: above });
+  assert.deepEqual(readsAt(543), { unread: 'covered' });
 });
 
 // R2.6 · fails on: a text block accepted without asking whether it holds the literal
@@ -222,6 +251,21 @@ const unusable: [string, (args: JoinArgs) => void][] = [
     'the host list is cut short',
     (args) => {
       args.reactHostEvidence.complete = false;
+    },
+  ],
+  // fails on: any one of several windows taken for the app's
+  [
+    "one of the keyboard's windows starts elsewhere",
+    (args) => {
+      withKeyboard(args);
+      args.nodes.findLast(({ type }) => type === 'Window')!.rect!.y = 10;
+    },
+  ],
+  [
+    "the app does not start where the keyboard's windows do",
+    (args) => {
+      withKeyboard(args);
+      args.nodes[0].rect!.x = 10;
     },
   ],
 ];

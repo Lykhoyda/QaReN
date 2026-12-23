@@ -229,7 +229,14 @@ export function hostReads(
     (viewport && !within(host.rect, viewport))
   )
     return { unread: 'partly-off-screen' };
-  if (screen.keyboardFrame && intersection(inside, screen.keyboardFrame))
+  const keyboard = screen.keyboardFrame;
+  const drawnTop = screen.keyboardDrawnTop ?? keyboard?.y;
+  // iOS draws the keyboard from above the frame it reports to below it, down to the screen's edge.
+  if (
+    keyboard &&
+    drawnTop !== undefined &&
+    intersection(inside, { ...keyboard, y: drawnTop, height: bounds.y + bounds.height - drawnTop })
+  )
     return { unread: 'covered' };
   return { whole: host.rect, inside };
 }

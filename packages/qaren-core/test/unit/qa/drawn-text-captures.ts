@@ -44,6 +44,47 @@ export function drawnCapture(name: DrawnCapture, edit?: (args: JoinArgs) => void
   );
 }
 
+// What iOS lists while its keyboard is open, recorded on an iPhone 17 simulator: the keyboard's window and the one it
+// docks in, and not the app's own.
+const KEYBOARD_ROWS: NativeNode[] = JSON.parse(
+  readFileSync(new URL('../../fixtures/keyboard-cover/ios-profile.json', import.meta.url), 'utf8'),
+)
+  .wait.slice(1, 45)
+  .map(
+    ([parentIndex, type, identifier, label, [x, y, width, height], hittable]: [
+      number,
+      string,
+      string | null,
+      string | null,
+      [number, number, number, number],
+      boolean,
+    ]) => ({
+      parentIndex,
+      type,
+      ...(identifier ? { identifier } : {}),
+      ...(label ? { label } : {}),
+      rect: { x, y, width, height },
+      hittable,
+    }),
+  );
+
+// The device's read with that keyboard open, drawn from y 566 and reported from y 583.
+export function withKeyboard({ nodes }: JoinArgs): void {
+  const [application, window, ...rest] = nodes.splice(0);
+  if (window.type !== 'Window' || rest.some(({ parentIndex }) => parentIndex === 1))
+    throw new Error('the recording lists its window second, without children');
+  const moved = KEYBOARD_ROWS.length - 1;
+  nodes.push(
+    application,
+    ...structuredClone(KEYBOARD_ROWS),
+    ...rest.map((node) => ({
+      ...node,
+      parentIndex: node.parentIndex! > 1 ? node.parentIndex! + moved : node.parentIndex,
+    })),
+  );
+  nodes.forEach((node, index) => Object.assign(node, { index, ref: `@e${index}` }));
+}
+
 export const drawnScreenshot = (name: DrawnCapture): Uint8Array => file(`${name}.png`);
 
 interface RecordedLine {
