@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
@@ -7,7 +9,7 @@ import { parsePlan } from '../../../dist/qa/plan.js';
 import { INPUT_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
-import { walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
 
 // Intent: when the on-screen keyboard is why a Wait or a literal check missed its target, the failure
 // and its next step say so, on iOS as on Android, also when the screen's text is withheld or a login
@@ -123,8 +125,9 @@ const inserted = (rows: Row[], at: number, added: Row[]): Row[] => {
   return [...kept.slice(0, at), ...added, ...kept.slice(at)];
 };
 
-function android(): Screen {
-  const nodes = FORM.nodes.map(
+function android(keyboardVisible = true): Screen {
+  const recorded = FORM.nodes.filter(({ type }) => keyboardVisible || type !== 'Keyboard');
+  const nodes = recorded.map(
     ({ presence: _, rect, ...node }): NativeNode => ({
       ...node,
       ref: `@e${node.index}`,
@@ -132,26 +135,25 @@ function android(): Screen {
       hittable: node.enabled && node.visibleToUser && node.type !== 'Keyboard',
     }),
   );
-  const seen = FORM.nodes.map((node) => node.presence);
+  const seen = recorded.map((node) => node.presence);
   const presence: NativePresence = {
     source: 'android-a11y-live',
     pointScale: FORM.pointScale,
     nodes: seen,
   };
-  return screenOf(nodes, [], presence, true);
+  return screenOf(nodes, [], presence, keyboardVisible);
 }
 
+const text = (reason: Parameters<typeof renderReason>[0]) => renderReason(reason, (s) => s);
+
 // The device keeps showing one screen, and no line here may send it anything.
-async function walked(
-  line: string,
+function device(
   shown: { wait: Screen; full: Screen },
   extra: Partial<WalkerDeps> = {},
-  privacy?: ObservedPrivacy,
-) {
+): WalkerDeps {
   let clock = 0;
-  const text = (reason: Parameters<typeof renderReason>[0]) => renderReason(reason, (s) => s);
   const never = (action: string) => async () => assert.fail(`${action} was sent`);
-  const deps: WalkerDeps = {
+  return {
     platform: 'ios',
     captureScreen: async (options) => (options?.platformPresence ? shown.full : shown.wait),
     press: never('press'),
@@ -168,9 +170,17 @@ async function walked(
     row() {},
     ...extra,
   };
+}
+
+async function walked(
+  line: string,
+  shown: { wait: Screen; full: Screen },
+  extra: Partial<WalkerDeps> = {},
+  privacy?: ObservedPrivacy,
+) {
   const { block, failure, rows } = await walkBlock(
     parsePlan(`${line}\n`).blocks![0],
-    deps,
+    device(shown, extra),
     0,
     [],
     privacy,
@@ -186,14 +196,17 @@ async function walked(
 
 type Walked = Awaited<ReturnType<typeof walked>>;
 
-function namesTheKeyboard(result: Walked, what: 'text' | 'element') {
+function namesTheKeyboard(result: Walked, what: 'text' | 'element', field = false) {
   const { outcome, subreason, next } = result;
   assert.deepEqual(
     { outcome, subreason, next },
     {
       outcome: 'fail',
       subreason: 'keyboard-covered',
-      next: `The keyboard covers this ${what}. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.`,
+      // A covered field cannot be waited on instead.
+      next: field
+        ? `The keyboard covers this ${what}. Dismiss the keyboard with an in-app control first, or wait on text above the keyboard.`
+        : `The keyboard covers this ${what}. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.`,
     },
     result.seen,
   );
@@ -233,6 +246,24 @@ test('iOS names the keyboard over a row of a list', async () => {
   namesTheKeyboard(await walked('✓ "Ready for the demo"', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "Ready for the demo" to appear', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "profile-note-0" to appear', shown), 'element');
+});
+
+test('iOS does not advise waiting on the field when that field is what the keyboard covers', async () => {
+  // The notes field was recorded above the keyboard, with no label.
+  const shown = profileWith((rows) =>
+    moved(rows, 110, 'profile-notes-input').map(
+      ([parent, type, testID, label, ...row]): Row => [
+        parent,
+        type,
+        testID,
+        testID === 'profile-notes-input' ? 'New note' : label,
+        ...row,
+      ],
+    ),
+  );
+  const byID = await walked('1. Wait for "profile-notes-input" to appear', shown);
+  namesTheKeyboard(byID, 'element', true);
+  namesTheKeyboard(await walked('1. Wait for "New note" to appear', shown), 'text', true);
 });
 
 test('iOS names the keyboard over a note in the strip it draws above the frame iOS reports', async () => {
@@ -280,25 +311,25 @@ test('iOS names the keyboard over a button at the bottom edge of the screen', as
   namesTheKeyboard(await walked('1. Wait for "Quick add" to appear', shown), 'text');
 });
 
+const withoutTestID = (rows: Row[]) =>
+  rows.map(
+    ([parent, type, testID, ...row]): Row => [
+      parent,
+      type,
+      testID === 'quick-add-fab' ? null : testID,
+      ...row,
+    ],
+  );
+
 test('iOS names the keyboard over a button that has no testID', async () => {
   // React's entry for it can then be matched only by label, which the bare view around it repeats.
-  const shown = profileWith((rows) =>
-    rows.map(
-      ([parent, type, testID, ...row]): Row => [
-        parent,
-        type,
-        testID === 'quick-add-fab' ? null : testID,
-        ...row,
-      ],
-    ),
-  );
+  const shown = profileWith(withoutTestID);
   namesTheKeyboard(await walked('✓ "Quick add"', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "Quick add" to appear', shown), 'text');
 });
 
 // The same screen once the keyboard has closed.
-const closed = (read: 'wait' | 'full'): Screen => {
-  const rows = PROFILE[read];
+const closed = (read: 'wait' | 'full', rows: Row[]): Screen => {
   const windowOf = (i: number): number =>
     rows[i][1] === 'Window' || rows[i][0] === null ? i : windowOf(rows[i][0]!);
   const windows = [
@@ -314,13 +345,77 @@ const closed = (read: 'wait' | 'full'): Screen => {
     false,
   );
 };
-const keyboardClosed = { wait: closed('wait'), full: closed('full') };
+const closedWith = (change: (rows: Row[]) => Row[]) => ({
+  wait: closed('wait', change(PROFILE.wait)),
+  full: closed('full', change(PROFILE.full)),
+});
+const keyboardClosed = closedWith((rows) => rows);
 
 test('iOS still passes on those targets once the keyboard is gone', async () => {
   for (const [line] of covered) {
     const { outcome, seen } = await walked(line, keyboardClosed);
     assert.equal(outcome, 'pass', `${line}: ${seen}`);
   }
+});
+
+// Runs a one-line plan where nothing covers its target, which saves it, then replays it on `shown`.
+async function replayed(
+  line: string,
+  clear: { wait: Screen; full: Screen },
+  shown: { wait: Screen; full: Screen },
+  extra: Partial<WalkerDeps> = {},
+  source: 'replayed' | 'patched' = 'replayed',
+): Promise<Walked> {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'keyboard-cover-'));
+  try {
+    const { platform = 'ios' } = extra;
+    const run = (screens: { wait: Screen; full: Screen }, more: Partial<WalkerDeps>) =>
+      runPlan(parsePlan(`### Saved\n${line}\n`).blocks!, device(screens, more), [], {
+        appRoot,
+        platform,
+        appId: 'com.example.app',
+      });
+    const first = await run(clear, { platform });
+    assert.deepEqual(first.blocksWritten, ['saved'], text(first.failure?.seen ?? ''));
+    const { blocks, failure, steps } = await run(shown, extra);
+    assert.deepEqual(
+      blocks.map((block) => block.source),
+      [source],
+    );
+    return {
+      outcome: blocks[0].outcome,
+      subreason: failure?.subreason,
+      next: failure?.suggestion,
+      seen: text(failure?.seen ?? ''),
+      row: text(steps?.at(-1)?.reason ?? ''),
+    };
+  } finally {
+    rmSync(appRoot, { recursive: true });
+  }
+}
+
+// The replay of a Wait looks for the testID the first run saved, also when the line quotes the label.
+for (const [line, what] of [
+  ['1. Wait for "tab-tasks" to appear', 'element'],
+  ['1. Wait for "Quick add" to appear', 'element'],
+  ['✓ "Quick add"', 'text'],
+] as const) {
+  test(`iOS names the keyboard over the target of a saved plan: ${line}`, async () => {
+    namesTheKeyboard(await replayed(line, keyboardClosed, profile), what);
+    const privacy = new ObservedPrivacy();
+    // 'secret' in the value would make the mask take "screen" out of the reason.
+    privacy.classifyInputs(['hunter2-Blue']);
+    const withheld = await replayed(line, keyboardClosed, profile, { privacy });
+    assert.ok(withheld.seen.includes(INPUT_SCREEN_TEXT_WITHHELD), withheld.seen);
+    namesTheKeyboard(withheld, what);
+  });
+}
+
+test('iOS names the keyboard over a saved target that has no testID', async () => {
+  // Covered words do not count as a match for the saved label, so the replay gives way to a fresh walk of the line.
+  const line = '1. Wait for "Quick add" to appear';
+  const shown = profileWith(withoutTestID);
+  namesTheKeyboard(await replayed(line, closedWith(withoutTestID), shown, {}, 'patched'), 'text');
 });
 
 // Another window of the app with a button over the tab. The short reading lists the top window first, the full one last.
@@ -454,27 +549,29 @@ const form = { wait: android(), full: android() };
 const FIELD = '1. Wait for "qa-kb-input-6" to appear';
 
 test('the keyboard is named also when what a later line looks for is on the screen', async () => {
-  const later: [Promise<Walked>, 'text' | 'element'][] = [
+  const later: [Promise<Walked>, 'text' | 'element', field?: boolean][] = [
     [walked('1. Wait for "tab-tasks" to appear\n✓ "1 note"', profile), 'element'],
     [walked('✓ "Tasks, tab, 3 of 4"\n✓ "1 note"', profile), 'text'],
-    [walked(`${FIELD}\n2. Tap "qa-kb-input-1"`, form, { platform: 'android' }), 'element'],
+    [walked(`${FIELD}\n2. Tap "qa-kb-input-1"`, form, { platform: 'android' }), 'element', true],
   ];
-  for (const [result, what] of later) {
+  for (const [result, what, field] of later) {
     const read = await result;
-    namesTheKeyboard(read, what);
+    namesTheKeyboard(read, what, field);
     // Nothing was in front to dismiss.
     assert.doesNotMatch(read.seen, /an app screen is in front/);
   }
 });
 
-test('Android names the keyboard over a field a Wait names by its testID', async () => {
-  namesTheKeyboard(await walked(FIELD, form, { platform: 'android' }), 'element');
+test('Android names the keyboard over a field a Wait names by its testID, also from a saved plan', async () => {
+  namesTheKeyboard(await walked(FIELD, form, { platform: 'android' }), 'element', true);
+  const clear = { wait: android(false), full: android(false) };
+  namesTheKeyboard(await replayed(FIELD, clear, form, { platform: 'android' }), 'element', true);
 });
 
 test('Android names the keyboard when the configured login block could not be loaded', async () => {
   const login = { marker: { id: 'qa-kb-input-1' } };
   const result = await walked(FIELD, form, { platform: 'android', login });
-  namesTheKeyboard(result, 'element');
+  namesTheKeyboard(result, 'element', true);
   assert.match(result.seen, /the login block did not pass/);
 });
 

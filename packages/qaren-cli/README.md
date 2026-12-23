@@ -4323,20 +4323,23 @@ see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
 A failed quoted Wait or literal check reports `keyboard-covered` when its last
 admitted observation shows the target in one place and the on-screen keyboard is
 the sole reason it did not count, on Android and iOS. The target is the quoted
-text or, for a Wait, the quoted testID. A control and the one text it shows count
-as one place, as do the bare views iOS gives the same label. For a Wait the
-keyboard includes the strip iOS draws above the frame XCUI reports. The failure
-adds “the on-screen keyboard covers this text”, or “this element” when only a
-testID names the target. It does so also when screen text is withheld, when a
-later line's target is on the same screen, and when the configured login block
-could not be loaded. A control on the screen that would dismiss an interruption
-and that a later line taps keeps its own advice instead. The next action is “The
-keyboard covers this text. Wait on the field or on text above the keyboard, or
-dismiss the keyboard with an in-app control first.” The verdict stays a failure,
-and the read follows its existing timing, recovery and replay. A failure that
-names the keyboard leaves out the near-miss explanation above. When privacy masks
-the labels an Android literal check could have matched, the receipt names that
-rule separately from the visibility reason.
+text or, for a Wait, the quoted testID or the one a saved block stored for it. A
+control and the one text it shows count as one place, as do the bare views iOS
+gives the same label. For a Wait the keyboard includes the strip iOS draws above
+the frame XCUI reports. The failure adds “the on-screen keyboard covers this
+text”, or “this element” when only a testID names the target. It does so also
+when screen text is withheld, when a later line's target is on the same screen,
+and when the configured login block could not be loaded. A control on the screen
+that would dismiss an interruption and that a later line taps keeps its own
+advice instead. The next action is “The keyboard covers this text. Wait on the
+field or on text above the keyboard, or dismiss the keyboard with an in-app
+control first.” When the covered target is itself a field, it does not advise
+waiting on the field: “The keyboard covers this element. Dismiss the keyboard
+with an in-app control first, or wait on text above the keyboard.” The verdict
+stays a failure, and the read follows its existing timing, recovery and replay.
+A failure that names the keyboard leaves out the near-miss explanation above.
+When privacy masks the labels an Android literal check could have matched, the
+receipt names that rule separately from the visibility reason.
 
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,

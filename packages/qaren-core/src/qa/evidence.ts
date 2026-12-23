@@ -54,7 +54,8 @@ export function literalEvidence(
 }
 
 // What the shown keyboard alone hides from a finished miss: the target's text, or the element its testID names.
-export type KeyboardMiss = 'text' | 'element';
+// `field`: that place is an input, so waiting on the field is no way out.
+export type KeyboardMiss = { covers: 'text' | 'element'; field: boolean };
 
 // Used only to explain a miss the caller has proved on this screen. This never contributes evidence to a decision.
 // `named`: the elements the quoted target names by testID; a literal check has none.
@@ -129,8 +130,9 @@ export function soleKeyboardMiss(
   const lines = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
   const shown = carriers.filter(contributesLiteralText).length;
   if (lines.filter(hit).length !== shown) return undefined;
-  if (!carriers.length) return 'element';
-  return shown ? 'text' : undefined;
+  const field = occurrence.some((element) => element.kind === 'input');
+  if (!carriers.length) return { covers: 'element', field };
+  return shown ? { covers: 'text', field } : undefined;
 }
 
 type Frame = NonNullable<ReturnType<typeof elementFrame>>;

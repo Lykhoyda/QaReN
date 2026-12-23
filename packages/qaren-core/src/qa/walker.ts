@@ -3669,11 +3669,15 @@ async function walkBlockScoped(
             )
           : part,
       );
-      reason = [...unhinted, `; the on-screen keyboard covers this ${keyboardMiss}`];
+      reason = [...unhinted, `; the on-screen keyboard covers this ${keyboardMiss.covers}`];
       lastScreen = {
         ...lastScreen,
         subreason: 'keyboard-covered',
-        suggestion: `The keyboard covers this ${keyboardMiss}. Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.`,
+        suggestion: `The keyboard covers this ${keyboardMiss.covers}. ${
+          keyboardMiss.field
+            ? 'Dismiss the keyboard with an in-app control first, or wait on text above the keyboard.'
+            : 'Wait on the field or on text above the keyboard, or dismiss the keyboard with an in-app control first.'
+        }`,
       };
     }
     const withheld = privacy.textWithheld(last);
@@ -4817,7 +4821,6 @@ async function walkBlockScoped(
       const hits = captured.get(read)?.overlayHits;
       if (
         target.quoted === undefined ||
-        target.exact === 'id' ||
         targetEvidence(target, read, hits) !== 'fail' ||
         presenceMiss(target, read, hits)?.duplicateId
       )
