@@ -158,9 +158,19 @@ export const RECORDED = {
   'a button over its middle': [...text(WHOLE_LINE), [0, 'Button', 'cover-button', 'Add', MIDDLE]],
 } satisfies Record<string, Listed[]>;
 
-// React's view: [depth, host type, testID, frame, pointerEvents], each listed under its parent in the order React Native
-// draws them, so a later one lies over an earlier one beside it.
-type Host = readonly [number, string, string | null, Frame, ('none' | 'box-none')?];
+// React's view: [depth, host type, testID, frame, pointerEvents, zIndex, place], each listed under its parent in the
+// order React Native draws them, so a later one lies over an earlier one beside it unless its zIndex or place says
+// otherwise. A null frame is one React did not measure.
+type Place = 'static' | 'own layer';
+type Host = readonly [
+  number,
+  string,
+  string | null,
+  Frame | null,
+  ('none' | 'box-none')?,
+  (number | 'unread')?,
+  Place?,
+];
 
 const LINE_BOX: Frame = [26.67, 540.33, 349, 17];
 const besideAnIcon = (...own: Host[]): Host[] => [
@@ -205,11 +215,14 @@ const NOTE_HOSTS: Record<keyof typeof RECORDED, Host[]> = {
 };
 
 const FULL: Frame = [0, 0, 402, 874];
-const NEXT_BUTTON: Frame = [181.33, 586.33, 40, 17];
+const CARD: Frame = [8, 485, 386, 90];
+const EARLIER_BUTTON: Frame = [181.33, 430, 40, 17];
+const BACKDROP_TEXT: Frame = [120, 536, 162, 24];
 // What a backdrop holds over the note: a text, listed by iOS too, or a padded wrapper that only React lists.
 const BACKDROPS = {
   empty: [],
-  'holding a text': [[3, 'RCTText', null, [120, 536, 162, 24]]],
+  unmeasured: [],
+  'holding a text': [[3, 'RCTText', null, BACKDROP_TEXT]],
   'holding a padded wrapper': [[3, 'RCTView', null, [16, 500, 370, 66]]],
 } satisfies Record<string, Host[]>;
 
@@ -230,8 +243,8 @@ export interface NoteScreen {
   // A field of the note's row with a 1 pt border, by React's frame: iOS reports it inside the border, as it does the
   // screen's own field.
   borderedField?: Frame;
-  // The next row's button, behind the keyboard, with the testID and label of the note's own.
-  nextButton?: boolean;
+  // An earlier row's button, with the testID of the note's own and another label.
+  earlierButton?: boolean;
   // A button inside a native control of the note's row, of which React lists only the control.
   nativeButton?: Frame;
   // An untagged bar the app draws over the note where iOS, which lists the views of a list by position, lists it first.
@@ -242,6 +255,19 @@ export interface NoteScreen {
   under?: readonly [string, string | null, Frame];
   // The view, by testID, that keeps touches from all it holds.
   boxOnly?: 'app-root' | 'profile-note-0';
+  // A list the app draws with a zIndex, in a view that stands before the note: that view's type and zIndex.
+  raised?: {
+    frame: Frame;
+    zIndex: number | 'unread';
+    holder: readonly [string, number?, Place?];
+  };
+  // A view over the whole screen that React lists before it: an app modal, or a view of a second React root.
+  front?: 'modal' | 'root';
+  // How the note lets touches through, and the zIndex it has in the plain card around it.
+  notePassesTouches?: 'none';
+  noteZIndex?: number;
+  // The note's position, which React Native draws under every view that has another one.
+  notePosition?: 'static';
   // A button the app floats over the note's list, captured right after it: this list hides its indicators.
   floating?: Frame;
   // Views the app docks to the keyboard, captured in the window that holds the keyboard's input view.
@@ -271,12 +297,17 @@ export async function noteScreen(
     over = [],
     inRow = [],
     borderedField,
-    nextButton,
+    earlierButton,
     nativeButton,
     earlyBar,
     barPassesTouches,
     under,
     boxOnly,
+    raised,
+    front,
+    notePassesTouches,
+    noteZIndex,
+    notePosition,
     floating,
     docked = [],
     alertButton,
@@ -339,18 +370,55 @@ export async function noteScreen(
   // React's hosts on that screen, less those of no use here. Views of the keyboard's window and of an alert are not the
   // app's, so React knows none of them.
   const hosts = (): Host[] => {
-    const at = rowList ? 6 : unlisted ? 4 : 5;
+    const beside = rowList ? 6 : unlisted ? 4 : 5;
+    const at = noteZIndex === undefined ? beside : beside + 1;
     return [
+      ...(front === 'root' ? [[0, 'RCTView', null, FULL] as const] : []),
       [0, 'RCTView', null, FULL, 'box-none'],
       [1, 'RCTView', 'app-root', FULL],
       [2, 'RCTView', null, FULL],
+      ...(front === 'modal'
+        ? ([
+            [3, 'RCTModalHostView', null, FULL],
+            [4, 'RCTView', null, FULL],
+          ] as Host[])
+        : []),
       [3, 'RNSScreen', null, [0, 0, 402, 791], 'box-none'],
       [4, 'RCTScrollView', null, [0, listTop, 402, listHeight]],
       ...(rowList ? [[5, 'RCTScrollView', null, [0, noteY, 402, 38]] as const] : []),
+      ...(earlierButton ? [[at, 'RCTView', 'own-button', EARLIER_BUTTON] as const] : []),
       ...(under ? [[at, 'RCTView', under[1], under[2]] as const] : []),
-      [at, 'RCTView', 'profile-note-0', moved([16, 529.67, 370, 38])],
+      ...(raised
+        ? ([
+            [
+              beside,
+              raised.holder[0],
+              null,
+              [16, 489.67, 370, 33],
+              undefined,
+              raised.holder[1],
+              raised.holder[2],
+            ],
+            [beside + 1, 'RCTView', 'raised', raised.frame, undefined, raised.zIndex],
+          ] as Host[])
+        : []),
+      ...(noteZIndex === undefined ? [] : [[beside, 'RCTView', 'card', CARD] as const]),
+      [
+        at,
+        'RCTView',
+        'profile-note-0',
+        moved([16, 529.67, 370, 38]),
+        notePassesTouches,
+        noteZIndex,
+        notePosition,
+      ],
       ...NOTE_HOSTS[state].map(
-        ([depth, type, testID, frame]): Host => [at + 1 + depth, type, testID, moved(frame)],
+        ([depth, type, testID, frame]): Host => [
+          at + 1 + depth,
+          type,
+          testID,
+          frame && moved(frame),
+        ],
       ),
       ...inRow.map((frame, n): Host => [at + 1, 'RCTView', `in-row-${n}`, frame]),
       ...(borderedField
@@ -359,21 +427,31 @@ export async function noteScreen(
       ...(nativeButton
         ? [[at + 1, 'RNCSegmentedControl', null, moved([26, 535, 350, 28])] as const]
         : []),
-      ...(nextButton ? [[at, 'RCTView', 'own-button', NEXT_BUTTON] as const] : []),
       ...(earlyBar && barPassesTouches !== 'in a layer'
         ? [[at, 'RCTView', null, earlyBar, barPassesTouches] as const]
         : []),
       ...(floating ? [[4, 'RCTView', 'floating', floating] as const] : []),
-      ...over.map((frame, n): Host => {
-        return [4, 'RCTView', `over-${n}`, frame, barPassesTouches === 'none' ? 'none' : undefined];
-      }),
+      ...(barPassesTouches === 'in a layer'
+        ? []
+        : over.map((frame, n): Host => {
+            const own = barPassesTouches === 'none' ? 'none' : undefined;
+            return [4, 'RCTView', `over-${n}`, frame, own];
+          })),
       // The two full-screen layers drawn after the screen let touches through.
       [2, 'RCTView', null, FULL, 'none'],
       ...(earlyBar && barPassesTouches === 'in a layer'
         ? [[3, 'RCTView', null, earlyBar] as const]
         : []),
+      ...(barPassesTouches === 'in a layer'
+        ? over.map((frame, n): Host => [3, 'RCTView', `over-${n}`, frame])
+        : []),
       [2, 'RCTView', null, FULL, 'box-none'],
-      ...(backdrop ? [[2, 'RCTView', null, FULL] as const, ...BACKDROPS[backdrop]] : []),
+      ...(backdrop
+        ? [
+            [2, 'RCTView', null, backdrop === 'unmeasured' ? null : FULL] as const,
+            ...BACKDROPS[backdrop],
+          ]
+        : []),
     ];
   };
   const hostEvidence = () => {
@@ -386,7 +464,7 @@ export async function noteScreen(
     });
     return {
       complete: true,
-      hosts: listed.map(([, , testID, , pointerEvents], order) => ({
+      hosts: listed.map(([, , testID, , pointerEvents, zIndex, place], order) => ({
         role: null,
         roleSource: 'none',
         capabilities: {},
@@ -396,19 +474,24 @@ export async function noteScreen(
           : pointerEvents
             ? { pointerEvents }
             : {}),
-        order,
+        ...(typeof zIndex === 'number' ? { zIndex } : {}),
+        ...(place === 'static' ? { positionStatic: true } : {}),
+        ...(place === 'own layer' ? { ownLayer: true } : {}),
+        ...(zIndex === 'unread' ? {} : { order }),
       })),
       typography: {
         version: 1,
         complete: true,
         durationMs: 1,
         coordinateSpace: 'window-points',
-        nodes: listed.map(([, hostType, , [x, y, width, height]], hostIndex) => ({
+        nodes: listed.map(([, hostType, , frame], hostIndex) => ({
           hostIndex,
           parentHostIndex: parents[hostIndex],
           rootIndex: 0,
           hostType,
-          rect: { x, y, width, height },
+          ...(frame
+            ? { rect: { x: frame[0], y: frame[1], width: frame[2], height: frame[3] } }
+            : {}),
           text: { kind: hostType === 'RCTText' ? 'unsupported' : 'none' },
         })),
       },
@@ -437,6 +520,9 @@ export async function noteScreen(
       add(parent, 'ScrollView', [0, noteY, 402, 38]);
       parent = nodes.length - 1;
     }
+    if (i === note && raised) add(parent, 'Other', raised.frame, 'raised');
+    if (i === note && noteZIndex !== undefined) add(parent, 'Other', CARD, 'card');
+    if (i === note && earlierButton) add(parent, 'Button', EARLIER_BUTTON, 'own-button', 'Edit');
     if (i === note && under) add(parent, under[0], under[2], under[1]);
     if (i === note && earlyBar) add(parent, 'Other', earlyBar);
     placed.set(i, nodes.length);
@@ -455,7 +541,6 @@ export async function noteScreen(
       }
       if (nativeButton) add(parent, 'Button', nativeButton, null, 'Week');
       addState(parent!);
-      if (nextButton) add(parent, 'Button', NEXT_BUTTON, 'own-button', 'Share');
       if (rowList) {
         add(parent, 'Other', [369, noteY, 30, 38], null, 'Vertical scroll bar, 1 page');
         add(parent, 'Other', [0, noteY + 5, 402, 30], null, 'Horizontal scroll bar, 1 page');
@@ -466,11 +551,12 @@ export async function noteScreen(
       docked.forEach((frame, n) => add(placed.get(windowOf(i))!, 'Other', frame, `docked-${n}`));
   });
   over.forEach((frame, n) => add(placed.get(app)!, 'Other', frame, `over-${n}`));
+  if (front) add(placed.get(app)!, 'Other', FULL);
   if (backdrop) {
     // iOS labels a view that holds a text with it.
     const label = backdrop === 'holding a text' ? 'Saving' : null;
     add(placed.get(app)!, 'Other', FULL, null, label);
-    if (label) add(nodes.length - 1, 'StaticText', BACKDROPS['holding a text'][0][3], null, label);
+    if (label) add(nodes.length - 1, 'StaticText', BACKDROP_TEXT, null, label);
   }
   return captureScreen({
     everyView,

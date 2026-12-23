@@ -31,6 +31,9 @@ const wait = (quoted: string, shape?: NoteScreen) => check(`Wait for "${quoted}"
 const field = (testID: string, shape?: NoteScreen) =>
   check(`Expect field "${testID}" on screen`, shape);
 
+// A list of suggestions under the screen's field, over the note's centre.
+const SUGGESTIONS = [16, 522.67, 300, 40] as const;
+
 const shown: [string, NoteScreen][] = [
   ['in its list', {}],
   ['on a screen without a list', { unlisted: true }],
@@ -46,6 +49,23 @@ const shown: [string, NoteScreen][] = [
   [
     'with a picture of its own that it keeps touches from',
     { state: 'a picture of its own', boxOnly: 'profile-note-0' },
+  ],
+  ['that lets touches through itself', { notePassesTouches: 'none' }],
+  [
+    'under a whole-screen view inside a layer that lets touches through',
+    { over: [[0, 0, 402, 874]], barPassesTouches: 'in a layer' },
+  ],
+  [
+    'over a view whose zIndex holds only inside a view with one of its own',
+    { raised: { frame: SUGGESTIONS, zIndex: 10, holder: ['RCTView', 0] } },
+  ],
+  [
+    'over a view whose zIndex holds only inside a view React says is a layer',
+    { raised: { frame: SUGGESTIONS, zIndex: 10, holder: ['RCTView', undefined, 'own layer'] } },
+  ],
+  [
+    'over a view whose zIndex holds only inside a native one',
+    { raised: { frame: SUGGESTIONS, zIndex: 10, holder: ['RCTScrollView'] } },
   ],
 ];
 for (const [where, shape] of shown)
@@ -90,8 +110,9 @@ test('a Wait passes on what stands in the middle of the note, the views under it
   }
 });
 
-test("a Wait passes on a button's label though the next row's, of the same testID, is behind the keyboard", async () => {
-  const { verdict, seen } = await wait('Share', { state: 'a button of its own', nextButton: true });
+test("a Wait passes on the label of a row's button though an earlier row's has the same testID", async () => {
+  const shape: NoteScreen = { state: 'a button of its own', earlierButton: true };
+  const { verdict, seen } = await wait('Share', shape);
   assert.equal(verdict, 'PASS', seen);
 });
 
@@ -207,11 +228,36 @@ const hidden: [string, NoteScreen][] = [
   ['behind an unnamed bar as large as its text', { earlyBar: [26.33, 540, 349, 17] }],
   ['behind a toolbar docked to the keyboard', { docked: [[0, 536, 402, 30]] }],
   ['behind a backdrop over the whole screen', { backdrop: 'empty' }],
+  ['behind such a backdrop that React did not measure', { backdrop: 'unmeasured' }],
   ['behind a backdrop with a text of its own over the note', { backdrop: 'holding a text' }],
   [
     'behind a backdrop with a padded wrapper over the note',
     { backdrop: 'holding a padded wrapper' },
   ],
+  // React Native draws these over the note, though the plain view that holds them stands before it.
+  [
+    'behind suggestions with a zIndex',
+    { raised: { frame: SUGGESTIONS, zIndex: 10, holder: ['RCTView'] } },
+  ],
+  [
+    'behind suggestions with a zIndex that hold the note whole',
+    { raised: { frame: [16, 522.67, 370, 60], zIndex: 10, holder: ['RCTView'] } },
+  ],
+  [
+    'behind suggestions whose zIndex the capture could not read',
+    { raised: { frame: SUGGESTIONS, zIndex: 'unread', holder: ['RCTView'] } },
+  ],
+  [
+    'behind suggestions with a zIndex, though a static view with one holds them',
+    { raised: { frame: SUGGESTIONS, zIndex: 10, holder: ['RCTView', 0, 'static'] } },
+  ],
+  [
+    'with the position static, behind a button that stands before it',
+    { notePosition: 'static', under: ['Button', 'row-like', [180, 536, 42, 26]] },
+  ],
+  ['behind an app modal that stands before the screen', { front: 'modal' }],
+  ['behind a view of a second React root', { front: 'root' }],
+  ['with a zIndex that puts it behind its own card', { noteZIndex: -1 }],
   ['where React does not tell a backdrop from its see-through layers', { noReact: true }],
   ['above a keyboard whose drawn top the capture lacks', { bareKeyboard: true }],
 ];

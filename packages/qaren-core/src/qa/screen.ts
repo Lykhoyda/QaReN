@@ -476,6 +476,10 @@ export interface ReactHostObservation {
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
   zIndex?: number;
+  // React Native draws a static view under its siblings and ignores its zIndex.
+  positionStatic?: true;
+  // Opacity below 1 or collapsable false, either of which keeps the zIndex of a view inside it from sorting outside it.
+  ownLayer?: true;
   // Rank among the parent host's host children in fiber (paint) order; host indices are breadth-first.
   order?: number;
 }
@@ -515,7 +519,7 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ['testID', 'nativeID'].some(
         (key) => host[key] !== undefined && typeof host[key] !== 'string',
       ) ||
-      ['disabled', 'readOnly', 'hidden'].some(
+      ['disabled', 'readOnly', 'hidden', 'positionStatic', 'ownLayer'].some(
         (key) => host[key] !== undefined && host[key] !== true,
       ) ||
       (host.pointerEvents !== undefined &&
@@ -539,6 +543,8 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
         ? { pointerEvents: host.pointerEvents as (typeof POINTER_EVENTS)[number] }
         : {}),
       ...(host.zIndex !== undefined ? { zIndex: host.zIndex as number } : {}),
+      ...(host.positionStatic === true ? { positionStatic: true as const } : {}),
+      ...(host.ownLayer === true ? { ownLayer: true as const } : {}),
       ...(host.order !== undefined ? { order: host.order as number } : {}),
     });
   }

@@ -14,7 +14,7 @@ import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
 import { hostPath, sameFrame } from './host-association.js';
-import { reactHitTest, touchReaches } from './react-hit-test.js';
+import { mayLieOver } from './react-hit-test.js';
 import {
   type Element,
   type Screen,
@@ -1131,7 +1131,7 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const inAlert = insideAlert(element);
   const touch = reactTouchAt(screen, x, y);
   // Nothing of the app lies over its alert, and React knows none of the alert's views.
-  if (!inAlert && !touch?.reaches(element)) return false;
+  if (!inAlert && !touch?.onTop(element)) return false;
   const listedAt = screen.elements.indexOf(element);
   return !screen.elements.some((other, i) => {
     // iOS alone proves only a row listed under the element to be its content: it can list a field inside the element and
@@ -1178,23 +1178,25 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
     );
     return views.length > 0 && views.every(({ hostIndex }) => holdsFor(hostIndex));
   };
-  // A box-only view takes the touch for all it holds, which would hide that one of those views lies over another.
-  const hosts = evidence.hosts.map((host) =>
-    host.pointerEvents === 'box-only' ? { ...host, pointerEvents: 'auto' as const } : host,
-  );
-  const hit = reactHitTest({ ...evidence, hosts }, native, true, true)(x, y);
   const pointerEvents = (host: number) => evidence.hosts[host].pointerEvents;
+  // A box-only view takes the touch for all it holds, which would hide that one of those views lies over another. So a
+  // view inside one counts as taking the touch itself.
+  const takesTouch = (host: number) =>
+    pointerEvents(host) !== 'box-none' &&
+    hostPath(typography, host)?.some((at) => pointerEvents(at) === 'none') === false;
+  const taking = typography.nodes.filter(
+    ({ hostIndex, rect, text }) =>
+      // A view with no measured frame may lie anywhere; a text has none.
+      (rect ? pointInside(x, y, native(rect)) : text.kind === 'none') && takesTouch(hostIndex),
+  );
   return {
-    // On top is the element's own view, one inside it or one around it.
-    reaches: (element: Element) => everyViewOf(element, (i) => touchReaches(evidence, i, hit)),
-    // The element's own view takes touches, so it would be on top if nothing lay over it.
-    takenBy: (element: Element) =>
+    onTop: (element: Element) =>
       everyViewOf(
         element,
-        (i) =>
-          pointerEvents(i) !== 'box-none' &&
-          hostPath(typography, i)?.some((at) => pointerEvents(at) === 'none') === false,
+        (host) => !taking.some(({ hostIndex }) => mayLieOver(evidence, hostIndex, host)),
       ),
+    // The element's own view takes touches, so it would be on top if nothing lay over it.
+    takenBy: (element: Element) => everyViewOf(element, takesTouch),
   };
 }
 
