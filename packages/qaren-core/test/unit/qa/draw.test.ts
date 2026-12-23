@@ -1627,7 +1627,8 @@ test('ink threshold: 0.2% of the crop and at least 48 pixels, on a stable crop',
 });
 
 // Intent: on Android, strokes stay off the status bar, which the runner's touch guard
-// refuses to cross. A 150 dp pad at the top edge of a Pixel 5 with a 136 px bar (camera cutout).
+// refuses to cross. A 150 dp pad at the top edge of a 1080x2340 screen. The bar is 200 px because the
+// 48 dp every Android draw keeps clear (132 px) already lifts these strokes past a 136 px one.
 for (const [text, strokes] of [
   ['Sign "Sign here"', 8],
   ['Draw on "Sign here"', 4],
@@ -1644,12 +1645,12 @@ for (const [text, strokes] of [
       [],
     );
     screen.coverage = { native: 'complete', react: 'complete' };
-    Object.assign(screen, { keyboardVisible: false, pointScale: 2.75, statusBarBottom: 136 });
+    Object.assign(screen, { keyboardVisible: false, pointScale: 2.75, statusBarBottom: 200 });
     const f = fake([screen], { pixels: ink(), text });
     f.port.platform = 'android';
     assert.equal((await runDrawLine(f.port)).kind, 'pass');
     assert.equal(f.sent.length, strokes);
-    for (const { y1, y2 } of f.sent) assert.ok(Math.min(y1, y2) >= 136, `${y1} -> ${y2}`);
+    for (const { y1, y2 } of f.sent) assert.ok(Math.min(y1, y2) >= 200, `${y1} -> ${y2}`);
   });
 
 test('Android draws each stroke as one runner drag between rounded pixel points', () => {
