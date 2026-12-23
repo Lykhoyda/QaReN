@@ -237,6 +237,6 @@ see the
 | `QAREN_HOME`          | Selects the per-user storage root; see the [storage and state lookup contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#release-and-source-builds-side-by-side). |
 | `QAREN_LOCK_ROOT`     | Explicit lock namespace; see the [lock-root contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup) for precedence and validation. |
 | `QAREN_MACHINE_LOCKS` | Machine-wide locks are on by default; `0` opts out to per-home locks; see the [lock-root contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup) for safe switching. |
-| `QAREN_NATIVE_CACHE_ROOT` | An exact private absolute directory for reusable iOS builds. Defaults on macOS to `/private/var/tmp/qaren-native-cache-<uid>`, shared across HOME values for that user. |
+| `QAREN_NATIVE_CACHE_ROOT` | An exact private absolute directory, owned by you with mode `0700`, for reusable iOS builds; `qaren doctor` checks it. Defaults on macOS to `/private/var/tmp/qaren-native-cache-<uid>`, shared across HOME values for that user. |
 | `QAREN_WALK_SECONDS`  | The walk budget in seconds. Defaults to `1200`.                                 |
 | `QAREN_STEP_SECONDS`  | The per-step budget in seconds. Defaults to `1200`.                             |

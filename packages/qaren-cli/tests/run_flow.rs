@@ -17795,31 +17795,80 @@ fn android_check_uses_configured_deadlines_for_dependency_install_and_build() {
     );
 }
 
+const CACHE_ROOT_MODE: &str = "native cache root: it has mode 0755 and needs mode 0700";
+
+fn cache_root_with_mode(root: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
 #[test]
-fn unsafe_native_root_fails_check_and_releases_the_existing_device_lease() {
-    use std::os::unix::fs::DirBuilderExt;
+fn an_ios_check_refuses_an_open_native_root_before_it_takes_a_device_or_installs_packages() {
+    use std::os::unix::fs::PermissionsExt;
+    for boot in [false, true] {
+        let (repo, app) = app_repo();
+        let mut req = request(&repo, &app, 30);
+        if boot {
+            req.device = Some(UDID.to_string());
+            req.boot_device = true;
+        }
+        cache_root_with_mode(&req.native_cache_root, 0o755);
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan(&mut mock, &repo);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(receipt.result, ReceiptResult::Failed);
+        assert_eq!(mock.remaining(), 0);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::PrereqMissing);
+        assert_eq!(failure.phase, "prereqs");
+        assert_eq!(failure.detail.to_string(), CACHE_ROOT_MODE);
+        assert_eq!(
+            receipt.next_action,
+            "set QAREN_NATIVE_CACHE_ROOT to a supported private absolute directory with mode 0700; `qaren doctor` names the folder and its fix"
+        );
+        assert!(!receipt.to_json().contains(".native-store"));
+        assert!(!req.runs_root.exists());
+        assert!(!req.lock_root.exists());
+        let mode = std::fs::metadata(&req.native_cache_root)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o755);
+    }
+}
+
+#[test]
+fn a_native_root_that_turns_unsafe_during_a_check_fails_it_and_releases_the_lease() {
     let (repo, app) = app_repo();
     common::write_ios_workspace(&app, "ios/Native.xcworkspace");
     configure_workspace(&app, "ios/Native.xcworkspace", "Native");
     let req = request(&repo, &app, 30);
-    std::fs::DirBuilder::new()
-        .mode(0o755)
-        .create(&req.native_cache_root)
-        .unwrap();
+    let root = req.native_cache_root.clone();
     let mut mock = MockRunner::new();
     script_preflight(&mut mock, &repo);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     script_non_dev_probe(&mut mock);
     mock.expect_run("ls-files", CmdOutput::success(common::IOS_NATIVE_FILES));
     common::script_xcode(&mut mock);
-    let receipt = run(&mut mock, &req);
+    let mut runner = CancelAfterRunSave(mock, req.runs_root.clone(), |_: &RunRecord| {
+        cache_root_with_mode(&root, 0o755);
+        false
+    });
+    let receipt = run(&mut runner, &req);
+    let mock = runner.0;
     assert_eq!(
         receipt.result,
         ReceiptResult::Failed,
         "{:?}",
         receipt.failure
     );
-    assert_eq!(receipt.failure.unwrap().code, FailureCode::PrereqMissing);
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::PrereqMissing);
+    assert_eq!(failure.detail.to_string(), CACHE_ROOT_MODE);
     assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert!(receipt.build.is_none());
     assert_eq!(mock.remaining(), 0);

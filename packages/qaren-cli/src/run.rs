@@ -797,6 +797,9 @@ fn run_inner(
         return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
     }
     refuse_ios_off_macos(req.host_os, req.platform)?;
+    if req.platform == Platform::Ios && !req.installed_app {
+        prepare::check_cache_root(&req.native_cache_root)?;
+    }
     // Read before any device is borrowed, so a file aapt2 cannot read never costs a lease.
     let supplied_apk = match &req.app_file {
         Some(path) => Some(crate::app_file::read(

@@ -53,7 +53,7 @@ Use one plan file, outside the app and both worktrees, where the user can keep i
 
 ### Prepare both sides
 
-Resolve one `qaren` path through [Setup step 1](../setup/SKILL.md#1-cli) and use it, the same `QAREN_HOME` and the same `QAREN_NATIVE_CACHE_ROOT` (or none) for both sides. With one native cache, the fix side reuses the original side's app build when their native inputs match, instead of building it again.
+Resolve one `qaren` path through [Setup step 1](../setup/SKILL.md#1-cli) and use it, the same `QAREN_HOME` and the same `QAREN_NATIVE_CACHE_ROOT` (or none) for both sides. A folder you name there must be yours with mode `0700`; `qaren doctor` checks it. With one native cache, the fix side reuses the original side's app build when their native inputs match, instead of building it again.
 
 Choose one trusted config outside both worktrees: the regular file `.qaren/config.yaml` in the app checkout whose owner reviewed it. Record its absolute path and SHA-256, and pass it to every command on both sides. Never copy it, edit it or use the config of either commit: an older config can relax the video policy or change the build. When it names a sign-in block, compare that block's Git mode and object ID at each commit with the trusted copy, without printing it, and stop when they differ.
 

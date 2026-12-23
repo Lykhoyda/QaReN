@@ -452,6 +452,9 @@ fn prepare_validated(
     }
 
     check_prereqs(runner, &scenario, args.android_home.as_deref())?;
+    if scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli {
+        check_cache_root(&args.native_cache_root)?;
+    }
     let mut pool_fallback = (pool_mode
         && !resolve_pool_identifiers(
             runner,
@@ -2742,8 +2745,23 @@ fn cache_root_failure(reason: String) -> Failure {
         "build_decision",
         FailureCode::PrereqMissing,
         reason,
-        "set QAREN_NATIVE_CACHE_ROOT to a supported private absolute directory",
+        format!(
+            "{}; `qaren doctor` names the folder and its fix",
+            buildplan::NATIVE_ROOT_FIX
+        ),
     )
+}
+
+// Every iOS build decision reads the store, so a folder it cannot use stops the run before the run
+// installs packages or takes a device.
+pub(crate) fn check_cache_root(store_root: &Path) -> Result<(), Failure> {
+    match buildplan::open_native_store_root(store_root, false) {
+        Ok(_) => Ok(()),
+        Err(reason) => Err(Failure {
+            phase: "prereqs".into(),
+            ..cache_root_failure(reason)
+        }),
+    }
 }
 
 fn cached_artifact(

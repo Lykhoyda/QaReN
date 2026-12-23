@@ -152,12 +152,22 @@ fn missing_reads_create_nothing_and_overrides_partition_the_store() {
 
 #[test]
 fn roots_and_ancestors_reject_links_traversal_and_foreign_writes_without_repair() {
-    for case in [
-        "root-link",
-        "ancestor-link",
-        "root-mode",
-        "parent-mode",
-        "traversal",
+    for (case, reason) in [
+        ("root-link", "it is a symbolic link"),
+        ("ancestor-link", "a path above it is a symbolic link"),
+        ("root-mode", "it has mode 0755 and needs mode 0700"),
+        ("root-too-closed", "it has mode 0500 and needs mode 0700"),
+        ("root-file", "it is not a folder"),
+        ("parent-file", "a path above it is not a folder"),
+        (
+            "parent-mode",
+            "a path above it has mode 0777 and needs mode 0755",
+        ),
+        (
+            "parent-sticky",
+            "a path above it has mode 1777 and needs mode 0755",
+        ),
+        ("traversal", "invalid absolute path"),
     ] {
         let fixture = common::temp_repo();
         let private = fixture.join("private");
@@ -174,18 +184,38 @@ fn roots_and_ancestors_reject_links_traversal_and_foreign_writes_without_repair(
                 symlink(&private, fixture.join("link")).unwrap();
                 fixture.join("link/cache")
             }
-            "root-mode" => {
-                std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
-                private.clone()
+            "root-file" | "parent-file" => {
+                let file = fixture.join("file");
+                std::fs::write(&file, "").unwrap();
+                if case == "root-file" {
+                    file
+                } else {
+                    file.join("cache")
+                }
             }
-            "parent-mode" => {
-                std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o777)).unwrap();
-                private.join("cache")
+            "traversal" => fixture.join("private/../cache"),
+            _ => {
+                let mode = match case {
+                    "root-mode" => 0o755,
+                    "root-too-closed" => 0o500,
+                    "parent-mode" => 0o777,
+                    _ => 0o1777,
+                };
+                std::fs::set_permissions(&private, std::fs::Permissions::from_mode(mode)).unwrap();
+                if case.starts_with("root") {
+                    private.clone()
+                } else {
+                    private.join("cache")
+                }
             }
-            _ => fixture.join("private/../cache"),
         };
-        assert!(open_native_store_root(&root, false).is_err(), "{case}");
-        assert!(open_native_store_root(&root, true).is_err(), "{case}");
+        for create in [false, true] {
+            assert_eq!(
+                open_native_store_root(&root, create).err().as_deref(),
+                Some(format!("native cache root: {reason}").as_str()),
+                "{case}"
+            );
+        }
         assert!(!private.join("cache").exists());
         assert!(!fixture.join("cache").exists());
     }
