@@ -13310,6 +13310,8 @@ fn recording_start_failures_remain_failed_through_cleanup_and_the_viewer() {
         for format in ["--plain", "--json"] {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"))
                 .env("HOME", &repo)
+                // An exported QAREN_HOME outranks HOME, so the viewer would look there and find no run.
+                .env_remove("QAREN_HOME")
                 .args(["watch", &receipt.run_id, format])
                 .output()
                 .unwrap();
