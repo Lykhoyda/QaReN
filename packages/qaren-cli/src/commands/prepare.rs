@@ -178,6 +178,7 @@ impl<'a> Ctx<'a> {
                     | FailureCode::ContinuationUnproven
                     | FailureCode::NativeBuildRequired
                     | FailureCode::AppFileUnsuitable
+                    | FailureCode::LaneNotWarm
             ) || failure.subreason.as_deref() == Some(android::DEVICE_GONE)
             {
                 format!("{cleanup}; then {}", failure.next_action)
@@ -4832,18 +4833,40 @@ fn file_sha256(path: &Path) -> Option<String> {
         .map(|bytes| candidate::sha256_hex(&bytes))
 }
 
+// Nine 20 s limits, 3 minutes: three times the silence measured on a new simulator's first start at host load 222.
+const LANE_MAX_UNANSWERED: usize = 9;
+
+const HARDWARE_KEYBOARD_FIX: &str =
+    "turn off I/O > Keyboard > Connect Hardware Keyboard in Simulator.app for this simulator, then re-run";
+
+struct LaneBudget {
+    deadline: u64,
+    // Shared by every command of the lane, so the silence of a stuck simulator stays bounded in total.
+    unanswered: usize,
+}
+
 // Pins the owned simulator's locale and keyboard before launch; the readback, not the write, decides.
 fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failure> {
     let started = ctx.runner.monotonic_ms();
-    let unpinned = read_lane(ctx, udid, deadline)?;
-    for &entry in &unpinned {
-        lane_command(ctx, &ios::lane_write_spec(udid, entry), deadline)?;
-    }
+    let mut budget = LaneBudget {
+        deadline,
+        unanswered: 0,
+    };
+    let unpinned = read_lane(ctx, udid, &mut budget)?;
     let pinned = ios::lane_defaults();
+    for &entry in &unpinned {
+        let action = format!("set {}", pinned[entry].1);
+        lane_command(
+            ctx,
+            &ios::lane_write_spec(udid, entry),
+            &mut budget,
+            &action,
+        )?;
+    }
     let still = if unpinned.is_empty() {
         Vec::new()
     } else {
-        read_lane(ctx, udid, deadline)?
+        read_lane(ctx, udid, &mut budget)?
     };
     if !still.is_empty() {
         let keys: Vec<&str> = still.iter().map(|&entry| pinned[entry].1).collect();
@@ -4864,7 +4887,8 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
             let output = lane_command(
                 ctx,
                 &ios::hardware_keyboard_spec(Path::new(&home), udid),
-                deadline,
+                &mut budget,
+                "read ConnectHardwareKeyboard",
             )?;
             let initial = ios::parse_hardware_keyboard(&output);
             if initial == Some(false) {
@@ -4873,25 +4897,29 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
                 lane_command(
                     ctx,
                     &ios::simulator_preferences_dir_spec(Path::new(&home)),
-                    deadline,
+                    &mut budget,
+                    "set ConnectHardwareKeyboard",
                 )?;
                 let set = lane_command(
                     ctx,
                     &ios::hardware_keyboard_write_spec(Path::new(&home), udid, false),
-                    deadline,
+                    &mut budget,
+                    "set ConnectHardwareKeyboard",
                 )?;
                 if !set.ok() {
                     lane_command(
                         ctx,
                         &ios::hardware_keyboard_write_spec(Path::new(&home), udid, true),
-                        deadline,
+                        &mut budget,
+                        "set ConnectHardwareKeyboard",
                     )?;
                 }
                 normalized.push("ConnectHardwareKeyboard".to_string());
                 let readback = lane_command(
                     ctx,
                     &ios::hardware_keyboard_spec(Path::new(&home), udid),
-                    deadline,
+                    &mut budget,
+                    "read ConnectHardwareKeyboard",
                 )?;
                 ios::parse_hardware_keyboard(&readback)
             }
@@ -4901,7 +4929,7 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
     if hardware_keyboard != Some(false) {
         return Err(lane_not_warm(
             "could not prove the hardware keyboard disconnected for this simulator after normalization",
-            "turn off I/O > Keyboard > Connect Hardware Keyboard in Simulator.app for this simulator, then re-run",
+            HARDWARE_KEYBOARD_FIX,
         ));
     }
     ctx.notes.push((
@@ -4935,31 +4963,63 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
     ctx.save()
 }
 
-fn read_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<Vec<usize>, Failure> {
+fn read_lane(ctx: &mut Ctx, udid: &str, budget: &mut LaneBudget) -> Result<Vec<usize>, Failure> {
     let mut exports = Vec::new();
-    for spec in ios::lane_read_specs(udid) {
-        let output = lane_command(ctx, &spec, deadline)?;
+    for (domain, spec) in ios::lane_read_specs(udid).iter().enumerate() {
+        let keys: Vec<&str> = ios::lane_defaults()
+            .iter()
+            .filter(|entry| entry.0 == domain)
+            .map(|entry| entry.1)
+            .collect();
+        let output = lane_command(ctx, spec, budget, &format!("read {}", keys.join(", ")))?;
         exports.push(output.ok().then_some(output.stdout));
     }
     Ok(ios::lane_unpinned(&exports))
 }
 
 // Bounded by the launch budget; unlike run_budgeted_attempt it records no output, which holds device preferences.
+// Repeats a command that ended at its limit, never one that answered. Each one reads or sets a fixed value, so a
+// killed write that still lands is harmless.
 fn lane_command(
     ctx: &mut Ctx,
     spec: &CmdSpec,
-    deadline: u64,
+    budget: &mut LaneBudget,
+    action: &str,
 ) -> Result<crate::exec::CmdOutput, Failure> {
-    ensure_running(ctx.runner, "build")?;
-    let remaining_s = deadline.saturating_sub(ctx.runner.monotonic_ms()) / 1000;
-    if remaining_s == 0 {
-        return Err(launch_deadline_spent(&ctx.record.run_id));
+    let mut tries = 0;
+    loop {
+        ensure_running(ctx.runner, "build")?;
+        let remaining_s = budget.deadline.saturating_sub(ctx.runner.monotonic_ms()) / 1000;
+        if tries > 0 && (remaining_s == 0 || budget.unanswered >= LANE_MAX_UNANSWERED) {
+            let mut detail = format!(
+                "could not {action}: no answer in up to {} s per try (tries: {tries}; unanswered settings commands in all: {})",
+                spec.timeout_seconds, budget.unanswered
+            );
+            let next_action = if remaining_s == 0 {
+                let build_seconds = ctx.record.scenario.deadlines.build_seconds;
+                detail += &format!("; preparation budget of {build_seconds} s spent");
+                "raise deadlines.build_seconds, then re-run"
+            } else if spec.program == "xcrun" {
+                "wait until the simulator shows its home screen, then re-run; if it refuses again, erase the simulator or choose another one"
+            } else {
+                // The keyboard switch is a preference file of this Mac, so nothing done to the simulator can help.
+                HARDWARE_KEYBOARD_FIX
+            };
+            return Err(lane_not_warm(detail, next_action));
+        }
+        if remaining_s == 0 {
+            return Err(launch_deadline_spent(&ctx.record.run_id));
+        }
+        let mut bounded = spec.clone();
+        bounded.timeout_seconds = bounded.timeout_seconds.min(remaining_s);
+        let output = ctx.runner.run(&bounded);
+        ensure_running(ctx.runner, "build")?;
+        if !output.timed_out {
+            return Ok(output);
+        }
+        tries += 1;
+        budget.unanswered += 1;
     }
-    let mut bounded = spec.clone();
-    bounded.timeout_seconds = bounded.timeout_seconds.min(remaining_s);
-    let output = ctx.runner.run(&bounded);
-    ensure_running(ctx.runner, "build")?;
-    Ok(output)
 }
 
 pub(crate) fn lane_not_warm(detail: impl Into<String>, next_action: &str) -> Failure {
@@ -5583,10 +5643,7 @@ pub(crate) fn recheck_fingerprint(
         let planned = ctx.plan_fingerprint.clone().expect("fingerprint planned");
         if !planned.parts.contains_key("expo") {
             if fp.parts.get("rnfp") != planned.parts.get("rnfp") {
-                return Err(candidate_drift(
-                    &ctx.record.run_id,
-                    "native inputs changed during preparation: rnfp".into(),
-                ));
+                return Err(native_input_drift(ctx, "rnfp"));
             }
             // Late evaluation cannot attest the build that already ran.
             return Ok(planned);
@@ -5618,24 +5675,13 @@ pub(crate) fn recheck_fingerprint(
                 .filter(|part| planned.parts.get(*part) != fp.parts.get(*part))
                 .map(String::as_str)
                 .collect::<Vec<_>>();
-            return Err(candidate_drift(
-                &ctx.record.run_id,
-                format!(
-                    "native inputs changed during preparation: {}",
-                    changed.join(", ")
-                ),
-            ));
+            return Err(native_input_drift(ctx, &changed.join(", ")));
         }
         return Ok(fp);
     }
     if fp.value != plan.fingerprint {
-        return Err(candidate_drift(
-            &ctx.record.run_id,
-            format!(
-                "native inputs changed during preparation: planned fingerprint {}, now {}",
-                plan.fingerprint, fp.value
-            ),
-        ));
+        let moved = format!("planned fingerprint {}, now {}", plan.fingerprint, fp.value);
+        return Err(native_input_drift(ctx, &moved));
     }
     Ok(fp)
 }
@@ -6039,6 +6085,18 @@ fn recheck_candidate(ctx: &mut Ctx) -> Result<(), Failure> {
             }
         }
     })
+}
+
+// The candidate names the file that changed. What moved in the native inputs stands in for a change it does not
+// hold, such as a Git-ignored file or the app config's environment.
+fn native_input_drift(ctx: &mut Ctx, moved: &str) -> Failure {
+    match recheck_candidate(ctx) {
+        Err(drift) if drift.code == FailureCode::CandidateDrifted => drift,
+        _ => candidate_drift(
+            &ctx.record.run_id,
+            format!("native inputs changed during preparation: {moved}"),
+        ),
+    }
 }
 
 fn candidate_drift(run_id: &str, detail: String) -> Failure {

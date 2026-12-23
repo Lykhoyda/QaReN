@@ -602,7 +602,9 @@ export function buildRunIOSArgs(
         command: 'snapshot',
         ...(cliArgs.includes('--platform-presence')
           ? { platformPresence: true }
-          : { interactiveOnly: !cliArgs.includes('--full') }),
+          : cliArgs.includes('--raw')
+            ? { raw: true, interactiveOnly: false }
+            : { interactiveOnly: !cliArgs.includes('--full') }),
         ...(bundleId ? { bundleId } : {}),
       };
     case 'back':

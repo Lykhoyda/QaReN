@@ -3841,8 +3841,8 @@ age (`ageMs`) and whether a device action ran after it (`afterDispatch`);
 `counts` covers all controls in the first 2,000 captured elements, before the
 20-control cap. Failed checks after interruption recovery was considered also
 carry `failure.screen` from the newest admitted observation, without target-miss
-`subreason` or `suggestion` other than the Android `keyboard-covered` diagnosis
-below and the iOS [`text-cut`](#drawn-text-on-ios) one; a previous-planned-press veto may supply the
+`subreason` or `suggestion` other than the `keyboard-covered` diagnosis below and
+the iOS [`text-cut`](#drawn-text-on-ios) one; a previous-planned-press veto may supply the
 [recovery suggestion](#step-recovery). Other non-target causes, including render
 errors and scroll dispatches that returned a failed result, carry none of these three
 failure fields, except an Android [Back that left the app](#back-left-app), which
@@ -4322,13 +4322,29 @@ the rest of the node's label. An absent match or uncertain literal evidence
 adds no node-label near-miss explanation. For iOS text omitted from accessibility,
 see [hidden-text diagnostics](#text-hidden-from-accessibility-on-ios).
 
-On Android, a failed quoted Wait or literal check reports `keyboard-covered`
-when its last admitted observation shows exactly one matching label and keyboard
-cover is the sole reason the text did not count. The next action is “The keyboard
-covers this text. Wait on the field or on text above the keyboard, or dismiss the
-keyboard with an in-app control first.” The read follows its existing timing,
-recovery and replay. When privacy masks the candidate labels, the receipt names
-that rule separately from the visibility reason.
+A failed quoted Wait or literal check reports `keyboard-covered` when its last
+admitted observation shows the target in one place and the on-screen keyboard is
+the sole reason it did not count, on Android and iOS. The target is the quoted
+text or, for a Wait, the quoted testID or the one a saved block stored for it. A
+control and the one text it shows count as one place, as do the bare views iOS
+gives the same label. For a Wait the keyboard includes the strip iOS draws above
+the frame XCUI reports. The failure adds “the on-screen keyboard covers this
+text”, or “this element” when only a testID names the target. It does so also
+when screen text is withheld, when a later line's target is on the same screen,
+and when the configured login block could not be loaded. A control on the screen
+that would dismiss an interruption and that a later line taps keeps its own
+advice instead. The next action is “The keyboard covers this text. Wait on the
+field or on text above the keyboard, or dismiss the keyboard with an in-app
+control first.” When the covered target is itself a field, it does not advise
+waiting on the field: “The keyboard covers this element. Dismiss the keyboard
+with an in-app control first, or wait on text above the keyboard.” When a saved
+login block replayed by [recovery](#step-recovery) fails that way, the failure of
+the step it interrupted carries the same next action, prefixed
+`in the saved login block:`, without the `keyboard-covered` subreason. The verdict
+stays a failure, and the read follows its existing timing, recovery and replay.
+A failure that names the keyboard leaves out the near-miss explanation above.
+When privacy masks the labels an Android literal check could have matched, the
+receipt names that rule separately from the visibility reason.
 
 The [native geometry model](../qaren-core/src/qa/native-presence.ts) clips nodes
 on both axes against the Application screen and trusted Window, ScrollView,
@@ -4366,8 +4382,38 @@ do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict
-unsure. An uncovered occurrence still satisfies the wait, and missing geometry
-alone does not prove coverage. An eligible unmet wait can enter
+unsure. The 48 pt margin above an iOS keyboard keeps a finger off its edge and
+covers nothing. So a Wait counts a testID or text centred there as visible, and
+an `Expect field` line a field, when a list of every view shows the keyboard
+drawn below that centre and no other view over it, and React reports no view
+that takes touches and may lie over the element's own view. The line takes that
+extra reading itself, in about half a second: the ones it polls leave out a view
+with no label, testID or value. QaReN finds the element's own view by its
+testID, or else by an equal frame. Where it finds none, or has no evidence from
+React, as in a release build, the element stays covered; only inside an app's
+alert, which React does not draw, does the list decide alone. React Native can
+draw a view with a `zIndex` over everything around the plain views that hold it.
+QaReN takes a view for plain unless it has a `zIndex` of its own,
+`collapsable={false}`, an opacity below 1 or a native type of its own; one with
+`display: 'contents'` is always plain. So where such a view may lie over the
+element, the element stays covered, even if the view lies under it. React Native
+draws a view with `position: 'static'` under its siblings, so any of them that
+takes touches there covers such an element. A view that takes touches there
+covers the element even when it shows nothing: one that is clear, has opacity 0,
+or lies in a view folded to no height. A listed view that takes touches and is
+not over the element lies under it or is its own content, so it is no cover. An
+SVG icon in the element's middle still counts as one, because iOS lists its
+shapes in frames React does not report. A view that lets touches through, or a
+native one that React does not list, can hide the element and the line still
+passes, when that view spans the app's whole area above the keyboard, or when it
+holds the element whole and iOS lists it before the element. iOS lists the
+see-through views React Native apps lay over every screen, and the card around
+an element, the same way, and neither reading tells whether a view is opaque.
+iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
+element centred in that strip stays covered, and so does every element in the
+margin when the capture does not show the strip. Tap, Fill and scroll-until keep
+the whole margin. An uncovered occurrence still satisfies the wait, and missing
+geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
 Quoted and phrase target resolution scrolls up when the target's centre lies at
@@ -5876,7 +5922,7 @@ autocorrection and prediction.
 
 Before launch, on that UUID only, QaReN reads the device's global domain and
 `com.apple.Preferences` with `simctl spawn <UUID> defaults export` and writes
-the values that differ; a domain it cannot read counts as differing, so all of
+the values that differ; a domain whose read fails counts as differing, so all of
 its pinned values are rewritten:
 
 | Domain | Key | Pinned value |
@@ -5901,6 +5947,15 @@ unset, failed or unreadable readback refuses with `LANE_NOT_WARM`. Doctor only
 reads the per-device key and fails unless it proves `false`. Its `ios-lane` row
 fails on differing defaults and names the keys; if neither defaults domain can
 be read (for example, the simulator is shut down), it warns instead.
+
+A settings command that gets no answer within its limit (20 seconds on the
+simulator, 10 for the hardware-keyboard switch) is run again, because a new
+simulator can stay silent for a minute on its first start. All settings commands
+of one preparation share nine unanswered tries, about three minutes, inside the
+remaining `build_seconds` budget. A command still unanswered when either runs
+out refuses the run with `LANE_NOT_WARM`. `failure.detail` names the setting it
+could not read or set, and says so when the `build_seconds` budget ran out. A
+command that answers, also with an error, is not repeated.
 
 `check` then launches the app once and, before row 1, the core captures the first
 screen through the same projection the rows read: the app must be in front,
@@ -8318,8 +8373,8 @@ absence and executable permission bits, so editing an already-dirty file is
 still detected. A changed or untracked file over 256 MiB is compared by its size
 and modification time instead of its content, so a disk image or recording left
 in the checkout does not hold up the start; a rewrite that keeps both is not
-detected. QaReN names the largest such file on stderr before it borrows the device, and in
-the `CANDIDATE_DRIFTED` detail. Move it out of the checkout, or ignore it in Git
+detected. QaReN names the largest such file on stderr before it borrows the device.
+Move it out of the checkout, or ignore it in Git
 when it is untracked, unless the app uses it. A file of that size among the
 [native inputs](#native-fingerprint-build-selection), such as under `assets/`, is
 still read in full for the build decision of a run without `--installed-app`,
@@ -8338,7 +8393,15 @@ renames crossing the excluded boundary remain candidate changes.
 
 Preparation rechecks provenance before emitting `ready`; `check` and `pr`
 recheck it before and after the walk. Detected drift fails with
-`CANDIDATE_DRIFTED` and cannot return PASS. A candidate that cannot be read at
+`CANDIDATE_DRIFTED` and cannot return PASS. The detail names the files that
+changed, up to five and then how many more, and repeats the advice about very
+large files only when one of them changed; a moved commit is named instead. When
+the native inputs changed but no file of the candidate did, such as an
+environment value the app config reads, the detail names the part that changed on
+Android and gives the planned and current native fingerprints on iOS.
+The run record keeps the one fingerprint, not the files behind it, so
+`qaren complete` names files only when the checkout was clean at the handoff.
+A candidate that cannot be read at
 all (its repository or project root is missing, a Git read fails or times out,
 or an integration-tolerant comparison or the lockfile cannot be read) refuses
 `CANDIDATE_UNAVAILABLE` (exit 4) instead: nothing is known to have changed, so
@@ -9239,8 +9302,9 @@ the next check with available evaluations rebuilds. When both Expo parts were
 available at plan time, an unavailable recheck gets one more evaluation attempt.
 If still unavailable, the run fails with `BUILD_FAILED` and a closed detail saying
 the app config could not be evaluated again after the build, including the cause.
-Changed parts fail as `CANDIDATE_DRIFTED` and name the part. Receipt notes include
-`expo_fingerprint_ms` for the plan-time evaluations.
+Changed parts fail as `CANDIDATE_DRIFTED`, which names the changed file, or the
+part when no file of the [candidate](#candidate-provenance) changed. Receipt notes
+include `expo_fingerprint_ms` for the plan-time evaluations.
 
 An incomplete fingerprint over an existing generated native directory requires a
 clean prebuild, which deletes that directory with its installed native

@@ -683,7 +683,20 @@ export const INJECTED_HELPERS = `
       if (zIndex == null) zIndex = null;
       else if (typeof zIndex !== 'number' || !isFinite(zIndex)) zIndexKnown = false;
     } catch (_) { zIndexKnown = false; }
-    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown };
+    var positionStatic = false;
+    var ownLayer = false;
+    try { positionStatic = qaStyleFact(qaData(props, 'style', true), 'position', 0) === 'static'; } catch (_) {}
+    try {
+      ownLayer = qaData(props, 'collapsable', true) === false;
+      var opacity = qaStyleFact(qaData(props, 'style', true), 'opacity', 0);
+      if (typeof opacity === 'number' && opacity < 1) ownLayer = true;
+      // React Native never draws a view with display contents, so nothing makes it a layer.
+      if (qaStyleFact(qaData(props, 'style', true), 'display', 0) === 'contents') {
+        zIndex = null;
+        ownLayer = false;
+      }
+    } catch (_) { ownLayer = false; }
+    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown, positionStatic: positionStatic, ownLayer: ownLayer };
   }
 
   var qaCaptureSlot = null;
@@ -1692,6 +1705,8 @@ export const INJECTED_HELPERS = `
           var touch = qaTouchFacts(fiber);
           if (touch.pointerEvents !== null) host.pointerEvents = touch.pointerEvents;
           if (touch.zIndex !== null) host.zIndex = touch.zIndex;
+          if (touch.positionStatic) host.positionStatic = true;
+          if (touch.ownLayer) host.ownLayer = true;
           touchKnown = touch.zIndexKnown;
         } catch (_) {}
         hostEvidence.hosts.push(host);

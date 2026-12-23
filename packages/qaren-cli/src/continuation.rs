@@ -115,7 +115,10 @@ impl SourceFingerprint {
         Self {
             git_sha: candidate.git_sha.clone(),
             lockfile_sha256: candidate.lockfile_sha256.clone(),
-            worktree_fingerprint: candidate.worktree_fingerprint.clone(),
+            worktree_fingerprint: candidate
+                .worktree_fingerprint
+                .as_ref()
+                .map(|fingerprint| fingerprint.digest().to_string()),
         }
     }
 }

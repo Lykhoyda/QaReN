@@ -2117,6 +2117,8 @@ export interface RunIOSArgs {
   doubleTap?: boolean;
   labelProvenance?: number[];
   presenceBudgetMs?: number;
+  /** Snapshot: every node in tree order, with no filter and no deduplication. */
+  raw?: boolean;
   interactiveOnly?: boolean;
   compact?: boolean;
   depth?: number;
@@ -3072,6 +3074,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     body.presenceBudgetMs = args.presenceBudgetMs;
     if (args.labelProvenance) body.labelProvenance = args.labelProvenance;
   } else {
+    if (args.raw === true) body.raw = true;
     if (args.interactiveOnly !== undefined) body.interactiveOnly = args.interactiveOnly;
     if (args.compact !== undefined) body.compact = args.compact;
     if (args.depth !== undefined) body.depth = args.depth;

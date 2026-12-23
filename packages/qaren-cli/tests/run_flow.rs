@@ -2981,8 +2981,14 @@ fn script_provision_candidate_after_probe(
 }
 
 fn script_candidate_recheck(mock: &mut qaren::exec::MockRunner) {
+    script_changed_candidate_recheck(mock, "");
+}
+
+// `changed` is the status of the files that changed since the checkout was recorded.
+fn script_changed_candidate_recheck(mock: &mut qaren::exec::MockRunner, changed: &str) {
     mock.expect_run("rev-parse HEAD", CmdOutput::success(&"b".repeat(40)));
-    mock.expect_run("--porcelain", CmdOutput::success(UNTRACKED_PLAN));
+    let status = format!("{UNTRACKED_PLAN}{changed}");
+    mock.expect_run("--porcelain", CmdOutput::success(&status));
 }
 
 fn script_fingerprint_recheck(mock: &mut qaren::exec::MockRunner, native_files: &str) {

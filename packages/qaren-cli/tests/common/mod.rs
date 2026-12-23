@@ -682,8 +682,10 @@ pub struct IosBuildRunner {
     pub container_is_installed_app: bool,
     // Called before each run command, e.g. to inspect the durable record at the moment of an effect.
     pub observe: Option<Box<dyn FnMut(&qaren::exec::CmdSpec) + Send>>,
-    // How the owned simulator answers lane reads; writes always succeed.
+    // How the owned simulator answers lane reads; an answered write always succeeds.
     pub lane: Lane,
+    // The lane settings a write reached, as indexes into lane_defaults(); a write that hit its limit reached none.
+    lane_written: std::collections::BTreeSet<usize>,
     // Simulator.app's host keyboard is connected to the lane.
     pub hardware_keyboard: bool,
     pub hardware_keyboard_stuck: bool,
@@ -699,7 +701,7 @@ pub struct IosBuildRunner {
 pub enum Lane {
     #[default]
     Pinned,
-    // A fresh simulator: unpinned until the first write.
+    // A fresh simulator: each setting is unpinned until its own write.
     Fresh,
     // Keeps reading unpinned whatever is written.
     Stuck,
@@ -707,11 +709,16 @@ pub enum Lane {
 
 // A `defaults export` plist for one lane domain, with every pinned value or none.
 pub fn lane_export(domain: &str, pinned: bool) -> String {
+    lane_export_of(domain, |_| pinned)
+}
+
+fn lane_export_of(domain: &str, pinned: impl Fn(usize) -> bool) -> String {
     let index = usize::from(domain != "-g");
     let body: String = qaren::adapters::ios::lane_defaults()
         .into_iter()
-        .filter(|entry| pinned && entry.0 == index)
-        .map(|(_, key, _, exported)| format!("\t<key>{key}</key>\n\t{exported}\n"))
+        .enumerate()
+        .filter(|(entry, (domain, ..))| *domain == index && pinned(*entry))
+        .map(|(_, (_, key, _, exported))| format!("\t<key>{key}</key>\n\t{exported}\n"))
         .collect();
     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n{body}</dict>\n</plist>\n")
 }
@@ -951,27 +958,23 @@ impl qaren::exec::Runner for IosBuildRunner {
                 "0\n"
             });
         }
-        if matches!(
-            spec.label.as_str(),
-            "simctl-lane-read" | "simctl-lane-defaults"
-        ) {
-            let written = self
-                .inner
-                .calls
-                .iter()
-                .filter(|call| call.label == "simctl-lane-defaults")
-                .count();
+        if spec.label == "simctl-lane-defaults" {
             self.inner.calls.push(spec.clone());
-            let pinned = match self.lane {
+            let entry = (0..qaren::adapters::ios::lane_defaults().len())
+                .find(|&entry| {
+                    qaren::adapters::ios::lane_write_spec(&spec.args[2], entry).args == spec.args
+                })
+                .expect("a lane write sets one pinned value");
+            self.lane_written.insert(entry);
+            return CmdOutput::success("");
+        }
+        if spec.label == "simctl-lane-read" {
+            self.inner.calls.push(spec.clone());
+            return CmdOutput::success(&lane_export_of(&spec.args[5], |entry| match self.lane {
                 Lane::Pinned => true,
-                Lane::Fresh => written >= qaren::adapters::ios::lane_defaults().len(),
+                Lane::Fresh => self.lane_written.contains(&entry),
                 Lane::Stuck => false,
-            };
-            return CmdOutput::success(&if spec.label == "simctl-lane-read" {
-                lane_export(&spec.args[5], pinned)
-            } else {
-                String::new()
-            });
+            }));
         }
         if self.container_is_installed_app && spec.label == "simctl-app-container" {
             self.container_is_installed_app = false;
