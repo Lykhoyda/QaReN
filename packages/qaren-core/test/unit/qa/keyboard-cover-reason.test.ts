@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
+import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { INPUT_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
@@ -295,26 +296,29 @@ test('iOS names the keyboard over a button that has no testID', async () => {
   namesTheKeyboard(await walked('1. Wait for "Quick add" to appear', shown), 'text');
 });
 
+// The same screen once the keyboard has closed.
+const closed = (read: 'wait' | 'full'): Screen => {
+  const rows = PROFILE[read];
+  const windowOf = (i: number): number =>
+    rows[i][1] === 'Window' || rows[i][0] === null ? i : windowOf(rows[i][0]!);
+  const windows = [
+    windowOf(rows.findIndex(([, type]) => type === 'Keyboard')),
+    windowOf(rows.findIndex(([, , testID]) => testID === 'inputView')),
+  ];
+  // Empty rows in place of the keyboard's windows keep the other rows' parents right.
+  return ios(
+    read,
+    rows.map((row, i) =>
+      windows.includes(windowOf(i)) ? [row[0], 'Other', null, null, [0, 0, 0, 0], false] : row,
+    ),
+    false,
+  );
+};
+const keyboardClosed = { wait: closed('wait'), full: closed('full') };
+
 test('iOS still passes on those targets once the keyboard is gone', async () => {
-  const gone = (read: 'wait' | 'full', rows: Row[]) => {
-    const windowOf = (i: number): number =>
-      rows[i][1] === 'Window' || rows[i][0] === null ? i : windowOf(rows[i][0]!);
-    const windows = [
-      windowOf(rows.findIndex(([, type]) => type === 'Keyboard')),
-      windowOf(rows.findIndex(([, , testID]) => testID === 'inputView')),
-    ];
-    // Empty rows in place of the keyboard's windows keep the other rows' parents right.
-    return ios(
-      read,
-      rows.map((row, i) =>
-        windows.includes(windowOf(i)) ? [row[0], 'Other', null, null, [0, 0, 0, 0], false] : row,
-      ),
-      false,
-    );
-  };
-  const open = { wait: gone('wait', PROFILE.wait), full: gone('full', PROFILE.full) };
   for (const [line] of covered) {
-    const { outcome, seen } = await walked(line, open);
+    const { outcome, seen } = await walked(line, keyboardClosed);
     assert.equal(outcome, 'pass', `${line}: ${seen}`);
   }
 });
@@ -383,6 +387,49 @@ test('iOS names the keyboard when a Wait ends on a screen that keeps changing', 
   const result = await walked('1. Wait for "tab-tasks" to appear', profile, { captureScreen });
   assert.doesNotMatch(result.seen, /the screen did not change/);
   namesTheKeyboard(result, 'element');
+});
+
+// A reading takes 200 ms, and the 15 s limit cuts the one that starts in its last second, as it did on a live
+// emulator. `after` is what the device shows from then on.
+function lastReadingCut(shown: { wait: Screen; full: Screen }, after = shown) {
+  let clock = 0;
+  const readings: string[] = [];
+  const captureScreen: WalkerDeps['captureScreen'] = async (options) => {
+    const left = options?.budgetMs ?? Infinity;
+    clock += Math.min(left, 200);
+    if (left < 1_000) {
+      readings.push('cut');
+      throw new CaptureDeadline();
+    }
+    const now = readings.includes('cut') ? after : shown;
+    readings.push('complete');
+    return options?.platformPresence ? now.full : now.wait;
+  };
+  const sleep = async (ms: number) => {
+    clock += ms;
+  };
+  return { readings, deps: { captureScreen, sleep, now: () => clock } };
+}
+
+test('iOS names the keyboard when the limit cuts the last reading of a Wait', async () => {
+  const { readings, deps } = lastReadingCut(profile);
+  namesTheKeyboard(await walked('1. Wait for "tab-tasks" to appear', profile, deps), 'element');
+  assert.deepEqual(readings.slice(-2), ['cut', 'complete']);
+});
+
+test('iOS names the keyboard when the limit cuts the last reading of a check', async () => {
+  const { readings, deps } = lastReadingCut(profile);
+  namesTheKeyboard(await walked('✓ "Tasks, tab, 3 of 4"', profile, deps), 'text');
+  assert.equal(readings.at(-1), 'cut');
+});
+
+test('iOS does not name a keyboard that closed while the limit cut the last reading of a Wait', async () => {
+  const { readings, deps } = lastReadingCut(profile, keyboardClosed);
+  const result = await walked('1. Wait for "tab-tasks" to appear', profile, deps);
+  assert.deepEqual(readings.slice(-2), ['cut', 'complete']);
+  assert.equal(result.outcome, 'fail');
+  assert.notEqual(result.subreason, 'keyboard-covered');
+  assert.doesNotMatch(result.seen, /the on-screen keyboard covers this/);
 });
 
 test('iOS keeps the reason of a dismiss button on the screen that a later line taps', async () => {

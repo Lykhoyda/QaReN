@@ -1452,8 +1452,6 @@ async function walkBlockScoped(
   let lineRead: Observation | undefined;
   // The admitted read a terminal literal miss may explain. Cleared before each acquisition.
   let literalReportRead: Screen | undefined;
-  // The current Wait's newest poll was refused or late, so an older read cannot explain its miss.
-  let waitPollRejected = false;
   // A quoted iOS Tap whose text is hidden from accessibility may press its proven button once per
   // line: `element` authorizes presses until the runner executes one, then it is gone for good.
   // Without a test id (`id`) the button is unnamed: it is proven afresh on a presence read before each
@@ -4818,7 +4816,6 @@ async function walkBlockScoped(
       const { target } = item;
       const hits = captured.get(read)?.overlayHits;
       if (
-        waitPollRejected ||
         target.quoted === undefined ||
         target.exact === 'id' ||
         targetEvidence(target, read, hits) !== 'fail' ||
@@ -6508,6 +6505,8 @@ async function walkBlockScoped(
             }
             if (incomplete) throw incomplete.withReads(reads, Math.round(implicitWaitMs));
             if (lastRead) failScreen = lastRead.screen;
+            // No read follows a cut one here, so the read the failure shows is also the one that explains it.
+            if (cut) literalReportRead = lastRead?.screen;
             undecided = unsure && !ended;
             reason = undecided
               ? 'CHECK_UNSURE: the expectation remained uncertain after a fresh-screen re-ask'
@@ -6625,7 +6624,6 @@ async function walkBlockScoped(
           // The one presence capture that reads React's layout, once a lone React-only identity holds still.
           let facts: Observation | undefined;
           let expired = false;
-          waitPollRejected = false;
           let fresh = false;
           let scrolled:
             | { before: Screen; signature: string; container: Element; act: ActResult }
@@ -6637,7 +6635,6 @@ async function walkBlockScoped(
             // The first check's evidence refresh is bounded like every poll; judge what was observed.
             if (!(error instanceof CaptureDeadline)) throw error;
             expired = true;
-            waitPollRejected = true;
           }
           const alreadyThere = firstLook && found;
           while (!found && deps.now() < deadline) {
@@ -6753,7 +6750,6 @@ async function walkBlockScoped(
               if (navigation)
                 throw new ResolutionError({ refuse: 'SCROLL_NAVIGATED', reason: navigation });
               found = await visible(next);
-              waitPollRejected = false;
               if (enrich && observation.platformPresence) facts = observation;
               fresh = facts === observation;
             } catch (error) {
@@ -6768,7 +6764,6 @@ async function walkBlockScoped(
                 error instanceof ResolutionError &&
                 error.code === 'SCREEN_EVIDENCE_INCOMPLETE';
               if (!late && !refused) throw error;
-              waitPollRejected = true;
               if (refused && deps.now() < deadline) continue;
               expired = enrich || error instanceof CaptureDeadline;
               break;
