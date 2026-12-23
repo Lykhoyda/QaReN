@@ -7289,37 +7289,12 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
         .join("build.log");
     ensure_running(ctx.runner, "build")?;
     claim_build_slot(ctx)?;
-    ctx.record
-        .resources
-        .build_slot
-        .as_mut()
-        .expect("slot claimed")
-        .work = BuildSlotWork::MetroSpawnPending;
-    if let Err(failure) = ctx.save() {
-        ctx.record
-            .resources
-            .build_slot
-            .as_mut()
-            .expect("slot claimed")
-            .work = BuildSlotWork::Finite;
-        if let Err(release_failure) = release_build_slot(ctx) {
-            ctx.notes.push((
-                "build_slot_release".into(),
-                release_failure.detail.to_string(),
-            ));
-        }
-        return Err(failure);
-    }
+    // No save before this spawn: a held command runs only once the record below names its group, so a qaren killed earlier
+    // leaves a slot that never had a build, and the saved `Finite` lets cleanup free it.
     let spec = spec.held();
     let spawned = match ctx.runner.spawn_group(&spec, &build_log) {
         Ok(spawned) => spawned,
         Err(error) => {
-            ctx.record
-                .resources
-                .build_slot
-                .as_mut()
-                .expect("slot claimed")
-                .work = BuildSlotWork::Finite;
             if let Err(failure) = release_build_slot(ctx) {
                 ctx.notes
                     .push(("build_slot_release".into(), failure.detail.to_string()));
