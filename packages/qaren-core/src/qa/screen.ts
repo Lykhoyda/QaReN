@@ -207,7 +207,7 @@ const alerts = new WeakSet<Element>();
 const actionSheets = new WeakSet<Element>();
 const sheets = new WeakSet<Element>();
 const keyboards = new WeakSet<Element>();
-const keyboardWindowElements = new WeakSet<Element>();
+const keyboardParts = new WeakSet<Element>();
 const applications = new WeakSet<Element>();
 // Press/fill from the element's own React evidence, without the screen-wide capability gaps.
 const localCapabilities = new WeakMap<
@@ -338,11 +338,10 @@ export function labelledFrameHostOf(element: Element): number | undefined {
 }
 
 // The part of the screen where this element would be under the keyboard. The globe and microphone buttons, which iOS
-// draws below the frame it reports, are in the keyboard's own window and in plain view.
+// draws below the frame it reports, are parts of the keyboard and in plain view.
 export function keyboardAreaOver(element: Element, screen: Screen): Screen['keyboardFrame'] {
-  return keyboardWindowElements.has(element)
-    ? screen.keyboardFrame
-    : (screen.keyboardCover ?? screen.keyboardFrame);
+  const frame = screen.keyboardFrame;
+  return keyboardParts.has(element) ? frame : (screen.keyboardCover ?? frame);
 }
 
 export function keyboardCoversElement(element: Element): boolean {
@@ -873,22 +872,20 @@ function androidDescendantLabels(
   return derived;
 }
 
-// The container holding iOS's Keyboard element starts where the keyboard is drawn. Full-screen hosts around it say
-// nothing, and a keyboard with no such container, as on Android, leaves the drawn top unknown.
-function drawnKeyboardTop(nodes: NativeNode[], keyboard: number): number | undefined {
-  const tops: number[] = [];
+// The views around iOS's Keyboard element, innermost first, without the full-screen hosts around them, which say
+// nothing. The outermost holds the whole drawn keyboard: its keys and its row with the globe and the microphone.
+// Empty when the keyboard has no such container, as on Android.
+function keyboardContainers(nodes: NativeNode[], keyboard: number): number[] {
+  const around: number[] = [];
   let child = keyboard;
   let p = nodes[keyboard].parentIndex;
   while (p !== undefined && p >= 0 && p < child && nodes[p].type !== 'Window') {
-    const y = nodes[p].rect?.y;
-    if (y !== undefined) tops.push(y);
+    around.push(p);
     child = p;
     p = nodes[p].parentIndex;
   }
   const window = p !== undefined && p >= 0 && p < child ? nodes[p].rect : undefined;
-  if (!window) return undefined;
-  const above = tops.filter((y) => y > window.y && y < nodes[keyboard].rect!.y);
-  return above.length ? Math.min(...above) : undefined;
+  return window ? around.filter((i) => (nodes[i].rect?.y ?? window.y) > window.y) : [];
 }
 
 export function join(
@@ -920,7 +917,12 @@ export function join(
     (n) => n.type === 'Keyboard' && !!n.rect && n.rect.width > 0 && n.rect.height > 0,
   );
   const keyboardFrame = keyboardIndex >= 0 ? nodes[keyboardIndex].rect : undefined;
-  const keyboardDrawnTop = keyboardIndex >= 0 ? drawnKeyboardTop(nodes, keyboardIndex) : undefined;
+  const containers = keyboardIndex >= 0 ? keyboardContainers(nodes, keyboardIndex) : [];
+  const keyboardContainer = containers.at(-1);
+  const drawnTops = containers
+    .map((i) => nodes[i].rect!.y)
+    .filter((y) => keyboardFrame && y < keyboardFrame.y);
+  const keyboardDrawnTop = drawnTops.length ? Math.min(...drawnTops) : undefined;
   const keylessKeyboard = keyboardIndex >= 0 && !nodes.some((n) => n.parentIndex === keyboardIndex);
   const windowOf = (index: number): number | undefined => {
     for (
@@ -1692,11 +1694,11 @@ export function join(
     const windowRect = ownWindowIndex !== undefined ? nodes[ownWindowIndex].rect : appWindow;
     if (windowRect) elementWindowOrigins.set(elements[i], { x: windowRect.x, y: windowRect.y });
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
-    if (keyboardWindow !== undefined && windowOf(i) === keyboardWindow)
-      keyboardWindowElements.add(elements[i]);
     const ancestors: Element[] = [];
-    for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
+    for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex) {
       ancestors.push(elements[p]);
+      if (p === keyboardContainer) keyboardParts.add(elements[i]);
+    }
     if (ancestors.length) nativeAncestors.set(elements[i], ancestors);
     const bounds = clippingViewport(viewport, i);
     if (bounds) elementViewports.set(elements[i], bounds);

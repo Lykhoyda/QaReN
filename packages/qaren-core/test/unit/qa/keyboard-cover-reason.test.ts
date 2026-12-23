@@ -324,6 +324,29 @@ test("iOS still passes a Wait for a button in the keyboard's own bottom row", as
   assert.equal(outcome, 'pass', seen);
 });
 
+for (const direct of [false, true]) {
+  test(`iOS fails a Wait for a button under the bottom row when the app and the keyboard share a window (${direct ? 'no container around the keyboard' : 'container'})`, async () => {
+    const shown = profileWith((rows) => {
+      const window = rows.findIndex(([, type]) => type === 'Window');
+      return atBottomEdge(rows).map(([parent, type, ...row]): Row => {
+        const top = parent !== null && ['Application', 'Window'].includes(rows[parent][1]);
+        const inWindow = (top && type !== 'Window') || (direct && type === 'Keyboard');
+        return [inWindow ? window : parent, type, ...row];
+      });
+    });
+    for (const line of [
+      '✓ "Quick add"',
+      '1. Wait for "quick-add-fab" to appear',
+      '1. Expect field "quick-add-fab" on screen',
+    ])
+      assert.equal((await walked(line, shown)).outcome, 'fail', line);
+    // Without the container, nothing in the reading tells the keyboard's own bottom row from the app's buttons.
+    if (direct) return;
+    const own = await walked('1. Wait for "dictation" to appear', shown);
+    assert.equal(own.outcome, 'pass', own.seen);
+  });
+}
+
 test('iOS still passes a Wait for a button under a keyboard that floats above the bottom edge', async () => {
   // A keyboard narrower than the screen is not docked, so nothing of it is drawn below its frame.
   const shown = profileWith((rows) =>
