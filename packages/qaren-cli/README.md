@@ -2306,7 +2306,7 @@ The `app/build/.qaren-apk-lock` SQLite fence records the owner PID, process
 birth identity and process group, independently of the rebuild budget. A
 contender waits while that owner is proven alive, reporting its identity and
 the fence path; the existing 15-minute bound remains a hung-owner backstop
-(`ANDROID_RUNNER_APK_LOCK_TIMEOUT`). An owner that two readings in a row cannot
+(`ANDROID_RUNNER_APK_LOCK_TIMEOUT`). An owner that three readings in a row cannot
 settle, retained cleanup while the owner remains alive, or surviving orphan writer
 group refuses without waiting, with `ANDROID_RUNNER_APK_LOCK_UNPROVEN`. Both
 refusals identify the fence and owner and provide verification/recovery steps.

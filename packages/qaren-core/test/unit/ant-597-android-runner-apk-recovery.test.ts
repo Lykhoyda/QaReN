@@ -129,13 +129,17 @@ if (!process.env.QAREN_APK_RECOVERY_TEST_CHILD) {
     assert.deepEqual(system.signals, []);
   });
 
-  test('an owner that ends between its identity read and its group listing is reclaimed', async (t) => {
+  test('an owner that ends between its identity read and its group listing is reclaimed, even after a failed read', async (t) => {
     const system = apkLockSystem(t);
     const lock = join(root, 'ends-between-reads', 'lock');
     const owner = heldOwner(lock, system);
+    const entry = system.processes.get(owner.birth.pid)!;
+    const { started } = entry;
+    entry.started = NaN;
     const listed = system.processes.keys.bind(system.processes);
     system.processes.keys = () => {
-      system.processes.delete(owner.birth.pid);
+      if (Number.isNaN(entry.started)) entry.started = started;
+      else system.processes.delete(owner.birth.pid);
       return listed();
     };
     assert.equal(await withAndroidRunnerApkLock(lock, async () => 'installed'), 'installed');
