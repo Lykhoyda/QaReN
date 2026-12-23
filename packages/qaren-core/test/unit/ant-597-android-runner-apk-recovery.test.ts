@@ -153,7 +153,8 @@ if (!process.env.QAREN_APK_RECOVERY_TEST_CHILD) {
       withAndroidRunnerApkLock(
         lock,
         async () => {
-          system.processes.get(writer)!.unknown = true;
+          // Not a start time, so the writer is still listed but has no identity.
+          system.processes.get(writer)!.started = NaN;
           controller.abort(reason);
           throw reason;
         },
