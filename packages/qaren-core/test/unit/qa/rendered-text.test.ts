@@ -17,6 +17,7 @@ import {
   drawnScreenshot,
   ownDotsReads,
   recordedRead,
+  underTheDots,
   type DrawnCapture,
   type JoinArgs,
 } from './drawn-text-captures.ts';
@@ -134,10 +135,10 @@ const CUT_WITH_OWN_DOTS = 'Loading… your documents and all open invoices';
 const judgedOwnDots = ({ text, lines }: (typeof ownDotsReads)[number]) =>
   judgeDrawn({ content: text, literal: text, hostLines: lines, insideLines: lines });
 
-// fails on: a rule that takes the app's own dots for the system's ellipsis when the reader misses an emoji
-// or a short line beside them
+// fails on: a rule that takes the app's own dots, its bullets or a menu icon beside the text for the system's
+// ellipsis when the reader misses an emoji, a thin letter or a short line beside them
 for (const read of ownDotsReads.filter(({ text }) => text !== CUT_WITH_OWN_DOTS))
-  test(`a whole text with its own dots is never a cut: ${JSON.stringify(read.text)}`, () => {
+  test(`a whole text with dots of the app's is never a cut: ${JSON.stringify(read.text)}`, () => {
     assert.deepEqual(judgedOwnDots(read), { outcome: 'unread' });
   });
 
@@ -152,6 +153,20 @@ test('a text cut away from its own ellipsis is still a cut', () => {
     shown: 25,
   });
 });
+
+// fails on: a rule that takes dots with another line of the text under them for the system's ellipsis, or one
+// that takes blank room or a badge's corners under a cut for another line
+for (const { text, drawn, rect, crop, lines } of underTheDots)
+  test(`dots are the system's only on the text's last line: ${JSON.stringify(text)}, ${drawn}, ${rect.height.toFixed()} high`, () => {
+    const counted = countedLines(lines, crop, rect);
+    const { outcome } = judgeDrawn({
+      content: text,
+      literal: text,
+      hostLines: counted,
+      insideLines: counted,
+    });
+    assert.equal(outcome, drawn === 'cut' ? 'cut' : 'unread');
+  });
 
 test('a beginning the screen draws in full is whole beside an ellipsis', () => {
   const screen = drawnCapture('narrow');

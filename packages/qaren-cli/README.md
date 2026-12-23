@@ -4613,8 +4613,12 @@ It never reports these as cut, so judge them in the step screenshot:
 - any cut whose drawn part the reader does not return exactly, such as text with German
   quotes (`„Hausrat“`), whose closing quote it returns as a straight one, or an emoji;
 - a cut in an element where the reader is unsure of any line;
-- a cut that falls exactly on an ellipsis or a run of dots the app wrote itself, such as
-  `Wait… loading your documents` drawn as `Wait…` (`not-a-cut`);
+- a cut that falls exactly on an ellipsis, a run of dots or a run of bullets the app wrote
+  itself, such as `Wait… loading your documents` drawn as `Wait…` (`not-a-cut`);
+- a cut at the end of a text that begins with its own ellipsis, such as
+  `…and all of your other policies` (`not-a-cut`);
+- a cut whose `Text` block has room for another line under the ellipsis and something
+  drawn in that room, such as a photo behind the text (`not-a-cut`);
 - text whose own `Text` block React measures at zero size, or any text on a screen whose
   text takes React 1,000 ms or more to measure (`no-text-facts`).
 
@@ -4622,8 +4626,8 @@ Text drawn whole can still look cut in two cases:
 
 - the app's own ellipsis stands at the very start or end of the text and the reader misses
   the characters beside it, such as `Learn more ℹ️…`;
-- something else draws dots right beside the text, such as a menu button, and the reader
-  misses the end of the text.
+- a menu button's dots stand right beside a one-line text and the reader misses the
+  text's last character, such as the `I` of `Plan I`.
 
 If the screenshot shows such a text whole, check the part the failure's suggestion quotes,
 or another part the screen draws in full.

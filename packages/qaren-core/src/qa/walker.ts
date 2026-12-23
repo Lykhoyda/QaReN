@@ -81,9 +81,10 @@ import {
   type PixelCrop,
   type PixelScale,
 } from './tap-pixels.js';
-import type { ReadLine, TextReader } from './text-reader.js';
+import type { TextReader } from './text-reader.js';
 import {
   countedLines,
+  type CountedLine,
   cutWords,
   firstRead,
   hostReads,
@@ -3828,7 +3829,7 @@ async function walkBlockScoped(
         !carrier.secure &&
         privacy.redactElementLabel(carrier) === carrier.label,
     );
-  type RectRead = ReadLine[] | 'not-read' | 'reader-timeout' | 'budget';
+  type RectRead = CountedLine[] | 'not-read' | 'reader-timeout' | 'budget';
   // Reads rectangles of one step screenshot, decoded once; equal rectangles are read once.
   const drawnShot = async (
     drawn: Extract<NonNullable<WalkerDeps['drawnText']>, { reader: unknown }>,

@@ -64,12 +64,15 @@ export interface TextHost {
 export const MAX_CARRIERS = 4;
 const CROP_PAD = 8;
 const CONFIDENT = 0.5;
+// How far one color channel moves between neighbouring pixels at a letter's edge.
+const EDGE = 24;
 // The typography pass stops itself at this age, leaving later hosts unmeasured.
 const MEASURING_DEADLINE_MS = 1000;
 
 const normal = (text: string): string =>
   text.normalize('NFC').replaceAll('…', '...').replaceAll('‥', '..').replace(/\s/gu, '');
 const core = (text: string): string => normal(text).replace(/^\.+|\.+$/g, '');
+const dotted = (line: ReadLine): boolean => normal(line.text).includes('..');
 const letters = (text: string): number => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
 
 export function intersection(a: Rect, b: Rect): Rect | undefined {
@@ -97,21 +100,51 @@ export function paddedRect(rect: Rect): Rect {
   };
 }
 
+// A line of a text's rectangle; `followed` when the text goes on under it, read or not.
+export type CountedLine = ReadLine & { followed?: true };
+
 export function countedLines(
   lines: readonly ReadLine[],
-  crop: Pick<PixelCrop, 'x' | 'y' | 'width' | 'height' | 'scale'>,
+  crop: Omit<PixelCrop, 'imageWidth' | 'imageHeight'>,
   rect: Rect,
-): ReadLine[] {
-  return lines.filter(({ box }) => {
+): CountedLine[] {
+  const counted = lines.filter(({ box }) => {
     const x = (crop.x + (box.x + box.width / 2) * crop.width) / crop.scale;
     const y = (crop.y + (box.y + box.height / 2) * crop.height) / crop.scale;
     return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
   });
+  return counted.map((line) =>
+    dotted(line) && drawnUnder(line, counted, crop, rect) ? { ...line, followed: true } : line,
+  );
 }
 
-function readingOrder(lines: readonly ReadLine[]): ReadLine[] {
+// Whether the picture holds anything under `line` where the text's next line would be.
+function drawnUnder(
+  { box }: ReadLine,
+  lines: readonly ReadLine[],
+  crop: Omit<PixelCrop, 'imageWidth' | 'imageHeight'>,
+  rect: Rect,
+): boolean {
+  const top = rect.y * crop.scale - crop.y;
+  const bottom = (rect.y + rect.height) * crop.scale - crop.y;
+  // The room over the first line is padding, and as much of it lies under the last: a badge's corners are there.
+  const padding = Math.max(0, Math.min(...lines.map((line) => line.box.y)) * crop.height - top);
+  const left = Math.min(...lines.map((line) => line.box.x)) * crop.width;
+  const right = Math.max(...lines.map((line) => line.box.x + line.box.width)) * crop.width;
+  // Tails such as a "g" and an underline can reach a little under the line's own box.
+  const from = Math.ceil((box.y + 1.4 * box.height) * crop.height);
+  for (let y = from; y < Math.min(crop.height, bottom - padding); y += 1)
+    for (let x = Math.max(1, Math.floor(left)); x < Math.min(crop.width, right); x += 1) {
+      const at = (y * crop.width + x) * 3;
+      for (let channel = at; channel < at + 3; channel += 1)
+        if (Math.abs(crop.rgb[channel] - crop.rgb[channel - 3]) > EDGE) return true;
+    }
+  return false;
+}
+
+function readingOrder<Line extends ReadLine>(lines: readonly Line[]): Line[] {
   const middle = ({ box }: ReadLine) => box.y + box.height / 2;
-  const rows: ReadLine[][] = [];
+  const rows: Line[][] = [];
   for (const line of [...lines].sort((a, b) => middle(a) - middle(b))) {
     const first = rows.at(-1)?.[0];
     if (first && middle(line) <= first.box.y + first.box.height) rows.at(-1)!.push(line);
@@ -120,7 +153,7 @@ function readingOrder(lines: readonly ReadLine[]): ReadLine[] {
   return rows.flatMap((row) => row.sort((a, b) => a.box.x - b.box.x));
 }
 
-const confident = (lines: readonly ReadLine[]): ReadLine[] =>
+const confident = <Line extends ReadLine>(lines: readonly Line[]): Line[] =>
   readingOrder(lines).filter((line) => line.confidence >= CONFIDENT);
 const joined = (lines: readonly ReadLine[]): string =>
   normal(
@@ -144,7 +177,7 @@ export function firstRead(lines: readonly ReadLine[], literal: string): FirstRea
   const wanted = core(literal);
   if (!wanted) return 'unread';
   if (core(joined(lines)).includes(wanted)) return 'whole';
-  return confident(lines).some((line) => normal(line.text).includes('..')) ? 'suspect' : 'unread';
+  return confident(lines).some(dotted) ? 'suspect' : 'unread';
 }
 
 // React's own text blocks drawn over the carrier; empty when the read cannot vouch for the literal's block.
@@ -229,6 +262,26 @@ function cutShape(
   return undefined;
 }
 
+// iOS puts its ellipsis on the text's last line, against the last word it draws, in place of letters.
+// Dots anywhere else are the app's: a menu icon beside the text, or dots it wrote.
+function systemEllipsis(
+  shape: DrawnCut['shape'],
+  undrawn: string,
+  hostLines: readonly CountedLine[],
+  insideLines: readonly CountedLine[],
+): boolean {
+  for (const lines of [hostLines, insideLines])
+    if (confident(lines).filter(dotted).at(-1)?.followed) return false;
+  const read = confident(insideLines);
+  if (shape === 'ellipsis-end' && !/[^\s.…‥](?:\.{2,}|[…‥])$/.test(read.at(-1)!.text.trim()))
+    return false;
+  if (shape === 'ellipsis-start' && !/^(?:\.{2,}|[…‥])[^\s.…‥]/.test(read[0].text.trim()))
+    return false;
+  // The reader can miss what stands beside the app's own dots, such as an emoji, and read bullets as full stops.
+  const own = undrawn.replaceAll('⋯', '...');
+  return letters(own) > 0 && !/^[.•·‧∙⋅・●]{2}|[.•·‧∙⋅・●]{2}$/.test(own);
+}
+
 // The literal's non-space characters, drawn at the occurrence of it that shows the most of them.
 function drawnOf(literal: string, content: string, head: number, tail: number) {
   const wanted = core(literal);
@@ -256,8 +309,8 @@ export function judgeDrawn(input: {
   content: string;
   literal: string;
   // The read of the text host's rectangle, and of its part inside the carrier.
-  hostLines: readonly ReadLine[];
-  insideLines: readonly ReadLine[];
+  hostLines: readonly CountedLine[];
+  insideLines: readonly CountedLine[];
 }): Drawn {
   const wanted = core(input.literal);
   const content = core(input.content);
@@ -269,9 +322,7 @@ export function judgeDrawn(input: {
   const { shape, head, tail } = cut;
   const undrawn = content.slice(head, content.length - tail);
   if (
-    letters(undrawn) < 1 ||
-    // The dots read stand where the app wrote its own: the reader missed what is beside them, such as an emoji.
-    /^\.{2}|\.{2}$/.test(undrawn) ||
+    !systemEllipsis(shape, undrawn, input.hostLines, input.insideLines) ||
     content.slice(0, head).includes(wanted) ||
     content.slice(content.length - tail).includes(wanted)
   )

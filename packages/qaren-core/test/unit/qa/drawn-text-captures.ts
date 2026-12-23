@@ -6,7 +6,7 @@ import {
   type ReactHostEvidence,
   type Screen,
 } from '../../../dist/qa/screen.js';
-import type { PixelCrop } from '../../../dist/qa/tap-pixels.js';
+import { cropImage, decodePng, type PixelCrop } from '../../../dist/qa/tap-pixels.js';
 import type { ReadLine } from '../../../dist/qa/text-reader.js';
 
 // Device reads of the public Test App's cut-text screen on an iPhone 17 Pro simulator: the join() arguments,
@@ -64,14 +64,44 @@ const recorded = new Map<string, ReadLine[]>(
   ),
 );
 
-// What the shipped reader returned for texts with dots of their own. All are drawn whole except the last
-// simulator row, which the system cut. The macOS rows are drawn text, not a device's.
+// What the shipped reader returned for texts with dots of their own, and for one with a menu icon beside it.
+// All are drawn whole except the simulator's "Loading… your documents" row, which the system cut. The macOS rows
+// are drawn text, not a device's.
 export const ownDotsReads: { text: string; lines: ReadLine[] }[] = JSON.parse(
   file('own-dots.json').toString('utf8'),
 ).map(({ text, lines }: { text: string; lines: RecordedLine[] }) => ({
   text,
   lines: readLines(lines),
 }));
+
+// Pictures of one text's padded rectangle with what the shipped reader returned for them: whole texts with a
+// menu icon's dots beside their first line, and texts the system cut.
+export const underTheDots: {
+  text: string;
+  drawn: 'whole' | 'cut';
+  rect: { x: number; y: number; width: number; height: number };
+  crop: PixelCrop;
+  lines: ReadLine[];
+}[] = JSON.parse(file('under-the-dots.json').toString('utf8')).map(
+  (row: {
+    picture: string;
+    text: string;
+    drawn: 'whole' | 'cut';
+    rect: number[];
+    lines: RecordedLine[];
+  }) => {
+    const image = decodePng(file(row.picture))!;
+    const [x, y, width, height] = row.rect;
+    const all = { x: 0, y: 0, width: image.width / 3, height: image.height / 3 };
+    return {
+      text: row.text,
+      drawn: row.drawn,
+      rect: { x, y, width, height },
+      crop: cropImage(image, all, 3)!,
+      lines: readLines(row.lines),
+    };
+  },
+);
 
 // The recorded read of one crop; a rectangle nobody recorded is a changed rule, not an empty read.
 export function recordedRead(crop: Pick<PixelCrop, 'x' | 'y' | 'width' | 'height'>): ReadLine[] {
