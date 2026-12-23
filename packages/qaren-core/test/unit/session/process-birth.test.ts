@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import childProcess, { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -359,10 +360,11 @@ test('macOS names the step of the identity helper that failed', macOS, (t) => {
   });
 });
 
-test('macOS says when the identity helper ran out of time', macOS, (t) => {
+test('macOS names the step in which the identity helper ran out of time', macOS, (t) => {
   assert.deepEqual(probeWithCodesign(t, 'exec /bin/sleep 3'), {
     status: 'unknown',
-    failed: 'the identity helper took over 2 seconds',
+    failed:
+      'the identity check took over 2 seconds while reading the code hash of the running identity helper',
   });
 });
 

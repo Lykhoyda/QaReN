@@ -119,7 +119,11 @@ const NO_KERNEL_IDENTITY = 'no identity';
 const VERIFIED_HELPER_SCRIPT = `
 set -euo pipefail
 helper_pid=
-step=
+# Node closes this pipe at its time limit, and it closes when QaReN is killed. Printing in this shell
+# would then end it with SIGPIPE before its cleanup, and leave the helper paused.
+step() {
+  ( print -u2 -r -- "$1" ) || true
+}
 cleanup() {
   if [[ -n "$helper_pid" ]]; then
     /bin/kill -CONT "$helper_pid" 2>/dev/null || true
@@ -127,9 +131,8 @@ cleanup() {
     wait "$helper_pid" 2>/dev/null || true
   fi
 }
-trap cleanup HUP INT TERM
-trap 'cleanup; print -u2 -r -- "$step"' EXIT
-step='starting the identity helper'
+trap cleanup EXIT HUP INT TERM
+step 'starting the identity helper'
 coproc "$1" "$2" --hold
 helper_pid=$!
 if ! IFS= read -r -p result; then
@@ -139,12 +142,12 @@ if ! IFS= read -r -p result; then
   # The helper exits 3 only when the kernel gave no identity for the pid. An answer of its own
   # carries that, because codesign below can exit 3 too.
   [[ "$helper_status" == 3 ]]
-  step='checking the signature of the identity helper file'
+  step 'checking the signature of the identity helper file'
   /usr/bin/codesign --verify --strict "-R=$3" "$1" >/dev/null 2>&1
   print -r -- '${NO_KERNEL_IDENTITY}'
   exit 0
 fi
-step='pausing the identity helper'
+step 'pausing the identity helper'
 attempt=0
 state=
 while (( attempt < 100 )); do
@@ -155,23 +158,23 @@ while (( attempt < 100 )); do
   (( attempt += 1 ))
 done
 [[ "$state" == T* ]]
-step='checking the signature of the identity helper file'
+step 'checking the signature of the identity helper file'
 /usr/bin/codesign --verify --strict "-R=$3" "$1" >/dev/null 2>&1
-step='checking the signature of the running identity helper'
+step 'checking the signature of the running identity helper'
 /usr/bin/codesign --verify --strict "+$helper_pid" >/dev/null 2>&1
-step='reading the code hash of the running identity helper'
+step 'reading the code hash of the running identity helper'
 # codesign writes more lines after this one. An awk that stops here can end codesign with SIGPIPE,
 # and pipefail then fails the read.
 live_cdhash=$(
   /usr/bin/codesign --display --verbose=4 "+$helper_pid" 2>&1 |
     /usr/bin/awk -F= '/^CDHash=/{print tolower($2)}'
 )
-step='matching the code hash of the running identity helper'
+step 'matching the code hash of the running identity helper'
 [[ "$live_cdhash" != *[^0-9a-f]* ]]
 [[ "\${#live_cdhash}" == 40 ]]
 expected_cdhash="H\\"\${live_cdhash}\\""
 [[ "$3" == *"$expected_cdhash"* ]]
-step='ending the identity helper'
+step 'ending the identity helper'
 /bin/kill -CONT "$helper_pid"
 attempt=0
 while (( attempt < 100 )); do
@@ -207,9 +210,12 @@ function defaultRunVerifiedHelper(path: string, pid: number, requirement: string
       status: number | null;
       stderr: string | null;
     };
-    if (code === 'ETIMEDOUT') throw new Error('the identity helper took over 2 seconds');
-    const step = stderr?.trim() || 'running the identity helper';
-    throw new Error(`${step} failed with ${code ?? signal ?? `status ${status}`}`);
+    const step = stderr?.trim().split('\n').at(-1) || 'starting zsh';
+    throw new Error(
+      code === 'ETIMEDOUT'
+        ? `the identity check took over 2 seconds while ${step}`
+        : `${step} failed with ${code ?? signal ?? `status ${status}`}`,
+    );
   }
 }
 
