@@ -4806,7 +4806,9 @@ async function walkBlockScoped(
       'owner' in coverOwner(element, read);
     try {
       if (item.kind === 'check')
-        return soleKeyboardMiss(read, item.text, 'contains', [], otherwiseCovered);
+        return literalEvidence(read, item.text, 'contains').verdict === 'fail'
+          ? soleKeyboardMiss(read, item.text, 'contains', [], otherwiseCovered)
+          : undefined;
       if (item.kind !== 'wait') return undefined;
       const { target } = item;
       const hits = captured.get(read)?.overlayHits;

@@ -56,7 +56,7 @@ export function literalEvidence(
 // What the shown keyboard alone hides from a finished miss: the target's text, or the element its testID names.
 export type KeyboardMiss = 'text' | 'element';
 
-// Used only to explain a terminal miss. This never contributes evidence to a decision.
+// Used only to explain a miss the caller has proved on this screen. This never contributes evidence to a decision.
 // `named`: the elements the quoted target names by testID; a literal check has none.
 export function soleKeyboardMiss(
   screen: Screen,
@@ -72,8 +72,7 @@ export function soleKeyboardMiss(
     screen.devError ||
     screen.renderError ||
     screen.keyboardVisible !== true ||
-    !keyboard ||
-    literalEvidence(screen, text, match).verdict !== 'fail'
+    !keyboard
   )
     return undefined;
   const hit = (line: string) => (match === 'contains' ? line.includes(text) : line === text);
@@ -101,6 +100,8 @@ export function soleKeyboardMiss(
   )
     return undefined;
   const { drawn, window, bare } = withoutKeyboard(screen, keyboard);
+  const top = screen.keyboardDrawnTop ?? keyboard.y;
+  const aboveFrame = { ...keyboard, y: top, height: keyboard.y - top };
   const coveredByKeyboardAlone = (element: Element): boolean => {
     const frame = elementFrame(element);
     if (
@@ -108,7 +109,7 @@ export function soleKeyboardMiss(
       !(frame.width > 0 && frame.height > 0) ||
       element.ref.startsWith('react:') ||
       element.offscreen ||
-      !keyboardCoversElement(element)
+      !bare.elements.includes(element)
     )
       return false;
     const x = frame.x + frame.width / 2;
@@ -117,7 +118,7 @@ export function soleKeyboardMiss(
     // window is over the app's, so the side of the element it is listed on is the side of the higher windows.
     const topFirst = !!window && screen.elements.indexOf(window) < screen.elements.indexOf(element);
     return (
-      containsPoint(drawn, x, y) &&
+      containsPoint(keyboardCoversElement(element) ? drawn : aboveFrame, x, y) &&
       !higherWindowMayCover(bare, element, x, y, topFirst) &&
       !behindPresentedModal(screen, element) &&
       !otherwiseCovered(element, bare)

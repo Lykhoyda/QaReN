@@ -234,6 +234,44 @@ test('iOS names the keyboard over a row of a list', async () => {
   namesTheKeyboard(await walked('1. Wait for "profile-note-0" to appear', shown), 'element');
 });
 
+test('iOS names the keyboard over a note in the strip it draws above the frame iOS reports', async () => {
+  // The keyboard is drawn from y 566 and reported from 583; the note's centre comes to 574.
+  const shown = profileWith((rows) => moved(rows, 25, 'profile-note-0', 'Ready for the demo'));
+  namesTheKeyboard(await walked('1. Wait for "Ready for the demo" to appear', shown), 'text');
+  namesTheKeyboard(await walked('1. Wait for "profile-note-0" to appear', shown), 'element');
+});
+
+test("iOS keeps another reason when the app's own bar covers a note just above the drawn keyboard", async () => {
+  // The recorded note, centred at y 549, with the app's bar over the whole of it.
+  const shown = profileWith((rows) => [
+    ...rows,
+    [
+      rows.findIndex(([, , , label]) => label === 'Bottom Sheet'),
+      'Button',
+      'undo-bar',
+      'Undo',
+      [0, 524, 402, 42],
+      true,
+    ],
+  ]);
+  for (const line of [
+    '1. Wait for "Ready for the demo" to appear',
+    '1. Wait for "profile-note-0" to appear',
+  ]) {
+    const result = await walked(line, shown);
+    assert.equal(result.outcome, 'fail');
+    assert.notEqual(result.subreason, 'keyboard-covered', result.seen);
+    assert.doesNotMatch(result.seen, /the on-screen keyboard covers this/);
+  }
+});
+
+test('iOS does not say the keyboard covers a key of its own', async () => {
+  const result = await walked('✓ "Dictate"', profile);
+  assert.equal(result.outcome, 'fail');
+  assert.notEqual(result.subreason, 'keyboard-covered', result.seen);
+  assert.doesNotMatch(result.seen, /the on-screen keyboard covers this/);
+});
+
 test('iOS names the keyboard over a button at the bottom edge of the screen', async () => {
   // iOS draws the row with the globe and the microphone there, below the frame it reports for the keyboard.
   const shown = profileWith((rows) => moved(rows, 90, 'quick-add-fab', 'Quick add'));

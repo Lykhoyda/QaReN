@@ -4324,10 +4324,11 @@ A failed quoted Wait or literal check reports `keyboard-covered` when its last
 admitted observation shows the target in one place and the on-screen keyboard is
 the sole reason it did not count, on Android and iOS. The target is the quoted
 text or, for a Wait, the quoted testID. A control and the one text it shows count
-as one place, as do the bare views iOS gives the same label. The failure adds
-“the on-screen keyboard covers this text”, or “this element” when only a testID
-names the target. It does so also when screen text is withheld, and when the
-configured login block could not be loaded. The next action is “The keyboard
+as one place, as do the bare views iOS gives the same label. For a Wait the
+keyboard includes the strip iOS draws above the frame XCUI reports. The failure
+adds “the on-screen keyboard covers this text”, or “this element” when only a
+testID names the target. It does so also when screen text is withheld, and when
+the configured login block could not be loaded. The next action is “The keyboard
 covers this text. Wait on the field or on text above the keyboard, or dismiss the
 keyboard with an in-app control first.” The verdict stays a failure, and the read
 follows its existing timing, recovery and replay. A failure that names the keyboard
