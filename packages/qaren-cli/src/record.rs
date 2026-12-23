@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod continuity;
+mod last_picture;
 pub use continuity::{detect_continuity, VideoStall};
+pub use last_picture::end_on_last_picture;
 
 const START_WAIT_MS: u64 = 10_000;
 const IOS_START_ATTEMPTS: u32 = 2;
@@ -817,6 +819,10 @@ pub fn stop(runner: &mut dyn Runner, record: &mut RunRecord, runs_root: &Path) -
 
 // The fps filter builds the 30 fps output from presentation times; "-r 30" held simulator frames for seconds.
 const CONSTANT_RATE: &str = "fps=30";
+// A raw capture can store its last frame with a display time shorter than one output slot. Rounding to the
+// nearest slot can then give that frame's start and end the same slot, which drops the last screen change;
+// a start rounded down and an end rounded up always leave it one slot.
+const RAW_RATE: &str = "fps=30:round=down:eof_action=pass";
 const FRAME_MS: u64 = 34;
 
 fn ffmpeg_encode(
@@ -824,7 +830,7 @@ fn ffmpeg_encode(
     input: &[&str],
     out: &Path,
     bitrate: Option<u64>,
-    filter: &str,
+    filter: [&str; 2],
 ) -> bool {
     let mut args: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     args.extend(input.iter().map(|a| a.to_string()));
@@ -832,8 +838,8 @@ fn ffmpeg_encode(
         [
             "-c:v",
             "libx264",
-            "-vf",
-            filter,
+            filter[0],
+            filter[1],
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -904,7 +910,7 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
         raw.to_string_lossy().into_owned(),
     ];
     let input: Vec<&str> = input.iter().map(String::as_str).collect();
-    if !ffmpeg_encode(runner, &input, &video, None, CONSTANT_RATE) {
+    if !ffmpeg_encode(runner, &input, &video, None, ["-vf", RAW_RATE]) {
         return unavailable("encode failed");
     }
     let Some(duration_ms) = probe_duration_ms(runner, &video) else {
@@ -922,7 +928,7 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
         &["-i", &source],
         &smaller,
         Some(bitrate),
-        CONSTANT_RATE,
+        ["-vf", CONSTANT_RATE],
     ) && probe_duration_ms(runner, &smaller).is_some()
         && size_of(&smaller) <= MAX_VIDEO_BYTES
         && std::fs::rename(&smaller, &video).is_ok()
@@ -967,7 +973,7 @@ pub fn publication_copy(
         "-t",
         &seconds(duration),
     ];
-    encode_published(runner, &out, &input, &held_for(duration))
+    encode_published(runner, &out, &input, ["-vf", &held_for(duration)])
 }
 
 fn seconds(ms: u64) -> String {
@@ -985,7 +991,7 @@ fn encode_published(
     runner: &mut dyn Runner,
     out: &Path,
     input: &[&str],
-    filter: &str,
+    filter: [&str; 2],
 ) -> VideoStatus {
     if !ffmpeg_encode(runner, input, out, None, filter) || probe_duration_ms(runner, out).is_none()
     {
@@ -1031,7 +1037,7 @@ pub fn hold_last_frame(
             "-t",
             &seconds(end_offset_ms.saturating_sub(start_offset_ms)),
         ],
-        &held_for(end_offset_ms),
+        ["-vf", &held_for(end_offset_ms)],
     )
 }
 
@@ -1426,7 +1432,7 @@ mod tests {
         let input = encode.iter().position(|a| a == "-i").unwrap();
         let filter = encode.iter().position(|a| a == "-vf").expect("-vf");
         assert!(filter > input + 1, "{encode:?}");
-        assert_eq!(encode[filter + 1], "fps=30", "{encode:?}");
+        assert_eq!(encode[filter + 1], RAW_RATE, "{encode:?}");
         assert!(!encode.contains(&"-r".to_string()), "{encode:?}");
         assert_eq!(
             encode[input - 2..input],

@@ -1314,6 +1314,7 @@ class CommandDispatcher(
                 appPackage,
                 includeSystemUi,
                 requestedPoint(cmd),
+                coverScreenshotAllowed(cmd),
             )
             val editable = target.isEditable
             val dispatched = try {
@@ -1428,6 +1429,7 @@ class CommandDispatcher(
         appPackage: String?,
         includeSystemUi: Boolean,
         requested: Point?,
+        coverScreenshot: Boolean,
     ): AccessibilityNodeInfo {
         if (!includeSystemUi && appPackage == null) {
             throw ExactPressException(
@@ -1497,7 +1499,7 @@ class CommandDispatcher(
             )
         }
         matches.forEach { if (it !== chosen) it.recycle() }
-        return clickableAncestorOrSelf(chosen, requested)
+        return clickableAncestorOrSelf(chosen, requested, coverScreenshot)
     }
 
     private fun nodeContaining(
@@ -1520,6 +1522,7 @@ class CommandDispatcher(
     private fun clickableAncestorOrSelf(
         node: AccessibilityNodeInfo,
         requested: Point,
+        coverScreenshot: Boolean,
     ): AccessibilityNodeInfo {
         if (!liveTargetContains(node, requested)) {
             node.recycle()
@@ -1559,7 +1562,7 @@ class CommandDispatcher(
             owner
         }
         try {
-            requireUnoccluded(clickable, requested)
+            requireUnoccluded(clickable, requested, coverScreenshot)
             return clickable
         } catch (error: Throwable) {
             clickable.recycle()
@@ -1568,13 +1571,15 @@ class CommandDispatcher(
     }
 
     // DISPATCH_OCCLUSION_GUARD_V1: an enabled clickable node of the target's window
-    // drawn above it, a window above it at the point, or a view painted over the
-    // whole target refuses the tap. Reported draw order can put a hidden node on top
-    // (see PaintedCover), so one that the screen proves hidden covers nothing, unless
-    // the view hiding it is drawn over the target too: that view is then the cover.
+    // drawn above it, or a window above it at the point, refuses the tap. Only when the
+    // request allows a screenshot does a view painted over the whole target refuse it too.
+    // Reported draw order can put a hidden node on top (see PaintedCover), so one that such
+    // a screenshot proves hidden covers nothing, unless the view hiding it is drawn over the
+    // target too: that view is then the cover.
     private fun requireUnoccluded(
         target: AccessibilityNodeInfo,
         requested: Point,
+        coverScreenshot: Boolean,
         rechecked: Boolean = false,
     ) {
         val targetPath = zOrderPath(target) ?: throw exactTargetZOrderUnresolved()
@@ -1603,7 +1608,7 @@ class CommandDispatcher(
                 } ?: ExactPressSafety.OcclusionVerdict.UNKNOWN
             }
             if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) {
-                val hiding = paintedCover(candidate, root)
+                val hiding = paintedCover(candidate, root, coverScreenshot)
                 if (hiding == null) {
                     cover = coverOf(candidate.viewIdResourceName, bounds)
                 } else if (
@@ -1639,20 +1644,24 @@ class CommandDispatcher(
                 "Exact Android occlusion traversal exhausted its budget; refusing partial evidence.",
             )
         }
-        val painted = paintedCover(target, root)?.cover
+        val painted = paintedCover(target, root, coverScreenshot)?.cover
         if (rechecked && painted != null) throw FocusTargetOccludedException(OCCLUDED_MESSAGE, painted)
         if (rechecked || (painted == null && !hiddenAbove)) return
         // An animation moves pixels before the reported frames agree, so one picture never decides. Every
         // check runs again, because the tap may now go out later than the first ones were made.
         SystemClock.sleep(PAINT_RECHECK_MS)
         if (!target.refresh() || !liveTargetContains(target, requested)) throw exactTargetNotHittable()
-        requireUnoccluded(target, requested, rechecked = true)
+        requireUnoccluded(target, requested, coverScreenshot, rechecked = true)
     }
 
     private class HidingView(val cover: JSONObject, val path: List<ExactPressSafety.ZOrderStep>)
 
     // The screenshot stays in memory and only answers whether the target is on screen.
-    private fun paintedCover(target: AccessibilityNodeInfo, root: AccessibilityNodeInfo): HidingView? {
+    private fun paintedCover(
+        target: AccessibilityNodeInfo,
+        root: AccessibilityNodeInfo,
+        coverScreenshot: Boolean,
+    ): HidingView? {
         val nodes = mutableListOf<PaintedCover.Node>()
         val steps = mutableListOf<ExactPressSafety.ZOrderStep>()
         val identifiers = mutableListOf<String?>()
@@ -1688,7 +1697,7 @@ class CommandDispatcher(
             }
         }
         val bound = targetIndex ?: return null
-        val cover = PaintedCover.coverOf(nodes, bound, ::screenPixels) ?: return null
+        val cover = PaintedCover.coverOf(nodes, bound, coverScreenshot, ::screenPixels) ?: return null
         val rect = nodes[cover].rect
         return HidingView(
             coverOf(identifiers[cover], Rect(rect.left, rect.top, rect.right, rect.bottom)),
@@ -1696,8 +1705,14 @@ class CommandDispatcher(
         )
     }
 
+    // Instrumented tests count the pictures it takes.
+    internal var takeCoverScreenshot: () -> Bitmap? = { instrumentation.uiAutomation.takeScreenshot() }
+
+    // Only the core knows whether the run withholds screenshots, so a request that does not say takes none.
+    private fun coverScreenshotAllowed(cmd: JSONObject) = cmd.optBoolean("coverScreenshot", false)
+
     private fun screenPixels(): PaintedCover.Pixels? {
-        val shot = instrumentation.uiAutomation.takeScreenshot() ?: return null
+        val shot = takeCoverScreenshot() ?: return null
         // A hardware bitmap refuses getPixels.
         val readable = shot.copy(Bitmap.Config.ARGB_8888, false)
         shot.recycle()
@@ -1719,7 +1734,13 @@ class CommandDispatcher(
 
     // The exact focus tap binds the input's own accessibility node, then runs the
     // same occlusion guard before any tap.
-    private fun requireFocusTapUnoccluded(input: UiObject2, appPackage: String?, x: Int, y: Int) {
+    private fun requireFocusTapUnoccluded(
+        input: UiObject2,
+        appPackage: String?,
+        x: Int,
+        y: Int,
+        coverScreenshot: Boolean,
+    ) {
         val node = inputNode(input, appPackage) ?: throw ExactPressException(
             "INTERACTION_NOT_ACTUATED",
             "none",
@@ -1727,7 +1748,7 @@ class CommandDispatcher(
             "The exact Android input could not be bound to one accessibility node; no tap or typing was performed.",
         )
         try {
-            requireUnoccluded(node, Point(x, y))
+            requireUnoccluded(node, Point(x, y), coverScreenshot)
         } finally {
             node.recycle()
         }
@@ -1876,7 +1897,13 @@ class CommandDispatcher(
                     )
                 }
             }
-            requireFocusTapUnoccluded(target, cmd.optString("appBundleId").ifBlank { null }, fx, fy)
+            requireFocusTapUnoccluded(
+                target,
+                cmd.optString("appBundleId").ifBlank { null },
+                fx,
+                fy,
+                coverScreenshotAllowed(cmd),
+            )
             guardPoint(fx, fy)
             gate.counted(Primitive.FOCUS) { device.click(fx, fy) }
             val deadline = SystemClock.uptimeMillis() + cmd.optLong("focusWaitMs", 1500L)

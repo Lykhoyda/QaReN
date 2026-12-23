@@ -391,6 +391,8 @@ pub struct BuildSlotResource {
 #[serde(rename_all = "snake_case")]
 pub enum BuildSlotWork {
     Finite,
+    // Only read, never written: qaren 2.6.0 and older saved it and then let `expo run:android` run at once, so a build
+    // may still run in a group that no record names.
     MetroSpawnPending,
     Metro { pgid: i32 },
 }

@@ -887,13 +887,41 @@ fn s12_expo_spawn_save_and_group_faults_keep_only_unproven_ownership() {
         );
         assert!(f.runner.saw_slot);
         assert_eq!(f.runner.started, [], "{fault}: nobody could end this Metro");
-        if fault == "save" {
-            let stored = RunRecord::load(&f.root, "check-slot").unwrap();
-            assert!(matches!(
-                stored.resources.build_slot.unwrap().work,
-                BuildSlotWork::MetroSpawnPending
-            ));
+    }
+}
+
+// The ask: after a qaren is killed while it starts expo run:android, its cleanup frees the machine's slot. A qaren of
+// 2.6.0 or older let that command run at once, in a group it had not saved yet, so its slot stays.
+#[test]
+fn cleanup_frees_the_slot_of_a_qaren_killed_at_the_expo_start_but_not_of_an_older_one() {
+    use crate::receipt::ReceiptResult;
+    for (older, result) in [
+        (false, ReceiptResult::Cleaned),
+        (true, ReceiptResult::Failed),
+    ] {
+        let mut f = fixture(&format!("killed-at-start-{older}"), Platform::Android);
+        expo_spawn_script(&mut f, "", true);
+        // Every save after the spawn fails, so run.json stays as a kill at that moment leaves it.
+        f.runner.fault = Some("save");
+        build_and_ready(&mut f.ctx()).unwrap_err();
+        let path = RunRecord::path(&f.root, "check-slot");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let resources = saved["resources"].as_object_mut().unwrap();
+        resources.retain(|name, _| !name.starts_with("adb_"));
+        if older {
+            resources["build_slot"]["work"] = json!("metro_spawn_pending");
         }
+        std::fs::write(&path, saved.to_string()).unwrap();
+        std::fs::remove_dir(path.with_file_name(format!(".run.json.tmp.{}", std::process::id())))
+            .unwrap();
+        f.runner.inner.expect_run(
+            &format!("ps -p {} -o lstart=", std::process::id()),
+            CmdOutput::success(""),
+        );
+        let receipt = crate::commands::cleanup::cleanup(&mut f.runner, &f.root, "check-slot");
+        assert_eq!(receipt.result, result, "{:?}", receipt.cleanup);
+        assert_eq!(f.root.join("locks/native-build-slot").exists(), older);
     }
 }
 

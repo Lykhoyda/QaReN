@@ -283,6 +283,8 @@ export interface ReactObservation {
 export interface CaptureDeps {
   observation?: number;
   platformPresence?: boolean;
+  // The native read lists every view, without the live facts a platform-presence read adds.
+  everyView?: boolean;
   timing?: TimingObserver;
   requirePrivateInputs?: boolean;
   pressGuardRead?: boolean;
@@ -996,6 +998,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
           ? { statusBarBottom: native.statusBarBottom }
           : {}),
         captureCoverage,
+        ...(deps.everyView === true ? { everyView: 'read' as const } : {}),
         ...(devError ? { devError } : {}),
         ...(react.renderError === true ? { renderError: true } : {}),
         ...(reactConnection ? { reactConnection } : {}),

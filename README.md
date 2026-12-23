@@ -98,7 +98,7 @@ What the clip runs:
 
 ## Requirements
 
-- An Apple silicon Mac with full Xcode and an iOS simulator runtime. The supported path is macOS only.
+- An Apple silicon Mac with full Xcode and an iOS simulator runtime. On x86_64 Linux with glibc 2.35 or newer, QaReN checks Android only and installs from source; see [Run QaReN in Linux CI](apps/docs-site/src/content/docs/linux-ci.mdx).
 - Node 24 or newer, with Corepack. If Corepack is missing, `qaren doctor` issues a warning.
 - `pnpm` on your `PATH`. See [launcher compatibility](packages/qaren-cli/README.md#doctor).
 - An Expo app that uses `expo-dev-client` and pnpm. The app must have a `pnpm-lock.yaml` file.

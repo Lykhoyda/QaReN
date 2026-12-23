@@ -90,6 +90,14 @@ export const groups: Group[] = [
           "Walk a plan at a pull request's head with `qaren pr`, then post the result with `qaren publish`.",
       },
       {
+        slug: 'linux-ci',
+        file: 'linux-ci.mdx',
+        label: 'Run in Linux CI',
+        title: 'Run QaReN in Linux CI',
+        description:
+          'Check an Android plan on a hosted x86_64 Linux runner with a fresh emulator, and copy a working GitHub Actions workflow.',
+      },
+      {
         slug: 'plans',
         file: 'plans.mdx',
         label: 'Write a plan',

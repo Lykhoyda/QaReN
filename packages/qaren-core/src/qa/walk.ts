@@ -963,6 +963,7 @@ export async function openSession(
     sessionName?: string;
     platformPresence?: boolean;
     presenceBudgetMs?: number;
+    everyView?: boolean;
     qaReadOnly?: boolean;
     leakRecovery?: false;
     qaTiming?: TimingContext;
@@ -1287,6 +1288,7 @@ export async function openSession(
     platformPresence = false,
     presenceBudgetMs?: number,
     qaTiming?: TimingContext,
+    everyView = false,
   ) => {
     try {
       const result = await admittedSnapshots.snapshot({
@@ -1294,6 +1296,7 @@ export async function openSession(
         qaReadOnly: true,
         qaTiming,
         ...(platformPresence ? { platformPresence: true, presenceBudgetMs } : {}),
+        ...(everyView ? { everyView: true } : {}),
       });
       const { data, meta } = unwrap<
         NativeObservation & { presenceCapture?: unknown; snapshotGeneration?: unknown }
@@ -1517,6 +1520,7 @@ export async function openSession(
               releaseApp: installed,
               observation: options?.observation,
               platformPresence: options?.platformPresence,
+              everyView: options?.everyView,
               budgetMs: options?.budgetMs,
               ...(options?.droppedReread ? { droppedReread: true } : {}),
               now,
@@ -1531,12 +1535,15 @@ export async function openSession(
                   options?.platformPresence,
                   presenceBudgetMs,
                   options?.timing ? { now, observe: options.timing } : undefined,
+                  options?.everyView,
                 ),
               react: installed
                 ? async () => ({})
                 : () =>
                     captureReact(
-                      options?.platformPresence === true || options?.typography === true,
+                      options?.platformPresence === true ||
+                        options?.typography === true ||
+                        options?.everyView === true,
                     ),
             });
           const screen = await (options?.hideGuardRead && platform === 'android'

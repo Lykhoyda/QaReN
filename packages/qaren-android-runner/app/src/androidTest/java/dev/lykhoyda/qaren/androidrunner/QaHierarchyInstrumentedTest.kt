@@ -146,7 +146,7 @@ class QaHierarchyInstrumentedTest {
         launchPaintOrderFixture()
         val covered = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER)
         try {
-            dispatcher.dispatch(press(QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER, covered))
+            dispatcher.dispatch(picturing(press(QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER, covered)))
             fail("a tab a sheet is painted over must refuse")
         } catch (refusal: FocusTargetOccludedException) {
             assertEquals(MutationDisposition.NONE, refusal.mutation)
@@ -163,7 +163,7 @@ class QaHierarchyInstrumentedTest {
         val picture = QaHierarchyFixtureActivity.SHEET_PICTURE_IDENTIFIER
         val covered = node(qaSnapshot(), picture)
         try {
-            dispatcher.dispatch(press(picture, covered, ImageView::class.java.name))
+            dispatcher.dispatch(picturing(press(picture, covered, ImageView::class.java.name)))
             fail("a picture a sheet is painted over must refuse")
         } catch (refusal: FocusTargetOccludedException) {
             assertEquals(MutationDisposition.NONE, refusal.mutation)
@@ -176,7 +176,7 @@ class QaHierarchyInstrumentedTest {
     fun aTabThatShowsThroughALayerTakesItsTap() {
         launchPaintOrderFixture()
         val open = node(qaSnapshot(), QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER)
-        val tapped = dispatcher.dispatch(press(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER, open))
+        val tapped = dispatcher.dispatch(picturing(press(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER, open)))
         assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
     }
 
@@ -185,8 +185,67 @@ class QaHierarchyInstrumentedTest {
     fun aSheetsOwnButtonOverAHiddenTabTakesItsTap() {
         launchPaintOrderFixture()
         val button = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER)
-        val tapped = dispatcher.dispatch(press(QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER, button))
+        val tapped = dispatcher.dispatch(picturing(press(QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER, button)))
         assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
+    // What a run that withholds screenshots gives up: the hidden tab takes its Tap, and a sheet's own button
+    // over a raised tab is refused, because only a picture proves which of the two is on screen.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aTapWithoutLeaveForAScreenshotTakesNoneAndMissesThePlainSheet() {
+        launchPaintOrderFixture()
+        val covered = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER)
+        val button = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER)
+        val hidden = press(QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER, covered)
+        val pictures = countingPictures {
+            val tapped = dispatcher.dispatch(hidden)
+            assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+            assertRefusedAsCovered(press(QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER, button))
+        }
+        assertEquals(0, pictures)
+        assertTrue(countingPictures { assertRefusedAsCovered(picturing(hidden)) } > 0)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aFillWithoutLeaveForAScreenshotTakesNoneAndMissesThePlainSheet() {
+        launchPaintOrderFixture()
+        val field = QaHierarchyFixtureActivity.SHEET_INPUT_IDENTIFIER
+        val covered = node(qaSnapshot(), field)
+        val seen = countingPictures {
+            assertRefusedAsCovered(picturing(fill(field, covered, "after", "op-pictured-fill")))
+        }
+        assertTrue(seen > 0)
+        val pictures = countingPictures {
+            val typed = dispatcher.dispatch(fill(field, covered, "after", "op-unpictured-fill")).getJSONObject("data")
+            assertEquals(typed.toString(), "performed", typed.getString("focusTap"))
+        }
+        assertEquals(0, pictures)
+    }
+
+    private fun assertRefusedAsCovered(command: JSONObject) {
+        try {
+            dispatcher.dispatch(command)
+            fail("a covered control must refuse")
+        } catch (refusal: FocusTargetOccludedException) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+        }
+    }
+
+    private fun countingPictures(block: () -> Unit): Int {
+        val take = dispatcher.takeCoverScreenshot
+        var pictures = 0
+        dispatcher.takeCoverScreenshot = {
+            pictures += 1
+            take()
+        }
+        try {
+            block()
+        } finally {
+            dispatcher.takeCoverScreenshot = take
+        }
+        return pictures
     }
 
     private fun launchPaintOrderFixture() {
@@ -800,6 +859,9 @@ class QaHierarchyInstrumentedTest {
 
     private fun inputText(identifier: String): String? =
         UiDevice.getInstance(instrumentation).findObject(By.desc(identifier))?.text
+
+    // The core sends this only while the run withholds no screenshots.
+    private fun picturing(command: JSONObject): JSONObject = command.put("coverScreenshot", true)
 
     private fun press(identifier: String, node: JSONObject, type: String = Button::class.java.name): JSONObject {
         val rect = node.getJSONObject("rect")
