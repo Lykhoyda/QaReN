@@ -3413,8 +3413,10 @@ recovered pass keeps the run's normal screenshot and video policy.
 
 Before dispatch, the walker also treats a press or fill target, including a
 keyboard-fallback wrapper before its tap, whose centre lies outside its trusted
-clipping viewport or covered by an observed keyboard frame
-(unless the keyboard is proven hidden) as covered. Inside that viewport and above
+clipping viewport or under an observed keyboard
+(unless the keyboard is proven hidden) as covered. A docked full-width keyboard
+covers down to the screen bottom, below the frame XCUI reports: on an iPhone its
+row with the globe and the microphone is drawn there. Inside that viewport and above
 the keyboard top, a centre past an edge of the visible clip band described below
 is covered too: a field whose centre sits under a sticky footer or header inside
 its list is cleared with one scroll, the same as under the keyboard. Keyboard-owned targets use
@@ -3437,7 +3439,7 @@ or navigation before the press. The keyboard must be proven hidden after a
 successful dismissal; otherwise the step fails naming the keyboard, without a
 scroll or press. An already-spent allowance also refuses without another dismissal.
 
-For a resolved iOS Tap whose centre remains inside the visible keyboard frame
+For a resolved iOS Tap whose centre remains under the visible keyboard
 after its one clearance scroll, or a clearance drag proven not dispatched,
 QaReN uses the same allowance to dismiss the keyboard and settle and rebind the
 target before resuming the Tap. A target without a recognised scroll area still
@@ -4496,7 +4498,8 @@ privacy inventory. Geometry does not prove complete exposure or occlusion.
 Literal checks, quoted waits and scroll-until text do not count text or merged
 labels whose centre lies under a captured keyboard unless the keyboard is
 proven hidden. A docked full-width keyboard covers from its frame's top to the
-screen bottom, because its chrome paints below the frame XCUI reports. The
+screen bottom, because its chrome paints below the frame XCUI reports. A Wait by
+testID and an `Expect field` line count an element centred there as covered too. The
 keyboard's own keys and the chrome in its window stay visible. Literal checks
 do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by

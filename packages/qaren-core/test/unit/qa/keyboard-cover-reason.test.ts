@@ -306,11 +306,63 @@ test('iOS does not say the keyboard covers a key of its own', async () => {
   assert.doesNotMatch(result.seen, /the on-screen keyboard covers this/);
 });
 
+// iOS draws the row with the globe and the microphone there, below the frame it reports for the keyboard.
+const atBottomEdge = (rows: Row[]) => moved(rows, 90, 'quick-add-fab', 'Quick add');
+
 test('iOS names the keyboard over a button at the bottom edge of the screen', async () => {
-  // iOS draws the row with the globe and the microphone there, below the frame it reports for the keyboard.
-  const shown = profileWith((rows) => moved(rows, 90, 'quick-add-fab', 'Quick add'));
+  const shown = profileWith(atBottomEdge);
   namesTheKeyboard(await walked('✓ "Quick add"', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "Quick add" to appear', shown), 'text');
+  namesTheKeyboard(await walked('1. Wait for "quick-add-fab" to appear', shown), 'element');
+  const field = await walked('1. Expect field "quick-add-fab" on screen', shown);
+  assert.equal(field.outcome, 'fail');
+  assert.match(field.seen, /under-keyboard/);
+});
+
+test("iOS still passes a Wait for a button in the keyboard's own bottom row", async () => {
+  const { outcome, seen } = await walked('1. Wait for "dictation" to appear', profile);
+  assert.equal(outcome, 'pass', seen);
+});
+
+for (const direct of [false, true]) {
+  test(`iOS fails a Wait for a button under the bottom row when the app and the keyboard share a window (${direct ? 'no container around the keyboard' : 'container'})`, async () => {
+    const shown = profileWith((rows) => {
+      const window = rows.findIndex(([, type]) => type === 'Window');
+      return atBottomEdge(rows).map(([parent, type, ...row]): Row => {
+        const top = parent !== null && ['Application', 'Window'].includes(rows[parent][1]);
+        const inWindow = (top && type !== 'Window') || (direct && type === 'Keyboard');
+        return [inWindow ? window : parent, type, ...row];
+      });
+    });
+    for (const line of [
+      '✓ "Quick add"',
+      '1. Wait for "quick-add-fab" to appear',
+      '1. Expect field "quick-add-fab" on screen',
+    ])
+      assert.equal((await walked(line, shown)).outcome, 'fail', line);
+    // Without the container, nothing in the reading tells the keyboard's own bottom row from the app's buttons.
+    if (direct) return;
+    const own = await walked('1. Wait for "dictation" to appear', shown);
+    assert.equal(own.outcome, 'pass', own.seen);
+  });
+}
+
+test('iOS still passes a Wait for a button under a keyboard that floats above the bottom edge', async () => {
+  // A keyboard narrower than the screen is not docked, so nothing of it is drawn below its frame.
+  const shown = profileWith((rows) =>
+    atBottomEdge(rows).map(
+      ([parent, type, testID, label, frame, hittable]): Row => [
+        parent,
+        type,
+        testID,
+        label,
+        type === 'Keyboard' ? [41, 583, 361, 233] : frame,
+        hittable,
+      ],
+    ),
+  );
+  const { outcome, seen } = await walked('1. Wait for "quick-add-fab" to appear', shown);
+  assert.equal(outcome, 'pass', seen);
 });
 
 const withoutTestID = (rows: Row[]) =>
@@ -412,6 +464,43 @@ for (const [line, what] of [
     namesTheKeyboard(withheld, what);
   });
 }
+
+test('iOS names the keyboard over a saved button at the bottom edge of the screen', async () => {
+  // Saving it proves the first run, with the keyboard closed, saw the button there.
+  const [clear, shown] = [closedWith(atBottomEdge), profileWith(atBottomEdge)];
+  const line = '1. Wait for "quick-add-fab" to appear';
+  namesTheKeyboard(await replayed(line, clear, shown), 'element');
+});
+
+test('iOS presses a button under the bottom row only once the keyboard is closed', async () => {
+  const [open, clear] = [profileWith(atBottomEdge), closedWith(atBottomEdge)];
+  const pressed = closedWith((rows) => moved(rows, -100, 'quick-add-fab', 'Quick add'));
+  const sent: string[] = [];
+  let now = open;
+  const { outcome, seen } = await walked('1. Tap "quick-add-fab"', open, {
+    captureScreen: async (options) => (options?.platformPresence ? now.full : now.wait),
+    // The one scroll a covered target gets first; nothing on this screen moves with it.
+    scroll: async (_direction, context) => {
+      context.authorize();
+      sent.push('scroll');
+      return { ok: true, proven: false };
+    },
+    dismissKeyboard: async (context) => {
+      context.authorize();
+      sent.push('dismiss');
+      now = clear;
+      return 'js';
+    },
+    press: async (_ref, context) => {
+      context.authorize();
+      sent.push('press');
+      now = pressed;
+      return { ok: true, proven: true };
+    },
+  });
+  assert.equal(outcome, 'pass', seen);
+  assert.deepEqual(sent, ['scroll', 'dismiss', 'press']);
+});
 
 test('iOS names the keyboard over a saved target that has no testID', async () => {
   // Covered words do not count as a match for the saved label, so the replay gives way to a fresh walk of the line.

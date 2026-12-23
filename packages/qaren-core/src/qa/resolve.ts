@@ -25,6 +25,7 @@ import {
   applicationFrame,
   isNativeInput,
   ancestorsOf,
+  keyboardAreaOver,
   keyboardCoversElement,
   contributesLiteralText,
   describe,
@@ -981,7 +982,7 @@ export function centreCovered(
       const keyboardCoverage = shown !== undefined || keyboardCoversElement(element);
       facts.keyboardCoverage = keyboardCoverage;
       if (keyboardCoverage) {
-        const centreInsideKeyboard = inside(screen.keyboardFrame!);
+        const centreInsideKeyboard = inside(keyboardAreaOver(element, screen)!);
         facts.centreInsideKeyboard = centreInsideKeyboard;
         if (centreInsideKeyboard) return result('keyboard');
       }
