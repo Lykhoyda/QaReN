@@ -118,11 +118,16 @@ export async function withAndroidRunnerApkLock<T>(
       if (!record) continue;
       const owner = parseOwner(record.owner);
       if (!owner) throw new AndroidRunnerApkLockUnprovenError(lockPath);
-      const presence = androidRunnerApkOwnerPresence(
-        owner,
-        probeProcessBirth(owner.birth.pid),
-        androidProvisioningGroupPresence(owner.pgid),
-      );
+      const readPresence = () =>
+        androidRunnerApkOwnerPresence(
+          owner,
+          probeProcessBirth(owner.birth.pid),
+          androidProvisioningGroupPresence(owner.pgid),
+        );
+      let presence = readPresence();
+      // An owner that ends between the two reads still has its identity but no group. An ended
+      // process does not come back, so reading both once more settles that without a wait.
+      if (presence === 'unknown') presence = readPresence();
       if (presence === 'absent') {
         const replaced = database
           .prepare(

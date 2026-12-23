@@ -2306,14 +2306,17 @@ The `app/build/.qaren-apk-lock` SQLite fence records the owner PID, process
 birth identity and process group, independently of the rebuild budget. A
 contender waits while that owner is proven alive, reporting its identity and
 the fence path; the existing 15-minute bound remains a hung-owner backstop
-(`ANDROID_RUNNER_APK_LOCK_TIMEOUT`). An unreadable owner, retained cleanup while
-the owner remains alive, or surviving orphan writer group refuses immediately with
-`ANDROID_RUNNER_APK_LOCK_UNPROVEN`. Both refusals identify the fence and owner
-and provide verification/recovery steps.
+(`ANDROID_RUNNER_APK_LOCK_TIMEOUT`). An owner that two readings in a row cannot
+settle, retained cleanup while the owner remains alive, or surviving orphan writer
+group refuses without waiting, with `ANDROID_RUNNER_APK_LOCK_UNPROVEN`. Both
+refusals identify the fence and owner and provide verification/recovery steps.
 
 Cancellation or a forced subprocess stop triggers cleanup of the core's own
 provisioning group children; ownership is released only after they are proven
-absent. Provisioning uses a single-use Gradle daemon
+absent. A process reading that fails or takes over 2 seconds is repeated until the
+cleanup's 30-second bound; past it, the lock stays retained. On macOS, a process
+that is still ending counts as absent once the kernel no longer gives its identity.
+Provisioning uses a single-use Gradle daemon
 and in-process Kotlin compilation, so no persistent build daemon owns these
 outputs. After a crash, the next start reclaims only when the recorded owner and
 its process group are proven gone; it never takes over by age or PID alone.

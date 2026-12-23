@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
@@ -23,6 +23,7 @@ import {
   listVerifiedDirectory,
   readFileFromVerifiedDirectory,
 } from '../../../dist/lifecycle/process-birth.js';
+import { ENDING, psState, unreadTerminals, untilEnding } from '../../helpers/ending-process.ts';
 
 const noHostPidLookup = { signalPermission: () => 'unknown' as const };
 
@@ -193,52 +194,24 @@ test('macOS keeps an ending process unknown when anything but the kernel withhel
   }
 });
 
-// While the kernel closes an ending process's files, it waits 0.6 s for each terminal whose output
-// nobody has read. Ten hold a child for up to 6 s; ending the program that owns them frees it.
-const UNREAD_TERMINALS = `
-log_user 0
-for {set i 0} {$i < 10} {incr i} {
-  spawn -noecho -pty
-  close -slave
-  send_user "$spawn_out(slave,name)\\n"
-}
-gets stdin
-`;
-
 test(
   'a real process that is ending but not yet a zombie reads as absent',
   { skip: process.platform !== 'darwin', timeout: 30_000 },
   async () => {
-    const terminals = spawn('/usr/bin/expect', ['-c', UNREAD_TERMINALS], {
-      stdio: ['pipe', 'pipe', 'inherit'],
-    });
+    const terminals = await unreadTerminals();
     try {
-      let names = '';
-      for await (const chunk of terminals.stdout) {
-        names += String(chunk);
-        if (names.split('\n').length > 10) break;
-      }
-      const fill = names
-        .trim()
-        .split(/\s+/)
-        .map((name, index) => `exec ${index + 10}<>${name}; printf unread >&${index + 10}`);
-      assert.equal(fill.length, 10);
-      const child = spawn('/bin/bash', ['-c', fill.join('; ')], { stdio: 'ignore' });
+      const child = spawn('/bin/bash', ['-c', terminals.fill], { stdio: 'ignore' });
       const exited = once(child, 'exit');
-      const state = () =>
-        execFileSync('/bin/ps', ['-p', String(child.pid), '-o', 'state='], { encoding: 'utf8' });
-      // `?` for the run state: the kernel no longer gives the process's identity. A zombie stops the
-      // wait too, because the test's timeout cannot interrupt a loop that never yields.
-      while (!/^(?:Z|\?\S*E)/.test(state()));
+      await untilEnding(child.pid!);
 
       const probe = probeProcessBirth(child.pid!);
-      const after = state();
-      terminals.kill('SIGKILL');
+      const after = psState(child.pid!);
+      terminals.free();
       assert.deepEqual(await exited, [0, null]);
-      assert.match(after, /^\?\S*E/, 'the child became a zombie before the answer');
+      assert.match(after, ENDING, 'the child became a zombie before the answer');
       assert.deepEqual(probe, { status: 'absent' });
     } finally {
-      terminals.kill('SIGKILL');
+      terminals.free();
     }
   },
 );
