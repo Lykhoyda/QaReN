@@ -14611,6 +14611,8 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         (true, None, None, 2_850, 559, "trim-failed"),
         // The recorder wrote its last frame before the login ended and no line kept a picture.
         (true, None, Some(20_000), 7_850, 559, "no-frame-after-login"),
+        // The last line ended 335 ms after the login, less than the recorder took to start.
+        (true, None, Some(30_900), 7_850, 559, "quick-line-after-login"),
         // A device run wrote its first frame after the login 27 ms before the last line.
         (true, None, Some(20_000), 33_499, 559, "short-login"),
         (true, None, Some(20_000), 33_499, 559, "short-login-trim-failed"),
@@ -14642,9 +14644,9 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                 qaren::record::VideoReason::TrimFailed,
                 "Video not published: the admitted part of the recording could not be prepared; check ffmpeg and re-run qaren pr",
             )),
-            "no-frame-after-login" => Some((
+            "no-frame-after-login" | "quick-line-after-login" => Some((
                 qaren::record::VideoReason::NoFrameAfterLogin,
-                "Video not published: no frame was recorded after the login; the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then re-run qaren pr",
+                "Video not published: no frame was found between the login and the last line; the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then re-run qaren pr",
             )),
             _ => None,
         };
@@ -14782,7 +14784,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         if encodes {
             mock.expect_run("ffmpeg", CmdOutput::success(""));
             mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
-            if login.is_some() {
+            if login.is_some() && diagnostic != "quick-line-after-login" {
                 mock.expect_run(
                     "packet=pts_time",
                     CmdOutput::success(&format!(
@@ -14797,7 +14799,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                 mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
             } else if diagnostic == "short-login-trim-failed" {
                 mock.expect_run("ffmpeg", CmdOutput::failed(1, "trim failed"));
-            } else if diagnostic != "no-frame-after-login" {
+            } else if !matches!(diagnostic, "no-frame-after-login" | "quick-line-after-login") {
                 mock.expect_run("ffmpeg", CmdOutput::success(""));
                 mock.expect_run("ffprobe", CmdOutput::success("0.1\n"));
             }
@@ -14933,6 +14935,12 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             assert_eq!(receipt.outcomes["videoReason"], reason.as_str());
             assert_eq!(receipt.outcomes["video"], pr.video.to_string());
             assert_eq!(receipt.outcomes["video_summary"], summary);
+            if diagnostic == "quick-line-after-login" {
+                assert_eq!(
+                    receipt.outcomes["video_frame_not_held"],
+                    "QaReN found no frame recorded between 33750 ms, when the login replay ended, and the last line, which ended 335 ms later: the recorder took 559 ms to start, so a later frame can come from after that line; it shows no earlier frame, because it can still show the login screen"
+                );
+            }
             // These lines describe a clip, and there is none.
             for clip in ["video_late_start", "video_held_frame", "video_window"] {
                 assert!(!receipt.outcomes.contains_key(clip), "{diagnostic}: {clip}");
@@ -14993,7 +15001,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             let short = diagnostic == "short-login";
             if short {
                 assert_eq!(ms("-t"), 1_000);
-                assert!(filter.contains("trim=start=33.499:end=33.533,"), "{filter}");
+                assert!(filter.contains("trim=start=33.500:end=33.533,"), "{filter}");
             } else {
                 // Keep the ledger end conservative; the short walk must retain 526 ms.
                 assert_eq!(ms("-ss") + ms("-t"), 33_526);

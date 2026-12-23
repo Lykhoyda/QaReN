@@ -4,7 +4,7 @@ use super::*;
 
 const LOGIN_ENDED: u64 = 7_000;
 const FIRST_LINE: u64 = 7_100;
-const LAST_ROW: u64 = 12_000;
+const LAST_ROW: u64 = 12_029;
 
 const RED: [u8; 3] = [253, 0, 0];
 const GREEN: [u8; 3] = [0, 127, 0];
@@ -27,9 +27,9 @@ fn recording(rate: u32, frames: &str, green_from: f64, raw: &Path) {
             .args(["-f", "lavfi", "-i"])
             .arg(colour("red", green_from - 2.0))
             .args(["-f", "lavfi", "-i"])
-            .arg(colour("green", 12.1 - green_from))
+            .arg(colour("green", LAST_ROW as f64 / 1000.0 - green_from))
             .args(["-f", "lavfi", "-i"])
-            .arg(colour("blue", 0.9))
+            .arg(colour("blue", 1.0))
             .arg("-filter_complex")
             .arg(format!("[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0,select='{frames}'"))
             .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "2"])
@@ -39,9 +39,10 @@ fn recording(rate: u32, frames: &str, green_from: f64, raw: &Path) {
     );
 }
 
-// `first_line` is when line 1 started and ended, for a walk whose lines keep a picture.
-fn walk(admitted: u64, login_ended: Option<u64>, first_line: Option<(u64, u64)>) -> String {
-    let stdout = recorded_check_stdout(admitted).replace("\"t\":33526", &format!("\"t\":{LAST_ROW}"));
+// `lines` is when line 1 started, when it ended and when line 2 ended, for a walk whose lines keep a picture.
+fn walk(admitted: u64, login_ended: Option<u64>, lines: Option<[u64; 3]>) -> String {
+    let last_row = lines.map_or(LAST_ROW, |[_, _, last]| last);
+    let stdout = recorded_check_stdout(admitted).replace("\"t\":33526", &format!("\"t\":{last_row}"));
     let mut messages: Vec<serde_json::Value> = stdout
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -49,8 +50,8 @@ fn walk(admitted: u64, login_ended: Option<u64>, first_line: Option<(u64, u64)>)
     if let Some(at) = login_ended {
         messages.last_mut().unwrap()["payload"]["publishFromMs"] = at.into();
     }
-    if let Some((started, ended)) = first_line {
-        for (index, (start, end)) in [(started, ended), (ended, LAST_ROW)].into_iter().enumerate() {
+    if let Some([started, ended, last]) = lines {
+        for (index, (start, end)) in [(started, ended), (ended, last)].into_iter().enumerate() {
             let timing = serde_json::json!({
                 "captureMs": 0, "nativeMs": 0, "reactMs": 0, "resolveMs": 0, "jevMs": 0, "actMs": 0,
                 "postCaptureMs": 0, "otherMs": end - start, "total": end - start
@@ -66,7 +67,7 @@ fn walk(admitted: u64, login_ended: Option<u64>, first_line: Option<(u64, u64)>)
         0,
         serde_json::json!({
             "v": 1, "runId": run_id(), "type": "start",
-            "payload": { "operationId": 1, "line": 1, "kind": "step", "t": FIRST_LINE }
+            "payload": { "operationId": 1, "line": 1, "kind": "step", "t": lines.map_or(FIRST_LINE, |[start, _, _]| start) }
         }),
     );
     messages
@@ -83,7 +84,7 @@ fn checked(
     raw: &Path,
     platform: Platform,
     login: bool,
-    first_line: Option<(u64, u64)>,
+    lines: Option<[u64; 3]>,
 ) -> (Receipt, common::TempRepo) {
     let (repo, app) = app_repo();
     // How long before admission each script starts its recorder.
@@ -93,13 +94,15 @@ fn checked(
     };
     let stdout = |admitted: u64| {
         let login_ended = login.then_some(admitted - lead + LOGIN_ENDED);
-        walk(admitted, login_ended, first_line)
+        walk(admitted, login_ended, lines)
     };
     let (mut runner, mut req) = match platform {
         Platform::Ios => {
             let mut runner =
                 RecordedCheck(MockRunner::new(), false, false, Some(raw.to_path_buf()));
             let mock = &mut runner.0;
+            // The simulator's recorder takes time to start: 283 to 592 ms in kept device runs.
+            mock.advance_on = Some(("-p 7100 -o lstart=".into(), 559));
             let stdout = stdout(mock.now_epoch_ms() + 4_100);
             script_preflight(mock, &repo);
             script_provision(mock);
@@ -128,8 +131,9 @@ fn near(colour: &[u8; 3], screen: &[u8; 3]) -> bool {
     colour.iter().zip(screen).all(|(a, b)| a.abs_diff(*b) < 40)
 }
 
-// Source: a login whose screen stays still afterwards gets a short clip. An Android device run wrote its first frame
-// after the login 27 ms before the last line and the next one 48 ms later.
+// Source: a login whose screen stays still afterwards gets a short clip of the first safe screen. Two Android device
+// runs wrote their first frame after the login 27 and 46 ms before the last line; the next frame came 26 ms later in
+// the first run and 48 ms later, after that line, in the second. Both cases keep those times' places in the 30 fps grid.
 #[test]
 #[ignore = "requires ffmpeg and ffprobe on PATH"]
 fn a_clip_after_a_login_replay_never_shows_a_frame_from_before_its_end() {
@@ -145,7 +149,7 @@ fn a_clip_after_a_login_replay_never_shows_a_frame_from_before_its_end() {
             format!("{typed}+between(t,10,10.2)"),
             10.0,
             true,
-            Some(Clip { length_ms: 2_000, screens: &[GREEN], late: Some(late), held: None }),
+            Some(Clip { length_ms: LAST_ROW - 10_000, screens: &[GREEN], late: Some(late), held: None }),
         ),
         (
             "still screen after the login",
@@ -161,16 +165,29 @@ fn a_clip_after_a_login_replay_never_shows_a_frame_from_before_its_end() {
             }),
         ),
         (
-            "first frame less than one slot before the last line",
+            "first frame 27 ms before the last line",
             1_000,
-            format!("{typed}+lt(abs(t-11.973),0.0001)+lt(abs(t-12.021),0.0001)"),
+            format!("{typed}+lt(abs(t-12.002),0.0001)+lt(abs(t-12.028),0.0001)"),
             10.0,
             true,
             Some(Clip {
                 length_ms: 1_000,
                 screens: &[GREEN],
-                late: Some("the recorder wrote no frame between 7000 ms, when the login replay ended, and 11973 ms; the clip starts there, because an earlier frame can still show the login screen"),
-                held: Some("the last line came 27 ms after the clip's start at 11973 ms; the clip holds its last frame until it is 1 s long"),
+                late: Some("the recorder wrote no frame between 7000 ms, when the login replay ended, and 12002 ms; the clip starts there, because an earlier frame can still show the login screen"),
+                held: Some("the last line came 27 ms after the clip's start at 12002 ms; the clip holds its last frame until it is 1 s long"),
+            }),
+        ),
+        (
+            "first frame 46 ms before the last line and the next one after it",
+            1_000,
+            format!("{typed}+lt(abs(t-11.983),0.0001)+lt(abs(t-12.031),0.0001)"),
+            10.0,
+            true,
+            Some(Clip {
+                length_ms: 1_000,
+                screens: &[GREEN],
+                late: Some("the recorder wrote no frame between 7000 ms, when the login replay ended, and 11983 ms; the clip starts there, because an earlier frame can still show the login screen"),
+                held: Some("the last line came 46 ms after the clip's start at 11983 ms; the clip holds its last frame until it is 1 s long"),
             }),
         ),
         (
@@ -183,7 +200,7 @@ fn a_clip_after_a_login_replay_never_shows_a_frame_from_before_its_end() {
                 length_ms: 1_000,
                 screens: &[GREEN],
                 late: Some("the recorder wrote no frame between 7000 ms, when the login replay ended, and 11500 ms; the clip starts there, because an earlier frame can still show the login screen"),
-                held: Some("the last line came 500 ms after the clip's start at 11500 ms; the clip holds its last frame until it is 1 s long"),
+                held: Some("the last line came 529 ms after the clip's start at 11500 ms; the clip holds its last frame until it is 1 s long"),
             }),
         ),
         (
@@ -220,7 +237,7 @@ fn a_clip_after_a_login_replay_never_shows_a_frame_from_before_its_end() {
                 assert_eq!(receipt.outcomes["videoReason"], "no-frame-after-login", "{name}");
                 assert_eq!(
                     receipt.outcomes["video_frame_not_held"],
-                    "QaReN found no frame recorded between 7000 ms, when the login replay ended, and 12000 ms, the last line; it shows no earlier frame, because it can still show the login screen",
+                    "QaReN found no frame recorded between 7000 ms, when the login replay ended, and 12029 ms, the last line; it shows no earlier frame, because it can still show the login screen",
                     "{name}"
                 );
                 continue;
@@ -244,14 +261,18 @@ fn a_clip_after_a_login_replay_never_shows_a_frame_from_before_its_end() {
 }
 
 // Source: on an iOS simulator a screen that stayed still after the login left no recorded frame at all. Line 1's own
-// picture, taken after the login ended, is green and line 2's is blue.
+// picture, taken after the login ended, is green and line 2's is blue. Quick lines end sooner after the login than the
+// recorder took to start, which gives the clip an empty window.
 #[test]
 #[ignore = "requires ffmpeg and ffprobe on PATH"]
 fn a_login_followed_by_no_recorded_frame_is_shown_by_the_first_lines_picture() {
     let dir = common::temp_repo();
-    for (platform, raw, screens) in [
-        (Platform::Ios, "raw.mov", &[GREEN, BLUE][..]),
-        (Platform::Android, "raw.mp4", &[GREEN][..]),
+    let still = "12029 ms, the last line";
+    let quick = "the last line, which ended 259 ms later: the recorder took 559 ms to start, so a later frame can come from after that line";
+    for (platform, raw, lines, last_line, screens) in [
+        (Platform::Ios, "raw.mov", [7_100, 8_000, LAST_ROW], still, &[GREEN, BLUE][..]),
+        (Platform::Android, "raw.mp4", [7_100, 8_000, LAST_ROW], still, &[GREEN][..]),
+        (Platform::Ios, "quick.mov", [6_500, 6_600, 6_700], quick, &[GREEN, BLUE][..]),
     ] {
         let raw = dir.join(raw);
         recording(60, "lt(abs(t),0.001)+lt(abs(t-2),0.001)+between(t,6,6.04)", 10.0, &raw);
@@ -267,12 +288,12 @@ fn a_login_followed_by_no_recorded_frame_is_shown_by_the_first_lines_picture() {
             );
         }
 
-        let (receipt, repo) = checked(&raw, platform, true, Some((7_100, 8_000)));
+        let (receipt, repo) = checked(&raw, platform, true, Some(lines));
 
-        assert_eq!(receipt.outcomes["video"], "available", "{platform:?}");
+        assert_eq!(receipt.outcomes["video"], "available", "{platform:?}: {:?}", receipt.outcomes.get("video_frame_not_held"));
         assert_eq!(
             receipt.outcomes["video_frame_not_held"],
-            "QaReN found no frame recorded between 7000 ms, when the login replay ended, and 12000 ms, the last line; it shows no earlier frame, because it can still show the login screen; the clip shows line 1's own picture for 1 s",
+            format!("QaReN found no frame recorded between 7000 ms, when the login replay ended, and {last_line}; it shows no earlier frame, because it can still show the login screen; the clip shows line 1's own picture for 1 s"),
             "{platform:?}"
         );
         for absent in ["videoReason", "video_late_start", "video_window"] {

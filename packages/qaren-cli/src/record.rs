@@ -64,7 +64,7 @@ impl VideoReason {
             "app continuity was interrupted after admission" => Self::Interrupted,
             "no admitted app frame was recorded" => Self::NoAdmittedFrame,
             "no positive publication window was recorded" => Self::NoWindow,
-            "no frame was recorded after the login" => Self::NoFrameAfterLogin,
+            "no frame was found between the login and the last line" => Self::NoFrameAfterLogin,
             "the admitted part of the recording could not be prepared" => Self::TrimFailed,
             "Android API <34 stops screen recording at 180 s" => Self::AndroidUnsupported,
             "published recording is unavailable" => Self::PublishedCopyMissing,
@@ -99,7 +99,7 @@ impl VideoReason {
             Self::Interrupted => "app continuity was interrupted after admission",
             Self::NoAdmittedFrame => "no admitted app frame was recorded",
             Self::NoWindow => "no positive publication window was recorded",
-            Self::NoFrameAfterLogin => "no frame was recorded after the login",
+            Self::NoFrameAfterLogin => "no frame was found between the login and the last line",
             Self::TrimFailed => "the admitted part of the recording could not be prepared",
             Self::AndroidUnsupported => "Android API <34 stops screen recording at 180 s",
             Self::PublishedCopyMissing => "published recording is unavailable",
@@ -830,6 +830,7 @@ const CONSTANT_RATE: &str = "fps=30";
 // nearest slot can then give that frame's start and end the same slot, which drops the last screen change;
 // a start rounded down and an end rounded up always leave it one slot.
 const RAW_RATE: &str = "fps=30:round=down:eof_action=pass";
+const SLOTS_PER_SECOND: u64 = 30;
 const FRAME_MS: u64 = 34;
 /// A clip after a login replay is held to this length: a window shorter than one output slot holds no frame.
 pub const SHORTEST_LOGIN_CLIP_MS: u64 = 1_000;
@@ -1116,16 +1117,21 @@ pub fn hold_last_frame(
     )
 }
 
-// Cuts a window shorter than SHORTEST_LOGIN_CLIP_MS and holds its last frame until the clip is that long. The
-// cut starts at the first output slot after the start, never at the slot before it, which can still show the
-// login screen; it spans at least one slot, so a frame recorded just before the last line is kept.
+// Cuts a window shorter than SHORTEST_LOGIN_CLIP_MS and holds its last frame until the clip is that long. RAW_RATE
+// puts a frame in the output slot that holds its own time, and a slot shows the last frame recorded before the slot
+// ends. The cut therefore starts at the start's own slot, taken from the end of its millisecond so that it is never
+// the slot before, which can still show the login screen. It ends with the last slot that is over by the last line,
+// and always keeps its first slot.
 pub fn shortest_login_clip(
     runner: &mut dyn Runner,
     run_dir: &Path,
     start_offset_ms: u64,
     end_offset_ms: u64,
 ) -> VideoStatus {
-    let end = end_offset_ms.max(start_offset_ms + FRAME_MS);
+    let slot = |ms: u64| ms * SLOTS_PER_SECOND / 1000;
+    let time = |slot: u64| seconds(slot * 1000 / SLOTS_PER_SECOND);
+    let first = slot(start_offset_ms + 1);
+    let end = time(slot(end_offset_ms).max(first + 1));
     encode_published(
         runner,
         &published_video_path(run_dir),
@@ -1139,9 +1145,8 @@ pub fn shortest_login_clip(
             "-vf",
             &format!(
                 "tpad=stop_mode=clone:stop_duration={end},trim=start={}:end={end},setpts=PTS-STARTPTS,{}",
-                seconds(start_offset_ms),
+                time(first),
                 held_for(SHORTEST_LOGIN_CLIP_MS),
-                end = seconds(end),
             ),
         ],
     )
@@ -1199,7 +1204,7 @@ mod tests {
                 VideoReason::NoWindow,
             ),
             (
-                "no frame was recorded after the login",
+                "no frame was found between the login and the last line",
                 VideoReason::NoFrameAfterLogin,
             ),
             (
@@ -1302,7 +1307,7 @@ mod tests {
             Some("use an emulator with API 34 or later to record")
         );
         assert_eq!(
-            video_next_step(&unavailable("no frame was recorded after the login")),
+            video_next_step(&unavailable("no frame was found between the login and the last line")),
             Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record")
         );
         assert_eq!(

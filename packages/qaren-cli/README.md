@@ -2166,7 +2166,9 @@ The receipt's `outcomes` gains these keys:
   moments, measured from the recording's start, and appears only when there is a copy.
 - `video_frame_not_held`: such a login replay came first and QaReN found no frame
   recorded between its end and the last row, as when the plan only checks a
-  still screen. The last recorded frame can still show the login screen, so it is
+  still screen. The same holds when the last row ended sooner after the replay than
+  the recorder took to start: a later frame can then come from after that row, and
+  this line says so. The last recorded frame can still show the login screen, so it is
   not shown. The copy is then one second of the first plan line's own screenshot
   that was taken wholly after the replay, and this line names the plan line. A
   screenshot is used only when the run's [video verdict](#video-publication) is
@@ -8878,7 +8880,8 @@ Sensitive observations from admission onwards withhold it. The uploaded copy
 ends at the conservative last-row offset, which can precede that row's recorded
 frame by the recorder-start delay, so device session closing after the walk never
 reaches it; the local recording stays complete. A missing or non-positive window
-withholds the copy. The receipt's `video_window` outcome records `start=<ms>; end=<ms>`,
+withholds the copy, except that after a login replay a window that holds no recorded
+frame, or is not positive, uses the screenshot above. The receipt's `video_window` outcome records `start=<ms>; end=<ms>`,
 both measured from admission, for a successfully prepared copy of the recording when both offsets
 can be calculated without overflow or underflow. When the recording ended before
 that window, the whole copy shows the last recorded frame and the receipt says so

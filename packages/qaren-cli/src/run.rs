@@ -3077,7 +3077,7 @@ fn finish_video(
     let end = ledger.steps.iter().map(|s| s.t).max();
     let window = offset
         .zip(end)
-        .filter(|(start, end)| start < end && !ledger.publication_interrupted);
+        .filter(|_| !ledger.publication_interrupted);
     // A recording from before the login's end stays on screen until the next frame, so the copy starts at a frame
     // recorded after it. The raw capture is read before it is reclaimed.
     let after_login = ledger
@@ -3086,11 +3086,19 @@ fn finish_video(
         .filter(|_| video == VideoStatus::Available)
         .map(|(login, (_, end))| {
             let from = login.saturating_sub(recording_from);
+            // The end counts from t0, so lines that took less time than the recorder's start end before the login
+            // here: a frame between them cannot be told from one after the last line.
+            let first = if from < end {
+                record::first_frame_between(ctx.runner, run_dir, from, end)
+            } else {
+                record::FirstFrame::NotRecorded
+            };
             AfterLogin {
                 login_ended_at: login,
                 from,
                 end,
-                first: record::first_frame_between(ctx.runner, run_dir, from, end),
+                recorder_start_ms: t0.saturating_sub(recording_from),
+                first,
             }
         });
     if video == VideoStatus::Available {
@@ -3144,7 +3152,7 @@ fn finish_video(
         if let Some((start, end)) = short.filter(|_| video == VideoStatus::Available) {
             ctx.notes.push((
                 "video_held_frame".into(),
-                format!("the last line came {} ms after the clip's start at {start} ms; the clip holds its last frame until it is 1 s long", end - start),
+                format!("the last line came {} ms after the clip's start at {start} ms; the clip holds its last frame until it is 1 s long", end.saturating_sub(start)),
             ));
         }
         let ended_early = match offset {
@@ -3229,6 +3237,7 @@ struct AfterLogin {
     login_ended_at: u64,
     from: u64,
     end: u64,
+    recorder_start_ms: u64,
     first: record::FirstFrame,
 }
 
@@ -3242,9 +3251,18 @@ fn clip_without_a_recorded_frame(
     t0: u64,
     after: &AfterLogin,
 ) -> VideoStatus {
+    let last_line = if after.from < after.end {
+        format!("{} ms, the last line", after.end)
+    } else {
+        format!(
+            "the last line, which ended {} ms later: the recorder took {} ms to start, so a later frame can come from after that line",
+            (after.end + after.recorder_start_ms).saturating_sub(after.from),
+            after.recorder_start_ms
+        )
+    };
     let span = format!(
-        "between {} ms, when the login replay ended, and {} ms, the last line; it shows no earlier frame, because it can still show the login screen",
-        after.from, after.end
+        "between {} ms, when the login replay ended, and {last_line}; it shows no earlier frame, because it can still show the login screen",
+        after.from
     );
     let unavailable =
         |reason: record::VideoReason| VideoStatus::unavailable(reason.public_detail().into());

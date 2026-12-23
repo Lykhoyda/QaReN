@@ -84,7 +84,7 @@ fn every_unavailable_video_reason_has_its_fixed_public_text() {
         (VideoReason::Interrupted, "app continuity was interrupted after admission"),
         (VideoReason::NoAdmittedFrame, "no admitted app frame was recorded"),
         (VideoReason::NoWindow, "no positive publication window was recorded"),
-        (VideoReason::NoFrameAfterLogin, "no frame was recorded after the login"),
+        (VideoReason::NoFrameAfterLogin, "no frame was found between the login and the last line"),
         (VideoReason::TrimFailed, "the admitted part of the recording could not be prepared"),
         (VideoReason::AndroidUnsupported, "Android API <34 stops screen recording at 180 s"),
         (VideoReason::PublishedCopyMissing, "published recording is unavailable"),
