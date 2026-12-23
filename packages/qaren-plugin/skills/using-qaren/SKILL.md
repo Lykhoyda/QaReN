@@ -104,7 +104,7 @@ A side counts only when Triage verified its receipt and all of these hold:
 
 The last two rows apply to the fix side as well, and leave a valid original result standing. One side never repairs the other.
 
-A literal check reads the accessibility text, so it passes on text that is cut off, covered or overlapping. For a finding only a picture can show, judge each side by its verified captures under [Report's capture rule](../report/SKILL.md#judge-the-captures): the finding is there when the capture shows it, and gone only when a capture of the same screen shows it right. Report the CLI's PASS beside that conclusion. A passing check alone never means not reproduced or fixed, and a side without such a capture is undetermined. Do not start a run whose needed capture is known to be withheld.
+A literal check matches the accessibility text, so it can pass on text that is clipped, covered or overlapping; only on iOS does it fail (`TEXT_CUT`) on text drawn cut off with an ellipsis. For a finding only a picture can show, judge each side by its verified captures under [Report's capture rule](../report/SKILL.md#judge-the-captures): the finding is there when the capture shows it, and gone only when a capture of the same screen shows it right. Report the CLI's PASS beside that conclusion. A passing check alone never means not reproduced or fixed, and a side without such a capture is undetermined. Do not start a run whose needed capture is known to be withheld.
 
 On a busy Mac, a check for wrong text on a large iOS screen can use up its allowance and end as REFUSED instead of FAIL. That side is undetermined, never reproduced: do not repeat it, and do not turn the check into a `Wait` to avoid it.
 

@@ -395,6 +395,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         recoveries: 0,
         declined_opt_ins: Vec::new(),
         speed: None,
+        drawn_text: None,
         recipe: None,
         failure: Some(qaren::core::LedgerFailure {
             step: 1,
@@ -554,6 +555,48 @@ fn withholding_codes_survive_input_collisions_without_exempting_free_text() {
                 let untrusted = serde_json::json!({"reason":input,"outcomes":{"media_withheld":format!("{input} arbitrary text")}});
                 let stored = qaren::redact::durable_json(&untrusted).unwrap();
                 assert!(stored.contains("[REDACTED_INPUT]"));
+            },
+        );
+    }
+}
+
+// Intent: the fixed drawn-text words stay readable in a stored ledger, and nothing else is let
+// through beside them (approved drawn-text check plan, row G2.10).
+#[test]
+fn drawn_text_words_survive_input_collisions_without_exempting_free_text() {
+    use qaren::redact::{with_input_scope, InputValues};
+    use std::ffi::OsString;
+    use std::sync::Arc;
+    for input in [
+        "cut",
+        "budget",
+        "drawnText",
+        "drawnCause",
+        "causes",
+        "unread",
+    ] {
+        with_input_scope(
+            Arc::new(InputValues::from_entries([(
+                OsString::from("QAREN_INPUT_PASSWORD"),
+                OsString::from(input),
+            )])),
+            || {
+                let row = |drawn: &str, cause: &str| {
+                    serde_json::json!({"block":"qa","line":1,"attempt":1,"kind":"check",
+                        "resolvedBy":"exact","t":1,"outcome":"pass","drawnText":drawn,"drawnCause":cause})
+                };
+                let summary = serde_json::json!({"whole":0,"cut":1,"unread":1,"notRun":0,"causes":{"budget":1}});
+                let value = serde_json::json!({
+                    "steps":[row("cut", "budget"), row("unread", &format!("saw {input}"))],
+                    "drawnText":summary,
+                });
+                let stored: serde_json::Value =
+                    serde_json::from_str(&qaren::redact::durable_json(&value).unwrap()).unwrap();
+                assert_eq!(stored["steps"][0]["drawnText"], "cut", "{input}");
+                assert_eq!(stored["steps"][0]["drawnCause"], "budget", "{input}");
+                assert_eq!(stored["steps"][1]["drawnText"], "unread", "{input}");
+                assert_eq!(stored["drawnText"], summary, "{input}");
+                assert!(!stored.to_string().contains(&format!("saw {input}")));
             },
         );
     }

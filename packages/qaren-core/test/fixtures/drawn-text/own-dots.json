@@ -1,0 +1,13 @@
+[
+ {"text":"Uploading the invoice…\n7","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[-0.00034759478595799954,0.17979613896827173,0.960967249149899,0.29252169132232664],"text":"Uploading the invoice...","confidence":1}]},
+ {"text":"Learn more… ℹ️","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[0.06191354387684344,0.3722585841043653,0.6998140671673944,0.3906574969021779],"text":"Learn more...","confidence":1}]},
+ {"text":"Tap for details… ℹ️ Help","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[0.03692044211059273,0.30302037503297874,0.5937885349079713,0.45699900501179236],"text":"Tap for details...","confidence":1},{"box":[0.7830508472367744,0.3396226408805032,0.17288135593220344,0.4150943396226414],"text":"Help","confidence":1}]},
+ {"text":"Step ........ 1️⃣","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[0.020030333276945683,0.3156926299840128,0.19223639137386658,0.5667279801278744],"text":"Step ........","confidence":1}]},
+ {"text":"Uploading the file…\n12","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[0.010234711336231144,0.19171962761417283,0.37502311218999623,0.3046390254323076],"text":"Uploading the file...","confidence":1}]},
+ {"text":"Uploading file…\n7\nof all your files","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[0.02223370663562133,0.14071715612838587,0.29225467029630825,0.22780663258320577],"text":"Uploading file...","confidence":1},{"box":[0.020725388503217337,0.6666666665709958,0.27288428324697755,0.21621621621621623],"text":"of all your files","confidence":1}]},
+ {"text":"Loading… your documents and all open invoices","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[0.035230352044737595,0.3207547168032787,0.9186991869918699,0.4339622641509433],"text":"Loading... your documents an...","confidence":1}]},
+ {"text":"Learn more ℹ️… then continue","drawnOn":"macOS, system font","lines":[{"box":[0.031960378116870074,0.34710691177802966,0.34098742356313483,0.41700632431927853],"text":"Learn more","confidence":1},{"box":[0.4565447111444972,0.28069338388306664,0.5109854453851368,0.47543299431894337],"text":"... then continue","confidence":1}]},
+ {"text":"Sorting by letter‥\nA","drawnOn":"macOS, system font","lines":[{"box":[-4.2553188259896775e-10,0.2151898732628602,0.9488372093023255,0.2911392405063291],"text":"Sorting by letter..","confidence":1}]},
+ {"text":"Card •••• 1️⃣","drawnOn":"iPhone 17 Pro simulator","lines":[{"box":[0.02393962300893141,0.31662669719867886,0.17124331512187635,0.3504248565098025],"text":"Card •...","confidence":1}]},
+ {"text":"Plan I","drawnOn":"macOS, system font","lines":[{"box":[0.02926416003454685,0.3305037077401356,0.864944338798523,0.3777305814954969],"text":"Plan ...","confidence":1}]}
+]

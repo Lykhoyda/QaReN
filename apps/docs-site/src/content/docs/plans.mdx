@@ -266,9 +266,15 @@ or the step refuses `TARGET_NOT_FOUND`.
 
 A check is **literal** only when its whole payload is one quoted string: `✓ "Welcome"`.
 It passes when that text is a substring of the text the app gives to accessibility on
-screen, including merged accessibility labels. It does not read the drawn letters, so text
-the app truncates ("Nummer ei…") or clips ("Num") still passes; check truncation in the
-step screenshot. Text hidden under the keyboard, React-only text and images do not count.
+screen, including merged accessibility labels. Text hidden under the keyboard, React-only
+text and images do not count.
+
+On iOS, a check that passes this way also reads the drawn letters in the step screenshot and
+fails with `TEXT_CUT` when the app draws the text cut off with an ellipsis ("Nummer ei…"). If
+the app cuts it on purpose, check the part it draws: `✓ "Nummer"`. This read does not run on
+Android, with `--installed-app` or while the screenshot is withheld for privacy, and it never
+fails text clipped without an ellipsis ("Num"); judge those in the step screenshot. See
+[Drawn text on iOS](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#drawn-text-on-ios).
 
 An **absence** check, `✓ "Promo card" is not on screen` (or `is not visible`), passes only
 when complete reads of the app, unchanged for at least 1 s, show that text or testID gone.

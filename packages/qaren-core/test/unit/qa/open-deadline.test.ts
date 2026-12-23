@@ -125,6 +125,7 @@ test('W1 the installed-app start opens the session with its start deadline', asy
 // QaReN's own Android runner build runs before the attach clock, after the cheap refusals.
 type Prepare = NonNullable<Parameters<typeof openSession>[14]>;
 type PrepareArgs = Parameters<Prepare>[0];
+type StartTextReader = NonNullable<Parameters<typeof openSession>[15]>;
 
 function sessionRequest(options: {
   platform: 'ios' | 'android';
@@ -163,6 +164,7 @@ async function startWith(
   prepare: Prepare,
   events: string[],
   driver: string | undefined = undefined,
+  startTextReader: StartTextReader | undefined = undefined,
 ) {
   let close: (() => Promise<void>) | undefined;
   t.after(() => close?.());
@@ -208,8 +210,9 @@ async function startWith(
     async () => 41,
     async () => driver,
     prepare,
+    startTextReader,
   );
-  return { session, opened };
+  return { session, opened, close: () => close?.() };
 }
 
 test('B1a an Android installed open builds the runner first, then opens on a fresh deadline', async (t) => {
@@ -279,6 +282,43 @@ for (const installed of [false, true])
     });
     assert.deepEqual(events, []);
     assert.ok(!stderr.some((line) => line.includes('driver check allowed')), stderr.join(''));
+  });
+
+// Intent: the approved drawn-text plan, row G2.9. The reader lives exactly as long as the session that
+// may use it, and only an iOS session of a build QaReN made may use it.
+for (const { platform, installed, expected } of [
+  { platform: 'ios', installed: false, expected: ['reader started', 'reader stopped'] },
+  { platform: 'ios', installed: true, expected: [] },
+  { platform: 'android', installed: false, expected: [] },
+] as const)
+  test(`the text reader on ${platform} (${installed ? 'installed' : 'dev'} path) lives with its session`, async (t) => {
+    const reader: string[] = [];
+    const { session, close } = await startWith(
+      t,
+      sessionRequest({ platform, installed }),
+      async ({ beforeBuild }: PrepareArgs) => {
+        await beforeBuild?.();
+        return { status: 'built', ms: 0 };
+      },
+      [],
+      platform === 'android' ? 'a UIAutomator driver holds the device' : undefined,
+      () => {
+        reader.push('reader started');
+        return {
+          state: () => 'warming',
+          ready: async () => false,
+          read: async () => 'timeout',
+          stop: () => {
+            reader.push('reader stopped');
+          },
+        };
+      },
+    );
+    // Neither dev session gets an app: no Metro listens here, and the Android device has a foreign driver.
+    if (installed) await session;
+    else await assert.rejects(session);
+    await close();
+    assert.deepEqual(reader, expected);
   });
 
 test('B3d a short walk keeps half its remaining time for attaching the app', async (t) => {

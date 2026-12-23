@@ -572,3 +572,84 @@ fn press_guard_row_fields_round_trip_and_an_invalid_one_is_dropped_alone() {
     }
     assert_eq!(read(json!({})), row(json!({})));
 }
+
+// Intent: a passed text check records what its screenshot showed as fixed words only (approved
+// drawn-text check plan, row G2.10).
+#[test]
+fn drawn_text_facts_round_trip_and_a_malformed_one_is_dropped() {
+    let row = |line: u64, drawn: serde_json::Value| {
+        let mut row = json!({"block":"qa","line":line,"attempt":1,"kind":"check","resolvedBy":"exact","t":1,"outcome":"pass"});
+        for (key, value) in drawn.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        row
+    };
+    let speed = json!({"walkMs":4,"steps":4,"passed":3,"failed":1});
+    let mut raw = ledger(
+        json!([
+            row(1, json!({"drawnText":"whole"})),
+            row(2, json!({"drawnText":"cut"})),
+            row(
+                3,
+                json!({"drawnText":"unread","drawnCause":"no-text-facts"})
+            ),
+            row(
+                4,
+                json!({"drawnText":"not-run","drawnCause":"screenshot-withheld"})
+            ),
+        ]),
+        speed.clone(),
+    );
+    raw["drawnText"] = json!({"whole":1,"cut":1,"unread":1,"notRun":1,
+        "causes":{"screenshot-withheld":1,"no-text-facts":1}});
+    let parsed: Ledger = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), raw);
+
+    let mut broken = ledger(
+        json!([row(
+            1,
+            json!({"drawnText":"Continue to paym...","drawnCause":"read: Continue"})
+        )]),
+        speed.clone(),
+    );
+    broken["drawnText"] = json!({"whole":1,"cut":0,"unread":0,"notRun":0,"read":"Continue"});
+    let parsed: Ledger = serde_json::from_value(broken).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap(),
+        ledger(json!([row(1, json!({}))]), speed)
+    );
+}
+
+// Intent: the report counts what the drawn-text check read, cut and could not read, with the causes
+// (approved drawn-text check plan, row G2.10).
+#[test]
+fn the_report_counts_drawn_text_with_its_causes() {
+    for (drawn, line) in [
+        (
+            json!({"whole":3,"cut":1,"unread":1,"notRun":0,"causes":{"no-text-facts":1}}),
+            "- Drawn text: 3 read whole, 1 cut, 1 not read, 0 not run (not read: 1 no-text-facts)\n",
+        ),
+        (
+            json!({"whole":0,"cut":0,"unread":2,"notRun":3,"causes":{"budget":2,"screenshot-withheld":1,"platform":2}}),
+            "- Drawn text: 0 read whole, 0 cut, 2 not read, 3 not run (not read: 2 budget; not run: 2 platform, 1 screenshot-withheld)\n",
+        ),
+        (
+            json!({"whole":2,"cut":0,"unread":0,"notRun":0}),
+            "- Drawn text: 2 read whole, 0 cut, 0 not read, 0 not run\n",
+        ),
+    ] {
+        let mut raw = ledger(json!([]), serde_json::Value::Null);
+        raw["drawnText"] = drawn;
+        let parsed: Ledger = serde_json::from_value(raw).unwrap();
+        let report = render(&ReportInput {
+            run_id: "run-drawn",
+            installed_app: None,
+            video: None,
+            platform: "ios",
+            app_id: "com.test",
+            device: "test-device",
+            ledger: &parsed,
+        });
+        assert!(report.contains(line), "{report}");
+    }
+}

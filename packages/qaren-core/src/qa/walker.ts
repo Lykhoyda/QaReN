@@ -73,7 +73,30 @@ import {
   selectionPressGuidance,
   type PressEvidence,
 } from './selection-press.js';
-import { cropPng, stablePixelChange, type PixelCrop, type PixelScale } from './tap-pixels.js';
+import {
+  cropImage,
+  cropPng,
+  decodePng,
+  stablePixelChange,
+  type PixelCrop,
+  type PixelScale,
+} from './tap-pixels.js';
+import type { TextReader } from './text-reader.js';
+import {
+  countedLines,
+  type CountedLine,
+  cutWords,
+  firstRead,
+  hostReads,
+  judgeDrawn,
+  literalCarriers,
+  MAX_CARRIERS,
+  paddedRect,
+  textHosts,
+  type DrawnCut,
+  type DrawnNotRun,
+  type DrawnUnread,
+} from './rendered-text.js';
 import { DRAW_PASS, type DrawObservation, LOGIN_DRAW_NOT_PROVEN, runDrawLine } from './draw.js';
 import type { Segment } from '../domain/stroke-path.js';
 import {
@@ -588,6 +611,13 @@ export interface WalkerDeps {
   dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
+  // Reads the text a step's screenshot draws, or why this run never does; stepShot reads that file back.
+  drawnText?:
+    | {
+        reader: Pick<TextReader, 'state' | 'ready' | 'read'>;
+        stepShot(name: string): Promise<Uint8Array | undefined>;
+      }
+    | { off: 'platform' | 'installed-app' | 'reader-missing' };
   // Asks QaReN's own device runner when a step failed before sending anything; it may restart it once.
   recoverRunner?(): Promise<RunnerRecovery>;
   now(): number;
@@ -826,6 +856,17 @@ function lineLimitNote(item: Item, unfinished: string): string {
     : '';
 }
 export const WAIT_POLL_MS = 500;
+// Drawn text: the wait for an unfinished reader warm-up, then the time and rounds that confirm a cut.
+const READER_WAIT_MS = 60_000;
+const CUT_CONFIRM_MS = 20_000;
+const CUT_ROUNDS = 2;
+type DrawnResult =
+  | { drawnText: 'whole' }
+  | { drawnText: 'not-run'; drawnCause: DrawnNotRun }
+  | { drawnText: 'unread'; drawnCause: DrawnUnread }
+  | { drawnText: 'cut'; cut: DrawnCut; screen: Screen; shot: string };
+const drawnNotRun = (drawnCause: DrawnNotRun) => ({ drawnText: 'not-run', drawnCause }) as const;
+const drawnUnread = (drawnCause: DrawnUnread) => ({ drawnText: 'unread', drawnCause }) as const;
 // An absence check passes only when absence held on one unchanged screen from the start of one read to the end of
 // a later one this long after: a single read can land before a card renders or while it is still leaving.
 export const ABSENCE_SETTLE_MS = 1_000;
@@ -1524,7 +1565,7 @@ async function walkBlockScoped(
     step?: Exclude<Item, { kind: 'check' }>,
     assertion = false,
     recovery = false,
-    purpose: 'resolve' | 'provenance' | 'modal' | 'every-view' = 'resolve',
+    purpose: 'resolve' | 'provenance' | 'modal' | 'every-view' | 'drawn-text' = 'resolve',
     until?: number,
     startPressGuardRead?: () => void,
     droppedReread = false,
@@ -1588,7 +1629,7 @@ async function walkBlockScoped(
                 observation: id,
                 ...(startPressGuardRead ? { pressGuardRead: true } : {}),
                 ...(platformPresence ? { platformPresence: true } : {}),
-                ...(purpose === 'modal' ? { typography: true } : {}),
+                ...(purpose === 'modal' || purpose === 'drawn-text' ? { typography: true } : {}),
                 ...(purpose === 'every-view' ? { everyView: true } : {}),
                 ...(timingObserver ? { timing: timingObserver } : {}),
                 ...(until === undefined ? {} : { budgetMs: Math.max(0, until - readStartedAt) }),
@@ -1941,17 +1982,19 @@ async function walkBlockScoped(
       reason: 'the target stayed off screen after one scroll: its frame did not settle',
     });
   };
+  const pixelScale = (screen: Screen): PixelScale | undefined => {
+    const root = applicationFrame(screen);
+    return screen.pointScale !== undefined
+      ? Number.isFinite(screen.pointScale) && screen.pointScale > 0
+        ? screen.pointScale
+        : undefined
+      : root && root.width > 0 && root.height > 0
+        ? { width: root.width, height: root.height }
+        : undefined;
+  };
   const pixelTarget = (screen: Screen, target: Element) => {
     const matches = screen.elements.filter((element) => sameIdentity(element, target));
-    const root = applicationFrame(screen);
-    const scale: PixelScale | undefined =
-      screen.pointScale !== undefined
-        ? Number.isFinite(screen.pointScale) && screen.pointScale > 0
-          ? screen.pointScale
-          : undefined
-        : root && root.width > 0 && root.height > 0
-          ? { width: root.width, height: root.height }
-          : undefined;
+    const scale = pixelScale(screen);
     if (screen.front !== 'app' || matches.length !== 1 || scale === undefined) return undefined;
     const element = matches[0];
     const frame = elementFrame(element);
@@ -3399,7 +3442,7 @@ async function walkBlockScoped(
     // A Wait's definite stable absence: only then is the reported read checked for an element hidden in place.
     stableWaitMiss = false,
     duplicateWaitMiss = false,
-    options?: { nameAppAlert?: true; keyboardMiss?: KeyboardMiss },
+    options?: { nameAppAlert?: true; keyboardMiss?: KeyboardMiss; drawnText?: 'cut' },
   ): WalkOutcome => {
     const appAlertMiss =
       options?.nameAppAlert &&
@@ -3689,6 +3732,7 @@ async function walkBlockScoped(
       ...(devError ? { devError } : {}),
       ...(ref ? { ref } : {}),
       ...(screenshot ? { screenshot } : {}),
+      ...(options?.drawnText ? { drawnText: options.drawnText } : {}),
       outcome: miss ? 'retry' : 'fail',
       reason: appAlertMiss
         ? APP_ALERT_SEEN
@@ -3822,6 +3866,218 @@ async function walkBlockScoped(
     }
     assertActive();
     return shot;
+  };
+  const drawnRecapture = async (
+    until: number,
+  ): Promise<Observation | { drawnText: 'unread'; drawnCause: DrawnUnread }> => {
+    try {
+      return await captureOnce(undefined, false, false, 'drawn-text', until);
+    } catch (error) {
+      if (isAbort(error) || (error instanceof QaDispatchError && error.code === 'RUN_CANCELLED'))
+        throw error;
+      // The check keeps its pass, but nothing proves a private input was not on screen.
+      if (error instanceof NativeSnapshotIncomplete || error instanceof PrivateInputCaptureError)
+        sequence.captureUnknown = true;
+      return drawnUnread(error instanceof CaptureDeadline ? 'budget' : 'screen-changed');
+    }
+  };
+  const privateLiteral = (screen: Screen, literal: string): boolean =>
+    privacy.redact(literal) !== literal || privacy.textWithheld(screen) !== undefined;
+  const readableCarriers = (screen: Screen, literal: string): Element[] =>
+    literalCarriers(screen, literal).filter(
+      (carrier) =>
+        carrier.kind !== 'input' &&
+        !carrier.secure &&
+        privacy.redactElementLabel(carrier) === carrier.label,
+    );
+  type RectRead = CountedLine[] | 'not-read' | 'reader-timeout' | 'budget';
+  // Reads rectangles of one step screenshot, decoded once; equal rectangles are read once.
+  const drawnShot = async (
+    drawn: Extract<NonNullable<WalkerDeps['drawnText']>, { reader: unknown }>,
+    shot: string,
+    scale: PixelScale,
+    until: number,
+  ): Promise<((rect: NonNullable<NativeNode['rect']>) => Promise<RectRead>) | undefined> => {
+    const bytes = await drawn.stepShot(shot);
+    assertActive();
+    const image = bytes && decodePng(bytes);
+    if (!image) return undefined;
+    const reads = new Map<string, RectRead>();
+    return async (rect) => {
+      const key = [rect.x, rect.y, rect.width, rect.height].join();
+      const known = reads.get(key);
+      if (known) return known;
+      if (deps.now() >= until) return 'budget';
+      const crop = cropImage(image, paddedRect(rect), scale);
+      const lines = crop ? await drawn.reader.read(crop) : 'failed';
+      assertActive();
+      const read: RectRead =
+        lines === 'timeout'
+          ? 'reader-timeout'
+          : lines === 'failed' || !crop
+            ? 'not-read'
+            : countedLines(lines, crop, rect);
+      reads.set(key, read);
+      return read;
+    };
+  };
+  // Every carrier's text blocks in one confirming read: whole, or each one's cut, or why neither is proven.
+  const judgeCarriers = async (
+    screen: Screen,
+    literal: string,
+    read: (rect: NonNullable<NativeNode['rect']>) => Promise<RectRead>,
+  ): Promise<{ drawnText: 'whole' } | { cuts: DrawnCut[] } | ReturnType<typeof drawnUnread>> => {
+    const carriers = readableCarriers(screen, literal);
+    if (!carriers.length) return drawnUnread('screen-changed');
+    if (carriers.length > MAX_CARRIERS) return drawnUnread('too-many-carriers');
+    const cuts: DrawnCut[] = [];
+    let unread: DrawnUnread | undefined;
+    for (const carrier of carriers) {
+      const hosts = textHosts(screen, carrier, literal);
+      if (!hosts.length) unread = 'no-text-facts';
+      for (const host of hosts) {
+        const rects = hostReads(screen, carrier, host);
+        if ('unread' in rects) {
+          unread ??= rects.unread;
+          continue;
+        }
+        const hostLines = await read(rects.whole);
+        const insideLines = await read(rects.inside);
+        if (typeof hostLines === 'string' || typeof insideLines === 'string') {
+          unread ??= typeof hostLines === 'string' ? hostLines : (insideLines as DrawnUnread);
+          continue;
+        }
+        const judgment = judgeDrawn({ content: host.content, literal, hostLines, insideLines });
+        if (judgment.outcome === 'whole') return { drawnText: 'whole' };
+        if (judgment.outcome === 'cut') cuts.push(judgment);
+        else unread ??= 'not-a-cut';
+      }
+    }
+    return unread ? drawnUnread(unread) : { cuts };
+  };
+  const confirmCut = async (
+    item: Extract<Item, { kind: 'check' }>,
+    drawn: Extract<NonNullable<WalkerDeps['drawnText']>, { reader: unknown }>,
+    until: number,
+  ): Promise<DrawnResult> => {
+    let first: string | undefined;
+    for (let round = 1; ; round += 1) {
+      const left = until - deps.now();
+      if (left <= 0) return drawnUnread('budget');
+      await pause(Math.min(WAIT_POLL_MS, left));
+      const observation = await drawnRecapture(until);
+      if ('drawnText' in observation) return observation;
+      const { screen } = observation;
+      if (literalEvidence(screen, item.text, 'contains').verdict !== 'pass')
+        return drawnUnread('screen-changed');
+      // `shoot` would mark this row withheld, though it already names the check's own screenshot.
+      if (screenshotLatch(privacy, deps)) return drawnNotRun('screenshot-withheld');
+      if (privateLiteral(screen, item.text)) return drawnNotRun('private-literal');
+      const scale = pixelScale(screen);
+      if (!scale) return drawnNotRun('no-scale');
+      const shot = await shoot(item);
+      if (!shot) return drawnNotRun('screenshot-withheld');
+      const read = await drawnShot(drawn, shot, scale, until);
+      if (!read) return drawnUnread('not-read');
+      const judgment = await judgeCarriers(screen, item.text, read);
+      if (!('cuts' in judgment)) return judgment;
+      const same = JSON.stringify(judgment.cuts.map(({ shape, shown }) => [shape, shown]));
+      if (first !== undefined && first !== same) return drawnUnread('screen-changed');
+      first = same;
+      if (round < CUT_ROUNDS) continue;
+      const cut = judgment.cuts.reduce((most, next) => (next.drawn > most.drawn ? next : most));
+      return { drawnText: 'cut', cut, screen, shot };
+    }
+  };
+  // Runs after a literal check passed on the accessibility tree; only a cut confirmed twice changes that verdict.
+  const drawnCheck = async (
+    item: Extract<Item, { kind: 'check' }>,
+    screen: Screen,
+    shot: string | undefined,
+  ): Promise<DrawnResult> => {
+    const drawn = deps.drawnText;
+    if (!drawn) return drawnNotRun('platform');
+    if ('off' in drawn) return drawnNotRun(drawn.off);
+    if (!shot) return drawnNotRun('screenshot-withheld');
+    const literal = item.text;
+    if (privateLiteral(screen, literal)) return drawnNotRun('private-literal');
+    const scale = pixelScale(screen);
+    if (!scale) return drawnNotRun('no-scale');
+    if (!literalCarriers(screen, literal).length) return drawnNotRun('no-carrier');
+    const carriers = readableCarriers(screen, literal);
+    if (!carriers.length) return drawnNotRun('private-element');
+    if (drawn.reader.state() === 'unavailable') return drawnNotRun('reader-unavailable');
+    const walkDeadline = deps.walkDeadlineMs ?? Infinity;
+    const ready = await drawn.reader.ready(
+      Math.max(0, Math.min(READER_WAIT_MS, walkDeadline - deps.now())),
+    );
+    assertActive();
+    if (!ready) return drawnNotRun('reader-not-ready');
+    if (carriers.length > MAX_CARRIERS) return drawnUnread('too-many-carriers');
+    const read = await drawnShot(drawn, shot, scale, walkDeadline);
+    if (!read) return drawnUnread('not-read');
+    let unread: DrawnUnread | undefined;
+    let suspect = false;
+    for (const carrier of carriers) {
+      const frame = elementFrame(carrier);
+      const lines = frame ? await read(frame) : 'not-read';
+      if (typeof lines === 'string') {
+        unread ??= lines;
+        continue;
+      }
+      const first = firstRead(lines, literal);
+      if (first === 'whole') return { drawnText: 'whole' };
+      suspect ||= first === 'suspect';
+    }
+    if (!suspect) return drawnUnread(unread ?? 'not-read');
+    return confirmCut(item, drawn, Math.min(deps.now() + CUT_CONFIRM_MS, walkDeadline));
+  };
+  // Emits a passed check's row, or the failure when its literal is drawn cut off.
+  const settlePassedCheck = async (
+    item: Extract<Item, { kind: 'check' }>,
+    screen: Screen,
+    shot: string | undefined,
+  ): Promise<WalkOutcome | undefined> => {
+    const drawn = item.literal ? await drawnCheck(item, screen, shot) : undefined;
+    if (drawn?.drawnText === 'cut') {
+      const { reason, suggestion } = cutWords(item.text, drawn.cut);
+      const outcome = failed(
+        item,
+        1,
+        reason,
+        drawn.screen,
+        drawn.shot,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        false,
+        false,
+        { drawnText: 'cut' },
+      );
+      return judged(
+        outcome.failure
+          ? {
+              ...outcome,
+              failure: {
+                ...outcome.failure,
+                subreason: 'text-cut',
+                suggestion: redact(suggestion),
+              },
+            }
+          : outcome,
+        drawn.screen,
+      );
+    }
+    const labelled = item.literal && literalEvidence(screen, item.text, 'contains').label;
+    emit({
+      ...base(item, 1),
+      ...(shot ? { screenshot: shot } : {}),
+      ...(labelled ? { reason: 'matched an accessibility label' } : {}),
+      ...drawn,
+      outcome: 'pass',
+    });
+    return undefined;
   };
   // Interim rule: an iOS Fill whose bound input was lost before typing ends here, sent once.
   const movedFillRefused = (
@@ -6396,14 +6652,8 @@ async function walkBlockScoped(
           const shot = await shoot(item);
           if (decision.check === 'pass') {
             if (nextStep) cached = { item: nextStep, observation: before, decision };
-            const labelled =
-              item.literal && literalEvidence(before.screen, item.text, 'contains').label;
-            emit({
-              ...base(item, 1),
-              ...(shot ? { screenshot: shot } : {}),
-              ...(labelled ? { reason: 'matched an accessibility label' } : {}),
-              outcome: 'pass',
-            });
+            const cut = await settlePassedCheck(item, before.screen, shot);
+            if (cut) return cut;
             continue items;
           }
           const nearMiss =
@@ -6491,13 +6741,8 @@ async function walkBlockScoped(
                 if (late.check === 'pass') {
                   implicitWaitMs = deps.now() - settleStartedAt;
                   const lateShot = await shoot(item);
-                  const lateLabel = literalEvidence(read.screen, item.text, 'contains').label;
-                  emit({
-                    ...base(item, 1),
-                    ...(lateShot ? { screenshot: lateShot } : {}),
-                    ...(lateLabel ? { reason: 'matched an accessibility label' } : {}),
-                    outcome: 'pass',
-                  });
+                  const lateCut = await settlePassedCheck(item, read.screen, lateShot);
+                  if (lateCut) return lateCut;
                   continue items;
                 }
                 if (read.screen.front !== 'app') {
@@ -10306,6 +10551,8 @@ function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
     ...(row.coveredBy ? { coveredBy: row.coveredBy } : {}),
     ...(row.entryMismatch ? { entryMismatch: row.entryMismatch } : {}),
     ...(row.screenshotWithheld ? { screenshotWithheld: row.screenshotWithheld } : {}),
+    ...(row.drawnText ? { drawnText: row.drawnText } : {}),
+    ...(row.drawnCause ? { drawnCause: row.drawnCause } : {}),
     ...(row.inconclusivePresses ? { inconclusivePresses: row.inconclusivePresses } : {}),
     ...(row.pressOutcomeUnknown ? { pressOutcomeUnknown: row.pressOutcomeUnknown } : {}),
     ...(row.taps ? { taps: row.taps } : {}),

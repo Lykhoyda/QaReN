@@ -189,6 +189,7 @@ const labelAncestors = new WeakMap<Element, Element[]>();
 const soleLabelTexts = new WeakMap<Element, Element>();
 const nativeTypes = new WeakMap<Element, string>();
 const elementFrames = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
+const elementWindowOrigins = new WeakMap<Element, { x: number; y: number }>();
 const nativeAncestors = new WeakMap<Element, Element[]>();
 const elementViewports = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const keyboardCoveredElements = new WeakSet<Element>();
@@ -386,6 +387,11 @@ export function nativeTypeOf(element: Element): string | undefined {
 
 export function elementFrame(element: Element): NativeNode['rect'] {
   return elementFrames.get(element);
+}
+
+// The origin of the native window an element is in; React's window points plus it are native points.
+export function elementWindowOrigin(element: Element): { x: number; y: number } | undefined {
+  return elementWindowOrigins.get(element);
 }
 
 export function elementViewport(element: Element): NativeNode['rect'] {
@@ -1651,10 +1657,23 @@ export function join(
     if (visibleText[visibleText.length - 1] !== line) visibleText.push(line);
   }
   const textDescendants = new Map<number, number[]>();
+  // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
+  // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of
+  // them start where the application does.
+  const windowRects = nodes.filter((n) => n.type === 'Window').map((n) => n.rect);
+  const [firstWindow] = windowRects;
+  const appWindow =
+    windowRects.length === 1 ||
+    [screenRect, ...windowRects].every((r) => r?.x === firstWindow?.x && r?.y === firstWindow?.y)
+      ? firstWindow
+      : undefined;
   nodes.forEach((n, i) => {
     if (n.type) nativeTypes.set(elements[i], n.type);
     if (typeof n.clickable === 'boolean') nativeClicks.set(elements[i], n.clickable);
     if (n.rect) elementFrames.set(elements[i], n.rect);
+    const ownWindowIndex = nativeWindowIndex(nodes, i);
+    const windowRect = ownWindowIndex !== undefined ? nodes[ownWindowIndex].rect : appWindow;
+    if (windowRect) elementWindowOrigins.set(elements[i], { x: windowRect.x, y: windowRect.y });
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
     const ancestors: Element[] = [];
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)

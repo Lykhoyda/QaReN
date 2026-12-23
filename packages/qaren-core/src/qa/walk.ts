@@ -189,6 +189,7 @@ import {
   resultForWalk,
   startupRow,
 } from './wire.js';
+import { createTextReader } from './text-reader.js';
 import {
   RequestFaultSession,
   type RequestFaultSummary,
@@ -906,6 +907,7 @@ export async function openSession(
   androidForeignDriver: (serial: string) => Promise<string | undefined> = (serial) =>
     androidForeignDriverMessage(serial),
   prepareAndroidRunner: typeof prepareAndroidRunnerBuild = prepareAndroidRunnerBuild,
+  startTextReader: typeof createTextReader = createTextReader,
 ): Promise<Session> {
   const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
@@ -961,9 +963,12 @@ export async function openSession(
     qaTiming?: TimingContext;
   }> = snapshotHandler();
   let deviceOpen = false;
+  // Started before the attach, so its warm-up overlaps the app's own start.
+  const textReader = platform === 'ios' && !installed ? startTextReader({ log }) : undefined;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> =>
     (closing ??= withCancellation(undefined, async () => {
+      textReader?.stop();
       observeRunnerRelaunches(undefined);
       observeDispatchPhases(undefined);
       observeAppProcess(undefined);
@@ -1485,6 +1490,14 @@ export async function openSession(
     interruptionVeto: !installed && !request.privateHistory && !!apiKey,
     ...(installed ? { releaseApp: true } : {}),
     presenceUnavailable: platform === 'android',
+    drawnText: !textReader
+      ? { off: platform === 'ios' ? 'installed-app' : 'platform' }
+      : textReader.state() === 'unavailable'
+        ? { off: 'reader-missing' }
+        : {
+            reader: textReader,
+            stepShot: (name) => readFile(join(request.runDir, name)).catch(() => undefined),
+          },
     timing,
     publicationInterrupted: admittedSnapshots.interrupted,
     continuityEvents: admittedSnapshots.events,

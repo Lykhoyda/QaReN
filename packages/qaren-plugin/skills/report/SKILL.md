@@ -27,7 +27,7 @@ A request case counts as covered only when its own observable outcome was checke
 
 ## Judge the captures
 
-Look at every verified capture you may open under Triage's provenance and privacy rules, on every row, not only layout cases. Text or a picture that is cut off, cropped, covered by something else or overlapping something else is a **layout finding**: add a row with the case ID, the capture pointer and what is wrong, in state `open`. It stays open until the user accepts it in their own words; then mark it `accepted by user`. A `✓` check that passed does not close it, because a literal check reads the accessibility text, not the drawn letters. A layout finding never changes the CLI verdict. Withheld or missing media leave the capture `not judged`, named in the coverage line.
+Look at every verified capture you may open under Triage's provenance and privacy rules, on every row, not only layout cases. Text or a picture that is cut off, cropped, covered by something else or overlapping something else is a **layout finding**: add a row with the case ID, the capture pointer and what is wrong, in state `open`. It stays open until the user accepts it in their own words; then mark it `accepted by user`. A `✓` check that passed does not close it, because a literal check matches the accessibility text, and only on iOS also fails on text cut off with an ellipsis. A layout finding never changes the CLI verdict. Withheld or missing media leave the capture `not judged`, named in the coverage line.
 
 ## Not shown
 
