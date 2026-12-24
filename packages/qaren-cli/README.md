@@ -4625,9 +4625,10 @@ passes, when that view spans the app's whole area above the keyboard, or when it
 holds the element whole and iOS lists it before the element. iOS lists the
 see-through views React Native apps lay over every screen, and the card around
 an element, the same way, and neither reading tells whether a view is opaque.
-iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
-element centred in that strip stays covered, and so does every element in the
-margin when the capture does not show the strip. Tap, Fill and scroll-until keep
+On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
+reports, or about 44 pt when it shows the Passwords bar; an element centred in
+that strip stays covered, and so does every element in the margin when the
+capture does not show the strip. Tap, Fill and scroll-until keep
 the whole margin. An uncovered occurrence still satisfies the wait, and missing
 geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
