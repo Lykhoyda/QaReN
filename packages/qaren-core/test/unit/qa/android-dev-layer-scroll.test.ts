@@ -53,13 +53,9 @@ const list = (from: number, extra: Tree[] = []): Tree =>
     { identifier: 'list' },
   );
 
-function screen(app: Tree[], where: 'before' | 'after', devLayer: Tree | undefined = layer()) {
+function screen(app: Tree[], where: 'before' | 'after', devLayer: Tree = layer()) {
   const surface = view('widget.FrameLayout', [view('view.ViewGroup', app)]);
-  const siblings = !devLayer
-    ? [surface]
-    : where === 'after'
-      ? [surface, devLayer]
-      : [devLayer, surface];
+  const siblings = where === 'after' ? [surface, devLayer] : [devLayer, surface];
   const decor = ['LinearLayout', 'FrameLayout', 'LinearLayout', 'FrameLayout', 'FrameLayout'];
   const window = decor.reduceRight<Tree[]>(
     (children, type) => [view(`widget.${type}`, children)],
@@ -169,6 +165,8 @@ test('a layer that holds or does anything still takes the room of the list', () 
     ['a host with nothing captured in it', layer({}, { children: [] })],
     ['a view that takes a press', layer({ clickable: true })],
     ['a labelled view', layer({ label: 'Dev menu' })],
+    ['a view with an identifier', layer({ identifier: 'dev-menu' })],
+    ['a view with a value', layer({ value: 'on' })],
     ['a view of another size', layer({ rect: { ...FULL, height: 2000 } })],
     ['a holder of another type', { ...layer(), type: 'android.widget.RelativeLayout' }],
   ] as const)
@@ -176,9 +174,13 @@ test('a layer that holds or does anything still takes the room of the list', () 
 });
 
 test("the same nesting inside the app's own views is a cover", () => {
-  const copy = view('widget.FrameLayout', [view('widget.FrameLayout'), layer()]);
-  for (const where of ['before', 'after'] as const)
-    assert.equal(scrollUntilBand(row30, screen([list(6), copy], where))!.height, 0, where);
+  // The list sits in the copy's own surface, so of the copy only its layer lies over the list.
+  const copy = view('widget.FrameLayout', [view('widget.FrameLayout', [list(6)]), layer()]);
+  for (const where of ['before', 'after'] as const) {
+    const on = screen([copy], where);
+    assert.equal(scrollUntilBand(row30, on)!.height, 0, where);
+    assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), true, where);
+  }
 });
 
 test('a sideways list keeps its band under the layer, and none under a real view', () => {
