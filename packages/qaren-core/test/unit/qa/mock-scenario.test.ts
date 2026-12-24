@@ -856,8 +856,10 @@ test('the real session admits only the runtime the walk will use, after its over
         assert.equal(walk.order.includes('admitted') || walk.order.includes('start'), false, name);
         assert.deepEqual(jev, walk.result.jev && { ...jev, calls: 0 }, name);
       }
-      // The device session never launches the app: the CLI already did, with the scenario.
+      // Neither the device session nor a read of its screen launches the app: the CLI already did, with
+      // the scenario.
       assert.ok(walk.events.includes('open attach-only'), name);
+      assert.equal(walk.events.includes('snapshot that may start the app'), false, name);
       assert.equal(walk.output.includes('app-only-text') || walk.output.includes(NONCE), false);
     }),
   );

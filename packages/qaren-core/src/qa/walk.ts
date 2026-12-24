@@ -1423,12 +1423,12 @@ export async function openSession(
     : {
         platform,
         devSettings: createDevSettingsHandler(getClient, {
-          // An ordinary Android snapshot starts the app's launcher activity when the app is not in front, which
-          // a continued run's kept app must never get.
+          // An ordinary snapshot starts an app that is not in front, on Android through its launcher activity.
+          // A continued run's kept app must never get that, nor a mocked one: it would lose its scenario.
           probeForegroundSurface: async () =>
             foregroundSurfaceFromSnapshot(
               await admittedSnapshots.snapshot(
-                platform === 'android' && continued
+                mock || (platform === 'android' && continued)
                   ? { action: 'snapshot', qaReadOnly: true }
                   : { action: 'snapshot' },
               ),

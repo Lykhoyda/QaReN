@@ -1476,7 +1476,12 @@ fn a_mocked_run_names_why_its_android_runner_was_not_built() {
     });
     let held = json!({ "first": "match", "driver": "another tool drives the device" });
     let busy = "refused, CORE_REFUSED, BUSY_FOREIGN_FLOW, requested";
-    check(&(Android, BACK, held, busy, "resolve the refusal"));
+    check(&(Android, BACK, held.clone(), busy, "resolve the refusal"));
+    // An app that never came back from its reload is no other tool's doing, so it gets advice of its own.
+    let unready = json!({ "type": "result", "set": { "code": "CDP_NOT_CONNECTED" } });
+    let ended = "refused, CORE_REFUSED, CDP_NOT_CONNECTED, requested";
+    let advice = "check that it loads its bundle from Metro";
+    check(&(Android, BACK, forged(held, unready), ended, advice));
 }
 
 #[test]

@@ -2179,9 +2179,9 @@ app process it starts:
 | iOS simulator | Process arguments, each followed by its value | `--qaren-mock-scenario` | `--qaren-mock-nonce` |
 | Android emulator | String extras on the start Intent | `qaren.mock.scenario` | `qaren.mock.nonce` |
 
-They belong to that one process: QaReN stores no mock setting on the device, and
-an ordinary check passes neither. Read them in native code, in development
-builds only, and keep the first pair for the life of the process:
+QaReN stores no mock setting on the device, and an ordinary check passes
+neither. Read them in native code, in development builds only, and keep the
+first pair for the life of the process:
 
 ```swift
 #if DEBUG

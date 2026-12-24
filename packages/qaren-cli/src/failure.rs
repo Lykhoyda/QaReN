@@ -189,6 +189,9 @@ const FAST_REFRESH_LOST_NEXT: &str =
 // Only the child's text says which process is stuck, and a mocked run never reads it; the dialog names it.
 const MOCK_NOT_RESPONDING_NEXT: &str =
     "Android's own \"isn't responding\" dialog is in front of the app, and QaReN never answers it. If it names the app under test, press Close app, look for what blocks the app's main thread, then run again. If it names anything else, press Wait in every such dialog until none comes back, then run again; on an emulator, stop other heavy work on the computer or restart the emulator first.";
+// The reasons for this code differ only in the child's text, so this must hold for each of them.
+const MOCK_NOT_CONNECTED_NEXT: &str =
+    "No step ran: QaReN opened the app, which it may also reload before step 1, and could not prove that the app was ready. Re-run once. If it repeats, open the app on the device, check that it loads its bundle from Metro, and report the code with the run id.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1454,6 +1457,7 @@ impl Failure {
         }
         match code {
             "ANDROID_WALK_NOT_RESPONDING_IN_FRONT" => return MOCK_NOT_RESPONDING_NEXT,
+            "CDP_NOT_CONNECTED" => return MOCK_NOT_CONNECTED_NEXT,
             "RUNNER_COMMANDS_STALE" if android => return RUNNER_STALE_NEXT,
             "DOUBLE_TAP_UNSUPPORTED" if android => return DOUBLE_TAP_ANDROID_NEXT,
             _ => {}

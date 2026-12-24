@@ -360,6 +360,10 @@ async function openApp(...args: OpenArgs) {
     async () => 'loaded',
     () => async (input) => {
       event(`${input.action}${input.attachOnly ? ' attach-only' : ''}`);
+      if (input.action === 'snapshot' && !input.qaReadOnly) {
+        event('snapshot that may start the app');
+        throw new Error('app-only-text');
+      }
       if (input.action === 'close' && script.closing) {
         cdp.disconnectAll();
         // Longer than an ordinary client waits before it looks for the app again.
