@@ -4,7 +4,7 @@ use qaren::core::Ledger;
 use qaren::failure::{Failure, FailureCode};
 use qaren::record::{VideoPublication, VideoStatus};
 use qaren::redact::MachineIdentity;
-use qaren::report::{render_pr_comment, PrRun, ReportInput};
+use qaren::report::{render_pr_comment, render_pr_description, PrRun, ReportInput};
 
 const UDID: &str = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
 
@@ -716,4 +716,52 @@ fn the_comment_names_the_plan_and_cleans_its_title() {
     }
     let untitled = comment(None);
     assert!(untitled.contains("\n**Plan**\n\n- ✓ line 1"), "{untitled}");
+}
+
+// People reading a pull request see neither stderr nor report.md, so a pass there must not hide texts nobody checked.
+#[test]
+fn the_pull_request_says_when_the_text_reader_did_not_check_every_text() {
+    for (drawn, sentence) in [
+        (
+            serde_json::json!({"whole": 0, "cut": 0, "unread": 0, "notRun": 2, "causes": {"reader-not-ready": 2}}),
+            Some("No text was checked for being drawn cut off, because QaReN's text reader did not start in time. A text drawn cut off could have passed."),
+        ),
+        (
+            serde_json::json!({"whole": 2, "cut": 0, "unread": 1, "notRun": 0, "causes": {"reader-timeout": 1}}),
+            Some("1 of 3 texts were not checked for being drawn cut off, because QaReN's text reader failed or ran out of time. A text drawn cut off could have passed."),
+        ),
+        (serde_json::json!({"whole": 2, "cut": 0, "unread": 0, "notRun": 0}), None),
+    ] {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [], "steps": [], "drawnText": drawn,
+            "jev": {"calls": 0, "medianMs": 0}, "llmTurns": 0, "escapes": 0, "recoveries": 0
+        }))
+        .unwrap();
+        let input = ReportInput {
+            installed_app: None,
+            video: None,
+            run_id: "check-20261002T101500Z",
+            platform: "ios",
+            app_id: "com.rndevagent.testapp",
+            device: "qaren-check",
+            ledger: &ledger,
+        };
+        let pr = PrRun {
+            tested_sha: "a1b2c3d",
+            tested_older_commit: false,
+            video: &VideoStatus::Available,
+            video_continuity: &[],
+            screenshot: None,
+            plan_sha256: "0",
+            plan_title: None,
+            video_publication: &VideoPublication::Eligible,
+        };
+        let comment = render_pr_comment(&input, None, &pr, &machine());
+        let description = render_pr_description(&input, None, &pr, &machine(), "https://github.com/o/r/pull/1#issuecomment-1", None);
+        for body in [comment, description] {
+            let said: Vec<_> = body.lines().filter(|line| line.contains("drawn cut off")).collect();
+            assert_eq!(said, Vec::from_iter(sentence), "{body}");
+            assert!(!body.contains("reinstall") && !body.contains("step screenshots"), "{body}");
+        }
+    }
 }

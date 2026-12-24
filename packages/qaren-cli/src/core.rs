@@ -1989,6 +1989,7 @@ pub enum DrawnCause {
     ScreenChanged,
     Budget,
     ReaderTimeout,
+    ReaderFailed,
     NotACut,
 }
 
@@ -2013,6 +2014,7 @@ impl DrawnCause {
             Self::ScreenChanged => "screen-changed",
             Self::Budget => "budget",
             Self::ReaderTimeout => "reader-timeout",
+            Self::ReaderFailed => "reader-failed",
             Self::NotACut => "not-a-cut",
         }
     }

@@ -4841,9 +4841,15 @@ QaReN starts the text reader when the walk starts, and starts it again when a st
 three starts in all, within two minutes. Before a start sends the reader any picture, `codesign`
 must confirm that the running program is QaReN's own; each of its two answers may take ten
 seconds. A program with another identity is not started again. The run's log names the step
-that failed, such as `drawn-text reader failed: signature check unanswered`. When a text was not
-checked because of the reader, the run still passes, and it says so on stderr, in the receipt's
-`hints` (`DRAWN_TEXT_NOT_CHECKED`) and at the top of `report.md`.
+that failed, such as `drawn-text reader failed: signature check unanswered`.
+
+Each read asks `codesign` the same two questions and has five seconds in all, so the reader can
+start and still fail a read: `unread`, with `reader-timeout`, `reader-failed` or, when the
+check's own time ran out, `budget`. Two timeouts in a row turn the reader off for the rest of the
+run (`reader-unavailable`). A text that was not checked because the reader did not start, failed
+or ran out of time keeps its pass. The run then says how many texts that were: on stderr, in the
+receipt's `hints` (`DRAWN_TEXT_NOT_CHECKED`), at the top of `report.md`, and in the pull request
+comment and description.
 
 It never reports these as cut, so judge them in the step screenshot:
 
@@ -4888,8 +4894,8 @@ or another part the screen draws in full.
 The other causes are fixed words too. The element's place on the screenshot or the
 element itself was not found (`no-scale`, `no-carrier`), more than four elements show the
 text (`too-many-carriers`), the text is `partly-off-screen` or `covered` by the keyboard,
-the confirming reads differ or fail (`screen-changed`), time ran out (`budget`,
-`reader-timeout`), or the confirming reads show no provable cut (`not-a-cut`).
+the confirming reads differ or their screen cannot be read (`screen-changed`), or the
+confirming reads show no provable cut (`not-a-cut`).
 
 macOS prepares its text recognition the first time it is used, which can take a minute or
 more. QaReN starts that while it opens the app, and a check waits up to 60 seconds for

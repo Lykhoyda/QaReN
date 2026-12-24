@@ -415,8 +415,8 @@ test(
   },
 );
 
-// The start-up check asks codesign two questions about the running helper. Each once had 750 ms, so on a busy Mac one
-// late answer left the reader off for the whole run and a text drawn cut off passed.
+// The start-up check asks codesign two questions about the running helper. One late or lost answer must not leave the
+// reader off for the run: every check then keeps its pass, also on a text drawn cut off.
 for (const question of ['--verify', '--display'])
   test(
     `the reader starts when codesign answers ${question} late`,

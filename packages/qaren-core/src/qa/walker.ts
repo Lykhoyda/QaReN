@@ -3908,7 +3908,7 @@ async function walkBlockScoped(
         !carrier.secure &&
         privacy.redactElementLabel(carrier) === carrier.label,
     );
-  type RectRead = CountedLine[] | 'not-read' | 'reader-timeout' | 'budget';
+  type RectRead = CountedLine[] | 'not-read' | 'reader-timeout' | 'reader-failed' | 'budget';
   // Reads rectangles of one step screenshot, decoded once; equal rectangles are read once.
   const drawnShot = async (
     drawn: Extract<NonNullable<WalkerDeps['drawnText']>, { reader: unknown }>,
@@ -3927,13 +3927,13 @@ async function walkBlockScoped(
       if (known) return known;
       if (deps.now() >= until) return 'budget';
       const crop = cropImage(image, paddedRect(rect), scale);
-      const lines = crop ? await drawn.reader.read(crop) : 'failed';
+      const lines = crop && (await drawn.reader.read(crop));
       assertActive();
       const read: RectRead =
-        lines === 'timeout'
-          ? 'reader-timeout'
-          : lines === 'failed' || !crop
-            ? 'not-read'
+        !crop || !lines
+          ? 'not-read'
+          : typeof lines === 'string'
+            ? `reader-${lines}`
             : countedLines(lines, crop, rect);
       reads.set(key, read);
       return read;
@@ -3950,6 +3950,8 @@ async function walkBlockScoped(
     if (carriers.length > MAX_CARRIERS) return drawnUnread('too-many-carriers');
     const cuts: DrawnCut[] = [];
     let unread: DrawnUnread | undefined;
+    // Outranks every other cause: the run counts the texts its reader could not check.
+    let failedRead: DrawnUnread | undefined;
     for (const carrier of carriers) {
       const hosts = textHosts(screen, carrier, literal);
       if (!hosts.length) unread = 'no-text-facts';
@@ -3962,7 +3964,7 @@ async function walkBlockScoped(
         const hostLines = await read(rects.whole);
         const insideLines = await read(rects.inside);
         if (typeof hostLines === 'string' || typeof insideLines === 'string') {
-          unread ??= typeof hostLines === 'string' ? hostLines : (insideLines as DrawnUnread);
+          failedRead ??= typeof hostLines === 'string' ? hostLines : (insideLines as DrawnUnread);
           continue;
         }
         const judgment = judgeDrawn({ content: host.content, literal, hostLines, insideLines });
@@ -3971,7 +3973,8 @@ async function walkBlockScoped(
         else unread ??= 'not-a-cut';
       }
     }
-    return unread ? drawnUnread(unread) : { cuts };
+    const cause = failedRead ?? unread;
+    return cause ? drawnUnread(cause) : { cuts };
   };
   const confirmCut = async (
     item: Extract<Item, { kind: 'check' }>,
