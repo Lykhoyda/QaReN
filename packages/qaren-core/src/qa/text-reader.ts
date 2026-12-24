@@ -11,12 +11,17 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cancellationSignal, execFile } from '../domain/cancellation.js';
+import { cancellationSignal, execFile, sleep } from '../domain/cancellation.js';
 
 const HELPER = 'darwin-text-reader';
 const READ_MS = 5_000;
 const WARM_MS = 120_000;
 const READY_WAIT_MS = 60_000;
+const WARM_STARTS = 3;
+const RESTART_PAUSE_MS = 500;
+// codesign answers in about 10 ms on a quiet Mac and took 475 ms on a busy one. The limit also counts time this process
+// was busy itself, and execFile then drops an answer that had already arrived.
+const SIGNATURE_MS = 10_000;
 const MAX_OUTPUT = 256 * 1024;
 const SYSTEM_ENV = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' };
 const WARM_CROP = { width: 96, height: 48, rgb: new Uint8Array(96 * 48 * 3) };
@@ -56,10 +61,16 @@ export interface TextReader {
   stop(): void;
 }
 
+type FailedStep =
+  | 'signature check unanswered'
+  | 'signature check refused'
+  | 'another program'
+  | 'input refused';
+
 type HelperResult =
   | { status: 'ok'; stdout: string }
   | { status: 'timeout' }
-  | { status: 'failed'; code?: number };
+  | { status: 'failed'; code?: number; step?: FailedStep };
 
 export type RunHelper = (input: {
   path: string;
@@ -155,15 +166,14 @@ function verified(path: string): boolean {
   }
 }
 
-async function verifiedChild(
+// Undefined when the running child is the expected program, else why that is not proven.
+async function unverifiedChild(
   pid: number,
   expected: readonly string[],
   signal: AbortSignal,
-  deadline: number,
-): Promise<boolean> {
-  function probe(flags: string[]): Promise<string | undefined> {
-    const timeout = Math.min(750, Math.floor(deadline - performance.now()));
-    if (timeout <= 0 || signal.aborted) return Promise.resolve(undefined);
+): Promise<FailedStep | undefined> {
+  function ask(flags: string[]): Promise<{ answer: string } | FailedStep> {
+    if (signal.aborted) return Promise.resolve('signature check unanswered');
     return new Promise((resolve) => {
       execFile(
         '/usr/bin/codesign',
@@ -173,20 +183,30 @@ async function verifiedChild(
           env: SYSTEM_ENV,
           killSignal: 'SIGKILL',
           maxBuffer: 8 * 1024,
-          timeout,
+          timeout: SIGNATURE_MS,
           signal,
         },
-        (error, _stdout, stderr) => resolve(error ? undefined : stderr),
+        (error, _stdout, stderr) =>
+          resolve(
+            !error
+              ? { answer: stderr }
+              : typeof error.code === 'number'
+                ? 'signature check refused'
+                : 'signature check unanswered',
+          ),
       );
     });
   }
-  if ((await probe(['--verify', '--strict'])) === undefined) return false;
-  const identity = await probe(['--display', '--verbose=4']);
+  const valid = await ask(['--verify', '--strict']);
+  if (typeof valid === 'string') return valid;
+  const identity = await ask(['--display', '--verbose=4']);
+  if (typeof identity === 'string') return identity;
   const hashes = Array.from(
-    (identity ?? '').matchAll(/^CDHash=([0-9a-f]{40})$/gm),
+    identity.answer.matchAll(/^CDHash=([0-9a-f]{40})$/gm),
     (match) => match[1],
   );
-  return hashes.length === 1 && expected.includes(hashes[0]);
+  if (!hashes.length) return 'signature check unanswered';
+  return hashes.length === 1 && expected.includes(hashes[0]) ? undefined : 'another program';
 }
 
 export function createRunHelper(expected: readonly string[]): RunHelper {
@@ -198,6 +218,7 @@ export function createRunHelper(expected: readonly string[]): RunHelper {
       let inputFailed = false;
       let deadlineReached = false;
       let bound = false;
+      let unverified: FailedStep | undefined;
       const child = execFile(
         path,
         args,
@@ -221,6 +242,7 @@ export function createRunHelper(expected: readonly string[]): RunHelper {
             resolve({
               status: 'failed',
               code: bound && typeof error?.code === 'number' ? error.code : undefined,
+              step: bound && inputFailed ? 'input refused' : unverified,
             });
         },
       );
@@ -231,10 +253,11 @@ export function createRunHelper(expected: readonly string[]): RunHelper {
       const send = async () => {
         if (!stdin || child.pid === undefined || !signal) return;
         // The helper blocks on stdin. Check the running code, not another lookup of the pathname.
-        const verified = await verifiedChild(child.pid, expected, signal, deadline);
+        const failure = await unverifiedChild(child.pid, expected, signal);
         if (signal.aborted) return;
+        unverified = failure;
         deadlineReached = performance.now() >= deadline;
-        if (!verified || deadlineReached) return;
+        if (unverified || deadlineReached) return;
         bound = true;
         stdin.end(input);
       };
@@ -345,7 +368,9 @@ export function createTextReader({
     log(
       Number.isInteger(code) && code !== undefined && code >= 0 && code <= 255
         ? `drawn-text reader exit ${code}`
-        : 'drawn-text reader failed',
+        : result.step
+          ? `drawn-text reader failed: ${result.step}`
+          : 'drawn-text reader failed',
     );
     return 'failed';
   }
@@ -371,23 +396,35 @@ export function createTextReader({
     } catch {
       return;
     }
-    if (!verified(path)) return;
-    state = 'warming';
     const started = now();
-    // Use the built-in warm-up image through the input gate so warm-up cannot bypass binding.
-    const result = await invoke(
-      [String(WARM_CROP.width), String(WARM_CROP.height)],
-      WARM_MS,
-      WARM_CROP.rgb,
-    );
-    if (owner.signal.aborted) return;
-    if (result.status === 'ok') {
-      state = 'ready';
-      log(`drawn-text reader ready in ${Math.max(0, Math.round(now() - started))} ms`);
-    } else {
-      state = 'not-ready';
+    let left = WARM_MS;
+    for (let start = 1; start <= WARM_STARTS; start++) {
+      if (start > 1) {
+        await sleep(RESTART_PAUSE_MS, owner.signal).catch(() => {});
+        if (owner.signal.aborted) return;
+        left = Math.floor(WARM_MS - (now() - started));
+        // execFile reads a timeout of 0 as no limit.
+        if (left < 1) break;
+      }
+      if (!verified(path)) return stop();
+      state = 'warming';
+      // Use the built-in warm-up image through the input gate so warm-up cannot bypass binding.
+      const result = await invoke(
+        [String(WARM_CROP.width), String(WARM_CROP.height)],
+        left,
+        WARM_CROP.rgb,
+      );
+      if (owner.signal.aborted) return;
+      if (result.status === 'ok') {
+        state = 'ready';
+        const ms = Math.max(0, Math.round(now() - started));
+        log(`drawn-text reader ready in ${ms} ms${start > 1 ? ` on start ${start}` : ''}`);
+        return;
+      }
       failed(result);
+      if (result.status === 'failed' && result.step === 'another program') break;
     }
+    state = 'not-ready';
   }
 
   const warming = warm();

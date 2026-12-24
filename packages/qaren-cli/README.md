@@ -4837,6 +4837,14 @@ The read does not run, and `drawnCause` says why:
 - when the text reader is missing, still starting or failing (`reader-missing`,
   `reader-not-ready`, `reader-unavailable`).
 
+QaReN starts the text reader when the walk starts, and starts it again when a start fails:
+three starts in all, within two minutes. Before a start sends the reader any picture, `codesign`
+must confirm that the running program is QaReN's own; each of its two answers may take ten
+seconds. A program with another identity is not started again. The run's log names the step
+that failed, such as `drawn-text reader failed: signature check unanswered`. When a text was not
+checked because of the reader, the run still passes, and it says so on stderr, in the receipt's
+`hints` (`DRAWN_TEXT_NOT_CHECKED`) and at the top of `report.md`.
+
 It never reports these as cut, so judge them in the step screenshot:
 
 - text clipped without an ellipsis, whatever clips it, including text of which only the

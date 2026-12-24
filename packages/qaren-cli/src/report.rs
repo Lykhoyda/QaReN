@@ -1,5 +1,5 @@
 use crate::commands::prepare::FailureCodeStr;
-use crate::core::{DrawnTextSummary, Ledger, Row};
+use crate::core::{DrawnCause, DrawnTextSummary, Ledger, Row};
 use crate::failure::{Failure, FailureCode, ScreenNow};
 use crate::interaction::{InteractionPolicy, Resolved};
 use crate::record::{VideoPublication, VideoReason, VideoStatus};
@@ -754,6 +754,9 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             }
         ));
     }
+    if let Some(notice) = drawn_text_notice(input.ledger) {
+        out.push_str(&format!("{}\n\n", prose(&notice)));
+    }
     out.push_str("## What was walked\n\n");
     for row in walked(input) {
         out.push_str(&row_line(row));
@@ -919,6 +922,40 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         out.push_str(&drawn_text_line(drawn));
     }
     out
+}
+
+// A check the text reader could not look at keeps its pass, so the run says that a cut text could be among them.
+fn drawn_text_notice(ledger: &Ledger) -> Option<String> {
+    let drawn = ledger.drawn_text.as_ref()?;
+    let unchecked: u64 = [
+        DrawnCause::ReaderMissing,
+        DrawnCause::ReaderNotReady,
+        DrawnCause::ReaderUnavailable,
+    ]
+    .iter()
+    .filter_map(|cause| drawn.causes.get(cause))
+    .sum();
+    let texts = drawn.whole + drawn.cut + drawn.unread + drawn.not_run;
+    let lead = match unchecked {
+        0 => return None,
+        _ if unchecked == texts => {
+            "No text was checked for being drawn cut off, because QaReN's text reader did not start"
+                .to_string()
+        }
+        _ => format!(
+            "{unchecked} of {texts} texts were not checked for being drawn cut off, because QaReN's text reader did not start or stopped working"
+        ),
+    };
+    Some(format!(
+        "{lead}. A text drawn cut off passes in this run: look at the step screenshots, or run the check again. If this happens on every run, reinstall QaReN."
+    ))
+}
+
+pub fn drawn_text_hint(ledger: &Ledger) -> Option<crate::receipt::Hint> {
+    Some(crate::receipt::Hint {
+        code: "DRAWN_TEXT_NOT_CHECKED".into(),
+        text: format!("▸ drawn text: {}", drawn_text_notice(ledger)?),
+    })
 }
 
 fn drawn_text_line(drawn: &DrawnTextSummary) -> String {
