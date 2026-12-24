@@ -13168,6 +13168,51 @@ fn a_pull_request_run_keeps_and_hints_no_block_behind_a_link_made_during_the_wal
     );
 }
 
+// Intent: a pull request run saves its blocks only in its own worktree. With a login block configured, the folders the
+// commit lists decide, before there is a worktree.
+#[test]
+fn a_pull_request_run_refuses_a_committed_link_on_the_way_to_the_login_block() {
+    let folders = ["test-app", "test-app/.qaren", "test-app/.qaren/actions"];
+    for (at, linked) in folders.into_iter().enumerate() {
+        let (repo, app) = app_repo();
+        let req = pr_request(&repo, &app);
+        let config = std::fs::read_to_string(&req.config_path).unwrap();
+        std::fs::write(
+            &req.config_path,
+            config + "loginBlock: tasks\nloginMarker: { id: login-screen }\n",
+        )
+        .unwrap();
+        let mut mock = MockRunner::new();
+        script_pr_fetch_head(&mut mock, &repo);
+        for folder in &folders[..=at] {
+            let kind = if *folder == linked {
+                "120000 blob"
+            } else {
+                "040000 tree"
+            };
+            mock.expect_run(
+                &format!("ls-tree -z {PR_HEAD} -- {folder}"),
+                CmdOutput::success(&format!("{kind} {PR_HEAD}\t{folder}\0")),
+            );
+        }
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{linked}");
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{linked}");
+        assert_eq!(
+            failure.detail,
+            "the saved blocks folder test-app/.qaren/actions of the pull request is not a plain folder, or lies below a link",
+            "{linked}"
+        );
+        assert_eq!(mock.remaining(), 0, "{linked}");
+        assert!(!mock
+            .calls
+            .iter()
+            .any(|call| call.args.contains(&"worktree".into())));
+        assert!(!req.runs_root.exists(), "{linked}");
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum LoginBlock {
     AtHead,
