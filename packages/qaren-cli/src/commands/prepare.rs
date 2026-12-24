@@ -3649,9 +3649,12 @@ fn allocate_usb(
     Ok(())
 }
 
+// None on iOS: Xcode's output goes outside the project on both build routes, while `pod install` keeps files in
+// ios/build that the Pods project compiles, and the build does not write them back in time. Which folders it uses
+// there changes between React Native versions, so none of them is picked out for removal.
 fn native_build_output_dirs(platform: &str) -> &'static [&'static str] {
     match platform {
-        "ios" => &["ios/build"],
+        "ios" => &[],
         _ => &["android/build", "android/app/build", "android/.gradle"],
     }
 }
@@ -3736,7 +3739,9 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
     }
     ctx.notes.push((
         "clean_preparation".to_string(),
-        if removed.is_empty() {
+        if platform == "ios" && project_root.join(platform).is_dir() {
+            "kept ios/ as it is, including anything pod install prepared in ios/build".to_string()
+        } else if removed.is_empty() {
             "no build outputs existed to remove".to_string()
         } else {
             format!("removed build outputs: {}", removed.join(", "))

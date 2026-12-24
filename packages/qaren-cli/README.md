@@ -9287,7 +9287,7 @@ Both CLI-owned iOS routes finish the protected build before starting a separate 
 
 The workspace route runs `xcrun xcodebuild` in Debug against the generic iOS Simulator destination, with certificate-free ad-hoc simulator signing (`CODE_SIGN_IDENTITY=-`, no team or provisioning profile) so entitlements such as keychain access survive, and the React Native packager launch disabled. Products and DerivedData are isolated under the run directory. The existing finite-build process group and lock remain authoritative; only a clean exit with proven group shutdown can proceed to app selection, bundle verification, exact-device installation and launch. Xcode puts every app the scheme builds in one products directory, such as an App Clip beside its parent app; QaReN takes the one whose bundle identifier is the configured `appId`. When none or more than one has it, the run fails before installation with `BUILD_FAILED`, and the detail names each built app and its identifier. A wrong platform/scheme or unsupported dev-client launcher still fails before installation. Workspace and scheme selection, and the build-settings revision, participate in the native cache fingerprint, so an earlier unsigned workspace build is not reused; see [Native-fingerprint build selection](#native-fingerprint-build-selection) for the shared store and toolchain binding used by both routes.
 
-**Native preparation remains explicit.** Supply a workspace whose native dependencies and generated inputs are ready for Xcode. QaReN retains its existing clean/incremental policy: an unproven generated native directory is regenerated through owned `expo prebuild --clean`, then the workspace is revalidated before compilation; a git-visible native tree is not regenerated. The workspace route adds no CocoaPods synchronization or codegen command of its own, and workspace existence is not proof that those inputs are current after a dependency update. A build failure is reported, not retried through another backend.
+**Native preparation remains explicit.** Supply a workspace whose native dependencies and generated inputs are ready for Xcode. QaReN retains its existing clean/incremental policy: an unproven generated native directory is regenerated through owned `expo prebuild --clean`, then the workspace is revalidated before compilation; a git-visible native tree is not regenerated, and a clean build keeps its `ios/build`, where `pod install` prepares files the Pods project compiles, such as React Native's generated code. If those files are missing, run `pod install` in `ios/` before the check. The workspace route adds no CocoaPods synchronization or codegen command of its own, and workspace existence is not proof that those inputs are current after a dependency update. A build failure is reported, not retried through another backend.
 
 After verified cache publication and proven build-group shutdown, successful workspace builds retire their run-local products and DerivedData. The Expo route retires its run-local source app. Retirement requires the cached artifact reference to be saved and the build lock to be released with that release persisted first. Failed builds, failed publication or unresolved release or persistence retain outputs; symlinked retirement roots are not followed. Unknown build-group cleanup continues to retain the build lock and device lease for `qaren cleanup`.
 
@@ -9652,8 +9652,10 @@ generated-directory provenance.
    directory with its installed native dependencies and build outputs; build
    caches outside it are kept. A git-visible native dir
    is candidate input and is never deleted — clean
-   there means dropping the derived build outputs (`ios/build`,
-   `android/build`, `android/app/build`, `android/.gradle`).
+   there means dropping the derived build outputs `android/build`,
+   `android/app/build` and `android/.gradle`. A git-visible `ios/` is left whole:
+   Xcode's output goes outside the project, and `ios/build` holds files that
+   `pod install` prepared for the Pods project.
 
 Android receipts report `native_cache_state_source`: `recorded`, `invalid`,
 `reconstructed`, or `missing (<reason>)`. A present but invalid file never
