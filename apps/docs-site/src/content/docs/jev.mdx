@@ -44,8 +44,9 @@ owns the guards and limits on that veto.
 Jev receives captured screen evidence and the plan's phrase; protected values use opaque
 identity tokens in model requests, while durable text uses `•••`. Runtime inputs default
 to SECRET, and a secure field promotes its runtime input to SECRET even if marked TEST-PII.
-Model-facing secure-field protection uses known-value masking, so an unknown pre-filled
-secret echoed as ordinary text can still reach Jev. See the
+Model-facing secure-field protection uses known-value masking. Once a secure field shows
+a value the run did not type, such as a remembered password, QaReN cannot mask it and
+sends Jev no more screens; a step that needs a judgment then refuses. See the
 [input value masking contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#input-value-masking)
 and [runtime-input contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs)
 for the protection rules and their limits, including separate media eligibility.

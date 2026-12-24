@@ -140,8 +140,9 @@ traffic; those depend on your project and toolchain.
   targets and literal checks need no key; phrase targets and checks require one
   and run a readiness probe. With a key present, interruption recovery may ask Jev
   for a safety veto even on a literal-only plan. Model-facing evidence uses
-  known-value masking: an unknown pre-filled secret echoed as ordinary text can
-  still reach the judge. Use test data and read the
+  known-value masking, and no screen goes to Jev once a secure field shows
+  [a value the run did not type](../qaren-cli/README.md#secure-values-the-run-did-not-type).
+  Use test data and read the
   [plan and screen-evidence contract](../qaren-cli/README.md#plan-checks-and-screen-evidence)
   and [input-value masking limits](../qaren-cli/README.md#input-value-masking).
 
