@@ -1,8 +1,10 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import childProcess, { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
+  chmodSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -12,9 +14,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   probeProcessBirth,
@@ -117,9 +120,10 @@ test('macOS process probes distinguish confirmed absence from unreadable identit
     probeProcessBirth(123, {
       platform: 'darwin',
       ...noHostPidLookup,
-      run: (command) => (command === '/bin/ps' ? '123\n' : 'unparseable\n'),
+      run: () => '123\n',
+      runVerifiedHelper: () => 'unparseable\n',
     }),
-    { status: 'unknown' },
+    { status: 'unknown', failed: 'the identity helper gave an unreadable answer' },
   );
 });
 
@@ -159,8 +163,8 @@ const probeListedTwice = (
   });
 };
 const readable = () => '123:1784792468:345678\n';
-const unavailable = () => {
-  throw new Error('unavailable');
+const unavailable = (step: string) => () => {
+  throw new Error(`${step} unavailable`);
 };
 
 test('macOS reads a process whose identity is gone as absent only when ps shows it has ended', () => {
@@ -172,7 +176,11 @@ test('macOS reads a process whose identity is gone as absent only when ps shows 
     assert.deepEqual(probe('123 S\n', ended), { status: 'absent' }, `live, then ${ended}`);
   }
   for (const live of ['123 S\n', '123 R+\n', '123 T\n', '123 Ss\n', '123\n', '124 ?E\n']) {
-    assert.deepEqual(probe('123 S\n', live), { status: 'unknown' }, `live, then ${live}`);
+    assert.deepEqual(
+      probe('123 S\n', live),
+      { status: 'unknown', failed: 'the kernel gave no identity' },
+      `live, then ${live}`,
+    );
   }
 });
 
@@ -180,15 +188,15 @@ test('macOS keeps an ending process unknown when anything but the kernel withhel
   for (const state of ['123 UE\n', '123 ?E\n']) {
     assert.equal(probeListedTwice(state, state, readable).status, 'present', state);
     for (const [failed, identity, bootSession] of [
-      ['boot session read', readable, unavailable],
-      ['boot session value', readable, () => '\n'],
-      ['helper', unavailable, undefined],
-      ['helper answer', () => '\n', undefined],
+      ['boot session unavailable', readable, unavailable('boot session')],
+      ['sysctl gave no boot session', readable, () => '\n'],
+      ['helper unavailable', unavailable('helper'), undefined],
+      ['the identity helper gave an unreadable answer', () => '\n', undefined],
     ] as const) {
       assert.deepEqual(
         probeListedTwice('123 S\n', state, identity, bootSession),
-        { status: 'unknown' },
-        `${failed} failed, ${state}`,
+        { status: 'unknown', failed },
+        state,
       );
     }
   }
@@ -235,7 +243,10 @@ test('macOS process identity refuses a replaced helper manifest', () => {
     },
   });
 
-  assert.deepEqual(birth, { status: 'unknown' });
+  assert.deepEqual(birth, {
+    status: 'unknown',
+    failed: 'Darwin process-birth helper provenance is invalid',
+  });
   assert.equal(helperExecuted, false);
 });
 
@@ -296,7 +307,65 @@ test('macOS process identity rejects a live helper outside the pinned CDHashes',
     },
   });
 
-  assert.deepEqual(birth, { status: 'unknown' });
+  assert.deepEqual(birth, {
+    status: 'unknown',
+    failed: 'live process failed its code requirement',
+  });
+});
+
+// Runs `script` in place of the codesign call that prints the running helper's code hash.
+function probeWithCodesign(t: TestContext, script: string) {
+  const directory = mkdtempSync(join(tmpdir(), 'qaren-codesign-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const standIn = join(directory, 'codesign');
+  writeFileSync(standIn, `#!/bin/bash\n${script}\n`);
+  chmodSync(standIn, 0o700);
+  const real = childProcess.execFileSync;
+  t.mock.method(
+    childProcess,
+    'execFileSync',
+    (command: string, args: string[], options: object) => {
+      const replaced = args.map((arg) =>
+        arg.replace('/usr/bin/codesign --display', `'${standIn}' --display`),
+      );
+      assert.equal(replaced.join() !== args.join(), command === '/bin/zsh');
+      return real(command, replaced, options);
+    },
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  return probeProcessBirth(process.pid);
+}
+const macOS = { skip: process.platform !== 'darwin' };
+
+// A busy Mac can stop codesign between its lines, and it writes several after the hash.
+test('macOS identifies a live process when codesign is late with its last lines', macOS, (t) => {
+  const probe = probeWithCodesign(
+    t,
+    `lines=$(/usr/bin/codesign "$@" 2>&1) || exit
+    printf '%s' "\${lines%%Signature=*}" >&2
+    /bin/sleep 0.3
+    printf 'Signature=%s\\n' "\${lines#*Signature=}" >&2`,
+  );
+  assert.equal(probe.status, 'present', JSON.stringify(probe));
+});
+
+test('macOS names the step of the identity helper that failed', macOS, (t) => {
+  assert.deepEqual(probeWithCodesign(t, 'exit 7'), {
+    status: 'unknown',
+    failed: 'reading the code hash of the running identity helper failed with status 7',
+  });
+});
+
+test('macOS names the step in which the identity helper ran out of time', macOS, (t) => {
+  assert.deepEqual(probeWithCodesign(t, 'exec /bin/sleep 3'), {
+    status: 'unknown',
+    failed:
+      'the identity check took over 2 seconds while reading the code hash of the running identity helper',
+  });
 });
 
 test('macOS helper verification waits for SIGSTOP and applies the pinned requirement', () => {
@@ -363,7 +432,7 @@ test('Windows process identity fails closed without trusted PowerShell', () => {
     },
   });
 
-  assert.deepEqual(birth, { status: 'unknown' });
+  assert.deepEqual(birth, { status: 'unknown', failed: 'no trusted PowerShell' });
   assert.equal(executed, false);
 });
 
@@ -411,7 +480,7 @@ test('process birth probes distinguish confirmed absence from unreadable identit
         throw new Error('permission denied');
       },
     }),
-    { status: 'unknown' },
+    { status: 'unknown', failed: 'permission denied' },
   );
 });
 

@@ -30,9 +30,18 @@ export class AndroidRunnerApkLockTimeoutError extends Error {
 
 export class AndroidRunnerApkLockUnprovenError extends Error {
   readonly code = 'ANDROID_RUNNER_APK_LOCK_UNPROVEN';
-  constructor(lockPath: string, owner?: AndroidRunnerApkOwner) {
+  constructor(lockPath: string, owner?: AndroidRunnerApkOwner, failed?: string) {
     super(
-      `ANDROID_RUNNER_APK_LOCK_UNPROVEN: APK writer shutdown or owner liveness cannot be proven. ${recoveryMessage(lockPath, owner)}`,
+      `ANDROID_RUNNER_APK_LOCK_UNPROVEN: APK writer shutdown or owner liveness cannot be proven${failed ? ` (${failed})` : ''}. ${recoveryMessage(lockPath, owner)}`,
+    );
+  }
+}
+
+class AndroidRunnerApkLockCallerUnprovenError extends Error {
+  readonly code = 'ANDROID_RUNNER_APK_LOCK_UNPROVEN';
+  constructor(lockPath: string, failed: string) {
+    super(
+      `ANDROID_RUNNER_APK_LOCK_UNPROVEN: QaReN could not identify its own process: ${failed}. It has not opened the Android runner APK fence ${lockPath}, so there is nothing to stop or remove. Run the check again; a very busy computer can cause this. If it refuses again, report the step named here.`,
     );
   }
 }
@@ -77,9 +86,17 @@ export async function withAndroidRunnerApkLock<T>(
 ): Promise<T> {
   const signal = cancellationSignal(options.signal);
   const deadline = performance.now() + (options.timeoutMs ?? 15 * 60_000);
-  const birth = probeProcessBirth(process.pid);
+  let birth = probeProcessBirth(process.pid);
+  // The caller is alive, so an unknown answer is a failed read. On a very busy Mac one can run out
+  // of its 2 seconds where the next one does not.
+  for (let repeats = 0; birth.status === 'unknown' && repeats < 2; repeats += 1)
+    birth = probeProcessBirth(process.pid);
   const pgid = androidProvisioningProcessGroup(process.pid);
-  if (birth.status !== 'present' || !pgid) throw new AndroidRunnerApkLockUnprovenError(lockPath);
+  if (birth.status !== 'present' || !pgid)
+    throw new AndroidRunnerApkLockCallerUnprovenError(
+      lockPath,
+      birth.status === 'unknown' ? birth.failed : 'its process group could not be read',
+    );
   const mine: AndroidRunnerApkOwner = {
     nonce: randomUUID(),
     birth: birth.birth,
@@ -118,12 +135,16 @@ export async function withAndroidRunnerApkLock<T>(
       if (!record) continue;
       const owner = parseOwner(record.owner);
       if (!owner) throw new AndroidRunnerApkLockUnprovenError(lockPath);
-      const readPresence = () =>
-        androidRunnerApkOwnerPresence(
+      let failed: string | undefined;
+      const readPresence = () => {
+        const observed = probeProcessBirth(owner.birth.pid);
+        failed = observed.status === 'unknown' ? observed.failed : undefined;
+        return androidRunnerApkOwnerPresence(
           owner,
-          probeProcessBirth(owner.birth.pid),
+          observed,
           androidProvisioningGroupPresence(owner.pgid),
         );
+      };
       let presence = readPresence();
       // An owner that ends between the two reads still has its identity but no group, and an
       // identity read can fail on a busy Mac. Both can meet one ending owner, one after the other,
@@ -142,7 +163,8 @@ export async function withAndroidRunnerApkLock<T>(
         }
         continue;
       }
-      if (presence === 'unknown') throw new AndroidRunnerApkLockUnprovenError(lockPath, owner);
+      if (presence === 'unknown')
+        throw new AndroidRunnerApkLockUnprovenError(lockPath, owner, failed);
       if (announced !== owner.nonce) {
         (options.onWait ?? ((message) => process.stderr.write(`${message}\n`)))(
           `Waiting for Android runner APK fence ${lockPath}; owner pid=${owner.birth.pid}, start=${owner.birth.token}, group=${owner.pgid}.`,

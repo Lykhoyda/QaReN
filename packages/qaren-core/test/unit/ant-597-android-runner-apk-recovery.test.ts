@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,7 @@ if (!process.env.QAREN_APK_RECOVERY_TEST_CHILD) {
           timeout: 5 * 60_000,
         },
       );
-      assert.match(result.stdout, /tests 11/);
+      assert.match(result.stdout, /tests 13/);
       assert.match(result.stdout, /fail 0/);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -146,6 +146,32 @@ if (!process.env.QAREN_APK_RECOVERY_TEST_CHILD) {
     assert.equal(system.sleepCalls, 0, 'an ended owner was waited on instead of reclaimed');
   });
 
+  test('a caller whose own identity reads fail twice still takes the lock', async (t) => {
+    const system = apkLockSystem(t);
+    const own = system.processes.get(process.pid)!;
+    const { started } = own;
+    let reads = 0;
+    Object.defineProperty(own, 'started', { get: () => ((reads += 1) <= 2 ? NaN : started) });
+    const lock = join(root, 'own-identity-late', 'lock');
+    assert.equal(await withAndroidRunnerApkLock(lock, async () => 'installed'), 'installed');
+  });
+
+  test('a caller that cannot identify itself names the failed step and no owner', async (t) => {
+    const system = apkLockSystem(t);
+    system.processes.get(process.pid)!.started = NaN;
+    const lock = join(root, 'own-identity-unread', 'lock');
+    await assert.rejects(
+      withAndroidRunnerApkLock(lock, async () => assert.fail('an unidentified caller entered')),
+      (error: Error & { code: string }) => {
+        assert.equal(error.code, 'ANDROID_RUNNER_APK_LOCK_UNPROVEN');
+        assert.match(error.message, /its own process: the process has no readable start time/);
+        assert.doesNotMatch(error.message, /owner/);
+        return true;
+      },
+    );
+    assert.equal(existsSync(lock), false, 'the refusal says it has not opened the fence');
+  });
+
   test('a writer that can never be identified is not signaled and keeps the fence', async (t) => {
     const system = apkLockSystem(t);
     const lock = join(root, 'unknown-writer', 'lock');
@@ -250,6 +276,7 @@ if (!process.env.QAREN_APK_RECOVERY_TEST_CHILD) {
         assert.equal(error.code, 'ANDROID_RUNNER_APK_LOCK_UNPROVEN');
         assert.ok(error.message.includes(lock));
         assert.ok(error.message.includes(`pid=${owner.birth.pid}`));
+        assert.match(error.message, /fixture process unreadable/);
         assert.match(error.message, /Verify.*identity.*process group/);
         assert.match(error.message, /keep the fence/);
         return true;

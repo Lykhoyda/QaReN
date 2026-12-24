@@ -2387,6 +2387,9 @@ the fence path; the existing 15-minute bound remains a hung-owner backstop
 settle, retained cleanup while the owner remains alive, or surviving orphan writer
 group refuses without waiting, with `ANDROID_RUNNER_APK_LOCK_UNPROVEN`. Both
 refusals identify the fence and owner and provide verification/recovery steps.
+A run that cannot read its own identity in three readings refuses with the same
+code before it opens the fence. That refusal names the reading step that failed
+and no owner, because there is none to stop.
 
 Cancellation or a forced subprocess stop triggers cleanup of the core's own
 provisioning group children; ownership is released only after they are proven
