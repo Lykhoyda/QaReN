@@ -390,7 +390,7 @@ pub enum RecordTarget<'a> {
     },
 }
 
-// ⑧: persisted before the spawn; any failure leaves the run going without video.
+// ⑧: saved before the recorder runs; any failure leaves the run going without video.
 // Ok is the wall-clock ms read before the attempt whose capture is kept, so a trim offset measured from it can
 // only land later than the true admission frame. A retry replaces raw.mov, so the first attempt's origin
 // would seek past the walk's start by however long that attempt took.

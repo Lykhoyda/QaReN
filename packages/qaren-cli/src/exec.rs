@@ -962,6 +962,8 @@ impl Runner for RealRunner {
     }
 
     fn try_reap(&mut self, pid: i32) -> bool {
+        // Only a cleanup asks. A held child that nobody let run by then would wait for as long as this process lives.
+        self.held.remove(&pid);
         if !self.settle_exited(pid) {
             return false;
         }

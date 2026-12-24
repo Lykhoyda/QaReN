@@ -1,5 +1,6 @@
 mod common;
 
+use common::{live, none_live, within_3s};
 use qaren::adapters::android::build_spec;
 use qaren::adapters::metro::{start_spec, Listen};
 use qaren::adapters::pnpm::{
@@ -467,44 +468,9 @@ fn metro(root: &std::path::Path) -> CmdSpec {
     start_spec(root, 8099, Listen::Loopback, false, &[], None)
 }
 
-// Every live process of the session or group numbered `leader`: a counter that stands still also fits a stopped
-// process, this does not.
-fn live(leader: i32) -> Vec<i32> {
-    let listed = Command::new("/bin/ps")
-        .args(["-A", "-o", "pid=,pgid=,stat="])
-        .output()
-        .unwrap();
-    String::from_utf8(listed.stdout)
-        .unwrap()
-        .lines()
-        .filter_map(|line| {
-            let row: Vec<&str> = line.split_whitespace().collect();
-            let (pid, group): (i32, i32) = (row[0].parse().unwrap(), row[1].parse().unwrap());
-            // SAFETY: getsid only reads.
-            let member = group == leader || unsafe { libc::getsid(pid) } == leader;
-            (member && !row[2].starts_with('Z')).then_some(pid)
-        })
-        .collect()
-}
-
-fn none_live(leader: i32) -> bool {
-    within_3s(|| live(leader).is_empty())
-}
-
 // Node's main thread can be gone a moment before the whole process is.
 fn reaped(runner: &mut RealRunner, pid: i32) -> bool {
     within_3s(|| runner.try_reap(pid))
-}
-
-fn within_3s(mut done: impl FnMut() -> bool) -> bool {
-    let until = Instant::now() + Duration::from_secs(3);
-    while !done() {
-        if Instant::now() > until {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    true
 }
 
 const RUN_ID: &str = "pnpm-launch";

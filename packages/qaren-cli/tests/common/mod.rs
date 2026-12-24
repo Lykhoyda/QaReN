@@ -271,6 +271,41 @@ pub fn identity(pid: i32, started_at: &str) -> PidIdentity {
     }
 }
 
+// Every live process of the session or group numbered `leader`: a counter that stands still also fits a stopped
+// process, this does not.
+pub fn live(leader: i32) -> Vec<i32> {
+    let listed = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=,pgid=,stat="])
+        .output()
+        .unwrap();
+    String::from_utf8(listed.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let row: Vec<&str> = line.split_whitespace().collect();
+            let (pid, group): (i32, i32) = (row[0].parse().unwrap(), row[1].parse().unwrap());
+            // SAFETY: getsid only reads.
+            let member = group == leader || unsafe { libc::getsid(pid) } == leader;
+            (member && !row[2].starts_with('Z')).then_some(pid)
+        })
+        .collect()
+}
+
+pub fn none_live(leader: i32) -> bool {
+    within_3s(|| live(leader).is_empty())
+}
+
+pub fn within_3s(mut done: impl FnMut() -> bool) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !done() {
+        if std::time::Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
 // What run.json named when the held command `pid` was let run.
 pub fn resources_at_start(mock: &MockRunner, pid: i32) -> qaren::runrecord::Resources {
     let start = mock.started_held.iter().find(|(held, _)| *held == pid);
