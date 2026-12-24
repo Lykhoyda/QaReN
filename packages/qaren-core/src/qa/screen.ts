@@ -221,6 +221,11 @@ export function isKeyboardElement(element: Element): boolean {
   return keyboards.has(element);
 }
 
+// The keys, the globe and the microphone, and whatever else stands in iOS's container around its keyboard.
+export function isKeyboardPart(element: Element): boolean {
+  return keyboardParts.has(element);
+}
+
 export function localPressCapability(element: Element): EvidenceStatus | undefined {
   return localCapabilities.get(element)?.press;
 }

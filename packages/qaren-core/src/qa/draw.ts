@@ -18,6 +18,7 @@ import {
   applicationFrame,
   elementFrame,
   elementViewport,
+  isKeyboardPart,
   isWindow,
   nativeTypeOf,
   reportedNotVisibleToUser,
@@ -231,12 +232,14 @@ export function drawBlockers(
     // layer that takes the ink (a pressable wrapper around a canvas), not a control beside it.
     if (!reason || (inside && within(drawable, rect))) continue;
     blockers.push({
-      kind: 'control',
+      kind: isKeyboardPart(e) ? 'keyboard' : 'control',
       frame: pad(rect, BLOCKER_PADDING * scale),
       what: `${describeCandidate(e)} (${reason})`,
     });
   }
-  const keyboard = screen.keyboardVisible !== false ? screen.keyboardFrame : undefined;
+  // iOS draws its row with the globe and the microphone below the frame it reports, so the whole cover counts.
+  const keyboard =
+    screen.keyboardVisible !== false ? (screen.keyboardCover ?? screen.keyboardFrame) : undefined;
   if (keyboard) {
     const inset = KEYBOARD_EDGE_INSET * scale;
     blockers.push({

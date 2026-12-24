@@ -1,6 +1,6 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
@@ -65,6 +65,39 @@ const continueButton = node(
 );
 const signatureScreen = (extra: ProjectedNode[] = [], screen: Partial<Screen> = {}) =>
   capture([pad(), prompt(), continueButton, ...extra], screen);
+
+// What iOS lists for the short read of a line while its keyboard is open, recorded on an iPhone 17 simulator, down to
+// the app's root view: the keyboard is reported from y 583 to 816, with the globe and the microphone drawn below it.
+type RecordedRow = [
+  number | null,
+  string,
+  string | null,
+  string | null,
+  [number, number, number, number],
+  boolean,
+];
+const KEYBOARD_READ: ProjectedNode[] = JSON.parse(
+  readFileSync(new URL('../../fixtures/keyboard-cover/ios-profile.json', import.meta.url), 'utf8'),
+)
+  .wait.slice(0, 46)
+  .map(([parent, type, identifier, label, [x, y, width, height], hittable]: RecordedRow) => ({
+    ...(parent === null ? {} : { parentIndex: parent }),
+    type,
+    ...(identifier ? { identifier } : {}),
+    ...(label ? { label } : {}),
+    rect: { x, y, width, height },
+    hittable,
+  }));
+const keyboardOver = (rect: Rect): Screen =>
+  Object.assign(
+    join(
+      [...KEYBOARD_READ, { ...pad(rect), parentIndex: KEYBOARD_READ.length - 1 }].map(
+        (node, index) => ({ hittable: true, ...node, index, ref: `@${index}` }),
+      ),
+      [],
+    ),
+    { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
+  );
 
 const target = (text = 'Sign "Sign here"') => {
   const step = parseDrawStep(text);
@@ -866,6 +899,39 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
   assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard');
   assert.equal(f.sent.length, 0);
+});
+
+// Intent (a bug this fixes): iOS draws the globe and the microphone below the keyboard frame it reports, and strokes
+// went onto that row of the keyboard.
+test("no stroke goes to an iOS keyboard's bottom row, and the refusal names the keyboard", async () => {
+  const underKeysAndRow = { x: 20, y: 624, width: 362, height: 250 };
+  const behindMicrophone = { x: 316, y: 780, width: 80, height: 94 };
+  for (const text of ['Sign "Sign here"', 'Draw on "Sign here"'])
+    for (const rect of [underKeysAndRow, behindMicrophone]) {
+      const f = fake([keyboardOver(rect)], { pixels: ink(), text });
+      const result = await runDrawLine(f.port);
+      const which = `${text} at y ${rect.y}: ${JSON.stringify(f.sent)}`;
+      assert.deepEqual(f.sent, [], which);
+      assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
+      assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard', which);
+    }
+});
+
+test('an iOS keyboard whose bottom row rises over the remaining strokes stops with blocker-on-path', async () => {
+  // Clear of the frame iOS reports for the keyboard, which ends at y 816.
+  const low = { x: 20, y: 812, width: 362, height: 62 };
+  const f = fake((read) => (read < 4 ? capture([pad(low)]) : keyboardOver(low)));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 3);
+});
+
+test('a pad with room above an open iOS keyboard is signed there', async () => {
+  const f = fake([keyboardOver({ x: 20, y: 314, width: 362, height: 560 })], { pixels: ink() });
+  assert.equal((await runDrawLine(f.port)).kind, 'pass');
+  assert.equal(f.sent.length, 8);
+  // The recorded keyboard is drawn from y 566.
+  for (const s of f.sent) assert.ok(Math.max(s.y1, s.y2) < 566, JSON.stringify(s));
 });
 
 test('a pad too small to hold the glyph refuses before sending', async () => {
