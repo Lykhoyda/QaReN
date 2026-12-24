@@ -225,6 +225,8 @@ test('text typed into a hidden field and held as nested text never answers', asy
       assert.deepEqual(asked, await codes('Nowhere', field()), type);
       assert.equal(asked.includes('match'), false, type);
       assert.equal(await verdict('Zebra', field()), 'hidden-unread', type);
+      const inText = await codes('Zebra', host('RCTText', {}, [raw('Name '), field()]));
+      assert.equal(inText.includes('match'), false, type);
     }
 });
 
@@ -345,8 +347,9 @@ test('only an absence read answers, only for hidden hosts, and no label word is 
   assert.deepEqual(strip(asked.tree).hostEvidence, strip(today.tree).hostEvidence);
 });
 
-test('separators and quotes in the plan words reach the app as one string literal', async () => {
-  const seen: string[] = [];
+// Hermes answers "Invalid UTF-8 code point" to a request that holds a raw emoji, and the check then ends unsure.
+test('the plan words reach the app as one ASCII string literal, whatever they hold', async () => {
+  let seen: string[] = [];
   const evaluate = async (expression: string) => {
     seen.push(expression);
     return { error: 'stop' };
@@ -355,16 +358,31 @@ test('separators and quotes in the plan words reach the app as one string litera
     isConnected: true,
     withPrivateHelperWorld: async (fn: any) => fn(evaluate, 'ctx'),
   };
-  await captureQaReact(client as never, true, 'a"b\\c\u2028\u2029`${1}').catch(() => {});
-  const call = seen.find((s) => s.includes('beginQaCapture'))!;
-  assert.ok(call, 'the capture starts');
-  assert.equal(/[\u2028\u2029]/.test(call), false);
-  assert.equal(
-    new Function('__QAREN', `return ${call.replace('globalThis.', '')}`)({
-      beginQaCapture: (_: boolean, asked: { words: string }) => asked.words,
-    }),
-    'a"b\\c\u2028\u2029`${1}',
-  );
+  for (const words of [
+    'a"b\\c`${1}',
+    'a\u2028b\u2029c',
+    'ändern',
+    'Party 🎉',
+    '– Pause',
+    'don’t',
+    '保存',
+    'ändern 🎉 – don’t',
+  ]) {
+    seen = [];
+    await captureQaReact(client as never, true, words).catch(() => {});
+    const call = seen.find((s) => s.includes('beginQaCapture'))!;
+    assert.ok(call, 'the capture starts');
+    assert.equal(/[\u0080-\uffff]/.test(call), false, words);
+    assert.equal(
+      new Function('__QAREN', `return ${call.replace('globalThis.', '')}`)({
+        beginQaCapture: (_: boolean, asked: { words: string }) => asked.words,
+      }),
+      words,
+    );
+    const label = host('RCTView', { accessibilityLabel: `Now ${words} left` });
+    assert.deepEqual(await codes(words, label), ['match'], words);
+    assert.deepEqual(await codes(words, labelled()), ['clear'], words);
+  }
 });
 
 test('the real reply decides an absence check, and an answer for other words does not', async () => {

@@ -51,9 +51,13 @@ const folded = (words: string): string =>
     .normalize('NFD')
     .replace(/[\u0300-\u036f\s]/g, '');
 
-// JSON leaves the two line separators raw; escaped, each string stays one literal in every engine.
+// Hermes refuses a debugger expression that holds a character past U+FFFF, such as an emoji, as invalid UTF-8, and
+// JSON leaves the two line separators raw. Escaped to ASCII, each string stays one literal in every engine.
 const scriptLiteral = (value: unknown): string =>
-  JSON.stringify(value).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+  JSON.stringify(value).replace(
+    /[\u0080-\uffff]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
 
 // A script expression, not data: the app builds each pattern once per read, not once per hidden view.
 export function absentWordsRequest(words: string): string {
