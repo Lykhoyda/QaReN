@@ -865,6 +865,19 @@ and leave the phone unlocked, or use a test phone without a secure lock. The
 one-time steps a person does are accepting "Allow USB debugging" on the phone
 and, on Linux, an administrator's udev rule for the account whose server opens it.
 
+Android sets `sys.boot_completed` before its lock-screen service has answered, and
+until then `dumpsys window policy` prints a showing, secure lock on every device,
+with or without one. Android 7 to 16 leave out the service's
+`KeyguardStateMonitor` block meanwhile; Android 17 prints `showing`,
+`inputRestricted` and `simSecure` all as `true`. A lock read that meets this state
+sends nothing and repeats every 2 seconds, for up to 180 seconds. Android corrects
+the values one at a time once the service answers, so a state that would refuse
+`device-locked` does so only after it has read that way for 10 seconds.
+The receipt's `lock_service` outcome says how long selection waited. A service
+that has not answered at the limit refuses `lock-service-not-ready`, whose next
+step is to try again. On Android 17 a SIM PIN prompt reads like a service that
+has not answered and gets that refusal too.
+
 A phone run also takes the `usb-<serial>` claim that `prepare`'s `android_usb:`
 route and its handoff take, so the two never drive one phone: a held claim
 refuses `DEVICE_CLAIM_CONTENDED`. Its record names the phone under
@@ -5919,7 +5932,7 @@ the build's remaining time. With less than one second left, no second install
 starts. The recovery wait itself has its own 180-second limit. On a borrowed
 device, the lock check runs again after the wait and before that budget check,
 because a device that stopped answering may have restarted locked; it can refuse
-`device-locked` before the second install.
+`device-locked` or `lock-service-not-ready` before the second install.
 
 Missing verdicts can mean a dropped transport or a committed install whose
 acknowledgement was lost; three good probes do not prove the first install never

@@ -680,6 +680,9 @@ pub struct LockState {
     pub awake: Option<bool>,
     pub showing: Option<bool>,
     pub secure: Option<bool>,
+    // False while Android prints the values it assumes until its lock-screen service answers
+    // (showing and secure: KeyguardServiceDelegate's reset); None when this output cannot tell.
+    pub answered: Option<bool>,
 }
 
 impl LockState {
@@ -703,7 +706,9 @@ impl LockState {
 }
 
 // `dumpsys power` mWakefulness=, then `dumpsys window policy`'s KeyguardServiceDelegate block: exact keys only,
-// so showingAndNotOccluded= and the nested KeyguardStateMonitor's mIsShowing= never count.
+// so showingAndNotOccluded= and the nested KeyguardStateMonitor's mIsShowing= never count. Android 7 to 16
+// print that nested block only while the lock-screen service is connected. Android 17 prints neither it nor
+// secure=, but the assumed values themselves: a SIM PIN prompt is the one real state that reads the same.
 pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState {
     let awake = power.and_then(|text| {
         text.lines()
@@ -712,6 +717,7 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
     });
     let mut showing = None;
     let mut secure = None;
+    let (mut monitor, mut restricted, mut sim_secure) = (false, None, None);
     if let Some(text) = window {
         let mut lines = text.lines();
         if let Some(head) = lines
@@ -729,7 +735,13 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
                     "false" => Some(false),
                     _ => None,
                 };
-                if let Some(v) = line.trim().strip_prefix("showing=") {
+                if line.trim() == "KeyguardStateMonitor" {
+                    monitor = true;
+                } else if let Some(v) = line.trim().strip_prefix("inputRestricted=") {
+                    restricted = flag(v);
+                } else if let Some(v) = line.trim().strip_prefix("simSecure=") {
+                    sim_secure = flag(v);
+                } else if let Some(v) = line.trim().strip_prefix("showing=") {
                     showing = flag(v);
                 } else if let Some(v) = line.trim().strip_prefix("secure=") {
                     secure = flag(v);
@@ -737,10 +749,17 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
             }
         }
     }
+    let showing_now = showing == Some(true);
+    let answered = match (secure, sim_secure) {
+        (Some(secure), _) => Some(monitor || !(showing_now && secure)),
+        (None, Some(sim_secure)) => Some(!(showing_now && sim_secure && restricted == Some(true))),
+        (None, None) => None,
+    };
     LockState {
         awake,
         showing,
         secure,
+        answered,
     }
 }
 
@@ -770,6 +789,18 @@ pub fn device_locked(serial: &str, state: &LockState, tried: &str) -> DeviceProb
             state.describe()
         ),
         "unlock the device; for a dedicated test phone set Screen lock to None or Swipe; then re-run"
+            .to_string(),
+    )
+}
+
+// Nothing is known about a lock here, so the next step never names one.
+pub fn lock_service_not_ready(serial: &str, waited_seconds: u64) -> DeviceProblem {
+    (
+        "lock-service-not-ready",
+        format!(
+            "{serial} has finished booting, but Android's lock-screen service did not answer in {waited_seconds} s, so QaReN cannot tell whether the device is locked"
+        ),
+        "wait until the device shows its home or lock screen, then try again; if this repeats, restart the device and re-run"
             .to_string(),
     )
 }

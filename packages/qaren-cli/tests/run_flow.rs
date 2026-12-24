@@ -6,6 +6,8 @@ mod android_continue;
 mod android_dynamic_config;
 #[path = "run_flow/android_kept_build.rs"]
 mod android_kept_build;
+#[path = "run_flow/android_lock_service.rs"]
+mod android_lock_service;
 #[path = "run_flow/android_metro_port.rs"]
 mod android_metro_port;
 #[path = "run_flow/android_native_cap.rs"]
@@ -7034,6 +7036,11 @@ fn script_borrow_api(mock: &mut MockRunner, devices: &str, serial: &str, api: u1
 }
 
 fn script_borrow_abi(mock: &mut MockRunner, devices: &str, serial: &str, api: u16, abi: &str) {
+    script_borrow_until_lock_read(mock, devices, serial, api, abi);
+    script_lock_read(mock, POWER, WINDOW_POLICY);
+}
+
+fn script_borrow_until_lock_read(mock: &mut MockRunner, devices: &str, serial: &str, api: u16, abi: &str) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run("adb devices", CmdOutput::success(devices));
     mock.expect_run(
@@ -7052,7 +7059,6 @@ fn script_borrow_abi(mock: &mut MockRunner, devices: &str, serial: &str, api: u1
         &format!("-s {serial} emu avd name"),
         CmdOutput::success("Pixel_9_API_37\r\nOK\r\n"),
     );
-    script_lock_read(mock, POWER, WINDOW_POLICY);
 }
 
 // `dumpsys power` and `dumpsys window policy` in the Android 11 layout, awake with the keyguard hidden.
@@ -7063,6 +7069,13 @@ const WINDOW_POLICY: &str = include_str!("fixtures/android-window-policy.txt");
 fn script_lock_read(mock: &mut MockRunner, power: &str, window: &str) {
     mock.expect_run("shell dumpsys power", CmdOutput::success(power));
     mock.expect_run("shell dumpsys window policy", CmdOutput::success(window));
+}
+
+// A lock state that refuses is believed once it has read that way for 10 s: at once, then every 2 s.
+fn script_refusing_lock_reads(mock: &mut MockRunner, power: &str, window: &str) {
+    for _ in 0..6 {
+        script_lock_read(mock, power, window);
+    }
 }
 
 // Node, plan preflight, the borrow, candidate, prereqs, disk and self identity, then the Metro port after the lease.
@@ -8799,7 +8812,7 @@ fn android_check_phone_refusals_name_the_cause_and_take_no_lease() {
                     CmdOutput::success("Test Phone 5\n"),
                 );
                 let showing = secure_hidden().replace("      showing=false", "      showing=true");
-                script_lock_read(mock, POWER, &showing);
+                script_refusing_lock_reads(mock, POWER, &showing);
             },
             Some("device-locked"),
             "unlock the device",
@@ -9323,7 +9336,11 @@ fn android_check_wakes_and_dismisses_a_swipe_keyguard_once_and_decides_on_the_re
             if window.contains("      showing=true") {
                 mock.expect_run("wm dismiss-keyguard", CmdOutput::success(""));
             }
-            script_lock_read(&mut mock, read_power, read_window);
+            if passes {
+                script_lock_read(&mut mock, read_power, read_window);
+            } else {
+                script_refusing_lock_reads(&mut mock, read_power, read_window);
+            }
         }
         if passes {
             script_android_app_not_installed(&mut mock);
@@ -16756,7 +16773,7 @@ fn android_install_recovery_reads_the_lock_again_before_the_retry() {
             script_lock_read(&mut mock, &asleep, &showing);
             mock.expect_run("input keyevent KEYCODE_WAKEUP", CmdOutput::success(""));
             mock.expect_run("wm dismiss-keyguard", CmdOutput::success(""));
-            script_lock_read(&mut mock, POWER, &showing);
+            script_refusing_lock_reads(&mut mock, POWER, &showing);
         } else {
             script_lock_read(&mut mock, &asleep, WINDOW_POLICY);
             mock.expect_run("input keyevent KEYCODE_WAKEUP", CmdOutput::success(""));
