@@ -421,6 +421,71 @@ fn workspace_check_uses_a_gated_finite_build_and_persists_the_verified_artifact(
     );
 }
 
+// Paths as `pod install` wrote them: the first with React Native 0.85, all three with 0.89.
+// Xcode exits 65 on a missing one, so they are read when the build command starts.
+#[test]
+fn a_clean_build_of_a_committed_ios_dir_keeps_what_pod_install_prepared() {
+    const PREPARED: [&str; 3] = [
+        "ios/build/generated/ios/ReactCodegen/safeareacontext/safeareacontext-generated.mm",
+        "ios/build/rncore-facades/React-Core/React-Core.podspec.json",
+        "ios/build/rndeps-facades/glog/glog.podspec.json",
+    ];
+    for command in ["xcodebuild", "expo run:ios"] {
+        let (repo, app) = app_repo();
+        common::write_ios_workspace(&app, "ios/Native.xcworkspace");
+        if command == "xcodebuild" {
+            configure_workspace(&app, "ios/Native.xcworkspace", "Native");
+        }
+        for file in PREPARED {
+            let path = app.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file).unwrap();
+        }
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        if command == "xcodebuild" {
+            mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+        } else {
+            common::script_ios_deps(&mut mock);
+        }
+        script_provision_build(&mut mock, command, common::IOS_NATIVE_FILES);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+        let missing_at_build = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = missing_at_build.clone();
+        let project = app.clone();
+        mock.observe = Some(Box::new(move |spec| {
+            if matches!(spec.label.as_str(), "xcodebuild-ios" | "expo-run-ios") {
+                let missing: Vec<&str> = PREPARED
+                    .into_iter()
+                    .filter(|file| !project.join(file).is_file())
+                    .collect();
+                *seen.lock().unwrap() = Some(missing);
+            }
+        }));
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+        assert_eq!(
+            *missing_at_build.lock().unwrap(),
+            Some(Vec::new()),
+            "{command}"
+        );
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        let plan = receipt.build.unwrap();
+        assert_eq!(plan.decision, qaren::buildplan::BuildDecision::Clean);
+        assert!(!plan.regenerate_native_dir);
+        assert!(
+            receipt.outcomes["clean_preparation"].starts_with("kept ios/"),
+            "{}",
+            receipt.outcomes["clean_preparation"]
+        );
+    }
+}
+
 #[test]
 fn workspace_build_honours_configured_jobs_and_normal_priority() {
     let (repo, app) = app_repo();
