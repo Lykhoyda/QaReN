@@ -1254,6 +1254,8 @@ The step runs on an iOS simulator against a development build with Metro. An
 Android plan or an [installed release build](#test-an-installed-release-build) (`--installed-app`) refuses at preflight,
 before Check selects, boots, builds or installs anything, with `CORE_REFUSED`
 carrying `REQUEST_FAULT_PLATFORM_UNSUPPORTED` or `REQUEST_FAULT_UNAVAILABLE`.
+A plan with such a step cannot run with `--mock-scenario`: Check refuses it the same way,
+with `MOCK_REQUEST_FAULT_CONFLICT`, on [both platforms](#launch-in-a-named-mock-scenario).
 An app QaReN cannot reach, or one that cannot be failed this way, refuses
 `REQUEST_FAULT_UNAVAILABLE` at the step, before the next step runs. A block
 holding the step is never saved; the plan itself is, unless it holds an
@@ -2147,6 +2149,125 @@ one line saying whether it kept the app.
 | `--relaunch-if-unproven` without `--continue-from` | Usage error (exit 2) |
 | `--device` names another device than the source run's | `CONTINUATION_UNPROVEN` (`other_device`) |
 | No `--device` | The source run's device |
+
+### Launch in a named mock scenario
+
+`--mock-scenario <name>` starts a development build in a mock scenario the app
+itself implements, so a plan can walk a state no test account holds:
+
+```sh
+qaren check --mock-scenario empty-list --plan-file plan.md --json
+qaren check --platform android --mock-scenario empty-list --plan-file plan.md --json
+```
+
+The app owns its mocks, their data and their state. QaReN passes the name, waits
+for the app to confirm it and marks every result as mocked. Such a verdict says
+how the app behaves on its own mocks; it is never a check of a real server.
+
+The name is 1 to 63 lowercase letters, digits and hyphens, starting with a
+letter. Receipts and reports show it, so keep it free of private words. A
+missing, invalid or repeated name, `--mock-scenario=<name>` and any verb other
+than `check` are usage errors (exit 2).
+
+#### Read the launch in the app
+
+QaReN passes the name and a random value made for this check, the nonce, to the
+app process it starts:
+
+| Platform | Passed as | Name | Nonce |
+| --- | --- | --- | --- |
+| iOS simulator | Process arguments, each followed by its value | `--qaren-mock-scenario` | `--qaren-mock-nonce` |
+| Android emulator | String extras on the start Intent | `qaren.mock.scenario` | `qaren.mock.nonce` |
+
+They belong to that one process: QaReN stores no mock setting on the device, and
+an ordinary check passes neither. Read them in native code, in development
+builds only, and keep the first pair for the life of the process:
+
+```swift
+#if DEBUG
+func mockLaunchValue(_ name: String) -> String? {
+  let arguments = ProcessInfo.processInfo.arguments
+  guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
+  return arguments[index + 1]
+}
+#endif
+```
+
+```kotlin
+object MockLaunch {
+  var pair: Pair<String, String>? = null
+    private set
+
+  // Call from the main Activity's onCreate, before super.onCreate.
+  fun keep(intent: Intent?) {
+    if (!BuildConfig.DEBUG || pair != null) return
+    val name = intent?.getStringExtra("qaren.mock.scenario") ?: return
+    val nonce = intent.getStringExtra("qaren.mock.nonce") ?: return
+    pair = name to nonce
+  }
+}
+```
+
+Give the pair to JavaScript through a native module. Before the app sends its
+first request, start the mocks, then publish the marker QaReN reads:
+
+```ts
+if (__DEV__ && scenario && nonce) {
+  startMocks(scenario); // throws when the app has no scenario of that name
+  Object.defineProperty(globalThis, '__QAREN_MOCK_READY', {
+    value: `v1:${scenario}:${nonce}`,
+  });
+}
+```
+
+Written this way the marker is a plain value that nothing can change or list.
+QaReN refuses a getter, a property that is writable, enumerable or configurable,
+and any other text. Every JavaScript start must do this again, because a reload
+begins with a new `globalThis`.
+
+A mock should answer as the server does, so a plan can still find a bug in the
+app. After a save, only the next list request should return the item: an app
+that adds the row to its own list would otherwise pass without saving.
+
+#### What QaReN proves
+
+QaReN confirms the JavaScript it will walk, not the first one that starts. It
+lets the development overlays settle, which on Android includes the reload from
+turning Fast Refresh off, then reads the app process, the marker and the process
+again before step 1. If it has to start the app again before that, it passes the
+same pair. From then on it checks the process and the JavaScript before every
+action and never starts the app. When its own runner stops, it may attach a new
+one, at most twice in a run and only to the same process and JavaScript.
+
+| Refusal (exit 4) | When | What to do |
+| --- | --- | --- |
+| `MOCK_SCENARIO_UNSUPPORTED` | A physical device, `--installed-app`, `--continue-from`, or an Android run with no booted emulator to borrow | Use a development build on an iOS simulator or a booted Android emulator |
+| `MOCK_REQUEST_FAULT_CONFLICT` | The plan has a [request fault line](#fail-or-delay-an-app-request); refused before a device is chosen | Remove those lines, or run the plan without a scenario |
+| `MOCK_PROTOCOL_UNAVAILABLE` | The CLI and its screen runtime do not match, or the system gave no random value | Follow `next_action`: reinstall QaReN, or restore the random source |
+| `MOCK_SCENARIO_PROCESS_UNPROVEN` | The app process could not be proven before the walk | Find out why the app exited or restarted while starting |
+| `MOCK_SCENARIO_UNCONFIRMED` | The marker was absent, wrong or unreadable | Check that the app has the scenario and publishes the marker on every JavaScript start |
+| `MOCK_SCENARIO_LOST` | After the proof, the app process or its JavaScript changed | Find the crash or reload, then start a new check |
+
+#### Results, saved plans and privacy
+
+The JSON receipt, `run.json`, `ledger.json`, `qaren status` and
+`qaren watch --json` carry `mock` with `mocked: true`, the `scenario` and a
+`confirmation`: `requested` (never confirmed), `confirmed` or `lost`. The report,
+the terminal summary and `qaren watch` say
+`MOCKED · empty-list · confirmed (not a real-server check)`, also on a failure or
+refusal. An ordinary run has no `mock`.
+
+A mocked check neither replays nor saves blocks, except that a configured
+`loginBlock` still runs. It leaves `.qaren/plans/` alone, compares a repeated
+failure only with runs of the same scenario, and cannot be continued with
+`--continue-from`. Inspection holds and cleanup work as in any check; a held app
+keeps its mock state until its process ends.
+
+The nonce, the launch command's output and Metro's output are kept out of
+receipts, reports and logs. Mock data the app shows is ordinary screen text and
+follows the usual screenshot, video and [runtime input](#runtime-inputs) rules.
+The marker is the app's own statement: it does not prove that the mocks are
+right, or that no request left the app before they started.
 
 ### Record a check
 
