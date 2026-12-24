@@ -1267,10 +1267,11 @@ function absenceUnsure(
     case 'hidden-unread': {
       const names = evidence.types.map((type) => /^\w{1,60}/.exec(type)?.[0] ?? 'unnamed');
       const kinds = names.length > 3 ? [...names.slice(0, 3), 'and others'] : names;
-      return `${opening}: the screen was read completely, but QaReN cannot read all words of ${evidence.views} hidden or zero-size ${evidence.views === 1 ? 'view' : 'views'} (${kinds.join(', ')}), so it may be there; check for what replaced it instead`;
+      const one = evidence.views === 1;
+      return `${opening}: the screen was read completely, but QaReN cannot read all words of ${evidence.views} ${one ? 'view that is hidden, has' : 'views that are hidden, have'} no size or may be missing from the phone's list (${kinds.join(', ')}), so it may be there; check for what replaced it instead`;
     }
     case 'mounted':
-      return `${opening}: a node carrying it is still mounted but not shown (outside the visible area, under the keyboard or hidden); scroll to it or check after it is removed`;
+      return `${opening}: a view carrying it is still mounted, so it is not proven gone (it may be outside the visible area, under the keyboard, hidden, behind a modal, spoken under another label or otherwise missing from the phone's list); close what covers it, scroll to it, or check after it is removed`;
     case 'anchor': {
       const name = anchor?.kind === 'wait' ? anchor.quoted : anchor?.text;
       return `${opening}: "${name}" from line ${anchor?.line}, the screen it is checked on, was not on the last read; add a Wait for the screen the check is meant for`;
@@ -5032,6 +5033,7 @@ async function walkBlockScoped(
           item.text,
           anchor,
           deps.releaseApp ? 'unavailable' : 'required',
+          deps.platform,
         );
         if (evidence.verdict !== 'absent') {
           settling = undefined;

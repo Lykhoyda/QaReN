@@ -4159,11 +4159,14 @@ Missing evidence never proves absence. The check ends `CHECK_UNSURE` with
 "the absence of "<text>" was not proven" and a cause when no read finished,
 the screen kept changing, a system dialog or the development menu stayed in
 front, a read did not finish after the target was last seen with at least 1.5 s
-of the allowance left, the last read was incomplete, a node carrying the target is still
-mounted but not shown (off screen, hidden, under the keyboard or React-only),
-React's per-host text was not read completely, a view hidden from accessibility
-or without a width or height has text or a label QaReN cannot read, or the
-anchor screen was not on the last read. A last read refused as an
+of the allowance left, the last read was incomplete, a node carrying the target
+is still mounted and not proven gone (off screen, hidden, under the keyboard, or
+known only to React, such as text behind a modal, drawn under another
+accessibility label, or an Android list row scrolled out of view), React's
+per-host text was not read completely, a view hidden from accessibility or
+without a width or height has text or a label QaReN cannot read, beside such a
+view a shown view that the phone may leave out holds words QaReN cannot read, or
+the anchor screen was not on the last read. A last read refused as an
 incomplete snapshot refuses `NATIVE_SNAPSHOT_INCOMPLETE`, as a literal check
 does. In installed-app mode, without React evidence, hidden React hosts cannot
 be read and are not checked. A screen that changes continuously, such as an
@@ -4179,11 +4182,24 @@ gives only how many views could not be read and their native types. One rule
 holds for every such view, whatever else is on the screen. The check stays
 unsure when a hidden text has another view inside it, or differs from the
 quoted words only in letter case, accents or spaces and its style is unknown;
-when a label points at another view or an animation can change it; when a
-hidden field may hold typed text, which is never compared; when the quoted
-words have no letter and a hidden view speaks a number; when a tab shows a word
-iOS chooses; and when a hidden native view, such as a web view, a map or a kind
-QaReN does not know, may draw words of its own.
+when a label points at another view or an animation can change it; when React
+holds text for a hidden field, or cannot say that it is empty (typed text is
+never compared); when the quoted words have no letter and a hidden view speaks a
+number; when a tab shows a word iOS chooses; and when a hidden native view, such
+as a web view, a map or a kind QaReN does not know, may draw words of its own.
+
+The check can still pass in these cases. Text behind a modal or under another
+accessibility label is missed when it is inside an animated view (a
+`TouchableOpacity` and a JavaScript stack screen are animated views), has a
+`textTransform`, `transform` or shrink-to-fit style, has a view or icon inside
+it, is longer than 4,096 characters, is split over two texts, is a field's
+placeholder or typed value, is a native header or tab title, or is drawn by a
+native view such as a web view, a map or SVG text. Beside a view hidden from
+accessibility, or a text without a size, the check stays unsure in most of these
+cases. It can still pass for split text, for words an animation sets natively,
+and behind a native sheet or a view marked as modal. In installed-app mode it is
+always missed. Text in a `display: none` view, and text that native code put
+into a hidden field React holds empty, are not read; neither is visible.
 
 Child environments remove names case-insensitively when they end in `TOKEN`,
 `_API_KEY` or `APIKEY`, contain `SECRET`, `PASSWORD`, `PASSWD`, `_CREDENTIALS` or

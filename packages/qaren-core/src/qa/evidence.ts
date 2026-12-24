@@ -205,8 +205,8 @@ export type AbsenceCause =
   | 'incomplete'
   // React's per-host text, which carries views hidden from accessibility, was not read completely.
   | 'react'
-  // A node still carries the text or testID but is not shown: outside the visible area, under the keyboard,
-  // hidden in place, hidden from accessibility, or known only to React.
+  // A view still carries the text or testID, but the phone's list does not show it: outside the visible area, under
+  // the keyboard, hidden, or known only to React, such as text behind a modal or under another spoken label.
   | 'mounted'
   // The intended screen's anchor is not in the app's native tree on this read.
   | 'anchor';
@@ -278,6 +278,7 @@ const READ_HOST_TYPES: ReadonlySet<string> = new Set([
   'RCTSafeAreaView',
   'RCTModalHostView',
   'RCTInputAccessoryView',
+  'DebuggingOverlay',
   'AndroidDrawerLayout',
   // react-native-screens
   'RNSScreen',
@@ -317,6 +318,46 @@ const collapsed = ({ nodes }: HostTypography, index: number): boolean => {
   const node = text.kind === 'inline' ? nodes[text.ownerHostIndex] : nodes[index];
   return node?.hostType === 'RCTText' && (node.rect?.width === 0 || node.rect?.height === 0);
 };
+const isText = (type: string): boolean => type === 'RCTText' || type === 'RCTVirtualText';
+// Words the app cannot report: a text it does not give as plain, a field, a native header, or a kind that may draw its own.
+const unreadable = ({ text, hostType }: HostTypography['nodes'][number]): boolean => {
+  const type = hostType ?? '';
+  if (isText(type)) return text.kind === 'unsupported';
+  return (
+    /TextInput|HeaderConfig|TabsScreen|RefreshControl/.test(type) ||
+    !(READ_HOST_TYPES.has(type) || READ_HOST_FAMILIES.test(type))
+  );
+};
+const ancestry = (nodes: HostTypography['nodes'], index: number): number[] => {
+  const path: number[] = [];
+  for (let at: number | null = index; at !== null; at = nodes[at].parentHostIndex) path.push(at);
+  return path;
+};
+// The phone may leave a shown view out of its list: under an authored label, outside a shown modal, or inside one
+// accessible element, which speaks for the texts in it but not for a field or a native view.
+const mayBeUnlisted = (
+  { nodes }: HostTypography,
+  hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
+  index: number,
+  android: boolean,
+): boolean => {
+  const path = ancestry(nodes, index);
+  const grouped = !isText(nodes[index].hostType ?? '');
+  return (
+    (!android &&
+      ((!grouped && nodes[index].accessibility?.accessible === 'false') ||
+        path.some((at) => (nodes[at].accessibility?.authoredLabel ?? 'absent') !== 'absent') ||
+        (grouped && path.slice(1).some((at) => nodes[at].accessibility?.accessible === 'true')))) ||
+    nodes.some(
+      (n, at) =>
+        (n.hostType === 'RCTModalHostView' ||
+          (!android && n.hostType === 'RNSFullWindowOverlay')) &&
+        hosts[at].hidden !== true &&
+        !path.includes(at) &&
+        !ancestry(nodes, at).includes(index),
+    )
+  );
+};
 // UIKit adds a tab of its own, with a word of its own, beyond five.
 const tabScreens = (typography: HostTypography, host: number): number =>
   typography.nodes.filter((n) => n.parentHostIndex === host && n.hostType === 'RNSTabsScreenIOS')
@@ -327,16 +368,32 @@ const tabScreens = (typography: HostTypography, host: number): number =>
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
 // Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread.
-function hiddenReactCarrier(screen: Screen, text: string): 'carrier' | 'unread' | string[] {
+function hiddenReactCarrier(
+  screen: Screen,
+  text: string,
+  platform?: 'ios' | 'android',
+): 'carrier' | 'unread' | string[] {
   const evidence = screen.reactHostEvidence;
   const typography = evidence?.typography;
   if (!evidence || !typography) return 'unread';
   const compared = evidence.wordsOf === text;
   let answered = compared;
   const open: string[] = [];
+  const beside = typography.zeroSizeOnly === true || evidence.hosts.some((h) => h.hidden === true);
   for (const [index, host] of evidence.hosts.entries()) {
     const node = typography.nodes[index];
-    if (host.hidden !== true && !collapsed(typography, index)) continue;
+    if (host.hidden !== true && !collapsed(typography, index)) {
+      if (host.testID === text || (node?.text.kind === 'block' && node.text.content.includes(text)))
+        return 'carrier';
+      if (
+        beside &&
+        node &&
+        unreadable(node) &&
+        mayBeUnlisted(typography, evidence.hosts, index, platform === 'android')
+      )
+        open.push(node.hostType ?? '');
+      continue;
+    }
     if (host.testID === text || (compared && host.words === 'match')) return 'carrier';
     let words = node?.text;
     // A nested run's words live in the block of the host that owns it.
@@ -369,6 +426,7 @@ export function absenceEvidence(
   anchor?: AbsenceAnchor,
   // An installed release build exposes no React evidence; its documented limit is the native tree alone.
   react: 'required' | 'unavailable' = 'required',
+  platform?: 'ios' | 'android',
 ): AbsenceEvidence {
   if (screen.front !== 'app') return { verdict: 'unsure', cause: 'front' };
   const unscoped = anchor !== undefined && !anchorMounted(screen, anchor);
@@ -382,7 +440,7 @@ export function absenceEvidence(
   if (byLabel.some(shownElement)) return present('label');
   if (literal.verdict === 'unsure') return { verdict: 'unsure', cause: 'incomplete' };
   const painted = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
-  const hidden = react === 'required' ? hiddenReactCarrier(screen, text) : [];
+  const hidden = react === 'required' ? hiddenReactCarrier(screen, text, platform) : [];
   if (
     byId.length > 0 ||
     byLabel.length > 0 ||

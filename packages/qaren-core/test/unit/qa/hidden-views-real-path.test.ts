@@ -1,5 +1,5 @@
-// Intent: `✓ "X" is not on screen` reaches a verdict beside hidden mounted views, and stays unsure beside one it
-// cannot read. Each case runs the injected program, the capture and the walk; nothing here sets which words the app
+// Intent: `✓ "X" is not on screen` reaches a verdict beside hidden mounted views, stays unsure beside one it cannot
+// read, and never passes over words in plain sight that the phone's own list leaves out. Each case runs the injected program, the capture and the walk; nothing here sets which words the app
 // compared.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
@@ -107,13 +107,14 @@ const checkOf = (words: string) => `1. Wait for "note-screen"\n✓ "${words}" is
 type Tree = () => Fiber[];
 
 // One plan against one app: the native tree holds only the pushed screen, as iOS and Android leave the rest out.
-async function run(words: string, tree: Tree, shown: Props[] = []) {
+async function run(words: string, tree: Tree, platform?: 'ios' | 'android') {
   const parsed = parsePlan(checkOf(words));
   assert.ok(parsed.blocks);
   const f = walker(
     [],
     scriptedJudge(() => assert.fail('an absence check needs no model')),
   );
+  f.deps.platform = platform;
   f.deps.captureScreen = (options) => {
     const roots = tree().map((root) => ({ current: root }));
     const sandbox = createSandbox();
@@ -137,7 +138,6 @@ async function run(words: string, tree: Tree, shown: Props[] = []) {
       app,
       { ...front, type: 'Other', identifier: 'note-screen', label: '' },
       { ...front, ref: '@title', type: 'StaticText', identifier: undefined, label: 'New note' },
-      ...shown.map((props, i) => ({ ...front, ref: `@s${i}`, identifier: undefined, ...props })),
     ].map(({ presence: _, ...node }, index) => ({ ...node, index }));
     return captureScreen({
       requirePrivateInputs: true,
@@ -160,7 +160,7 @@ async function run(words: string, tree: Tree, shown: Props[] = []) {
   const row = ledger.steps.filter((step) => step.line === 2).at(-1);
   if (row?.outcome === 'pass') return 'PASS';
   const reason = row?.reason ?? ledger.failure?.error ?? '';
-  if (/still mounted but not shown/.test(reason)) return 'mounted';
+  if (/still mounted, so it is not proven gone/.test(reason)) return 'mounted';
   if (/cannot read all words/.test(reason)) return /\((.*?)\)/.exec(reason)?.[1];
   if (/React's text/.test(reason)) return 'react';
   if (/is still on screen/.test(reason)) return 'FAIL';
@@ -183,7 +183,7 @@ const cases: Array<[name: string, words: string, tree: Tree, expected: string]> 
     'words drawn inside a zero-size view',
     'Secret',
     () => [pushed(host('RCTView', { testID: 'details' }, [text('Secret')], ZERO))],
-    'react',
+    'mounted',
   ],
   ['a testID inside a zero-width text', 'inner', () => [pushed(nested())], 'mounted'],
   ['a zero-width text of nested runs', 'Report saved', () => [pushed(nested())], 'PASS'],
@@ -267,10 +267,205 @@ const cases: Array<[name: string, words: string, tree: Tree, expected: string]> 
   ],
 ];
 
-test('an absence check beside hidden views reaches its verdict through the real path', async () => {
-  const seen = await Promise.all(cases.map(([, words, tree]) => run(words, tree)));
-  assert.deepEqual(
-    Object.fromEntries(cases.map(([name], i) => [name, seen[i]])),
-    Object.fromEntries(cases.map(([name, , , expected]) => [name, expected])),
+type Case = [
+  name: string,
+  words: string,
+  tree: Tree,
+  expected: string,
+  platform?: 'ios' | 'android',
+];
+async function assertVerdicts(list: Case[]) {
+  const seen = await Promise.all(
+    list.map(([, words, tree, , platform]) => run(words, tree, platform)),
   );
+  const named = (value: (i: number) => string | undefined) =>
+    Object.fromEntries(
+      list.map(([name, , , , platform], i) => [`${platform ?? 'any'}: ${name}`, value(i)]),
+    );
+  assert.deepEqual(
+    named((i) => seen[i]),
+    named((i) => list[i][3]),
+  );
+}
+const PLATFORMS = ['ios', 'android'] as const;
+
+test('an absence check beside hidden views reaches its verdict through the real path', () =>
+  assertVerdicts(cases));
+
+const labelled = (...children: Fiber[]) =>
+  host('RCTView', { accessible: true, accessibilityLabel: 'Order summary' }, children);
+const accessible = (...children: Fiber[]) => host('RCTView', { accessible: true }, children);
+const animated = (...children: Fiber[]) => wrap({ entering: {} }, ...children);
+const field = (props: Props = {}) => host('RCTSinglelineTextInputView', { text: '', ...props });
+const modal = () => host('RCTModalHostView', {}, [text('Small card')]);
+const withIcon = (words: string) =>
+  host('RCTText', {}, [fiber(6, null, words), host('RCTImageView')]);
+
+// Every view here is in plain sight; the phone lists only the screen and its title.
+const plain: Array<[name: string, words: string, front: () => Fiber]> = [
+  ['behind a see-through modal', 'Teal banner', () => pushed(text('Teal banner'), modal())],
+  ['in a labelled group', 'Amber total', () => pushed(labelled(text('Amber total')))],
+  [
+    'with its own spoken label',
+    'Indigo line',
+    () => pushed(text('Indigo line', { accessibilityLabel: 'Spoken line' })),
+  ],
+  [
+    'on a labelled button',
+    'Copper total',
+    () => pushed(pressable({ accessibilityLabel: 'Open order' }, text('Copper total'))),
+  ],
+  [
+    'a testID in a labelled group',
+    'order-row',
+    () => pushed(labelled(host('RCTView', { testID: 'order-row' }))),
+  ],
+];
+test('words in plain sight that the phone does not list never pass as gone', () =>
+  assertVerdicts(
+    PLATFORMS.flatMap((platform) =>
+      plain.flatMap(([name, words, front]): Case[] => [
+        [name, words, () => [front()], 'mounted', platform],
+        [`${name}, beside a hidden screen`, words, () => [iosHome(), front()], 'mounted', platform],
+      ]),
+    ),
+  ));
+
+const unreadable: Array<[name: string, words: string, front: () => Fiber, kind: string]> = [
+  ['animated text', 'Copper total', () => labelled(animated(text('Copper total'))), 'RCTText'],
+  [
+    'capitals',
+    'COPPER TOTAL',
+    () => labelled(text('Copper total', { style: { textTransform: 'uppercase' } })),
+    'RCTText',
+  ],
+  [
+    'a transform',
+    'Copper total',
+    () => labelled(text('Copper total', { style: { transform: [{ rotate: '3deg' }] } })),
+    'RCTText',
+  ],
+  [
+    'shrink-to-fit',
+    'Copper total',
+    () => labelled(text('Copper total', { adjustsFontSizeToFit: true })),
+    'RCTText',
+  ],
+  ['a text with an icon', 'Copper total', () => labelled(withIcon('Copper total')), 'RCTText'],
+  [
+    'a text over 4,096 characters',
+    'Copper total',
+    () => labelled(text(`${'word '.repeat(900)}Copper total`)),
+    'RCTText',
+  ],
+  [
+    'a text marked not accessible',
+    'Copper total',
+    () => animated(text('Copper total', { accessible: false })),
+    'RCTText',
+  ],
+  [
+    'a placeholder',
+    'Type here',
+    () => accessible(field({ placeholder: 'Type here' })),
+    'RCTSinglelineTextInputView',
+  ],
+  [
+    'a refresh control title',
+    'Pull to refresh',
+    () => labelled(host('RCTRefreshControl', { title: 'Pull to refresh' })),
+    'RCTRefreshControl',
+  ],
+  ['a web view', 'Terms', () => labelled(host('RNCWebView')), 'RNCWebView'],
+];
+const covered: typeof unreadable = [
+  [
+    'animated text behind a modal',
+    'Teal banner',
+    () => host('RCTView', {}, [animated(text('Teal banner')), modal()]),
+    'RCTText',
+  ],
+  [
+    'a native header behind a modal',
+    'Orders',
+    () => host('RCTView', {}, [host('RNSScreenStackHeaderConfig', { title: 'Orders' }), modal()]),
+    'RNSScreenStackHeaderConfig',
+  ],
+  [
+    'a native tab title behind a modal',
+    'Billing',
+    () => host('RCTView', {}, [tabs(tab({ title: 'Billing' })), modal()]),
+    'RNSTabsScreenIOS',
+  ],
+];
+test('beside a hidden view, a shown view the phone may not list and QaReN cannot read keeps the check unsure', () => {
+  const beside =
+    (platform: 'ios' | 'android') =>
+    ([name, words, front, kind]: (typeof unreadable)[number]): Case => [
+      name,
+      words,
+      () => [iosHome(), pushed(front())],
+      kind,
+      platform,
+    ];
+  const [, words, front] = covered[0];
+  return assertVerdicts([
+    ...[...unreadable, ...covered].map(beside('ios')),
+    ...covered.map(beside('android')),
+    [
+      'beside a text with no size and no hidden view',
+      words,
+      () => [pushed(front(), text('Sent', {}, ZERO))],
+      'RCTText',
+      'ios',
+    ],
+    [
+      'animated text behind a full-window overlay',
+      words,
+      () => [
+        iosHome(),
+        pushed(animated(text(words)), host('RNSFullWindowOverlay', {}, [text('Offline')])),
+      ],
+      'RCTText',
+      'ios',
+    ],
+  ]);
+});
+
+test('beside a hidden view, a screen the phone lists in full still passes for words that are nowhere', () => {
+  const fronts: Array<[string, () => Fiber[]]> = [
+    ['other plain words on a labelled button', () => [labelled(text('Copper total'))]],
+    [
+      'a button without a label whose text is animated',
+      () => [pressable({}, animated(text('Save')))],
+    ],
+    [
+      'a JavaScript stack screen',
+      () => [animated(host('RCTView', {}, [text('Orders'), pressable({}, text('Save'))]))],
+    ],
+    [
+      'an SVG icon in a labelled button',
+      () => [labelled(host('RNSVGSvgView', {}, [host('RNSVGPath')]))],
+    ],
+    ['a field without a label', () => [field({ placeholder: 'Type here' })]],
+    [
+      'a modal and the development overlay over plain text',
+      () => [text('Orders'), host('DebuggingOverlay'), modal()],
+    ],
+    ['a field inside the modal', () => [host('RCTModalHostView', {}, [field()])]],
+  ];
+  const passes = (name: string, front: () => Fiber[], platform: 'ios' | 'android'): Case => [
+    name,
+    'Report saved',
+    () => [iosHome(), pushed(...front())],
+    'PASS',
+    platform,
+  ];
+  return assertVerdicts([
+    ...PLATFORMS.flatMap((platform) =>
+      fronts.map(([name, front]) => passes(name, front, platform)),
+    ),
+    // Android lists the texts and fields under a spoken label, so there the label alone leaves nothing unread.
+    ...unreadable.map(([name, , front]) => passes(name, () => [front()], 'android')),
+  ]);
 });

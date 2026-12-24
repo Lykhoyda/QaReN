@@ -355,7 +355,7 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
           visibilityEvidence: 'offscreen',
         }),
       ]),
-      /still mounted but not shown/,
+      /still mounted, so it is not proven gone/,
     ],
     [
       view([text('@tasks', 'Tasks')]),
@@ -463,7 +463,7 @@ test('hidden views QaReN cannot read end unsure with their number and kind, not 
   const seen = seenOf(await ledgerOf(PLAN, device.deps));
   assert.match(
     seen,
-    /cannot read all words of 2 hidden or zero-size views \(RNCWebView, AndroidTextInput\)/,
+    /cannot read all words of 2 views that are hidden, have no size or may be missing from the phone's list \(RNCWebView, AndroidTextInput\)/,
   );
   assert.doesNotMatch(seen, /incomplete/);
 });
@@ -623,14 +623,17 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     verdict: 'unsure',
     cause: 'mounted',
   });
-  // A shown host with the same text is not a hidden carrier; the native tree decides it.
+  // Approved plan change: words React shows and the phone's list lacks may be in plain sight, so they are not gone.
   const shown = view([welcome], {
     reactHostEvidence: reactRead(
       [{ ...hiddenHost, hidden: undefined }],
       typography([promoText(0)]),
     ),
   });
-  assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), { verdict: 'absent' });
+  assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
 
   // The app answers for the quoted words, one code per hidden host.
   const answered = (words: 'clear' | 'unread', node: HostTypography['nodes'][number]) =>
