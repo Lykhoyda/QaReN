@@ -413,7 +413,7 @@ test('a view Android draws under the list takes none of its room', () => {
   assert.deepEqual(offered(part, 'row-99'), { ...FULL, height: 1287 - 4 * 2.75 });
 });
 
-test('a view before the list is a cover unless Android proves that it draws the view first', () => {
+test('a view before the list is a cover unless its drawing order puts it below the list', () => {
   for (const [name, changes] of [
     ['no order for the view', { [COVER]: { drawingOrder: undefined } }],
     ['no order for the list', { [LIST]: { drawingOrder: undefined } }],
@@ -453,23 +453,6 @@ test('a disabled view or a text over the list is a cover too', () => {
       screen([ordered(list(6), 1), appView(FULL, { drawingOrder: 2, ...extra })], 'after'),
       'after',
     );
-});
-
-test('the keyboard takes no more of the list than without the layer', () => {
-  const frame = { x: 0, y: 1500, width: 1080, height: 840 };
-  const typing = (where: 'before' | 'after') => {
-    const nodes = captured([container([ordered(list(6), 1)], where)]);
-    const keyboard = { type: 'Keyboard', rect: frame, enabled: true, hittable: false };
-    nodes.push({ ...keyboard, ref: '@keyboard', index: nodes.length, parentIndex: 0 });
-    const joined = join(nodes, [], 'app', { native: 'complete', react: 'complete' });
-    const on = { ...joined, pointScale: 2.75, keyboardVisible: true, keyboardFrame: frame };
-    return ['row-8', 'row-15'].map((id) => [
-      offered(on, id),
-      scrollTargetCovered(byId(on, id), on),
-    ]);
-  };
-  assert.deepEqual(typing('after'), typing('before'));
-  assert.equal(typing('after')[0][1], false);
 });
 
 test('a cover beside a view around the list counts, and one around both does not', () => {

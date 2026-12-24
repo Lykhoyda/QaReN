@@ -397,9 +397,11 @@ const debuggingOverlays = new WeakSet<Element>();
 const drawingOrders = new WeakMap<Element, number>();
 
 /**
- * Whether Android proves that a view cannot lie over `element`: it draws the view first, or the view is React Native's
- * debugging overlay. The order of the read says nothing: Android lists a childless full-screen view before a
- * full-screen list, over it or under it. An unknown or equal drawing order proves nothing.
+ * Whether Android's drawing order puts a view below `element`, or the view is React Native's debugging overlay. The
+ * order of the read says nothing: Android lists a childless full-screen view before a full-screen list, over it or
+ * under it. An unknown or equal order is never below. The order is no proof of what React Native paints: Android sorts
+ * siblings by elevation and React Native paints them in child order, and in React Native's old renderer a zIndex
+ * among three or more siblings can make the order wrong.
  */
 export function drawnBelow(view: Element, element: Element): boolean {
   if (debuggingOverlays.has(view)) return true;

@@ -4232,9 +4232,10 @@ of presence evidence and does not affect screen-change or snapshot-stability
 comparisons. Its plain-scroll use is defined in the
 [plain-scroll contract](#occluded-taps-and-focus).
 
-Every Android QA snapshot node also carries `drawingOrder`, the platform's own
-`AccessibilityNodeInfo.getDrawingOrder`: a number that places the node among the
-children of one parent, with no screen text. The required `DRAWING_ORDER_V1`
+On Android 7 and later, every view in a QA snapshot also carries `drawingOrder`, the
+platform's own `AccessibilityNodeInfo.getDrawingOrder`: a number that places the view
+among the children of one parent, with no screen text. The application, window and
+keyboard nodes that the runner adds carry none. The required `DRAWING_ORDER_V1`
 capability makes an older runner stale in the same way. Like `scrollable`, the number
 stays out of presence evidence, screen comparisons, run evidence and receipts. Only
 scroll-until uses it, as the [clearance contract](#occluded-taps-and-focus) describes.
@@ -4669,7 +4670,7 @@ there QaReN ignores nothing. Plain Scroll is unchanged.
 A view listed after the list still cuts the band. Where scroll-until ignores the
 layer, so does a view listed before the list, because Android also lists a
 full-screen view without children before a full-screen list that it covers. Such a
-view is left out only when Android's `drawingOrder` proves that it is drawn first,
+view is left out only when Android's `drawingOrder` says that it is drawn first,
 like a screen's own background. QaReN compares the two views, or the views around
 them, that share a parent. An unknown, missing, zero or equal number counts as a
 cover, and so does every number of a read that is not complete. A disabled view, and
@@ -4679,19 +4680,23 @@ that holds one bare `View` and nothing else, both of the layer's size, with no t
 identifier and no click handler. When a view that counts covers a nested list,
 scroll-until does not drag the list around both instead.
 
-Five limits remain on Android:
+Six limits remain on Android:
 
-- A list raised with `elevation` under a cover without `elevation`: Android's number
-  says that the list is drawn last, while React Native paints the two in the order the
-  app wrote them. When Android lists such a cover before the list and Expo's layer is
-  ignored, QaReN misses the cover, can drag over it and can find a target under it.
+- A list, or a view around it, raised with `elevation` under a cover that has less
+  `elevation` or none: Android's number says that the list is drawn last, while React
+  Native paints the two in the order the app wrote them. When Android lists such a cover
+  before the list and Expo's layer is ignored, QaReN misses the cover, can drag over it
+  and can find a target under it.
+- A see-through full-screen view drawn over the list that lets every touch through,
+  such as an empty container for toasts, counts as a cover, because the snapshot does not
+  say that touches pass. Scroll until refuses there.
 - React Native's old renderer, which Expo SDK 54 can still use: a `zIndex` that
   reorders three or more siblings can make the number wrong, for a cover or for a
   background. The new renderer reorders the views themselves, so its number is right.
 - A view that Android reports as not visible, such as one at `opacity: 0`, never counts.
-- Where Expo's layer is not ignored, because Android lists it before the app or
-  because the app is an installed release build, a cover listed before the list is not
-  counted.
+- Where Expo's layer is not ignored, a cover listed before the list is not counted.
+  That is so when Android lists the layer before the app, and in every app without the
+  layer: an installed release build, or an app without Expo's dev menu.
 - On a screen without a React surface beside Expo's layer, such as in a debug build
   without its dev menu or on a native screen, an app's full-screen overlay of exactly
   the layer's shape, beside a frame in the container that is the activity's content,
