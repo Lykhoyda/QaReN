@@ -195,6 +195,7 @@ import {
   type GroundProof,
   type ScrollBandReceipt,
   scrollUntilDirection,
+  scrollUntilDistance,
   horizontalScrollOwner,
   horizontalPlacement,
   horizontalScrollBand,
@@ -243,7 +244,11 @@ import {
   type LiteralNearMiss,
 } from './evidence.js';
 import { horizontalMotion, scrollMotion } from './scroll-motion.js';
-import { scrollBandTooSmall, type ScrollDirection } from '../domain/scroll-gesture.js';
+import {
+  scrollBandTooSmall,
+  type EndAtRest,
+  type ScrollDirection,
+} from '../domain/scroll-gesture.js';
 import { scrollNavigationChange } from './scroll-navigation.js';
 import {
   applyContainmentFallback,
@@ -584,14 +589,15 @@ export interface WalkerDeps {
   note?(line: string): void;
   // clearance: pixels a keyboard-covered target's centre must travel; an adapter may size the swipe from it.
   // within: the visible part of the target's clip; an adapter starts the drag inside it.
-  // endAtRest: the scroll places a target, so a drag that covers the clearance lifts without momentum.
+  // endAtRest: the scroll places a target, so a drag that covers the clearance lifts without momentum;
+  // `always` also holds a drag the band cuts short.
   // direction names the side the content comes from; `right` reveals what lies to the right.
   scroll(
     direction: ScrollDirection,
     context: QaDispatchContext,
     clearance?: number,
     within?: NativeNode['rect'],
-    endAtRest?: boolean,
+    endAtRest?: EndAtRest,
   ): Promise<ActResult>;
   back(context: QaDispatchContext): Promise<ActResult>;
   // One straight stroke of a Sign or Draw on line, in capture-frame units.
@@ -7360,6 +7366,10 @@ async function walkBlockScoped(
           };
           let found = await visible(observation, held?.decision);
           let attempts = 0;
+          // The last vertical drag's direction, and whether one passed the target. A short list can glide
+          // further than it shows, so once a target was passed no later drag may glide over it again.
+          let sent: 'down' | 'up' | undefined;
+          let passed = false;
           // Sideways drags whose list content moved, stayed still, or could not be compared.
           const motion = { moved: 0, still: 0, unknown: 0 };
           const container = sideways
@@ -7394,6 +7404,7 @@ async function walkBlockScoped(
             let row: Element | undefined;
             // A drag that expires before dispatch was never sent: the retry starts from this state.
             const unsent = { owner, beforeScroll };
+            let onSent: (() => void) | undefined;
             if (sideways) {
               let current: ReturnType<typeof ownerNow> = ownerNow(observation.screen);
               if (typeof current === 'string')
@@ -7445,13 +7456,30 @@ async function walkBlockScoped(
               beforeScroll = { screen: observation.screen, container: current };
             } else {
               const screen = observation.screen;
+              const direction = scrollUntilDirection(
+                item.until,
+                screen,
+                verticalScroll(item.direction),
+              );
+              const within = bandFor(item, item.until, screen);
+              // Android's drag cannot hold still before it lifts, so a distance would not place the target.
+              const distance =
+                deps.platform === 'ios' && within
+                  ? scrollUntilDistance(item.until, screen, direction, within)
+                  : undefined;
+              const turned = passed || (sent !== undefined && sent !== direction);
               send = (context) =>
                 deps.scroll(
-                  scrollUntilDirection(item.until!, screen, verticalScroll(item.direction)),
+                  direction,
                   context,
-                  undefined,
-                  bandFor(item, item.until!, screen),
+                  distance,
+                  within,
+                  distance !== undefined && (turned ? 'always' : true),
                 );
+              onSent = () => {
+                sent = direction;
+                passed = turned;
+              };
               beforeScroll = { screen, container };
             }
             const beforeSignature = screenSignature(observation.screen);
@@ -7474,6 +7502,7 @@ async function walkBlockScoped(
               continue;
             }
             attempts += 1;
+            onSent?.();
             await pause(Math.min(WAIT_POLL_MS, Math.max(0, deadline - deps.now())));
             if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
             observation = await captureOnce(item, false, false, 'resolve', deadline);

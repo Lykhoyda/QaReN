@@ -4,6 +4,7 @@ import {
   computeScrollFromDirection,
   androidVerticalInsets,
   HORIZONTAL_EDGE_INSET,
+  MIN_DRAG_TRAVEL,
   MIN_SCROLL_BAND_HEIGHT,
 } from '../domain/scroll-gesture.js';
 import { pointInside } from '../domain/stroke-path.js';
@@ -1628,6 +1629,24 @@ export function scrollUntilDirection(
     frame.y < viewport.y + viewport.height &&
     viewport.y < frame.y + frame.height;
   return inside ? clearanceScroll(element, screen) : scrollTo(element).scroll;
+}
+
+// How far a drag in `direction` must move an unseen target of known position to bring its centre to the
+// middle of `band`. Undefined when the position is unknown or the target is already near that middle:
+// placing it there again would not uncover it.
+export function scrollUntilDistance(
+  target: Target,
+  screen: Screen,
+  direction: 'up' | 'down',
+  band: Rect,
+): number | undefined {
+  const matches = exactIdentities(screen, target, 'scroll');
+  const element = matches.length === 1 ? matches[0].element : undefined;
+  const frame = element?.offscreen ? elementFrame(element) : undefined;
+  if (!frame) return undefined;
+  const below = frame.y + frame.height / 2 - (band.y + band.height / 2);
+  const distance = direction === 'down' ? below : -below;
+  return distance >= MIN_DRAG_TRAVEL ? distance : undefined;
 }
 
 // Android containers that scroll only sideways cannot move a vertical scroll-until target.

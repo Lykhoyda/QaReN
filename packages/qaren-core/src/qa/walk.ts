@@ -38,7 +38,7 @@ import {
   summarizePlayProtect,
 } from '../domain/play-protect-prompt.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
-import type { ScrollDirection } from '../domain/scroll-gesture.js';
+import type { EndAtRest, ScrollDirection } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import {
   prepareAndroidRunnerBuild,
@@ -252,7 +252,7 @@ export function scrollArgs(
   direction: Parameters<WalkerDeps['scroll']>[0],
   clearance?: number,
   within?: Parameters<WalkerDeps['scroll']>[3],
-  endAtRest?: boolean,
+  endAtRest?: EndAtRest,
 ) {
   return {
     direction: FINGER_DIRECTION[direction],
