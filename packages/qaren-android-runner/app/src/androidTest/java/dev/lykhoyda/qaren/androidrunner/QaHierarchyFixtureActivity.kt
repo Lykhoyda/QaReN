@@ -188,7 +188,8 @@ class QaHierarchyFixtureActivity : Activity() {
         val replies = intent.getParcelableExtra<Messenger>(COUNTER_REPLIES) ?: return
         val counterId = resources.getIdentifier(COUNTER_ID, "id", packageName)
         val siblingId = resources.getIdentifier(COUNTER_SIBLING_ID, "id", packageName)
-        if (counterId == 0 || siblingId == 0) throw IllegalStateException("Counter fixture IDs are missing")
+        val rowId = resources.getIdentifier(COUNTER_ROW_ID, "id", packageName)
+        if (counterId == 0 || siblingId == 0 || rowId == 0) throw IllegalStateException("Counter fixture IDs are missing")
         val original = counterView(counterId, COUNTER_ZERO)
         val sibling = counterView(siblingId, COUNTER_SIBLING)
         counter = original
@@ -224,6 +225,11 @@ class QaHierarchyFixtureActivity : Activity() {
                     column.addView(twin, 0, LinearLayout.LayoutParams(ROW_WIDTH, COUNTER_ROW_HEIGHT))
                     counter = twin
                     !original.isAttachedToWindow && twin.parent === column
+                }
+                COUNTER_TOGGLE_ROW_ID -> {
+                    // View.setId sends no accessibility event, as when React Native changes a testID.
+                    column.id = if (column.id == rowId) View.NO_ID else rowId
+                    true
                 }
                 COUNTER_CLOSE -> {
                     finish()
@@ -287,8 +293,10 @@ class QaHierarchyFixtureActivity : Activity() {
         const val COUNTER_COMMIT = 2
         const val COUNTER_REPLACE = 3
         const val COUNTER_CLOSE = 4
+        const val COUNTER_TOGGLE_ROW_ID = 5
         const val COUNTER_ID = "qa_counter"
         const val COUNTER_SIBLING_ID = "qa_counter_sibling"
+        const val COUNTER_ROW_ID = "qa_counter_row"
         const val COUNTER_ZERO = "Button presses 0"
         const val COUNTER_ONE = "Button presses 1"
         const val COUNTER_SIBLING = "Submits 0"

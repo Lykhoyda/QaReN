@@ -807,16 +807,14 @@ export function bindDispatchIdentity(
     reason:
       'the refused target identity no longer resolves uniquely; stayed off screen after one scroll',
   };
+  const quotedPress =
+    byQuote &&
+    step.kind === 'press' &&
+    step.target.quoted !== undefined &&
+    step.target.exact === undefined &&
+    step.declared === undefined;
   if (!quoted) {
-    if (
-      !byQuote ||
-      original.testID !== undefined ||
-      step.kind !== 'press' ||
-      step.target.quoted === undefined ||
-      step.target.exact !== undefined ||
-      step.declared !== undefined ||
-      ordinaryKindOf(original) !== 'button'
-    )
+    if (!quotedPress || original.testID !== undefined || ordinaryKindOf(original) !== 'button')
       return missing;
     const frame = elementFrame(original);
     if (!frame) return missing;
@@ -846,6 +844,12 @@ export function bindDispatchIdentity(
   const matches = exactIdentities(screen, target, step.kind)
     .map(({ element }) => element)
     .filter((element) => sameIdentity(element, original));
+  // Android identifies a control that has no testID by its spoken label, so controls can share it.
+  if (matches.length > 1 && quotedPress && original.testID === original.label)
+    return {
+      refuse: 'TARGET_AMBIGUOUS',
+      reason: `"${step.target.phrase}" names ${matches.length} controls on the next read, and no testID tells them apart, so nothing was tapped. Give the button a testID, or quote text only one of them carries; stayed off screen after one scroll`,
+    };
   if (matches.length !== 1) return missing;
   if (step.target.quoted === undefined) {
     const projected = semanticActionView(screen, step.kind);

@@ -507,6 +507,20 @@ class QaHierarchyInstrumentedTest {
     }
 
     @Test
+    fun aQaSnapshotReadsAnIdentifierChangedWithoutAnAccessibilityEvent() {
+        fun rows(presence: Boolean) = snapshotNodes(qaSnapshot(presence))
+            .count { it.getString("identifier") == QaHierarchyFixtureActivity.COUNTER_ROW_ID }
+        for (presence in listOf(false, true)) {
+            val visit = CounterVisit()
+            assertEquals(0, rows(presence))
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_TOGGLE_ROW_ID, 0)
+            assertEquals("the added identifier, presence=$presence", 1, rows(presence))
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_TOGGLE_ROW_ID, 0)
+            assertEquals("the removed identifier, presence=$presence", 0, rows(presence))
+        }
+    }
+
+    @Test
     fun removedCounterCannotSupplyEitherLiteralOrBindItsTwin() {
         val visit = CounterVisit()
         withCounter { zero, parent, slot ->

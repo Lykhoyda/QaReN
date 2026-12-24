@@ -738,16 +738,22 @@ class CommandDispatcher(
         val started = SystemClock.uptimeMillis()
         val generation = reserveGeneration()
         val deadline = started + 10_000
-        while (QaHierarchy.front(liveWindows(), appPackage) == null && SystemClock.uptimeMillis() < deadline) {
-            SystemClock.sleep(100)
-        }
+        dropCachedNodes()
         val handles = if (presenceBudgetMs != null) mutableListOf<AccessibilityNodeInfo>() else null
         val allowance = sampleAllowance(presenceBudgetMs?.let { started + it })
         try {
-            val enumerated = enumerateQa(appPackage, handles, allowance)
-                ?: throw AccessibilityUnavailableException(
+            // One window list per attempt, for both the wait and the read: with two, a prompt that opens in
+            // between leaves the second one without the app and fails the read before the wait is over.
+            var enumerated = enumerateQa(appPackage, handles, allowance)
+            while (enumerated == null && SystemClock.uptimeMillis() < deadline) {
+                SystemClock.sleep(100)
+                enumerated = enumerateQa(appPackage, handles, allowance)
+            }
+            if (enumerated == null) {
+                throw AccessibilityUnavailableException(
                     "App $appPackage is foreground but absent from UIAutomator accessibility after 10000ms; restart the qaren-android-runner session or fix the app's accessibility exposure"
                 )
+            }
             val (windows, assembled, exhausted, sampleFailed) = enumerated
             val presence = presenceBudgetMs?.let {
                 PresencePass(appPackage, generation, started, it, windows, assembled, exhausted,
@@ -786,6 +792,19 @@ class CommandDispatcher(
                 }
         } finally {
             if (Build.VERSION.SDK_INT < 33) handles?.forEach { it.recycle() }
+        }
+    }
+
+    // Android refreshes a cached node only when the app sends an accessibility event for it. React Native
+    // sends none when a testID changes, so a cached read can keep the old one. Dropping the cache only when
+    // a testID is missing is not enough: the old one still matches, on a control that no longer has it.
+    // Below API 34, setting the service info again is the only public call that drops the cache.
+    private fun dropCachedNodes() {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= 34) {
+            automation.clearCache()
+        } else {
+            automation.serviceInfo?.let { automation.serviceInfo = it }
         }
     }
 
