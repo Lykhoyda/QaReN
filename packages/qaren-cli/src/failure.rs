@@ -115,6 +115,8 @@ pub enum FailureCode {
     PlanNotNavigationOnly,
     NavigationOnlyDialog,
     InteractionPolicyViolation,
+    PackageManagerUnsupported,
+    RegistryAuthNotListed,
 }
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
@@ -262,6 +264,8 @@ impl FailureCode {
                 | FailureCode::PlanNotNavigationOnly
                 | FailureCode::NavigationOnlyDialog
                 | FailureCode::InteractionPolicyViolation
+                | FailureCode::PackageManagerUnsupported
+                | FailureCode::RegistryAuthNotListed
         )
     }
 }
@@ -429,6 +433,10 @@ pub struct LimitFacts {
     // The limit was raised from this machine's earlier builds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub learned: bool,
+    // An npm app's manager, so the remedy names its own Expo CLI; absent for pnpm, whose facts keep their earlier
+    // shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<crate::package_manager::Manager>,
 }
 
 impl LimitFacts {
@@ -438,7 +446,10 @@ impl LimitFacts {
             (LimitEnd::Window, Some(next)) => {
                 format!("set deadlines.build_seconds to {next}, then run again")
             }
-            (LimitEnd::Window, None) if self.phase == "expo_run_android" => "the window was already 7200 s and a higher deadlines.build_seconds cannot extend it: readiness was not confirmed within two hours on this machine; after cleanup, read the last lines of the build log for the step it stood on (when the log is withheld, run `pnpm exec expo run:android` in the project yourself), fix that, then run again".into(),
+            (LimitEnd::Window, None) if self.phase == "expo_run_android" => format!("the window was already 7200 s and a higher deadlines.build_seconds cannot extend it: readiness was not confirmed within two hours on this machine; after cleanup, read the last lines of the build log for the step it stood on (when the log is withheld, run `{}` in the project yourself), fix that, then run again", match self.manager {
+                None | Some(crate::package_manager::Manager::Pnpm) => "pnpm exec expo run:android",
+                Some(crate::package_manager::Manager::Npm) => "node node_modules/expo/bin/cli run:android",
+            }),
             (LimitEnd::Window, None) => "the build window was already 7200 s, so no setting helps: build the app with the project's own tools and hand QaReN the built app".into(),
             _ => "run again".into(),
         }

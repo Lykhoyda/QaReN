@@ -226,6 +226,7 @@ fn runner_removal_record(
             git_dirty: false,
             lockfile_sha256: None,
             worktree_fingerprint: None,
+            package_manager: None,
         },
         phase: Phase::Created,
         substage: None,

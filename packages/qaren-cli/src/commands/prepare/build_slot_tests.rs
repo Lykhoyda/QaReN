@@ -363,6 +363,23 @@ fn s12_a_build_that_cannot_spawn_releases_the_slot() {
     assert!(!f.root.join("locks/native-build-slot").exists());
 }
 
+// Intent: an npm app's refusal never speaks of pnpm, also when its native build loses its private terminal.
+#[test]
+fn an_npm_apps_build_that_gets_no_terminal_blames_neither_npm_nor_pnpm() {
+    let mut f = fixture("npm-spawn-error", Platform::Ios);
+    f.record.candidate.package_manager = Some(crate::package_manager::Manager::Npm);
+    f.runner.inner.expect_spawn_failure("compiler", "cannot give the command a private terminal (No space left on device (os error 28)); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run");
+    let failure = run_finite_build(
+        &mut f.ctx(),
+        &CmdSpec::new("native-compile", "compiler", &[], 3),
+        BuildWork::Compile,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, FailureCode::BuildFailed);
+    assert!(failure.detail.contains("No space left on device (os error 28)); npm is not the cause"), "{}", failure.detail);
+    assert!(!format!("{failure:?}").contains("pnpm"), "{failure:?}");
+}
+
 #[test]
 fn s12_save_and_group_record_faults_never_open_the_build_gate() {
     for fault in ["save", "group"] {
@@ -1951,6 +1968,7 @@ fn r2_growth_that_ends_is_cut_one_idle_window_after_it() {
             last_progress_age_s: Some(600),
             next_limit_s: Some(2400),
             learned: false,
+            manager: None,
         }
     );
     assert_eq!(

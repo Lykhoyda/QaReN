@@ -1,5 +1,6 @@
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
+use crate::package_manager::Manager;
 use crate::scenario::IosWorkspaceBuild;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,6 +9,17 @@ pub fn require_build(
     runner: &mut dyn Runner,
     project_root: &Path,
     workspace: Option<&IosWorkspaceBuild>,
+) -> Result<(), crate::failure::Failure> {
+    require_build_for(runner, project_root, workspace, Manager::Pnpm)
+}
+
+// The probe asks the same Expo CLI the build launches: `node_modules/.bin/expo` for pnpm, and for npm
+// the package's own `expo/bin/cli` through node.
+pub fn require_build_for(
+    runner: &mut dyn Runner,
+    project_root: &Path,
+    workspace: Option<&IosWorkspaceBuild>,
+    manager: Manager,
 ) -> Result<(), crate::failure::Failure> {
     if let Some(workspace) = workspace {
         return validate_workspace(project_root, workspace);
@@ -19,25 +31,44 @@ pub fn require_build(
         "app-local Expo CLI does not prove generic iOS build-only support with --output and --no-bundler",
         "use an app-local Expo CLI supporting generic build-only output, or configure ios.build.workspace and ios.build.scheme for an existing native workspace",
     );
-    let expo = project_root.join("node_modules/.bin/expo");
-    if !std::fs::metadata(&expo)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    {
-        return Err(refused);
-    }
-    let output = runner.run_private(
-        &CmdSpec::new(
+    let help = if manager == Manager::Pnpm {
+        let expo = project_root.join("node_modules/.bin/expo");
+        if !std::fs::metadata(&expo)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        {
+            return Err(refused);
+        }
+        CmdSpec::new(
             "expo-ios-build-help",
             &expo.to_string_lossy(),
             &["run:ios", "--help"],
             15,
         )
-        .cwd(project_root)
-        .env_remove("CI")
-        .env("EXPO_NO_TELEMETRY", "1")
-        .env("EXPO_OFFLINE", "1")
-        .env("COREPACK_ENABLE_NETWORK", "0")
-        .env("NO_COLOR", "1"),
+    } else {
+        if !std::fs::metadata(project_root.join("node_modules/expo/bin/cli"))
+            .is_ok_and(|meta| meta.is_file())
+        {
+            return Err(refused);
+        }
+        crate::package_manager::app_cli_spec(
+            CmdSpec::new(
+                "expo-ios-build-help",
+                "pnpm",
+                &["exec", "expo", "run:ios", "--help"],
+                15,
+            ),
+            manager,
+            project_root,
+        )
+    };
+    let output = runner.run_private(
+        &help
+            .cwd(project_root)
+            .env_remove("CI")
+            .env("EXPO_NO_TELEMETRY", "1")
+            .env("EXPO_OFFLINE", "1")
+            .env("COREPACK_ENABLE_NETWORK", "0")
+            .env("NO_COLOR", "1"),
         &[],
     );
     let option = |flag: &str| {

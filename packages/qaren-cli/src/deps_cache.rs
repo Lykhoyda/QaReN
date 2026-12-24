@@ -526,6 +526,15 @@ pub(crate) fn restore(ctx: &mut Ctx, repository: &Path, enabled: bool) -> Result
             skipped(ctx, &["restore", "stage", "publish"], "disabled");
             return Ok(());
         }
+        // The cache holds pnpm installs only; an npm app installs from its own lockfile every run.
+        let manager = ctx.record.candidate.manager();
+        if manager != crate::package_manager::Manager::Pnpm {
+            note(ctx, "package-manager");
+            ctx.notes
+                .push(("deps_cache_manager".into(), manager.name().into()));
+            skipped(ctx, &["restore", "stage", "publish"], "package-manager");
+            return Ok(());
+        }
         let candidate = &ctx.record.candidate;
         let repo = candidate.repo_root.clone();
         let project = candidate.project_root.clone();

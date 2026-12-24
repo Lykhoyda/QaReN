@@ -909,11 +909,13 @@ fn run_inner(
         // leaves it under the run directory for `git worktree prune`; add durable intent if that bites.
         *unowned_worktree = Some((repo_root.clone(), wt.clone()));
         worktree::add_prepared(runner, &repo_root, &info, &wt)?;
+        refuse_linked_project_path(&wt, &project_rel)?;
         project_root = if project_rel == "." {
-            wt
+            wt.clone()
         } else {
             wt.join(&project_rel)
         };
+        candidate::check_head_manager_inputs(runner, &wt, &project_root, &info.head_ref_oid)?;
         if req.platform == Platform::Ios {
             if let Some(workspace) = config.ios.as_ref().and_then(|ios| ios.build.as_ref()) {
                 ios::validate_workspace(&project_root, workspace)?;
@@ -953,7 +955,20 @@ fn run_inner(
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
     let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
-    let cand = candidate::resolve_for_app(runner, &scenario, &project_root, Some(&app_root))?;
+    let cand = candidate::resolve_with(
+        runner,
+        &scenario,
+        &project_root,
+        candidate::Resolve {
+            app_root: Some(&app_root),
+            declared: config
+                .package_manager
+                .as_deref()
+                .and_then(crate::package_manager::Manager::parse),
+            pinned_head: pr_state.as_ref().map(|pr| pr.info.head_ref_oid.as_str()),
+            provenance_only: req.installed_app,
+        },
+    )?;
     let continuation = match (continued_from, &req.continuation) {
         (Some(source), Some(request)) => Some(crate::continuation::Pending {
             from_run: request.from_run.clone(),
@@ -982,7 +997,11 @@ fn run_inner(
         ensure_running(runner, "prereqs")?;
         None
     } else {
-        prepare::check_prereqs(runner, &scenario, req.android_home.as_deref())?;
+        prepare::check_prereqs(runner, &scenario, req.android_home.as_deref(), cand.manager())?;
+        if cand.manager() != crate::package_manager::Manager::Pnpm {
+            ensure_running(runner, "prereqs")?;
+            None
+        } else {
         let probe = crate::adapters::pnpm::prove_group(
             runner,
             &crate::adapters::pnpm::group_probe_spec(&cand.project_root),
@@ -1005,7 +1024,7 @@ fn run_inner(
                 ));
             }
             crate::adapters::pnpm::GroupOutcome::NoTerminal(reason) => {
-                return Err(crate::adapters::pnpm::no_terminal("prereqs", &reason));
+                return Err(crate::adapters::pnpm::no_terminal("prereqs", crate::package_manager::Manager::Pnpm, &reason));
             }
             crate::adapters::pnpm::GroupOutcome::TimedOut => {
                 let durations: Vec<String> = probe
@@ -1032,6 +1051,7 @@ fn run_inner(
             }
         }
         Some(probe)
+        }
     };
     std::fs::create_dir_all(&req.runs_root).map_err(|e| {
         Failure::new(
@@ -1403,13 +1423,14 @@ fn run_inner(
             }
         }
         if req.platform == Platform::Ios && !req.installed_app {
-            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
+            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref(), &req.lock_root) {
                 return finish_failed(ctx, f);
             }
-            if let Err(f) = ios::require_build(
+            if let Err(f) = ios::require_build_for(
                 ctx.runner,
                 &ctx.record.candidate.project_root,
                 ctx.record.scenario.build.ios_workspace.as_ref(),
+                ctx.record.candidate.manager(),
             ) {
                 return finish_failed(ctx, f);
             }
@@ -1478,7 +1499,7 @@ fn run_inner(
         }
 
         if req.platform == Platform::Android && !req.installed_app {
-            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
+            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref(), &req.lock_root) {
                 return finish_failed(ctx, f);
             }
         }
@@ -4231,11 +4252,12 @@ fn install_run_deps(
     ctx: &mut Ctx,
     config: &CheckConfig,
     pr: Option<&PrState>,
+    lock_root: &Path,
 ) -> Result<(), Failure> {
     if let Some(pr) = pr {
         crate::deps_cache::restore(ctx, &pr.repo_root, config.deps_cache != Some(false))?;
     }
-    prepare::install_deps(ctx)?;
+    prepare::install_deps(ctx, lock_root)?;
     if pr.is_some() {
         crate::deps_cache::stage(ctx)?;
     }
@@ -5219,6 +5241,32 @@ fn select_android(
             }
         }
     }
+}
+
+// The pull request's package files are read at the project path the caller named. A folder on that path the head commits
+// as a link could lead to another app, whose files would then be compared with themselves, so only real folders are
+// followed; this reads the disk alone, so a pnpm app's pull request runs no extra command.
+fn refuse_linked_project_path(worktree: &Path, project_rel: &str) -> Result<(), Failure> {
+    let mut path = worktree.to_path_buf();
+    for part in Path::new(project_rel).components() {
+        let std::path::Component::Normal(name) = part else {
+            continue;
+        };
+        path.push(name);
+        let real_folder = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+        if !real_folder {
+            return Err(Failure::new(
+                "pr",
+                FailureCode::CandidateUnavailable,
+                format!(
+                    "{} in the pull request worktree is not a folder the head commits, such as a link to another folder",
+                    path.strip_prefix(worktree).unwrap_or(&path).display()
+                ),
+                "check the pull request's app path: every folder on it must be a real folder in the head commit",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn locate_worktree(

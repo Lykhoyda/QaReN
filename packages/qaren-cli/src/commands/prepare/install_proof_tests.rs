@@ -162,6 +162,7 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
             git_dirty: false,
             lockfile_sha256: None,
             worktree_fingerprint: None,
+            package_manager: None,
         },
         phase: Phase::Building,
         substage: None,
@@ -382,8 +383,16 @@ fn a_held_prepare_without_a_private_terminal_keeps_the_step_that_helps() {
     let mut fx = fixture("terminal", Custody::Borrowed { authorised: false }, None);
     fx.runner.inner.no_terminal = Some("No space left on device".into());
     fx.expect("pnpm install", CmdOutput::success(""));
+    // The checkout's install lock is named by the app folder and held under this process's identity.
+    std::fs::create_dir_all(fx.root.join("app")).unwrap();
+    fx.record.prepare = Some(crate::runrecord::PidIdentity {
+        pid: 999,
+        started_at: "start".into(),
+        command: crate::redact::OutputText::from_output("qaren"),
+    });
+    let lock_root = fx.root.join("locks");
     let mut ctx = fx.ctx("prepare");
-    let failure = install_deps(&mut ctx).unwrap_err();
+    let failure = install_deps(&mut ctx, &lock_root).unwrap_err();
     let receipt = ctx.fail(failure);
     assert_eq!(receipt.result, ReceiptResult::Refused);
     let next = receipt.next_action;

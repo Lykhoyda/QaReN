@@ -108,6 +108,9 @@ pub struct SourceFingerprint {
     pub lockfile_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_fingerprint: Option<String>,
+    // The manager whose lockfile was hashed; absent for pnpm, so a pnpm source compares as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_manager: Option<crate::package_manager::Manager>,
 }
 
 impl SourceFingerprint {
@@ -119,6 +122,7 @@ impl SourceFingerprint {
                 .worktree_fingerprint
                 .as_ref()
                 .map(|fingerprint| fingerprint.digest().to_string()),
+            package_manager: candidate.package_manager,
         }
     }
 }
@@ -707,6 +711,7 @@ mod tests {
             git_sha: "abc".into(),
             lockfile_sha256: Some("lock".into()),
             worktree_fingerprint: Some("tree".into()),
+            package_manager: None,
         }
     }
 
@@ -800,6 +805,24 @@ mod tests {
             (
                 "working tree",
                 Box::new(|n, _| n.source.worktree_fingerprint = Some("edited".into())),
+                Decision::Unproven(Reason::SourceChanged),
+            ),
+            (
+                "package manager",
+                // The same commit, lockfile digest and tree, now installed with npm.
+                Box::new(|n, _| {
+                    n.source = SourceFingerprint::of(&crate::candidate::Candidate {
+                        repo_root: "/repo".into(),
+                        project_root: "/repo/app".into(),
+                        app_root: None,
+                        app_id: "com.example.app".into(),
+                        git_sha: "abc".into(),
+                        git_dirty: false,
+                        lockfile_sha256: Some("lock".into()),
+                        worktree_fingerprint: serde_json::from_value("tree".into()).unwrap(),
+                        package_manager: Some(crate::package_manager::Manager::Npm),
+                    })
+                }),
                 Decision::Unproven(Reason::SourceChanged),
             ),
             (

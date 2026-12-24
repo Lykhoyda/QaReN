@@ -7,8 +7,8 @@ description: Install qaren and the QaReN plugin, run /qaren:setup and reach a fi
 
 - An Apple silicon Mac with Xcode.
 - Node 24 or newer, with Corepack.
-- `pnpm` on `PATH`; with Corepack, `corepack enable pnpm` provides it; see [launcher compatibility](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#doctor) for Corepack and bootstrap shims.
-- An Expo app that uses `expo-dev-client` and pnpm, with a `pnpm-lock.yaml`.
+- The app's package manager, pnpm or npm, on `PATH`. npm comes with Node; with Corepack, `corepack enable pnpm` provides pnpm; see [package managers](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#package-managers) and, for pnpm, [launcher compatibility](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#doctor).
+- An Expo app that uses `expo-dev-client`, with its own `pnpm-lock.yaml` or `package-lock.json`.
 
 This guide's setup prepares an iOS simulator on Apple silicon. A check also runs on a
 booted Android emulator or one USB-connected Android phone. For Android, follow the
@@ -112,12 +112,16 @@ writes outside your app.
    [installation contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#plugin-runtime-installation)
    for verification, PATH linking and the source fallback.
 2. **App.** It checks that `package.json` lists `expo` and `expo-dev-client` and that
-   `pnpm-lock.yaml` exists. It asks before running `pnpm install`. Setup reads
+   the app has its own `pnpm-lock.yaml` or `package-lock.json`. For a pnpm app it asks before
+   running `pnpm install --frozen-lockfile`, which refuses to change the lockfile. For an npm app
+   it installs nothing itself: the first run in step 6 installs with `npm ci`, after checking that
+   `registryAuthEnv` lists each variable the app's `.npmrc` reads registry auth from. Setup reads
    `app.config.json` first, falling back to `app.json` only if the first file is absent.
    It uses the `expo` object if present, or the root object otherwise. A dynamic config
-   can override those values. Setup runs `pnpm exec expo config` only after you confirm
-   you trust the project. Otherwise you can supply the iOS bundle identifier and
-   registered scheme yourself.
+   can override those values. Setup runs `expo config` (pnpm through `pnpm exec`, npm through the app's
+   installed `node_modules/expo/bin/cli`) only after you confirm
+   you trust the project. Otherwise, or while an npm app has no installed Expo CLI yet, you can
+   supply the iOS bundle identifier and registered scheme yourself.
 3. **Config.** Setup writes the bundle identifier and one selected scheme to `.qaren/config.yaml`:
 
    ```yaml

@@ -296,6 +296,7 @@ pub fn base_record(
             git_dirty: false,
             lockfile_sha256: Some("c".repeat(64)),
             worktree_fingerprint: Some(qaren::candidate::worktree_fingerprint(repo_root, "").unwrap()),
+            package_manager: None,
         },
         phase,
         substage: None,
@@ -695,6 +696,17 @@ pub struct IosBuildRunner {
     pub container_is_installed_app: bool,
     // Called before each run command, e.g. to inspect the durable record at the moment of an effect.
     pub observe: Option<Box<dyn FnMut(&qaren::exec::CmdSpec) + Send>>,
+    // The child with this label really starts, through the production runner and its log helper.
+    pub real_piped: Option<(String, qaren::exec::RealRunner)>,
+    // (label, stand-in argv): a gated command with this label really starts the stand-in through the production
+    // start gate; once it has started, every ps read runs for real so cleanup sees the real group.
+    pub real_gated: Option<(String, Vec<String>)>,
+    // The process group the gated stand-in ran in.
+    pub gated_group: Option<i32>,
+    // After the gated stand-in started, the process-group inventory cannot be read.
+    pub gated_inventory_fails: bool,
+    // A private command with this label runs for real, such as npm reading its own configuration.
+    pub real_private: Option<String>,
     // How the owned simulator answers lane reads; an answered write always succeeds.
     pub lane: Lane,
     // The lane settings a write reached, as indexes into lane_defaults(); a write that hit its limit reached none.
@@ -708,6 +720,132 @@ pub struct IosBuildRunner {
     pub cancel_once_exists: Option<PathBuf>,
     // The build lock the last native build ran under, checked again when Metro starts.
     build_lock_dir: Option<PathBuf>,
+    // The disposable home every real manager child of this runner reads its settings from.
+    manager_home: Option<TempRepo>,
+}
+
+impl IosBuildRunner {
+    fn isolated(&mut self, spec: &qaren::exec::CmdSpec) -> qaren::exec::CmdSpec {
+        let home = self.manager_home.get_or_insert_with(|| temp_dir("qaren-manager-home"));
+        isolated_manager(spec, home)
+    }
+}
+
+// A real npm or Corepack child in a test reads no setting of the person running the tests and reaches no
+// network: every inherited npm and Corepack variable is removed, its home, user and global settings and cache
+// are inside `home`, which starts empty, and npm works offline without audit or funding requests while Corepack may
+// neither download nor pin a release. Test apps install only local packages. A control the spec sets itself keeps
+// its value, and the app's own settings files still count, as they do for a user.
+pub fn isolated_manager(spec: &qaren::exec::CmdSpec, home: &Path) -> qaren::exec::CmdSpec {
+    let path = |name: &str| home.join(name).to_string_lossy().into_owned();
+    let mut spec = spec
+        .clone()
+        .env("HOME", &home.to_string_lossy())
+        .env("XDG_CONFIG_HOME", &path(".config"))
+        .env("npm_config_userconfig", &path(".npmrc"))
+        .env("npm_config_globalconfig", &path("global-npmrc"))
+        .env("npm_config_cache", &path("npm-cache"));
+    for (name, value) in [
+        ("npm_config_update_notifier", "false"),
+        ("npm_config_offline", "true"),
+        ("npm_config_audit", "false"),
+        ("npm_config_fund", "false"),
+        ("COREPACK_ENABLE_NETWORK", "0"),
+        ("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0"),
+        ("COREPACK_ENABLE_AUTO_PIN", "0"),
+    ] {
+        if !spec.env.iter().any(|(key, _)| key == name) {
+            spec = spec.env(name, value);
+        }
+    }
+    // A removal applies after every value the spec sets, so only inherited names the spec does not set are removed.
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy().into_owned();
+        if tester_setting(&name) && !spec.env.iter().any(|(key, _)| *key == name) {
+            spec = spec.env_remove(&name);
+        }
+    }
+    spec
+}
+
+// A variable of the person running the tests that a manager child or Node would read: npm and Corepack
+// settings, and the proxy and Node settings through which Node 24 would send a loopback request to another server,
+// in any case.
+pub fn tester_setting(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["npm_config_", "corepack_"].iter().any(|prefix| lower.starts_with(prefix))
+        || ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "node_use_env_proxy", "node_options"].contains(&lower.as_str())
+}
+
+// The platform of the Node.js on PATH, as npm's own process reads it, with none of the tester's settings.
+pub fn node_platform() -> String {
+    let home = temp_dir("qaren-node-platform-home");
+    let probe = qaren::exec::CmdSpec::new("node-platform", "node", &["-p", "process.platform + ' ' + process.arch"], 30);
+    let output = qaren::exec::Runner::run(&mut qaren::exec::RealRunner::new(), &isolated_manager(&probe, &home));
+    assert!(output.ok(), "{}", output.summary());
+    output.stdout
+}
+
+// Runs one test of the current test binary again in a process that inherits the settings a tester's machine could hold
+// for npm and Corepack: a home and user settings that turn npm's install modes and scripts around and name an
+// unreachable registry and another cache, the same as variables in two spellings, Corepack's network turned on, a proxy
+// Node is told to use, and a file Node is told to load first. A test whose results stay the same, which never touches
+// that cache, sends nothing to that proxy and never loads that file, reads none of them. The test must run, not skip.
+pub fn rerun_with_inherited_manager_settings(test: &str) {
+    let home = temp_dir("qaren-inherited-manager-home");
+    let cache = home.join("inherited-npm-cache");
+    let rc = "registry=http://127.0.0.1:9/\noffline=false\nignore-scripts=true\ndry-run=true\npackage-lock-only=true\n";
+    std::fs::write(home.join(".npmrc"), rc).unwrap();
+    std::fs::write(home.join("inherited-npmrc"), rc).unwrap();
+    std::fs::write(home.join("inherited-global-npmrc"), rc).unwrap();
+    // A proxy that would receive any request a child sends through the tester's proxy settings. No loopback address
+    // is excluded from it, and Node is told to use it.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let proxy_address = format!("http://{}", proxy.local_addr().unwrap());
+    let preload = home.join("inherited-preload.cjs");
+    let preloaded = home.join("inherited-preload-ran");
+    std::fs::write(&preload, format!("require('fs').appendFileSync({preloaded:?}, process.argv.join(' ') + '\\n');\n")).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("HOME", &*home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("npm_config_userconfig", home.join("inherited-npmrc"))
+        .env("npm_config_globalconfig", home.join("inherited-global-npmrc"))
+        .env("npm_config_cache", &cache)
+        .env("npm_config_registry", "http://127.0.0.1:9/")
+        .env("npm_config_offline", "false")
+        .env("npm_config_ignore_scripts", "true")
+        .env("NPM_CONFIG_DRY_RUN", "true")
+        .env("npm_config_package_lock_only", "true")
+        .env("COREPACK_ENABLE_NETWORK", "1")
+        .env("COREPACK_ENABLE_AUTO_PIN", "1")
+        .env("HTTP_PROXY", &proxy_address)
+        .env("https_proxy", &proxy_address)
+        .env("ALL_PROXY", &proxy_address)
+        .env("NO_PROXY", "")
+        .env("NODE_USE_ENV_PROXY", "1")
+        .env("NODE_OPTIONS", format!("--require={preload:?}"))
+        .output()
+        .unwrap();
+    let mut proxied = 0;
+    loop {
+        match proxy.accept() {
+            Ok(_) => proxied += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("the stand-in proxy failed to accept: {error}"),
+        }
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    // A test that skips because its npm did not answer proves nothing about the settings that npm read.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("skipping:"), "{test} skipped: {stderr}");
+    assert!(!cache.exists(), "a manager child used the inherited cache");
+    assert_eq!(proxied, 0, "{test} sent a request through the inherited proxy");
+    let loaded = std::fs::read_to_string(&preloaded).unwrap_or_default();
+    assert!(loaded.is_empty(), "{test} started a Node that loaded the inherited file: {loaded}");
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -908,6 +1046,12 @@ impl qaren::exec::Runner for IosBuildRunner {
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
+    fn env_var_os(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.inner.env_var_os(name)
+    }
+    fn env_names(&self) -> Vec<String> {
+        self.inner.env_names()
+    }
     fn adb_server_absent(&self, port: u16) -> bool {
         self.inner.adb_server_absent(port)
     }
@@ -929,6 +1073,13 @@ impl qaren::exec::Runner for IosBuildRunner {
     fn execute(&mut self, spec: &qaren::exec::CmdSpec, interruptible: bool) -> CmdOutput {
         if let Some(observe) = self.observe.as_mut() {
             observe(spec);
+        }
+        if self.gated_group.is_some() && spec.program == "ps" {
+            self.inner.calls.push(spec.clone());
+            if self.gated_inventory_fails && spec.label == "ps-groups" {
+                return CmdOutput::failed(1, "ps: operation not permitted");
+            }
+            return qaren::exec::RealRunner::new().execute(spec, interruptible);
         }
         if self
             .timeouts
@@ -1014,6 +1165,11 @@ impl qaren::exec::Runner for IosBuildRunner {
         input: &[u8],
         interruptible: bool,
     ) -> qaren::exec::PrivateOutput {
+        if self.real_private.as_deref() == Some(spec.label.as_str()) {
+            self.inner.calls.push(spec.clone());
+            let isolated = self.isolated(spec);
+            return qaren::exec::RealRunner::new().execute_private(&isolated, input, interruptible);
+        }
         // Answered from the bundle the build wrote, so a check that reads the wrong one picks the wrong one.
         if spec.label == "ios-built-app-info" {
             let info = std::fs::read_to_string(spec.args.last().unwrap()).unwrap();
@@ -1070,6 +1226,27 @@ impl qaren::exec::Runner for IosBuildRunner {
         }
         self.inner.spawn_group_unchecked(spec, log)
     }
+    fn run_gated(
+        &mut self,
+        spec: &qaren::exec::CmdSpec,
+        opened: &mut dyn FnMut(i32, Option<qaren::runrecord::PidIdentity>) -> bool,
+    ) -> (CmdOutput, Option<i32>) {
+        let Some((label, argv)) = self.real_gated.clone().filter(|(label, _)| *label == spec.label) else {
+            return (self.run(spec), None);
+        };
+        if let Some(observe) = self.observe.as_mut() {
+            observe(spec);
+        }
+        self.inner.calls.push(spec.clone());
+        let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+        let mut standin = qaren::exec::CmdSpec::new(&label, &argv[0], &args, spec.timeout_seconds);
+        standin.cwd = spec.cwd.clone();
+        let gated = &mut self.gated_group;
+        qaren::exec::RealRunner::new().run_gated(&standin, &mut |pid, identity| {
+            *gated = Some(pid);
+            opened(pid, identity)
+        })
+    }
     fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
         let run_dir = self.inner.spawned_logs.last().unwrap().ancestors().nth(2);
         let record: RunRecord =
@@ -1092,6 +1269,11 @@ impl qaren::exec::Runner for IosBuildRunner {
     ) -> std::io::Result<qaren::exec::PipedChild> {
         if let Some(observe) = self.observe.as_mut() {
             observe(spec);
+        }
+        if self.real_piped.as_ref().is_some_and(|(label, _)| *label == spec.label) {
+            self.inner.calls.push(spec.clone());
+            let isolated = self.isolated(spec);
+            return self.real_piped.as_mut().unwrap().1.spawn_piped_unchecked(&isolated, log);
         }
         if let Some(fault) = self
             .build_spawn_fault
@@ -1170,6 +1352,10 @@ impl qaren::exec::Runner for IosBuildRunner {
         Ok(child)
     }
     fn sleep(&mut self, duration: std::time::Duration) {
+        // The scripted clock moves at once; a real child needs real time to reach its exit between polls.
+        if self.real_piped.is_some() {
+            std::thread::sleep(duration.min(std::time::Duration::from_millis(20)));
+        }
         self.inner.sleep(duration);
     }
     fn log_lines(&mut self, log: &std::path::Path) -> Option<u64> {

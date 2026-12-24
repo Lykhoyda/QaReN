@@ -6237,3 +6237,107 @@ fn cleanup_never_releases_the_pool_creation_lock_of_a_live_creator() {
         );
     }
 }
+
+// Two runs in different QaReN homes can share a run id. Cleaning the one whose claim lost never releases the lock
+// the other holds, because each claim's holder carries its own random part.
+#[test]
+fn cleanup_of_a_run_never_releases_an_install_lock_another_run_with_the_same_id_holds() {
+    use qaren::runrecord::BuildLockResource;
+    let repo = common::temp_repo();
+    let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "deps-run", Phase::Failed);
+    let lock_dir = repo.join("locks/deps-install-0123456789abcdef");
+    record.resources.build_lock = Some(BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: "deps-install-deps-run-aaaaaaaaaaaa".into(),
+    });
+    std::fs::create_dir_all(&lock_dir).unwrap();
+    let winner = qaren::buildplan::LockHolder {
+        holder: "deps-install-deps-run-bbbbbbbbbbbb".into(),
+        run_id: "deps-run".into(),
+        identity: None,
+        at: "now".into(),
+        home: None,
+        qaren_home: Some(repo.join("other-home")),
+        group: None,
+    };
+    qaren::buildplan::save_json(&lock_dir.join("holder.json"), &winner).unwrap();
+    record.save(&repo).unwrap();
+
+    let mut mock = MockRunner::new();
+    mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+    let receipt = cleanup(&mut mock, &repo, "deps-run");
+    assert!(lock_dir.is_dir(), "{:?}", receipt.cleanup);
+    assert_eq!(qaren::buildplan::read_holder(&lock_dir).unwrap().holder, winner.holder);
+    assert_eq!(mock.remaining(), 0);
+}
+
+// An npm install's lock is the run's build lock while the install runs. Cleanup leaves the run alone while
+// its qaren process is alive, keeps the lock while the installer group is not proven gone, and releases it once it is.
+#[test]
+fn an_interrupted_dependency_install_keeps_its_install_lock_until_the_installer_group_is_gone() {
+    use qaren::runrecord::BuildLockResource;
+    let repo = common::temp_repo();
+    let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "deps-run", Phase::Created);
+    record.resources.begin_build().unwrap();
+    record
+        .resources
+        .record_build_spawned(5000, Some(common::identity(5000, LSTART)))
+        .unwrap();
+    let lock_dir = repo.join("locks/deps-install-0123456789abcdef");
+    let holder = "deps-install-deps-run-0123456789ab";
+    record.resources.build_lock = Some(BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: holder.into(),
+    });
+    std::fs::create_dir_all(&lock_dir).unwrap();
+    qaren::buildplan::save_json(
+        &lock_dir.join("holder.json"),
+        &qaren::buildplan::LockHolder {
+            holder: holder.into(),
+            run_id: "deps-run".into(),
+            identity: None,
+            at: "now".into(),
+            home: None,
+            qaren_home: None,
+            group: Some(5000),
+        },
+    )
+    .unwrap();
+    record.save(&repo).unwrap();
+    let saved = std::fs::read(RunRecord::path(&repo, "deps-run")).unwrap();
+
+    let mut live = MockRunner::new();
+    live.expect_run("ps -p 999 -o lstart=", CmdOutput::success("Wed Aug 12 15:00:00 2026"));
+    live.expect_run("ps -p 999 -o stat=", CmdOutput::success("S"));
+    let receipt = cleanup(&mut live, &repo, "deps-run");
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(
+        receipt.cleanup["build_lock"],
+        "refused: the run's qaren process is alive or unproven gone"
+    );
+    assert!(!live.calls.iter().any(|c| c.program == "kill" || c.rendered().contains("ps -A")));
+    assert_eq!(std::fs::read(RunRecord::path(&repo, "deps-run")).unwrap(), saved);
+    assert!(lock_dir.exists());
+    assert_eq!(live.remaining(), 0);
+
+    let mut mock = MockRunner::new();
+    mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+    mock.expect_run("ps -A", CmdOutput::failed(1, "denied"));
+    let receipt = cleanup(&mut mock, &repo, "deps-run");
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    assert_eq!(
+        receipt.cleanup["build_lock"],
+        "unresolved: build process cleanup is unproven; build lock retained"
+    );
+    assert!(lock_dir.exists());
+    assert_eq!(mock.remaining(), 0);
+
+    let mut recovery = MockRunner::new();
+    recovery.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+    recovery.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let receipt = cleanup(&mut recovery, &repo, "deps-run");
+    assert_eq!(receipt.result, ReceiptResult::Cleaned, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.cleanup["build_lock"], "removed");
+    assert!(!lock_dir.exists());
+    assert_eq!(recovery.remaining(), 0);
+}

@@ -5,6 +5,7 @@ use crate::buildplan::{
 };
 use crate::cancel::ensure_running;
 use crate::candidate;
+use crate::package_manager::Manager;
 use crate::events::StageState;
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode, LimitEnd, LimitFacts, RecoveryReason};
@@ -181,7 +182,11 @@ impl<'a> Ctx<'a> {
                     | FailureCode::LaneNotWarm
             ) || matches!(
                 failure.subreason.as_deref(),
-                Some(android::DEVICE_GONE | android::METRO_PORT_HELD)
+                Some(
+                    android::DEVICE_GONE
+                        | android::METRO_PORT_HELD
+                        | crate::adapters::pnpm::TERMINAL_LOST
+                )
             ) {
                 format!("{cleanup}; then {}", failure.next_action)
             } else {
@@ -426,6 +431,7 @@ fn prepare_validated(
     // The refusal must come before any network-capable install: an
     // unprewarmed run under require-prewarm may not even try.
     if scenario.deps.policy == DepsPolicy::RequirePrewarm {
+        crate::commands::prewarm::require_pnpm(&cand)?;
         let prewarm = buildplan::load_prewarm(&repo_root);
         let valid = prewarm.as_ref().is_some_and(|p| {
             Some(&p.lockfile_sha256) == cand.lockfile_sha256.as_ref()
@@ -451,7 +457,7 @@ fn prepare_validated(
         }
     }
 
-    check_prereqs(runner, &scenario, args.android_home.as_deref())?;
+    check_prereqs(runner, &scenario, args.android_home.as_deref(), cand.manager())?;
     if scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli {
         check_cache_root(&args.native_cache_root)?;
     }
@@ -483,10 +489,11 @@ fn prepare_validated(
     let pool_cap = scenario.ios.as_ref().map(pool::default_cap).unwrap_or(1);
     if args.dry_run && scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli
     {
-        ios::require_build(
+        ios::require_build_for(
             runner,
             &cand.project_root,
             scenario.build.ios_workspace.as_ref(),
+            cand.manager(),
         )?;
     }
     // A borrowed run checks its Metro port under the lease, after a dead holder's own cleanup.
@@ -809,14 +816,15 @@ fn prepare_validated(
         }
     }
 
-    if let Err(f) = install_deps(&mut ctx) {
+    if let Err(f) = install_deps(&mut ctx, &args.lock_root) {
         return Ok(ctx.fail(f));
     }
     if scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli {
-        if let Err(f) = ios::require_build(
+        if let Err(f) = ios::require_build_for(
             ctx.runner,
             &ctx.record.candidate.project_root,
             scenario.build.ios_workspace.as_ref(),
+            ctx.record.candidate.manager(),
         ) {
             return Ok(ctx.fail(f));
         }
@@ -956,7 +964,13 @@ fn prepare_handoff(mut ctx: Ctx, args: &PrepareArgs, t: u64) -> Receipt {
     let platform = platform_dir(ctx.record.scenario.platform);
     let repo_root = ctx.record.candidate.repo_root.clone();
     let project_root = ctx.record.candidate.project_root.clone();
-    let fp = match fingerprint::compute(ctx.runner, &repo_root, &project_root, platform) {
+    let fp = match fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    ) {
         Ok(fp) => fp,
         Err(f) => return ctx.fail(f),
     };
@@ -1099,8 +1113,28 @@ fn prepare_handoff(mut ctx: Ctx, args: &PrepareArgs, t: u64) -> Receipt {
     finish_receipt(ctx, ReceiptResult::Ready, None)
 }
 
-pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
+pub(crate) fn install_deps(ctx: &mut Ctx, lock_root: &Path) -> Result<(), Failure> {
     ensure_running(ctx.runner, "deps")?;
+    // Every manager holds the checkout's install lock only while it installs, so no two runs write one node_modules
+    // at once; pnpm's released lock leaves its records and commands as they were. A run that cannot hold the lock
+    // installs nothing.
+    claim_install_lock(ctx, lock_root)?;
+    let installed = match ctx.record.candidate.manager() {
+        Manager::Pnpm => install_pnpm_deps_locked(ctx),
+        Manager::Npm => install_npm_deps_locked(ctx),
+    };
+    let released = release_install_lock(ctx);
+    match (installed, released) {
+        (Err(failure), _) => Err(failure),
+        (Ok(()), Err(failure)) => Err(failure),
+        (Ok(()), Ok(())) => {
+            ctx.record.phase = Phase::DepsInstalled;
+            ctx.save()
+        }
+    }
+}
+
+fn install_pnpm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
     let offline = ctx.record.scenario.deps.policy == DepsPolicy::RequirePrewarm;
     let mut deps_args = vec!["install", "--frozen-lockfile"];
     if offline {
@@ -1109,16 +1143,15 @@ pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
         deps_args.push("--offline");
     }
     let started = ctx.runner.now_epoch_ms();
-    let deps = ctx.runner.run(
-        &CmdSpec::new(
-            "pnpm-install",
-            "pnpm",
-            &deps_args,
-            ctx.record.scenario.deadlines.install_deps_seconds,
-        )
-        .cwd(&ctx.record.candidate.project_root.clone())
-        .registry_auth_env(&ctx.record.scenario.deps.registry_auth_env),
-    );
+    let spec = CmdSpec::new(
+        "pnpm-install",
+        "pnpm",
+        &deps_args,
+        ctx.record.scenario.deadlines.install_deps_seconds,
+    )
+    .cwd(&ctx.record.candidate.project_root.clone())
+    .registry_auth_env(&ctx.record.scenario.deps.registry_auth_env);
+    let deps = run_recorded_install(ctx, &spec)?;
     if ctx.verb == "pr" {
         crate::deps_cache::timed(ctx, "install", started, deps.ok());
     }
@@ -1140,17 +1173,522 @@ pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
             },
         ));
     }
-    ctx.record.phase = Phase::DepsInstalled;
-    ctx.save()
+    Ok(())
 }
 
+// pnpm starts only once its group is recorded on the run and on the checkout's install lock, so a run stopped by force
+// leaves the lock held until cleanup proves that group gone; the lock is released here only once it is gone.
+fn run_recorded_install(ctx: &mut Ctx, spec: &CmdSpec) -> Result<crate::exec::CmdOutput, Failure> {
+    let Ctx {
+        runner,
+        record,
+        runs_root,
+        ..
+    } = &mut *ctx;
+    let mut unrecorded = None;
+    let (output, _) = runner.run_gated(spec, &mut |pid, identity| {
+        let mut next = record.clone();
+        let step = next
+            .resources
+            .begin_build()
+            .and_then(|()| next.resources.record_build_spawned(pid, identity))
+            .and_then(|()| next.save(runs_root))
+            .map_err(|failure| failure.detail.to_string());
+        if let Err(why) = step {
+            unrecorded = Some(why);
+            return false;
+        }
+        *record = next;
+        let lock = record.resources.build_lock.clone().expect("pnpm installs under its claim");
+        match buildplan::record_holder_group(&lock.lock_dir, &lock.holder, &record.run_id, pid) {
+            Ok(()) => true,
+            Err(why) => {
+                unrecorded = Some(why);
+                false
+            }
+        }
+    });
+    if ctx.record.resources.build_process().is_some() {
+        let outcome = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root)
+            .expect("install recorded");
+        if !outcome.clean() {
+            ctx.notes
+                .push((spec.label.clone(), format!("group={}", outcome.render())));
+        }
+    }
+    if let Some(why) = unrecorded {
+        return Err(deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("pnpm was stopped before it started: its process group could not be recorded ({why})"),
+            &format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id),
+        ));
+    }
+    Ok(output)
+}
+
+// npm's settings decide whether package scripts, such as a patch step, ran and which optional packages apply. npm
+// reads them from every configuration an install would use, so when that read fails npm cannot set up an install
+// here, and no `npm ci` starts. The output is never shown: it can hold registry settings.
+fn read_npm_settings(ctx: &mut Ctx, project_root: &Path) -> Result<crate::package_manager::NpmSettings, Failure> {
+    let unreadable = |why: String| {
+        deps_refusal(
+            FailureCode::DepsInstallFailed,
+            format!("npm could not read its settings for this app ({why}), so npm ci was not started"),
+            "run `npm config get ignore-scripts os cpu dry-run package-lock-only` in the app folder, fix what it reports, then run the same command again",
+        )
+    };
+    let spec = crate::package_manager::npm_settings_spec(project_root)
+        .registry_auth_env(&ctx.record.scenario.deps.registry_auth_env);
+    let config = ctx.runner.run_private(&spec, &[]);
+    if config.timed_out() {
+        return Err(unreadable("it did not answer in time".into()));
+    }
+    if config.exit_code() != Some(0) {
+        return Err(unreadable(format!("exit {}", config.exit_code().map_or("unknown".into(), |c| c.to_string()))));
+    }
+    let config = config.stdout().to_string();
+    let platform = if crate::package_manager::NpmSettings::needs_platform(&config) {
+        let output = ctx.runner.run(&crate::package_manager::npm_platform_spec(project_root));
+        if !output.ok() {
+            return Err(unreadable("the platform of the Node.js that runs npm could not be read".into()));
+        }
+        Some(output.stdout)
+    } else {
+        None
+    };
+    let settings = crate::package_manager::NpmSettings::parse(&config, platform.as_deref()).ok_or_else(|| {
+        unreadable("its ignore-scripts, os, cpu, dry-run or package-lock-only answer was not true, false or a platform".into())
+    })?;
+    // Validation refused these modes before the run was recorded; one turned on since then fails the install with a
+    // code every QaReN that reads this run knows.
+    if let Some(key) = settings.skips_install {
+        return Err(deps_refusal(
+            FailureCode::DepsInstallFailed,
+            format!("npm's {key} setting is on for this app, so npm ci would exit without installing its packages; npm ci was not started"),
+            &format!("turn {key} off in the app's .npmrc, your user or global npmrc, or npm_config_{} in the environment, then run the same command again", key.replace('-', "_")),
+        ));
+    }
+    Ok(settings)
+}
+
+fn deps_refusal(code: FailureCode, detail: String, next: &str) -> Failure {
+    Failure::new("deps", code, detail, next)
+}
+
+// One lock per app checkout under the host lock root, which every QaReN home on this host shares. The checkout is
+// named by its canonical path, so two spellings of one folder share a lock and two checkouts never wait on each other.
+pub fn install_lock_name(project_root: &Path) -> Result<String, String> {
+    let canonical = std::fs::canonicalize(project_root)
+        .map_err(|e| format!("cannot resolve {}: {}", project_root.display(), e.kind()))?;
+    Ok(format!(
+        "deps-install-{}",
+        &candidate::sha256_hex(canonical.as_os_str().as_encoded_bytes())[..16]
+    ))
+}
+
+// The claim is recorded as the run's build lock before it is made, so every cleanup that knows build locks, released
+// ones included, frees it only once the installer group is proven gone; the native build claims its own lock after
+// this one is released. The holder carries a fresh token: two homes can start runs with the same id in one second,
+// and release compares only holder and run id. An earlier holder is adopted only when its run is gone and its
+// recorded installer group is proven gone; a live holder is contention, anything else is unproven ownership.
+fn claim_install_lock(ctx: &mut Ctx, lock_root: &Path) -> Result<(), Failure> {
+    let project_root = ctx.record.candidate.project_root.clone();
+    let unproven = |detail: String, next: String| {
+        Failure::new("deps", FailureCode::OwnershipUnproven, detail, next)
+    };
+    let name = install_lock_name(&project_root).map_err(|detail| {
+        unproven(detail, "make the app folder readable, then run the same command again".into())
+    })?;
+    let lock_dir = buildplan::lock_dir(lock_root, &name);
+    if ctx.record.resources.build_lock.is_some() {
+        return Err(unproven(
+            "this run already holds a build lock before its dependency install".into(),
+            format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id),
+        ));
+    }
+    let mut holder = lock_holder_for(ctx);
+    // Without this process's identity no later run or cleanup can prove the claim abandoned, so nothing is claimed.
+    if holder.identity.is_none() {
+        return Err(unproven(
+            "this run's process identity could not be observed, so it cannot hold the dependency install lock".into(),
+            "ensure ps can read this process's start time, then run the same command again".into(),
+        ));
+    }
+    let seed = format!("{}{:?}{:?}", ctx.record.run_id, holder.qaren_home, holder.home);
+    holder.holder = format!(
+        "deps-install-{}-{}",
+        ctx.record.run_id,
+        &crate::lease::fresh_token(&seed)[..12]
+    );
+    ctx.record.resources.build_lock = Some(BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: holder.holder.clone(),
+    });
+    ctx.save()?;
+    if let Some(note) = claim_checkout_install_lock(ctx.runner, lock_root, &name, &holder, &project_root)? {
+        ctx.notes.push(("deps_install_lock".into(), note));
+    }
+    Ok(())
+}
+
+// The claim's outcome as every install writer reads it: Ok carries a note naming a released orphan.
+fn claim_checkout_install_lock(
+    runner: &mut dyn Runner,
+    lock_root: &Path,
+    name: &str,
+    holder: &LockHolder,
+    project_root: &Path,
+) -> Result<Option<String>, Failure> {
+    let unproven = |detail: String, next: String| {
+        Failure::new("deps", FailureCode::OwnershipUnproven, detail, next)
+    };
+    let lock_dir = buildplan::lock_dir(lock_root, name);
+    match crate::lease::claim_reclaiming_build_orphan(runner, lock_root, name, holder, None) {
+        (LockOutcome::Claimed { .. }, orphan) => {
+            Ok(orphan.map(|run_id| crate::lease::orphan_note(&lock_dir, &run_id)))
+        }
+        (
+            LockOutcome::Contended {
+                holder: existing,
+                liveness: Some(crate::runrecord::PidLiveness::AliveMatching),
+                ..
+            },
+            _,
+        ) => Err(deps_refusal(
+            FailureCode::BuildContended,
+            format!(
+                "another QaReN run{} is installing the dependencies of {}",
+                existing
+                    .map(|h| format!(" ({})", h.run_id))
+                    .unwrap_or_default(),
+                project_root.display()
+            ),
+            "wait for that run to finish, then run the same command again",
+        )),
+        (LockOutcome::Contended { holder: existing, detail, .. }, _) => Err(unproven(
+            format!(
+                "the dependency install lock for {} is held, and its holder is not proven to be running or stopped: {detail}",
+                project_root.display()
+            ),
+            crate::lease::contended_advice(&lock_dir, existing.as_ref()),
+        )),
+        (LockOutcome::Error(detail), _) => Err(unproven(
+            format!(
+                "the dependency install lock for {} could not be proven: {detail}",
+                project_root.display()
+            ),
+            buildplan::LOCK_ROOT_ADVICE.into(),
+        )),
+    }
+}
+
+// Prewarm keeps no run record, so no cleanup can ever release its claim: its run id names no record. Each pnpm group
+// it starts is recorded on the lock before pnpm runs, and the lock is released only once that group is proven gone;
+// after a forced stop, the next claim of the checkout releases it once this process and that group are proven gone.
+pub(crate) struct PrewarmInstallLock {
+    lock_dir: PathBuf,
+    holder: String,
+    run_id: String,
+    // A group whose end is not proven keeps the lock.
+    retained: Option<String>,
+}
+
+pub(crate) fn claim_prewarm_install_lock(
+    runner: &mut dyn Runner,
+    project_root: &Path,
+    lock_root: &Path,
+) -> Result<(PrewarmInstallLock, Option<String>), Failure> {
+    let unproven = |detail: String, next: &str| {
+        Failure::new("deps", FailureCode::OwnershipUnproven, detail, next)
+    };
+    let name = install_lock_name(project_root)
+        .map_err(|detail| unproven(detail, "make the app folder readable, then re-run prewarm"))?;
+    let pid = std::process::id() as i32;
+    // Without this process's identity no later claim could prove the lock abandoned, so prewarm installs nothing.
+    let Some(identity) = crate::runrecord::capture_pid_identity(runner, pid) else {
+        return Err(unproven(
+            "this prewarm's process identity could not be observed, so it cannot hold the dependency install lock".into(),
+            "ensure ps can read this process's start time, then re-run prewarm",
+        ));
+    };
+    let (home, qaren_home) = crate::lease::holder_homes(runner);
+    let token = crate::lease::fresh_token(&format!("prewarm{pid}{}", identity.started_at));
+    let run_id = format!("prewarm-{}", &token[..12]);
+    let holder = LockHolder {
+        holder: format!("deps-install-{run_id}"),
+        run_id: run_id.clone(),
+        identity: Some(identity),
+        at: timefmt::iso8601_utc(runner.now_epoch_ms()),
+        home,
+        qaren_home,
+        group: None,
+    };
+    let orphan = claim_checkout_install_lock(runner, lock_root, &name, &holder, project_root)?;
+    Ok((
+        PrewarmInstallLock {
+            lock_dir: buildplan::lock_dir(lock_root, &name),
+            holder: holder.holder,
+            run_id,
+            retained: None,
+        },
+        orphan,
+    ))
+}
+
+pub(crate) fn run_prewarm_install(
+    runner: &mut dyn Runner,
+    spec: &CmdSpec,
+    lock: &mut PrewarmInstallLock,
+) -> Result<crate::exec::CmdOutput, Failure> {
+    let mut unrecorded = None;
+    let mut opened = None;
+    let (output, _) = runner.run_gated(spec, &mut |pid, identity| {
+        match buildplan::record_holder_group(&lock.lock_dir, &lock.holder, &lock.run_id, pid) {
+            Ok(()) => {
+                opened = Some((pid, identity));
+                true
+            }
+            Err(why) => {
+                unrecorded = Some(why);
+                false
+            }
+        }
+    });
+    if let Some((pgid, identity)) = opened {
+        let outcome = super::cleanup::cleanup_process_group(runner, identity.as_ref(), pgid, None);
+        if !matches!(outcome, super::cleanup::Outcome::Absent | super::cleanup::Outcome::Removed) {
+            let why = format!("{} group {pgid} is not proven gone: {}", spec.label, outcome.render());
+            lock.retained = Some(why.clone());
+            return Err(deps_refusal(
+                FailureCode::OwnershipUnproven,
+                format!("the dependency install lock was retained: {why}"),
+                &format!(
+                    "once that group has exited, re-run prewarm; the next claim releases {}",
+                    lock.lock_dir.display()
+                ),
+            ));
+        }
+    }
+    if let Some(why) = unrecorded {
+        return Err(deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("pnpm was stopped before it started: its process group could not be recorded ({why})"),
+            "re-run prewarm",
+        ));
+    }
+    Ok(output)
+}
+
+pub(crate) fn release_prewarm_install_lock(lock: &PrewarmInstallLock) -> Result<(), Failure> {
+    if lock.retained.is_some() {
+        return Ok(());
+    }
+    match buildplan::release_lock(&lock.lock_dir, &lock.holder, &lock.run_id) {
+        // As for a run's own claim, a lock another holder took is no longer this prewarm's to release.
+        buildplan::ReleaseOutcome::Removed
+        | buildplan::ReleaseOutcome::Absent
+        | buildplan::ReleaseOutcome::Foreign(_) => Ok(()),
+        buildplan::ReleaseOutcome::Refused(reason)
+        | buildplan::ReleaseOutcome::Unresolved(reason) => Err(deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("the dependency install lock was retained: {reason}"),
+            &format!(
+                "once this prewarm has exited, re-run it; the next claim releases {}",
+                lock.lock_dir.display()
+            ),
+        )),
+    }
+}
+
+// Released only once no installer group is recorded; otherwise the lock and its record stay for qaren cleanup. A
+// process that an install script moved to a group of its own does not keep the lock, as after a native build: QaReN
+// cannot own it, so the receipt's left_running names it and nothing signals it.
+fn release_install_lock(ctx: &mut Ctx) -> Result<(), Failure> {
+    let Some(lock) = ctx.record.resources.build_lock.clone() else {
+        return Ok(());
+    };
+    let retained = |ctx: &Ctx, why: &str| {
+        deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("the dependency install lock was retained: {why}"),
+            &format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id),
+        )
+    };
+    if !ctx.record.resources.can_release_build_ownership() {
+        ctx.notes.push((
+            "deps_install_lock".into(),
+            "retained: the installer group is not proven gone".into(),
+        ));
+        return Err(retained(ctx, "the installer group is not proven gone"));
+    }
+    match buildplan::release_lock(&lock.lock_dir, &lock.holder, &ctx.record.run_id) {
+        buildplan::ReleaseOutcome::Removed
+        | buildplan::ReleaseOutcome::Absent
+        | buildplan::ReleaseOutcome::Foreign(_) => {
+            ctx.record.resources.build_lock = None;
+            ctx.save()
+        }
+        buildplan::ReleaseOutcome::Refused(reason)
+        | buildplan::ReleaseOutcome::Unresolved(reason) => {
+            ctx.notes.push(("deps_install_lock".into(), reason.clone()));
+            Err(retained(ctx, &reason))
+        }
+    }
+}
+
+// `npm ci` replaces node_modules, so it runs only when the installed tree does not already match, and never on a folder
+// this checkout does not own.
+fn install_npm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
+    let project_root = ctx.record.candidate.project_root.clone();
+    let modules = project_root.join("node_modules");
+    match std::fs::symlink_metadata(&modules) {
+        Ok(meta) if !meta.is_dir() => {
+            return Err(deps_refusal(
+                FailureCode::OwnershipUnproven,
+                format!(
+                    "{} is a link or file, not this checkout's own folder, so QaReN will not let npm replace it",
+                    modules.display()
+                ),
+                "replace node_modules with the app's own install, or check a checkout that has its own, then run the same command again",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(deps_refusal(
+                FailureCode::OwnershipUnproven,
+                format!(
+                    "cannot read {} ({}), so QaReN cannot prove what npm would replace",
+                    modules.display(),
+                    error.kind()
+                ),
+                "make node_modules readable, then run the same command again",
+            ));
+        }
+    }
+    let settings = read_npm_settings(ctx, &project_root)?;
+    ensure_running(ctx.runner, "deps")?;
+    match crate::package_manager::npm_inventory(&project_root, &settings) {
+        crate::package_manager::NpmInventory::Matches => {
+            ctx.notes.push((
+                "npm_install".into(),
+                "skipped: node_modules matches package-lock.json and package.json".into(),
+            ));
+            return Ok(());
+        }
+        crate::package_manager::NpmInventory::Stale(why) => {
+            ctx.notes.push((
+                "npm_install".into(),
+                format!("npm ci will replace node_modules: {why}"),
+            ));
+        }
+    }
+    let spec = crate::package_manager::npm_install_spec(
+        &project_root,
+        ctx.record.scenario.deadlines.install_deps_seconds,
+        &ctx.record.scenario.deps.registry_auth_env,
+    );
+    // Taken before the install reads them, so a change made while it runs is not recorded as installed.
+    let inputs = crate::package_manager::npm_inputs_digest(&project_root, &settings);
+    let started = ctx.runner.now_epoch_ms();
+    let mut cleanup_attempted = false;
+    let mut end = CommandEnd::NotStarted;
+    let mut installed =
+        run_finite_build_command(ctx, &spec, BuildWork::Install, &mut cleanup_attempted, &mut end);
+    if installed.is_err() && !cleanup_attempted {
+        let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
+    }
+    if ctx.verb == "pr" {
+        crate::deps_cache::timed(ctx, "install", started, installed.is_ok());
+    }
+    let outcome = match (&installed, end) {
+        (Ok(()), _) => "npm ci replaced node_modules",
+        (Err(_), CommandEnd::OwnExit) => "npm ci failed; node_modules may be partly replaced",
+        (Err(_), CommandEnd::Unfinished) => "npm ci did not finish; node_modules may be partly replaced",
+        (Err(_), CommandEnd::NotStarted) => "npm ci did not start; node_modules is as it was",
+    };
+    ctx.notes.push(("npm_install_outcome".into(), outcome.into()));
+    if let Err(failure) = &mut installed {
+        failure.phase = "deps".into();
+        if !matches!(
+            failure.code,
+            FailureCode::RunCancelled | FailureCode::HostUnderPressure
+        ) {
+            failure.code = FailureCode::DepsInstallFailed;
+            let cleanup = format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id);
+            failure.next_action = crate::redact::OutputText::from_output(&match end {
+                CommandEnd::NotStarted => format!("npm ci did not start; {cleanup}"),
+                CommandEnd::Unfinished => format!("the installer did not finish cleanly; {cleanup}"),
+                CommandEnd::OwnExit if spec.withholds_registry_output() => {
+                    "dependency output was withheld; check the names in registryAuthEnv and the app's registry setup, then re-run".to_string()
+                }
+                CommandEnd::OwnExit => {
+                    "fix the dependency install in the app (the lockfile must match package.json), then re-run".to_string()
+                }
+            });
+        }
+    }
+    installed?;
+    ensure_running(ctx.runner, "deps")?;
+    let lockfile_now = crate::package_manager::lockfile_sha256(&project_root, Manager::Npm)
+        .map_err(|detail| {
+            deps_refusal(
+                FailureCode::CandidateUnavailable,
+                detail,
+                "restore a readable lockfile, then run the same command again",
+            )
+        })?;
+    if lockfile_now != ctx.record.candidate.lockfile_sha256 {
+        return Err(Failure::new(
+            "deps",
+            FailureCode::CandidateDrifted,
+            format!("{} changed during the npm install", Manager::Npm.lockfile()),
+            "restore the committed lockfile, make it match package.json, commit, then run the same command again",
+        ));
+    }
+    // Without the record the next run reinstalls, which costs time but never reuses an unproven tree.
+    let recorded = inputs
+        .and_then(|digest| crate::package_manager::record_npm_inputs(&project_root, &digest));
+    if let Err(why) = recorded {
+        ctx.notes.push((
+            "npm_install_record".into(),
+            format!("not recorded, so the next run reinstalls: {why}"),
+        ));
+    }
+    Ok(())
+}
+
+// A dry run plans the app's own install and launches.
+fn app_planned(planned: Vec<CmdSpec>, cand: &candidate::Candidate) -> Vec<CmdSpec> {
+    let manager = cand.manager();
+    if manager == Manager::Pnpm {
+        return planned;
+    }
+    planned
+        .into_iter()
+        .map(|spec| {
+            if spec.label == "pnpm-install" {
+                crate::package_manager::npm_install_spec(
+                    &cand.project_root,
+                    spec.timeout_seconds,
+                    &spec.registry_auth_env,
+                )
+            } else {
+                crate::package_manager::app_cli_spec(spec, manager, &cand.project_root)
+            }
+        })
+        .collect()
+}
+
+// Asks only for the selected package manager's tool.
 pub(crate) fn check_prereqs(
     runner: &mut dyn Runner,
     scenario: &Scenario,
     android_home: Option<&str>,
+    manager: Manager,
 ) -> Result<(), Failure> {
     let handoff = scenario.build.owner == BuildOwner::Qaren;
-    let mut tools: Vec<&str> = vec!["git", "pnpm", "node"];
+    let mut tools: Vec<&str> = vec!["git", manager.name(), "node"];
     if !handoff {
         tools.extend(["lsof", "curl"]);
     }
@@ -1173,7 +1711,14 @@ pub(crate) fn check_prereqs(
     if scenario.platform == Platform::Android && !handoff {
         missing.extend(missing_android_sdk(android_home));
     }
-    prereqs_result(missing)
+    prereqs_result(missing)?;
+    // pnpm has its own probe for this.
+    if manager == Manager::Npm {
+        if let Err(reason) = runner.private_terminal() {
+            return Err(crate::adapters::pnpm::no_terminal("prereqs", manager, &reason));
+        }
+    }
+    Ok(())
 }
 
 // Installed-app mode runs no pnpm, Metro or build, so it needs only these tools.
@@ -2616,7 +3161,13 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
     let platform = platform_dir(ctx.record.scenario.platform);
     let repo_root = ctx.record.candidate.repo_root.clone();
     let project_root = ctx.record.candidate.project_root.clone();
-    let fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
+    let fp = fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    )?
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(device_abi(ctx).as_deref());
     record_fingerprint_timings(ctx, "plan", &fp);
@@ -3664,8 +4215,9 @@ fn native_prebuild_spec(
     platform: &str,
     build_seconds: u64,
     registry_auth_env: &[String],
+    manager: Manager,
 ) -> CmdSpec {
-    CmdSpec::new(
+    let spec = CmdSpec::new(
         "expo-prebuild",
         "pnpm",
         &[
@@ -3681,7 +4233,8 @@ fn native_prebuild_spec(
     .cwd(project_root)
     .env_remove("CI")
     .env("EXPO_NO_TELEMETRY", "1")
-    .registry_auth_env(registry_auth_env)
+    .registry_auth_env(registry_auth_env);
+    crate::package_manager::app_cli_spec(spec, manager, project_root)
 }
 
 pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(), Failure> {
@@ -3709,6 +4262,7 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
             platform,
             build_seconds_left(ctx),
             &ctx.record.scenario.deps.registry_auth_env,
+            ctx.record.candidate.manager(),
         );
         note_build_policy(ctx, &spec.label, "none");
         run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
@@ -3846,35 +4400,40 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
         preloads.push(path);
     }
     let inherited = ctx.runner.env_var("NODE_OPTIONS");
-    let output = ctx.runner.run_private(
-        &crate::exec::CmdSpec::new(
-            "pnpm-node-options",
-            "pnpm",
-            &["config", "get", "node-options", "--json"],
-            15,
-        )
-        .cwd(&project_root),
-        &[],
-    );
+    let manager = ctx.record.candidate.manager();
+    let options = crate::package_manager::node_options_spec(manager, &project_root);
+    let options = match manager {
+        Manager::Pnpm => options,
+        Manager::Npm => options.registry_auth_env(&ctx.record.scenario.deps.registry_auth_env),
+    };
+    let output = ctx.runner.run_private(&options, &[]);
     let read = (output.exit_code() == Some(0)
         && !output.timed_out()
         && ctx.runner.cancellation().is_none())
     .then(|| metro::parse_pnpm_node_options(output.stdout()))
     .flatten();
     if read.is_none() {
+        let key = match manager {
+            Manager::Pnpm => "pnpm_node_options",
+            Manager::Npm => "npm_node_options",
+        };
         ctx.notes.push((
-            "pnpm_node_options".into(),
+            key.into(),
             "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used".into(),
         ));
     }
     let configured = read.flatten();
-    let spec = metro::start_spec(
+    let spec = crate::package_manager::app_cli_spec(
+        metro::start_spec(
+            &project_root,
+            port,
+            listen,
+            metro::expo_online(ctx.runner),
+            &preloads,
+            configured.as_deref().or(inherited.as_deref()),
+        ),
+        manager,
         &project_root,
-        port,
-        listen,
-        metro::expo_online(ctx.runner),
-        &preloads,
-        configured.as_deref().or(inherited.as_deref()),
     );
     // The restart writes its own log, so the first Metro's log is kept.
     let metro_log = run_dir
@@ -3891,7 +4450,10 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
             "build",
             FailureCode::BuildFailed,
             format!("cannot spawn {}: {e}", spec.rendered()),
-            "check pnpm/expo availability, run qaren cleanup, then retry prepare",
+            format!(
+                "check {}/expo availability, run qaren cleanup, then retry prepare",
+                manager.name()
+            ),
         )
     })?;
     if listen == metro::Listen::AllPinned {
@@ -4005,6 +4567,7 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
                         ctx.record.metro_bind = Some(MetroBind::V6Only);
                         ctx.save()?;
                         return Err(ipv6_only_refusal(
+                            ctx.record.candidate.manager(),
                             metro_resource.port,
                             &seen.listeners,
                             "QaReN restarted its Metro once on all interfaces",
@@ -4058,6 +4621,7 @@ fn restart_metro_on_all_interfaces(
     if !stopped.clean() {
         ctx.save()?;
         return Err(ipv6_only_refusal(
+            ctx.record.candidate.manager(),
             first.port,
             listeners,
             "the first Metro could not be stopped",
@@ -4070,7 +4634,12 @@ fn restart_metro_on_all_interfaces(
 }
 
 // The listener forms carry only loopback forms, `*` and `other`, never another address.
-fn ipv6_only_refusal(port: u16, listeners: &metro::Listeners, tried: &str) -> Failure {
+fn ipv6_only_refusal(
+    manager: Manager,
+    port: u16,
+    listeners: &metro::Listeners,
+    tried: &str,
+) -> Failure {
     Failure::new(
         "build",
         FailureCode::MetroBindIpv6Only,
@@ -4078,7 +4647,10 @@ fn ipv6_only_refusal(port: u16, listeners: &metro::Listeners, tried: &str) -> Fa
             "Metro answered on [::1]:{port} and never on 127.0.0.1:{port}, which QaReN and the dev client use; listeners seen: {}; {tried}",
             metro::listener_forms(listeners, port)
         ),
-        "check whether the project sets Node's DNS result order (its Metro configuration, NODE_OPTIONS, or a pnpm node-options setting), then run again",
+        match manager {
+            Manager::Pnpm => "check whether the project sets Node's DNS result order (its Metro configuration, NODE_OPTIONS, or a pnpm node-options setting), then run again",
+            Manager::Npm => "check whether the project sets Node's DNS result order (its Metro configuration, NODE_OPTIONS, or an npm node-options setting), then run again",
+        },
     )
 }
 
@@ -5754,7 +6326,13 @@ pub(crate) fn recheck_fingerprint(
     let repo_root = ctx.record.candidate.repo_root.clone();
     let project_root = ctx.record.candidate.project_root.clone();
     let abi = device_abi(ctx);
-    let mut fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
+    let mut fp = fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    )?
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(abi.as_deref());
     record_fingerprint_timings(ctx, timing_prefix, &fp);
@@ -5769,7 +6347,13 @@ pub(crate) fn recheck_fingerprint(
         }
         if fp.expo_unavailable.is_some() {
             ensure_running(ctx.runner, "verify")?;
-            fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
+            fp = fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    )?
                 .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
                 .with_android_abi(abi.as_deref());
             record_fingerprint_timings(ctx, timing_prefix, &fp);
@@ -6377,6 +6961,17 @@ fn release_build_slot(ctx: &mut Ctx) -> Result<(), Failure> {
 enum BuildWork {
     Prebuild,
     Compile,
+    // An npm install: the same group ownership as a build, in the deps phase.
+    Install,
+}
+
+// How far a finite command got when it did not succeed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandEnd {
+    NotStarted,
+    Unfinished,
+    // It exited by itself and its group is gone.
+    OwnExit,
 }
 
 fn run_finite_build(ctx: &mut Ctx, spec: &CmdSpec, work: BuildWork) -> Result<(), Failure> {
@@ -6394,8 +6989,8 @@ fn run_finite_build_exit(
         return (Err(failure), false);
     }
     let mut cleanup_attempted = false;
-    let mut own_exit = false;
-    let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted, &mut own_exit);
+    let mut end = CommandEnd::NotStarted;
+    let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted, &mut end);
     if result.is_err() && !cleanup_attempted {
         let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
     }
@@ -6404,7 +6999,7 @@ fn run_finite_build_exit(
         ctx.notes
             .push(("build_slot_release".into(), failure.detail.to_string()));
     }
-    let own_exit = own_exit && result.is_err() && released.is_ok();
+    let own_exit = end == CommandEnd::OwnExit && result.is_err() && released.is_ok();
     (result.and(released), own_exit)
 }
 
@@ -6577,7 +7172,7 @@ fn run_finite_build_command(
     spec: &CmdSpec,
     work: BuildWork,
     cleanup_attempted: &mut bool,
-    own_exit: &mut bool,
+    end: &mut CommandEnd,
 ) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
     use crate::runrecord::BuildCompletionEvidence;
@@ -6586,30 +7181,50 @@ fn run_finite_build_command(
         .join("logs")
         .join(format!("{}.log", spec.label));
     let gated = gated_build(spec, ctx.record.scenario.build.niced());
-    ctx.record.resources.begin_build()?;
-    ctx.record.phase = Phase::Building;
-    if let Err(failure) = ctx.save() {
-        ctx.record
-            .resources
-            .finish_build(BuildCompletionEvidence::NotSpawned)?;
-        return Err(failure);
+    // An install saves no pending build: its gated child is recorded with its group before it may start, so a run
+    // stopped in between leaves a record cleanup can settle, and the child, reading end of input, never runs.
+    let install = work == BuildWork::Install;
+    if !install {
+        ctx.record.resources.begin_build()?;
+        ctx.record.phase = Phase::Building;
+        if let Err(failure) = ctx.save() {
+            ctx.record
+                .resources
+                .finish_build(BuildCompletionEvidence::NotSpawned)?;
+            return Err(failure);
+        }
     }
     if let Err(failure) = ensure_running(ctx.runner, "build") {
-        ctx.record
-            .resources
-            .finish_build(BuildCompletionEvidence::NotSpawned)?;
-        ctx.save()?;
+        if !install {
+            ctx.record
+                .resources
+                .finish_build(BuildCompletionEvidence::NotSpawned)?;
+            ctx.save()?;
+        }
         return Err(failure);
     }
     let mut child = match ctx.runner.spawn_piped(&gated, &log) {
         Ok(child) => child,
         Err(error) => {
-            let mut cancelled = ctx.record.clone();
-            cancelled
-                .resources
-                .finish_build(BuildCompletionEvidence::NotSpawned)?;
-            cancelled.save(&ctx.runs_root)?;
-            ctx.record = cancelled;
+            if install {
+                if let Some(reason) = crate::exec::terminal_loss(&error.to_string()) {
+                    return Err(crate::adapters::pnpm::npm_terminal_lost(reason));
+                }
+            } else {
+                let mut cancelled = ctx.record.clone();
+                cancelled
+                    .resources
+                    .finish_build(BuildCompletionEvidence::NotSpawned)?;
+                cancelled.save(&ctx.runs_root)?;
+                ctx.record = cancelled;
+            }
+            // Without a private terminal the error speaks to pnpm users.
+            let error = match ctx.record.candidate.manager() {
+                Manager::Pnpm => error.to_string(),
+                Manager::Npm => error
+                    .to_string()
+                    .replace("pnpm is not the cause", "npm is not the cause"),
+            };
             return Err(build_failure(
                 ctx,
                 format!("build command did not spawn: {error}"),
@@ -6618,9 +7233,16 @@ fn run_finite_build_command(
     };
     let identity = capture_pid_identity(ctx.runner, child.pid);
     let known = identity.is_some();
-    ctx.record
-        .resources
-        .record_build_spawned(child.pid, identity)?;
+    if install {
+        let mut next = ctx.record.clone();
+        next.resources.begin_build()?;
+        next.resources.record_build_spawned(child.pid, identity)?;
+        ctx.record = next;
+    } else {
+        ctx.record
+            .resources
+            .record_build_spawned(child.pid, identity)?;
+    }
     ctx.save()?;
     let grouped = ctx
         .record
@@ -6657,6 +7279,9 @@ fn run_finite_build_command(
             .write_all(crate::exec::START)
             .and_then(|_| child.stdin.flush())
             .is_ok();
+    if started {
+        *end = CommandEnd::Unfinished;
+    }
     drop(child.stdin);
     drop(child.stdout);
     let mut exit = None;
@@ -6765,10 +7390,16 @@ fn run_finite_build_command(
         });
     }
     if !started || exit != Some(0) || !matches!(outcome, super::cleanup::Outcome::Absent) {
-        *own_exit = started
+        // -1 is a command that a signal ended, which an installer did not choose. A native build's log decides instead.
+        let signalled = exit == Some(-1) && work == BuildWork::Install;
+        if started
             && exit.is_some()
+            && !signalled
             && ended_by.is_none()
-            && matches!(outcome, super::cleanup::Outcome::Absent);
+            && matches!(outcome, super::cleanup::Outcome::Absent)
+        {
+            *end = CommandEnd::OwnExit;
+        }
         let budget_spent = ctx
             .build_deadline_ms
             .is_some_and(|deadline| ctx.runner.monotonic_ms() >= deadline);
@@ -6782,6 +7413,15 @@ fn run_finite_build_command(
             ),
         )
         .with_log(&log);
+        if ended_by.is_some() && work == BuildWork::Install {
+            failure.detail = crate::redact::OutputText::from_output(&format!(
+                "{} was stopped after {} s, its limit (deadlines.install_deps_seconds); see {}",
+                spec.rendered(),
+                work_ms / 1000,
+                log.display()
+            ));
+            return Err(failure);
+        }
         if let Some(ended_by) = ended_by {
             let window_s = if compile || ctx.build_deadline_ms.is_some() {
                 build_ceiling_seconds(build_limit_seconds(ctx))
@@ -6806,6 +7446,7 @@ fn run_finite_build_command(
                         .build_limit
                         .as_ref()
                         .is_some_and(crate::build_timings::Limit::learned),
+                manager: ctx.record.candidate.package_manager,
             };
             let given = if spec.timeout_seconds < ctx.record.scenario.deadlines.build_seconds {
                 "what was left of the build window".to_string()
@@ -6836,7 +7477,7 @@ fn run_finite_build_command(
                 .push(("build_failure_next_action".into(), facts.remedy()));
             return Err(failure.with_limit(facts));
         }
-        if crate::redact::is_registry_child(&spec.label) && !spec.registry_auth_env.is_empty() {
+        if spec.withholds_registry_output() {
             failure.next_action = crate::redact::OutputText::from_output(&format!("dependency output was withheld; check the declared registry auth environment names and registry setup, then qaren cleanup {} --json", ctx.record.run_id));
         } else if started
             && exit.is_some_and(|code| code != 0)
@@ -7158,6 +7799,9 @@ fn build_ios(ctx: &mut Ctx) -> Result<(), Failure> {
             }
         }
     }
+    // After the jobs wrapper, so the app's bin folder leads the PATH the wrapper set.
+    let build =
+        crate::package_manager::app_cli_spec(build, ctx.record.candidate.manager(), &project_root);
     let built = run_finite_build(ctx, &build, BuildWork::Compile);
     if wrapped {
         applied = ios::expo_jobs_applied(&output, &applied);
@@ -7355,6 +7999,7 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                         "android",
                         deadline,
                         &ctx.record.scenario.deps.registry_auth_env,
+                        ctx.record.candidate.manager(),
                     );
                     note_build_policy(ctx, &spec.label, "none");
                     run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
@@ -7398,14 +8043,18 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                 .adb_endpoint()
                 .expect("android allocated");
             let (gradle_opts, applied, _) = gradle_build_opts(ctx, true);
-            let spec = android::build_spec(
+            let spec = crate::package_manager::app_cli_spec(
+                android::build_spec(
+                    &project_root,
+                    &serial,
+                    server_port,
+                    port,
+                    deadline,
+                    ctx.record.scenario.build.niced(),
+                    gradle_opts.as_deref(),
+                ),
+                ctx.record.candidate.manager(),
                 &project_root,
-                &serial,
-                server_port,
-                port,
-                deadline,
-                ctx.record.scenario.build.niced(),
-                gradle_opts.as_deref(),
             );
             note_build_policy(
                 ctx,
@@ -7636,7 +8285,14 @@ fn progress_turn(
             ended_by,
             elapsed_ms,
             age_ms,
-        } => Err(ready_cut(progress, ended_by, elapsed_ms, age_ms, log)),
+        } => Err(ready_cut(
+            progress,
+            ended_by,
+            elapsed_ms,
+            age_ms,
+            log,
+            ctx.record.candidate.package_manager,
+        )),
     }
 }
 
@@ -7646,6 +8302,7 @@ fn ready_cut(
     elapsed_ms: u64,
     age_ms: u64,
     log: &Path,
+    manager: Option<Manager>,
 ) -> Failure {
     let (limit_s, window_s) = (progress.limit_ms / 1000, progress.window_ms / 1000);
     let (elapsed, age) = (elapsed_ms / 1000, age_ms / 1000);
@@ -7663,6 +8320,7 @@ fn ready_cut(
             LimitEnd::NoProgress | LimitEnd::CommandLimit => Some(limit_s),
         },
         learned: false,
+        manager,
     };
     let detail = match ended_by {
         LimitEnd::NoProgress => format!(
@@ -8021,6 +8679,7 @@ fn dry_run_receipt(
                 scenario.deadlines.device_boot_seconds,
             ));
         }
+        let planned = app_planned(planned, cand);
         receipt.planned_commands = planned.iter().map(|s| s.rendered()).collect();
         receipt
             .outcomes
@@ -8039,7 +8698,13 @@ fn dry_run_receipt(
     }
     // The plan is read-only: the same fingerprint + cache-state decision the
     // real prepare would take, made visible without allocating anything.
-    match fingerprint::compute(runner, &cand.repo_root, &cand.project_root, platform) {
+    match fingerprint::compute_with(
+        runner,
+        &cand.repo_root,
+        &cand.project_root,
+        platform,
+        cand.package_manager,
+    ) {
         Ok(fp) => {
             let fp = fp.with_ios_workspace(scenario.build.ios_workspace.as_ref());
             let mut notes = Vec::new();
@@ -8274,6 +8939,7 @@ fn dry_run_receipt(
                 platform,
                 deadlines.build_seconds,
                 &scenario.deps.registry_auth_env,
+                Manager::Pnpm,
             ),
         );
     }
@@ -8406,6 +9072,7 @@ fn dry_run_receipt(
             }
         }
     }
+    let planned = app_planned(planned, &cand);
     // The tunnel port comes from farm status at allocate time; render the
     // placeholder instead of the literal 0 used to build the spec.
     receipt.planned_commands = planned
@@ -9000,6 +9667,7 @@ mod launch_tests {
                     git_dirty: false,
                     lockfile_sha256: None,
                     worktree_fingerprint: None,
+                    package_manager: None,
                 },
                 phase: Phase::Building,
                 substage: None,

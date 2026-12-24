@@ -220,6 +220,18 @@ pub fn doctor(
         crate::ios_toolchain::CompilerIdentity::collect_xcode(runner)
     };
 
+    // Only the selected package manager's rows; an app without npm evidence keeps pnpm's. Selection
+    // looks for parent lockfiles up to the app's Git checkout root, as a check does.
+    let repo_root = checkout_root(&app_root).unwrap_or_else(|| app_root.clone());
+    let declared = config
+        .as_ref()
+        .and_then(|c| c.package_manager.as_deref())
+        .and_then(crate::package_manager::Manager::parse);
+    let manager = crate::package_manager::select(&app_root, &repo_root, declared);
+    let registry_auth_env = config
+        .as_ref()
+        .map(|c| c.registry_auth_env.clone())
+        .unwrap_or_default();
     let mut checks = vec![
         xcode(Some(&compiler)),
         ios_toolchain_match(runner, &app_root, cfg!(target_os = "macos").then_some(compiler)),
@@ -227,13 +239,7 @@ pub fn doctor(
         ios_simulator_log(),
         raw_logs(),
         node_check(runner, configured_node.as_deref()),
-        tool(
-            runner,
-            "pnpm",
-            "pnpm",
-            Status::Fail,
-            "enable it: `corepack enable && corepack prepare pnpm@latest --activate && (cd / && pnpm --version)`",
-        ),
+        manager_check(runner, &manager, &app_root, &registry_auth_env),
         tool(
             runner,
             "corepack",
@@ -254,7 +260,9 @@ pub fn doctor(
             Err(_) => Check::warn("deps-cache", "dependency cache inventory unreadable", "inspect QAREN_HOME/runs/deps-cache permissions"),
         },
     ];
-    checks.push(pnpm_source(runner, &app_root));
+    if matches!(manager, Ok(crate::package_manager::Manager::Pnpm)) {
+        checks.push(pnpm_source(runner, &app_root));
+    }
     checks.extend(android_checks(
         runner,
         config.as_ref().and_then(|c| c.android.as_ref()),
@@ -881,6 +889,66 @@ fn node_check(runner: &mut dyn Runner, configured: Option<&str>) -> Check {
             };
             Check::fail("node", detail, failure.next_action.to_string())
         }
+    }
+}
+
+// The nearest folder at or above `dir` holding a `.git` entry. Doctor reads the disk instead of asking git, so
+// its rows add no command; a check takes the same root from `git rev-parse --show-toplevel`.
+fn checkout_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|here| std::fs::symlink_metadata(here.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
+fn manager_check(
+    runner: &mut dyn Runner,
+    manager: &Result<crate::package_manager::Manager, crate::failure::Failure>,
+    app_root: &std::path::Path,
+    registry_auth_env: &[String],
+) -> Check {
+    // The same app-local registry and install admission checks a run makes before any install, so doctor never
+    // passes an app a check refuses.
+    if let Ok(manager @ crate::package_manager::Manager::Npm) = manager {
+        if let Err(failure) = crate::package_manager::check_registry_auth(runner, app_root, *manager, registry_auth_env)
+            .and_then(|()| crate::package_manager::admit_install(runner, app_root, *manager))
+        {
+            return Check::problem("npm", Status::Fail, failure.detail.to_string(), failure.next_action.to_string());
+        }
+    }
+    match manager {
+        Ok(crate::package_manager::Manager::Pnpm) => tool(
+            runner,
+            "pnpm",
+            "pnpm",
+            Status::Fail,
+            "enable it: `corepack enable && corepack prepare pnpm@latest --activate && (cd / && pnpm --version)`",
+        ),
+        Ok(manager @ crate::package_manager::Manager::Npm) => {
+            let check = tool(
+                runner,
+                "npm",
+                "npm",
+                Status::Fail,
+                "npm ships with Node; install Node 24 or newer and put its bin folder on PATH",
+            );
+            match runner.private_terminal() {
+                Err(reason) if check.status == Status::Pass => {
+                    let refusal = pnpm::no_terminal("prereqs", *manager, &reason);
+                    Check::warn(
+                        "npm",
+                        format!("{}; PRIVATE_TERMINAL_UNAVAILABLE: {}", check.detail, refusal.detail),
+                        refusal.next_action.to_string(),
+                    )
+                }
+                _ => check,
+            }
+        }
+        Err(failure) => Check::problem(
+            "package-manager",
+            Status::Fail,
+            failure.detail.to_string(),
+            failure.next_action.to_string(),
+        ),
     }
 }
 
@@ -3214,6 +3282,30 @@ mod tests {
         assert_eq!(check.detail, "pnpm 11.27.1");
     }
 
+    // Intent: doctor never passes an app a check refuses, and a check refuses an npm app on such a computer.
+    #[test]
+    fn a_host_without_a_free_terminal_warns_in_the_npm_row_beside_its_version() {
+        let s = Scratch::new("npm-terminal");
+        let mut runner = MockRunner::new();
+        runner.no_terminal = Some("cannot give the command a private terminal (No space left on device (os error 28)); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run".into());
+        runner.expect_run(
+            "npm config get dry-run package-lock-only",
+            CmdOutput::success("dry-run=false\npackage-lock-only=false\n"),
+        );
+        runner.expect_run("npm --version", CmdOutput::success("11.6.0\n"));
+        let check = manager_check(
+            &mut runner,
+            &Ok(crate::package_manager::Manager::Npm),
+            &s.0,
+            &[],
+        );
+        assert_eq!(check.status, Status::Warn, "{check:?}");
+        assert!(check.detail.starts_with("npm 11.6.0; PRIVATE_TERMINAL_UNAVAILABLE: "), "{check:?}");
+        assert!(check.detail.contains("No space left on device"), "{check:?}");
+        assert!(check.fix.as_deref().unwrap().contains("end unused terminal sessions"), "{check:?}");
+        assert!(!format!("{check:?}").contains("pnpm"), "{check:?}");
+    }
+
     #[test]
     fn the_suggested_pnpm_fix_ends_by_running_the_probe_once_online() {
         let s = Scratch::new("pnpm-fix");
@@ -4431,8 +4523,8 @@ mod tests {
             ),
             (
                 "packageManager: private-config-canary\n",
-                "`packageManager` is not pnpm, the only package manager this release supports",
-                rule("set `packageManager: pnpm` or remove the key"),
+                "`packageManager` is not pnpm or npm",
+                rule("set `packageManager` to pnpm or npm, or remove the key so QaReN reads the app's lockfile"),
             ),
             (
                 "metroPort: 1023\n",

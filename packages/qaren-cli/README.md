@@ -71,8 +71,8 @@ applicable or its subject was not assessed, as explained in the row's detail.
 |---|---|
 | `xcode`, `ios-runtime` | `xcodebuild -version`; an available iOS simulator runtime, and the configured `ios.runtime` by name or identifier |
 | `ios-toolchain-match` | Expo interface compiler comparison described above |
-| `node`, `pnpm` | `QAREN_NODE` or `node` on `PATH` is 24 or newer; a configured `nodePath` is only checked to be an executable file, never run; `pnpm` runs |
-| `pnpm-source` | The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
+| `node` and the app's package manager | `QAREN_NODE` or `node` on `PATH` is 24 or newer; a configured `nodePath` is only checked to be an executable file, never run. One row for the [package manager](#package-managers) the app selects: `pnpm` or `npm` runs `--version`; `package-manager` fails with the selection's refusal. The `npm` row also warns as `PRIVATE_TERMINAL_UNAVAILABLE` on a computer that cannot open a private terminal |
+| `pnpm-source` | Only for a pnpm app. The first executable `pnpm` on `PATH` and its resolved source; an offline exec probe in the app root must prove process-group preservation to pass, otherwise the row warns with the fix for `PNPM_PROCESS_GROUP_UNSUPPORTED`; a probe that times out warns as `PNPM_PROBE_TIMED_OUT` with a re-run step instead of version advice, and a computer that cannot open a private terminal warns as `PRIVATE_TERMINAL_UNAVAILABLE` |
 | `corepack`, `cocoapods` | `corepack` and `pod` run (warnings) |
 | `disk` | The volumes holding the current directory and your home have the roughly 10 GiB free a clean iOS build needs (warning) |
 | `kvm`, `java`, `lsof` | Linux only: `/dev/kvm` opens for reading and writing, as the Android emulator needs; `java -version` and `lsof -v` run (warnings) |
@@ -123,8 +123,8 @@ The pnpm version probe runs outside any project with Corepack's network access d
 pnpm that Corepack enabled but has not yet downloaded fails until you run
 `(cd / && pnpm --version)` once with network access; the fix line says so.
 
-Before claiming resources, `qaren check` runs a finite `pnpm exec` probe in the
-app directory. pnpm 11.27.1 and later and 12.6.0 and later move each command they
+For a pnpm app, before claiming resources, `qaren check` runs a finite `pnpm exec`
+probe in the app directory. pnpm 11.27.1 and later and 12.6.0 and later move each command they
 start into a process group of its own when there is no terminal. QaReN therefore
 starts pnpm on a private terminal, so `qaren` works with or without one, such as in
 CI or an agent's shell. Nobody can answer on that terminal: a prompt gets end of
@@ -134,7 +134,12 @@ it, moves the command by itself. Select another pnpm version, or put the matchin
 installed executable ahead of the shim on that command's `PATH`. When the computer
 cannot open a private terminal, the refusal is `PRIVATE_TERMINAL_UNAVAILABLE`
 (exit 4) and changing pnpm does not help. `qaren prepare` and `qaren prewarm` run no
-probe, but refuse with the same code when their dependency install cannot get one.
+probe, but refuse with the same code when their pnpm install cannot get one.
+
+`npm ci` starts on a private terminal too. A run for an npm app asks for one before it
+creates its run record and refuses with `PRIVATE_TERMINAL_UNAVAILABLE` when there is none.
+One lost after that refuses with `HOST_UNDER_PRESSURE` (exit 4) and the subreason
+`no-private-terminal`, because QaReN 2.6.0 cannot read the other code in a run record.
 
 QaReN ends the process group it started, including what a finished `pnpm install`
 leaves in it. It does not signal a process outside that group. pnpm 12 gives the
@@ -702,7 +707,8 @@ or `QAREN_PROGRESS=off` to disable progress. The request of a
 
 The configuration keys, defaults and validation are owned by
 [`src/config.rs`](src/config.rs). Both platforms require `appId` and
-`devClientScheme`; only `pnpm` is supported as the app package manager.
+`devClientScheme`; `packageManager` picks pnpm or npm as
+[Package managers](#package-managers) describes.
 `--config` selects another configuration file.
 
 When the configuration file does not load, `check` and `pr` stop with result
@@ -809,6 +815,119 @@ uses that selected list rather than reloading candidate configuration. The
 package manager keeps its own configuration: QaReN does not rewrite it or
 validate credentials. Output withholding does not contain what
 those processes can write themselves or send over the network.
+
+### Package managers
+
+QaReN installs and starts an app with the package manager that app uses: pnpm or
+npm. It picks one in this order and records npm in the run record and receipt:
+
+1. `packageManager` in `.qaren/config.yaml`: `pnpm` or `npm`.
+2. A `pnpm-lock.yaml` in the app folder: pnpm, so a pnpm app keeps every command,
+   record and fingerprint it had before.
+3. The `packageManager` field of the app's `package.json`.
+4. The only lockfile in the app folder: `package-lock.json`.
+
+An app with none of these stays pnpm, unless a `package-lock.json` in a folder
+above it, up to its Git checkout root, makes it part of a monorepo, which refuses
+as below.
+
+These refuse with `PACKAGE_MANAGER_UNSUPPORTED` (exit code 4) before anything
+installs, naming the file and the fix: `package-lock.json` beside `yarn.lock` with no
+declaration, a `yarn.lock` as the only lockfile or Yarn named in `package.json`
+(QaReN does not install with Yarn yet), an `npm-shrinkwrap.json`, a lockfile only in a parent
+folder (a monorepo; an npm app needs its own lockfile beside `package.json`),
+another tool in `package.json`, npm's `dry-run` or `package-lock-only` turned on
+(`npm ci` would exit without installing; see below for when npm cannot answer),
+an npm app whose `package.json` lists `workspaces` or that a parent folder's
+`package.json` lists among its workspaces (npm would install from and write the
+workspace root), and `qaren prewarm` or `deps.policy: require-prewarm` for an npm
+app. A declared manager without its lockfile fails as `CANDIDATE_PATH_INVALID`.
+
+An npm app installs with `npm ci`, which never writes the lockfile. A dependency in
+`package.json` that the lockfile lacks fails as `DEPS_INSTALL_FAILED`. QaReN skips
+the install only when every installed package has the lockfile's name and
+version, every linked package points at the target the lockfile records, no
+other package is on disk, every package the app or another package requires has a
+lockfile entry where npm looks for it, every entry records where it came from (and,
+for a registry download, its integrity), and QaReN's own last `npm ci` recorded the
+same `package.json`, `package-lock.json` and `patches` folder contents. A tree that
+npm installed outside QaReN therefore installs once more. Anything it cannot prove
+counts as stale; the receipt's `npm_install` and `npm_install_outcome` then say that
+`npm ci` replaces `node_modules` and how it ended.
+
+One run installs an app folder at a time, whatever path reaches it and whichever
+package manager installs it: a second run refuses `BUILD_CONTENDED` while the first
+is alive. The checkout's install lock is recorded as the run's build lock while the
+install runs, and is released once the installer's process group is proven gone.
+`qaren cleanup` releases it under the same rule and refuses while the installing
+`qaren` process is alive or not proven gone. QaReN 2.6.0's `qaren cleanup` can also
+release it but has no such guard, so run it only after the installing `qaren`
+process has exited. The lock is taken over only from a run proven gone whose
+installer group is proven gone; otherwise the run refuses `OWNERSHIP_UNPROVEN`. A
+pnpm run and `qaren prewarm` hold the same lock only while pnpm installs, so the
+run's commands and final records stay as they were: pnpm's process group is
+recorded before pnpm starts, and the lock stays held, with the run refusing
+`OWNERSHIP_UNPROVEN`, until that group is proven gone. A prewarm keeps no run
+record, so a lock a stopped prewarm left is released by the next claim once that
+prewarm's process is proven gone, including one stopped before its first pnpm group
+started. A run stopped between starting its npm installer and recording that
+installer's group never lets the installer start, so `qaren cleanup` settles it and
+the next run installs once. A run or prewarm whose own process identity `ps` cannot
+read refuses `OWNERSHIP_UNPROVEN` before installing and leaves the lock alone.
+
+npm's `ignore-scripts`, `os` and `cpu` settings (with Node's own platform where `os`
+or `cpu` is unset) are part of what QaReN's last `npm ci` recorded, so a tree
+installed with scripts skipped, or for another platform, installs again. When
+`npm config get` cannot read them, or `dry-run` or `package-lock-only` is not
+plainly true or false, the run refuses `DEPS_INSTALL_FAILED` and starts no
+install. QaReN also asks npm for `dry-run` and `package-lock-only` earlier, while it
+validates the app in `qaren prepare` (its dry run included), `qaren check`, `qaren pr`
+and `qaren doctor`, and in `qaren prewarm` before it refuses an npm app as
+pnpm-only; `qaren check --dry-run` and `qaren pr --dry-run` stop before that read.
+Either one on refuses there, before anything is recorded, and leaves
+`node_modules` as it was. When npm cannot answer that early read, QaReN does not
+refuse on it, and doctor reports npm by its version alone. The install's own read
+above then decides: it refuses with `DEPS_INSTALL_FAILED` before `npm ci` starts
+only when it cannot read the settings either or finds a mode on, as it does for a
+mode turned on after the early read. A `package.json` or lockfile that is not a
+regular file, such as a pipe, refuses instead of being read. A non-regular file
+among what npm installed (`node_modules/.package-lock.json` or an installed
+`package.json`) or in QaReN's own install record proves nothing, so `npm ci` runs
+again.
+
+QaReN never downloads a package manager: npm is the one on `PATH`, and Corepack
+runs with its network turned off. For an npm app, Metro and the iOS build run the
+app's own Expo CLI with `node node_modules/expo/bin/cli`, with the app's
+`node_modules/.bin` first on `PATH`. The dependency cache stays pnpm-only, and the
+receipt's `deps_cache_manager` names the manager it was skipped for. A native build
+is reused only for the same selected lockfile bytes and manager, even when Git
+ignores the lockfile.
+
+Registry credentials for npm: the `npm-install`, `npm-config` and
+`expo-prebuild-app` children receive only the names listed in `registryAuthEnv`,
+with none added automatically. The one exception is the `npm-config` read of
+`dry-run` and `package-lock-only` made while QaReN validates the app, which
+`qaren doctor`, `qaren prewarm` and `qaren prepare --dry-run` also make: it needs no
+registry token and receives none. Their output is withheld while a listed variable
+is present in their environment. When the app's `.npmrc` reads registry auth from
+`${NAME}` and `registryAuthEnv` does not list `NAME`, the run refuses with
+`REGISTRY_AUTH_NOT_LISTED` (exit code 4) before the install, naming the variable
+and never a value. When it is listed but the environment does not set it, the run
+refuses `PREREQ_MISSING` the same way; set to the empty string, it counts as set.
+`qaren doctor` gives each of these refusals in its npm row, before it runs npm.
+
+`qaren pr` selects the manager from the pull request's head only after its worktree
+proves to be exactly that head, and always with the caller's `.qaren/config.yaml`:
+the head's own `packageManager` and `registryAuthEnv` are never read. For every pull
+request, a `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock` or
+`pnpm-lock.yaml` present in the worktree but not committed at the head, even one Git
+ignores, or whose bytes differ from the file the head commits, refuses with
+`CANDIDATE_UNAVAILABLE` (exit code 4) before QaReN reads it, and the worktree is
+removed. Installed-app mode installs nothing, so it reads no registry or install
+settings and does not run npm.
+
+The automated tests cover `qaren pr` for npm with scripted Git and device adapters
+and a fresh clone, not with a live pull request on a hosting service.
 
 `--platform android` borrows one booted emulator, or one physical USB phone, on
 the host's adb server: `ADB_SERVER_SOCKET` (loopback only), else
@@ -1561,8 +1680,9 @@ qaren check --installed-app --plan-file <plan.md>
 `qaren check --installed-app` requires a release build of the app that you
 installed yourself, on an iOS simulator, a physical iPhone (see
 [On a physical iPhone](#on-a-physical-iphone)) or an Android emulator
-(`--platform android`). The checkout still needs `package.json`, an existing
-`pnpm-lock.yaml`, and `devClientScheme` in `.qaren/config.yaml`. QaReN checks
+(`--platform android`). The checkout still needs `package.json`, the app's own
+lockfile (`pnpm-lock.yaml` or `package-lock.json`), and
+`devClientScheme` in `.qaren/config.yaml`. QaReN checks
 for `git`, `node` and `ps`, plus `xcrun` on iOS or `adb` under `ANDROID_HOME`
 on Android. It launches the installed app without replacing it or attaching a
 debugger.
@@ -1639,7 +1759,7 @@ missing, unreadable or invalid config file gives result `failed` and exit 1, as
 in a real run ([configuration faults](#check-a-plan)).
 `outcomes.not_checked` in the receipt, and a `not checked:` line on stderr, name
 what only the run can check: the device, the installed app, its version, the Git
-worktree (with its `package.json` and `pnpm-lock.yaml`), the Xcode or Android
+worktree (with its `package.json` and lockfile), the Xcode or Android
 tools and, on a physical iPhone, signing.
 
 `--dry-run` on `check` needs `--installed-app`. With `--hold`, `--no-hold`, or a
@@ -1657,7 +1777,7 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | `--fresh-install` | `INSTALLED_APP_UNSUPPORTED` | Omit `--fresh-install` to keep the installed app, or omit `--installed-app`. |
 | `--record` | `INSTALLED_APP_UNSUPPORTED` | Omit `--record`. |
 | The core in use is older than the command and cannot hide the screen text | `CORE_REFUSED` before any device work | Reinstall this QaReN release so the command and its core match. |
-| A missing `devClientScheme`, `package.json` or `pnpm-lock.yaml` | Standard configuration or checkout refusal | Supply the required configuration and checkout files. |
+| A missing `devClientScheme`, `package.json` or lockfile | Standard configuration or checkout refusal | Supply the required configuration and checkout files. |
 | A plan line starts with `Ask the person` in another form, or states a limit below 5 s or above 120 s | `PLAN_UNPARSEABLE`, with an entry for that line before device access | Follow `next_action`; see [Ask a person to act](#ask-a-person-to-act). |
 | A plan line needs model interpretation or does not match the grammar | `PLAN_UNPARSEABLE`, with an entry per invalid line before device access | Quote each target and `✓` literal, use supported plan syntax, or omit `--installed-app`. |
 | A dead run holds the lease for a simulator it created | `DEVICE_BUSY` | Use a simulator QaReN did not create, or clean up the earlier run if its simulator can be deleted. |
@@ -2236,7 +2356,7 @@ walked run, host load appears in the receipt's `host` samples and that report
 line, not in the refusal detail. A refusal without a walk ledger includes the
 end host state in its detail when load reaches the logical CPU count or memory
 is constrained, except `HOST_UNDER_PRESSURE`, which already names its admission
-reading, and an Android device that ran out of its own memory (`subreason:
+reading or the missing private terminal, and an Android device that ran out of its own memory (`subreason:
 device-low-memory`), which the host's load does not explain. These end samples
 are observations, not a diagnosis of the refusal's cause.
 Refusals before a run directory exists carry the samples in the receipt only.
@@ -4182,7 +4302,7 @@ redaction values over the private control socket rather than their environment;
 a token containing a carriage return or newline withholds subprocess logs.
 The `pnpm-install`, `expo-prebuild`, `deps-cache-pnpm` and `deps-cache-config` exceptions retain
 `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `YARN_NPM_AUTH_TOKEN`, `COREPACK_NPM_TOKEN`,
-`GITHUB_TOKEN` and `GH_TOKEN` for dependency preparation. The optional
+`GITHUB_TOKEN` and `GH_TOKEN` for dependency preparation in a pnpm app. The optional
 [`registryAuthEnv`](#check-a-plan) list adds exact-name exemptions only for those
 four labels. The cache probes capture output privately in memory without logging
 it. For install and prebuild, a nonempty list withholds both streams before
@@ -4194,7 +4314,8 @@ Names that the scrub already passes retain their ordinary inheritance elsewhere.
 `qaren prewarm` carries the list to its install step, but its preceding
 `pnpm-fetch` remains excluded and may fail first on a fresh private package.
 Other children, including implicit installs under `expo-run-ios`, receive no new
-exemption.
+exemption. An npm app's install, config reads and prebuild follow the
+listed-names-only rule in [Package managers](#package-managers).
 
 Dialog steps require one unconditional accept or dismiss action, such as
 `Accept the permission dialog` or `Dismiss the alert`. Conditions, negation and
@@ -5829,7 +5950,8 @@ QaReN starts iOS Metro with `--localhost` and Android Metro with `expo start --p
 The Android cold-build route, `expo run:android`, is unchanged: it still listens on all
 interfaces and records no `metro_bind`. Before either `expo start`, QaReN writes
 `metro-listen-pin.cjs` in the run directory and asks pnpm for its effective `node-options`,
-including workspace, user and global configuration and pnpm's interpolation and escaping.
+including workspace, user and global configuration and pnpm's interpolation and escaping
+(an npm app asks `npm config get node-options`).
 It composes that value (or inherited `NODE_OPTIONS` when unset) with IPv4-first DNS and a
 quoted `--require` of the listen pin (and, on iOS, the runtime-version preload first), then
 passes the result through both `NODE_OPTIONS` and `npm_config_node_options` and pnpm's
@@ -5843,7 +5965,8 @@ while pnpm 8 prints the raw value, so pnpm's warning and notice lines are droppe
 (colour codes included) and one remaining raw line of Node flags is the value.
 If the query fails, times out or is cancelled, or anything other than one value
 is left, it uses inherited
-`NODE_OPTIONS` and records a value-free fallback note; cancellation still
+`NODE_OPTIONS` and records a value-free fallback note (`pnpm_node_options`, or
+`npm_node_options` for an npm app); cancellation still
 prevents startup.
 A native-side configuration override is not visible in the artifact.
 
@@ -9191,6 +9314,7 @@ prepare ──► validate (scenario schema, candidate git sha, lockfile sha256)
                             adb_server_port; device must probe `device`
         ──► build+launch   iOS: CLI-owned iOS preparation (see build routes below)
                           Android: pnpm exec expo run:android --port <port>
+                             (npm: node node_modules/expo/bin/cli)
                              (serial pinned via ANDROID_SERIAL + the
                              one-device server; CI=1)
         ──► verify   port owner pgid == spawned pgid, /status responds,
@@ -9451,7 +9575,9 @@ a clean build, and a stale or unverifiable binary is never claimed.
 **Fingerprint (`rnfp1:<sha256>`).** A sorted manifest of `(path, sha256)`
 over the native inputs git considers part of the candidate (tracked plus
 untracked-not-ignored — generated CNG `ios/`/`android/` dirs are build
-outputs, not inputs): `package.json`, `pnpm-lock.yaml`, `app.json`,
+outputs, not inputs): `package.json`, `pnpm-lock.yaml` (for an npm app,
+also its `package-lock.json` bytes even when Git ignores it, and its manager),
+`app.json`,
 `app.config.*`, `eas.json`, `react-native.config.*`, `plugins/**`,
 `assets/**`, `patches/**`, tracked platform dirs (minus build outputs),
 files referenced by relative path from a static `app.json` (icons, splash,
@@ -9552,7 +9678,8 @@ exposed: private fingerprint subprocesses emit no `cmd` events.
 `dependencies`, `devDependencies`, `optionalDependencies` or `peerDependencies`,
 qaren runs the app's own `@expo/fingerprint` (resolved through the app's `expo`
 install, never downloaded) as `pnpm exec node <cli> fingerprint:generate
---platform ios` from the project root, with the iOS build's environment
+--platform ios` (for an npm app, `node <cli> fingerprint:generate
+--platform ios`) from the project root, with the iOS build's environment
 transforms (`CI` removed, `EXPO_NO_TELEMETRY=1`). Expo evaluates the config,
 loads `.env` files, and hashes the evaluated config, the modules it loaded,
 autolinked native modules and config-plugin inputs. QaReN accepts the output only
@@ -9622,7 +9749,7 @@ the dynamic config.
 Other native-input symlinks hash link text plus in-worktree target content;
 out-of-worktree targets make the fingerprint incomplete. The scanner is
 conservative, not a full JS parser.
-qaren is pnpm-only; other package managers' lockfiles are out of contract.
+The lockfile digest is the selected [package manager](#package-managers)'s lockfile.
 
 **Decision.** Verified iOS dev-client builds on macOS live under
 `/private/var/tmp/qaren-native-cache-<effective-uid>/ios/<app_id>/<fingerprint>/`,
@@ -10058,7 +10185,8 @@ failure stays `READY_DEADLINE_EXCEEDED` and carries the `limit` block with
 `phase` `expo_run_android` and the `build_time_limit` recovery; when the window
 was already 7200 s, its remedy says no higher `deadlines.build_seconds` extends
 the window and, after cleanup, to read the last lines of the build log (or run
-`pnpm exec expo run:android` yourself when the log is withheld) for the step it
+`pnpm exec expo run:android`, or `node node_modules/expo/bin/cli run:android`
+for an npm app, yourself when the log is withheld) for the step it
 stood on, fix that and run again. At a time cut QaReN sends no signal. Run
 this run's `qaren cleanup` and check its result.
 Cleanup can report unresolved group ownership or retain the slot. A pass

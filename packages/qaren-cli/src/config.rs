@@ -43,8 +43,9 @@ pub struct CheckConfig {
     pub app_id: String,
     #[serde(default = "d_video", deserialize_with = "declared_video_policy")]
     pub video: crate::record::VideoPolicy,
-    #[serde(default = "d_package_manager")]
-    pub package_manager: String,
+    // Unset: the app's lockfile and package.json choose (`crate::package_manager::select`).
+    #[serde(default)]
+    pub package_manager: Option<String>,
     #[serde(
         default,
         deserialize_with = "crate::redact::deserialize_registry_auth_env"
@@ -207,10 +208,6 @@ fn deserialize_optional_bool<'de, D: serde::Deserializer<'de>>(
     bool::deserialize(d).map(Some)
 }
 
-fn d_package_manager() -> String {
-    "pnpm".to_string()
-}
-
 // No `video` key: dev mode is the default and privacy (strict) is opt-in.
 fn d_video() -> crate::record::VideoPolicy {
     crate::record::VideoPolicy::DefaultNonStrict
@@ -328,10 +325,14 @@ impl CheckConfig {
                 "list at most 64 names, each matching [A-Za-z_][A-Za-z0-9_]* and at most 128 ASCII bytes, and neither TYPESAFE_API_KEY nor a name starting with QAREN_INPUT_ (in any letter case)",
             ));
         }
-        if self.package_manager != "pnpm" {
+        if self
+            .package_manager
+            .as_deref()
+            .is_some_and(|value| crate::package_manager::Manager::parse(value).is_none())
+        {
             return Err(invalid(
-                "`packageManager` is not pnpm, the only package manager this release supports",
-                "set `packageManager: pnpm` or remove the key",
+                "`packageManager` is not pnpm or npm",
+                "set `packageManager` to pnpm or npm, or remove the key so QaReN reads the app's lockfile",
             ));
         }
         if self.metro_port < 1024 {

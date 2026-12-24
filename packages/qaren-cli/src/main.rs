@@ -825,12 +825,15 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             }
             Err(detail) => failed_receipt("prepare", roots_failure(detail), &runner),
         },
-        "prewarm" => {
-            let prewarm_args = prewarm::PrewarmArgs {
-                scenario_path: PathBuf::from(&positional[1]),
-            };
-            prewarm::prewarm(&mut runner, &prewarm_args)
-        }
+        "prewarm" => match lock_root() {
+            Ok(lock_root) => {
+                let prewarm_args = prewarm::PrewarmArgs {
+                    scenario_path: PathBuf::from(&positional[1]),
+                };
+                prewarm::prewarm(&mut runner, &prewarm_args, &lock_root)
+            }
+            Err(detail) => failed_receipt("prewarm", roots_failure(detail), &runner),
+        },
         "cleanup" if remove_runner => match (runs_root(), lock_root()) {
             (Ok(runs_root), Ok(lock_root)) => cleanup::remove_runner(
                 &mut runner,
