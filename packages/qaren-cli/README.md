@@ -4619,7 +4619,9 @@ the viewport scrolls up; one wholly below scrolls down. When its frame overlaps
 the viewport but it is reported not visible, as with an Android heading under
 the status bar, scrolling uses the clearance direction described above, regardless
 of the requested direction. With no single matching identity, an already visible
-target or no known viewport, the requested direction is retained. The
+target or no known viewport, the requested direction is retained. On iOS, a covered
+target whose centre is outside the drag band is an exception: the drag goes toward the
+band, whatever direction was requested. The
 scroll-until drag starts inside the list it is meant to move (the target's own
 scroll container, or the frontmost one above the keyboard), not at the screen
 centre. When that frontmost list's visible part, cut by the views in front of
