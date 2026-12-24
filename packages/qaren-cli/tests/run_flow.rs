@@ -421,14 +421,14 @@ fn workspace_check_uses_a_gated_finite_build_and_persists_the_verified_artifact(
     );
 }
 
-// Paths as `pod install` wrote them: the first with React Native 0.85, all three with 0.89.
-// Xcode exits 65 on a missing one, so they are read when the build command starts.
+// Paths as `pod install` wrote them: the first with React Native 0.85 and 0.89, the second with 0.89.
+// The Pods project compiles the first, and libraries with Fabric components import the second.
+// The build can write files back later, so both are read when the build command starts.
 #[test]
 fn a_clean_build_of_a_committed_ios_dir_keeps_what_pod_install_prepared() {
-    const PREPARED: [&str; 3] = [
+    const PREPARED: [&str; 2] = [
         "ios/build/generated/ios/ReactCodegen/safeareacontext/safeareacontext-generated.mm",
-        "ios/build/rncore-facades/React-Core/React-Core.podspec.json",
-        "ios/build/rndeps-facades/glog/glog.podspec.json",
+        "ios/build/rncore-facades/React-RCTFabric/RCTFabricComponentsPlugins.h",
     ];
     for command in ["xcodebuild", "expo run:ios"] {
         let (repo, app) = app_repo();
