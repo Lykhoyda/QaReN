@@ -1351,6 +1351,8 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 fail";
     const IN_FRONT: &str =
         "refused, DEVICE_UNAVAILABLE, ANDROID_WALK_LAUNCHER_IN_FRONT, confirmed, line 2, plan 1 pass, plan 2 fail";
+    const STUCK: &str =
+        "refused, DEVICE_UNAVAILABLE, ANDROID_WALK_NOT_RESPONDING_IN_FRONT, confirmed, line 2, plan 1 pass, plan 2 fail";
     const STALE_RUNNER: &str = "update QaReN so the device gets its matching runner";
     use Platform::{Android, Ios};
     #[rustfmt::skip]
@@ -1364,6 +1366,8 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         (Android, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", "double-alert"), REJECTED, MATCH_CORE),
         (Android, BOTH, unsent("ANDROID_WALK_LAUNCHER_IN_FRONT", "stale-front"), IN_FRONT, STALE_RUNNER),
         (Android, BOTH, unsent("ANDROID_WALK_LAUNCHER_IN_FRONT", ""), IN_FRONT, "Open the app under test"),
+        (Android, BOTH, unsent("ANDROID_WALK_NOT_RESPONDING_IN_FRONT", ""), STUCK,
+            "main thread, then run again. If it names anything else, press Wait"),
         (Android, BOTH, unsent("RUNNER_COMMANDS_STALE", ""),
             "refused, CORE_REFUSED, RUNNER_COMMANDS_STALE, confirmed, line 2, plan 1 pass, plan 2 fail", STALE_RUNNER),
         (Ios, BOTH, unsent("RN_FAST_RUNNER_DOWN", "walk-runner-down"),
@@ -1385,6 +1389,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
     // A code that another platform, or another kind of step, can end with.
     let misplaced = [
         (Ios, "ANDROID_WALK_LAUNCHER_IN_FRONT"),
+        (Ios, "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"),
         (Ios, "BLOCK_START_MISSING"),
         (Ios, "DOUBLE_TAP_UNCONFIRMED"),
         (Ios, "DRAW_SURFACE_CHANGED"),

@@ -148,8 +148,8 @@ chosen. See the
 
 A plan with a request step cannot run with `--mock-scenario`, because the app then answers its own
 requests. The check refuses `MOCK_REQUEST_FAULT_CONFLICT` before it chooses a device, on iOS and
-Android, for `Fail` with or without `after` and for `Delay`. Remove those lines, or run the plan
-without a scenario; see
+Android, for `Fail` with or without `after`, `Delay` and `Answer`. Remove those lines, or run the
+plan without a scenario; see
 [Launch in a named mock scenario](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#launch-in-a-named-mock-scenario).
 
 For real-tap verification, including already-selected controls and selection toggles, see the

@@ -100,6 +100,8 @@ const FAULTS = [
   'Delay the next 2 GET requests to "/comments" by 3 seconds',
   'Fail the next PATCH request to "/comments" with status 500 after 10 seconds',
   'Fail every GET request to "/comments" with a network error after 250 ms',
+  'Answer the next GET request to "/comments" with fixture "one.json"',
+  'Answer every GET request to "/comments" with fixture "none.json" with status 404',
 ];
 
 // A login as QaReN saves it, its targets found by these test IDs.

@@ -2242,7 +2242,7 @@ one, at most twice in a run and only to the same process and JavaScript.
 | Refusal (exit 4) | When | What to do |
 | --- | --- | --- |
 | `MOCK_SCENARIO_UNSUPPORTED` | A physical device, `--installed-app`, `--continue-from`, or an Android run with no booted emulator to borrow | Use a development build on an iOS simulator or a booted Android emulator |
-| `MOCK_REQUEST_FAULT_CONFLICT` | The plan has a [request fault line](#fail-or-delay-an-app-request); refused before a device is chosen | Remove those lines, or run the plan without a scenario |
+| `MOCK_REQUEST_FAULT_CONFLICT` | The plan has a `Fail`, `Delay` or `Answer` [request line](#fail-or-delay-an-app-request); refused before a device is chosen | Remove those lines, or run the plan without a scenario |
 | `MOCK_PROTOCOL_UNAVAILABLE` | The CLI and its screen runtime do not match, or the system gave no random value | Follow `next_action`: reinstall QaReN, or restore the random source |
 | `MOCK_SCENARIO_PROCESS_UNPROVEN` | The app process could not be proven before the walk | Find out why the app exited or restarted while starting |
 | `MOCK_SCENARIO_UNCONFIRMED` | The marker was absent, wrong or unreadable | Check that the app has the scenario and publishes the marker on every JavaScript start |

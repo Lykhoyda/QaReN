@@ -377,6 +377,13 @@ async function openApp(...args: OpenArgs) {
       if (script.build) throw new Error(`${script.build}: app-only-text`);
       return { status: 'embedded', ms: 0 };
     },
+    // The real reader starts a signed macOS helper, and this app has no screenshots for it to read.
+    () => ({
+      state: () => 'unavailable',
+      ready: async () => false,
+      read: async () => 'failed',
+      stop: () => {},
+    }),
   );
   // A step that waits for the app in vain takes its whole budget, but not in real time.
   let waited = 0;

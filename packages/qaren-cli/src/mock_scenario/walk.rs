@@ -23,12 +23,12 @@ const ENDED: [&str; 9] = [
     "pressEvidence",
 ];
 #[rustfmt::skip]
-const WALKED: [&str; 29] = [
+const WALKED: [&str; 30] = [
     "verdict", "code", "message", "lease", "videoPublication", "jev", "playProtect",
     "pressEvidence", "refusedPlanLine", "refusedLineSent", "videoPolicy", "nonStrictPublication",
     "strictInputs", "privateHistory", "mediaWithheld", "admittedAtMs", "publishFromMs",
     "publicationInterrupted", "continuityEvents", "continuityEventsDropped", "path", "blocks",
-    "steps", "llmTurns", "escapes", "recoveries", "declinedOptIns", "speed", "failure",
+    "steps", "llmTurns", "escapes", "recoveries", "declinedOptIns", "speed", "drawnText", "failure",
 ];
 
 // What a step must announce when it starts.
@@ -630,11 +630,11 @@ mod tests {
             "collapsed":[{"ref":"@e1","kind":"text","into":"@e2"}],"taps":2,
             "candidateExclusions":[{"ref":"@e3","kind":"button","reason":"static-text"}],
             "coveredBy":{"ref":"@e4","kind":"image","frame":RECT},"inconclusivePresses":{"absent":1},
-            "pressOutcomeUnknown":1}"#
+            "pressOutcomeUnknown":1,"drawnText":"unread","drawnCause":"not-a-cut"}"#
             .replace("RECT", rect);
         let row: serde_json::Value = serde_json::from_str(&row).unwrap();
         // Every key of the core's ledger row but `requestFault`, which no mocked row may carry.
-        assert_eq!(row.as_object().unwrap().len(), 40);
+        assert_eq!(row.as_object().unwrap().len(), 42);
         let core = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../qaren-core/dist/qa/walker.js"

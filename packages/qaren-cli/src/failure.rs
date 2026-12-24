@@ -186,6 +186,9 @@ const FAST_REFRESH_RELOAD_NEXT: &str =
 const FAST_REFRESH_LOST_REASON: &str = "the app never took the Fast Refresh setting";
 const FAST_REFRESH_LOST_NEXT: &str =
     "No step ran and the app did not reload: before step 1 QaReN asked the running app twice to turn Fast Refresh off, and it answered neither request. Re-run once. If it repeats, report the code with the run id.";
+// Only the child's text says which process is stuck, and a mocked run never reads it; the dialog names it.
+const MOCK_NOT_RESPONDING_NEXT: &str =
+    "Android's own \"isn't responding\" dialog is in front of the app, and QaReN never answers it. If it names the app under test, press Close app, look for what blocks the app's main thread, then run again. If it names anything else, press Wait in every such dialog until none comes back, then run again; on an emulator, stop other heavy work on the computer or restart the emulator first.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1450,6 +1453,7 @@ impl Failure {
             None => {}
         }
         match code {
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT" => return MOCK_NOT_RESPONDING_NEXT,
             "RUNNER_COMMANDS_STALE" if android => return RUNNER_STALE_NEXT,
             "DOUBLE_TAP_UNSUPPORTED" if android => return DOUBLE_TAP_ANDROID_NEXT,
             _ => {}
