@@ -945,9 +945,10 @@ export function join(
   const ownWindow =
     keyboardWindow !== undefined && nodes.findIndex((n) => n.type === 'Window') !== keyboardWindow;
   const screenRect = nodes[0]?.type === 'Application' ? nodes[0].rect : undefined;
+  const fullWidth = !!keyboardFrame && !!screenRect && keyboardFrame.width >= screenRect.width;
   // A docked full-width keyboard paints its chrome below the frame XCUI reports, to the screen bottom.
   const keyboardCover =
-    keyboardFrame && screenRect && keyboardFrame.width >= screenRect.width
+    keyboardFrame && screenRect && fullWidth
       ? {
           ...keyboardFrame,
           height: Math.max(
@@ -956,14 +957,22 @@ export function join(
           ),
         }
       : keyboardFrame;
-  // keyboardDrawnTop is no start for the strip above the reported frame: with an app's bar docked on the keyboard it is
-  // the top of that bar, which is in plain view. The layer iOS names `inputView` starts where the keyboard itself does,
-  // with or without a bar, so a reading without that layer tells of no strip.
-  const keyboardLayer = nodes.find(
-    (n) =>
-      n.identifier === 'inputView' && n.rect && keyboardFrame && contains(n.rect, keyboardFrame),
-  )?.rect;
-  const stripTop = Math.max(keyboardLayer?.y ?? Infinity, keyboardDrawnTop ?? Infinity);
+  // The strip above the reported frame starts at the layer iOS names `inputView`, where the keyboard itself does with or
+  // without an app's bar docked on it. An app can use that name too: a view from the top of the screen is not that
+  // layer, and of several the lowest is. keyboardDrawnTop only bounds the strip, since under such a bar it is the top of
+  // the bar, which is in plain view. An iPhone with a Home button gives no such bound in a short reading; there a
+  // keyboard as wide as the screen, so not a floating one, does without.
+  const layerTops = nodes.flatMap((n) =>
+    n.identifier === 'inputView' &&
+    n.rect &&
+    keyboardFrame &&
+    contains(n.rect, keyboardFrame) &&
+    n.rect.y > (screenRect?.y ?? 0)
+      ? [n.rect.y]
+      : [],
+  );
+  const highestStart = keyboardDrawnTop ?? (fullWidth ? -Infinity : Infinity);
+  const stripTop = layerTops.length ? Math.max(highestStart, ...layerTops) : Infinity;
   const keyboardStrip =
     keyboardFrame && stripTop < keyboardFrame.y
       ? { ...keyboardFrame, y: stripTop, height: keyboardFrame.y - stripTop }
@@ -977,8 +986,10 @@ export function join(
   const inKeyboardStrip = (n: NativeNode, i: number): boolean => {
     if (!keyboardStrip || !centredIn(n, keyboardStrip)) return false;
     if (ownWindow && windowOf(i) === keyboardWindow) return false;
+    // iOS's own bar of suggestions and passwords can stand beside the views around the keyboard, not inside them.
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
-      if (p === keyboardContainer) return false;
+      if (p === keyboardContainer || nodes[p].identifier === 'SystemInputAssistantView')
+        return false;
     return true;
   };
   const underKeyboard = (n: NativeNode, i: number): boolean => {

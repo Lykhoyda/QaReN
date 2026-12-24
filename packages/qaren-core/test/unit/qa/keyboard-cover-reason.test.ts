@@ -389,6 +389,78 @@ test('iOS still passes a check for a word the keyboard itself shows in that stri
     assert.equal(literalEvidence(full, 'Tomorrow', 'equals').verdict, 'pass');
 });
 
+// Three keyboards on an iPhone SE (3rd generation) simulator, iOS 27.2, in the short reading a step polls, without the
+// character keys. The screen puts words at set heights around the keyboard's edge. On this phone the views around the
+// Keyboard element start where the frame iOS reports does; only `inputView` starts where the keyboard is drawn.
+const SE: Record<'letters' | 'password' | 'bar', Row[]> = JSON.parse(
+  readFileSync(new URL('../../fixtures/keyboard-cover/iphone-se.json', import.meta.url), 'utf8'),
+);
+const onSE = (rows: Row[]) => ({ wait: ios('wait', rows), full: ios('full', rows) });
+
+test('iOS names the keyboard over words in that strip on an iPhone with a Home button', async () => {
+  // Drawn from y 434, reported from 451. Bravo is centred at 432, Charlie at 435 and Golf at 450.
+  const shown = onSE(SE.letters);
+  for (const word of ['Alpha', 'Bravo']) {
+    const { outcome, seen } = await walked(`✓ "${word}"`, shown);
+    assert.equal(outcome, 'pass', `${word}: ${seen}`);
+  }
+  for (const word of ['Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Juliet'])
+    namesTheKeyboard(await walked(`✓ "${word}"`, shown), 'text');
+  namesTheKeyboard(await walked('1. Wait for "Echo" to appear', shown), 'text');
+  const gone = await walked('✓ "Alpha"\n✓ "Echo" is not on screen', shown);
+  assert.equal(gone.outcome, 'fail');
+  assert.match(gone.seen, /was not proven: a node carrying it is still mounted but not shown/);
+});
+
+test("iOS passes a check for an app's docked bar and for iOS's own bar on that phone", async () => {
+  const bar = await walked('✓ "Bar finish"', onSE(SE.bar));
+  assert.equal(bar.outcome, 'pass', bar.seen);
+  // The Passwords bar, y 407 to 451, is part of the drawn keyboard and hides the app's words behind it.
+  const shown = onSE(SE.password);
+  for (const word of ['Passwords', 'Above words']) {
+    const { outcome, seen } = await walked(`✓ "${word}"`, shown);
+    assert.equal(outcome, 'pass', `${word}: ${seen}`);
+  }
+  for (const word of ['Strip words', 'Deep words'])
+    namesTheKeyboard(await walked(`✓ "${word}"`, shown), 'text');
+});
+
+test("iOS does not take an app's own view named inputView for the keyboard", async () => {
+  // The app's view, from `top` down to the bottom of the screen, beside iOS's own layer or without it.
+  const withView = (rows: Row[], top: number, layer: boolean): Row[] => {
+    const [, , , , [, , width, height]] = rows[0];
+    const kept = rows.map(([parent, type, testID, ...row]): Row => {
+      return [parent, type, testID === 'inputView' && !layer ? null : testID, ...row];
+    });
+    const view: Row = [0, 'Other', 'inputView', null, [0, top, width, height - top], true];
+    return inserted(kept, 1, [view]);
+  };
+  const passes = async (word: string, rows: Row[]) => {
+    const { outcome, seen } = await walked(`✓ "${word}"`, onSE(rows));
+    assert.equal(outcome, 'pass', `${word}: ${seen}`);
+  };
+  await passes('Alpha', withView(SE.letters, 0, true));
+  await passes('Alpha', withView(SE.letters, 0, false));
+  await passes('Alpha', withView(SE.letters, 100, true));
+  await passes('Bar finish', withView(SE.bar, 100, true));
+  await passes('Done', withView(withBar(PROFILE.wait), 100, true));
+  await passes('Ready for the demo', withView(PROFILE.wait, 100, false));
+  for (const top of [0, 100])
+    namesTheKeyboard(await walked('✓ "Echo"', onSE(withView(SE.letters, top, true))), 'text');
+});
+
+test('iOS finds no such strip over a keyboard narrower than the screen unless the views around it show one', async () => {
+  // Not a recording: the same keyboard, 20 points narrower, as one that floats would be.
+  const narrow = SE.letters.map(
+    ([parent, type, testID, label, [x, y, width, height], hit]): Row => {
+      const own = type === 'Keyboard' || (type === 'Other' && label === 'Padding-Left');
+      return [parent, type, testID, label, [x, y, own ? width - 20 : width, height], hit];
+    },
+  );
+  const { outcome, seen } = await walked('✓ "Echo"', onSE(narrow));
+  assert.equal(outcome, 'pass', seen);
+});
+
 test('iOS does not take a note in that strip as shown or as gone in an absence check', async () => {
   const line = '✓ "1 note"\n✓ "Ready for the demo" is not on screen';
   const above = await walked(line, profile);

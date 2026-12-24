@@ -4571,10 +4571,27 @@ screen bottom, because its chrome paints below the frame XCUI reports. A Wait by
 testID and an `Expect field` line count an element centred there as covered too.
 On iOS the keyboard is also drawn over a strip above that frame, about 17 pt
 high, and text centred in it does not count either. That strip starts at the
-layer iOS names `inputView`; a capture without that layer shows no strip. An
-app's own bar docked on the keyboard lies above the strip and hides no text from
-a literal check. The keyboard's own keys and the chrome in its window stay
-visible. Literal checks do not treat other overlays as occlusion evidence. Quoted waits additionally
+layer iOS names `inputView`. It takes in the Passwords bar when iOS shows one
+above the keys; a literal check still passes on the words of that bar. An app's
+own bar docked on the keyboard lies above the strip and hides no text from a
+literal check. The keyboard's own keys and the chrome in its window stay visible.
+
+QaReN finds no strip in a capture without that layer. It also finds none over a
+keyboard narrower than the app when the views around that keyboard start no
+higher than the reported frame. Then only the reported frame hides text, and a
+literal check can still pass on words the keyboard hides just above it. The same
+rules run on an iPad, but nobody has tried them there. A docked keyboard at least
+as wide as the app is judged as on an iPhone. A floating or split one hides only
+text within its own frame, and in the strip above it when QaReN finds one.
+
+This centre rule also covers a row that iOS reads as one text, such as a tall
+pressable row with a title and a detail line. When the middle of the row is
+behind the keyboard or the strip, the whole row counts as hidden. A check for its
+title then fails, even if the title still shows above the keyboard. Check the
+title before the step that opens the keyboard, or close the keyboard first with a
+control in the app.
+
+Literal checks do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict

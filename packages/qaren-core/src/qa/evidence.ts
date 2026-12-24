@@ -120,7 +120,9 @@ export function soleKeyboardMiss(
     // window is over the app's, so the side of the element it is listed on is the side of the higher windows.
     const topFirst = !!window && screen.elements.indexOf(window) < screen.elements.indexOf(element);
     return (
-      containsPoint(keyboardCoversElement(element) ? drawn : aboveFrame, x, y) &&
+      (keyboardCoversElement(element)
+        ? containsPoint(drawn, x, y)
+        : keyboardHidesWords(element) || containsPoint(aboveFrame, x, y)) &&
       !higherWindowMayCover(bare, element, x, y, topFirst) &&
       !behindPresentedModal(screen, element) &&
       !otherwiseCovered(element, bare)
