@@ -290,6 +290,7 @@ pub fn base_record(
         candidate: Candidate {
             repo_root: repo_root.to_path_buf(),
             project_root: repo_root.join("test-app"),
+            app_root: None,
             app_id: "com.rndevagent.testapp".to_string(),
             git_sha: "b".repeat(40),
             git_dirty: false,

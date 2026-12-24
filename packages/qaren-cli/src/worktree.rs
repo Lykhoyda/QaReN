@@ -338,6 +338,31 @@ pub fn login_at_head(
     Ok(Some(output.stdout().to_string()))
 }
 
+// The selected app's folder in the pull request's worktree; the commit may not hold it yet. The commit decides what lies
+// at that path, so a link there could lead the run's reads and saved blocks out of the worktree.
+pub fn app_root(wt: &Path, app_rel: &str) -> Result<PathBuf, Failure> {
+    let refused = || {
+        Failure::new(
+            "pr",
+            FailureCode::CandidatePathInvalid,
+            format!(
+                "the app folder {app_rel} of the pull request does not resolve inside its worktree"
+            ),
+            "make the app folder a plain folder in the pull request, then re-run",
+        )
+    };
+    let root = wt.canonicalize().map_err(|_| refused())?;
+    let folder = root.join(app_rel);
+    // The first entry on the way up decides, even a link that leads nowhere yet.
+    folder
+        .ancestors()
+        .find(|entry| entry.symlink_metadata().is_ok())
+        .and_then(|entry| entry.canonicalize().ok())
+        .filter(|entry| entry.starts_with(&root))
+        .ok_or_else(refused)?;
+    Ok(folder.canonicalize().unwrap_or(folder))
+}
+
 fn is_real(path: &Path, dir: bool) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| {
         let kind = m.file_type();
@@ -566,6 +591,38 @@ mod tests {
         assert_eq!(git(&wt2, &["rev-parse", "HEAD"]), second.head_ref_oid);
         assert!(git(&repo, &["for-each-ref", "refs/qaren/pr/"]).is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // Intent: when --config names a nested app, a pull request's own files must not lead its run out of the worktree.
+    #[test]
+    fn the_app_folder_of_a_pull_request_never_leads_out_of_its_worktree() {
+        let root = crate::test_tmp::TestDir::new("qaren-app-root");
+        let wt = root.join("wt");
+        std::fs::create_dir_all(wt.join("apps/demo")).unwrap();
+        std::fs::create_dir_all(root.join("outside/demo")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), wt.join("linked")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside/demo"), wt.join("apps/linked")).unwrap();
+        std::os::unix::fs::symlink(root.join("absent"), wt.join("apps/dangling")).unwrap();
+        let real = wt.canonicalize().unwrap();
+        for (app_rel, inside) in [
+            (".", Some(real.clone())),
+            ("apps/demo", Some(real.join("apps/demo"))),
+            ("apps/not-committed", Some(real.join("apps/not-committed"))),
+            ("apps/linked", None),
+            ("apps/dangling", None),
+            ("linked/demo", None),
+            ("linked/not-committed", None),
+        ] {
+            match (app_root(&wt, app_rel), inside) {
+                (Ok(found), Some(expected)) => {
+                    assert_eq!(found.as_os_str(), expected.as_os_str(), "{app_rel}")
+                }
+                (Err(failure), None) => {
+                    assert_eq!(failure.code, FailureCode::CandidatePathInvalid, "{app_rel}")
+                }
+                (found, _) => panic!("{app_rel}: {found:?}"),
+            }
+        }
     }
 
     #[test]

@@ -12750,6 +12750,12 @@ impl PrRunner {
         for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
             std::fs::copy(self.app.join(file), app.join(file)).unwrap();
         }
+        if self.app.parent().unwrap().join("package.json").is_file() {
+            std::fs::create_dir_all(wt.join("node_modules/.bin")).unwrap();
+            for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
+                std::fs::copy(self.app.parent().unwrap().join(file), wt.join(file)).unwrap();
+            }
+        }
         if self.app.join("cache-fixture").is_file() {
             std::fs::write(wt.join("package.json"), "{}").unwrap();
             std::fs::remove_dir_all(app.join("node_modules")).unwrap();
@@ -12868,7 +12874,10 @@ impl Runner for PrRunner {
             return Err(std::io::Error::other("node vanished"));
         }
         if spec.label == "core-walk" {
-            let app = spec.cwd.as_ref().unwrap();
+            // The walk saves in the app's folder, which lies below its start folder when the run starts at the root.
+            let start = spec.cwd.as_ref().unwrap();
+            let nested = start.join("test-app");
+            let app = if nested.is_dir() { &nested } else { start };
             let block = app.join(PR_TASKS_BLOCK_PATH);
             if !block.is_file() {
                 std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
@@ -13041,7 +13050,7 @@ fn pr_request(repo: &Path, app: &Path) -> RunRequest {
 
 #[test]
 fn pr_login_hint_withholds_yaml_for_a_configured_block_saved_only_in_the_run() {
-    let receipt = pr_configured_login_hint(false);
+    let receipt = pr_configured_login_hint(false, false);
     let [hint] = receipt.hints.as_slice() else {
         panic!("expected one login hint: {:?}", receipt.hints);
     };
@@ -13057,7 +13066,7 @@ fn pr_login_hint_withholds_yaml_for_a_configured_block_saved_only_in_the_run() {
 
 #[test]
 fn pr_login_hint_keeps_marker_yaml_for_a_configured_block_replayed_from_the_head() {
-    let receipt = pr_configured_login_hint(true);
+    let receipt = pr_configured_login_hint(true, false);
     let [hint] = receipt.hints.as_slice() else {
         panic!("expected one login hint: {:?}", receipt.hints);
     };
@@ -13068,9 +13077,25 @@ fn pr_login_hint_keeps_marker_yaml_for_a_configured_block_replayed_from_the_head
         .ends_with("loginMarker:\n      id: \"login-password\""));
 }
 
-fn pr_configured_login_hint(committed: bool) -> qaren::receipt::Receipt {
+// Intent: `qaren pr` started at a workspace root with --config naming a nested app uses that app's saved blocks, as
+// `qaren check` does: the login block it replays, the blocks it saves and the folder they are published to.
+#[test]
+fn a_pull_request_run_from_the_workspace_root_uses_the_selected_apps_saved_blocks() {
+    for committed in [true, false] {
+        pr_configured_login_hint(committed, true);
+    }
+}
+
+fn pr_configured_login_hint(committed: bool, from_root: bool) -> qaren::receipt::Receipt {
     let (repo, app) = app_repo();
-    let req = pr_request(&repo, &app);
+    let mut req = pr_request(&repo, &app);
+    if from_root {
+        req.project_root = repo.to_path_buf();
+        std::fs::create_dir_all(repo.join("node_modules/.bin")).unwrap();
+        for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
+            std::fs::copy(app.join(file), repo.join(file)).unwrap();
+        }
+    }
     let config = std::fs::read_to_string(&req.config_path).unwrap();
     std::fs::write(
         &req.config_path,
@@ -13178,6 +13203,25 @@ fn pr_configured_login_hint(committed: bool) -> qaren::receipt::Receipt {
     assert_eq!(runner.inner.remaining(), 0);
     assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert!(!wt.exists());
+    let nested = wt.join("test-app");
+    // The last login read is the one of the worktree, before anything is built.
+    let read_from = runner.inner.private_inputs.iter().rev().find_map(|sent| {
+        let request: serde_json::Value = serde_json::from_slice(sent).ok()?;
+        request["login"].get("source").cloned()
+    });
+    assert_eq!(
+        read_from,
+        Some(serde_json::json!({"kind": "owned", "appRoot": nested}))
+    );
+    let mock = &runner.inner;
+    let sent = mock.piped_stdin_text(mock.piped_stdin.len() - 1);
+    let walk: serde_json::Value = serde_json::from_str(sent.trim()).unwrap();
+    assert_eq!(walk["payload"]["appRoot"], serde_json::json!(nested));
+    let pr: qaren::publish::PrRunRecord = serde_json::from_slice(
+        &std::fs::read(req.runs_root.join(run_id()).join("pr.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pr.app_rel, "test-app");
     let evidence_block = req.runs_root.join(run_id()).join("blocks/tasks.yaml");
     if committed {
         assert_eq!(std::fs::read_to_string(block).unwrap(), PR_TASKS_BLOCK);

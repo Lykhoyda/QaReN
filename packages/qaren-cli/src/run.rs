@@ -178,6 +178,9 @@ pub struct PrTarget {
 struct PrState {
     info: PrInfo,
     repo_root: PathBuf,
+    // Both are relative to the repository: where the run's commands start, and the folder of the app whose config is
+    // selected. They differ when --config names an app below the folder the run started in.
+    project_rel: String,
     app_rel: String,
 }
 
@@ -570,7 +573,8 @@ fn run_inner(
     let plan = read_plan(&req.plan_file)?;
     let mut prepared_pr = None;
     let login_source = if let Some(target) = &req.pr {
-        let (repo_root, app_rel) = locate_worktree(runner, &req.project_root)?;
+        let (repo_root, project_rel) = locate_worktree(runner, &req.project_root)?;
+        let app_rel = selected_app_rel(req, &repo_root)?;
         let info = github::pr_view(runner, &target.target, &repo_root)?;
         if let Some(asked) = target.commit.as_ref().filter(|c| **c != info.head_ref_oid) {
             return Err(Failure::new(
@@ -593,6 +597,7 @@ fn run_inner(
         prepared_pr = Some(PrState {
             info,
             repo_root,
+            project_rel,
             app_rel,
         });
         serde_json::json!({ "kind": "git", "content": content })
@@ -763,7 +768,7 @@ fn run_inner(
             runner,
             &pr.repo_root,
             &pr.info.head_ref_oid,
-            &selected_app_rel(req, &pr.repo_root)?,
+            &pr.app_rel,
             &fixture_lines,
         )),
         (false, None) => Some(request_fixtures::read_local(
@@ -891,6 +896,7 @@ fn run_inner(
         let PrState {
             info,
             repo_root,
+            project_rel,
             app_rel,
         } = pr;
         let claim = claim_run_dir(&req.runs_root, &run_id)?;
@@ -903,10 +909,10 @@ fn run_inner(
         // leaves it under the run directory for `git worktree prune`; add durable intent if that bites.
         *unowned_worktree = Some((repo_root.clone(), wt.clone()));
         worktree::add_prepared(runner, &repo_root, &info, &wt)?;
-        project_root = if app_rel == "." {
+        project_root = if project_rel == "." {
             wt
         } else {
-            wt.join(&app_rel)
+            wt.join(&project_rel)
         };
         if req.platform == Platform::Ios {
             if let Some(workspace) = config.ios.as_ref().and_then(|ios| ios.build.as_ref()) {
@@ -916,11 +922,17 @@ fn run_inner(
         pr_state = Some(PrState {
             info,
             repo_root,
+            project_rel,
             app_rel,
         });
     }
+    // In `qaren pr` this is the app's folder in the worktree, so blocks are read, replayed and saved there.
+    let app_root = match &pr_state {
+        Some(pr) => worktree::app_root(&worktree::pr_worktree_path(&run_dir), &pr.app_rel)?,
+        None => app_root_for(&req.config_path, &project_root)?,
+    };
     if pr_state.is_some() && config.login_block.is_some() {
-        let actual_source = serde_json::json!({ "kind": "owned", "appRoot": app_root_for(&req.config_path, &project_root)? });
+        let actual_source = serde_json::json!({ "kind": "owned", "appRoot": app_root });
         let actual = input_inventory(
             runner,
             &node,
@@ -935,15 +947,13 @@ fn run_inner(
             return Err(input_refused());
         }
     }
-    if let (Some(pinned), Some(pr)) = (&fixtures, &pr_state) {
-        let staged =
-            worktree::pr_worktree_path(&run_dir).join(selected_app_rel(req, &pr.repo_root)?);
-        request_fixtures::verify_checkout(&staged, &fixture_lines, pinned)?;
+    if let Some(pinned) = fixtures.as_ref().filter(|_| pr_state.is_some()) {
+        request_fixtures::verify_checkout(&app_root, &fixture_lines, pinned)?;
     }
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
     let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
-    let cand = candidate::resolve(runner, &scenario, &project_root)?;
+    let cand = candidate::resolve_for_app(runner, &scenario, &project_root, Some(&app_root))?;
     let continuation = match (continued_from, &req.continuation) {
         (Some(source), Some(request)) => Some(crate::continuation::Pending {
             from_run: request.from_run.clone(),
@@ -953,7 +963,7 @@ fn run_inner(
                 device: device.id.clone(),
                 app_id: config.app_id.clone(),
                 metro_port: config.metro_port,
-                app_root: app_root_for(&req.config_path, &project_root)?,
+                app_root: app_root.clone(),
                 source: crate::continuation::SourceFingerprint::of(&cand),
             },
         }),
@@ -1691,11 +1701,6 @@ fn run_inner(
         if let Err(f) = ctx.save() {
             return finish_failed(ctx, f);
         }
-        // In `qaren pr` the app root is the PR worktree's, so blocks replay and save there.
-        let app_root = match app_root_for(&req.config_path, &project_root) {
-            Ok(root) => root,
-            Err(f) => return finish_failed(ctx, f),
-        };
         let status_before = worktree_status(ctx.runner, &app_root);
         if let Err(f) = ensure_running(ctx.runner, "walk") {
             return finish_failed(ctx, f);
@@ -2312,7 +2317,7 @@ fn run_inner(
             let refused;
             (blocks, refused) = worktree::copy_blocks(
                 ctx.runner,
-                &project_root,
+                &app_root,
                 outcome.ledger.blocks_written.as_deref().unwrap_or_default(),
                 &run_dir.join("blocks"),
             );

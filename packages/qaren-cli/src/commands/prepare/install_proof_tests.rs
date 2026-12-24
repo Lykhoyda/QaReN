@@ -156,6 +156,7 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         candidate: crate::candidate::Candidate {
             repo_root: root.clone(),
             project_root: root.join("app"),
+            app_root: None,
             app_id: "com.example.app".into(),
             git_sha: "b".repeat(40),
             git_dirty: false,

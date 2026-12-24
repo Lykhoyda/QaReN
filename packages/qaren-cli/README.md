@@ -7979,7 +7979,11 @@ Commit them to make them available in other checkouts and CI, or use the verifie
 main-copy link described under [Saved blocks](#saved-blocks). `CORPUS_NOT_SHARED`
 points this out after a check writes blocks there; `qaren doctor` warns while
 that corpus holds untracked, modified or ignored blocks and passes once they are committed.
-`qaren pr` reads login from the PR head's committed corpus; local hints do not
+`qaren pr` reads login from the PR head's committed corpus, in the folder of the
+app whose config is selected, also when `--config` names an app below the folder
+the run started in. The run saves its blocks in that same folder of its worktree,
+and `qaren publish` commits them there. A PR that turns that folder into a link
+out of the worktree is refused with `CANDIDATE_PATH_INVALID`. Local hints do not
 publish configuration or blocks. A block the PR run saves stays only in that
 run's evidence. For a configured login block saved there, the CLI prints
 `LOGIN_BLOCK_RUN_ONLY` even if the marker matches or the block has no first

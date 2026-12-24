@@ -873,6 +873,7 @@ mod tests {
         Candidate {
             repo_root: PathBuf::from("/repo"),
             project_root: PathBuf::from("/repo"),
+            app_root: None,
             app_id: "com.example".into(),
             git_sha: "abc123".into(),
             git_dirty: dirty,
