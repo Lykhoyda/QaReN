@@ -19,6 +19,10 @@ const LIST_BOTTOM = 791;
 // height on that device.
 const GLIDES = { 570: 134, 470: 145, 270: 150, 220: 186, 170: 196, 140: 211 } as const;
 type Height = keyof typeof GLIDES;
+// A held drag moved the content this much less than the finger moved.
+const HELD_LOSS = 10;
+// Home's floating add button, which cuts the drag band 53 pt above the list's end.
+const ADD_BUTTON = { x: 340, y: 742, width: 42, height: 42 };
 // Test App Home rows and their centres in the list's content, as captured on that device.
 const ROWS = {
   'home-feature-0': 988.7,
@@ -53,6 +57,16 @@ function home(listHeight: number, offset: number): Screen {
         rect: { x: 14, y: y - ROW_HEIGHT / 2, width: 374, height: ROW_HEIGHT },
       };
     }),
+    {
+      ref: '@add',
+      index: 3 + Object.keys(ROWS).length,
+      parentIndex: 1,
+      type: 'Button',
+      identifier: 'quick-add-fab',
+      label: 'Quick add',
+      hittable: true,
+      rect: ADD_BUTTON,
+    },
   ];
   return join(nodes, [], 'app', { native: 'complete', react: 'complete' });
 }
@@ -74,7 +88,7 @@ function homeWalker(listHeight: Height, start = 0, platform: 'ios' | 'android' =
     assert.ok(coords);
     const held = placingDragEndHold(direction, coords, distance, endAtRest) !== undefined;
     drags.push({ direction, distance, held });
-    const travel = Math.abs(coords.y2 - coords.y1) + (held ? 0 : GLIDES[listHeight]);
+    const travel = Math.abs(coords.y2 - coords.y1) + (held ? -HELD_LOSS : GLIDES[listHeight]);
     offset = Math.max(0, offset + (direction === 'down' ? travel : -travel));
     return { ok: true, proven: true };
   };

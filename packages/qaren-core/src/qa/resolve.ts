@@ -1632,8 +1632,8 @@ export function scrollUntilDirection(
 }
 
 // How far a drag in `direction` must move an unseen target of known position to bring its centre to the
-// middle of `band`. Undefined when the position is unknown or the target is already near that middle:
-// placing it there again would not uncover it.
+// middle of `band`. Undefined when the position is unknown, or when the target already lies in the band
+// less than the shortest drag from that middle: placing it there again would not uncover it.
 export function scrollUntilDistance(
   target: Target,
   screen: Screen,
@@ -1646,7 +1646,7 @@ export function scrollUntilDistance(
   if (!frame) return undefined;
   const below = frame.y + frame.height / 2 - (band.y + band.height / 2);
   const distance = direction === 'down' ? below : -below;
-  return distance >= MIN_DRAG_TRAVEL ? distance : undefined;
+  return distance >= Math.min(MIN_DRAG_TRAVEL, band.height / 2) ? distance : undefined;
 }
 
 // Android containers that scroll only sideways cannot move a vertical scroll-until target.
