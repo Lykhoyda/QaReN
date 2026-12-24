@@ -37,6 +37,14 @@ const layer = (inner: Partial<Tree> = {}, host: Partial<Tree> = {}): Tree =>
     },
   ]);
 
+// Every node of a tree at that size, and for a rectangle without one, marked invisible as the device does.
+const sized = (tree: Tree, rect: Rect): Tree => ({
+  ...tree,
+  rect,
+  visibleToUser: rect.width > 0 && rect.x < FULL.width,
+  children: tree.children?.map((child) => sized(child, rect)),
+});
+
 // Rows `from` to `from + 12` of a list that fills the screen.
 const list = (from: number, extra: Tree[] = []): Tree =>
   view(
@@ -195,8 +203,30 @@ test("the same nesting inside the app's own views is a cover", () => {
   assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), true);
 });
 
+const frame = (...children: Tree[]) => view('widget.FrameLayout', children);
+
+test('a second Compose view that covers nothing leaves the empty layer ignored', () => {
+  const none = sized(layer(), { x: 0, y: 0, width: 0, height: 0 });
+  const away = sized(frame(layer()), { ...FULL, x: FULL.width });
+  const small = sized(frame(layer()), { x: 100, y: 900, width: 300, height: 120 });
+  const react = surface([list(6)]);
+  for (const [name, content] of [
+    [
+      'without a size in the React surface',
+      [frame({ ...react, children: [...react.children!, none] }, layer())],
+    ],
+    ["without a size in Expo's container", [frame(react, layer(), none)]],
+    ["without a size beside Expo's container", [frame(react, layer()), none]],
+    ['off the screen', [container([list(6), away], 'after')]],
+    ['small, in a row of the list', [container([list(6, [small])], 'after')]],
+  ] as const) {
+    const on = windowOf([...content]);
+    assert.deepEqual(scrollUntilBand(row30, on), FULL, name);
+    assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), false, name);
+  }
+});
+
 test("an app overlay of the layer's shape is a cover, wherever the app put it over its root", () => {
-  const frame = (...children: Tree[]) => view('widget.FrameLayout', children);
   const react = surface([list(6)]);
   for (const where of ['before', 'after'] as const) {
     const expo = container([list(6)], where);
@@ -207,6 +237,19 @@ test("an app overlay of the layer's shape is a cover, wherever the app put it ov
       [
         "in the app's wrapper of a deeper container",
         [frame(frame(view('view.ViewGroup', [expo])), layer())],
+      ],
+      [
+        "in the app's wrapper of a deeper and smaller container",
+        [
+          frame(
+            frame(view('view.ViewGroup', [sized(expo, { ...FULL, y: 66, height: 2274 })])),
+            layer(),
+          ),
+        ],
+      ],
+      [
+        "on a native screen of the app over Expo's container",
+        [container([], where), container([list(6)], 'after')],
       ],
       ["in the app's wrapper of a framed React surface", [frame(frame(react), layer())]],
     ] as const) {

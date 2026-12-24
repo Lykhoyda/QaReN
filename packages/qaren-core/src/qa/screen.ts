@@ -2426,16 +2426,19 @@ function androidDevFab(nodes: NativeNode[]): boolean {
 // it, all of one size. It draws nothing and passes every touch to the app below. An app's own overlay can have this
 // exact shape, and a missed cover is worse than a needless refusal, so every doubt below counts it as a cover.
 function androidEmptyDevMenuLayer(nodes: NativeNode[]): number[] {
-  // Two layers of this shape in one capture: one is Expo's and one is the app's, whatever the app wraps.
-  const layers = nodes.filter((node) => {
+  // The frames that hold what Expo's container holds: a frame, and a LinearLayout with a Compose host. A Compose
+  // view elsewhere is no sign of a second container.
+  const containers = nodes.flatMap((node) => {
     const holder = nodes[node.parentIndex ?? -1];
-    return (
-      node.type === ANDROID_DEV_FAB_HOST &&
+    const at = holder?.parentIndex;
+    return node.type === ANDROID_DEV_FAB_HOST &&
       holder?.type === ANDROID_DEV_FAB_HOLDER &&
-      nodes[holder.parentIndex ?? -1]?.type === ANDROID_FRAME
-    );
+      at !== undefined &&
+      nodes[at]?.type === ANDROID_FRAME &&
+      nodes.some((other) => other.parentIndex === at && other.type === ANDROID_FRAME)
+      ? [at]
+      : [];
   });
-  if (layers.length > 1) return [];
   return androidDevMenuHosts(nodes).flatMap(({ container, surface, holder, host, inside }) => {
     // Expo hands its container to Android as the activity's content, so an overlay added beside that container
     // hangs one level higher, from the content view itself.
@@ -2443,6 +2446,9 @@ function androidEmptyDevMenuLayer(nodes: NativeNode[]): number[] {
     // The React surface holds React views. A frame in it is the surface of a root the app has wrapped.
     if (nodes.some((node) => node.parentIndex === surface && node.type === ANDROID_FRAME))
       return [];
+    // With a second container, one of the two is the app's, and nothing tells which. Its size and visibility say
+    // nothing either: a wrapped container can be smaller than the overlay. The content view itself is never one.
+    if (containers.some((at) => at !== container && nodes[at].identifier !== 'content')) return [];
     const layer = [holder, host, ...inside];
     const bare = layer.every((i) => {
       const node = nodes[i];
