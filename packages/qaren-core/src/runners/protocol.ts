@@ -59,6 +59,8 @@ export const REQUIRED_ANDROID_FEATURES = [
   'SCROLLABLE_FACT_V1',
   // A runner without it takes the cover check's screenshot unasked, on a run that withholds screenshots too.
   'COVER_SCREENSHOT_OPT_IN_V1',
+  // Without the drawing order, a list under Expo's empty layer is refused wherever a view is listed before it.
+  'DRAWING_ORDER_V1',
 ] as const;
 
 export const REQUIRED_ANDROID_COMMANDS = [

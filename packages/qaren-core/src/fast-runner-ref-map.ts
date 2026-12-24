@@ -38,6 +38,8 @@ export interface FlatNode {
   scrollable?: boolean;
   /** Android QA reads: the platform's own text handle, present only when true. */
   textHandle?: boolean;
+  /** Android QA reads: the node's place in the drawing order of its siblings, from 1; 0 when Android set none. */
+  drawingOrder?: number;
   /** GH #581: Android password fields; never cached beyond the snapshot nodes. */
   secure?: boolean;
 }

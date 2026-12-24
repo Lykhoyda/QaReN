@@ -318,6 +318,19 @@ class QaHierarchyTest {
         assertFalse(out.nodes[0].scrollable)
     }
 
+    // The core compares siblings by it, so a missing or unset order must stay as Android gave it.
+    @Test fun eachNodeKeepsItsOwnDrawingOrder() {
+        val orders = listOf(2, 1, 0, null)
+        val tree = node(
+            "android.widget.FrameLayout",
+            children = orders.map { node("android.view.ViewGroup", drawingOrder = it) },
+        )
+        val out = QaHierarchy.assemble(listOf(appWindow(tree)), app, display)
+
+        assertEquals(orders, out.nodes.drop(3).map { it.drawingOrder })
+        assertEquals(listOf(null, null), out.nodes.take(2).map { it.drawingOrder })
+    }
+
     // The core ignores a marked node, so an app's own view must never carry the mark.
     @Test fun onlyAndroidsOwnTextHandlesAreMarked() {
         val handles = listOf("insertion_handle", "selection_start_handle", "selection_end_handle")
@@ -836,6 +849,7 @@ class QaHierarchyTest {
         heading: Boolean = false,
         focused: Boolean = false,
         scrollable: Boolean = false,
+        drawingOrder: Int? = null,
     ) = RawNode(
         className = className,
         text = text,
@@ -852,5 +866,6 @@ class QaHierarchyTest {
         children = children,
         focused = focused,
         scrollable = scrollable,
+        drawingOrder = drawingOrder,
     )
 }

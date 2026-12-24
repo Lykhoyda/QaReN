@@ -392,6 +392,27 @@ export function inEmptyDevMenuLayer(element: Element): boolean {
   return emptyDevMenuLayers.has(element);
 }
 
+// Android: React Native's own debugging overlay beside that layer. It is drawn over the app and takes no touch.
+const debuggingOverlays = new WeakSet<Element>();
+const drawingOrders = new WeakMap<Element, number>();
+
+/**
+ * Whether Android proves that a view cannot lie over `element`: it draws the view first, or the view is React Native's
+ * debugging overlay. The order of the read says nothing: Android lists a childless full-screen view before a
+ * full-screen list, over it or under it. An unknown or equal drawing order proves nothing.
+ */
+export function drawnBelow(view: Element, element: Element): boolean {
+  if (debuggingOverlays.has(view)) return true;
+  const path = [element, ...ancestorsOf(element)];
+  const own = [view, ...ancestorsOf(view)];
+  const shared = own.findIndex((node) => path.includes(node));
+  const a = own[shared < 0 ? own.length - 1 : shared - 1];
+  const b = path[shared < 0 ? path.length - 1 : path.indexOf(own[shared]) - 1];
+  if (!a || !b) return false;
+  const [order, other] = [drawingOrders.get(a), drawingOrders.get(b)];
+  return order !== undefined && other !== undefined && order < other;
+}
+
 const nativeClicks = new WeakMap<Element, boolean>();
 
 export function nativeClickability(element: Element): boolean | undefined {
@@ -465,6 +486,8 @@ export interface NativeNode {
   scrollable?: boolean;
   // Android only: one of the platform's own text cursor or selection handles, by its full resource id.
   textHandle?: boolean;
+  // Android only: the node's place in the drawing order of its siblings, from 1. Zero means the platform had none.
+  drawingOrder?: number;
   secure?: boolean;
   value?: string;
   rect?: { x: number; y: number; width: number; height: number };
@@ -1685,7 +1708,10 @@ export function join(
   }
   // An installed release build has no dev menu, so a view of the layer's shape there is the app's own.
   if (!releaseApp)
-    for (const i of androidEmptyDevMenuLayer(nodes)) emptyDevMenuLayers.add(elements[i]);
+    for (const { layer, debugging } of androidEmptyDevMenuLayer(nodes)) {
+      for (const i of layer) emptyDevMenuLayers.add(elements[i]);
+      for (const i of debugging) debuggingOverlays.add(elements[i]);
+    }
   const textDescendants = new Map<number, number[]>();
   // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
   // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of
@@ -1724,6 +1750,9 @@ export function join(
     if (isScrollContainerType(n.type)) scrollContainers.set(elements[i], n.type!);
     if (n.scrollable === false) notScrollable.add(elements[i]);
     if (n.textHandle === true) textHandles.add(elements[i]);
+    // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
+    if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
+      drawingOrders.set(elements[i], n.drawingOrder);
     if (n.type === 'Window') windows.add(elements[i]);
     if (n.type === 'Application') applications.add(elements[i]);
     if (isAppAlertType(n.type)) alerts.add(elements[i]);
@@ -2425,7 +2454,7 @@ function androidDevFab(nodes: NativeNode[]): boolean {
 // The nodes of Expo's dev-menu layer while it shows nothing: the holder, the Compose host and the one bare view in
 // it, all of one size. It draws nothing and passes every touch to the app below. An app's own overlay can have this
 // exact shape, and a missed cover is worse than a needless refusal, so every doubt below counts it as a cover.
-function androidEmptyDevMenuLayer(nodes: NativeNode[]): number[] {
+function androidEmptyDevMenuLayer(nodes: NativeNode[]): { layer: number[]; debugging: number[] }[] {
   // The frames that hold what Expo's container holds: a frame, and a LinearLayout with a Compose host. A Compose
   // view elsewhere is no sign of a second container.
   const containers = nodes.flatMap((node) => {
@@ -2450,16 +2479,32 @@ function androidEmptyDevMenuLayer(nodes: NativeNode[]): number[] {
     // nothing either: a wrapped container can be smaller than the overlay. The content view itself is never one.
     if (containers.some((at) => at !== container && nodes[at].identifier !== 'content')) return [];
     const layer = [holder, host, ...inside];
-    const bare = layer.every((i) => {
+    const bare = (i: number) => {
       const node = nodes[i];
       return (
         node.clickable !== true &&
         !node.label &&
         !node.identifier &&
         !node.value &&
-        equalRects(node.rect!, nodes[host].rect!)
+        !!node.rect &&
+        equalRects(node.rect, nodes[host].rect!)
       );
+    };
+    if (inside.length !== 1 || !layer.every(bare)) return [];
+    // React Native hangs its debugging overlay beside the app's root: a ViewGroup that holds one bare View. With two of
+    // that shape there, one is the app's, and nothing tells which.
+    const under = (parent: number) =>
+      nodes.flatMap((node, i) => (node.parentIndex === parent ? [i] : []));
+    const overlays = under(surface).flatMap((group) => {
+      const held = under(group);
+      return nodes[group].type === 'android.view.ViewGroup' &&
+        held.length === 1 &&
+        nodes[held[0]].type === 'android.view.View' &&
+        !under(held[0]).length &&
+        [group, held[0]].every(bare)
+        ? [[group, held[0]]]
+        : [];
     });
-    return inside.length === 1 && bare ? layer : [];
+    return [{ layer, debugging: overlays.length === 1 ? overlays[0] : [] }];
   });
 }

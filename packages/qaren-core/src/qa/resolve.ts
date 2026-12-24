@@ -36,6 +36,7 @@ import {
   isScrollContainer,
   reportsNotScrollable,
   isWindow,
+  drawnBelow,
   inEmptyDevMenuLayer,
   behindAppAlert,
   insideAlert,
@@ -1484,14 +1485,17 @@ function frontOverlayFrames(
   const padding = 4 * (screen.pointScale ?? 1);
   const listFrame = elementFrame(container);
   const listClip = listFrame && clip(listFrame, elementViewport(container));
+  // Where Expo's empty layer is ignored, nothing else stops a drag over a view this read passes over elsewhere: one
+  // listed before the list, a disabled one, or a text over the whole list. Such a view counts here.
+  const layerIgnored = !touch && underEmptyDevMenuLayer(container, screen);
   for (const [i, other] of screen.elements.entries()) {
     if (
-      i <= behind ||
+      i === behind ||
+      ((i < behind || other.kind === 'text' || !other.hittable) &&
+        (!layerIgnored || drawnBelow(other, container))) ||
       leaveOut?.has(other) ||
       isWindow(other) ||
-      other.kind === 'text' ||
       other.offscreen ||
-      !other.hittable ||
       (touch ? touchPolicy(other) === 'transparent' : inEmptyDevMenuLayer(other))
     )
       continue;
@@ -1503,7 +1507,8 @@ function frontOverlayFrames(
       rect.width <= 0 ||
       rect.height <= 0 ||
       rect.x - padding >= band.x + band.width ||
-      rect.x + rect.width + padding <= band.x
+      rect.x + rect.width + padding <= band.x ||
+      (other.kind === 'text' && !(listClip && holds(rect, listClip)))
     )
       continue;
     if (!touch && listClip && emptyLayer(other, rect, listClip, screen)) continue;
@@ -1670,11 +1675,28 @@ export function scrollUntilContainer(target: Target, screen: Screen): Element | 
   // The last list's visible part cannot take a drag, such as a nested row peeking out under a tab
   // bar: the nearest list holding it scrolls the same content. An unrelated list is never guessed;
   // without a holding list that fits, the last list and its refusal stand.
-  return (
-    ancestorsOf(last).find(
-      (element) => eligible.includes(element) && hostsUntilDrag(element, screen),
-    ) ?? last
+  const holding = ancestorsOf(last).find(
+    (element) => eligible.includes(element) && hostsUntilDrag(element, screen),
   );
+  return holding && !coveredWithin(last, holding, screen) ? holding : last;
+}
+
+// Whether a view beside a nested list, in the list that holds both, lies over it under Expo's empty layer. The holding
+// list's own drag would land on that view.
+function coveredWithin(nested: Element, holding: Element, screen: Screen): boolean {
+  const band = listClip(nested, screen);
+  return (
+    !!band &&
+    underEmptyDevMenuLayer(nested, screen) &&
+    frontOverlayFrames(nested, band, screen).some(({ element, rect }) => {
+      const over = clip(rect, band);
+      return over.width > 0 && over.height > 0 && ancestorsOf(element).includes(holding);
+    })
+  );
+}
+
+function underEmptyDevMenuLayer(container: Element, screen: Screen): boolean {
+  return screen.elements.slice(screen.elements.indexOf(container) + 1).some(inEmptyDevMenuLayer);
 }
 
 // Whether a list's visible part, cut by the views in front of it, can take a scroll-until drag.
