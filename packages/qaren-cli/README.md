@@ -6082,13 +6082,18 @@ runtime before attempting it; failure to mark refuses before step 1. A check
 continuing on a kept Android app skips the setting, which the first check
 already set, so its JavaScript state is not reloaded; see
 [Continue a check on the kept app](#continue-a-check-on-the-kept-app). When the
-setting reports that it executed, step 1 waits until the marked runtime is gone,
+setting reports that it executed, or gives no answer because the reload it starts
+can end the runtime before the reply is sent, step 1 waits until the marked runtime is gone,
 React is ready again within the shared overlay-clearance deadline below, the walk
 helpers are injected into the new runtime and the reloaded bundle passes the origin proof;
-otherwise the walk refuses before step 1.
+otherwise the walk refuses before step 1, and a reload still unproven at that
+deadline refuses `CDP_NOT_CONNECTED` naming the Fast Refresh reload. When the
+setting gives no answer and the marked runtime then keeps answering for 5 seconds, the
+setting was lost and nothing reloaded: QaReN sends it once more, and if that request is lost
+the same way it refuses `CDP_NOT_CONNECTED` at once, saying the app never took the setting.
 Transient helper-injection and origin-read timeouts retry within that same
 deadline; cancellation preempts the wait, and an invalid helper or origin proof
-still refuses immediately. An unavailable or failed setting skips
+still refuses immediately. An unavailable setting, or one that answers with an error, skips
 the reload wait and continues best-effort overlay clearance. The same clearance
 sequence runs again after a successful dev-menu recovery, except that Android does not set Fast
 Refresh again, because that would reload the app mid-walk.

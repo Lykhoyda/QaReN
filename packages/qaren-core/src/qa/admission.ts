@@ -404,18 +404,24 @@ const bundleMarkedExpression = (mark: string) => `globalThis.__QAREN_BUNDLE_MARK
 // A reload is over once the marked runtime is gone, React is ready in its replacement, the walk helpers are back and that bundle passes the origin proof.
 export function createBundleReload(steps: BundleReloadSteps): {
   mark(): Promise<void>;
-  settled(): Promise<void>;
+  settled(lostAfterMs?: number): Promise<boolean>;
 } {
   const mark = randomUUID().replaceAll('-', '');
   const pollMs = steps.pollMs ?? REACT_READY_POLL_MS;
-  const replaced = async (deadline: number): Promise<void> => {
+  const replaced = async (deadline: number, lostAfterMs: number): Promise<boolean> => {
+    let answeringSince: number | undefined;
     for (;;) {
+      let marked: unknown;
       try {
-        const answer = await interruptible(() => steps.evaluate(bundleMarkedExpression(mark)));
-        if (answer.value === false) return;
+        marked = (await interruptible(() => steps.evaluate(bundleMarkedExpression(mark)))).value;
       } catch (error) {
         if (isAbort(error)) throw error;
       }
+      if (marked === false) return true;
+      // A runtime that stops answering may be the reload under way, so only an unbroken run of answers counts.
+      answeringSince = marked === true ? (answeringSince ?? performance.now()) : undefined;
+      if (answeringSince !== undefined && performance.now() - answeringSince >= lostAfterMs)
+        return false;
       const remaining = deadline - performance.now();
       if (remaining <= 0)
         throw new TargetReadinessTimeoutError('the dev client never reloaded its bundle');
@@ -424,23 +430,29 @@ export function createBundleReload(steps: BundleReloadSteps): {
   };
   return {
     async mark() {
-      const answer = await interruptible(() => steps.evaluate(markBundleExpression(mark)));
+      let answer: { value?: unknown; error?: string };
+      try {
+        answer = await interruptible(() => steps.evaluate(markBundleExpression(mark)));
+      } catch (error) {
+        if (isAbort(error)) throw error;
+        answer = { error: describeError(error).message };
+      }
       if (answer.value !== mark)
         throw new HandlerError(
           'CDP_NOT_CONNECTED',
           `the running bundle could not be marked before Fast Refresh was turned off (${answer.error ?? 'no answer'})`,
         );
     },
-    async settled() {
+    async settled(lostAfterMs = Infinity) {
       const deadline = performance.now() + steps.remainingMs();
       try {
-        await withDeadline(
+        return await withDeadline(
           deadline,
           new TargetReadinessTimeoutError('the reload did not finish before the attach deadline'),
           async () => {
             for (;;) {
               try {
-                await replaced(deadline);
+                if (!(await replaced(deadline, lostAfterMs))) return false;
                 await awaitBundleReady(steps.evaluate, deadline, pollMs);
                 const waitMs = Math.max(1, deadline - performance.now());
                 if (!(await interruptible(() => steps.reinjectHelpers(waitMs))))
@@ -450,7 +462,7 @@ export function createBundleReload(steps: BundleReloadSteps): {
                   );
                 const proof = await interruptible(steps.prove);
                 if (!proof.ok) throw new HandlerError(proof.code, proof.message);
-                return;
+                return true;
               } catch (error) {
                 const remaining = deadline - performance.now();
                 if (isAbort(error) || !transientReadinessFailure(error) || remaining <= 0)

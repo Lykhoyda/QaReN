@@ -1365,9 +1365,10 @@ export async function openSession(
           ? {
               fastRefreshReload: {
                 mark: reload.mark,
-                settled: async () => {
-                  await reload.settled();
+                settled: async (lostAfterMs?: number) => {
+                  if (!(await reload.settled(lostAfterMs))) return false;
                   log('Fast Refresh off: the reloaded bundle is proven');
+                  return true;
                 },
               },
             }
