@@ -103,12 +103,22 @@ const nested = () =>
 const pushed = (...more: Fiber[]) =>
   host('RCTView', { testID: 'note-screen' }, [text('New note'), ...more]);
 
-const checkOf = (words: string) => `1. Wait for "note-screen"\n✓ "${words}" is not on screen\n`;
+const checkOf = (words: string, anchor = 'note-screen') =>
+  `1. Wait for "${anchor}"\n✓ "${words}" is not on screen\n`;
 type Tree = () => Fiber[];
 
-// One plan against one app: the native tree holds only the pushed screen, as iOS and Android leave the rest out.
-async function run(words: string, tree: Tree, platform?: 'ios' | 'android') {
-  const parsed = parsePlan(checkOf(words));
+// What the phone lists: its texts and views in one window, in pixels. A window of the app may stand alone there.
+interface Listed {
+  window: Rect;
+  scale: number;
+  anchor: string;
+  nodes: Array<[type: string, label: string, identifier: string, rect: Rect]>;
+}
+
+// One plan against one app: unless told otherwise the native tree holds only the pushed screen, as iOS and Android
+// leave the rest out.
+async function run(words: string, tree: Tree, platform?: 'ios' | 'android', listed?: Listed) {
+  const parsed = parsePlan(checkOf(words, listed?.anchor));
   assert.ok(parsed.blocks);
   const f = walker(
     [],
@@ -134,11 +144,41 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android') {
     };
     const native = nativeCapture();
     const [app, front] = native.nodes;
-    const nodes = [
-      app,
-      { ...front, type: 'Other', identifier: 'note-screen', label: '' },
-      { ...front, ref: '@title', type: 'StaticText', identifier: undefined, label: 'New note' },
-    ].map(({ presence: _, ...node }, index) => ({ ...node, index }));
+    const box = ([x, y, width, height]: Rect) => ({ x, y, width, height });
+    const nodes = (
+      listed
+        ? [
+            { ...app, rect: { x: 0, y: 0, width: 1080, height: 2400 } },
+            { ...front, type: 'Window', identifier: '', label: '', rect: box(listed.window) },
+            ...listed.nodes.map(([type, label, identifier, rect], at) => ({
+              ...front,
+              ref: `@n${at}`,
+              parentIndex: 1,
+              type,
+              label,
+              identifier,
+              rect: box(rect),
+            })),
+          ]
+        : [
+            app,
+            {
+              ...front,
+              type: 'Other',
+              identifier: 'note-screen',
+              label: '',
+              rect: box([10, 20, 200, 40]),
+            },
+            {
+              ...front,
+              ref: '@title',
+              type: 'StaticText',
+              identifier: undefined,
+              label: 'New note',
+              rect: box([10, 20, 200, 40]),
+            },
+          ]
+    ).map(({ presence: _, ...node }, index) => ({ ...node, index }));
     return captureScreen({
       requirePrivateInputs: true,
       native: async () =>
@@ -146,6 +186,7 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android') {
           ...native,
           presenceCapture: undefined,
           nodes,
+          ...(listed ? { pointScale: listed.scale } : {}),
           snapshotVerdict: { ...native.snapshotVerdict, nodeCount: nodes.length },
         }) as never,
       react: () =>
@@ -273,10 +314,11 @@ type Case = [
   tree: Tree,
   expected: string,
   platform?: 'ios' | 'android',
+  listed?: Listed,
 ];
 async function assertVerdicts(list: Case[]) {
   const seen = await Promise.all(
-    list.map(([, words, tree, , platform]) => run(words, tree, platform)),
+    list.map(([, words, tree, , platform, listed]) => run(words, tree, platform, listed)),
   );
   const named = (value: (i: number) => string | undefined) =>
     Object.fromEntries(
@@ -479,5 +521,135 @@ test('beside a hidden view, a screen the phone lists in full still passes for wo
     ),
     // Android lists the texts and fields under a spoken label, so there the label alone leaves nothing unread.
     ...unreadable.map(([name, , front]) => passes(name, () => [front()], 'android')),
+  ]);
+});
+
+// Intent: device QA found "Walnut deal" and "MAPLE OFFER" in plain sight behind an open React Native alert on Android
+// passing as gone, and the same behind a date picker and a drop-down list. The frames, ids and
+// classes of these three lists and of the `lab` texts are the ones those runs recorded, React's in points and Android's in
+// pixels; the words are made up. Android listed no other window.
+const alert: Listed = {
+  window: [28, 978, 1024, 513],
+  scale: 2.625,
+  anchor: 'Lab question',
+  nodes: [
+    ['android.widget.TextView', 'Lab question', 'alert_title', [133, 1067, 814, 71]],
+    ['android.widget.TextView', 'Keep it?', 'message', [70, 1159, 940, 57]],
+    ['android.widget.Button', 'KEEP', 'button1', [810, 1296, 168, 142]],
+  ],
+};
+const datePicker: Listed = {
+  window: [120, 545, 840, 1379],
+  scale: 2.625,
+  anchor: 'Wed, Jan 15',
+  nodes: [
+    ['android.widget.TextView', '2031', 'date_picker_header_year', [204, 608, 138, 91]],
+    ['android.widget.TextView', 'Wed, Jan 15', 'date_picker_header_date', [225, 678, 510, 105]],
+  ],
+};
+const dropDown: Listed = {
+  window: [28, 1023, 1024, 423],
+  scale: 2.625,
+  anchor: 'Plain row',
+  nodes: [
+    ['android.widget.CheckedTextView', 'Plain row', 'text1', [70, 1065, 940, 168]],
+    ['android.widget.CheckedTextView', 'Extra row', 'text1', [70, 1236, 940, 168]],
+  ],
+};
+const lab = (...more: Fiber[]) =>
+  host('RCTView', { testID: 'lab-top' }, [
+    text('Lab top ready', {}, [16, 88, 379.43, 24.76]),
+    ...more,
+  ]);
+const touchable = () =>
+  pressable({}, animated(text('Walnut deal', {}, [16, 169.52, 379.43, 24.76])));
+const capitals = () =>
+  text('Maple offer', { style: { textTransform: 'uppercase' } }, [16, 210.29, 379.43, 24.76]);
+
+test("behind another window of the app, words the app cannot report never pass as gone, though the phone's list holds that window alone", () => {
+  // A sheet that fills the screen: its frame says nothing about what it covers.
+  const sheet = (...nodes: Listed['nodes']): Listed => ({
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Pick a date',
+    nodes: [['android.widget.TextView', 'Pick a date', '', [42, 1500, 996, 63]], ...nodes],
+  });
+  const nativeSheet = () =>
+    host('TrueSheetView', {}, [text('Sheet row', {}, [16, 600, 380, 24])], [0, 0, 411, 914]);
+  const row = (name: string, words: string, front: () => Fiber[], kind: string, list: Listed) =>
+    [name, words, () => [androidHome(), ...front()], kind, 'android', list] as Case;
+  return assertVerdicts([
+    row('a touchable behind an alert', 'Walnut deal', () => [lab(touchable())], 'RCTText', alert),
+    row('capitals behind an alert', 'MAPLE OFFER', () => [lab(capitals())], 'RCTText', alert),
+    row(
+      'a touchable behind a date picker',
+      'Walnut deal',
+      () => [lab(touchable())],
+      'RCTText',
+      datePicker,
+    ),
+    row(
+      'capitals behind a drop-down list',
+      'MAPLE OFFER',
+      () => [lab(capitals())],
+      'RCTText',
+      dropDown,
+    ),
+    row(
+      'plain words behind an alert',
+      'Juniper banner',
+      () => [lab(text('Juniper banner', {}, [16, 128.76, 379.43, 24.76]))],
+      'mounted',
+      alert,
+    ),
+    row(
+      'a view of the app that shares the message id of the alert',
+      'Walnut deal',
+      () => [lab(touchable(), host('RCTView', { testID: 'message' }, [], [0, 300, 411, 200]))],
+      'RCTText',
+      alert,
+    ),
+    row(
+      'words of a modal behind an alert',
+      'Walnut deal',
+      () => [lab(), host('RCTModalHostView', {}, [touchable()])],
+      'RCTText',
+      alert,
+    ),
+    row('behind a full sheet', 'Walnut deal', () => [lab(touchable())], 'RCTText', sheet()),
+    row(
+      'behind a native sheet that holds views of the app',
+      'Walnut deal',
+      () => [lab(touchable()), nativeSheet()],
+      'RCTText',
+      sheet(['android.widget.TextView', 'Sheet row', '', [42, 1575, 998, 63]]),
+    ),
+  ]);
+});
+
+test('beside a hidden view on Android, a listed window of the app settles the words nobody shows', () => {
+  // As recorded: Android's list holds this screen 132 px lower than React measures it, so a position proves nothing.
+  const listed = (...nodes: Listed['nodes']): Listed => ({
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Lab top ready',
+    nodes: [
+      ['android.widget.TextView', 'Lab top ready', '', [42, 363, 996, 65]],
+      ['android.widget.TextView', 'Walnut deal', '', [42, 577, 996, 65]],
+      ['android.widget.TextView', 'MAPLE OFFER', '', [42, 684, 996, 65]],
+      ...nodes,
+    ],
+  });
+  const tree = () => [androidHome(), lab(touchable(), capitals())];
+  return assertVerdicts([
+    ['an ordinary screen', 'Report saved', tree, 'PASS', 'android', listed()],
+    [
+      'an ordinary screen under the keyboard',
+      'Report saved',
+      tree,
+      'PASS',
+      'android',
+      listed(['Keyboard', '', '', [0, 1600, 1080, 800]]),
+    ],
   ]);
 });

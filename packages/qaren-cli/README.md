@@ -4196,10 +4196,16 @@ it, is longer than 4,096 characters, is split over two texts, is a field's
 placeholder or typed value, is a native header or tab title, or is drawn by a
 native view such as a web view, a map or SVG text. Beside a view hidden from
 accessibility, or a text without a size, the check stays unsure in most of these
-cases. It can still pass for split text, for words an animation sets natively,
-and behind a native sheet or a view marked as modal. In installed-app mode it is
-always missed. Text in a `display: none` view, and text that native code put
-into a hidden field React holds empty, are not read; neither is visible.
+cases. On Android that includes text behind another window of the app, such as an
+alert, a date picker, a popup menu or a native sheet: the phone then lists only
+that window, and QaReN trusts the list only when it shows, at the same size, a
+testID or a whole text of the screen the words would be on. A screen with
+neither stays unsure too. The check can still pass for split text, for words an
+animation sets natively, behind a view marked as modal, behind a native sheet on
+iOS, and on Android behind a window that repeats a testID or text of the screen
+beneath at the same size. In installed-app mode it is always missed. Text in a
+`display: none` view, and text that native code put into a hidden field React
+holds empty, are not read; neither is visible.
 
 Child environments remove names case-insensitively when they end in `TOKEN`,
 `_API_KEY` or `APIKEY`, contain `SECRET`, `PASSWORD`, `PASSWD`, `_CREDENTIALS` or
