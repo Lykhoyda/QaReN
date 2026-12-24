@@ -1,0 +1,112 @@
+[
+ {
+  "screen": "one full-width line, largest text size",
+  "lines": [
+   {
+    "box": [
+     -0.0004706381487678562,
+     0.2937162756577143,
+     0.9440144224282168,
+     0.538683168815844
+    ],
+    "text": "Plain policy line...",
+    "confidence": 1
+   }
+  ]
+ },
+ {
+  "screen": "a line broken in its middle, largest text size",
+  "lines": [
+   {
+    "box": [
+     -1.3577049613152374e-9,
+     0.33043478094202905,
+     0.9343696027633851,
+     0.6
+    ],
+    "text": "Alpha p...licy end",
+    "confidence": 1
+   }
+  ]
+ },
+ {
+  "screen": "a title under a line whose foot is in the picture, largest text size",
+  "lines": [
+   {
+    "box": [
+     -0.001725729486737309,
+     0.213003062790035,
+     0.9331987608282061,
+     0.6369349767291357
+    ],
+    "text": "Private liabilit…",
+    "confidence": 1
+   },
+   {
+    "box": [
+     -8.63557561670751e-11,
+     -3.9359800929616995e-7,
+     0.98272884283247,
+     0.20634999350895966
+    ],
+    "text": "a csaap о adupu a",
+    "confidence": 0.30000001192092896
+   }
+  ]
+ },
+ {
+  "screen": "a two-line title beside a menu icon, largest text size",
+  "lines": [
+   {
+    "box": [
+     0.02045179731243762,
+     0.12701391294155095,
+     0.46827563350064766,
+     0.3054180145263672
+    ],
+    "text": "Vitamin",
+    "confidence": 1
+   },
+   {
+    "box": [
+     -0.014958298408590488,
+     0.5488059594860996,
+     0.2861589026574644,
+     0.43499140153851423
+    ],
+    "text": "Кo••",
+    "confidence": 0.5
+   }
+  ]
+ },
+ {
+  "screen": "one cut title, default text size",
+  "lines": [
+   {
+    "box": [
+     -0.0005644210057677241,
+     0.2851557900937456,
+     0.937599777329898,
+     0.4520993502634876
+    ],
+    "text": "Travel health cover fo...",
+    "confidence": 1
+   }
+  ]
+ },
+ {
+  "screen": "a title beside a menu icon, default text size",
+  "lines": [
+   {
+    "box": [
+     0.09359584130096515,
+     0.15530846137633159,
+     0.9066283767287795,
+     0.3272541674172005
+    ],
+    "text": "Vitamin ..",
+    "confidence": 1
+   }
+  ]
+ }
+]

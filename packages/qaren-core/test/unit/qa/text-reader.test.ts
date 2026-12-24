@@ -53,8 +53,41 @@ test(
   },
 );
 
+// A cut text passed unread because the box round one line reached past the picture, which threw the whole reading
+// away. These are the shipped reader's answers for pictures of the Test App on an iPhone 17 Pro simulator.
+interface PastTheEdge {
+  screen: string;
+  lines: R1Response['lines'][0][];
+}
+const pastTheEdge: PastTheEdge[] = JSON.parse(
+  readFileSync(new URL('past-the-edge.json', r1), 'utf8'),
+);
+for (const { screen, lines: captured } of pastTheEdge)
+  test(
+    `a line that reaches past the picture is read: ${screen}`,
+    { skip: skipWithoutDarwin },
+    async () => {
+      const lines = await readResponse(
+        JSON.stringify({ version: 1, revision: 3, lines: captured }),
+      );
+      assert.ok(Array.isArray(lines), 'Expected a reading');
+      assert.deepEqual(
+        lines.map(({ text, confidence }) => ({ text, confidence })),
+        captured.map(({ text, confidence }) => ({ text, confidence })),
+      );
+      for (const [index, { box }] of lines.entries()) {
+        const [x, y, width, height] = captured[index].box;
+        assert.ok(box.x >= 0 && box.y >= 0, 'Expected the box to start inside the picture');
+        const near = (actual: number, expected: number) =>
+          assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} is not ${expected}`);
+        near(box.x + box.width, Math.min(1, x + width));
+        near(box.y + box.height, Math.min(1, y + height));
+      }
+    },
+  );
+
 test(
-  'admits only the measured left-edge tolerance and keeps the remaining box guards',
+  'keeps the part of a box inside the picture and refuses a box at least half outside it',
   { skip: skipWithoutDarwin },
   async () => {
     const response: R1Response = JSON.parse(
@@ -79,9 +112,17 @@ test(
     const insetLines = await readBox([inset.x, inset.y, inset.width, inset.height]);
     assert.ok(Array.isArray(insetLines) && insetLines.length === 1, 'Expected one admitted line');
     assert.deepEqual(insetLines[0].box, inset);
-    assert.equal(await readBox([-1e-9 - Number.EPSILON, top, width, height]), 'failed');
     assert.equal(await readBox([-1e-9, top, 1e-9, height]), 'failed');
-    assert.equal(await readBox([0, -1e-9, width, height]), 'failed');
+    const refused: Record<string, R1Response['lines'][0]['box']> = {
+      left: [-0.25, 0.25, 0.5, 0.5],
+      above: [0.25, -0.25, 0.5, 0.5],
+      right: [0.75, 0.25, 0.5, 0.5],
+      below: [0.25, 0.75, 0.5, 0.5],
+      'no width': [0.25, 0.25, 0, 0.5],
+      'no height': [0.25, 0.25, 0.5, 0],
+    };
+    for (const [where, box] of Object.entries(refused))
+      assert.equal(await readBox(box), 'failed', where);
   },
 );
 
