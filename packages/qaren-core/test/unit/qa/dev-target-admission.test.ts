@@ -8,7 +8,9 @@ import { discoverAndConnect, type ConnectContext } from '../../../dist/cdp/conne
 import type { CDPClientState, HermesTarget } from '../../../dist/types.js';
 
 async function targets(t: { after(fn: () => void): void }, modes: unknown[]) {
-  const server = new WebSocketServer({ port: 0 });
+  // Without a host the server listens on every address. macOS can then give it a port that another
+  // program already holds on 127.0.0.1, and that program gets the test's connections.
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise<void>((resolve) => server.on('listening', resolve));
   const port = (server.address() as { port: number }).port;
   server.on('connection', (socket, request) => {
