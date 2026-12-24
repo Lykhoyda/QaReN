@@ -4518,7 +4518,7 @@ admitted observation shows the target in one place and the on-screen keyboard is
 the sole reason it did not count, on Android and iOS. The target is the quoted
 text or, for a Wait, the quoted testID or the one a saved block stored for it. A
 control and the one text it shows count as one place, as do the bare views iOS
-gives the same label. For a Wait the keyboard includes the strip iOS draws above
+gives the same label. The keyboard includes the strip iOS draws above
 the frame XCUI reports. The failure adds “the on-screen keyboard covers this
 text”, or “this element” when only a testID names the target. It does so also
 when screen text is withheld, when a later line's target is on the same screen,
@@ -4568,9 +4568,13 @@ Literal checks, quoted waits and scroll-until text do not count text or merged
 labels whose centre lies under a captured keyboard unless the keyboard is
 proven hidden. A docked full-width keyboard covers from its frame's top to the
 screen bottom, because its chrome paints below the frame XCUI reports. A Wait by
-testID and an `Expect field` line count an element centred there as covered too. The
-keyboard's own keys and the chrome in its window stay visible. Literal checks
-do not treat other overlays as occlusion evidence. Quoted waits additionally
+testID and an `Expect field` line count an element centred there as covered too.
+On iOS the keyboard is also drawn over a strip above that frame, about 17 pt
+high, and text centred in it does not count either. That strip starts at the
+layer iOS names `inputView`; a capture without that layer shows no strip. An
+app's own bar docked on the keyboard lies above the strip and hides no text from
+a literal check. The keyboard's own keys and the chrome in its window stay
+visible. Literal checks do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict

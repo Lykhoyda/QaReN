@@ -7,9 +7,11 @@ import { test } from 'node:test';
 import { readBlock, serializeBlock, type StoredBlock } from '../../../dist/qa/blocks.js';
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
+import { literalEvidence } from '../../../dist/qa/evidence.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { INPUT_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { literalCarriers } from '../../../dist/qa/rendered-text.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
@@ -269,11 +271,132 @@ test('iOS does not advise waiting on the field when that field is what the keybo
   namesTheKeyboard(await walked('1. Wait for "New note" to appear', shown), 'text', true);
 });
 
+const inTheStrip = (rows: Row[]) => moved(rows, 25, 'profile-note-0', 'Ready for the demo');
+
 test('iOS names the keyboard over a note in the strip it draws above the frame iOS reports', async () => {
-  // The keyboard is drawn from y 566 and reported from 583; the note's centre comes to 574.
-  const shown = profileWith((rows) => moved(rows, 25, 'profile-note-0', 'Ready for the demo'));
+  // The keyboard is drawn from y 566 and reported from 583; the note's centre comes to 573.5.
+  const shown = profileWith(inTheStrip);
+  namesTheKeyboard(await walked('✓ "Ready for the demo"', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "Ready for the demo" to appear', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "profile-note-0" to appear', shown), 'element');
+});
+
+test('iOS fails a check for a label in that strip that iOS merged from the views inside', async () => {
+  // Such a row carries the words itself and lists no text inside.
+  const shown = profileWith((rows) =>
+    inTheStrip(rows).map(([parent, type, testID, label, ...row]): Row => {
+      const merged = testID === 'profile-note-0' ? 'Ready for the demo' : label;
+      const inside = type === 'StaticText' && label === 'Ready for the demo';
+      return [parent, type, testID, inside ? null : merged, ...row];
+    }),
+  );
+  const { outcome, seen } = await walked('✓ "Ready for the demo"', shown);
+  assert.equal(outcome, 'fail', seen);
+});
+
+test('iOS names the keyboard over a note in that strip on the replay of a saved check', async () => {
+  const [clear, shown] = [closedWith(inTheStrip), profileWith(inTheStrip)];
+  namesTheKeyboard(await replayed('✓ "Ready for the demo"', clear, shown), 'text');
+});
+
+test('iOS passes a check only for a note centred above the drawn keyboard', async () => {
+  // The recorded centre is y 548.5.
+  for (const [down, outcome] of [
+    [16, 'pass'],
+    [18, 'fail'],
+    [33, 'fail'],
+    [35, 'fail'],
+  ] as const) {
+    const shown = profileWith((rows) => moved(rows, down, 'profile-note-0', 'Ready for the demo'));
+    const result = await walked('✓ "Ready for the demo"', shown);
+    assert.equal(result.outcome, outcome, `moved ${down}: ${result.seen}`);
+  }
+});
+
+test('iOS passes a check for a note in that strip once the keyboard is gone or the text also shows above it', async () => {
+  const line = '✓ "Ready for the demo"';
+  const gone = await walked(line, closedWith(inTheStrip));
+  assert.equal(gone.outcome, 'pass', gone.seen);
+  const twice = profileWith((rows) =>
+    inTheStrip(rows).map(
+      ([parent, type, testID, label, ...row]): Row => [
+        parent,
+        type,
+        testID,
+        testID === 'profile-email' ? 'Ready for the demo' : label,
+        ...row,
+      ],
+    ),
+  );
+  const elsewhere = await walked(line, twice);
+  assert.equal(elsewhere.outcome, 'pass', elsewhere.seen);
+  // A check of text cut short on screen reads its drawn words, so only from the copy the user can see.
+  assert.deepEqual(
+    literalCarriers(twice.wait, 'Ready for the demo').map((e) => e.testID),
+    ['profile-email'],
+  );
+});
+
+// An app's own bar docked on the keyboard, as iOS 27.2 lists an InputAccessoryView 44 pt high: in the dock's window,
+// around the layer `inputView`, which stays where the keyboard starts. The keyboard's container grows up to hold it.
+const withBar = (rows: Row[]): Row[] => {
+  const dock = rows.findIndex(([, , testID]) => testID === 'inputView');
+  const grown = rows.map(([parent, type, testID, label, [x, y, width, height], hittable]): Row => {
+    const holdsKeyboard = y === 566 && height === 308 && testID !== 'inputView';
+    return [
+      parent,
+      type,
+      testID,
+      label,
+      holdsKeyboard ? [x, 522, width, 352] : [x, y, width, height],
+      hittable,
+    ];
+  });
+  return inserted(grown, dock, [
+    [rows[dock][0], 'Other', null, 'Done', [0, 522, 402, 44], true],
+    [dock, 'StaticText', null, 'Done', [184, 535, 34, 17], true],
+  ]);
+};
+
+test("iOS passes a check for the text on an app's bar docked on the keyboard", async () => {
+  const { outcome, seen } = await walked('✓ "Done"', profileWith(withBar));
+  assert.equal(outcome, 'pass', seen);
+});
+
+test('iOS names the keyboard over a note in that strip under such a bar', async () => {
+  const shown = profileWith((rows) => withBar(inTheStrip(rows)));
+  namesTheKeyboard(await walked('✓ "Ready for the demo"', shown), 'text');
+});
+
+test('iOS still passes a check for a word the keyboard itself shows in that strip', async () => {
+  // Inside the keyboard's container, and beside it in the keyboard's own window.
+  const withWord = (host: (rows: Row[]) => number) =>
+    profileWith((rows) => {
+      const at = host(rows);
+      return inserted(rows, at + 1, [
+        [at, 'StaticText', null, 'Tomorrow', [160, 566, 80, 17], true],
+      ]);
+    });
+  const container = withWord((rows) =>
+    rows.findIndex(([, , , label, [, y]]) => label === 'Emoji' && y === 566),
+  );
+  const { outcome, seen } = await walked('✓ "Tomorrow"', container);
+  assert.equal(outcome, 'pass', seen);
+  const window = withWord((rows) =>
+    rows.findIndex(([, type, , label]) => type === 'Window' && label === 'Emoji'),
+  );
+  for (const { full } of [container, window])
+    assert.equal(literalEvidence(full, 'Tomorrow', 'equals').verdict, 'pass');
+});
+
+test('iOS does not take a note in that strip as shown or as gone in an absence check', async () => {
+  const line = '✓ "1 note"\n✓ "Ready for the demo" is not on screen';
+  const above = await walked(line, profile);
+  assert.equal(above.outcome, 'fail');
+  assert.match(above.seen, /is still on screen/);
+  const hidden = await walked(line, profileWith(inTheStrip));
+  assert.equal(hidden.outcome, 'fail');
+  assert.match(hidden.seen, /was not proven: a node carrying it is still mounted but not shown/);
 });
 
 test("iOS keeps another reason when the app's own bar covers a note just above the drawn keyboard", async () => {

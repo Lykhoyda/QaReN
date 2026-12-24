@@ -317,7 +317,7 @@ function frameMismatchDiagnostic(
   };
 }
 
-function contains(outer: Rect, inner: Rect): boolean {
+export function contains(outer: Rect, inner: Rect): boolean {
   return (
     inner.x >= outer.x &&
     inner.y >= outer.y &&

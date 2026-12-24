@@ -30,6 +30,7 @@ import { associateHeadings, validateHostTypography } from './host-typography.js'
 import type { HeadingEvidence, HostTypography } from './host-typography.js';
 import {
   associateHosts,
+  contains,
   hostPath,
   modalCover,
   nativeWindowIndex,
@@ -128,7 +129,7 @@ export interface Screen {
   everyView?: 'read' | 'assumed';
   // A captured keyboard without its keys (Android's synthetic node); its presence alone is the visible change.
   keylessKeyboard?: true;
-  // Literal text and merged labels not painted under the keyboard; present only when one is captured.
+  // Literal text and merged labels the keyboard does not hide; present only when one is captured.
   uncoveredText?: string[];
   uncoveredLabelText?: string[];
 }
@@ -195,6 +196,7 @@ const elementWindowOrigins = new WeakMap<Element, { x: number; y: number }>();
 const nativeAncestors = new WeakMap<Element, Element[]>();
 const elementViewports = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const keyboardCoveredElements = new WeakSet<Element>();
+const keyboardStripElements = new WeakSet<Element>();
 const literalTextContributors = new WeakSet<Element>();
 // Native scroll containers (iOS names, Android class suffixes); only native-backed elements are ever members.
 const scrollContainers = new WeakMap<Element, string>();
@@ -346,6 +348,12 @@ export function keyboardAreaOver(element: Element, screen: Screen): Screen['keyb
 
 export function keyboardCoversElement(element: Element): boolean {
   return keyboardCoveredElements.has(element);
+}
+
+// Whether the keyboard hides words centred on this element: under the frame iOS or Android reports for it, or in the
+// strip iOS draws it over above that frame. A press judges that strip by its drag margin instead.
+export function keyboardHidesWords(element: Element): boolean {
+  return keyboardCoversElement(element) || keyboardStripElements.has(element);
 }
 
 export function contributesLiteralText(element: Element): boolean {
@@ -948,21 +956,41 @@ export function join(
           ),
         }
       : keyboardFrame;
+  // keyboardDrawnTop is no start for the strip above the reported frame: with an app's bar docked on the keyboard it is
+  // the top of that bar, which is in plain view. The layer iOS names `inputView` starts where the keyboard itself does,
+  // with or without a bar, so a reading without that layer tells of no strip.
+  const keyboardLayer = nodes.find(
+    (n) =>
+      n.identifier === 'inputView' && n.rect && keyboardFrame && contains(n.rect, keyboardFrame),
+  )?.rect;
+  const stripTop = Math.max(keyboardLayer?.y ?? Infinity, keyboardDrawnTop ?? Infinity);
+  const keyboardStrip =
+    keyboardFrame && stripTop < keyboardFrame.y
+      ? { ...keyboardFrame, y: stripTop, height: keyboardFrame.y - stripTop }
+      : undefined;
+  const centredIn = (n: NativeNode, area: NonNullable<NativeNode['rect']>): boolean => {
+    if (!n.rect) return false;
+    const x = n.rect.x + n.rect.width / 2;
+    const y = n.rect.y + n.rect.height / 2;
+    return x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
+  };
+  const inKeyboardStrip = (n: NativeNode, i: number): boolean => {
+    if (!keyboardStrip || !centredIn(n, keyboardStrip)) return false;
+    if (ownWindow && windowOf(i) === keyboardWindow) return false;
+    for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
+      if (p === keyboardContainer) return false;
+    return true;
+  };
   const underKeyboard = (n: NativeNode, i: number): boolean => {
     if (!keyboardCover || !n.rect) return false;
     if (ownWindow && windowOf(i) === keyboardWindow) return false;
     if (n.type === 'Keyboard') return false;
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
       if (nodes[p].type === 'Keyboard') return false;
-    const x = n.rect.x + n.rect.width / 2;
-    const y = n.rect.y + n.rect.height / 2;
-    return (
-      x >= keyboardCover.x &&
-      x < keyboardCover.x + keyboardCover.width &&
-      y >= keyboardCover.y &&
-      y < keyboardCover.y + keyboardCover.height
-    );
+    return centredIn(n, keyboardCover);
   };
+  const wordsHidden = (n: NativeNode, i: number): boolean =>
+    underKeyboard(n, i) || inKeyboardStrip(n, i);
   // Android reports a node the keyboard covers as not visible to the user; it is covered, not scrolled out.
   const keyboardHidden = (n: NativeNode, i: number): boolean =>
     n.visibleToUser === false &&
@@ -1651,7 +1679,7 @@ export function join(
     if (merged) {
       literalTextContributors.add(e);
       labelText.push(line);
-      if (!underKeyboard(n, i)) uncoveredLabelText.push(line);
+      if (!wordsHidden(n, i)) uncoveredLabelText.push(line);
       continue;
     }
     const key = JSON.stringify([
@@ -1671,7 +1699,7 @@ export function join(
     if (!echo) {
       literalTextContributors.add(e);
       paintedText.push(line);
-      if (!underKeyboard(n, i)) uncoveredText.push(line);
+      if (!wordsHidden(n, i)) uncoveredText.push(line);
     }
     if (visibleText[visibleText.length - 1] !== line) visibleText.push(line);
   }
@@ -1694,6 +1722,7 @@ export function join(
     const windowRect = ownWindowIndex !== undefined ? nodes[ownWindowIndex].rect : appWindow;
     if (windowRect) elementWindowOrigins.set(elements[i], { x: windowRect.x, y: windowRect.y });
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
+    if (inKeyboardStrip(n, i)) keyboardStripElements.add(elements[i]);
     const ancestors: Element[] = [];
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex) {
       ancestors.push(elements[p]);

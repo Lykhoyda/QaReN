@@ -5,6 +5,7 @@ import {
   elementFrame,
   isWindow,
   keyboardCoversElement,
+  keyboardHidesWords,
   nativeTypeOf,
   soleLabelTextOf,
   type Element,
@@ -28,7 +29,7 @@ export function literalTextProjection(screen: Screen): Screen {
   if (screen.keyboardVisible === false || screen.uncoveredText === undefined) return screen;
   return {
     ...screen,
-    elements: screen.elements.filter((e) => !keyboardCoversElement(e)),
+    elements: screen.elements.filter((e) => !keyboardHidesWords(e)),
     visibleText: screen.uncoveredText,
     paintedText: screen.uncoveredText,
     labelText: screen.uncoveredLabelText,
@@ -226,7 +227,7 @@ const shownElement = (element: Element): boolean =>
     ? !!oversizedView(element)?.inView
     : (element.visibilityEvidence ?? 'visible') === 'visible') &&
   element.hiddenInView === undefined &&
-  !keyboardCoversElement(element);
+  !keyboardHidesWords(element);
 
 // The anchor only scopes the read to a screen, so a native node scrolled out of view still counts; a React-only
 // host does not, since a screen kept mounted under another one carries it too.
