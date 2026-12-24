@@ -39,6 +39,9 @@ pub struct CoreRequest {
     pub platform: String,
     pub app_id: String,
     pub app_root: PathBuf,
+    // A pull request run: the core reads and saves blocks only in this worktree's own folder, never through a link.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_blocks_only: bool,
     pub run_dir: PathBuf,
     pub lease: String,
     #[serde(skip_serializing_if = "Option::is_none")]

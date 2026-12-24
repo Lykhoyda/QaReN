@@ -238,6 +238,8 @@ fn normal_folders<E>(
     Ok(true)
 }
 
+const ACTIONS: &str = ".qaren/actions";
+
 fn in_app(app_rel: &str, rest: &str) -> String {
     if app_rel == "." {
         rest.to_string()
@@ -307,12 +309,20 @@ pub fn login_at_head(
     if !safe_slug(slug) {
         return Err(refused());
     }
-    let parent = in_app(app_rel, ".qaren/actions");
+    let parent = in_app(app_rel, ACTIONS);
     let inspect = |runner: &mut dyn Runner, path: &str| {
         tree_entry(runner, repo, "git-login-tree", &["ls-tree", "-z", sha], path)
             .map_err(|()| refused())
     };
-    if !normal_folders(&parent, |path| inspect(runner, path)).map_err(|e| e.unwrap_or_else(refused))? {
+    let linked = || {
+        Failure::new(
+            "preflight",
+            FailureCode::CoreRefused,
+            format!("the saved blocks folder {parent} of the pull request is not a plain folder, or lies below a link"),
+            "make it a plain folder in the pull request, not a link, then re-run",
+        )
+    };
+    if !normal_folders(&parent, |path| inspect(runner, path)).map_err(|e| e.unwrap_or_else(linked))? {
         return Ok(None);
     }
     let mut chosen = None;
@@ -339,28 +349,37 @@ pub fn login_at_head(
 }
 
 // The selected app's folder in the pull request's worktree; the commit may not hold it yet. The commit decides what lies
-// at that path, so a link there could lead the run's reads and saved blocks out of the worktree.
+// at that path and at the saved blocks folder below it, so a link there could lead the run's reads and saved blocks out
+// of the worktree.
 pub fn app_root(wt: &Path, app_rel: &str) -> Result<PathBuf, Failure> {
-    let refused = || {
+    let refused = |what: String| {
         Failure::new(
             "pr",
             FailureCode::CandidatePathInvalid,
-            format!(
-                "the app folder {app_rel} of the pull request does not resolve inside its worktree"
-            ),
-            "make the app folder a plain folder in the pull request, then re-run",
+            format!("{what} of the pull request does not resolve inside its worktree"),
+            "make it a plain folder in the pull request, not a link, then re-run",
         )
     };
-    let root = wt.canonicalize().map_err(|_| refused())?;
-    let folder = root.join(app_rel);
+    let app = || refused(format!("the app folder {app_rel}"));
+    let root = wt.canonicalize().map_err(|_| app())?;
     // The first entry on the way up decides, even a link that leads nowhere yet.
-    folder
-        .ancestors()
-        .find(|entry| entry.symlink_metadata().is_ok())
-        .and_then(|entry| entry.canonicalize().ok())
-        .filter(|entry| entry.starts_with(&root))
-        .ok_or_else(refused)?;
-    Ok(folder.canonicalize().unwrap_or(folder))
+    let inside = |folder: &Path| {
+        folder
+            .ancestors()
+            .find(|entry| entry.symlink_metadata().is_ok())
+            .and_then(|entry| entry.canonicalize().ok())
+            .is_some_and(|entry| entry.starts_with(&root))
+    };
+    let folder = root.join(app_rel);
+    if !inside(&folder) {
+        return Err(app());
+    }
+    let folder = folder.canonicalize().unwrap_or(folder);
+    if !inside(&folder.join(ACTIONS)) {
+        let actions = in_app(app_rel, ACTIONS);
+        return Err(refused(format!("the saved blocks folder {actions}")));
+    }
+    Ok(folder)
 }
 
 fn is_real(path: &Path, dir: bool) -> bool {
@@ -370,13 +389,9 @@ fn is_real(path: &Path, dir: bool) -> bool {
     })
 }
 
-pub fn copy_blocks(
-    runner: &mut dyn Runner,
-    app_root: &Path,
-    slugs: &[String],
-    dest: &Path,
-) -> (Vec<String>, Vec<String>) {
-    let actions = crate::actions::actions_dir(runner, app_root).ok();
+// Keeps the blocks a pull request run saved in its worktree, which the run then removes.
+pub fn copy_blocks(app_root: &Path, slugs: &[String], dest: &Path) -> (Vec<String>, Vec<String>) {
+    let actions = crate::actions::own_actions_dir(app_root).ok();
     let mut copied = Vec::new();
     let mut refused = Vec::new();
     for slug in slugs {
@@ -625,6 +640,58 @@ mod tests {
         }
     }
 
+    // Intent: a pull request run saves its steps in its own worktree, so its saved blocks folder never leads out of it.
+    #[test]
+    fn the_saved_blocks_folder_of_a_pull_request_never_leads_out_of_its_worktree() {
+        use std::os::unix::fs::symlink;
+        let root = crate::test_tmp::TestDir::new("qaren-pr-actions");
+        let owner = root.join("owner/.qaren/actions");
+        std::fs::create_dir_all(&owner).unwrap();
+        for (case, inside) in [
+            ("absent", true),
+            ("plain", true),
+            ("link inside the worktree", true),
+            ("actions link", false),
+            ("relative actions link", false),
+            ("dangling actions link", false),
+            (".qaren link", false),
+        ] {
+            let wt = root.join(case);
+            let qaren = wt.join("apps/demo/.qaren");
+            std::fs::create_dir_all(&qaren).unwrap();
+            let actions = qaren.join("actions");
+            match case {
+                "plain" => std::fs::create_dir(&actions).unwrap(),
+                "link inside the worktree" => {
+                    std::fs::create_dir(wt.join("shared")).unwrap();
+                    symlink("../../../shared", &actions).unwrap();
+                }
+                "actions link" => symlink(&owner, &actions).unwrap(),
+                "relative actions link" => {
+                    symlink("../../../../owner/.qaren/actions", &actions).unwrap()
+                }
+                "dangling actions link" => symlink(root.join("gone"), &actions).unwrap(),
+                ".qaren link" => {
+                    std::fs::remove_dir(&qaren).unwrap();
+                    symlink(owner.parent().unwrap(), &qaren).unwrap();
+                }
+                _ => {}
+            }
+            match app_root(&wt, "apps/demo") {
+                Ok(found) => assert!(inside && found == wt.join("apps/demo"), "{case}"),
+                Err(failure) => {
+                    assert!(!inside, "{case}");
+                    assert_eq!(failure.code, FailureCode::CandidatePathInvalid, "{case}");
+                    assert_eq!(
+                        failure.detail,
+                        "the saved blocks folder apps/demo/.qaren/actions of the pull request does not resolve inside its worktree",
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn slugs_cannot_escape_the_actions_directory() {
         assert!(safe_slug("login-flow_2.v1"));
@@ -635,8 +702,7 @@ mod tests {
 
     #[test]
     fn failed_walks_preserve_saved_actions_using_canonical_wire_identifiers() {
-        let root =
-            std::env::temp_dir().join(format!("qaren-canonical-block-{}", std::process::id()));
+        let root = crate::test_tmp::TestDir::new("qaren-canonical-block");
         let app = root.join("app");
         let actions = app.join(".qaren/actions");
         std::fs::create_dir_all(&actions).unwrap();
@@ -651,22 +717,16 @@ mod tests {
         }))
         .unwrap();
         let dest = root.join("blocks");
-        let (copied, refused) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
-            &app,
-            ledger.blocks_written.as_deref().unwrap(),
-            &dest,
-        );
+        let (copied, refused) = copy_blocks(&app, ledger.blocks_written.as_deref().unwrap(), &dest);
         assert_eq!(copied, ["alice"]);
         assert!(refused.is_empty());
         std::fs::remove_dir_all(&app).unwrap();
         assert_eq!(std::fs::read(dest.join("alice.yaml")).unwrap(), bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn copied_blocks_keep_the_unique_extension_and_exact_bytes() {
-        let root = std::env::temp_dir().join(format!("qaren-block-ext-{}", std::process::id()));
+        let root = crate::test_tmp::TestDir::new("qaren-block-ext");
         let app = root.join("app");
         let actions = app.join(".qaren/actions");
         std::fs::create_dir_all(&actions).unwrap();
@@ -679,7 +739,6 @@ mod tests {
         }
         let dest = root.join("blocks");
         let (copied, refused) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
             &app,
             &["tasks".into(), "control".into(), "ambiguous".into()],
             &dest,
@@ -690,13 +749,12 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("control.yaml")).unwrap(), bytes);
         assert!(!dest.join("tasks.yaml").exists());
         assert!(!dest.join("control.yml").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn symlinked_blocks_are_refused_not_followed() {
-        let root = std::env::temp_dir().join(format!("qaren-wt-{}", std::process::id()));
+        let root = crate::test_tmp::TestDir::new("qaren-wt");
         let app = root.join("app");
         let actions = app.join(".qaren/actions");
         std::fs::create_dir_all(&actions).unwrap();
@@ -705,7 +763,6 @@ mod tests {
         std::os::unix::fs::symlink(root.join("secret"), actions.join("leak.yaml")).unwrap();
         let dest = root.join("blocks");
         let (copied, refused) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
             &app,
             &["real".to_string(), "leak".to_string(), "../x".to_string()],
             &dest,
@@ -717,13 +774,7 @@ mod tests {
         let linked = root.join("linked");
         std::fs::create_dir_all(&linked).unwrap();
         std::os::unix::fs::symlink(&app.join(".qaren"), linked.join(".qaren")).unwrap();
-        let (copied, _) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
-            &linked,
-            &["real".to_string()],
-            &root.join("blocks2"),
-        );
+        let (copied, _) = copy_blocks(&linked, &["real".to_string()], &root.join("blocks2"));
         assert!(copied.is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

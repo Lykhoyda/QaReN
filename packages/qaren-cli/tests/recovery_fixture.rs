@@ -237,6 +237,7 @@ fn request(dir: &Path) -> CoreRequest {
         platform: "ios".into(),
         app_id: "com.rndevagent.testapp".into(),
         app_root: dir.to_path_buf(),
+        own_blocks_only: false,
         run_dir: dir.to_path_buf(),
         lease: format!("{run}:abcdef0123456789"),
         login_block: None,

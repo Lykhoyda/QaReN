@@ -1599,13 +1599,14 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
     if config.android.is_some() {
         platforms.push("android");
     }
+    let actions = crate::actions::actions_dir(runner, root).ok();
     platforms
         .into_iter()
         .map(|platform| {
             if let Some(slug) = &config.login_block {
-                let Some(text) =
-                    crate::actions::show_for(runner, root, slug, platform, &config.app_id)
-                else {
+                let Some(text) = actions.as_deref().and_then(|actions| {
+                    crate::actions::show_for(actions, slug, platform, &config.app_id)
+                }) else {
                     return Check::warn(
                         "login",
                         format!("loginBlock {slug} is not saved for {platform}"),
@@ -1640,14 +1641,8 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
                     .unwrap_or_default()
                     .into_iter()
                     .filter_map(|entry| {
-                        crate::actions::login_hint(
-                            runner,
-                            root,
-                            &entry.slug,
-                            platform,
-                            config,
-                            true,
-                        )
+                        let actions = actions.as_deref()?;
+                        crate::actions::login_hint(actions, &entry.slug, platform, config, true)
                     })
                     .collect();
                 if hints.is_empty() {
@@ -4788,8 +4783,7 @@ mod tests {
                 s.file(".qaren/actions/sign-in.yaml", &malformed);
                 assert!(crate::actions::login_candidate(&malformed).is_none());
                 assert!(crate::actions::login_hint(
-                    &mut MockRunner::new(),
-                    &s.0,
+                    &s.0.join(".qaren/actions"),
                     "sign-in",
                     platform,
                     &config,

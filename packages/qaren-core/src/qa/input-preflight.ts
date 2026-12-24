@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { loadBlock, loginStepsAllowed, readBlock } from './blocks.js';
+import type { CorpusScope } from '../domain/action-store.js';
 import {
   collectInputInventory,
   planDiagnostics,
@@ -69,10 +70,11 @@ export function ownedLogin(
   appRoot: string,
   appId: string,
   platform: string,
+  scope?: CorpusScope,
 ): LoginSnapshot {
   let content: string | null = null;
   try {
-    content = loadBlock(appRoot, slug);
+    content = loadBlock(appRoot, slug, scope);
   } catch {
     /* Unreadable blocks cannot replay. */
   }

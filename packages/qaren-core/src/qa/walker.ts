@@ -267,6 +267,7 @@ import {
   storedFits,
   writeBlock,
 } from './blocks.js';
+import type { CorpusScope } from '../domain/action-store.js';
 import { keyboardEnterRefusal } from './keyboard-enter.js';
 import {
   type Judge,
@@ -10718,12 +10719,13 @@ export interface BlockStore {
   appRoot: string;
   platform: BlockPlatform;
   appId: string;
+  scope?: CorpusScope;
 }
 
 function storedFor(block: Block, store: BlockStore): StoredBlock | undefined {
   let text: string | null;
   try {
-    text = loadBlock(store.appRoot, block.slug);
+    text = loadBlock(store.appRoot, block.slug, store.scope);
   } catch (error) {
     if (isAbort(error)) throw error;
     return undefined;
@@ -11196,7 +11198,7 @@ export async function runPlan(
       try {
         cancellationSignal();
         if (deps.cancelled?.()) throw new QaDispatchError('RUN_CANCELLED');
-        if (writeBlock(store.appRoot, block.slug, serialized.yaml) === 'written')
+        if (writeBlock(store.appRoot, block.slug, serialized.yaml, store.scope) === 'written')
           written.push(block.slug);
       } catch (error) {
         if (isAbort(error)) throw error;

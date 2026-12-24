@@ -202,11 +202,18 @@ fn main_copy_link_fixture_parity() {
             accepted,
             "{scenario}"
         );
+        // A pull request run keeps only blocks of its own folder: the main-copy link above is for the owner's checks.
         let dest = root.join("copied");
+        let kept = scenario == "local-copy";
         let (copied, refused) =
-            qaren::worktree::copy_blocks(&mut RealRunner::new(), &app, &["welcome".into()], &dest);
-        assert_eq!(copied.len(), usize::from(accepted), "{scenario}");
-        assert_eq!(refused.len(), usize::from(!accepted), "{scenario}");
+            qaren::worktree::copy_blocks(&app.canonicalize().unwrap(), &["welcome".into()], &dest);
+        assert_eq!(copied.len(), usize::from(kept), "{scenario}");
+        assert_eq!(refused.len(), usize::from(!kept), "{scenario}");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("welcome.yaml")).ok(),
+            kept.then(|| bytes.clone()),
+            "{scenario}"
+        );
         if accepted {
             assert_eq!(
                 actions::list(&mut RealRunner::new(), &app).unwrap()[0].slug,
@@ -214,10 +221,6 @@ fn main_copy_link_fixture_parity() {
             );
             assert_eq!(
                 actions::show(&mut RealRunner::new(), &app, "welcome").unwrap(),
-                bytes
-            );
-            assert_eq!(
-                std::fs::read_to_string(dest.join("welcome.yaml")).unwrap(),
                 bytes
             );
         }

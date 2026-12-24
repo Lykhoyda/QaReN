@@ -1383,6 +1383,7 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
         platform: "android".into(),
         app_id: "com.example.app".into(),
         app_root: ctx.runs_root.join("app"),
+        own_blocks_only: false,
         run_dir: run_dir.clone(),
         lease: "fixture".into(),
         login_block: None,

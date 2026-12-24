@@ -1533,6 +1533,7 @@ fn request() -> CoreRequest {
         platform: "ios".to_string(),
         app_id: "com.rndevagent.testapp".to_string(),
         app_root: PathBuf::from("/tmp/app"),
+        own_blocks_only: false,
         run_dir: PathBuf::from("/tmp/qaren-runs/check"),
         lease: format!("{RUN}:abcdef0123456789abcdef0123456789"),
         login_block: None,
@@ -3354,6 +3355,7 @@ fn the_request_names_the_app_root_and_replay_ledgers_are_typed() {
     let outcome = run_child(&mut mock, &repo.join("core.log"));
     let written: serde_json::Value = serde_json::from_str(mock.piped_stdin_text(0).trim()).unwrap();
     assert_eq!(written["payload"]["appRoot"], "/tmp/app");
+    assert!(written["payload"].get("ownBlocksOnly").is_none());
     assert_eq!(outcome.verdict, Verdict::Pass);
     assert_eq!(outcome.ledger.path, "replay→walk@10");
     assert_eq!(outcome.ledger.blocks[0].source, "patched");

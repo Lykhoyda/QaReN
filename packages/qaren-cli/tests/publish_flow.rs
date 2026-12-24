@@ -2386,8 +2386,7 @@ fn patched_blocks_keep_their_extension_through_preservation_and_publication() {
             std::fs::write(actions.join(format!("tasks.{extension}")), bytes).unwrap();
             std::fs::remove_file(dir.join("blocks/tasks.yaml")).unwrap();
             let (copied, refused) = qaren::worktree::copy_blocks(
-                &mut qaren::exec::RealRunner::new(),
-                &app,
+                &app.canonicalize().unwrap(),
                 &["tasks".into()],
                 &dir.join("blocks"),
             );

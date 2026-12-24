@@ -12948,6 +12948,11 @@ impl Runner for PrRunner {
                 std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
                 std::fs::write(block, PR_TASKS_BLOCK).unwrap();
             }
+            let outside = self.app.join(LINKED_ACTIONS_FIXTURE);
+            if outside.is_dir() {
+                std::fs::remove_dir_all(app.join(".qaren/actions")).unwrap();
+                std::os::unix::fs::symlink(outside, app.join(".qaren/actions")).unwrap();
+            }
         }
         self.inner.spawn_piped_unchecked(spec, log)
     }
@@ -13115,7 +13120,7 @@ fn pr_request(repo: &Path, app: &Path) -> RunRequest {
 
 #[test]
 fn pr_login_hint_withholds_yaml_for_a_configured_block_saved_only_in_the_run() {
-    let receipt = pr_configured_login_hint(false, false);
+    let receipt = pr_configured_login_hint(LoginBlock::SavedByRun, false);
     let [hint] = receipt.hints.as_slice() else {
         panic!("expected one login hint: {:?}", receipt.hints);
     };
@@ -13131,7 +13136,7 @@ fn pr_login_hint_withholds_yaml_for_a_configured_block_saved_only_in_the_run() {
 
 #[test]
 fn pr_login_hint_keeps_marker_yaml_for_a_configured_block_replayed_from_the_head() {
-    let receipt = pr_configured_login_hint(true, false);
+    let receipt = pr_configured_login_hint(LoginBlock::AtHead, false);
     let [hint] = receipt.hints.as_slice() else {
         panic!("expected one login hint: {:?}", receipt.hints);
     };
@@ -13146,12 +13151,34 @@ fn pr_login_hint_keeps_marker_yaml_for_a_configured_block_replayed_from_the_head
 // `qaren check` does: the login block it replays, the blocks it saves and the folder they are published to.
 #[test]
 fn a_pull_request_run_from_the_workspace_root_uses_the_selected_apps_saved_blocks() {
-    for committed in [true, false] {
-        pr_configured_login_hint(committed, true);
+    for login in [LoginBlock::AtHead, LoginBlock::SavedByRun] {
+        pr_configured_login_hint(login, true);
     }
 }
 
-fn pr_configured_login_hint(committed: bool, from_root: bool) -> qaren::receipt::Receipt {
+// Intent: the run-only hint is true, and a pull request run keeps no block from outside its worktree, also when the
+// link appears while the run works.
+#[test]
+fn a_pull_request_run_keeps_and_hints_no_block_behind_a_link_made_during_the_walk() {
+    let receipt = pr_configured_login_hint(LoginBlock::LinkedByRun, false);
+    assert!(receipt.hints.is_empty(), "{:?}", receipt.hints);
+    assert_eq!(
+        receipt.outcomes["blocks_not_saved"],
+        "could not preserve tasks"
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LoginBlock {
+    AtHead,
+    SavedByRun,
+    LinkedByRun,
+}
+
+const LINKED_ACTIONS_FIXTURE: &str = "linked-during-walk";
+
+fn pr_configured_login_hint(login: LoginBlock, from_root: bool) -> qaren::receipt::Receipt {
+    let committed = login == LoginBlock::AtHead;
     let (repo, app) = app_repo();
     let mut req = pr_request(&repo, &app);
     if from_root {
@@ -13173,6 +13200,11 @@ fn pr_configured_login_hint(committed: bool, from_root: bool) -> qaren::receipt:
     if committed {
         std::fs::create_dir_all(block.parent().unwrap()).unwrap();
         std::fs::write(&block, PR_TASKS_BLOCK).unwrap();
+    }
+    let outside = app.join(LINKED_ACTIONS_FIXTURE);
+    if login == LoginBlock::LinkedByRun {
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("tasks.yaml"), PR_TASKS_BLOCK).unwrap();
     }
     let wt = repo.join("runs").join(run_id()).join("wt");
     let mut runner = PrRunner {
@@ -13282,13 +13314,16 @@ fn pr_configured_login_hint(committed: bool, from_root: bool) -> qaren::receipt:
     let sent = mock.piped_stdin_text(mock.piped_stdin.len() - 1);
     let walk: serde_json::Value = serde_json::from_str(sent.trim()).unwrap();
     assert_eq!(walk["payload"]["appRoot"], serde_json::json!(nested));
+    assert_eq!(walk["payload"]["ownBlocksOnly"], true);
     let pr: qaren::publish::PrRunRecord = serde_json::from_slice(
         &std::fs::read(req.runs_root.join(run_id()).join("pr.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(pr.app_rel, "test-app");
     let evidence_block = req.runs_root.join(run_id()).join("blocks/tasks.yaml");
-    if committed {
+    if login == LoginBlock::LinkedByRun {
+        assert!(!evidence_block.exists());
+    } else if committed {
         assert_eq!(std::fs::read_to_string(block).unwrap(), PR_TASKS_BLOCK);
         assert!(!evidence_block.exists());
     } else {

@@ -178,6 +178,7 @@ import { type TapCover } from './resolve.js';
 import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
 import type { AppAlertCounts } from './app-alert.js';
 import { loadBlock, readBlock } from './blocks.js';
+import type { CorpusScope } from '../domain/action-store.js';
 import {
   type ResultPayload,
   type WireRequest,
@@ -767,11 +768,14 @@ function tapCoverFrom(error: unknown): Pick<ActResult, 'cover'> {
   };
 }
 
+const blockScope = (request: WireRequest): CorpusScope =>
+  request.ownBlocksOnly ? 'own-checkout' : 'main-copy-link';
+
 // A missing, unreadable or foreign login block is configured but cannot replay.
 function readLoginBlock(request: WireRequest): NonNullable<WalkerDeps['login']>['block'] {
   if (!request.loginBlock) return undefined;
   try {
-    const text = loadBlock(request.appRoot, request.loginBlock);
+    const text = loadBlock(request.appRoot, request.loginBlock, blockScope(request));
     const stored = text === null ? undefined : readBlock(text);
     if (!stored || 'invalid' in stored) return undefined;
     if (stored.header.appId !== request.appId || stored.header.platform !== request.platform)
@@ -1891,6 +1895,7 @@ export async function mainRequest(
       request.appRoot,
       request.appId,
       request.platform,
+      blockScope(request),
     );
     if (actual.content !== request.loginSnapshot.content)
       throw new Error('CORE_REFUSED: login corpus changed during admission');
@@ -2180,6 +2185,7 @@ export async function mainRequest(
           appRoot: request.appRoot,
           platform: request.platform,
           appId: request.appId,
+          scope: blockScope(request),
         },
         planTitle(request.plan),
         planRequiredApp(request.plan),
