@@ -1,6 +1,8 @@
 mod common;
 
-use qaren::candidate::{resolve, verify_unchanged_with, worktree_fingerprint, CandidateCheck};
+use qaren::candidate::{
+    resolve, resolve_for_app, verify_unchanged_with, worktree_fingerprint, CandidateCheck,
+};
 use qaren::exec::{CmdOutput, CmdSpec, MockRunner, RealRunner, Runner};
 use std::path::Path;
 
@@ -194,6 +196,31 @@ fn phrase_named_files_preserve_native_fingerprints_and_drift_detection() {
         );
         assert!(verify_unchanged_with(&mut runner, &baseline, false).is_err());
     }
+}
+
+// Intent: a run of `check` or `pr` that saves a block for an app below its project root has not changed the checkout it
+// tests, as the README says of the selected app's saved state; the app's source files still count.
+#[test]
+fn saving_a_nested_apps_blocks_is_no_drift_and_changing_its_source_is() {
+    let repo = common::temp_repo();
+    let app = repo.join("test-app/apps/demo");
+    let actions = app.join(".qaren/actions");
+    std::fs::create_dir_all(&actions).unwrap();
+    std::fs::write(app.join("App.tsx"), "original").unwrap();
+    std::fs::write(actions.join("sign-in.yaml"), "committed").unwrap();
+    git(&repo, &["init", "-q"]);
+    commit_all(&repo);
+    let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+    let selected = app.canonicalize().unwrap();
+    let mut runner = RealRunner::new();
+    let baseline = resolve_for_app(&mut runner, &scenario, &repo, Some(&selected)).unwrap();
+    std::fs::write(actions.join("sign-in.yaml"), "repaired").unwrap();
+    std::fs::write(actions.join("tasks.yaml"), "new").unwrap();
+    assert_eq!(verify_unchanged_with(&mut runner, &baseline, false), Ok(()));
+    std::fs::write(app.join("App.tsx"), "changed").unwrap();
+    let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
+    assert!(detail.contains("test-app/apps/demo/App.tsx"), "{detail}");
+    assert!(!detail.contains(".qaren"), "{detail}");
 }
 
 struct InstallMutation {

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 pub struct Candidate {
     pub repo_root: PathBuf,
     pub project_root: PathBuf,
+    // The selected app's folder when it is not the project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_root: Option<PathBuf>,
     pub app_id: String,
     pub git_sha: String,
     pub git_dirty: bool,
@@ -362,9 +365,9 @@ pub(crate) fn is_untracked_watchman_cookie(
 pub fn porcelain_without_qaren_state(
     porcelain_stdout: &str,
     repo_root: &Path,
-    project_root: &Path,
+    app_root: &Path,
 ) -> String {
-    let app_qaren = project_root
+    let app_qaren = app_root
         .strip_prefix(repo_root)
         .ok()
         .map(|relative| relative.join(".qaren"));
@@ -785,7 +788,7 @@ fn verify_unchanged_inner(
     let project_state = porcelain_without_qaren_state(
         &porcelain.stdout,
         &recorded.repo_root,
-        &recorded.project_root,
+        recorded.app_root.as_ref().unwrap_or(&recorded.project_root),
     );
     let project_state = if tolerate_integration {
         filter_integration_entries(
@@ -849,6 +852,17 @@ pub fn resolve(
     runner: &mut dyn Runner,
     scenario: &Scenario,
     scenario_dir: &Path,
+) -> Result<Candidate, Failure> {
+    resolve_for_app(runner, scenario, scenario_dir, None)
+}
+
+// `app_root` is the selected app's folder when its config lies below the project root. Only the blocks, plans, playbooks
+// and QA profile in its `.qaren` are left out, of this reading and of every later comparison alike; its source counts.
+pub fn resolve_for_app(
+    runner: &mut dyn Runner,
+    scenario: &Scenario,
+    scenario_dir: &Path,
+    app_root: Option<&Path>,
 ) -> Result<Candidate, Failure> {
     let repo_root = match &scenario.candidate.worktree {
         Some(worktree) => resolve_explicit_worktree(runner, worktree)?,
@@ -974,7 +988,14 @@ pub fn resolve(
             ))
         }
     };
-    let project_state = porcelain_without_qaren_state(&porcelain.stdout, &repo_root, &project_root);
+    let app_root = app_root
+        .filter(|root| *root != project_root)
+        .map(Path::to_path_buf);
+    let project_state = porcelain_without_qaren_state(
+        &porcelain.stdout,
+        &repo_root,
+        app_root.as_ref().unwrap_or(&project_root),
+    );
     // Handoff-mode baselines are normalized through the integration filter so
     // the same comparison holds before and after the session applies (or has
     // left applied) its declared integration surface.
@@ -1006,6 +1027,7 @@ pub fn resolve(
     Ok(Candidate {
         repo_root,
         project_root,
+        app_root,
         app_id: scenario.candidate.app_id.clone(),
         git_sha,
         git_dirty: !project_state.trim().is_empty(),

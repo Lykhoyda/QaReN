@@ -220,6 +220,7 @@ fn runner_removal_record(
         candidate: Candidate {
             repo_root: std::path::PathBuf::new(),
             project_root: std::path::PathBuf::new(),
+            app_root: None,
             app_id: runner_app.to_string(),
             git_sha: String::new(),
             git_dirty: false,

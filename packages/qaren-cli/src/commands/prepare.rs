@@ -8994,6 +8994,7 @@ mod launch_tests {
                 candidate: candidate::Candidate {
                     repo_root: root.clone(),
                     project_root: root.join("test-app"),
+                    app_root: None,
                     app_id: "com.rndevagent.testapp".into(),
                     git_sha: "b".repeat(40),
                     git_dirty: false,
