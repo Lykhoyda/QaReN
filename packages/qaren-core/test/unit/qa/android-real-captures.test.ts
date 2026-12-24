@@ -57,8 +57,14 @@ const box = ([x, y, width, height]: [number, number, number, number]) => ({ x, y
 
 // A live capture carries the runner's presence; for the S3P-0 ones, the probe's facts decide it: a
 // scrolled-out node is clipped, one under the keyboard keyboard-covered, an empty visible one
-// empty-frame, other identified nodes observed. [scrolledOut] reads those nodes as clipped instead.
-function load(name: string, extraHosts: Capture['hosts'] = [], scrolledOut: string[] = []) {
+// empty-frame, other identified nodes observed. [scrolledOut] reads those nodes as clipped instead. The
+// captures predate the layer facts; [drawFacts] adds them to the hosts with those testIDs.
+function load(
+  name: string,
+  extraHosts: Capture['hosts'] = [],
+  scrolledOut: string[] = [],
+  drawFacts: Record<string, { positionStatic?: true; ownLayer?: true }> = {},
+) {
   const capture = { ...captures[name], hosts: [...captures[name].hosts, ...extraHosts] };
   const nodes: NativeNode[] = capture.nodes.map(({ presence: _, ...n }) => ({
     ...n,
@@ -106,6 +112,7 @@ function load(name: string, extraHosts: Capture['hosts'] = [], scrolledOut: stri
       ...(h.hidden ? { hidden: true } : {}),
       ...(h.pointerEvents ? { pointerEvents: h.pointerEvents } : {}),
       ...(h.zIndex === undefined ? {} : { zIndex: h.zIndex }),
+      ...drawFacts[h.testID ?? ''],
       ...(h.order === undefined ? {} : { order: h.order }),
     })),
     typography: {
@@ -347,6 +354,55 @@ for (const name of ['live-home-top', 'live-home-pager'])
       [],
     );
   });
+
+// A list hanging from the row that holds [testID], drawn after everything else in that row.
+const listIn = (
+  name: string,
+  testID: string,
+  rect: [number, number, number, number],
+  zIndex?: number,
+): Capture['hosts'][number] => {
+  const { hosts } = captures[name];
+  const parent = hosts.find((h) => h.testID === testID)!.parent!;
+  const order = hosts.filter((h) => h.parent === parent).length;
+  return { hostType: 'RCTView', parent, rect, zIndex, order };
+};
+
+// The bug: a phrase Tap or Fill went to a view drawn over its target. React Native draws a raised view over everything
+// in its layer, so a suggestion list inside one row covers the controls listed after that row.
+test('live Home: a raised suggestion list inside the search row covers the buttons under it', () => {
+  const home = load('live-home-top', [
+    listIn('live-home-top', 'home-search-btn', [14, 110, 383, 110], 2),
+  ]);
+  const press = (id: string) => home.screen().elements[home.native(id)].semantic?.press;
+  assert.equal(press('qa-open-capture-size'), 'unsupported');
+  assert.equal(press('home-qa-acceptance-btn'), 'unsupported');
+  assert.equal(press('home-login-btn'), 'supported', 'below the list');
+});
+
+test('live kb-up: a raised suggestion list inside the first input row covers the second input', () => {
+  const form = load('live-kb-up', [listIn('live-kb-up', 'qa-kb-input-1', [24, 300, 363, 80], 2)]);
+  const actions = (id: string) => {
+    const { semantic } = form.screen().elements[form.native(id)];
+    return [semantic?.press, semantic?.fill];
+  };
+  assert.deepEqual(actions('qa-kb-input-1'), ['supported', 'supported'], 'above the list');
+  assert.deepEqual(actions('qa-kb-input-2'), ['unsupported', 'unsupported']);
+  assert.deepEqual(actions('qa-kb-input-3'), ['supported', 'supported'], 'below the list');
+});
+
+// React Native draws a static view under its siblings, so the list needs no zIndex to cover it. A Pressable is
+// accessible, which gives each button a layer of its own.
+test('live Home: a list without a zIndex covers only the static button under it', () => {
+  const list = listIn('live-home-top', 'home-search-btn', [14, 110, 383, 110]);
+  const home = load('live-home-top', [list], [], {
+    'home-qa-acceptance-btn': { positionStatic: true, ownLayer: true },
+    'qa-open-capture-size': { ownLayer: true },
+  });
+  const press = (id: string) => home.screen().elements[home.native(id)].semantic?.press;
+  assert.equal(press('home-qa-acceptance-btn'), 'unsupported');
+  assert.equal(press('qa-open-capture-size'), 'supported', 'not static');
+});
 
 test('live Home: the same overlay with pointerEvents none leaves Home exactly as without it', () => {
   const plain = load('live-home-top');

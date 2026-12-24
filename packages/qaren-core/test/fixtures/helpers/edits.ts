@@ -7,6 +7,7 @@ export const RUNTIME_ALIASES = [
   'descriptorValue',
   'QA_POINTER_EVENTS',
   'qaStyleFact',
+  'qaDrawFacts',
   'qaHostType',
   'imageSourcePlaceholderFacts',
   'HOST_KIND_LOOKUP',
@@ -52,7 +53,7 @@ export const DECLARED_EDITS: EditList = {
     { name: 'hostKind' },
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 112;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 113;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -101,32 +102,53 @@ export const DECLARED_EDITS: EditList = {
       to: "      if (privateCapture) {\n        for (var ei = 0; ei < salient.length; ei++) {\n          var emptiness = inputEmptiness.get(salient[ei]);\n          var ownHosts = salient[ei].inputHostIndices;\n          if (emptiness && emptiness.proven && !emptiness.contradicted && ownHosts && ownHosts.length === 1 && hostTextEmpty[ownHosts[0]] === true) salient[ei].empty = true;\n          if (salient[ei].role === 'textinput' && provenOwnLabel(salient[ei])) salient[ei].labelOwn = true;\n        }\n      }\n      var iOut = { interactive: salient, totalNodes: iScanned, rootsSeeded: iRoots.length };\n",
       count: 1,
     },
-    // Version 112: a host whose position is static, or that keeps its views in a layer of its own, says so.
+    // Version 113: one typed reader answers where React Native draws a host: its zIndex, a static position and whether
+    // it keeps its views in a layer of its own.
     {
-      from: '    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown };\n',
+      from:
+        '  // unknown or invalid value as auto (a cover); zIndexKnown false leaves the host without an order.\n' +
+        '  function qaTouchFacts(fiber) {\n' +
+        "    var props = qaData(fiber, 'memoizedProps', true);\n" +
+        '    var pointerEvents = null;\n' +
+        '    try {\n',
       to:
-        '    var positionStatic = false;\n' +
-        '    var ownLayer = false;\n' +
-        "    try { positionStatic = qaStyleFact(qaData(props, 'style', true), 'position', 0) === 'static'; } catch (_) {}\n" +
+        '  // unknown or invalid value as auto (a cover); without readable draw facts the host has no order.\n' +
+        '  function qaTouchFacts(fiber) {\n' +
+        '    var pointerEvents = null;\n' +
         '    try {\n' +
-        "      ownLayer = qaData(props, 'collapsable', true) === false;\n" +
-        "      var opacity = qaStyleFact(qaData(props, 'style', true), 'opacity', 0);\n" +
-        "      if (typeof opacity === 'number' && opacity < 1) ownLayer = true;\n" +
-        '      // React Native never draws a view with display contents, so nothing makes it a layer.\n' +
-        "      if (qaStyleFact(qaData(props, 'style', true), 'display', 0) === 'contents') {\n" +
-        '        zIndex = null;\n' +
-        '        ownLayer = false;\n' +
-        '      }\n' +
-        '    } catch (_) { ownLayer = false; }\n' +
-        '    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown, positionStatic: positionStatic, ownLayer: ownLayer };\n',
+        "      var props = qaData(fiber, 'memoizedProps', true);\n",
       count: 1,
     },
     {
-      from: '          if (touch.zIndex !== null) host.zIndex = touch.zIndex;\n',
+      from:
+        '    var zIndex = null;\n' +
+        '    var zIndexKnown = true;\n' +
+        '    try {\n' +
+        "      zIndex = qaStyleFact(qaData(props, 'style', true), 'zIndex', 0);\n" +
+        '      if (zIndex == null) zIndex = null;\n' +
+        "      else if (typeof zIndex !== 'number' || !isFinite(zIndex)) zIndexKnown = false;\n" +
+        '    } catch (_) { zIndexKnown = false; }\n' +
+        '    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown };\n',
       to:
+        '    var draw = null;\n' +
+        '    try { draw = qaDrawFacts(fiber); } catch (_) {}\n' +
+        '    return { pointerEvents: pointerEvents, draw: draw };\n',
+      count: 1,
+    },
+    {
+      from: '        // An unreadable zIndex (a registered style id, say) leaves this host without an order: the core\n',
+      to: '        // An unreadable draw fact (a registered style id, say) leaves this host without an order: the core\n',
+      count: 1,
+    },
+    {
+      from:
         '          if (touch.zIndex !== null) host.zIndex = touch.zIndex;\n' +
-        '          if (touch.positionStatic) host.positionStatic = true;\n' +
-        '          if (touch.ownLayer) host.ownLayer = true;\n',
+        '          touchKnown = touch.zIndexKnown;\n',
+      to:
+        '          touchKnown = touch.draw !== null;\n' +
+        '          if (touchKnown && touch.draw.zIndex !== null) host.zIndex = touch.draw.zIndex;\n' +
+        '          if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;\n' +
+        '          if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;\n',
       count: 1,
     },
   ],

@@ -12,45 +12,6 @@ export const INJECTED_HELPERS = `
   // Typed modules from src/runtime, compiled here by scripts/build-injected-helpers.ts.
   var __rt;
   (() => {
-    // packages/qaren-core/src/qa/input-host-types.ts
-    var INPUT_HOST_TYPES = [
-      "TextInput",
-      "RCTTextInput",
-      "RCTSinglelineTextInputView",
-      "RCTMultilineTextInputView",
-      "AndroidTextInput"
-    ];
-
-    // packages/qaren-core/src/runtime/fiber-access/host-kind.ts
-    var HOST_KIND_NAMES = {
-      text: ["Text", "RCTText"],
-      textinput: INPUT_HOST_TYPES,
-      image: ["Image", "RCTImageView", "RCTImage"],
-      switch: ["Switch", "RCTSwitch"],
-      scrollview: ["ScrollView", "RCTScrollView"],
-      modal: ["Modal", "RCTModalHostView"]
-    };
-    var HOST_KIND_LOOKUP = (function() {
-      const map = {};
-      const kinds = Object.keys(HOST_KIND_NAMES);
-      for (let ki = 0; ki < kinds.length; ki++) {
-        const names = HOST_KIND_NAMES[kinds[ki]];
-        for (let ni = 0; ni < names.length; ni++) map[names[ni]] = kinds[ki];
-      }
-      return map;
-    })();
-    function isHostFiber(fiber) {
-      return !!fiber && (fiber.tag === 5 || typeof fiber.type === "string");
-    }
-    function hostKind(fiber) {
-      if (!fiber || !fiber.type) return null;
-      if (fiber.tag === 6) return null;
-      const name = typeof fiber.type === "string" ? fiber.type : fiber.type.displayName || fiber.type.name || null;
-      if (!name) return null;
-      const kind = HOST_KIND_LOOKUP[name];
-      return kind || null;
-    }
-
     // packages/qaren-core/src/runtime/fiber-access/read.ts
     function descriptorValue(object, descriptor) {
       if (Object.prototype.hasOwnProperty.call(descriptor, "value")) return descriptor.value;
@@ -131,12 +92,97 @@ export const INJECTED_HELPERS = `
       return [config, attributes, source, placeholder, sourceProcess, placeholderProcess];
     }
 
+    // packages/qaren-core/src/runtime/fiber-access/draw-facts.ts
+    var VIEW_EVENT = /^on(?:(?:Click|(?:Move|Start)ShouldSetResponder|Pointer(?:Down|Enter|Leave|Move|Out|Over|Up))(?:Capture)?|Responder(?:End|Grant|Move|Reject|Release|Start|Terminate|TerminationRequest)|ShouldBlockNativeResponder|Touch(?:Cancel|End|Move|Start))$/;
+    var CLEAR_COLOR = /^(?:transparent|#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)|(?:rgb|hsl)a?\\((?:[^,]+,){3}\\s*0(?:\\.0+)?%?\\s*\\)|.*\\/\\s*0(?:\\.0+)?%?\\s*\\))$/i;
+    var hasFunctionOrEntry = (value) => typeof value === "string" ? value.indexOf("(") !== -1 : Array.isArray(value) && qaData(value, "length", true) > 0;
+    function beforeFabric(fiber) {
+      const state = qaData(fiber, "stateNode");
+      return state != null && !qaData(state, "canonical") && qaData(state, "viewConfig") != null;
+    }
+    function listedProps(fiber) {
+      const canonical = qaData(qaData(fiber, "stateNode"), "canonical");
+      const attributes = qaData(qaData(canonical, "viewConfig"), "validAttributes");
+      return (key) => qaData(attributes, key) != null;
+    }
+    function parentKeepsChildren(fiber) {
+      let parent = qaData(fiber, "return");
+      while (parent != null && qaData(parent, "tag") !== 5) parent = qaData(parent, "return");
+      return parent != null && qaData(qaData(parent, "memoizedProps", true), "collapsableChildren", true) === false;
+    }
+    function qaDrawFacts(fiber) {
+      const props = qaData(fiber, "memoizedProps", true);
+      const styles = qaData(props, "style", true);
+      const listed = listedProps(fiber);
+      const prop = (key) => listed(key) ? qaData(props, key, true) : void 0;
+      const style = (key) => qaStyleFact(styles, key, 0);
+      const zIndex = style("zIndex");
+      if (zIndex != null && (typeof zIndex !== "number" || !isFinite(zIndex))) return null;
+      const raised = zIndex == null ? null : zIndex;
+      if (beforeFabric(fiber)) return { zIndex: raised, positionStatic: false, ownLayer: true };
+      const positionStatic = style("position") === "static";
+      if (style("display") === "contents") return { zIndex: null, positionStatic, ownLayer: false };
+      const numberStyle = (key, usual) => {
+        const value = style(key);
+        return typeof value === "number" ? value : usual;
+      };
+      const opacity = numberStyle("opacity", 1);
+      const overflow = style("overflow");
+      const shadow = style("shadowColor");
+      const other = (value, usual) => value != null && value !== usual;
+      const nativeID = prop("nativeID");
+      const ownLayer = prop("collapsable") === false || prop("accessible") === true || typeof nativeID === "string" && nativeID !== "" || opacity < 1 || opacity > 1 || hasFunctionOrEntry(style("transform")) || style("display") === "none" || overflow === "hidden" || overflow === "scroll" || shadow != null && !(typeof shadow === "string" && CLEAR_COLOR.test(shadow.trim())) || prop("accessibilityElementsHidden") === true || prop("accessibilityViewIsModal") === true || other(prop("importantForAccessibility"), "auto") || prop("removeClippedSubviews") === true || other(style("cursor"), "auto") || hasFunctionOrEntry(style("filter")) || other(style("mixBlendMode"), "normal") || style("isolation") === "isolate" || hasFunctionOrEntry(prop("experimental_accessibilityOrder")) || !!numberStyle("elevation", 0) && listed("elevation") || Object.keys(props != null ? props : {}).some(
+        (key) => VIEW_EVENT.test(key) && prop(key) != null && prop(key) !== false
+      ) || parentKeepsChildren(fiber);
+      return { zIndex: raised, positionStatic, ownLayer };
+    }
+
+    // packages/qaren-core/src/qa/input-host-types.ts
+    var INPUT_HOST_TYPES = [
+      "TextInput",
+      "RCTTextInput",
+      "RCTSinglelineTextInputView",
+      "RCTMultilineTextInputView",
+      "AndroidTextInput"
+    ];
+
+    // packages/qaren-core/src/runtime/fiber-access/host-kind.ts
+    var HOST_KIND_NAMES = {
+      text: ["Text", "RCTText"],
+      textinput: INPUT_HOST_TYPES,
+      image: ["Image", "RCTImageView", "RCTImage"],
+      switch: ["Switch", "RCTSwitch"],
+      scrollview: ["ScrollView", "RCTScrollView"],
+      modal: ["Modal", "RCTModalHostView"]
+    };
+    var HOST_KIND_LOOKUP = (function() {
+      const map = {};
+      const kinds = Object.keys(HOST_KIND_NAMES);
+      for (let ki = 0; ki < kinds.length; ki++) {
+        const names = HOST_KIND_NAMES[kinds[ki]];
+        for (let ni = 0; ni < names.length; ni++) map[names[ni]] = kinds[ki];
+      }
+      return map;
+    })();
+    function isHostFiber(fiber) {
+      return !!fiber && (fiber.tag === 5 || typeof fiber.type === "string");
+    }
+    function hostKind(fiber) {
+      if (!fiber || !fiber.type) return null;
+      if (fiber.tag === 6) return null;
+      const name = typeof fiber.type === "string" ? fiber.type : fiber.type.displayName || fiber.type.name || null;
+      if (!name) return null;
+      const kind = HOST_KIND_LOOKUP[name];
+      return kind || null;
+    }
+
     // packages/qaren-core/src/runtime/index.ts
     __rt = {
       qaData,
       descriptorValue,
       QA_POINTER_EVENTS,
       qaStyleFact,
+      qaDrawFacts,
       qaHostType,
       imageSourcePlaceholderFacts,
       HOST_KIND_LOOKUP,
@@ -148,6 +194,7 @@ export const INJECTED_HELPERS = `
   var descriptorValue = __rt.descriptorValue;
   var QA_POINTER_EVENTS = __rt.QA_POINTER_EVENTS;
   var qaStyleFact = __rt.qaStyleFact;
+  var qaDrawFacts = __rt.qaDrawFacts;
   var qaHostType = __rt.qaHostType;
   var imageSourcePlaceholderFacts = __rt.imageSourcePlaceholderFacts;
   var HOST_KIND_LOOKUP = __rt.HOST_KIND_LOOKUP;
@@ -665,38 +712,20 @@ export const INJECTED_HELPERS = `
 
   // A host view's touch facts, public and value-free, read like the display facts: devFrozen accepts the
   // dev renderer's frozen prop values. pointerEvents falls back to eligibilityPointerEvents and reads an
-  // unknown or invalid value as auto (a cover); zIndexKnown false leaves the host without an order.
+  // unknown or invalid value as auto (a cover); without readable draw facts the host has no order.
   function qaTouchFacts(fiber) {
-    var props = qaData(fiber, 'memoizedProps', true);
     var pointerEvents = null;
     try {
+      var props = qaData(fiber, 'memoizedProps', true);
       pointerEvents = qaData(props, 'pointerEvents', true);
       if (pointerEvents == null) pointerEvents = qaStyleFact(qaData(props, 'style', true), 'pointerEvents', 0);
     } catch (_) {
       try { pointerEvents = eligibilityPointerEvents(fiber); } catch (_) { pointerEvents = null; }
     }
     if (QA_POINTER_EVENTS.indexOf(pointerEvents) === -1) pointerEvents = null;
-    var zIndex = null;
-    var zIndexKnown = true;
-    try {
-      zIndex = qaStyleFact(qaData(props, 'style', true), 'zIndex', 0);
-      if (zIndex == null) zIndex = null;
-      else if (typeof zIndex !== 'number' || !isFinite(zIndex)) zIndexKnown = false;
-    } catch (_) { zIndexKnown = false; }
-    var positionStatic = false;
-    var ownLayer = false;
-    try { positionStatic = qaStyleFact(qaData(props, 'style', true), 'position', 0) === 'static'; } catch (_) {}
-    try {
-      ownLayer = qaData(props, 'collapsable', true) === false;
-      var opacity = qaStyleFact(qaData(props, 'style', true), 'opacity', 0);
-      if (typeof opacity === 'number' && opacity < 1) ownLayer = true;
-      // React Native never draws a view with display contents, so nothing makes it a layer.
-      if (qaStyleFact(qaData(props, 'style', true), 'display', 0) === 'contents') {
-        zIndex = null;
-        ownLayer = false;
-      }
-    } catch (_) { ownLayer = false; }
-    return { pointerEvents: pointerEvents, zIndex: zIndexKnown ? zIndex : null, zIndexKnown: zIndexKnown, positionStatic: positionStatic, ownLayer: ownLayer };
+    var draw = null;
+    try { draw = qaDrawFacts(fiber); } catch (_) {}
+    return { pointerEvents: pointerEvents, draw: draw };
   }
 
   var qaCaptureSlot = null;
@@ -1698,16 +1727,16 @@ export const INJECTED_HELPERS = `
           && (props.editable == null || props.editable === true)
           && (props.readOnly == null || props.readOnly === false)
           && (props['aria-readonly'] == null || props['aria-readonly'] === false)) host.capabilities.fill = true;
-        // An unreadable zIndex (a registered style id, say) leaves this host without an order: the core
+        // An unreadable draw fact (a registered style id, say) leaves this host without an order: the core
         // cannot rank it among its siblings, so a hit its subtree could take stays unresolved.
         var touchKnown = false;
         try {
           var touch = qaTouchFacts(fiber);
           if (touch.pointerEvents !== null) host.pointerEvents = touch.pointerEvents;
-          if (touch.zIndex !== null) host.zIndex = touch.zIndex;
-          if (touch.positionStatic) host.positionStatic = true;
-          if (touch.ownLayer) host.ownLayer = true;
-          touchKnown = touch.zIndexKnown;
+          touchKnown = touch.draw !== null;
+          if (touchKnown && touch.draw.zIndex !== null) host.zIndex = touch.draw.zIndex;
+          if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;
+          if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;
         } catch (_) {}
         hostEvidence.hosts.push(host);
         hostTouchKnown[hostEvidence.hosts.length - 1] = touchKnown;

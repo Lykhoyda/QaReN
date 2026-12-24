@@ -1,0 +1,99 @@
+import { qaData, qaStyleFact } from './read.js';
+import type { FiberLike } from './types.js';
+
+// The handlers React Native's renderer counts as events of a View; onLayout is not one of them.
+const VIEW_EVENT =
+  /^on(?:(?:Click|(?:Move|Start)ShouldSetResponder|Pointer(?:Down|Enter|Leave|Move|Out|Over|Up))(?:Capture)?|Responder(?:End|Grant|Move|Reject|Release|Start|Terminate|TerminationRequest)|ShouldBlockNativeResponder|Touch(?:Cancel|End|Move|Start))$/;
+
+const CLEAR_COLOR =
+  /^(?:transparent|#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)|(?:rgb|hsl)a?\((?:[^,]+,){3}\s*0(?:\.0+)?%?\s*\)|.*\/\s*0(?:\.0+)?%?\s*\))$/i;
+
+const hasFunctionOrEntry = (value: unknown): boolean =>
+  typeof value === 'string'
+    ? value.indexOf('(') !== -1
+    : Array.isArray(value) && (qaData(value, 'length', true) as number) > 0;
+
+// React Native before its Fabric renderer mounts every View and orders siblings by zIndex alone.
+function beforeFabric(fiber: FiberLike): boolean {
+  const state = qaData(fiber, 'stateNode');
+  return state != null && !qaData(state, 'canonical') && qaData(state, 'viewConfig') != null;
+}
+
+// The renderer drops a prop its platform does not list: elevation on iOS, accessibilityElementsHidden on Android.
+function listedProps(fiber: FiberLike): (key: string) => boolean {
+  const canonical = qaData(qaData(fiber, 'stateNode'), 'canonical');
+  const attributes = qaData(qaData(canonical, 'viewConfig'), 'validAttributes');
+  return (key) => qaData(attributes, key) != null;
+}
+
+function parentKeepsChildren(fiber: FiberLike): boolean {
+  let parent = qaData(fiber, 'return');
+  while (parent != null && qaData(parent, 'tag') !== 5) parent = qaData(parent, 'return');
+  return (
+    parent != null &&
+    qaData(qaData(parent, 'memoizedProps', true), 'collapsableChildren', true) === false
+  );
+}
+
+export interface DrawFacts {
+  zIndex: number | null;
+  positionStatic: boolean;
+  ownLayer: boolean;
+}
+
+/**
+ * What decides where React Native draws a host among the views around it. [ownLayer] follows the stacking context rule
+ * of React Native 0.85's ViewShadowNode: such a view keeps every zIndex inside it, and any other View is flattened, so a
+ * zIndex inside it sorts among the views outside it. A zIndex and pointerEvents make a layer as well; the evidence
+ * carries both, so they are left out here. Null when a zIndex is no number; throws when a fact cannot be read.
+ */
+export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
+  const props = qaData(fiber, 'memoizedProps', true);
+  const styles = qaData(props, 'style', true);
+  const listed = listedProps(fiber);
+  const prop = (key: string) => (listed(key) ? qaData(props, key, true) : undefined);
+  const style = (key: string) => qaStyleFact(styles, key, 0);
+  const zIndex = style('zIndex');
+  if (zIndex != null && (typeof zIndex !== 'number' || !isFinite(zIndex))) return null;
+  const raised = zIndex == null ? null : (zIndex as number);
+  if (beforeFabric(fiber)) return { zIndex: raised, positionStatic: false, ownLayer: true };
+  const positionStatic = style('position') === 'static';
+  // Never drawn as a view, so neither its zIndex nor anything else makes it a layer.
+  if (style('display') === 'contents') return { zIndex: null, positionStatic, ownLayer: false };
+  // React Native takes a value that is no number as the default, null included.
+  const numberStyle = (key: string, usual: number) => {
+    const value = style(key);
+    return typeof value === 'number' ? value : usual;
+  };
+  const opacity = numberStyle('opacity', 1);
+  const overflow = style('overflow');
+  const shadow = style('shadowColor');
+  const other = (value: unknown, usual: string) => value != null && value !== usual;
+  const nativeID = prop('nativeID');
+  const ownLayer =
+    prop('collapsable') === false ||
+    prop('accessible') === true ||
+    (typeof nativeID === 'string' && nativeID !== '') ||
+    opacity < 1 ||
+    opacity > 1 ||
+    hasFunctionOrEntry(style('transform')) ||
+    style('display') === 'none' ||
+    overflow === 'hidden' ||
+    overflow === 'scroll' ||
+    (shadow != null && !(typeof shadow === 'string' && CLEAR_COLOR.test(shadow.trim()))) ||
+    prop('accessibilityElementsHidden') === true ||
+    prop('accessibilityViewIsModal') === true ||
+    other(prop('importantForAccessibility'), 'auto') ||
+    prop('removeClippedSubviews') === true ||
+    other(style('cursor'), 'auto') ||
+    hasFunctionOrEntry(style('filter')) ||
+    other(style('mixBlendMode'), 'normal') ||
+    style('isolation') === 'isolate' ||
+    hasFunctionOrEntry(prop('experimental_accessibilityOrder')) ||
+    (!!numberStyle('elevation', 0) && listed('elevation')) ||
+    Object.keys((props as object) ?? {}).some(
+      (key) => VIEW_EVENT.test(key) && prop(key) != null && prop(key) !== false,
+    ) ||
+    parentKeepsChildren(fiber);
+  return { zIndex: raised, positionStatic, ownLayer };
+}
