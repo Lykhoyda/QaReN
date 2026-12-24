@@ -1385,7 +1385,9 @@ carrying the same quote, or a backdrop covering almost the whole screen refuse
 `TARGET_AMBIGUOUS`. The strokes stay inside the part of the area shown on
 screen and in any scroll view around it, with a margin of 8% (at least 6
 points), clear of controls inside it, the keyboard and the system gesture
-edges. A child that covers everything inside that margin, such as a pressable
+edges. On Android those are 24 dp at each side and the same top and bottom edges
+a scroll keeps clear: 48 dp, or down to the bottom of a taller status bar. A
+child that covers everything inside that margin, such as a pressable
 wrapper around the canvas, is the drawing layer itself: strokes go onto it even
 when it is a control, while smaller controls are still avoided. Each stroke is one touch sent by QaReN's own runner (a drag of
 300 ms on Android), drawn right to left or straight up or down, so it never
@@ -4583,8 +4585,9 @@ target or no known viewport, the requested direction is retained. The
 scroll-until drag starts inside the list it is meant to move (the target's own
 scroll container, or the frontmost one above the keyboard), not at the screen
 centre. When that frontmost list's visible part, cut by the views in front of
-it, cannot take a drag, as with a nested row peeking out under a floating tab
-bar, the nearest list holding it that can takes the drag; with none, the
+it and the screen edges a drag keeps clear, cannot take a drag, as with a nested
+row peeking out under a floating tab bar, the nearest list holding it that can
+takes the drag; with none, the
 frontmost list and its refusal stand. The band excludes padded hittable non-text elements drawn after that
 list, outside its subtree, including controls in other windows. Its largest
 remaining vertical span supplies the drag band; an exhausted span refuses

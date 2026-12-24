@@ -511,6 +511,15 @@ class QaHierarchyTest {
         assertNull("SystemUI activity", measured(Bounds(0, 0, 1080, 142), WindowKind.APPLICATION))
     }
 
+    // Intent: only SystemUI's window counts as the status bar. An app's own overlay, such
+    // as a full-width banner, takes the app's touches, so it must not push a swipe down.
+    @Test fun theAppsOwnBannerAtTheTopIsNotTheStatusBar() {
+        val banner = RawWindow(6, WindowKind.SYSTEM, 35, app, Bounds(0, 0, 1080, 300), node("Banner"))
+
+        assertEquals(142, QaHierarchy.statusBarBottom(listOf(banner, statusBar, appWindow(node("A"))), app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(banner, appWindow(node("A"))), app, display))
+    }
+
     @Test fun aSystemDialogStandingInForTheAppWindowIsTheAlert() {
         val windows = listOf(statusBar, permissionDialog(button("Allow"), button("Don’t allow")))
         val front = QaHierarchy.front(windows, app)
