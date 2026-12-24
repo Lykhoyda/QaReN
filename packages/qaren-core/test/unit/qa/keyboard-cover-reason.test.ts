@@ -8,6 +8,7 @@ import { readBlock, serializeBlock, type StoredBlock } from '../../../dist/qa/bl
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
+import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { INPUT_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
@@ -712,4 +713,21 @@ test('Android blames a login block that ran and failed, not the keyboard', async
   assert.equal(result.outcome, 'fail');
   assert.match(result.seen, /the login block did not pass/);
   assert.notEqual(result.subreason, 'keyboard-covered', result.seen);
+});
+
+// Intent: on a screen too large for recovery's read to finish, a literal check still does not count text the
+// keyboard covers.
+test('a check for covered text fails and names the keyboard when recovery cannot finish its read', async () => {
+  const shown = device(profile);
+  const reads: boolean[] = [];
+  const result = await walked('✓ "Tasks, tab, 3 of 4"', profile, {
+    captureScreen: async (options) => {
+      reads.push(options?.platformPresence === true);
+      if (reads.at(-1)) throw new NativeSnapshotIncomplete(248, ['read=presence'], 2, 22_002);
+      return shown.captureScreen(options);
+    },
+  });
+  namesTheKeyboard(result, 'text');
+  assert.match(result.seen, /recovery could not read the whole screen/);
+  assert.deepEqual(reads.slice(0, 3), [false, true, false]);
 });
