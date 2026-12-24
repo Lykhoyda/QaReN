@@ -972,6 +972,76 @@ fn ios_output_accepts_one_direct_app_with_extra_build_products() {
     assert!(output.join("Pods.framework").is_dir());
 }
 
+// An Xcode project with an App Clip builds two apps into one products directory.
+#[test]
+fn ios_workspace_products_give_the_app_with_the_configured_identifier() {
+    const APP: &str = "com.rndevagent.testapp";
+    let readable = |id: &str| CmdOutput::success(&common::ios_app_info_of(id));
+    let unreadable = || CmdOutput::failed(1, "PRIVATE_PLIST_ERROR");
+    // Each case lists the bundles in the order they are read, then the one picked or the words of the refusal.
+    for (bundles, expected) in [
+        (
+            vec![
+                ("Native.app", readable(APP)),
+                ("NativeClip.app", readable(common::APP_CLIP_ID)),
+            ],
+            Ok("Native.app"),
+        ),
+        (
+            vec![
+                ("Clip.app", readable(common::APP_CLIP_ID)),
+                ("Native.app", readable(APP)),
+            ],
+            Ok("Native.app"),
+        ),
+        (
+            vec![("Broken.app", unreadable()), ("Native.app", readable(APP))],
+            Ok("Native.app"),
+        ),
+        (
+            vec![("NativeClip.app", readable(common::APP_CLIP_ID))],
+            Err(vec![
+                "no built",
+                APP,
+                "NativeClip.app (com.rndevagent.testapp.Clip)",
+            ]),
+        ),
+        (
+            vec![("Native.app", unreadable())],
+            Err(vec!["no built", "Native.app (bundle identifier not readable)"]),
+        ),
+        (vec![], Err(vec!["no built", APP, "found none"])),
+        (
+            vec![("Native.app", readable(APP)), ("Other.app", readable(APP))],
+            Err(vec![
+                "2 built",
+                "Native.app (com.rndevagent.testapp), Other.app (com.rndevagent.testapp)",
+            ]),
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let products = repo.join("Debug-iphonesimulator");
+        std::fs::create_dir_all(products.join("Pods.framework")).unwrap();
+        let mut mock = qaren::exec::MockRunner::new();
+        for (name, info) in bundles {
+            std::fs::create_dir(products.join(name)).unwrap();
+            mock.expect_run(&format!("/{name}/Info.plist"), info);
+        }
+        let picked = ios::built_workspace_app(&mut mock, &products, APP);
+        assert_eq!(mock.remaining(), 0);
+        match expected {
+            Ok(name) => assert_eq!(picked.unwrap(), products.join(name)),
+            Err(words) => {
+                let refusal = picked.unwrap_err();
+                for word in words {
+                    assert!(refusal.contains(word), "{refusal}");
+                }
+                assert!(!refusal.contains("PRIVATE_PLIST_ERROR"));
+            }
+        }
+    }
+}
+
 #[test]
 fn ios_output_cannot_be_redirected_to_an_ambient_build() {
     let repo = common::temp_repo();

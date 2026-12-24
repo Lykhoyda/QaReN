@@ -7151,8 +7151,16 @@ fn build_ios(ctx: &mut Ctx) -> Result<(), Failure> {
     built?;
     ensure_build_budget(ctx)?;
     if ctx.record.scenario.build.ios_workspace.is_some() {
+        let app_id = ctx.record.candidate.app_id.clone();
         let built =
-            ios::built_app(&ios::workspace_products(&output)).map_err(|e| build_failure(ctx, e))?;
+            ios::built_workspace_app(ctx.runner, &ios::workspace_products(&output), &app_id)
+                .map_err(|e| {
+                    ctx.notes.push((
+                        "build_failure_next_action".into(),
+                        "make appId and the iOS build scheme match exactly one built app, then re-run".into(),
+                    ));
+                    build_failure(ctx, e)
+                })?;
         let name = built.file_name().expect("app has a name").to_owned();
         std::fs::rename(&built, output.join(name)).map_err(|e| {
             build_failure(
