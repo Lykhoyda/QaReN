@@ -6073,7 +6073,10 @@ can end the runtime before the reply is sent, step 1 waits until the marked runt
 React is ready again within the shared overlay-clearance deadline below, the walk
 helpers are injected into the new runtime and the reloaded bundle passes the origin proof;
 otherwise the walk refuses before step 1, and a reload still unproven at that
-deadline refuses `CDP_NOT_CONNECTED` naming the Fast Refresh reload.
+deadline refuses `CDP_NOT_CONNECTED` naming the Fast Refresh reload. When the
+setting gives no answer and the marked runtime then keeps answering for 5 seconds, the
+setting was lost and nothing reloaded: QaReN sends it once more, and if that request is lost
+the same way it refuses `CDP_NOT_CONNECTED` at once, saying the app never took the setting.
 Transient helper-injection and origin-read timeouts retry within that same
 deadline; cancellation preempts the wait, and an invalid helper or origin proof
 still refuses immediately. An unavailable setting, or one that answers with an error, skips

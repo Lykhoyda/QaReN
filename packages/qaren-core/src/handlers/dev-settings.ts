@@ -43,13 +43,19 @@ const DEV_FAB_HIDE_ATTEMPTS = 3;
 // The button was in this many complete reads in a row, over at least this long, and the app has no call to hide it.
 const DEV_FAB_UNHIDEABLE_MS = 10_000;
 const DEV_FAB_UNHIDEABLE_READS = 3;
+// A setting that got no answer and reloaded nothing was lost on the way: it is sent once more, then refused.
+const FAST_REFRESH_SENDS = 2;
+// The reload tears the running bundle down first, so a bundle that keeps answering this long after the setting
+// went unanswered is not being reloaded.
+const FAST_REFRESH_LOST_MS = 5_000;
 
 // Android reloads the JS bundle whenever hot loading is set, so the walk must wait for the reloaded app.
 export interface FastRefreshReload {
   // Before the setting: marks the runtime the reload replaces.
   mark(): Promise<void>;
-  // After it: resolves once the reloaded app is proven ready, and throws a typed refusal otherwise.
-  settled(): Promise<void>;
+  // After it: true once the reloaded app is proven ready, and throws a typed refusal otherwise. With `lostAfterMs`,
+  // false as soon as the marked runtime has kept answering for that long.
+  settled(lostAfterMs?: number): Promise<boolean>;
 }
 
 export interface DevOverlayDependencies {
@@ -123,7 +129,7 @@ async function clearOverlays(
   const started = now();
   const expired = new Error('dev-overlay admission deadline');
   const witness: {
-    phase: 'read' | 'evaluate' | 'evaluate_retry' | 'reload' | 'other';
+    phase: 'read' | 'evaluate' | 'evaluate_retry' | 'mark' | 'reload' | 'other';
     observation: DevOverlayObservation;
   } = { phase: 'read', observation: { state: 'unknown', error: 'timeout' } };
   let readAttempts = 0;
@@ -175,7 +181,9 @@ async function clearOverlays(
         return hidden;
     }
     for (const action of actions) {
-      const attempts = action === 'hideDevMenuFab' ? DEV_FAB_HIDE_ATTEMPTS : 1;
+      const reload = action === 'disableFastRefresh' ? deps.fastRefreshReload : undefined;
+      const attempts =
+        action === 'hideDevMenuFab' ? DEV_FAB_HIDE_ATTEMPTS : reload ? FAST_REFRESH_SENDS : 1;
       let failed = false;
       let subreason: OverlaySubreason = 'EVALUATE_FAILED';
       for (let attempt = 0; attempt < attempts; attempt++) {
@@ -185,15 +193,19 @@ async function clearOverlays(
         if (remaining() <= 0) throw expired;
         witness.phase = action === 'hideDevMenuFab' ? 'evaluate' : 'other';
         if (witness.phase === 'evaluate') evaluateAttempts++;
-        const reload = action === 'disableFastRefresh' ? deps.fastRefreshReload : undefined;
-        await reload?.mark();
+        if (reload) {
+          witness.phase = 'mark';
+          await reload.mark();
+          witness.phase = 'reload';
+          fastRefreshUnanswered = true;
+        }
         let result: ToolResult;
         try {
           result = await deps.devSettings({ action, timeoutMs: remaining() });
+          fastRefreshUnanswered = false;
         } catch (error) {
           rethrowCancellationOrAuthority(error);
           lastError = readErrorClass(error);
-          fastRefreshUnanswered = reload !== undefined;
           result = failResult(
             'Dev settings failed',
             lastError === 'timeout'
@@ -210,11 +222,21 @@ async function clearOverlays(
         if (reload && (fastRefreshUnanswered || envelopeData(result)?.executed === true)) {
           if (fastRefreshUnanswered)
             deps.log(`${action}: no answer; checking whether the app reloaded`);
-          witness.phase = 'reload';
-          await reload.settled();
+          if (!(await reload.settled(fastRefreshUnanswered ? FAST_REFRESH_LOST_MS : undefined))) {
+            if (attempt + 1 < attempts) {
+              deps.log(`${action}: the app did not reload; sending the setting once more`);
+              continue;
+            }
+            return failResult(
+              `the app never took the Fast Refresh setting: it did not answer ${attempts} requests and kept running without reloading`,
+              'CDP_NOT_CONNECTED',
+              { action: 'clearDevOverlays' },
+            );
+          }
           failed = false;
         }
-        if (!failed) break;
+        // Only a lost setting is sent again: one the app answered, even with an error, was taken.
+        if (!failed || reload) break;
         subreason =
           envelopeCode(result) === 'DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT'
             ? 'EVALUATE_TIMEOUT'
@@ -253,6 +275,12 @@ async function clearOverlays(
   } catch (error) {
     throwIfCancelled();
     if (error !== expired) throw error;
+    if (witness.phase === 'mark')
+      return failResult(
+        'the running bundle could not be marked before Fast Refresh was turned off (no answer before the startup deadline)',
+        'CDP_NOT_CONNECTED',
+        { action: 'clearDevOverlays' },
+      );
     if (witness.phase === 'reload')
       return failResult(
         `the Fast Refresh reload was not proven finished within ${Math.max(0, Math.round(now() - started))} ms${fastRefreshUnanswered ? '; the app did not answer the setting that starts it' : ''}`,

@@ -364,6 +364,7 @@ test('Android: Fast Refresh reload is marked and proven; recovery never repeats 
         },
         async settled() {
           fixture.calls.push('settled');
+          return true;
         },
       },
     };
@@ -405,7 +406,7 @@ test('Android: an unproven reload aborts before native proof', async () => {
 // The app under Android's Fast Refresh setting: the reload it starts can drop the reply to the setting itself.
 function unansweredSetting(
   lost: Error,
-  settled: () => Promise<void>,
+  settled: () => Promise<boolean>,
   platform?: 'ios',
   budgetMs = 2000,
 ) {
@@ -427,7 +428,7 @@ function unansweredSetting(
             },
             async settled() {
               fixture.calls.push('settled');
-              await settled();
+              return settled();
             },
           },
         }),
@@ -441,7 +442,7 @@ for (const lost of [
   new Error('WebSocket closed'),
 ]) {
   test(`Android: the reload is still proven when the setting that starts it ends with ${lost.constructor.name}`, async () => {
-    const fixture = unansweredSetting(lost, async () => {});
+    const fixture = unansweredSetting(lost, async () => true);
     assert.equal(parseEnvelope(await fixture.run()).ok, true);
     const mark = fixture.calls.indexOf('mark');
     assert.deepEqual(
@@ -460,15 +461,105 @@ test('Android: an unanswered setting whose reload cannot be proven refuses befor
   assert.ok(!fixture.calls.includes('read'));
 });
 
+// An app whose first setting requests are lost: the marked bundle keeps running until one is answered.
+function lostSetting(lostRequests: number, last: () => ToolResult) {
+  const fixture = overlays([clear], {}, 60_000, 'android');
+  const waits: Array<number | undefined> = [];
+  let sent = 0;
+  const answered = fixture.deps.devSettings;
+  return {
+    calls: fixture.calls,
+    waits,
+    run: () =>
+      clearDevOverlays({
+        ...fixture.deps,
+        async devSettings(args: { action: DevAction; timeoutMs?: number }) {
+          const result = await answered(args);
+          if (args.action !== 'disableFastRefresh') return result;
+          if (++sent <= lostRequests) throw new CDPRequestTimeoutError('no reply');
+          return last();
+        },
+        fastRefreshReload: {
+          async mark() {
+            fixture.calls.push('mark');
+          },
+          async settled(lostAfterMs) {
+            waits.push(lostAfterMs);
+            fixture.calls.push('settled');
+            return sent > lostRequests;
+          },
+        },
+      }),
+  };
+}
+
+test('Android: a setting lost while the app keeps running is sent once more, and its reload is proven', async () => {
+  const fixture = lostSetting(1, () => okResult({ executed: true }));
+  assert.equal(parseEnvelope(await fixture.run()).ok, true);
+  assert.deepEqual(
+    fixture.calls.slice(fixture.calls.indexOf('mark')).filter((call) => !call.startsWith('log ')),
+    ['mark', 'disableFastRefresh', 'settled', 'mark', 'disableFastRefresh', 'settled', 'read'],
+  );
+  assert.deepEqual(fixture.waits, [5_000, undefined], 'an answered setting gets the whole budget');
+});
+
+test('Android: a setting lost twice refuses at once and says the app never reloaded', async () => {
+  const fixture = lostSetting(2, () => okResult({ executed: true }));
+  const env = parseEnvelope(await fixture.run());
+  assert.equal(env.ok, false);
+  assert.equal(env.code, 'CDP_NOT_CONNECTED');
+  assert.match(env.error, /^the app never took the Fast Refresh setting: .* without reloading$/);
+  assert.equal(fixture.calls.filter((call) => call === 'disableFastRefresh').length, 2);
+  assert.ok(!fixture.calls.includes('read'));
+});
+
+test('Android: a setting the app answers with an error is not sent again', async () => {
+  const fixture = lostSetting(0, () => failResult('Dev settings error: refused'));
+  assert.equal(parseEnvelope(await fixture.run()).ok, true);
+  assert.equal(fixture.calls.filter((call) => call === 'disableFastRefresh').length, 1);
+  assert.deepEqual(fixture.calls.slice(-2), ['log disableFastRefresh: failed', 'read']);
+});
+
+for (const pending of ['mark', 'setting'] as const) {
+  test(`Android: the startup deadline passing while the ${pending} waits for its answer does not blame the dev menu`, async () => {
+    const fixture = overlays([clear], {}, 40, 'android');
+    const answered = fixture.deps.devSettings;
+    const never = <T>() => new Promise<T>(() => {});
+    const env = parseEnvelope(
+      await clearDevOverlays({
+        ...fixture.deps,
+        devSettings: (args: { action: DevAction; timeoutMs?: number }) =>
+          args.action === 'disableFastRefresh' ? never<ToolResult>() : answered(args),
+        fastRefreshReload: {
+          mark: () => (pending === 'mark' ? never<void>() : Promise.resolve()),
+          settled: async () => true,
+        },
+      }),
+    );
+    assert.equal(env.code, 'CDP_NOT_CONNECTED');
+    assert.match(
+      env.error,
+      pending === 'mark'
+        ? /could not be marked before Fast Refresh was turned off/
+        : /Fast Refresh reload was not proven finished .*the app did not answer the setting/,
+    );
+    assert.ok(!fixture.calls.includes('read'));
+  });
+}
+
 test('iOS: an unanswered setting reloads nothing, so clearance continues', async () => {
-  const fixture = unansweredSetting(new CDPRequestTimeoutError('no reply'), async () => {}, 'ios');
+  const fixture = unansweredSetting(
+    new CDPRequestTimeoutError('no reply'),
+    async () => true,
+    'ios',
+  );
   assert.equal(parseEnvelope(await fixture.run()).ok, true);
   assert.deepEqual(fixture.calls.slice(-2), ['log disableFastRefresh: failed', 'read']);
 });
 
 for (const answered of [true, false]) {
   test(`Android: a reload still unproven at the startup deadline is named as the cause, setting ${answered ? 'answered' : 'unanswered'}`, async () => {
-    const never = () => new Promise<void>(() => {});
+    const never = () => new Promise<boolean>(() => {});
     const fixture = answered
       ? overlays([clear], {}, 40, 'android')
       : unansweredSetting(new CDPRequestTimeoutError('no reply'), never, undefined, 40);

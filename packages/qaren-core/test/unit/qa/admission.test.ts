@@ -1235,6 +1235,44 @@ test('a runtime that never reloads refuses as an attach timeout and is never pro
   assert.equal(proven, false);
 });
 
+test('a marked runtime that keeps answering is reported as not reloaded, long before the budget ends', async () => {
+  const client = devClient();
+  let proven = false;
+  const reload = createBundleReload({
+    evaluate: client.evaluate,
+    reinjectHelpers: async () => true,
+    prove: async () => {
+      proven = true;
+      return PROVEN;
+    },
+    remainingMs: () => 90_000,
+    pollMs: 1,
+  });
+  await reload.mark();
+  assert.equal(await reload.settled(20), false);
+  assert.equal(proven, false);
+});
+
+test('a marked runtime that stops answering is given the time its reload needs', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const client = devClient();
+  const reload = createBundleReload({
+    evaluate: async (expression) => {
+      now += 60;
+      return client.evaluate(expression);
+    },
+    reinjectHelpers: async () => true,
+    prove: async () => PROVEN,
+    remainingMs: () => 5_000 - now,
+    pollMs: 1,
+  });
+  await reload.mark();
+  // More than 100 ms of silence and answers in turn, yet never 100 ms of answers in a row.
+  client.script.push('old', 'closed', 'old', 'closed', 'old', 'closed', 'ready');
+  assert.equal(await reload.settled(100), true);
+});
+
 test('a reloaded bundle from another origin refuses with the origin proof', async () => {
   const client = devClient();
   const reload = createBundleReload({

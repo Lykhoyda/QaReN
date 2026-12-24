@@ -177,6 +177,9 @@ const FAST_REFRESH_RELOAD_REASONS: [&str; 2] = [
 ];
 const FAST_REFRESH_RELOAD_NEXT: &str =
     "No step ran: before step 1 QaReN turns Fast Refresh off, which reloads the app, and the app did not prove ready again. Re-run once. If it repeats, open the app on the device, check that it loads its bundle from Metro, and report the code with the run id.";
+const FAST_REFRESH_LOST_REASON: &str = "the app never took the Fast Refresh setting";
+const FAST_REFRESH_LOST_NEXT: &str =
+    "No step ran and the app did not reload: before step 1 QaReN asked the running app twice to turn Fast Refresh off, and it answered neither request. Re-run once. If it repeats, report the code with the run id.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1191,6 +1194,9 @@ impl Failure {
         {
             return FAST_REFRESH_RELOAD_NEXT;
         }
+        if code == "CDP_NOT_CONNECTED" && message.starts_with(FAST_REFRESH_LOST_REASON) {
+            return FAST_REFRESH_LOST_NEXT;
+        }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
         }
@@ -1466,6 +1472,13 @@ mod keyboard_hide_next_action_tests {
                 FAST_REFRESH_RELOAD_NEXT
             );
         }
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "CDP_NOT_CONNECTED",
+                "the app never took the Fast Refresh setting: it did not answer 2 requests and kept running without reloading",
+            ),
+            FAST_REFRESH_LOST_NEXT
+        );
         assert_eq!(
             Failure::core_refusal_next_action_for("CDP_NOT_CONNECTED", "no dev target answered"),
             Failure::core_refusal_next_action("CDP_NOT_CONNECTED")
