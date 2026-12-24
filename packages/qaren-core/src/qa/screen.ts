@@ -393,6 +393,36 @@ export function ancestorsOf(element: Element): readonly Element[] {
   return nativeAncestors.get(element) ?? [];
 }
 
+// Android: the parts of Expo's dev-menu layer while it shows nothing.
+const emptyDevMenuLayers = new WeakSet<Element>();
+
+export function inEmptyDevMenuLayer(element: Element): boolean {
+  return emptyDevMenuLayers.has(element);
+}
+
+// Android: React Native's own debugging overlay beside that layer. It is drawn over the app and takes no touch.
+const debuggingOverlays = new WeakSet<Element>();
+const drawingOrders = new WeakMap<Element, number>();
+
+/**
+ * Whether Android's drawing order puts a view below `element`, or the view is React Native's debugging overlay. The
+ * order of the read says nothing: Android lists a childless full-screen view before a full-screen list, over it or
+ * under it. An unknown or equal order is never below. The order is no proof of what React Native paints: Android sorts
+ * siblings by elevation and React Native paints them in child order, and in React Native's old renderer a zIndex
+ * among three or more siblings can make the order wrong.
+ */
+export function drawnBelow(view: Element, element: Element): boolean {
+  if (debuggingOverlays.has(view)) return true;
+  const path = [element, ...ancestorsOf(element)];
+  const own = [view, ...ancestorsOf(view)];
+  const shared = own.findIndex((node) => path.includes(node));
+  const a = own[shared < 0 ? own.length - 1 : shared - 1];
+  const b = path[shared < 0 ? path.length - 1 : path.indexOf(own[shared]) - 1];
+  if (!a || !b) return false;
+  const [order, other] = [drawingOrders.get(a), drawingOrders.get(b)];
+  return order !== undefined && other !== undefined && order < other;
+}
+
 const nativeClicks = new WeakMap<Element, boolean>();
 
 export function nativeClickability(element: Element): boolean | undefined {
@@ -466,6 +496,8 @@ export interface NativeNode {
   scrollable?: boolean;
   // Android only: one of the platform's own text cursor or selection handles, by its full resource id.
   textHandle?: boolean;
+  // Android only: the node's place in the drawing order of its siblings, from 1. Zero means the platform had none.
+  drawingOrder?: number;
   secure?: boolean;
   value?: string;
   rect?: { x: number; y: number; width: number; height: number };
@@ -904,6 +936,7 @@ export function join(
   reactHostEvidence?: ReactHostEvidence,
   nativePresence?: NativePresence | 'unknown',
   nativeAcquisition?: NonNullable<Screen['coverage']>['native'],
+  releaseApp = false,
 ): Screen {
   const presenceMode =
     nativePresence !== undefined || nodes.some((node) => Object.hasOwn(node, 'presence'));
@@ -1716,6 +1749,12 @@ export function join(
     }
     if (visibleText[visibleText.length - 1] !== line) visibleText.push(line);
   }
+  // An installed release build has no dev menu, so a view of the layer's shape there is the app's own.
+  if (!releaseApp)
+    for (const { layer, debugging } of androidEmptyDevMenuLayer(nodes)) {
+      for (const i of layer) emptyDevMenuLayers.add(elements[i]);
+      for (const i of debugging) debuggingOverlays.add(elements[i]);
+    }
   const textDescendants = new Map<number, number[]>();
   // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
   // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of
@@ -1755,6 +1794,9 @@ export function join(
     if (isScrollContainerType(n.type)) scrollContainers.set(elements[i], n.type!);
     if (n.scrollable === false) notScrollable.add(elements[i]);
     if (n.textHandle === true) textHandles.add(elements[i]);
+    // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
+    if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
+      drawingOrders.set(elements[i], n.drawingOrder);
     if (n.type === 'Window') windows.add(elements[i]);
     if (n.type === 'Application') applications.add(elements[i]);
     if (isAppAlertType(n.type)) alerts.add(elements[i]);
@@ -2359,23 +2401,29 @@ const ANDROID_DECOR_LAYOUTS = new Set([ANDROID_FRAME, ANDROID_DEV_FAB_HOLDER]);
 // The button's visible nodes fit in at most this share of its host, each way.
 const ANDROID_DEV_FAB_MAX_SHARE = 0.35;
 
-// Expo's floating dev-menu button on Android. Expo's dev-menu fragment host is a FrameLayout with two
-// children of its own size: the React surface (a FrameLayout) and a LinearLayout holding one Compose
-// host. The button is on when that host's visible leaves fit in one small box. Value-free: classes,
+// Expo's dev-menu host on Android. Expo's dev-menu fragment host is a FrameLayout with two children of its own
+// size: the React surface (a FrameLayout) and a LinearLayout holding one Compose host. Either child may be listed
+// first: Android sorts siblings of equal bounds by their first inner view with other bounds, so the layer comes
+// last as soon as the first row of a full-screen list starts to leave through the top edge. Value-free: classes,
 // ancestry, rectangles and visibility only; nodes the device marks invisible do not count anywhere.
-function androidDevFab(nodes: NativeNode[]): boolean {
+interface DevMenuHost {
+  container: number;
+  surface: number;
+  holder: number;
+  host: number;
+  // The visible nodes below the host, through visible nodes only, and those of them holding no visible node.
+  inside: number[];
+  leaves: number[];
+}
+
+function androidDevMenuHosts(nodes: NativeNode[]): DevMenuHost[] {
+  if (!nodes.some((node) => node.type === ANDROID_DEV_FAB_HOST)) return [];
   const visible = (node: NativeNode | undefined): node is NativeNode =>
     !!node &&
     node.visibleToUser !== false &&
     !!node.rect &&
     node.rect.width > 0 &&
     node.rect.height > 0;
-  const same = (a: NativeNode, b: NativeNode | undefined) =>
-    visible(b) &&
-    a.rect!.x === b.rect!.x &&
-    a.rect!.y === b.rect!.y &&
-    a.rect!.width === b.rect!.width &&
-    a.rect!.height === b.rect!.height;
   const kids = new Map<number, number[]>();
   nodes.forEach((node, i) => {
     if (!visible(node) || node.parentIndex === undefined) return;
@@ -2391,17 +2439,22 @@ function androidDevFab(nodes: NativeNode[]): boolean {
     }
     return false;
   };
-  return nodes.some((host, at) => {
-    if (host.type !== ANDROID_DEV_FAB_HOST || !visible(host)) return false;
+  return nodes.flatMap((host, at) => {
+    if (host.type !== ANDROID_DEV_FAB_HOST || !visible(host)) return [];
     const holderAt = host.parentIndex;
     const holder = holderAt === undefined ? undefined : nodes[holderAt];
-    if (holder?.type !== ANDROID_DEV_FAB_HOLDER || kids.get(holderAt!)?.length !== 1) return false;
+    if (holder?.type !== ANDROID_DEV_FAB_HOLDER || kids.get(holderAt!)?.length !== 1) return [];
     const fragmentAt = holder.parentIndex;
     const fragmentHost = fragmentAt === undefined ? undefined : nodes[fragmentAt];
-    if (fragmentHost?.type !== ANDROID_FRAME) return false;
+    if (fragmentHost?.type !== ANDROID_FRAME) return [];
     const others = (kids.get(fragmentAt!) ?? []).filter((i) => i !== holderAt);
-    if (others.length !== 1 || nodes[others[0]].type !== ANDROID_FRAME) return false;
-    if (![holder, fragmentHost, nodes[others[0]]].every((node) => same(host, node))) return false;
+    if (others.length !== 1 || nodes[others[0]].type !== ANDROID_FRAME) return [];
+    if (
+      ![holder, fragmentHost, nodes[others[0]]].every(
+        (node) => visible(node) && equalRects(host.rect!, node.rect!),
+      )
+    )
+      return [];
     // Anchored to the window's own layout chain: an app view that repeats this nesting sits inside the React
     // surface, under ViewGroup nodes. At most 12 hops; the captured chain has five layouts below the Window.
     let chainAt = fragmentHost.parentIndex;
@@ -2409,25 +2462,93 @@ function androidDevFab(nodes: NativeNode[]): boolean {
     for (; chainAt !== undefined && nodes[chainAt]?.type !== 'Window'; hops++) {
       const link = nodes[chainAt];
       if (!link || !ANDROID_DECOR_LAYOUTS.has(link.type ?? '') || !visible(link) || hops >= 12)
-        return false;
+        return [];
       chainAt = link.parentIndex;
     }
-    if (chainAt === undefined) return false;
-    let box: { x0: number; y0: number; x1: number; y1: number } | undefined;
-    nodes.forEach((node, i) => {
-      if (!visible(node) || kids.has(i) || !under(i, at)) return;
-      const r = node.rect!;
-      box = {
-        x0: Math.min(box?.x0 ?? r.x, r.x),
-        y0: Math.min(box?.y0 ?? r.y, r.y),
-        x1: Math.max(box?.x1 ?? r.x + r.width, r.x + r.width),
-        y1: Math.max(box?.y1 ?? r.y + r.height, r.y + r.height),
-      };
-    });
+    if (chainAt === undefined) return [];
+    const inside = nodes.flatMap((node, i) => (visible(node) && under(i, at) ? [i] : []));
+    const leaves = inside.filter((i) => !kids.has(i));
+    return [
+      { container: fragmentAt!, surface: others[0], holder: holderAt!, host: at, inside, leaves },
+    ];
+  });
+}
+
+const equalRects = (
+  a: NonNullable<NativeNode['rect']>,
+  b: NonNullable<NativeNode['rect']>,
+): boolean => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+// Expo's floating dev-menu button on Android: on when the host's visible leaves fit in one small box.
+function androidDevFab(nodes: NativeNode[]): boolean {
+  return androidDevMenuHosts(nodes).some(({ host: at, leaves }) => {
+    const host = nodes[at].rect!;
+    if (!leaves.length) return false;
+    const rects = leaves.map((i) => nodes[i].rect!);
+    const width = Math.max(...rects.map((r) => r.x + r.width)) - Math.min(...rects.map((r) => r.x));
+    const height =
+      Math.max(...rects.map((r) => r.y + r.height)) - Math.min(...rects.map((r) => r.y));
     return (
-      !!box &&
-      box.x1 - box.x0 <= host.rect!.width * ANDROID_DEV_FAB_MAX_SHARE &&
-      box.y1 - box.y0 <= host.rect!.height * ANDROID_DEV_FAB_MAX_SHARE
+      width <= host.width * ANDROID_DEV_FAB_MAX_SHARE &&
+      height <= host.height * ANDROID_DEV_FAB_MAX_SHARE
     );
+  });
+}
+
+// The nodes of Expo's dev-menu layer while it shows nothing: the holder, the Compose host and the one bare view in
+// it, all of one size. It draws nothing and passes every touch to the app below. An app's own overlay can have this
+// exact shape, and a missed cover is worse than a needless refusal, so every doubt below counts it as a cover.
+function androidEmptyDevMenuLayer(nodes: NativeNode[]): { layer: number[]; debugging: number[] }[] {
+  // The frames that hold what Expo's container holds: a frame, and a LinearLayout with a Compose host. A Compose
+  // view elsewhere is no sign of a second container.
+  const containers = nodes.flatMap((node) => {
+    const holder = nodes[node.parentIndex ?? -1];
+    const at = holder?.parentIndex;
+    return node.type === ANDROID_DEV_FAB_HOST &&
+      holder?.type === ANDROID_DEV_FAB_HOLDER &&
+      at !== undefined &&
+      nodes[at]?.type === ANDROID_FRAME &&
+      nodes.some((other) => other.parentIndex === at && other.type === ANDROID_FRAME)
+      ? [at]
+      : [];
+  });
+  return androidDevMenuHosts(nodes).flatMap(({ container, surface, holder, host, inside }) => {
+    // Expo hands its container to Android as the activity's content, so an overlay added beside that container
+    // hangs one level higher, from the content view itself.
+    if (nodes[nodes[container].parentIndex!].identifier !== 'content') return [];
+    // The React surface holds React views. A frame in it is the surface of a root the app has wrapped.
+    if (nodes.some((node) => node.parentIndex === surface && node.type === ANDROID_FRAME))
+      return [];
+    // With a second container, one of the two is the app's, and nothing tells which. Its size and visibility say
+    // nothing either: a wrapped container can be smaller than the overlay. The content view itself is never one.
+    if (containers.some((at) => at !== container && nodes[at].identifier !== 'content')) return [];
+    const layer = [holder, host, ...inside];
+    const bare = (i: number) => {
+      const node = nodes[i];
+      return (
+        node.clickable !== true &&
+        !node.label &&
+        !node.identifier &&
+        !node.value &&
+        !!node.rect &&
+        equalRects(node.rect, nodes[host].rect!)
+      );
+    };
+    if (inside.length !== 1 || !layer.every(bare)) return [];
+    // React Native hangs its debugging overlay beside the app's root: a ViewGroup that holds one bare View. With two of
+    // that shape there, one is the app's, and nothing tells which.
+    const under = (parent: number) =>
+      nodes.flatMap((node, i) => (node.parentIndex === parent ? [i] : []));
+    const overlays = under(surface).flatMap((group) => {
+      const held = under(group);
+      return nodes[group].type === 'android.view.ViewGroup' &&
+        held.length === 1 &&
+        nodes[held[0]].type === 'android.view.View' &&
+        !under(held[0]).length &&
+        [group, held[0]].every(bare)
+        ? [[group, held[0]]]
+        : [];
+    });
+    return [{ layer, debugging: overlays.length === 1 ? overlays[0] : [] }];
   });
 }

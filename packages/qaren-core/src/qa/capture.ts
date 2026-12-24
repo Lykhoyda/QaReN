@@ -988,6 +988,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
           hostEvidence,
           nativePresence ?? (native.presenceCapture !== undefined ? 'unknown' : undefined),
           captureCoverage.native,
+          deps.releaseApp,
         ),
         ...(typeof native.pointScale === 'number' &&
         Number.isFinite(native.pointScale) &&

@@ -74,7 +74,7 @@ object QaHierarchy {
         // A null child vanished or could not be read; it is counted as dropped.
         val children: List<RawNode?>,
         val editable: Boolean = false,
-        // AccessibilityNodeInfo.drawingOrder among its siblings, read on API 24 and later.
+        // AccessibilityNodeInfo.drawingOrder among its siblings, from 1; 0 when Android set none, null below API 24.
         val drawingOrder: Int? = null,
         // AccessibilityNodeInfo.isClickable: only an enabled, visible, clickable view takes a touch.
         val clickable: Boolean = false,

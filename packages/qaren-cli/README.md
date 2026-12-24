@@ -4251,6 +4251,14 @@ of presence evidence and does not affect screen-change or snapshot-stability
 comparisons. Its plain-scroll use is defined in the
 [plain-scroll contract](#occluded-taps-and-focus).
 
+On Android 7 and later, every view in a QA snapshot also carries `drawingOrder`, the
+platform's own `AccessibilityNodeInfo.getDrawingOrder`: a number that places the view
+among the children of one parent, with no screen text. The application, window and
+keyboard nodes that the runner adds carry none. The required `DRAWING_ORDER_V1`
+capability makes an older runner stale in the same way. Like `scrollable`, the number
+stays out of presence evidence, screen comparisons, run evidence and receipts. Only
+scroll-until uses it, as the [clearance contract](#occluded-taps-and-focus) describes.
+
 An Android QA snapshot node carries `textHandle` only when its full resource id
 is `android:id/insertion_handle`, `android:id/selection_start_handle` or
 `android:id/selection_end_handle`, the platform's own text cursor and selection
@@ -4694,6 +4702,56 @@ Quoted targets use the ordinary capture and benefit from this rule on iOS 27.2.
 Unquoted phrase targets retain their presence capture: a toolbar containing a
 childless full-size `Other` can still exhaust the band because that child cannot
 be distinguished structurally from a dim layer; support for that case is deferred.
+
+On Android, scroll-until ignores one view: the full-screen layer that Expo's
+dev menu keeps in a development build's window while it shows nothing. Android
+lists that layer after the app as soon as the first row of a full-screen list
+starts to leave through the top edge, so its place in the list does not say that
+it covers anything. The layer counts as empty only when it sits in Expo's own
+place, beside the React surface in the container that is the activity's content,
+no second container like it is on the screen, and the layer holds one view of its
+own size, with no text, no identifier and no click handler. In an app that wraps
+Expo's container in one of its own, the layer can still cut the band. An
+[installed release build](#test-an-installed-release-build) has no such layer, so
+there QaReN ignores nothing. Plain Scroll is unchanged.
+
+A view listed after the list still cuts the band. Where scroll-until ignores the
+layer, so does a view listed before the list, because Android also lists a
+full-screen view without children before a full-screen list that it covers. Such a
+view is left out only when Android's `drawingOrder` says that it is drawn first,
+like a screen's own background. QaReN compares the two views, or the views around
+them, that share a parent. An unknown, missing, zero or equal number counts as a
+cover, and so does every number of a read that is not complete. A disabled view, and
+a text over the whole list, count there too. React Native's own debugging overlay is
+left out by its place and shape: the only `ViewGroup` directly in the React surface
+that holds one bare `View` and nothing else, both of the layer's size, with no text, no
+identifier and no click handler. When a view that counts covers a nested list,
+scroll-until does not drag the list around both instead.
+
+Six limits remain on Android:
+
+- A list, or a view around it, raised with `elevation` under a cover that has less
+  `elevation` or none: Android's number says that the list is drawn last, while React
+  Native paints the two in the order the app wrote them. When Android lists such a cover
+  before the list and Expo's layer is ignored, QaReN misses the cover, can drag over it
+  and can find a target under it. The other way round, a full-size background written
+  before the list and raised with more `elevation` counts as a cover, so scroll-until
+  refuses there although nothing covers the list.
+- A see-through full-screen view drawn over the list that lets every touch through,
+  such as an empty container for toasts, counts as a cover, because the snapshot does not
+  say that touches pass. Scroll until refuses there.
+- React Native's old renderer, which Expo SDK 54 can still use: a `zIndex` that
+  reorders three or more siblings can make the number wrong, for a cover or for a
+  background. The new renderer reorders the views themselves, so its number is right.
+- A view that Android reports as not visible, such as one at `opacity: 0`, never counts.
+- Where Expo's layer is not ignored, a cover listed before the list is not counted.
+  That is so when Android lists the layer before the app, and in every app without the
+  layer: an installed release build, or an app without Expo's dev menu.
+- On a screen without a React surface beside Expo's layer, such as in a debug build
+  without its dev menu or on a native screen, an app's full-screen overlay of exactly
+  the layer's shape, beside a frame in the container that is the activity's content,
+  looks the same as the layer, and QaReN ignores it.
+
 Quoted scroll-until uses the current ordinary capture for target visibility and
 geometry, with the [iOS inferred-overlay probe](#covered-target-recovery) governing
 completion under an inferred cover. Otherwise, a target whose tap point is covered
