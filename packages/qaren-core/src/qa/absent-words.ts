@@ -3,16 +3,9 @@
 import { INPUT_HOST_TYPES } from './input-host-types.js';
 
 // The program describes a view as lines: its host type, each `own` prop, each `wrap` prop of every fiber between it
-// and its parent view, and, for `unread` alone, the folded words of a text it could not read as styled.
+// and its parent view, and, for `unread` alone, the folded words of a text it could not read as styled. A text run
+// outside any text adds no words: it may be what a person typed into the field around it.
 // A prop is its JSON, `[length]` for an object or array, or undefined. JSON escapes line breaks, so a line is one prop.
-export interface AbsentWordsQuery {
-  words: string;
-  own: string[][];
-  wrap: string[][];
-  match: string;
-  unread: string;
-}
-
 const OWN = [
   'accessibilityLabel',
   'aria-label',
@@ -58,7 +51,12 @@ const folded = (words: string): string =>
     .normalize('NFD')
     .replace(/[\u0300-\u036f\s]/g, '');
 
-export function absentWordsQuery(words: string): AbsentWordsQuery {
+// JSON leaves the two line separators raw; escaped, each string stays one literal in every engine.
+const scriptLiteral = (value: unknown): string =>
+  JSON.stringify(value).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+
+// A script expression, not data: the app builds each pattern once per read, not once per hidden view.
+export function absentWordsRequest(words: string): string {
   const asked = literal(JSON.stringify(words).slice(1, -1));
   // Numbers are spoken without letters, so words that hold a letter cannot be one.
   const number = words.toLowerCase() === words.toUpperCase() ? '' : '[-\\d]|';
@@ -93,16 +91,21 @@ export function absentWordsQuery(words: string): AbsentWordsQuery {
     ...(['accessibilityLabelledBy', 'aria-labelledby'] as const).map((prop) =>
       at(prop, `(?!${NONE})`),
     ),
-    `[^]*\\n[^\\n]*${literal(folded(words))}[^\\n]*$`,
+    // The last line is found before its words: looking for them on every line takes quadratic time on a long label.
+    `[^]*\\n(?=[^\\n]*$)[^\\n]*${literal(folded(words))}`,
   ];
-  return {
-    words,
-    own: OWN.map((prop) => prop.split('.')),
-    wrap: WRAP.map((prop) => [prop]),
-    match: `^${any([
-      ...SPOKEN.map((prop) => at(prop, `"${CHARS}${asked}`)),
-      at('tabBarItemTestID', `"${asked}"${END}`),
-    ])}`,
-    unread: `^${any(unread)}`,
+  const match = [
+    ...SPOKEN.map((prop) => at(prop, `"${CHARS}${asked}`)),
+    at('tabBarItemTestID', `"${asked}"${END}`),
+  ];
+  const fields = {
+    words: scriptLiteral(words),
+    own: scriptLiteral(OWN.map((prop) => prop.split('.'))),
+    wrap: scriptLiteral(WRAP.map((prop) => [prop])),
+    match: `RegExp(${scriptLiteral(`^${any(match)}`)})`,
+    unread: `RegExp(${scriptLiteral(`^${any(unread)}`)})`,
   };
+  return `{${Object.entries(fields)
+    .map(([key, value]) => `${key}:${value}`)
+    .join(',')}}`;
 }

@@ -1,5 +1,5 @@
 import { isAbort } from '../domain/cancellation.js';
-import { absentWordsQuery } from './absent-words.js';
+import { absentWordsRequest } from './absent-words.js';
 import { isRecord } from './questions.js';
 import type { CDPClient } from '../cdp-client.js';
 import type { ReactObservation } from './capture.js';
@@ -227,10 +227,6 @@ function publicObservation(tree: unknown, absent?: string): ReactObservation {
   };
 }
 
-// JSON leaves the two line separators raw; escaped, each string stays one literal in every engine.
-const scriptLiteral = (value: unknown): string =>
-  JSON.stringify(value).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
-
 export async function captureQaReact(
   client: Pick<CDPClient, 'withPrivateHelperWorld' | 'isConnected'>,
   typography = false,
@@ -259,7 +255,7 @@ export async function captureQaReact(
         try {
           const start = completion(
             await evaluate(
-              `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'}${absent === undefined ? '' : `, ${scriptLiteral(absentWordsQuery(absent))}`})`,
+              `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'}${absent === undefined ? '' : `, ${absentWordsRequest(absent)}`})`,
               remaining(),
               undefined,
               'read',

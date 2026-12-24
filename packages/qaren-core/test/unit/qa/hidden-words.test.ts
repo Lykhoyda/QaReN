@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { captureQaReact } from '../../../dist/qa/react-capture.js';
-import { absentWordsQuery } from '../../../dist/qa/absent-words.js';
+import { absentWordsRequest } from '../../../dist/qa/absent-words.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
 import { validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import { element } from './judgment-fixtures.ts';
@@ -60,7 +60,7 @@ async function begin(absent: string | undefined, ...roots: Fiber[]) {
       getFiberRoots: (id: number) => new Set(id === 1 ? current : []),
     },
   });
-  const args = absent === undefined ? 'true' : `true, ${JSON.stringify(absentWordsQuery(absent))}`;
+  const args = absent === undefined ? 'true' : `true, ${absentWordsRequest(absent)}`;
   const { default: vm } = await import('node:vm');
   const started = vm.runInContext(`__QAREN.beginQaCapture(${args})`, sandbox);
   await new Promise((r) => setTimeout(r, 5));
@@ -82,6 +82,24 @@ test('a hidden label answers by its words, not by existing', async () => {
   assert.deepEqual(await codes('Report saved', image()), ['clear']);
   assert.deepEqual(await codes('Quick', image()), ['match']);
   assert.deepEqual(await codes('Quick', host('RCTView', { 'aria-label': 'Quick add' })), ['match']);
+});
+
+test('words with special characters are compared as written', async () => {
+  for (const words of ['Total (3)', '$5.00', 'a"b\\c', '[x]{2}|^y*+?']) {
+    const label = host('RCTView', { accessibilityLabel: `Now ${words} left` });
+    assert.deepEqual(await codes(words, label), ['match'], words);
+    const tab = host('RNSTabsScreenIOS', { title: 'Home', tabBarItemTestID: words });
+    assert.deepEqual(await codes(words, tab), ['match'], words);
+    const shout = text(`now ${words}`.toLowerCase(), { style: { textTransform: 'uppercase' } });
+    assert.deepEqual(await codes(`NOW ${words}`.toUpperCase(), shout), ['unread'], words);
+  }
+  const near = host('RCTView', { accessibilityLabel: '5x00' });
+  assert.deepEqual(await codes('5.00', near), ['clear']);
+});
+
+test('a long hidden label is compared within the time one read has', async () => {
+  const label = host('RCTView', { accessibilityLabel: 'A'.repeat(200_000) });
+  assert.deepEqual(await codes('a', label), ['clear']);
 });
 
 test('hidden text under an animated view answers by its words, whatever its style', async () => {
@@ -193,6 +211,21 @@ test('a hidden field settles only when React holds it empty, and its typed value
       'hidden-unread',
     );
   }
+});
+
+test('text typed into a hidden field and held as nested text never answers', async () => {
+  for (const type of [
+    'RCTSinglelineTextInputView',
+    'RCTMultilineTextInputView',
+    'AndroidTextInput',
+  ])
+    for (const props of [{}, { secureTextEntry: true }, { text: '', value: '' }]) {
+      const field = () => host(type, props, [host('RCTVirtualText', {}, [raw('Zebra 7')])]);
+      const asked = await codes('Zebra', field());
+      assert.deepEqual(asked, await codes('Nowhere', field()), type);
+      assert.equal(asked.includes('match'), false, type);
+      assert.equal(await verdict('Zebra', field()), 'hidden-unread', type);
+    }
 });
 
 test('a hidden view that may show other words stays unread, alone or beside a labelled view', async () => {

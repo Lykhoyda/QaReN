@@ -251,9 +251,9 @@ export const DECLARED_EDITS: EditList = {
         "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
         '        plain = true;\n' +
         '        totalChars = 0;\n' +
-        "        var text = /^[iu]/.test(record.node.text.kind) ? blockText(record).content : '';\n" +
-        "        host.words = RegExp(asked.match).test(said) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
-        "          : RegExp(asked.unread).test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
+        "        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';\n" +
+        "        host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
+        "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         '      } catch (_) {}\n' +
         '    }\n' +
         '\n' +
