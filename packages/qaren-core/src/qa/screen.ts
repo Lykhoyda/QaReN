@@ -961,7 +961,8 @@ export function join(
   // without an app's bar docked on it. An app can use that name too: a view from the top of the screen is not that
   // layer, and of several the lowest is. keyboardDrawnTop only bounds the strip, since under such a bar it is the top of
   // the bar, which is in plain view. An iPhone with a Home button gives no such bound in a short reading; there a
-  // keyboard as wide as the screen, so not a floating one, does without.
+  // keyboard as wide as the screen, so not a floating one, does without, if iOS's view around it is listed. Android
+  // lists no such view and never gives a bound, and only an app uses the name there.
   const layerTops = nodes.flatMap((n) =>
     n.identifier === 'inputView' &&
     n.rect &&
@@ -971,7 +972,8 @@ export function join(
       ? [n.rect.y]
       : [],
   );
-  const highestStart = keyboardDrawnTop ?? (fullWidth ? -Infinity : Infinity);
+  const highestStart =
+    keyboardDrawnTop ?? (fullWidth && keyboardContainer !== undefined ? -Infinity : Infinity);
   const stripTop = layerTops.length ? Math.max(highestStart, ...layerTops) : Infinity;
   const keyboardStrip =
     keyboardFrame && stripTop < keyboardFrame.y

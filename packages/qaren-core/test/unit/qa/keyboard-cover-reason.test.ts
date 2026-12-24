@@ -130,8 +130,8 @@ const inserted = (rows: Row[], at: number, added: Row[]): Row[] => {
   return [...kept.slice(0, at), ...added, ...kept.slice(at)];
 };
 
-function android(keyboardVisible = true): Screen {
-  const recorded = FORM.nodes.filter(({ type }) => keyboardVisible || type !== 'Keyboard');
+function android(keyboardVisible = true, form = FORM.nodes): Screen {
+  const recorded = form.filter(({ type }) => keyboardVisible || type !== 'Keyboard');
   const nodes = recorded.map(
     ({ presence: _, rect, ...node }): NativeNode => ({
       ...node,
@@ -853,6 +853,20 @@ test('Android names the keyboard over a field a Wait names by its testID, also f
   namesTheKeyboard(await walked(FIELD, form, { platform: 'android' }), 'element', true);
   const clear = { wait: android(false), full: android(false) };
   namesTheKeyboard(await replayed(FIELD, clear, form, { platform: 'android' }), 'element', true);
+});
+
+test("Android does not take an app's own view named inputView for the keyboard", async () => {
+  // The recorded form spans y 283 to 2400 and the keyboard starts at 1517. The recording leaves out the words, so the
+  // text above the first field, at y 769, gets some here.
+  const named = FORM.nodes.map((node) => {
+    if (node.identifier === 'qa-keyboard-form') return { ...node, identifier: 'inputView' };
+    return node.index === 34 ? { ...node, label: 'Full name' } : node;
+  });
+  const shown = { wait: android(true, named), full: android(true, named) };
+  for (const line of ['✓ "Full name"', '1. Wait for "Full name" to appear']) {
+    const { outcome, seen } = await walked(line, shown, { platform: 'android' });
+    assert.equal(outcome, 'pass', `${line}: ${seen}`);
+  }
 });
 
 test('Android names the keyboard when the configured login block could not be loaded', async () => {
