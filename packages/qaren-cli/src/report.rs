@@ -661,7 +661,7 @@ fn video_policy_text(ledger: &Ledger, source: Option<&str>) -> String {
     }
 }
 
-fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {
+pub(crate) fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {
     let publication = ledger
         .video_policy
         .publication(strict, ledger.non_strict_publication.as_ref());

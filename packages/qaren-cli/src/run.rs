@@ -3360,6 +3360,14 @@ fn check_video_notes(
     notes.retain(|(key, _)| key != "video");
     notes.push(("video".to_string(), video.to_string()));
     video_reason_notes(notes, video);
+    if video.reason() == Some(record::VideoReason::NoFrameAfterLogin) {
+        let verdict = ledger.video_publication.clone().unwrap_or_default();
+        let step = notes.iter_mut().find(|(key, _)| key == "video_next_step");
+        // A recorded frame alone would give a video that these rules keep local.
+        if let Some(((_, step), withheld)) = step.zip(report::video_withholding(ledger, &verdict)) {
+            *step = format!("first resolve what keeps a video of this run local: {withheld} Then: {step}");
+        }
+    }
     let published = record::published_video_path(run_dir);
     if let (VideoStatus::Available, Ok(file)) = (video, published.strip_prefix(run_dir)) {
         if published.is_file() {

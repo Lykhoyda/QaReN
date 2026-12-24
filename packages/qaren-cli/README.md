@@ -2186,7 +2186,8 @@ The receipt's `outcomes` gains these keys:
   plan, install ffmpeg and ffprobe, record runs with runtime inputs (this requires non-strict rules, a TEST-PII-only
   inventory, and private output mode off; a standard run uses non-strict rules with
   no video key or with video: non-strict; keep real secrets classified as SECRET), use an API 34+ emulator, add a step
-  after the login that changes the screen, or rerun with `--record`.
+  after the login that changes the screen, or rerun with `--record`. When the privacy
+  verdict would keep a video of such a login run local, it names that cause first.
 
 The stderr summary prints the `video:` and `video file:` lines. Recording adds a
 recorder process and an encode and trim after the walk (each ffmpeg step is
@@ -8916,21 +8917,24 @@ uploads nothing new. Strict run-wide screenshot withholding can leave no kept pl
 screenshots to compare after login.
 
 After a successful saved login replay before any plan step passes, the uploaded
-copy starts no earlier than the first frame recorded after that replay ended, and
-without such a frame there is no copy. Its fills alone do not withhold the video.
-The last observed login screen must be clean: a typed or private value still
-visible there, or observed at any later capture, withholds the video for the rest
-of that window. Complete values of three or more characters also withhold capture
-when echoed with changed capitalization. A fill without readable input content
-keeps a privacy guard active until a matching field has been observed on screen
-and then disappears. If the field is unknown, an input must be observed and then
-all inputs must disappear; a field never observed keeps the window private.
-Login fills after any plan step passes withhold
-the video, including a second login after an earlier publication window opened.
-The comment's fill-related withholding reason covers both a plan fill or type
-step, executed or not, and saved login replay input.
-The login exception never resets strict run-wide screenshot withholding or masking
-history; non-strict screenshots share the video's pre-plan login window.
+copy starts no earlier than the first frame recorded after that replay ended.
+Without such a frame it is one second of the first plan line's screenshot taken
+after that replay, and without such a screenshot there is no copy. The
+replay's fills alone do not withhold the video. Under strict rules the last observed login
+screen must be clean: a typed or private value still visible there, or observed
+at any later capture, withholds the video for the rest of that window. Complete
+values of three or more characters also withhold capture when echoed with
+changed capitalization. Under non-strict rules only a detected protected cause
+withholds it, so a typed test value still on screen can appear in the copy. A
+fill without readable input content keeps a privacy guard active until a
+matching field has been observed on screen and then disappears. If the field is
+unknown, an input must be observed and then all inputs must disappear; a field
+never observed keeps the window private. Login fills after any plan step passes
+withhold the video, including a second login after an earlier publication window
+opened. The comment's fill-related withholding reason covers both a plan fill or
+type step, executed or not, and saved login replay input. The login exception
+never resets strict run-wide screenshot withholding or masking history;
+non-strict screenshots share the video's pre-plan login window.
 
 Launcher, server-picker, relaunch and dev chrome frames before admission are cut
 from the copy. The last recorded frame is the one exception: a screen that did not

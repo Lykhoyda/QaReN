@@ -19297,14 +19297,39 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         "failure":{"step":2,"seen":"no Tasks","kind":"step"}
     });
     let failing = envelope(2, "admitted", "{}") + "\n" + &envelope(3, "result", &failed.to_string()) + "\n";
-    for (name, stdout, exit, result, last_row, login) in [
-        ("failing check", failing, 1, ReceiptResult::Fail, 32_230, false),
-        ("passing check", pass_stdout(), 0, ReceiptResult::Pass, 17_100, false),
+    let change_the_screen = "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record";
+    for (name, stdout, exit, result, last_row, login, private) in [
+        ("failing check", failing, 1, ReceiptResult::Fail, 32_230, false, None),
+        ("passing check", pass_stdout(), 0, ReceiptResult::Pass, 17_100, false, None),
         // No frame was recorded after the login replay, so the last one can be the filled login screen: no cut is tried,
         // and no line proves that it took its picture after the replay.
-        ("login replay", pass_stdout(), 0, ReceiptResult::Pass, 17_100, true),
+        ("login replay", pass_stdout(), 0, ReceiptResult::Pass, 17_100, true, None),
+        // Source: device QA of pull request 1759. In both runs the receipt advised a step whose video stays local.
+        (
+            "login replay, then a protected field",
+            pass_stdout(),
+            0,
+            ReceiptResult::Pass,
+            17_100,
+            true,
+            Some(("non-strict", "withheld-secret", "secure-field", "a protected field or value was on screen in the published window (secure-field).")),
+        ),
+        (
+            "login replay, then the typed code still on screen under strict rules",
+            pass_stdout(),
+            0,
+            ReceiptResult::Pass,
+            17_100,
+            true,
+            Some(("strict", "eligible", "input-value", "screenshot privacy disallowed capture during the walk (input-value).")),
+        ),
     ] {
         let (repo, app) = app_repo();
+        if let Some((policy, ..)) = private {
+            let config = app.join(".qaren/config.yaml");
+            let contents = std::fs::read_to_string(&config).unwrap();
+            std::fs::write(config, format!("{contents}video: {policy}\n")).unwrap();
+        }
         let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
         let mock = &mut runner.0;
         let admitted = mock.now_epoch_ms() + 4_100;
@@ -19319,6 +19344,11 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         ledger["steps"][1]["t"] = last_row.into();
         if login {
             ledger["publishFromMs"] = (admitted + 1_000).into();
+        }
+        if let Some((_, non_strict, cause, _)) = private {
+            ledger["videoPublication"] = "withheld-privacy".into();
+            ledger["nonStrictPublication"] = non_strict.into();
+            ledger["mediaWithheld"] = serde_json::json!({ "video": { "reason": cause, "line": 1 } });
         }
         for message in &mut messages {
             if message["type"] == "row" && message["payload"]["line"] == 2 {
@@ -19384,11 +19414,11 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         let clip = repo.join("runs").join(run_id()).join("media/video-published.mp4");
         if login {
             assert_eq!(receipt.outcomes["videoReason"], "no-frame-after-login", "{name}");
-            assert_eq!(
-                receipt.outcomes["video_next_step"],
-                "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record",
-                "{name}"
-            );
+            let next_step = match private {
+                Some((.., why)) => format!("first resolve what keeps a video of this run local: {why} Then: {change_the_screen}"),
+                None => change_the_screen.to_string(),
+            };
+            assert_eq!(receipt.outcomes["video_next_step"], next_step, "{name}");
             assert!(!receipt.outcomes.contains_key("video_held_frame"), "{name}");
             assert_eq!(
                 receipt.outcomes["video_frame_not_held"],
