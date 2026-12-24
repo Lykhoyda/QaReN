@@ -5325,9 +5325,10 @@ withhold as well:
 - one code typed into several one-character secure boxes.
 
 **Known limits.** QaReN cannot detect a value shown before its secure field was first
-seen, a field missing from the native tree, dots an app draws itself without a secure
-field, or an app that swaps the typed value for another one of the same length in the
-same field.
+seen, a field missing from the native tree, or dots an app draws itself without a
+secure field. It also cannot tell when an app swaps the typed value in the same field
+for another one of the same length, or for a shorter one before the typed value read
+back whole.
 
 **Runs with SECRET runtime inputs.** Undeclared personal data shown beside a runtime
 input cannot be masked by value, so while the run holds a SECRET input, failure screen-text
