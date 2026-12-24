@@ -155,8 +155,7 @@ export class RunInputs {
   get hasStrictInputs(): boolean {
     return this.#strict.size > 0;
   }
-  // The run's setting, or a continued check's inherited private history, keeps the app's screen text inside this
-  // process, errors included.
+  // The app's screen text stays inside this process, errors included, for any reason in screenTextWithheldFor.
   get withholdsScreenText(): boolean {
     return this.#privacy.screensWithheld;
   }

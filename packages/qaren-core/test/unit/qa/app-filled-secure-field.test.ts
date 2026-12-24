@@ -392,6 +392,47 @@ test('a typed field without a testID stays explained only while it stays on scre
   const again = { type: PASSWORD, into: [androidFirst, 1] as [Screen, number] };
   assert.equal(withheldAfter(hints, typed, androidFirst, again, androidBoth), false);
   assert.equal(withheldAfter(hints, typed, androidBoth), true, 'one typed field explains one');
+
+  // A wrong password, then the right one. Android replaces the text of a field whose bullets hide its hint; an app may
+  // also clear the field first, which leaves one without a hint nameless again.
+  const shows = (...labels: (string | undefined)[]) =>
+    android(
+      labels.map((label, i) =>
+        node('android.widget.EditText', label, 100 + 60 * i, { secure: true }),
+      ),
+    );
+  const types = (type: string, shown: Screen, index = 0) => ({
+    type,
+    into: [shown, index] as [Screen, number],
+  });
+  const [hint, blank, wrong, right] = [
+    shows('Password'),
+    shows(undefined),
+    shows(bullets(7)),
+    shows(bullets(16)),
+  ];
+  for (const [name, start, retyped] of [
+    ['over its bullets', hint, wrong],
+    ['after the app cleared it', blank, blank],
+  ] as const) {
+    const twice = [start, types('wrong-1', start), wrong, retyped, types(PASSWORD, retyped)];
+    assert.equal(withheldAfter(...twice, right), false, `typed twice ${name}`);
+    assert.equal(withheldAfter(...twice, shows(bullets(17))), true, `not typed, ${name}`);
+  }
+  const [none, one, two, changed] = [
+    shows(undefined, undefined),
+    shows(bullets(16), undefined),
+    shows(bullets(16), bullets(16)),
+    shows(bullets(16), bullets(7)),
+  ];
+  const pair = [none, types(PASSWORD, none), one, types(PASSWORD, one, 1), two];
+  assert.equal(withheldAfter(...pair), false, 'two fields without any label are two typed fields');
+  assert.equal(withheldAfter(...pair, types('wrong-1', two, 1), changed), false, 'the second one');
+  assert.equal(
+    withheldAfter(...pair, types('wrong-1', two, 1), shows(bullets(7), bullets(7))),
+    true,
+    'typing into one field explains no change in the other',
+  );
 });
 
 test("Android's briefly shown last character counts only when it is the typed one", () => {

@@ -5322,7 +5322,10 @@ withhold as well:
 
 - a check that continues on a form an earlier check filled;
 - an app that adds characters to the typed value, or removes some after the field read back whole;
-- one code typed into several one-character secure boxes.
+- one code typed into several one-character secure boxes;
+- an empty field whose placeholder is itself made of dots, since a password of that
+  length reads the same. To let the run see that it is empty, give the field a `testID`
+  no other field uses and a controlled `value`, or write the placeholder in words.
 
 **Known limits.** QaReN cannot detect a value shown before its secure field was first
 seen, a field missing from the native tree, or dots an app draws itself without a

@@ -932,6 +932,9 @@ export class ObservedPrivacy {
   private policyApplied = false;
   private readonly storedIdentities = new Set<string>();
   private typedFields: TypedField[] = [];
+  private readonly explainedBy = new WeakMap<Element, TypedField>();
+  // Typed fields without a testID that explained no bullets on the latest screen.
+  private silentFields = new Set<TypedField>();
 
   constructor(private readonly typed: readonly string[] = []) {}
 
@@ -969,7 +972,7 @@ export class ObservedPrivacy {
     return this.withheldFor !== undefined;
   }
 
-  // The run's own setting or its fixtures withhold text: errors built outside this class then keep none from the screen.
+  // True for every reason but an inherited history: a saved block's step without a selector may then have had one.
   get policyWithheld(): boolean {
     return this.policyApplied;
   }
@@ -1158,17 +1161,26 @@ export class ObservedPrivacy {
     const ids = [element?.testID, ...names].filter((id): id is string => !!id);
     if (!ids.length && !element?.secure) return;
     const label = authoredLabel(element);
-    const known = this.typedFields.find((field) =>
-      ids.length
-        ? field.ids.some((id) => ids.includes(id))
-        : !field.ids.length && label !== undefined && field.label === label,
-    );
+    const known = ids.length
+      ? this.typedFields.find((field) => field.ids.some((id) => ids.includes(id)))
+      : this.unnamedRecord(element, label);
     if (!known) this.typedFields.push({ ids, label, values: [value], whole: false });
     else {
       known.ids.push(...ids);
       known.values.push(value);
       known.whole = false;
     }
+  }
+
+  // The record of a field without a testID that was typed into before. A second record for it would outnumber the fields
+  // on screen and end the proof of every one. Bullets can hide its only label, as on Android, so a filled field is known
+  // by the record that explained them; a field that shows no label even when empty, by the record that explains nothing.
+  private unnamedRecord(element?: Element, label?: string): TypedField | undefined {
+    const unnamed = this.typedFields.filter((field) => !field.ids.length);
+    return (
+      unnamed.find((field) => element && field === this.explainedBy.get(element)) ??
+      unnamed.find((field) => field.label === label && (label || this.silentFields.has(field)))
+    );
   }
 
   // A secure field shows a value this run did not type. A field with a testID is explained by typing into that testID.
@@ -1183,6 +1195,7 @@ export class ObservedPrivacy {
     )
       this.typedFields = this.typedFields.filter((field) => field.ids.length);
     const open = new Set(this.typedFields.filter((field) => !field.ids.length));
+    this.silentFields = open;
     let unread = false;
     for (const element of secure) {
       const reading = secureBullets(element);
@@ -1193,8 +1206,10 @@ export class ObservedPrivacy {
         ? this.typedFields.filter((field) => field.ids.includes(id))
         : [...open].filter((field) => !label || !field.label || field.label === label);
       const typed = candidates.find((field) => explains(field, reading));
-      if (typed) open.delete(typed);
-      else unread = true;
+      if (typed) {
+        open.delete(typed);
+        this.explainedBy.set(element, typed);
+      } else unread = true;
     }
     return unread;
   }
