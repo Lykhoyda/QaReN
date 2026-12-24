@@ -4652,9 +4652,14 @@ dev menu keeps in a development build's window while it shows nothing. Android
 lists that layer after the app as soon as the first row of a full-screen list
 starts to leave through the top edge, so its place in the list does not say that
 it covers anything. The layer counts as empty only when it sits in Expo's own
-place beside the React surface and holds one view of its own size, with no text,
+place, beside the React surface in the container that is the activity's content,
+is the only layer of its shape, and holds one view of its own size, with no text,
 no identifier and no click handler. Any other view listed after the list still
-cuts the band, and plain Scroll is unchanged.
+cuts the band, and plain Scroll is unchanged. In an app that wraps Expo's
+container in one of its own, the layer can still cut the band. One case stays
+open: in a build without Expo's dev menu, an app that wraps the React root in a
+container of its own and puts a full-screen overlay of exactly this shape beside
+it looks the same, and QaReN ignores the overlay.
 
 Quoted scroll-until uses the current ordinary capture for target visibility and
 geometry, with the [iOS inferred-overlay probe](#covered-target-recovery) governing

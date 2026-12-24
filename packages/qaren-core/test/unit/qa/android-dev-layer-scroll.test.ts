@@ -36,7 +36,7 @@ const layer = (inner: Partial<Tree> = {}, host: Partial<Tree> = {}): Tree =>
     },
   ]);
 
-// Rows `from` to `from + 13` of a list that fills the screen.
+// Rows `from` to `from + 12` of a list that fills the screen.
 const list = (from: number, extra: Tree[] = []): Tree =>
   view(
     'widget.ScrollView',
@@ -53,13 +53,24 @@ const list = (from: number, extra: Tree[] = []): Tree =>
     { identifier: 'list' },
   );
 
-function screen(app: Tree[], where: 'before' | 'after', devLayer: Tree = layer()) {
-  const surface = view('widget.FrameLayout', [view('view.ViewGroup', app)]);
-  const siblings = where === 'after' ? [surface, devLayer] : [devLayer, surface];
-  const decor = ['LinearLayout', 'FrameLayout', 'LinearLayout', 'FrameLayout', 'FrameLayout'];
-  const window = decor.reduceRight<Tree[]>(
-    (children, type) => [view(`widget.${type}`, children)],
-    siblings,
+const surface = (app: Tree[]) => view('widget.FrameLayout', [view('view.ViewGroup', app)]);
+
+// Expo's container: the React surface and the layer, side by side.
+function container(app: Tree[], where: 'before' | 'after', devLayer: Tree = layer()) {
+  const siblings = where === 'after' ? [surface(app), devLayer] : [devLayer, surface(app)];
+  return view('widget.FrameLayout', siblings);
+}
+
+const screen = (app: Tree[], where: 'before' | 'after', devLayer?: Tree) =>
+  windowOf([container(app, where, devLayer)]);
+
+// `content` is what the app handed Android as the activity's content, and what it added beside that.
+function windowOf(content: Tree[]) {
+  const window = ['', '', 'action_bar_root', 'content'].reduceRight<Tree[]>(
+    (children, identifier, i) => [
+      view(`widget.${i % 2 ? 'FrameLayout' : 'LinearLayout'}`, children, { identifier }),
+    ],
+    content,
   );
   const nodes: NativeNode[] = [];
   const add = ({ children, ...node }: Tree, parentIndex?: number) => {
@@ -174,12 +185,33 @@ test('a layer that holds or does anything still takes the room of the list', () 
 });
 
 test("the same nesting inside the app's own views is a cover", () => {
-  // The list sits in the copy's own surface, so of the copy only its layer lies over the list.
-  const copy = view('widget.FrameLayout', [view('widget.FrameLayout', [list(6)]), layer()]);
+  // No layer of Expo's is in this window, and the view around the copy carries the content view's own name, which
+  // any testID may repeat.
+  const copy = view('view.ViewGroup', [container([list(6)], 'after')], { identifier: 'content' });
+  const on = windowOf([surface([copy])]);
+  assert.equal(scrollUntilBand(row30, on)!.height, 0);
+  assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), true);
+});
+
+test("an app overlay of the layer's shape is a cover, wherever the app put it over its root", () => {
+  const frame = (...children: Tree[]) => view('widget.FrameLayout', children);
+  const react = surface([list(6)]);
   for (const where of ['before', 'after'] as const) {
-    const on = screen([copy], where);
-    assert.equal(scrollUntilBand(row30, on)!.height, 0, where);
-    assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), true, where);
+    const expo = container([list(6)], where);
+    for (const [name, content] of [
+      ["beside Expo's container", [expo, layer()]],
+      ["beside the React surface, with no container of Expo's", [react, layer()]],
+      ["in the app's wrapper of Expo's container", [frame(expo, layer())]],
+      [
+        "in the app's wrapper of a deeper container",
+        [frame(frame(view('view.ViewGroup', [expo])), layer())],
+      ],
+      ["in the app's wrapper of a framed React surface", [frame(frame(react), layer())]],
+    ] as const) {
+      const on = windowOf([...content]);
+      assert.equal(scrollUntilBand(row30, on)!.height, 0, `${name}, ${where}`);
+      assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), true, `${name}, ${where}`);
+    }
   }
 });
 

@@ -2331,6 +2331,8 @@ const ANDROID_DEV_FAB_MAX_SHARE = 0.35;
 // last as soon as the first row of a full-screen list starts to leave through the top edge. Value-free: classes,
 // ancestry, rectangles and visibility only; nodes the device marks invisible do not count anywhere.
 interface DevMenuHost {
+  container: number;
+  surface: number;
   holder: number;
   host: number;
   // The visible nodes below the host, through visible nodes only, and those of them holding no visible node.
@@ -2389,7 +2391,10 @@ function androidDevMenuHosts(nodes: NativeNode[]): DevMenuHost[] {
     }
     if (chainAt === undefined) return [];
     const inside = nodes.flatMap((node, i) => (visible(node) && under(i, at) ? [i] : []));
-    return [{ holder: holderAt!, host: at, inside, leaves: inside.filter((i) => !kids.has(i)) }];
+    const leaves = inside.filter((i) => !kids.has(i));
+    return [
+      { container: fragmentAt!, surface: others[0], holder: holderAt!, host: at, inside, leaves },
+    ];
   });
 }
 
@@ -2415,9 +2420,26 @@ function androidDevFab(nodes: NativeNode[]): boolean {
 }
 
 // The nodes of Expo's dev-menu layer while it shows nothing: the holder, the Compose host and the one bare view in
-// it, all of one size. It draws nothing and passes every touch to the app below.
+// it, all of one size. It draws nothing and passes every touch to the app below. An app's own overlay can have this
+// exact shape, and a missed cover is worse than a needless refusal, so every doubt below counts it as a cover.
 function androidEmptyDevMenuLayer(nodes: NativeNode[]): number[] {
-  return androidDevMenuHosts(nodes).flatMap(({ holder, host, inside }) => {
+  // Two layers of this shape in one capture: one is Expo's and one is the app's, whatever the app wraps.
+  const layers = nodes.filter((node) => {
+    const holder = nodes[node.parentIndex ?? -1];
+    return (
+      node.type === ANDROID_DEV_FAB_HOST &&
+      holder?.type === ANDROID_DEV_FAB_HOLDER &&
+      nodes[holder.parentIndex ?? -1]?.type === ANDROID_FRAME
+    );
+  });
+  if (layers.length > 1) return [];
+  return androidDevMenuHosts(nodes).flatMap(({ container, surface, holder, host, inside }) => {
+    // Expo hands its container to Android as the activity's content, so an overlay added beside that container
+    // hangs one level higher, from the content view itself.
+    if (nodes[nodes[container].parentIndex!].identifier !== 'content') return [];
+    // The React surface holds React views. A frame in it is the surface of a root the app has wrapped.
+    if (nodes.some((node) => node.parentIndex === surface && node.type === ANDROID_FRAME))
+      return [];
     const layer = [holder, host, ...inside];
     const bare = layer.every((i) => {
       const node = nodes[i];
