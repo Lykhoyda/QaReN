@@ -4188,9 +4188,9 @@ never compared); when the quoted words have no letter and a hidden view speaks a
 number; when a tab shows a word iOS chooses; and when a hidden native view, such
 as a web view, a map or a kind QaReN does not know, may draw words of its own.
 
-The check can still pass in these cases. Text behind a modal or under another
-accessibility label is missed when it is inside an animated view (a
-`TouchableOpacity` and a JavaScript stack screen are animated views), has a
+The check can still pass in these cases. Text behind a modal or an alert, or
+under another accessibility label, is missed when it is inside an animated view
+(a `TouchableOpacity` and a JavaScript stack screen are animated views), has a
 `textTransform`, `transform` or shrink-to-fit style, has a view or icon inside
 it, is longer than 4,096 characters, is split over two texts, is a field's
 placeholder or typed value, is a native header or tab title, or is drawn by a
@@ -4203,9 +4203,11 @@ testID or a whole text of the screen the words would be on. A screen with
 neither stays unsure too. The check can still pass for split text, for words an
 animation sets natively, behind a view marked as modal, behind a native sheet on
 iOS, and on Android behind a window that repeats a testID or text of the screen
-beneath at the same size. In installed-app mode it is always missed. Text in a
-`display: none` view, and text that native code put into a hidden field React
-holds empty, are not read; neither is visible.
+beneath at the same size, behind a native sheet whose window has the sheet's own
+testID and size, and behind a dialog of the app's native code that holds a second
+React root. In installed-app mode it is always missed. Text in a `display: none`
+view, and text that native code put into a hidden field React holds empty, are
+not read; neither is visible.
 
 Child environments remove names case-insensitively when they end in `TOKEN`,
 `_API_KEY` or `APIKEY`, contain `SECRET`, `PASSWORD`, `PASSWD`, `_CREDENTIALS` or
