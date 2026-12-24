@@ -32,6 +32,7 @@
 //   node scripts/linux-android-check.mts project receipt|status|progress <in> <out.json>
 //     An allowlisted projection for the uploaded evidence; exits 1 when the input is missing.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { constants } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 
 type Json = Record<string, unknown>;
@@ -56,6 +57,31 @@ const RUN_ID = /^[A-Za-z0-9._-]+$/;
 const LOSS_CODE = 'CORE_REFUSED';
 const LOSS_INNER = 'RN_ANDROID_RUNNER_DOWN';
 const DEVICE_SIDE = ['adb_reverse', 'android_runner'];
+
+// The core also takes a code from any exception whose message starts with a capital-letter word and
+// a colon, which can be app text. So a word is public only when it is a system error's name or this
+// commit's core or Android runner source quotes it; any other shows as unlisted. Some DEV_REDBOX_
+// codes are assembled from parts and show as unlisted too, beside the CLI's own DEV_REDBOX.
+const CODE_SOURCES = ['../packages/qaren-core/src', '../packages/qaren-android-runner/app/src'];
+function publicCodes(): Set<string> {
+  const codes = new Set(Object.keys(constants.errno));
+  for (const source of CODE_SOURCES) {
+    const root = join(import.meta.dirname, source);
+    for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.(ts|kt)$/.test(file)) continue;
+      const text = readFileSync(join(root, file), 'utf8');
+      for (const [, code] of text.matchAll(/['"`]([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?=['"`:])/g))
+        codes.add(code);
+    }
+  }
+  return codes;
+}
+function innerCode(failure: Json): string {
+  const detail = typeof failure.detail === 'string' ? failure.detail : '';
+  const word = detail.match(/^([A-Z][A-Z0-9_]+):/)?.[1];
+  if (!word) return 'none';
+  return publicCodes().has(word) ? word : 'unlisted';
+}
 
 // Plan rows of the progress stream, in order: glyph and line.
 function planRows(path: string): { glyph: string; line: number }[] {
@@ -169,7 +195,10 @@ function judge(argv: string[]): number {
   const code =
     typeof failure?.code === 'string' && /^[A-Z_]+$/.test(failure.code) ? failure.code : '';
   const step = Number.isInteger(failure?.step) ? String(failure?.step) : '';
-  console.log(`result=${kind(receipt.result)} exit=${exitText} code=${code} step=${step}`);
+  const inner = failure ? innerCode(failure) : '';
+  console.log(
+    `result=${kind(receipt.result)} exit=${exitText} code=${code} inner=${inner} step=${step}`,
+  );
 
   const cleanup = record(receipt.cleanup);
   for (const [leg, outcome] of Object.entries(cleanup)) {
@@ -278,9 +307,6 @@ function judge(argv: string[]): number {
     if (exitText !== '4' || receipt.result !== 'refused') {
       problems.push('the run without its emulator did not end as a refusal with exit 4');
     }
-    const detail = typeof failure?.detail === 'string' ? failure.detail : '';
-    const inner = detail.startsWith(`${LOSS_INNER}:`) ? LOSS_INNER : 'other';
-    console.log(`inner=${inner}`);
     if (code !== LOSS_CODE || inner !== LOSS_INNER) {
       problems.push('the refusal is not the Android runner going down');
     }
@@ -397,6 +423,7 @@ function project(mode: string, inFile: string, outFile: string): number {
     failure: failure
       ? {
           ...pick(failure, ['code', 'phase', 'step', 'subreason']),
+          inner_code: innerCode(failure),
           recovery: pick(record(failure.recovery), ['action', 'automatic', 'cause']),
         }
       : null,
