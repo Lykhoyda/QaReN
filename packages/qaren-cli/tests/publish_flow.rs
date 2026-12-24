@@ -3344,7 +3344,6 @@ process.stdout.write(JSON.stringify(ledger));
         &dir,
         &qaren::report::ReportInput {
             installed_app: None,
-        mock: None,
             video: None,
             run_id: RUN,
             platform: "ios",

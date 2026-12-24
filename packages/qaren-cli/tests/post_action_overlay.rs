@@ -81,7 +81,6 @@ fn every_report_verdict_discloses_development_overlay_warnings() {
     let observed = ledger(warning());
     let input = ReportInput {
         installed_app: None,
-        mock: None,
         video: None,
         run_id: "check-test",
         platform: "ios",

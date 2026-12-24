@@ -1217,6 +1217,35 @@ fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
     common::each(&cases, check);
 }
 
+// Intent: the approved design believes a child that stops for private inputs only where the run holds some.
+#[test]
+fn only_a_run_that_holds_private_inputs_may_stop_for_them() {
+    let cancelled = json!({ "first": "match", "change": changed("send", 1, "cancelled") });
+    const UNBELIEVED: &str = "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed";
+    let mut cases = Vec::new();
+    for stop in ["privacy", "teardown"] {
+        cases.extend([
+            (stop, true, false, "refused, CORE_REFUSED, confirmed"),
+            (stop, false, false, UNBELIEVED),
+            // Answering the app's requests hides a run's output too, but holds no private input.
+            (stop, false, true, UNBELIEVED),
+        ]);
+    }
+    common::each(&cases, |(stop, holds, answers, ended)| {
+        let set = json!({ "stop": stop, "code": "CORE_REFUSED" });
+        let script = forged(cancelled.clone(), json!({ "type": "result", "set": set }));
+        let inputs = holds.then(|| ("QAREN_INPUT_EMAIL".into(), SECRET.into()));
+        let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries(inputs));
+        let seen = qaren::redact::with_input_scope(inputs, || {
+            if *answers {
+                qaren::redact::withhold_for_request_fixtures();
+            }
+            in_scope(None, Platform::Ios, "1. Go back", &Walk::Played(script))
+        });
+        assert_eq!(seen.ended(), *ended, "{stop} {holds} {answers}");
+    });
+}
+
 #[test]
 fn an_account_that_breaks_one_rule_is_refused_whole() {
     // A changed row changes the result alike, so nothing but the rule it breaks can refuse it.

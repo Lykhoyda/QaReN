@@ -1017,7 +1017,6 @@ fn describe(
     let section = report::render_pr_description(
         &ReportInput {
             installed_app: None,
-            mock: None,
             video: Some(&video),
             run_id,
             platform: &pr.platform,
@@ -1165,7 +1164,6 @@ fn publish_inner(
                 Ok(report::render_pr_comment(
                     &ReportInput {
                         installed_app: None,
-                        mock: None,
                         video: Some(&video),
                         run_id,
                         platform: &pr.platform,

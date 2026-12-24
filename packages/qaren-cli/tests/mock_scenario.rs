@@ -480,6 +480,7 @@ case "${0##*/} $*" in
 "adb -s emulator-5554 install -r -d "*) : > installed; echo Success ;;
 "adb -s emulator-5554 shell pm path com.rndevagent.testapp") [ -e installed ] && echo package:/data/app/base.apk ;;
 "adb -s emulator-5554 shell pidof com.rndevagent.testapp") [ -e launched ] && echo 4242 ;;
+"adb -s emulator-5554 shell cat /proc/net/tcp /proc/net/tcp6") said android-tcp-tables.txt ;;
 "adb -s emulator-5554 shell am get-current-user") echo 0 ;;
 "adb -s emulator-5554 shell run-as com.rndevagent.testapp "*) echo '<map><boolean name="showFab" value="false" /></map>' ;;
 "adb -s emulator-5554 shell am start "*)
@@ -686,7 +687,8 @@ fn every_output_of_a_whole_mocked_check_says_so_and_holds_nothing_private() {
             let check = &CHECK[..if fault.is_empty() { 3 } else { 4 }];
             let (exit, stdout, stderr) = qaren(&app, &home, &[check, &app_file, &MOCKED].concat());
             let case = format!("{fault} {script} {looked_for}: {ended}");
-            assert!(!dir.join("unexpected").exists(), "{case}");
+            let unexpected = std::fs::read_to_string(dir.join("unexpected"));
+            assert_eq!(unexpected.unwrap_or_default(), "", "{case}");
             let receipt: Value = serde_json::from_str(&stdout).expect(&case);
             let failure = &receipt["failure"];
             let word = |value: &Value| value.as_str().unwrap_or("").to_owned();

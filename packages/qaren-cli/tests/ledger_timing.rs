@@ -261,7 +261,6 @@ fn report_run_details_print_speed_only_when_present() {
     let input = |ledger: &Ledger| {
         render(&ReportInput {
             installed_app: None,
-        mock: None,
             video: None,
             run_id: "check-1",
             platform: "ios",
@@ -327,7 +326,6 @@ fn media_withholding_round_trips_and_unknown_causes_are_passive() {
     );
     let report = render(&ReportInput {
         installed_app: None,
-        mock: None,
         video: None,
         run_id: "check-1",
         platform: "ios",

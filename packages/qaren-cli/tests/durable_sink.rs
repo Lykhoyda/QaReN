@@ -418,7 +418,6 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         &dir,
         &qaren::report::ReportInput {
             installed_app: None,
-        mock: None,
             video: None,
             run_id: "evidence",
             platform: "ios",

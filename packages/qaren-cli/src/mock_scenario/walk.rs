@@ -1,6 +1,7 @@
 use super::{calls, exact, LoginStep, LOST, UNCONFIRMED};
 use crate::core::{BlockResult, CoreRequest, JevCall, JevRollup, Row, RowOrigin};
 use crate::failure::{mock_build_refusal, MockEnding, MockRemedy};
+use crate::redact::capture_input_scope;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -372,8 +373,9 @@ impl Walk {
         }
         let agrees = match stop {
             Some(Stop::Cancel) => true,
-            // Only private inputs have a privacy to protect, and a teardown of their own.
-            Some(_) => crate::redact::input_namespace_present(),
+            // Narrower than withholds_command_output: a mocked run never answers requests, so only
+            // private inputs give it a privacy to protect and a teardown of its own.
+            Some(_) => capture_input_scope().is_some_and(|scope| scope.has_namespace()),
             None if ledger => self.admitted && self.walked(fields, &code)?,
             None => !self.admitted,
         };

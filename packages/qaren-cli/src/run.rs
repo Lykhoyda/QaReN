@@ -2902,7 +2902,6 @@ fn run_inner(
                     interaction,
                 },
             ),
-            mock: outcome.ledger.mock.as_ref(),
             run_id: &run_id,
             platform: platform_str(req.platform),
             app_id: &config.app_id,

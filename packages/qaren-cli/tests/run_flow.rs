@@ -7491,7 +7491,10 @@ fn script_android_walk_exit(mock: &mut MockRunner, stdout: &str, exit: Option<i3
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
-    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    // No later check may continue from a mocked run, so nothing reads which app process it left.
+    if mock.built_core.is_none() {
+        script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    }
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_metro_teardown(mock, EMULATOR, None);
 }
@@ -15218,7 +15221,6 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             let comment = qaren::report::render_pr_comment(
                 &qaren::report::ReportInput {
                     installed_app: None,
-                    mock: None,
                     video: Some(&pr.video),
                     run_id: &run_id(),
                     platform: &pr.platform,
@@ -18536,7 +18538,6 @@ fn video_declaration_reaches_the_child_and_durable_run_outputs() {
             let body = qaren::report::render_pr_comment(
                 &qaren::report::ReportInput {
                     installed_app: None,
-                    mock: None,
                     video: None,
                     run_id: "check-policy",
                     platform: "ios",
