@@ -2561,11 +2561,15 @@ fn finite_build_failures_never_install_or_walk_and_unproven_groups_retain_both_l
         }
         let receipt = run(&mut mock, &req);
         assert_eq!(receipt.result, ReceiptResult::Failed, "{mode}");
-        assert_eq!(
-            receipt.failure.unwrap().code,
-            FailureCode::BuildFailed,
-            "{mode}"
-        );
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, FailureCode::BuildFailed, "{mode}");
+        // Xcode succeeded here, so its log holds no cause: the settings that choose the app do.
+        if workspace && matches!(mode, "missing" | "ambiguous") {
+            assert!(
+                failure.next_action.contains("appId and the iOS build scheme"),
+                "{mode}: {failure:?}"
+            );
+        }
         assert_eq!(mock.remaining(), 0, "{mode}");
         assert!(!mock.calls.iter().any(|c| matches!(
             c.label.as_str(),
@@ -14306,6 +14310,38 @@ fn cancelled_pr_startup_never_dispatches_the_core_and_cleans_up() {
         assert!(!wt.exists());
         assert_eq!(runner.inner.remaining(), 0);
     }
+}
+
+// An Xcode project with an App Clip builds two apps into one products directory.
+#[test]
+fn workspace_check_installs_the_configured_app_when_xcode_also_builds_its_app_clip() {
+    let (repo, app) = app_repo();
+    common::write_ios_workspace(&app, "ios/Native App.xcworkspace");
+    configure_workspace(&app, "ios/Native App.xcworkspace", "Native Debug");
+    let mut mock = MockRunner::new();
+    mock.app_clip = true;
+    script_preflight(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_provision_build(&mut mock, "xcodebuild", common::IOS_NATIVE_FILES);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let installed: Vec<_> = mock
+        .calls
+        .iter()
+        .filter(|call| call.label == "simctl-install")
+        .map(|call| std::fs::read_to_string(Path::new(&call.args[3]).join("Info.plist")).unwrap())
+        .collect();
+    assert_eq!(installed, [common::ios_app_info()]);
+    let run_dir = repo.join("runs").join(run_id());
+    assert!(!run_dir.join("ios-derived-data").exists());
 }
 
 #[test]

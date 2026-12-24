@@ -1324,9 +1324,9 @@ pub fn expo_jobs_applied(build_dir: &Path, applied: &str) -> String {
     }
 }
 
-pub fn built_app(output: &Path) -> Result<std::path::PathBuf, String> {
+fn app_bundles(output: &Path) -> Result<Vec<PathBuf>, String> {
     if !std::fs::symlink_metadata(output)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("the build left no readable products directory: {e}"))?
         .is_dir()
     {
         return Err("build output is not a real directory".into());
@@ -1338,13 +1338,73 @@ pub fn built_app(output: &Path) -> Result<std::path::PathBuf, String> {
             apps.push(path);
         }
     }
-    match apps.as_slice() {
+    apps.sort();
+    Ok(apps)
+}
+
+pub fn built_app(output: &Path) -> Result<PathBuf, String> {
+    match app_bundles(output)?.as_slice() {
         [app] => Ok(app.clone()),
-        _ => Err(format!(
+        apps => Err(format!(
             "expected exactly one simulator .app, found {}",
             apps.len()
         )),
     }
+}
+
+// Xcode leaves every app of a scheme in one products directory: an App Clip lies beside its parent app.
+pub fn built_workspace_app(
+    runner: &mut dyn Runner,
+    products: &Path,
+    app_id: &str,
+) -> Result<PathBuf, String> {
+    let mut matching = Vec::new();
+    let mut found = Vec::new();
+    for app in app_bundles(products)? {
+        let info = runner.run_private(&app_info_spec("ios-built-app-info", &app), &[]);
+        let id = Some(&info)
+            .filter(|info| info.clean())
+            .and_then(|info| serde_json::from_str::<serde_json::Value>(info.stdout()).ok())
+            .and_then(|info| info["CFBundleIdentifier"].as_str().map(str::to_string));
+        let name = app.file_name().unwrap_or_default().to_string_lossy();
+        found.push(format!(
+            "{name} ({})",
+            id.as_deref().unwrap_or("bundle identifier not readable")
+        ));
+        if id.as_deref() == Some(app_id) {
+            matching.push(app);
+        }
+    }
+    let found = if found.is_empty() {
+        "none".to_string()
+    } else {
+        found.join(", ")
+    };
+    match matching.as_slice() {
+        [app] => Ok(app.clone()),
+        [] => Err(format!(
+            "no built simulator .app has the bundle identifier {app_id}; found {found}"
+        )),
+        many => Err(format!(
+            "{} built simulator .apps have the bundle identifier {app_id}; found {found}",
+            many.len()
+        )),
+    }
+}
+
+fn app_info_spec(label: &str, app: &Path) -> CmdSpec {
+    CmdSpec::new(
+        label,
+        "plutil",
+        &[
+            "-convert",
+            "json",
+            "-o",
+            "-",
+            &app.join("Info.plist").to_string_lossy(),
+        ],
+        10,
+    )
 }
 
 pub fn verify_app(
@@ -1369,21 +1429,7 @@ pub fn verify_app(
         return Err("artifact is not an app bundle directory".into());
     }
     regular_tree(path)?;
-    let info = runner.run_private(
-        &CmdSpec::new(
-            "ios-app-info",
-            "plutil",
-            &[
-                "-convert",
-                "json",
-                "-o",
-                "-",
-                &path.join("Info.plist").to_string_lossy(),
-            ],
-            10,
-        ),
-        &[],
-    );
+    let info = runner.run_private(&app_info_spec("ios-app-info", path), &[]);
     if !info.clean() {
         return Err("app Info.plist could not be read".into());
     }

@@ -331,9 +331,15 @@ pub fn base_record(
     }
 }
 
+pub const APP_CLIP_ID: &str = "com.rndevagent.testapp.Clip";
+
 pub fn ios_app_info() -> String {
+    ios_app_info_of("com.rndevagent.testapp")
+}
+
+pub fn ios_app_info_of(bundle_id: &str) -> String {
     serde_json::json!({
-        "CFBundleIdentifier": "com.rndevagent.testapp",
+        "CFBundleIdentifier": bundle_id,
         "CFBundlePackageType": "APPL",
         "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
         "CFBundleExecutable": "binary",
@@ -343,9 +349,13 @@ pub fn ios_app_info() -> String {
 }
 
 pub fn write_ios_app(path: &std::path::Path) {
+    write_ios_app_of(path, "com.rndevagent.testapp");
+}
+
+pub fn write_ios_app_of(path: &std::path::Path, bundle_id: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path).unwrap();
-    std::fs::write(path.join("Info.plist"), ios_app_info()).unwrap();
+    std::fs::write(path.join("Info.plist"), ios_app_info_of(bundle_id)).unwrap();
     std::fs::write(path.join("binary"), b"mock simulator executable").unwrap();
     std::fs::set_permissions(path.join("binary"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -670,6 +680,8 @@ pub struct IosBuildRunner {
     pub omit_app: bool,
     pub cache_publication_fault: Option<PathBuf>,
     pub ambiguous_app: bool,
+    // Xcode also leaves the project's App Clip in the products directory.
+    pub app_clip: bool,
     pub workspace_mutation: Option<WorkspaceMutation>,
     pub build_log: Option<String>,
     // Written to the Metro log when the run starts Metro.
@@ -780,6 +792,7 @@ struct BuildStart {
     output: Option<PathBuf>,
     xcode: bool,
     ambiguous_app: bool,
+    app_clip: bool,
     workspace_mutation: Option<WorkspaceMutation>,
 }
 
@@ -851,6 +864,9 @@ impl std::io::Write for BuildStart {
             write_ios_app(&output.join("testapp.app"));
             if self.ambiguous_app {
                 write_ios_app(&output.join("other.app"));
+            }
+            if self.app_clip {
+                write_ios_app_of(&output.join("testappClip.app"), APP_CLIP_ID);
             }
         }
         if self.xcode {
@@ -997,6 +1013,14 @@ impl qaren::exec::Runner for IosBuildRunner {
         input: &[u8],
         interruptible: bool,
     ) -> qaren::exec::PrivateOutput {
+        // Answered from the bundle the build wrote, so a check that reads the wrong one picks the wrong one.
+        if spec.label == "ios-built-app-info" {
+            let info = std::fs::read_to_string(spec.args.last().unwrap()).unwrap();
+            self.inner.calls.push(spec.clone());
+            let mut plutil = MockRunner::new();
+            plutil.expect_run("plutil", CmdOutput::success(&info));
+            return plutil.execute_private(spec, input, interruptible);
+        }
         if spec.label == "ios-app-info" {
             if let Some(root) = self.symlink_build_root.take() {
                 let app = PathBuf::from(spec.args.last().unwrap());
@@ -1136,6 +1160,7 @@ impl qaren::exec::Runner for IosBuildRunner {
                 output,
                 xcode: spec.label == "xcodebuild-ios",
                 ambiguous_app: self.ambiguous_app,
+                app_clip: self.app_clip,
                 workspace_mutation: (spec.label == "expo-prebuild")
                     .then(|| self.workspace_mutation.clone())
                     .flatten(),
