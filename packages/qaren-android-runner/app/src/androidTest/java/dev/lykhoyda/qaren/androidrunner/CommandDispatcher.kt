@@ -87,6 +87,10 @@ class CommandDispatcher(
     private val device: UiDevice = UiDevice.getInstance(instrumentation)
 
     companion object {
+        // The live focus section only: a full dump can print an earlier ANR's saved focus first.
+        internal val FOCUS_DUMP =
+            if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows"
+
         val SUPPORTED_COMMANDS = listOf(
             "snapshot", "tap", "press", "type", "fill", "verifyInput", "drag", "swipe",
             "scroll", "screenshot", "back", "dismissKeyboard", "keyboard", "longPress",
@@ -361,9 +365,8 @@ class CommandDispatcher(
             AndroidInputFront.KeyOwner.UNKNOWN
         }
         val deadline = SystemClock.uptimeMillis() + BACK_FOCUS_READ_MS
-        // The live focus section only: a full dump can print an earlier ANR's saved focus first.
         val focus = try {
-            readFocus(deadline, if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows")
+            readFocus(deadline)
         } catch (e: Exception) {
             null
         }
@@ -387,8 +390,8 @@ class CommandDispatcher(
         return JSONObject().put("pressed", sendKey(KeyEvent.KEYCODE_BACK, 0, keyAt)).put("backGuard", guard)
     }
 
-    private fun readFocus(until: Long, dump: String = "dumpsys window"): PlayProtectPrompt.Focus? {
-        val fd = instrumentation.uiAutomation.executeShellCommand(dump)
+    private fun readFocus(until: Long): PlayProtectPrompt.Focus? {
+        val fd = instrumentation.uiAutomation.executeShellCommand(FOCUS_DUMP)
         return ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
             PlayProtectPrompt.readFocusLine(stream, until, SystemClock::uptimeMillis, SystemClock::sleep)
         }?.let(PlayProtectPrompt::focus)

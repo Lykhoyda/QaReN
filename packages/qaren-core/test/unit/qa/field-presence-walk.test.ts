@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NativeCaptureError } from '../../../dist/qa/capture.js';
+import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
@@ -193,6 +193,50 @@ test('field presence preserves incomplete snapshot and unavailable capture refus
     assert.deepEqual(f.actions, []);
     assertRefusedOwnLine(result);
   }
+});
+
+test('field presence refuses with the window Android has in front when no read came back', async () => {
+  const refusal = {
+    code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+    message: 'front: system-dialog; reason: not-responding; process: system-ui',
+  };
+  for (const fault of ['unavailable', 'incomplete', 'deadline'] as const) {
+    for (const platform of ['android', 'ios'] as const) {
+      const f = exercise([fieldScreen([input()])]);
+      f.deps.platform = platform;
+      f.deps.captureScreen = async () => {
+        if (fault === 'incomplete') throw new NativeSnapshotIncomplete(100, ['node-cap']);
+        if (fault === 'unavailable') throw new NativeCaptureError();
+        await f.deps.sleep(15000);
+        throw new CaptureDeadline();
+      };
+      const asked: number[] = [];
+      f.deps.failureFront = async (budgetMs) => {
+        asked.push(budgetMs);
+        return { refusal, clause: `; ${refusal.message}` };
+      };
+      const result = await f.run();
+      assert.deepEqual(f.actions, []);
+      if (platform === 'ios') {
+        assert.notEqual('code' in result && result.code, refusal.code);
+        assert.deepEqual(asked, []);
+        continue;
+      }
+      assert.equal(result.verdict, 'REFUSED', fault);
+      assert.equal(result.code, refusal.code);
+      assert.equal(result.message, refusal.message);
+      assert.equal(result.failure?.seen, refusal.message);
+      assert.equal(asked.length, 1);
+      assert.ok(asked[0]! > 0, 'the spent allowance still leaves the front read its own time');
+      assertRefusedOwnLine(result);
+    }
+  }
+});
+
+test('field presence with a screen read asks nothing about the window in front', async () => {
+  const f = exercise([fieldScreen([])]);
+  f.deps.failureFront = async () => assert.fail('the app was read');
+  assert.match((await f.run()).steps[0].reason ?? '', /^FIELD_ABSENT: /);
 });
 
 // The CLI keeps a refusal's failure only when refusedPlanLine names the line whose fail row it is;

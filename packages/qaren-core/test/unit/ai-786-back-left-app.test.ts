@@ -275,6 +275,19 @@ test('P2 classifyFront', async () => {
   assert.deepEqual(read(focus('com.other.app/com.other.app.MainActivity'), null), {
     front: 'unknown',
   });
+  for (const [process, notResponding] of [
+    ['com.android.systemui', 'system-ui'],
+    [APP, 'app-under-test'],
+    [`${APP}:sync`, 'app-under-test'],
+    [`${APP}.beta`, 'other'],
+    ['com.other.app', 'other'],
+  ])
+    for (const h of [home, null])
+      assert.deepEqual(
+        read(focus(`Application Not Responding: ${process}`), h),
+        { front: 'system-dialog', notResponding },
+        process,
+      );
   assert.deepEqual(read('  mCurrentFocus=Window{9 u0 NotificationShade}\n'), { front: 'unknown' });
   assert.deepEqual(read('  mCurrentFocus=null\n'), { front: 'unknown' });
   assert.deepEqual(read('garbage'), { front: 'unknown' });
@@ -289,6 +302,13 @@ test('P3 judgeBackFront', async () => {
     kind: 'named',
     clause: '; front: other-app',
   });
+  assert.deepEqual(
+    judgeBackFront({ front: 'system-dialog', notResponding: 'app-under-test' } as never),
+    {
+      kind: 'named',
+      clause: '; front: system-dialog; reason: not-responding; process: app-under-test',
+    },
+  );
   assert.deepEqual(judgeBackFront({ front: 'launcher', appAlive: true } as never), {
     kind: 'named',
     clause: '; front: launcher',

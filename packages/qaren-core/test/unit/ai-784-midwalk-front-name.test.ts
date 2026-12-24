@@ -18,6 +18,9 @@ const prompt =
   'mCurrentFocus=Window{f021 u0 com.android.vending/dev.qaren.fixture.PlayProtectDialogsActivity}';
 const other = 'mCurrentFocus=Window{aff u0 dev.qaren.sentinel/.PrivateWindow}';
 const title = 'SYNTHETIC_FOREIGN_TITLE_784';
+const stuck = 'mCurrentFocus=Window{6854d5d u0 Application Not Responding: com.android.systemui}';
+const stuckCode = 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT';
+const stuckWords = 'front: system-dialog; reason: not-responding; process: system-ui';
 
 function fixture(focus = prompt, platform = 'android') {
   const f = walker(
@@ -102,6 +105,32 @@ test('N5 a different app gets the closed word and no failure still or package', 
   assert.equal(result.message, 'front: other-app');
   assert.deepEqual(counts(), { reads: 1, inputs: 0, stills: 0 });
   assert.doesNotMatch(JSON.stringify(result), /PrivateWindow|dev\.qaren\.sentinel|failure\.png/);
+});
+
+test("N17 Android's own not-responding dialog is the cause before a send and only added after one", async () => {
+  const before = fixture(stuck);
+  before.f.deps.captureScreen = async () => {
+    throw new NativeCaptureError();
+  };
+  const refused = await run(before.f, 'Tap "Save"');
+  assert.equal(refused.verdict, 'REFUSED');
+  assert.equal(refused.code, stuckCode);
+  assert.equal(refused.message, stuckWords);
+  assert.deepEqual(before.counts(), { reads: 1, inputs: 0, stills: 0 });
+
+  const after = fixture(stuck);
+  let sends = 0;
+  after.f.deps.press = async (_target, context) => {
+    context.authorize();
+    sends++;
+    context.refuse('ACTION_OUTCOME_UNCERTAIN', 'context-unverified');
+  };
+  const uncertain = await run(after.f, 'Tap "Save"');
+  assert.equal(uncertain.verdict, 'FAIL');
+  assert.equal(uncertain.failure?.subreason, 'context-unverified');
+  assert.ok(uncertain.failure?.seen?.includes(`ACTION_OUTCOME_UNCERTAIN; ${stuckWords}`));
+  assert.equal(sends, 1);
+  assert.doesNotMatch(JSON.stringify([refused, uncertain]), /com\.android\.systemui|6854d5d/);
 });
 
 for (const reason of ['dispatch-unconfirmed', 'context-unverified', 'deadline-expired']) {
@@ -264,7 +293,7 @@ test('N16 a named no-input result does not retain the old scroll band', async ()
 
 function entry(
   stage: 'opening' | 'walk',
-  focus: 'named' | 'unknown' | 'throws' | 'timeout',
+  focus: 'named' | 'stuck' | 'unknown' | 'throws' | 'timeout',
   budget: 'ample' | 'near' | 'unavailable' = 'ample',
 ) {
   const locate = (rel: string) => new URL(rel, import.meta.url).href;
@@ -319,6 +348,7 @@ function entry(
         async shell() {
           if (focus === 'throws') throw Error('synthetic offline');
           if (focus === 'timeout') return new Promise(() => {});
+          if (focus === 'stuck') return ${JSON.stringify(stuck)};
           return focus === 'named' ? ${JSON.stringify(prompt)} : 'mCurrentFocus=null';
         },
         process: async () => false,
@@ -352,6 +382,18 @@ test('N9 the normal opening result names a foreground refusal before row 1', () 
     false,
   );
   assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_OPEN_ERROR/);
+  assert.equal(reads, 1);
+});
+
+test('N18 an opening under a not-responding dialog names the dialog, never the runner', () => {
+  const { rows, result, reads } = entry('opening', 'stuck');
+  assert.equal(result.code, stuckCode);
+  assert.equal(result.message, stuckWords);
+  assert.equal(
+    rows.some((row) => row.type === 'admitted' || row.type === 'start'),
+    false,
+  );
+  assert.doesNotMatch(JSON.stringify(result), /RN_ANDROID_RUNNER_DOWN|SYNTHETIC_OPEN_ERROR/);
   assert.equal(reads, 1);
 });
 

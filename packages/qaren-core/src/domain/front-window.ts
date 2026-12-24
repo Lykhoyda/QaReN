@@ -19,7 +19,10 @@ export interface HomeActivity {
 export type FrontRead =
   | { front: 'app' }
   | { front: 'unknown' }
-  | { front: FrontWord; homePackage?: string };
+  | { front: FrontWord; homePackage?: string; notResponding?: NotRespondingProcess };
+
+// Whose process Android's own "isn't responding" dialog is about; the process name itself is not kept.
+export type NotRespondingProcess = 'app-under-test' | 'system-ui' | 'other';
 
 export type BackFront = FrontRead & { appAlive?: boolean };
 
@@ -88,15 +91,21 @@ export function frontNeedsHome(focus: FocusRead, appId: string): boolean {
 /**
  * One focus line read after the app's window left: the app itself, the device's launcher (with its
  * package only when the focused activity is the resolved home activity), a system dialog, another
- * app, or unknown. A window without a component, and any foreign window while the home activity is
- * unresolved, prove no word.
+ * app, or unknown. Any other window without a component than Android's own "isn't responding" dialog,
+ * and any foreign window while the home activity is unresolved, prove no word.
  */
 export function classifyFront(
   focus: FocusRead,
   appId: string,
   home: HomeActivity | undefined,
 ): FrontRead {
-  if (focus.state !== 'window' || focus.packageName === undefined) return { front: 'unknown' };
+  if (focus.state !== 'window') return { front: 'unknown' };
+  if (focus.notResponding !== undefined)
+    return {
+      front: 'system-dialog',
+      notResponding: notRespondingProcess(focus.notResponding, appId),
+    };
+  if (focus.packageName === undefined) return { front: 'unknown' };
   if (focus.packageName === appId) return { front: 'app' };
   if (isPlayProtectPrompt(focus) || SYSTEM_WINDOW_OWNERS.has(focus.packageName))
     return { front: 'system-dialog' };
@@ -105,6 +114,18 @@ export function classifyFront(
   return focus.activity === home.activity
     ? { front: 'launcher', homePackage: home.packageName }
     : { front: 'launcher' };
+}
+
+function notRespondingProcess(name: string, appId: string): NotRespondingProcess {
+  // An app's further processes are named `<package>:<name>`.
+  if (name.split(':')[0] === appId) return 'app-under-test';
+  return name === 'com.android.systemui' ? 'system-ui' : 'other';
+}
+
+export function frontReason(read: FrontRead): string {
+  return 'notResponding' in read && read.notResponding !== undefined
+    ? `; reason: not-responding; process: ${read.notResponding}`
+    : '';
 }
 
 export type BackVerdict =
@@ -120,7 +141,7 @@ export type BackVerdict =
 export function judgeBackFront(read: BackFront | undefined): BackVerdict {
   if (read === undefined || read.front === 'app' || read.front === 'unknown')
     return { kind: 'unchanged' };
-  const named = `; front: ${read.front}${read.homePackage ? ` (${read.homePackage})` : ''}`;
+  const named = `; front: ${read.front}${read.homePackage ? ` (${read.homePackage})` : ''}${frontReason(read)}`;
   if (read.front === 'launcher' && read.homePackage !== undefined && read.appAlive === true)
     return { kind: 'left', seen: `${BACK_LEFT_APP_WORDS}${named}` };
   return { kind: 'named', clause: named };

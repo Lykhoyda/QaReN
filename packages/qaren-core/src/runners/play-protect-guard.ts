@@ -24,8 +24,11 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-// Read on the device, so only the focus line crosses adb.
-export const FOCUS_COMMAND = 'dumpsys window | grep -m1 mCurrentFocus';
+// Read on the device, so only the focus line crosses adb. A full `dumpsys window` prints the focus saved
+// at the last not-responding report before the live one; `displays` holds only the live line from Android 10,
+// `windows` before that.
+export const FOCUS_COMMAND =
+  'dumpsys window displays | grep -m1 mCurrentFocus || dumpsys window windows | grep -m1 mCurrentFocus';
 // The active window only, in shell-only storage that is removed at once; never logged.
 const DUMP_PATH = '/data/local/tmp/qaren-play-protect.xml';
 

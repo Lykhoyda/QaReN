@@ -3487,6 +3487,7 @@ fn refusal_code(code: &str) -> FailureCode {
         | "ANDROID_PLAY_PROTECT_PROMPT"
         | "ANDROID_DEVICE_LOW_MEMORY"
         | "ANDROID_WALK_PLAY_PROTECT_IN_FRONT"
+        | "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"
         | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT"
         | "ANDROID_WALK_OTHER_APP_IN_FRONT"
         | "ANDROID_WALK_LAUNCHER_IN_FRONT" => FailureCode::DeviceUnavailable,

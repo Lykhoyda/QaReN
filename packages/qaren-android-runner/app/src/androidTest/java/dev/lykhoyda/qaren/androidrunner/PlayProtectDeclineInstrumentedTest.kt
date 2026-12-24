@@ -787,7 +787,7 @@ class PlayProtectDeclineInstrumentedTest {
     private fun awaitFocus(what: String, accept: (PlayProtectPrompt.Focus) -> Boolean): PlayProtectPrompt.Focus {
         var focus: PlayProtectPrompt.Focus? = null
         awaitTrue(what) {
-            focus = shell("dumpsys window").lines().firstNotNullOfOrNull { PlayProtectPrompt.focus(it) }
+            focus = shell(CommandDispatcher.FOCUS_DUMP).lines().firstNotNullOfOrNull { PlayProtectPrompt.focus(it) }
             focus?.let(accept) == true
         }
         return checkNotNull(focus)
