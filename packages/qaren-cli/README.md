@@ -5332,9 +5332,11 @@ seen, a field missing from the native tree, or dots an app draws itself without 
 secure field. It also cannot tell when an app swaps the typed value in the same field
 for another one of the same length, or for a shorter one before the typed value read
 back whole.
-Nor can it see a value the app fills in and submits between two screen reads; after a
-tap, the next read can start most of a second later. If a later screen shows such a value
-as ordinary text, QaReN does not mask it.
+Nor can it see a value the app fills in when the form closes before the next screen
+read. The time between two reads depends on the computer and the device, so no delay is
+safe to rely on. If a later screen shows such a value as ordinary text, QaReN treats it
+like any other text: it can reach a request to Jev, the printed result, the report and
+the run's JSON files, as well as screenshots and video.
 
 **Runs with SECRET runtime inputs.** Undeclared personal data shown beside a runtime
 input cannot be masked by value, so while the run holds a SECRET input, failure screen-text
