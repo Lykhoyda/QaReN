@@ -4569,7 +4569,7 @@ labels whose centre lies under a captured keyboard unless the keyboard is
 proven hidden. A docked full-width keyboard covers from its frame's top to the
 screen bottom, because its chrome paints below the frame XCUI reports. A Wait by
 testID and an `Expect field` line count an element centred there as covered too.
-On iOS the keyboard is also drawn over a strip above that frame, about 17 pt
+On an iPhone the keyboard is also drawn over a strip above that frame, about 17 pt
 high, and text centred in it does not count either. That strip starts at the
 layer iOS names `inputView`. It takes in the Passwords bar when iOS shows one
 above the keys; a literal check still passes on the words of that bar. An app's
@@ -4579,10 +4579,15 @@ literal check. The keyboard's own keys and the chrome in its window stay visible
 QaReN finds no strip in a capture without that layer. It also finds none over a
 keyboard narrower than the app when the views around that keyboard start no
 higher than the reported frame. Then only the reported frame hides text, and a
-literal check can still pass on words the keyboard hides just above it. The same
-rules run on an iPad, but nobody has tried them there. A docked keyboard at least
-as wide as the app is judged as on an iPhone. A floating or split one hides only
-text within its own frame, and in the strip above it when QaReN finds one.
+literal check can still pass on words the keyboard hides just above it. A
+floating or split keyboard hides only text within its own frame, and in the strip
+above it when QaReN finds one.
+
+On an iPad (A16, iPadOS 27.2) with an app made for iPhone only, QaReN finds no
+strip: iOS lists `inputView` only as wide as the app's window, and the keyboard is
+wider. A literal check can then pass on words hidden in the 55 pt above the
+reported frame. An app made for iPad has not been tried, and neither has a
+floating or split keyboard.
 
 This centre rule also covers a row that iOS reads as one text, such as a tall
 pressable row with a title and a detail line. When the middle of the row is
