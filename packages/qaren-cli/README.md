@@ -2139,7 +2139,9 @@ has no pull request record. A recorded check can leave these files in the run di
 - `media/video-published.mp4`: the trimmed copy, starting at admission (or, after
   a login replay before the first plan step passes, no earlier than the first frame
   recorded after that replay) and ending at the last row, or one second later when
-  `video_end_picture` applies. This is the only file the receipt names.
+  `video_end_picture` applies. After such a replay it lasts at least one second,
+  and it can be a plan line's own screenshot, as `video_frame_not_held` says. This is
+  the only file the receipt names.
 - `media/video.mp4`: the full recording, including setup and any login replay.
   It stays private: no policy verdict applies to it; do not share it.
 - `media/raw.mov` (iOS) or `media/raw.mp4` (Android): the raw capture, kept
@@ -2156,12 +2158,14 @@ The receipt's `outcomes` gains these keys:
   once more, and the trimmed copy is then measured from that second start; when
   that fails too, the status names the cause, for example
   `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
-- `video_held_frame`: only when the recording ended before the trimmed copy's
-  start. The recorder writes a frame only when the screen changes, so a screen
-  that stays still can leave no frame in that window. The whole copy then shows
-  the last recorded frame, held still, and this line says where the recording
-  ended and where the copy starts, both measured from the recording's start.
-  That frame can be from before admission.
+- `video_held_frame`: in two cases. The recorder writes a frame only when the screen
+  changes, so a screen that stays still can leave no frame in the trimmed copy's
+  window. When the recording ended before the copy's start, the whole copy shows the
+  last recorded frame, held still, and this line says where the recording ended and
+  where the copy starts, both measured from the recording's start. That frame can be
+  from before admission, but never from before the end of a login replay. After such a
+  replay, a copy whose window is shorter than one second holds its last frame until it
+  is one second long, and this line says how short the window was.
 - `video_end_picture` (iOS): only when the trimmed copy's last frame was not
   proven to show the last plan line's screen. The simulator's recorder can drop
   frames on a busy computer. The copy then closes with one second of that line's
@@ -2176,11 +2180,19 @@ The receipt's `outcomes` gains these keys:
   starts at the first later frame. A frame from before the end can still show the
   login screen, so it is never shown, and a screen that stayed still after the
   login is missing from the copy until its first change. This line gives both
-  moments, measured from the recording's start.
+  moments, measured from the recording's start, and appears only when there is a copy.
 - `video_frame_not_held`: such a login replay came first and QaReN found no frame
   recorded between its end and the last row, as when the plan only checks a
-  still screen. The status is then `unavailable`, because the last recorded frame
-  can still show the login screen.
+  still screen. The same holds when the last row ended sooner after the replay than
+  the recorder took to start: a later frame can then come from after that row, and
+  this line says so. The last recorded frame can still show the login screen, so it is
+  not shown. The copy is then one second of the first plan line's own screenshot
+  that was taken wholly after the replay, and this line names the plan line. A
+  screenshot is used only when the run's [video verdict](#video-publication) is
+  eligible and the row's timing proves when it was taken. Without one, the status is
+  `unavailable` with `videoReason` `no-frame-after-login`. When QaReN could not read
+  the recording's frame times, this line says so, no screenshot is used and the reason
+  is `trim-failed`, as it is when the screenshot could not be made into a clip.
 - `video_file`: `media/video-published.mp4`, only when the status is `available`
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
@@ -2190,7 +2202,9 @@ The receipt's `outcomes` gains these keys:
 - `video_next_step`: when there is no video, what to change: shorten or split the
   plan, install ffmpeg and ffprobe, record runs with runtime inputs (this requires non-strict rules, a TEST-PII-only
   inventory, and private output mode off; a standard run uses non-strict rules with
-  no video key or with video: non-strict; keep real secrets classified as SECRET), use an API 34+ emulator, or rerun with `--record`.
+  no video key or with video: non-strict; keep real secrets classified as SECRET), use an API 34+ emulator, add a step
+  after the login that changes the screen, or rerun with `--record`. When the privacy
+  verdict would keep a video of such a login run local, it names that cause first.
 
 The stderr summary prints the `video:` and `video file:` lines. Recording adds a
 recorder process and an encode and trim after the walk (each ffmpeg step is
@@ -8759,7 +8773,7 @@ prepared, so a failed trim is reported rather than `available`. An unavailable
 video also carries a closed `videoReason` code (`not-recorded`,
 `recorder-failed`, `ffmpeg-missing`, `encode-failed`, `no-playable-duration`,
 `cancelled`, `runtime-input-withheld`, `request-fixture-withheld`, `private-history-withheld`, `interrupted`, `no-admitted-frame`,
-`no-window`, `trim-failed`, `android-unsupported`, `published-copy-missing`,
+`no-window`, `no-frame-after-login`, `trim-failed`, `android-unsupported`, `published-copy-missing`,
 `other`) in the receipt and `pr.json`, keeping the detail text unchanged; a
 too-large recording is its own outcome, and unrecognized detail text in older
 `pr.json` files loads as `other`. `qaren publish` stores the reason it published
@@ -8949,19 +8963,23 @@ recording offsets, accepting up to the recorder-start delay of lead-in rather
 than moving the end cut into teardown. Admission and login recording offsets
 remain lower bounds. Nothing before the login boundary is published: after a login
 replay the copy starts no earlier than the first frame recorded after that boundary,
-as the receipt's [`video_late_start`](#record-a-check) says, and without such a frame
-there is no copy. Nothing before admission is published either, with one exception:
+as the receipt's [`video_late_start`](#record-a-check) says. Without such a frame the copy
+is one second of the first plan line's screenshot taken after that boundary, as
+[`video_frame_not_held`](#record-a-check) says, and without such a screenshot there is no
+copy. A copy after a login replay lasts at least one second. Nothing before admission is published either, with one exception:
 when the recording ended before the copy starts, the copy shows the last recorded
 frame, which can be from before admission.
 Sensitive observations from admission onwards withhold it. The uploaded copy
 ends at the conservative last-row offset, which can precede that row's recorded
 frame by the recorder-start delay, so device session closing after the walk never
 reaches it; the local recording stays complete. A missing or non-positive window
-withholds the copy. The receipt's `video_window` outcome records `start=<ms>; end=<ms>`,
-both measured from admission, for a successfully prepared copy when both offsets
+withholds the copy, except that after a login replay a window that holds no recorded
+frame, or is not positive, uses the screenshot above. The receipt's `video_window` outcome records `start=<ms>; end=<ms>`,
+both measured from admission, for a successfully prepared copy of the recording when both offsets
 can be calculated without overflow or underflow. When the recording ended before
 that window, the whole copy shows the last recorded frame and the receipt says so
-in [`video_held_frame`](#record-a-check). When the recording ended inside the
+in [`video_held_frame`](#record-a-check), which also marks a copy held to one second;
+`video_window` does not count the added time. When the recording ended inside the
 window, because the screen no longer changed, the copy holds its last frame until
 the last row. When an eligible iOS copy does not end on the last plan line's screen,
 one second of that line's kept screenshot follows, as the receipt's
@@ -8991,21 +9009,24 @@ uploads nothing new. Strict run-wide screenshot withholding can leave no kept pl
 screenshots to compare after login.
 
 After a successful saved login replay before any plan step passes, the uploaded
-copy starts no earlier than the first frame recorded after that replay ended, and
-without such a frame there is no copy. Its fills alone do not withhold the video.
-The last observed login screen must be clean: a typed or private value still
-visible there, or observed at any later capture, withholds the video for the rest
-of that window. Complete values of three or more characters also withhold capture
-when echoed with changed capitalization. A fill without readable input content
-keeps a privacy guard active until a matching field has been observed on screen
-and then disappears. If the field is unknown, an input must be observed and then
-all inputs must disappear; a field never observed keeps the window private.
-Login fills after any plan step passes withhold
-the video, including a second login after an earlier publication window opened.
-The comment's fill-related withholding reason covers both a plan fill or type
-step, executed or not, and saved login replay input.
-The login exception never resets strict run-wide screenshot withholding or masking
-history; non-strict screenshots share the video's pre-plan login window.
+copy starts no earlier than the first frame recorded after that replay ended.
+Without such a frame it is one second of the first plan line's screenshot taken
+after that replay, and without such a screenshot there is no copy. The
+replay's fills alone do not withhold the video. Under strict rules the last observed login
+screen must be clean: a typed or private value still visible there, or observed
+at any later capture, withholds the video for the rest of that window. Complete
+values of three or more characters also withhold capture when echoed with
+changed capitalization. Under non-strict rules only a detected protected cause
+withholds it, so a typed test value still on screen can appear in the copy. A
+fill without readable input content keeps a privacy guard active until a
+matching field has been observed on screen and then disappears. If the field is
+unknown, an input must be observed and then all inputs must disappear; a field
+never observed keeps the window private. Login fills after any plan step passes
+withhold the video, including a second login after an earlier publication window
+opened. The comment's fill-related withholding reason covers both a plan fill or
+type step, executed or not, and saved login replay input. The login exception
+never resets strict run-wide screenshot withholding or masking history;
+non-strict screenshots share the video's pre-plan login window.
 
 Launcher, server-picker, relaunch and dev chrome frames before admission are cut
 from the copy. The last recorded frame is the one exception: a screen that did not

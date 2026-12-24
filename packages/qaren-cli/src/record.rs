@@ -12,7 +12,7 @@ use std::time::Duration;
 mod continuity;
 mod last_picture;
 pub use continuity::{detect_continuity, VideoStall};
-pub use last_picture::end_on_last_picture;
+pub use last_picture::{end_on_last_picture, show_first_picture_after};
 
 const START_WAIT_MS: u64 = 10_000;
 const IOS_START_ATTEMPTS: u32 = 2;
@@ -37,6 +37,7 @@ pub enum VideoReason {
     Interrupted,
     NoAdmittedFrame,
     NoWindow,
+    NoFrameAfterLogin,
     TrimFailed,
     AndroidUnsupported,
     PublishedCopyMissing,
@@ -63,6 +64,7 @@ impl VideoReason {
             "app continuity was interrupted after admission" => Self::Interrupted,
             "no admitted app frame was recorded" => Self::NoAdmittedFrame,
             "no positive publication window was recorded" => Self::NoWindow,
+            "no frame was found between the login and the last line" => Self::NoFrameAfterLogin,
             "the admitted part of the recording could not be prepared" => Self::TrimFailed,
             "Android API <34 stops screen recording at 180 s" => Self::AndroidUnsupported,
             "published recording is unavailable" => Self::PublishedCopyMissing,
@@ -97,6 +99,7 @@ impl VideoReason {
             Self::Interrupted => "app continuity was interrupted after admission",
             Self::NoAdmittedFrame => "no admitted app frame was recorded",
             Self::NoWindow => "no positive publication window was recorded",
+            Self::NoFrameAfterLogin => "no frame was found between the login and the last line",
             Self::TrimFailed => "the admitted part of the recording could not be prepared",
             Self::AndroidUnsupported => "Android API <34 stops screen recording at 180 s",
             Self::PublishedCopyMissing => "published recording is unavailable",
@@ -118,6 +121,7 @@ impl VideoReason {
             Self::Interrupted => "interrupted",
             Self::NoAdmittedFrame => "no-admitted-frame",
             Self::NoWindow => "no-window",
+            Self::NoFrameAfterLogin => "no-frame-after-login",
             Self::TrimFailed => "trim-failed",
             Self::AndroidUnsupported => "android-unsupported",
             Self::PublishedCopyMissing => "published-copy-missing",
@@ -208,6 +212,9 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason.starts_with("Android API <34") => {
             Some("use an emulator with API 34 or later to record")
+        }
+        VideoStatus::Unavailable { code: VideoReason::NoFrameAfterLogin, .. } => {
+            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record")
         }
         VideoStatus::Unavailable { .. } => Some("rerun with --record; the run's verdict is not affected"),
     }
@@ -823,7 +830,10 @@ const CONSTANT_RATE: &str = "fps=30";
 // nearest slot can then give that frame's start and end the same slot, which drops the last screen change;
 // a start rounded down and an end rounded up always leave it one slot.
 const RAW_RATE: &str = "fps=30:round=down:eof_action=pass";
+const SLOTS_PER_SECOND: u64 = 30;
 const FRAME_MS: u64 = 34;
+/// A clip after a login replay is held to this length: a window shorter than one output slot holds no frame.
+pub const SHORTEST_LOGIN_CLIP_MS: u64 = 1_000;
 
 fn ffmpeg_encode(
     runner: &mut dyn Runner,
@@ -1007,6 +1017,13 @@ fn encode_published(
     VideoStatus::Available
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstFrame {
+    At(u64),
+    NotRecorded,
+    Unreadable,
+}
+
 // When the first frame inside the range was recorded, both measured from the recording's start. Ask the raw
 // capture: the encoded copy repeats a frame until the next one, so a login frame reaches past the login's end
 // there whenever the recorder paused or stored a long display time for its last frame. ffmpeg starts the encoded
@@ -1016,7 +1033,18 @@ pub fn first_frame_between(
     run_dir: &Path,
     from_ms: u64,
     end_ms: u64,
-) -> Option<u64> {
+) -> FirstFrame {
+    let Some(times) = frame_times(runner, run_dir) else {
+        return FirstFrame::Unreadable;
+    };
+    times
+        .into_iter()
+        .filter(|at| (from_ms..end_ms).contains(at))
+        .min()
+        .map_or(FirstFrame::NotRecorded, FirstFrame::At)
+}
+
+fn frame_times(runner: &mut dyn Runner, run_dir: &Path) -> Option<Vec<u64>> {
     let output = runner.run(&CmdSpec::new(
         "ffprobe-frames",
         "ffprobe",
@@ -1047,11 +1075,12 @@ pub fn first_frame_between(
         }
     }
     let start = start?;
-    times
-        .into_iter()
-        .map(|time| ((time - start) * 1000.0) as u64)
-        .filter(|at| (from_ms..end_ms).contains(at))
-        .min()
+    Some(
+        times
+            .into_iter()
+            .map(|time| ((time - start) * 1000.0) as u64)
+            .collect(),
+    )
 }
 
 // Where the recording ended, when a screen that stayed still ended it before the published window starts;
@@ -1085,6 +1114,41 @@ pub fn hold_last_frame(
             &seconds(end_offset_ms.saturating_sub(start_offset_ms)),
         ],
         ["-vf", &held_for(end_offset_ms)],
+    )
+}
+
+// Cuts a window shorter than SHORTEST_LOGIN_CLIP_MS and holds its last frame until the clip is that long. RAW_RATE
+// puts a frame in the output slot that holds its own time, and a slot shows the last frame recorded before the slot
+// ends. The cut therefore starts at the start's own slot, taken from the end of its millisecond so that it is never
+// the slot before, which can still show the login screen. It ends with the last slot that is over by the last line,
+// and always keeps its first slot.
+pub fn shortest_login_clip(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    start_offset_ms: u64,
+    end_offset_ms: u64,
+) -> VideoStatus {
+    let slot = |ms: u64| ms * SLOTS_PER_SECOND / 1000;
+    let time = |slot: u64| seconds(slot * 1000 / SLOTS_PER_SECOND);
+    let first = slot(start_offset_ms + 1);
+    let end = time(slot(end_offset_ms).max(first + 1));
+    encode_published(
+        runner,
+        &published_video_path(run_dir),
+        &[
+            "-i",
+            &video_path(run_dir).to_string_lossy(),
+            "-t",
+            &seconds(SHORTEST_LOGIN_CLIP_MS),
+        ],
+        [
+            "-vf",
+            &format!(
+                "tpad=stop_mode=clone:stop_duration={end},trim=start={}:end={end},setpts=PTS-STARTPTS,{}",
+                time(first),
+                held_for(SHORTEST_LOGIN_CLIP_MS),
+            ),
+        ],
     )
 }
 
@@ -1138,6 +1202,10 @@ mod tests {
             (
                 "no positive publication window was recorded",
                 VideoReason::NoWindow,
+            ),
+            (
+                "no frame was found between the login and the last line",
+                VideoReason::NoFrameAfterLogin,
             ),
             (
                 "the admitted part of the recording could not be prepared",
@@ -1237,6 +1305,10 @@ mod tests {
                 "Android API <34 stops screen recording at 180 s"
             )),
             Some("use an emulator with API 34 or later to record")
+        );
+        assert_eq!(
+            video_next_step(&unavailable("no frame was found between the login and the last line")),
+            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record")
         );
         assert_eq!(
             video_next_step(&unavailable("recorder did not spawn")),
@@ -1420,35 +1492,35 @@ mod tests {
         let frames = "packet,0.000000,K__\npacket,6.050000,___\npacket,10.200000,___\npacket,10.166667,___\n";
         let started = format!("{frames}format,0.000000\n");
         for (name, output, from, first) in [
-            ("decode order", CmdOutput::success(&started), 8_000, Some(10_166)),
-            ("a frame at the moment itself", CmdOutput::success(&started), 6_050, Some(6_050)),
-            ("no frame after the moment", CmdOutput::success(&started), 10_201, None),
+            ("decode order", CmdOutput::success(&started), 8_000, FirstFrame::At(10_166)),
+            ("a frame at the moment itself", CmdOutput::success(&started), 6_050, FirstFrame::At(6_050)),
+            ("no frame after the moment", CmdOutput::success(&started), 10_201, FirstFrame::NotRecorded),
             (
                 "a later frame only at the end",
                 CmdOutput::success("packet,0.000000,K__\npacket,12.000000,___\nformat,0.000000\n"),
                 8_000,
-                None,
+                FirstFrame::NotRecorded,
             ),
             (
                 "a file that starts at 2 s",
                 CmdOutput::success(&format!("{frames}format,2.000000\n")),
                 8_000,
-                Some(8_166),
+                FirstFrame::At(8_166),
             ),
             (
                 "a hidden frame",
                 CmdOutput::success("packet,6.050000,K__\npacket,9.000000,_D_\nformat,0.000000\n"),
                 8_000,
-                None,
+                FirstFrame::NotRecorded,
             ),
             (
                 "a frame without a time",
                 CmdOutput::success("packet,N/A,K__\npacket,9.000000,___\nformat,0.000000\n"),
                 8_000,
-                None,
+                FirstFrame::Unreadable,
             ),
-            ("no start time", CmdOutput::success(frames), 8_000, None),
-            ("unreadable", CmdOutput::failed(1, "moov atom not found"), 8_000, None),
+            ("no start time", CmdOutput::success(frames), 8_000, FirstFrame::Unreadable),
+            ("unreadable", CmdOutput::failed(1, "moov atom not found"), 8_000, FirstFrame::Unreadable),
         ] {
             let mut mock = MockRunner::new();
             mock.expect_run("raw.mov", output);

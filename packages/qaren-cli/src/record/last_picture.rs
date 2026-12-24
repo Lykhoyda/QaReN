@@ -1,5 +1,7 @@
 use super::continuity::{plan_screenshot, publishable, screenshot_path, video_dimensions};
-use super::{encode_published, media_dir, published_video_path, VideoStatus};
+use super::{
+    encode_published, media_dir, published_video_path, video_path, VideoReason, VideoStatus,
+};
 use crate::core::Ledger;
 use crate::exec::{CmdSpec, Runner};
 use std::path::Path;
@@ -43,6 +45,59 @@ pub fn end_on_last_picture(
     } else {
         format!("the last recorded frame was not proven to show line {line}'s screen, and QaReN could not add that line's picture")
     })
+}
+
+/// Publishes one second of the first plan line's own picture taken wholly after `from_ms`, when the recorder
+/// wrote no frame there. Both moments are wall-clock ms; a row's time counts from `row_origin_ms`. Returns the
+/// line and the clip's status, or nothing when no line kept such a picture or the ledger withholds the video.
+pub fn show_first_picture_after(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    ledger: &Ledger,
+    row_origin_ms: u64,
+    from_ms: u64,
+) -> Option<(u64, VideoStatus)> {
+    if !publishable(ledger) {
+        return None;
+    }
+    let (line, picture) = ledger
+        .steps
+        .iter()
+        .filter(|row| plan_screenshot(row, ledger))
+        .filter(|row| {
+            row.timing
+                .as_ref()
+                .and_then(|timing| row.t.checked_sub(timing.total))
+                .and_then(|started| row_origin_ms.checked_add(started))
+                .is_some_and(|started| started >= from_ms)
+        })
+        .find_map(|row| {
+            Some((
+                row.line,
+                screenshot_path(run_dir, row.screenshot.as_deref()?)?,
+            ))
+        })?;
+    let Some((width, height)) = video_dimensions(runner, &video_path(run_dir)) else {
+        return Some((
+            line,
+            VideoStatus::unavailable(VideoReason::TrimFailed.public_detail().into()),
+        ));
+    };
+    let video = encode_published(
+        runner,
+        &published_video_path(run_dir),
+        &one_second_of(&picture.to_string_lossy()),
+        ["-vf", &fitted(width, height)],
+    );
+    Some((line, video))
+}
+
+fn one_second_of(picture: &str) -> [&str; 8] {
+    ["-loop", "1", "-framerate", "30", "-t", "1", "-i", picture]
+}
+
+fn fitted(width: u32, height: u32) -> String {
+    format!("scale={width}:{height}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p")
 }
 
 fn largest_difference(runner: &mut dyn Runner, video: &Path, picture: &Path) -> Option<f64> {
@@ -89,25 +144,14 @@ fn close_with(runner: &mut dyn Runner, run_dir: &Path, picture: &Path) -> bool {
     };
     let out = media_dir(run_dir).join("video-closed.mp4");
     let filter = format!(
-        "[0:v]setsar=1[clip];[1:v]scale={width}:{height}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[end];[clip][end]concat=n=2:v=1:a=0"
+        "[0:v]setsar=1[clip];[1:v]{}[end];[clip][end]concat=n=2:v=1:a=0",
+        fitted(width, height)
     );
-    let closed = encode_published(
-        runner,
-        &out,
-        &[
-            "-i",
-            &video.to_string_lossy(),
-            "-loop",
-            "1",
-            "-framerate",
-            "30",
-            "-t",
-            "1",
-            "-i",
-            &picture.to_string_lossy(),
-        ],
-        ["-filter_complex", &filter],
-    ) == VideoStatus::Available
+    let (video_name, picture) = (video.to_string_lossy(), picture.to_string_lossy());
+    let mut input = vec!["-i", video_name.as_ref()];
+    input.extend(one_second_of(&picture));
+    let closed = encode_published(runner, &out, &input, ["-filter_complex", &filter])
+        == VideoStatus::Available
         && std::fs::rename(&out, &video).is_ok();
     if !closed {
         let _ = std::fs::remove_file(&out);
@@ -153,6 +197,82 @@ mod tests {
                 "{name}"
             );
             assert!(runner.calls.is_empty(), "{name}: {:?}", runner.calls);
+        }
+    }
+
+    // Source: a clip after a login never shows a screen from before the login ended, and it opens on the first screen
+    // after it. The fixture's lines 7 and 8 start 6,500 and 8,500 ms after the rows' origin.
+    #[test]
+    fn the_first_picture_was_taken_wholly_after_the_login() {
+        type Change = fn(&mut Ledger);
+        let unchanged: Change = |_| {};
+        for (name, login_ended, change, line) in [
+            ("both after", 6_000, unchanged, Some(7)),
+            ("line starts as the login ends", 6_500, unchanged, Some(7)),
+            (
+                "line under way as the login ends",
+                6_501,
+                unchanged,
+                Some(8),
+            ),
+            ("both before", 8_501, unchanged, None),
+            (
+                "start unknown",
+                6_000,
+                |ledger| ledger.steps[0].timing = None,
+                Some(8),
+            ),
+            (
+                "missing file",
+                6_000,
+                |ledger| ledger.steps[0].screenshot = Some("screenshots/gone.png".into()),
+                Some(8),
+            ),
+            (
+                "withheld picture",
+                6_000,
+                |ledger| ledger.steps[0].screenshot_withheld = Some(WithholdCause::RuntimeInput),
+                Some(8),
+            ),
+            (
+                "login row",
+                6_000,
+                |ledger| ledger.steps[0].block = "login".into(),
+                Some(8),
+            ),
+            (
+                "withheld video",
+                6_000,
+                |ledger| ledger.video_publication = Some(VideoPublication::Unknown),
+                None,
+            ),
+        ] {
+            let (dir, mut ledger) = fixture();
+            change(&mut ledger);
+            let mut runner = MockRunner::new();
+            if let Some(line) = line {
+                runner.expect_run("video.mp4", CmdOutput::success("1206x2622\n"));
+                let picture = if line == 7 {
+                    "screenshots/a.png"
+                } else {
+                    "screenshots/b.png"
+                };
+                runner.expect_run(picture, CmdOutput::success(""));
+                runner.expect_run("ffprobe", CmdOutput::success("1.0\n"));
+            }
+            assert_eq!(
+                show_first_picture_after(
+                    &mut runner,
+                    &dir,
+                    &ledger,
+                    1_000_000,
+                    1_000_000 + login_ended
+                ),
+                line.map(|line| (line, VideoStatus::Available)),
+                "{name}"
+            );
+            assert_eq!(runner.remaining(), 0, "{name}");
+            assert!(line.is_some() || runner.calls.is_empty(), "{name}");
         }
     }
 
