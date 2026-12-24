@@ -6,6 +6,7 @@ package dev.lykhoyda.qaren.androidrunner
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -1118,7 +1119,7 @@ class CommandDispatcher(
 
     private fun rawWindow(info: AccessibilityWindowInfo, packageName: String?): QaHierarchy.RawWindow {
         val bounds = Rect().also { info.getBoundsInScreen(it) }
-        return QaHierarchy.RawWindow(
+        val window = QaHierarchy.RawWindow(
             id = info.id,
             kind = when (info.type) {
                 AccessibilityWindowInfo.TYPE_APPLICATION -> QaHierarchy.WindowKind.APPLICATION
@@ -1131,6 +1132,15 @@ class CommandDispatcher(
             bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
             focused = info.isFocused,
         )
+        return window.copy(launcherBar = QaHierarchy.isLauncherBar(window, barLauncher, displayBounds()))
+    }
+
+    // SystemUI gives the navigation bar to the launcher named here. The home app is no proof: another
+    // package can hold that role while this launcher still draws the bar.
+    private val barLauncher: String? by lazy {
+        val resources = instrumentation.context.resources
+        val id = resources.getIdentifier("config_recentsComponentName", "string", "android")
+        if (id == 0) null else ComponentName.unflattenFromString(resources.getString(id))?.packageName
     }
 
     private fun liveWindowsOrNull(): List<QaHierarchy.RawWindow>? =

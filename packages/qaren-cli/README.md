@@ -4212,8 +4212,10 @@ did not change, the step's failure says the keyboard did not open. The runner's
 report never decides a step on its own; the screen comparison does. A window of
 another package above the app that intersects it, such as a permission dialog
 or another app, becomes the snapshot under an `Alert` root, so literal steps
-see a front dialog; the status and navigation bars do not count. When no app
-window is listed and the topmost application window belongs to the permission
+see a front dialog; the status and navigation bars do not count. That includes
+the navigation bar a device's launcher draws, as on tablets and on some phones;
+the launcher's own app list, folders and menus over the app still count. When no
+app window is listed and the topmost application window belongs to the permission
 controller or `android`, as with the notification permission prompt on Android
 13 and later, that window stands in for the app's and becomes the `Alert`
 snapshot; any other topmost window leaves no read. A node not
