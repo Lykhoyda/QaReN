@@ -89,8 +89,10 @@ test('a session sends an absence read its quoted words, and any other read none'
   );
   const sent = /^SENT (.*)$/m.exec(child.stdout)?.[1];
   assert.ok(sent, child.stderr + child.stdout);
-  assert.deepEqual(JSON.parse(sent), [
-    'globalThis.__QAREN.beginQaCapture(true, "Report saved")',
-    'globalThis.__QAREN.beginQaCapture(true)',
-  ]);
+  const [asked, ordinary] = JSON.parse(sent);
+  assert.match(
+    asked,
+    /^globalThis\.__QAREN\.beginQaCapture\(true, \{"words":"Report saved",[^]*\}\)$/,
+  );
+  assert.equal(ordinary, 'globalThis.__QAREN.beginQaCapture(true)');
 });

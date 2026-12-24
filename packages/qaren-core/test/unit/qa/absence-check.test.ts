@@ -623,7 +623,7 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     verdict: 'unsure',
     cause: 'mounted',
   });
-  // Approved plan change: words React shows and the phone's list lacks may be in plain sight, so they are not gone.
+  // Words React shows and the phone's list lacks may be in plain sight, so they are not gone.
   const shown = view([welcome], {
     reactHostEvidence: reactRead(
       [{ ...hiddenHost, hidden: undefined }],

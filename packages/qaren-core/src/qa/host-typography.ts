@@ -19,7 +19,7 @@ export interface HostTypography {
   version: 1;
   complete: boolean;
   // Not complete, and only because a text has no width or no height. An absence read compares that text's
-  // words instead; every other use still treats the read as incomplete.
+  // words instead; every other use still treats the read as incomplete. Set by markZeroSize, never by the app.
   zeroSizeOnly?: true;
   durationMs: number;
   coordinateSpace: 'window-points';
@@ -123,8 +123,8 @@ export function validateHostTypography(
     typeof value.complete !== 'boolean' ||
     !finite(value.durationMs) ||
     value.durationMs < 0 ||
-    ((value.complete || value.zeroSizeOnly !== undefined) && value.durationMs >= 1000) ||
-    (value.zeroSizeOnly !== undefined && (value.zeroSizeOnly !== true || value.complete)) ||
+    value.zeroSizeOnly !== undefined ||
+    (value.complete && value.durationMs >= 1000) ||
     value.coordinateSpace !== 'window-points' ||
     !Array.isArray(value.nodes) ||
     value.nodes.length !== hostCount ||
@@ -182,6 +182,16 @@ export function validateHostTypography(
       return undefined;
   }
   return structuredClone(snapshot);
+}
+
+// An absence read answers for a text without a size, so the app leaves that read complete; no other use may rely on it.
+export function markZeroSize(typography: HostTypography): HostTypography {
+  const flat = typography.nodes.some(
+    ({ hostType, rect }) => hostType === 'RCTText' && (rect?.width === 0 || rect?.height === 0),
+  );
+  return typography.complete && flat
+    ? { ...typography, complete: false, zeroSizeOnly: true }
+    : typography;
 }
 
 export function associateHeadings(

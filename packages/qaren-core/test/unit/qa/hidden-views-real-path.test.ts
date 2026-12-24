@@ -397,6 +397,18 @@ const covered: typeof unreadable = [
     () => host('RCTView', {}, [tabs(tab({ title: 'Billing' })), modal()]),
     'RNSTabsScreenIOS',
   ],
+  [
+    'a native header that holds the modal',
+    'Orders',
+    () => host('RNSScreenStackHeaderConfig', { title: 'Orders' }, [modal()]),
+    'RNSScreenStackHeaderConfig',
+  ],
+  [
+    'a native tab that holds the modal',
+    'Billing',
+    () => tabs(tab({ title: 'Billing' }, modal())),
+    'RNSTabsScreenIOS',
+  ],
 ];
 test('beside a hidden view, a shown view the phone may not list and QaReN cannot read keeps the check unsure', () => {
   const beside =

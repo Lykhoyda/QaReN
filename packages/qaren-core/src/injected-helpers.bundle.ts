@@ -771,7 +771,6 @@ export const INJECTED_HELPERS = `
     return reply;
   }
 
-  // absent: an absence check's words; only codes leave.
   function beginQaCapture(typography, absent) {
     releaseQaCapture(qaCaptureSlot);
     qaCaptureCounter = (qaCaptureCounter + 1) % 0x100000000;
@@ -823,6 +822,7 @@ export const INJECTED_HELPERS = `
     var hostRecords = [];
     var totalChars = 0;
     var textVisits = 0;
+    var plain;
     var styleVisits = 0;
     var ownershipVisits = 0;
     var rendererExport;
@@ -1031,14 +1031,6 @@ export const INJECTED_HELPERS = `
       } catch (_) { return true; }
     }
 
-    // An animation can set words natively, past what React holds.
-    function animatedPropsOwner(fiber) {
-      try {
-        var label = ownData(fiber.memoizedProps, 'accessibilityLabel');
-        return ownData(fiber.memoizedProps, 'animatedProps') != null || (label != null && typeof label !== 'string');
-      } catch (_) { return true; }
-    }
-
     function observe(fiber, frame, hostIndex) {
       var record = {
         fiber: fiber, props: fiber.memoizedProps, parent: fiber.return,
@@ -1049,7 +1041,6 @@ export const INJECTED_HELPERS = `
         childParent: fiber.child && fiber.child.return,
         siblingParent: fiber.sibling && fiber.sibling.return,
         animated: (!privateInputs || measureTypography) && (frame.animatedTypography === true || animatedTypographyOwner(fiber)),
-        animatedProps: asked && (frame.animatedProps || animatedPropsOwner(fiber)),
         canonical: fiber.stateNode && fiber.stateNode.canonical
       };
       if (privateInputs) record.primitiveProps = propertyFacts(fiber);
@@ -1074,6 +1065,7 @@ export const INJECTED_HELPERS = `
     }
 
     function textStyle(props, inherited) {
+      if (plain) return inherited;
       var flattened = {};
       var keys = ['fontSize', 'fontSizeMultiplier', 'textTransform', 'transform', 'dynamicTypeRamp', 'allowFontScaling', 'maxFontSizeMultiplier'];
       var pending = [{ value: ownData(props, 'style'), depth: 0 }];
@@ -1113,35 +1105,34 @@ export const INJECTED_HELPERS = `
       return { fontSize: size, allowFontScaling: allow, maxFontSizeMultiplier: max };
     }
 
-    // plain: words only, any style. Runs after all styled reads, so it may restart the total.
-    function blockText(owner, plain) {
-      if (owner.animated && !plain) return { kind: 'unsupported' };
-      if (plain) totalChars = 0;
+    function blockText(owner) {
+      var unread = { kind: 'unsupported' };
+      if (owner.animated && !plain) return unread;
       // RN TextAttributes::defaultTextAttributes uses 14 points before scaling.
-      var base = plain ? {} : textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });
-      if (!base) return { kind: 'unsupported' };
+      var base = textStyle(owner.props || {}, { fontSize: 14, allowFontScaling: true, maxFontSizeMultiplier: 0 });
+      if (!base) return unread;
       var content = '';
       var runs = [];
       var stack = owner.child ? [{ fiber: owner.child, style: base }] : [];
       var visits = 0;
       var seen = new WeakSet();
       while (stack.length) {
-        if (++visits > 256 || ++textVisits > 5000 || Date.now() >= deadline) return { kind: 'unsupported' };
+        if (++visits > 256 || ++textVisits > 5000 || Date.now() >= deadline) return unread;
         var entry = stack.pop();
         var record = records.get(entry.fiber);
-        if (!record || (record.animated && !plain) || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };
+        if (!record || record.animated && !plain || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;
         seen.add(entry.fiber);
         if (record.sibling) stack.push({ fiber: record.sibling, style: entry.style });
         var style = entry.style;
         if (record.tag === 6) {
-          if (typeof record.props !== 'string' || record.child) return { kind: 'unsupported' };
-          if (content.length + record.props.length > ${TYPOGRAPHY_TEXT_LIMITS.maxContentChars} || totalChars + record.props.length > ${TYPOGRAPHY_TEXT_LIMITS.maxTotalChars}) return { kind: 'unsupported' };
+          if (typeof record.props !== 'string' || record.child) return unread;
+          if (content.length + record.props.length > ${TYPOGRAPHY_TEXT_LIMITS.maxContentChars} || totalChars + record.props.length > ${TYPOGRAPHY_TEXT_LIMITS.maxTotalChars}) return unread;
           if (record.props.length) {
             var last = runs[runs.length - 1];
             var end = content.length + record.props.length;
             if (last && last.fontSize === style.fontSize) last.end = end;
             else {
-              if (runs.length >= 128) return { kind: 'unsupported' };
+              if (runs.length >= 128) return unread;
               runs.push({ start: content.length, end: end, fontSize: style.fontSize });
             }
             totalChars += record.props.length;
@@ -1149,48 +1140,36 @@ export const INJECTED_HELPERS = `
           }
         } else {
           if (isHostFiber(record.fiber)) {
-            if (record.hostType !== 'RCTVirtualText') return { kind: 'unsupported' };
-            if (!plain) style = textStyle(record.props || {}, style);
-            if (!style || style.allowFontScaling !== base.allowFontScaling || style.maxFontSizeMultiplier !== base.maxFontSizeMultiplier) return { kind: 'unsupported' };
-          } else if (record.tag === 4 || (record.tag === 22 && record.fiber.memoizedState != null)) return { kind: 'unsupported' };
+            if (record.hostType !== 'RCTVirtualText') return unread;
+            style = textStyle(record.props || {}, style);
+            if (!style || style.allowFontScaling !== base.allowFontScaling || style.maxFontSizeMultiplier !== base.maxFontSizeMultiplier) return unread;
+          } else if (record.tag === 4 || (record.tag === 22 && record.fiber.memoizedState != null)) return unread;
           if (record.child) stack.push({ fiber: record.child, style: style });
         }
       }
       return { kind: 'block', content: content, runs: runs, scaling: { allowFontScaling: base.allowFontScaling, maxFontSizeMultiplier: base.maxFontSizeMultiplier } };
     }
 
-    function carries(value) { return typeof value === 'string' && value.indexOf(asked) !== -1; }
-
-    // An unread style may change letter case and, in some locales, marks.
-    function folded(words) { return words.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/\\s+/g, ' '); }
-
-    function ownedText(owner) {
-      if (owner.absentText) return owner.absentText;
-      var known = owner.node.text.kind === 'block';
-      var words = (known ? owner.node.text : blockText(owner, true)).content;
-      return (owner.absentText = words == null ? 'unread' : carries(words) ? 'match'
-        : owner.animatedProps || (!known && folded(words).indexOf(folded(asked)) !== -1) ? 'unread' : 'clear');
-    }
-
-    function hiddenWords(record, hosts) {
-      function own(key) { return ownData(record.props, key); }
-      var text = record.node.text;
-      if (record.hostType === 'RCTVirtualText') return text.kind !== 'inline' ? 'unread'
-        : hosts[text.ownerHostIndex].hidden ? 'clear' : ownedText(hostRecords[text.ownerHostIndex]);
-      var answer = record.hostType === 'RCTText' ? ownedText(record) : 'clear';
-      var spoken = ['text', 'now', 'min', 'max'].map(function(key) { return ownData(own('accessibilityValue'), key); });
-      if (answer === 'match' || own('tabBarItemTestID') === asked || carries(spoken[0])
-        || ['accessibilityLabel', 'aria-label', 'title', 'backTitle', 'placeholder', 'badgeValue', 'tabBarItemAccessibilityLabel'].map(own).some(carries)) return 'match';
-      var label = record.node.accessibility.authoredLabel;
-      // A typed value is never compared, only found empty.
-      return (HOST_KIND_LOOKUP[record.hostType] === 'textinput' && (record.animatedProps || own('text') !== '' || own('value') !== ''))
-        // Numbers are spoken without letters.
-        || spoken.some(function(value, i) { return value != null && (typeof value !== (i ? 'number' : 'string') || (i && asked.toLowerCase() === asked.toUpperCase())); })
-        // An untitled tab shows the system's word.
-        || (own('title') == null && ['systemItem', 'tabRole'].map(own).some(function(value) { return (value || 'none') !== 'none'; }))
-        || [].concat(own('headerLeftBarButtonItems') || [], own('headerRightBarButtonItems') || []).length
-        || (record.animatedProps && label !== 'absent')
-        || label === 'unknown' || own('accessibilityLabelledBy') != null || own('aria-labelledby') != null ? 'unread' : answer;
+    // Only a code leaves.
+    function compare(record, index) {
+      var host = this[index];
+      if (!host.hidden && !record.flat) return;
+      host.words = 'unread';
+      try {
+        var said = record.hostType, fiber = record.fiber, paths = asked.own;
+        do {
+          paths.forEach(function(path) {
+            var v = path.reduce(ownData, fiber.memoizedProps);
+            said += '\\n' + JSON.stringify(Object(v) === v ? [ownData(v, 'length')] : v);
+          });
+          paths = asked.wrap;
+        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));
+        plain = true;
+        totalChars = 0;
+        var text = /^[iu]/.test(record.node.text.kind) ? blockText(record).content : '';
+        host.words = RegExp(asked.match).test(said) || text.indexOf(asked.words) !== -1 ? 'match'
+          : RegExp(asked.unread).test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';
+      } catch (_) {}
     }
 
     function findRendererExport() {
@@ -1298,18 +1277,12 @@ export const INJECTED_HELPERS = `
           if (record.hostType !== 'RCTVirtualText') tasks.push(record);
         } catch (_) { record.node.text = { kind: 'unsupported' }; evidence.complete = false; }
       }
-      var hosts = out.hostEvidence.hosts;
-      function compare(index) {
-        try { hosts[index].words = hiddenWords(hostRecords[index], hosts); } catch (_) { hosts[index].words = 'unread'; }
-      }
-      if (asked) hosts.forEach(function(host, index) { if (host.hidden) compare(index); });
       record = null;
       out.hostEvidence.typography = evidence;
       return new Promise(function(resolve) {
         var next = 0;
         var active = 0;
         var done = false;
-        var flat = false;
         var timer;
         function settle(timedOut) {
           if (done) return;
@@ -1320,6 +1293,7 @@ export const INJECTED_HELPERS = `
           if (timedOut) evidence.complete = false;
           var stable = false;
           try { stable = unchanged(roots); } catch (_) {}
+          if (asked) hostRecords.forEach(compare, out.hostEvidence.hosts);
           roots = [];
           tasks = [];
           if (privateInputs) capture.accepted = privateInputs.complete && stable && !timedOut && Date.now() < deadline;
@@ -1334,7 +1308,6 @@ export const INJECTED_HELPERS = `
           }
           evidence.durationMs = Math.max(0, Date.now() - start);
           if (evidence.durationMs >= 1000) evidence.complete = false;
-          if (flat && evidence.complete) evidence.complete = !(evidence.zeroSizeOnly = true);
           resolve(evidenceJson(out));
         }
         function measure(record, measurementIndex) {
@@ -1347,10 +1320,7 @@ export const INJECTED_HELPERS = `
             if (!measured) { settle(true); return; }
             if ([x, y, width, height].every(function(v) { return typeof v === 'number' && Number.isFinite(v); }) && width >= 0 && height >= 0) {
               measured.node.rect = { x: x, y: y, width: width, height: height };
-              if (measured.requiredMeasurement && (width === 0 || height === 0)) {
-                if (asked && measured.hostType === 'RCTText') { flat = true; compare(measurementIndex); }
-                else evidence.complete = false;
-              }
+              if (measured.requiredMeasurement && (width === 0 || height === 0) && !(measured.flat = asked && measured.hostType === 'RCTText')) evidence.complete = false;
             } else if (measured.requiredMeasurement) evidence.complete = false;
             active--;
             Promise.resolve().then(pump);
@@ -1914,7 +1884,7 @@ export const INJECTED_HELPERS = `
         var childOrdinal = 0;
         while (ich) {
           if (typography && (++iEnqueued > iBudget || Date.now() >= typography.deadline)) { iEnqueueTruncated = true; break; }
-          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, animatedProps: hostIndex === null && typographyRecord && typographyRecord.animatedProps, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
+          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
           ich = ich.sibling;
         }
       }

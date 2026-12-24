@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { captureQaReact } from '../../../dist/qa/react-capture.js';
+import { absentWordsQuery } from '../../../dist/qa/absent-words.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
 import { validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import { element } from './judgment-fixtures.ts';
@@ -59,7 +60,7 @@ async function begin(absent: string | undefined, ...roots: Fiber[]) {
       getFiberRoots: (id: number) => new Set(id === 1 ? current : []),
     },
   });
-  const args = absent === undefined ? 'true' : `true, ${JSON.stringify(absent)}`;
+  const args = absent === undefined ? 'true' : `true, ${JSON.stringify(absentWordsQuery(absent))}`;
   const { default: vm } = await import('node:vm');
   const started = vm.runInContext(`__QAREN.beginQaCapture(${args})`, sandbox);
   await new Promise((r) => setTimeout(r, 5));
@@ -126,9 +127,6 @@ test('what cannot be read stays unread', async () => {
     'unread',
     'clear',
   ]);
-  assert.deepEqual(await codes('Report saved', host('RCTVirtualText', {}, [raw('loose')])), [
-    'unread',
-  ]);
 });
 
 const LABEL = { accessibilityLabel: 'Range' };
@@ -155,6 +153,11 @@ const verdict = async (words: string, ...under: Fiber[]) => {
   return read.verdict === 'unsure' ? read.cause : read.verdict;
 };
 const labelled = () => host('RCTView', LABEL);
+
+test('a run outside any text stays unread', async () => {
+  const loose = host('RCTVirtualText', {}, [raw('loose')]);
+  assert.equal(await verdict('Report saved', loose), 'hidden-unread');
+});
 
 test('words a hidden view carries outside its text and label count', async () => {
   for (const [type, props] of [
@@ -232,6 +235,9 @@ test('a hidden view of a kind that shows no words settles, alone or beside a lab
 
 test('native words an animation can set stay unread', async () => {
   assert.deepEqual(await codes('Weekly', wrap({ animatedProps: {} }, text('Home'))), ['unread']);
+  assert.deepEqual(await codes('Weekly', wrap({}, wrap({ animatedProps: 'x' }, text('Home')))), [
+    'unread',
+  ]);
   assert.deepEqual(
     await codes('Weekly', wrap({ accessibilityLabel: { __getValue: () => 'Weekly' } }, labelled())),
     ['unread'],
@@ -267,8 +273,13 @@ test('a long screen leaves hidden animated text readable', async () => {
 
 test('words split over nested runs are compared as one text', async () => {
   const split = () => text('Report ', {}, host('RCTVirtualText', {}, [raw('saved')]));
-  assert.deepEqual(await codes('Report saved', split()), ['match', 'clear']);
-  assert.deepEqual(await codes('Report sent', split()), ['clear', 'clear']);
+  assert.equal(await verdict('Report saved', split()), 'mounted');
+  assert.equal(await verdict('Report sent', split()), 'absent');
+  // Read without its style, the text is compared in the app.
+  assert.deepEqual(await codes('Report saved', wrap({ entering: {} }, split())), [
+    'match',
+    'clear',
+  ]);
 });
 
 test('only an absence read answers, only for hidden hosts, and no label word is added to the reply', async () => {
@@ -317,7 +328,7 @@ test('separators and quotes in the plan words reach the app as one string litera
   assert.equal(/[\u2028\u2029]/.test(call), false);
   assert.equal(
     new Function('__QAREN', `return ${call.replace('globalThis.', '')}`)({
-      beginQaCapture: (_: boolean, w: string) => w,
+      beginQaCapture: (_: boolean, asked: { words: string }) => asked.words,
     }),
     'a"b\\c\u2028\u2029`${1}',
   );

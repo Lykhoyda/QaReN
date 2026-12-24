@@ -26,7 +26,7 @@ import {
   NATIVE_PRESENCE_UNKNOWN_REASONS,
 } from './native-presence.js';
 import type { NativePresence, NativePresenceNode } from './native-presence.js';
-import { associateHeadings, validateHostTypography } from './host-typography.js';
+import { associateHeadings, markZeroSize, validateHostTypography } from './host-typography.js';
 import type { HeadingEvidence, HostTypography } from './host-typography.js';
 import {
   associateHosts,
@@ -561,7 +561,7 @@ export interface ReactHostObservation {
   disabled?: true;
   readOnly?: true;
   hidden?: true;
-  // A hidden or zero-size host's own words against ReactHostEvidence.wordsOf, compared in the app.
+  // A hidden host's or zero-size text's own words against ReactHostEvidence.wordsOf, compared in the app.
   words?: (typeof HIDDEN_WORDS)[number];
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
@@ -657,7 +657,9 @@ export function validateReactHostEvidence(
   return {
     hosts,
     complete: value.complete,
-    ...(typography ? { typography } : {}),
+    ...(typography
+      ? { typography: wordsOf === undefined ? typography : markZeroSize(typography) }
+      : {}),
     ...(wordsOf === undefined ? {} : { wordsOf }),
   };
 }

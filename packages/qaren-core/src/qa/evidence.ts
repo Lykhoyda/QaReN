@@ -11,6 +11,7 @@ import {
   type Element,
   type Screen,
 } from './screen.js';
+import { hostPath, MODAL_HOST_TYPES } from './host-association.js';
 import type { HostTypography } from './host-typography.js';
 import { oversizedView } from './resolve.js';
 
@@ -218,7 +219,8 @@ export type AbsenceEvidence =
   | { verdict: 'absent' }
   | { verdict: 'present'; via: AbsenceMatch }
   | { verdict: 'unsure'; cause: AbsenceCause }
-  // Hidden views or texts without a size whose words a complete read could not read.
+  // Views whose words a complete read could not read: hidden ones, texts without a size, and, beside either, shown
+  // ones the phone may leave out of its list.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
@@ -328,20 +330,17 @@ const unreadable = ({ text, hostType }: HostTypography['nodes'][number]): boolea
     !(READ_HOST_TYPES.has(type) || READ_HOST_FAMILIES.test(type))
   );
 };
-const ancestry = (nodes: HostTypography['nodes'], index: number): number[] => {
-  const path: number[] = [];
-  for (let at: number | null = index; at !== null; at = nodes[at].parentHostIndex) path.push(at);
-  return path;
-};
-// The phone may leave a shown view out of its list: under an authored label, outside a shown modal, or inside one
-// accessible element, which speaks for the texts in it but not for a field or a native view.
+// The phone may leave a shown view out of its list. On both platforms: a view outside a shown modal, even one that
+// holds the modal. On iOS alone: a view under an authored label, a text marked not accessible, and a field or native
+// view inside one accessible element, which speaks only for the texts in it.
 const mayBeUnlisted = (
-  { nodes }: HostTypography,
+  typography: HostTypography,
   hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
   index: number,
   android: boolean,
 ): boolean => {
-  const path = ancestry(nodes, index);
+  const { nodes } = typography;
+  const path = hostPath(typography, index) ?? [];
   const grouped = !isText(nodes[index].hostType ?? '');
   return (
     (!android &&
@@ -350,11 +349,10 @@ const mayBeUnlisted = (
         (grouped && path.slice(1).some((at) => nodes[at].accessibility?.accessible === 'true')))) ||
     nodes.some(
       (n, at) =>
-        (n.hostType === 'RCTModalHostView' ||
+        (MODAL_HOST_TYPES.has(n.hostType ?? '') ||
           (!android && n.hostType === 'RNSFullWindowOverlay')) &&
         hosts[at].hidden !== true &&
-        !path.includes(at) &&
-        !ancestry(nodes, at).includes(index),
+        !path.includes(at),
     )
   );
 };
@@ -399,13 +397,20 @@ function hiddenReactCarrier(
     // A nested run's words live in the block of the host that owns it.
     if (words?.kind === 'inline') words = typography.nodes[words.ownerHostIndex]?.text;
     if (words?.kind === 'block' && words.content.includes(text)) return 'carrier';
-    // A run of a shown text has no answer of its own: the text it belongs to gives one.
-    if (host.hidden !== true && node.text.kind === 'inline') continue;
+    // The text a run belongs to answers for it, unless that text is shown and has a size.
+    if (
+      node?.text.kind === 'inline' &&
+      (host.hidden !== true || evidence.hosts[node.text.ownerHostIndex].hidden === true)
+    )
+      continue;
     if (host.words === undefined) answered = false;
     const type = node?.hostType ?? '';
     if (
       !compared ||
       host.words !== 'clear' ||
+      node?.accessibility?.authoredLabel === 'unknown' ||
+      // A run outside any text: nobody knows what draws it.
+      (type === 'RCTVirtualText' && node?.text.kind === 'unsupported') ||
       !(READ_HOST_TYPES.has(type) || READ_HOST_FAMILIES.test(type)) ||
       (type === 'RNSTabsHostIOS' && tabScreens(typography, index) > 5)
     )
