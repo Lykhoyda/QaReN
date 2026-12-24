@@ -36,6 +36,7 @@ import {
   isScrollContainer,
   reportsNotScrollable,
   isWindow,
+  inEmptyDevMenuLayer,
   behindAppAlert,
   insideAlert,
   hasNativeSheet,
@@ -1491,7 +1492,7 @@ function frontOverlayFrames(
       other.kind === 'text' ||
       other.offscreen ||
       !other.hittable ||
-      (touch && touchPolicy(other) === 'transparent')
+      (touch ? touchPolicy(other) === 'transparent' : inEmptyDevMenuLayer(other))
     )
       continue;
     const ancestors = ancestorsOf(other);

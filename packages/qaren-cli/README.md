@@ -4642,6 +4642,16 @@ but a childless `Other` remains a potential dim layer. Controls, partial covers,
 touch-opaque hosts, and containers with overlapping or frameless descendants
 remain covers. This exception makes no live hit reads and does not change plain
 Scroll or Android.
+
+On Android, scroll-until ignores one view: the full-screen layer that Expo's
+dev menu keeps in a development build's window while it shows nothing. Android
+lists that layer after the app as soon as the first row of a full-screen list
+starts to leave through the top edge, so its place in the list does not say that
+it covers anything. The layer counts as empty only when it sits in Expo's own
+place beside the React surface and holds one view of its own size, with no text,
+no identifier and no click handler. Any other view listed after the list still
+cuts the band, and plain Scroll is unchanged.
+
 Quoted targets use the ordinary capture and benefit from this rule on iOS 27.2.
 Unquoted phrase targets retain their presence capture: a toolbar containing a
 childless full-size `Other` can still exhaust the band because that child cannot

@@ -1,0 +1,205 @@
+// Expo's empty dev-menu layer during a scroll-until. Android sorts it before or after the app by the app's own
+// scroll position, so its place in the capture says nothing about what lies over a list.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parsePlan, parseStep } from '../../../dist/qa/plan.js';
+import {
+  horizontalScrollBand,
+  plainScrollBand,
+  scrollTargetCovered,
+  scrollUntilBand,
+} from '../../../dist/qa/resolve.js';
+import { join, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
+import { walkBlock } from '../../../dist/qa/walker.js';
+import { scriptedJudge, walker } from './judgment-fixtures.ts';
+
+type Rect = NonNullable<NativeNode['rect']>;
+type Tree = Partial<NativeNode> & { type: string; rect: Rect; children?: Tree[] };
+
+const FULL = { x: 0, y: 0, width: 1080, height: 2340 };
+const ROW = 176;
+const view = (type: string, children: Tree[] = [], extra: Partial<Tree> = {}): Tree => ({
+  type: `android.${type}`,
+  rect: FULL,
+  children,
+  ...extra,
+});
+
+// The layer with the menu button off, as an API 37 emulator reports it over a development build.
+const layer = (inner: Partial<Tree> = {}, host: Partial<Tree> = {}): Tree =>
+  view('widget.LinearLayout', [
+    {
+      type: 'androidx.compose.ui.platform.ComposeView',
+      rect: FULL,
+      children: [view('view.View', [], inner)],
+      ...host,
+    },
+  ]);
+
+// Rows `from` to `from + 13` of a list that fills the screen.
+const list = (from: number, extra: Tree[] = []): Tree =>
+  view(
+    'widget.ScrollView',
+    [
+      ...Array.from({ length: 13 }, (_, i) =>
+        view('widget.TextView', [], {
+          identifier: `row-${from + i}`,
+          label: `Row ${from + i}`,
+          rect: { x: 0, y: 52 + i * ROW, width: 1080, height: ROW },
+        }),
+      ),
+      ...extra,
+    ],
+    { identifier: 'list' },
+  );
+
+function screen(app: Tree[], where: 'before' | 'after', devLayer: Tree | undefined = layer()) {
+  const surface = view('widget.FrameLayout', [view('view.ViewGroup', app)]);
+  const siblings = !devLayer
+    ? [surface]
+    : where === 'after'
+      ? [surface, devLayer]
+      : [devLayer, surface];
+  const decor = ['LinearLayout', 'FrameLayout', 'LinearLayout', 'FrameLayout', 'FrameLayout'];
+  const window = decor.reduceRight<Tree[]>(
+    (children, type) => [view(`widget.${type}`, children)],
+    siblings,
+  );
+  const nodes: NativeNode[] = [];
+  const add = ({ children, ...node }: Tree, parentIndex?: number) => {
+    const index = nodes.length;
+    nodes.push({
+      hittable: true,
+      enabled: true,
+      visibleToUser: true,
+      clickable: false,
+      ...node,
+      ref: `@e${index}`,
+      index,
+      ...(parentIndex === undefined ? {} : { parentIndex }),
+    });
+    for (const child of children ?? []) add(child, index);
+  };
+  add({
+    type: 'Application',
+    rect: FULL,
+    hittable: false,
+    children: [
+      {
+        type: 'Window',
+        rect: FULL,
+        hittable: false,
+        children: [view('widget.FrameLayout', window)],
+      },
+    ],
+  });
+  const joined: Screen = {
+    ...join(nodes, [], 'app', { native: 'complete', react: 'complete' }),
+    pointScale: 2.75,
+    statusBarBottom: 66,
+    keyboardVisible: false,
+  };
+  return joined;
+}
+
+const until = (line: string) => {
+  const step = parseStep(line);
+  assert.ok(step && !('refuse' in step) && step.kind === 'scroll' && step.until);
+  return step.until;
+};
+const row30 = until('Scroll down until "row-30"');
+const byId = (on: Screen, id: string) => on.elements.find((element) => element.testID === id)!;
+// The view a cover test puts over the list: full screen unless told otherwise.
+const appView = (rect: Rect = FULL, extra: Partial<Tree> = {}): Tree =>
+  view('view.ViewGroup', [], { identifier: 'cover', rect, ...extra });
+
+test('the empty layer listed after the app leaves the list its whole band and its rows uncovered', () => {
+  for (const where of ['before', 'after'] as const) {
+    const on = screen([list(6)], where);
+    assert.deepEqual(scrollUntilBand(row30, on), FULL, where);
+    assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), false, where);
+  }
+});
+
+test('a scroll-until goes on past the point where Android lists the layer after the app', async () => {
+  const at = [screen([list(0)], 'before'), screen([list(9)], 'after'), screen([list(18)], 'after')];
+  const f = walker(
+    at,
+    scriptedJudge(() => assert.fail('unexpected model call')),
+  );
+  let drags = 0;
+  f.deps.platform = 'android';
+  f.deps.captureScreen = async () => at[drags];
+  f.deps.scroll = async (_direction, context, _clearance, band) => {
+    if (!band || band.height < 48)
+      return {
+        ok: false,
+        mutation: 'none',
+        error: `SCROLL_BAND_TOO_SMALL: the ${band?.height}px band cannot host a 48px drag`,
+      } as never;
+    context!.authorize();
+    drags++;
+    return { ok: true, proven: true };
+  };
+  const result = await walkBlock(parsePlan('1. Scroll down until "row-30"\n').blocks![0], f.deps);
+  assert.equal(result.block.outcome, 'pass', JSON.stringify(result.failure ?? ''));
+  assert.equal(drags, 2);
+});
+
+test('a real view over the list still takes its room, whichever side the layer is listed on', () => {
+  for (const where of ['before', 'after'] as const) {
+    const whole = screen([list(6), appView()], where);
+    assert.equal(scrollUntilBand(row30, whole)!.height, 0, where);
+    assert.equal(scrollTargetCovered(byId(whole, 'row-12'), whole), true, where);
+
+    const part = screen([list(6), appView({ x: 0, y: 1515, width: 1080, height: 825 })], where);
+    assert.deepEqual(scrollUntilBand(row30, part), { ...FULL, height: 1515 - 4 * 2.75 }, where);
+    assert.equal(scrollTargetCovered(byId(part, 'row-16'), part), true, where);
+  }
+});
+
+test('a layer that holds or does anything still takes the room of the list', () => {
+  const button = view('widget.Button', [], {
+    label: 'Reload',
+    rect: { x: 400, y: 900, width: 280, height: 140 },
+  });
+  for (const [name, devLayer] of [
+    ['content in the view', layer({ children: [button] })],
+    ['a second view in the host', layer({}, { children: [view('view.View'), view('view.View')] })],
+    ['a host with nothing captured in it', layer({}, { children: [] })],
+    ['a view that takes a press', layer({ clickable: true })],
+    ['a labelled view', layer({ label: 'Dev menu' })],
+    ['a view of another size', layer({ rect: { ...FULL, height: 2000 } })],
+    ['a holder of another type', { ...layer(), type: 'android.widget.RelativeLayout' }],
+  ] as const)
+    assert.equal(scrollUntilBand(row30, screen([list(6)], 'after', devLayer))!.height, 0, name);
+});
+
+test("the same nesting inside the app's own views is a cover", () => {
+  const copy = view('widget.FrameLayout', [view('widget.FrameLayout'), layer()]);
+  for (const where of ['before', 'after'] as const)
+    assert.equal(scrollUntilBand(row30, screen([list(6), copy], where))!.height, 0, where);
+});
+
+test('a sideways list keeps its band under the layer, and none under a real view', () => {
+  const rail = { x: 0, y: 700, width: 1080, height: 330 };
+  const chips = view(
+    'widget.HorizontalScrollView',
+    [view('widget.TextView', [], { identifier: 'chip-0', label: 'Chip 0', rect: rail })],
+    { identifier: 'chips', rect: rail },
+  );
+  const app = [list(6, [chips])];
+  const first = screen(app, 'before');
+  const last = screen(app, 'after');
+  const band = horizontalScrollBand(byId(first, 'chips'), first);
+  assert.equal(band.status, 'clear');
+  assert.deepEqual(horizontalScrollBand(byId(last, 'chips'), last), band);
+  const under = screen([...app, appView()], 'after');
+  assert.equal(horizontalScrollBand(byId(under, 'chips'), under).status, 'overlay-cut');
+});
+
+test('plain Scroll is not changed: the layer listed last stays an unproven cover it may drag through', () => {
+  const plain = plainScrollBand(screen([list(6)], 'after'), 'down', 'android');
+  assert.equal(plain.unproven, true);
+  assert.deepEqual(plain.band, FULL);
+});

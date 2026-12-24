@@ -385,6 +385,13 @@ export function ancestorsOf(element: Element): readonly Element[] {
   return nativeAncestors.get(element) ?? [];
 }
 
+// Android: the parts of Expo's dev-menu layer while it shows nothing.
+const emptyDevMenuLayers = new WeakSet<Element>();
+
+export function inEmptyDevMenuLayer(element: Element): boolean {
+  return emptyDevMenuLayers.has(element);
+}
+
 const nativeClicks = new WeakMap<Element, boolean>();
 
 export function nativeClickability(element: Element): boolean | undefined {
@@ -1675,6 +1682,7 @@ export function join(
     }
     if (visibleText[visibleText.length - 1] !== line) visibleText.push(line);
   }
+  for (const i of androidEmptyDevMenuLayer(nodes)) emptyDevMenuLayers.add(elements[i]);
   const textDescendants = new Map<number, number[]>();
   // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
   // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of
@@ -2317,23 +2325,27 @@ const ANDROID_DECOR_LAYOUTS = new Set([ANDROID_FRAME, ANDROID_DEV_FAB_HOLDER]);
 // The button's visible nodes fit in at most this share of its host, each way.
 const ANDROID_DEV_FAB_MAX_SHARE = 0.35;
 
-// Expo's floating dev-menu button on Android. Expo's dev-menu fragment host is a FrameLayout with two
-// children of its own size: the React surface (a FrameLayout) and a LinearLayout holding one Compose
-// host. The button is on when that host's visible leaves fit in one small box. Value-free: classes,
+// Expo's dev-menu host on Android. Expo's dev-menu fragment host is a FrameLayout with two children of its own
+// size: the React surface (a FrameLayout) and a LinearLayout holding one Compose host. Either child may be listed
+// first: Android sorts siblings of equal bounds by their first inner view with other bounds, so the layer comes
+// last as soon as the first row of a full-screen list starts to leave through the top edge. Value-free: classes,
 // ancestry, rectangles and visibility only; nodes the device marks invisible do not count anywhere.
-function androidDevFab(nodes: NativeNode[]): boolean {
+interface DevMenuHost {
+  holder: number;
+  host: number;
+  // The visible nodes below the host, through visible nodes only, and those of them holding no visible node.
+  inside: number[];
+  leaves: number[];
+}
+
+function androidDevMenuHosts(nodes: NativeNode[]): DevMenuHost[] {
+  if (!nodes.some((node) => node.type === ANDROID_DEV_FAB_HOST)) return [];
   const visible = (node: NativeNode | undefined): node is NativeNode =>
     !!node &&
     node.visibleToUser !== false &&
     !!node.rect &&
     node.rect.width > 0 &&
     node.rect.height > 0;
-  const same = (a: NativeNode, b: NativeNode | undefined) =>
-    visible(b) &&
-    a.rect!.x === b.rect!.x &&
-    a.rect!.y === b.rect!.y &&
-    a.rect!.width === b.rect!.width &&
-    a.rect!.height === b.rect!.height;
   const kids = new Map<number, number[]>();
   nodes.forEach((node, i) => {
     if (!visible(node) || node.parentIndex === undefined) return;
@@ -2349,17 +2361,22 @@ function androidDevFab(nodes: NativeNode[]): boolean {
     }
     return false;
   };
-  return nodes.some((host, at) => {
-    if (host.type !== ANDROID_DEV_FAB_HOST || !visible(host)) return false;
+  return nodes.flatMap((host, at) => {
+    if (host.type !== ANDROID_DEV_FAB_HOST || !visible(host)) return [];
     const holderAt = host.parentIndex;
     const holder = holderAt === undefined ? undefined : nodes[holderAt];
-    if (holder?.type !== ANDROID_DEV_FAB_HOLDER || kids.get(holderAt!)?.length !== 1) return false;
+    if (holder?.type !== ANDROID_DEV_FAB_HOLDER || kids.get(holderAt!)?.length !== 1) return [];
     const fragmentAt = holder.parentIndex;
     const fragmentHost = fragmentAt === undefined ? undefined : nodes[fragmentAt];
-    if (fragmentHost?.type !== ANDROID_FRAME) return false;
+    if (fragmentHost?.type !== ANDROID_FRAME) return [];
     const others = (kids.get(fragmentAt!) ?? []).filter((i) => i !== holderAt);
-    if (others.length !== 1 || nodes[others[0]].type !== ANDROID_FRAME) return false;
-    if (![holder, fragmentHost, nodes[others[0]]].every((node) => same(host, node))) return false;
+    if (others.length !== 1 || nodes[others[0]].type !== ANDROID_FRAME) return [];
+    if (
+      ![holder, fragmentHost, nodes[others[0]]].every(
+        (node) => visible(node) && equalRects(host.rect!, node.rect!),
+      )
+    )
+      return [];
     // Anchored to the window's own layout chain: an app view that repeats this nesting sits inside the React
     // surface, under ViewGroup nodes. At most 12 hops; the captured chain has five layouts below the Window.
     let chainAt = fragmentHost.parentIndex;
@@ -2367,25 +2384,51 @@ function androidDevFab(nodes: NativeNode[]): boolean {
     for (; chainAt !== undefined && nodes[chainAt]?.type !== 'Window'; hops++) {
       const link = nodes[chainAt];
       if (!link || !ANDROID_DECOR_LAYOUTS.has(link.type ?? '') || !visible(link) || hops >= 12)
-        return false;
+        return [];
       chainAt = link.parentIndex;
     }
-    if (chainAt === undefined) return false;
-    let box: { x0: number; y0: number; x1: number; y1: number } | undefined;
-    nodes.forEach((node, i) => {
-      if (!visible(node) || kids.has(i) || !under(i, at)) return;
-      const r = node.rect!;
-      box = {
-        x0: Math.min(box?.x0 ?? r.x, r.x),
-        y0: Math.min(box?.y0 ?? r.y, r.y),
-        x1: Math.max(box?.x1 ?? r.x + r.width, r.x + r.width),
-        y1: Math.max(box?.y1 ?? r.y + r.height, r.y + r.height),
-      };
-    });
+    if (chainAt === undefined) return [];
+    const inside = nodes.flatMap((node, i) => (visible(node) && under(i, at) ? [i] : []));
+    return [{ holder: holderAt!, host: at, inside, leaves: inside.filter((i) => !kids.has(i)) }];
+  });
+}
+
+const equalRects = (
+  a: NonNullable<NativeNode['rect']>,
+  b: NonNullable<NativeNode['rect']>,
+): boolean => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+// Expo's floating dev-menu button on Android: on when the host's visible leaves fit in one small box.
+function androidDevFab(nodes: NativeNode[]): boolean {
+  return androidDevMenuHosts(nodes).some(({ host: at, leaves }) => {
+    const host = nodes[at].rect!;
+    if (!leaves.length) return false;
+    const rects = leaves.map((i) => nodes[i].rect!);
+    const width = Math.max(...rects.map((r) => r.x + r.width)) - Math.min(...rects.map((r) => r.x));
+    const height =
+      Math.max(...rects.map((r) => r.y + r.height)) - Math.min(...rects.map((r) => r.y));
     return (
-      !!box &&
-      box.x1 - box.x0 <= host.rect!.width * ANDROID_DEV_FAB_MAX_SHARE &&
-      box.y1 - box.y0 <= host.rect!.height * ANDROID_DEV_FAB_MAX_SHARE
+      width <= host.width * ANDROID_DEV_FAB_MAX_SHARE &&
+      height <= host.height * ANDROID_DEV_FAB_MAX_SHARE
     );
+  });
+}
+
+// The nodes of Expo's dev-menu layer while it shows nothing: the holder, the Compose host and the one bare view in
+// it, all of one size. It draws nothing and passes every touch to the app below.
+function androidEmptyDevMenuLayer(nodes: NativeNode[]): number[] {
+  return androidDevMenuHosts(nodes).flatMap(({ holder, host, inside }) => {
+    const layer = [holder, host, ...inside];
+    const bare = layer.every((i) => {
+      const node = nodes[i];
+      return (
+        node.clickable !== true &&
+        !node.label &&
+        !node.identifier &&
+        !node.value &&
+        equalRects(node.rect!, nodes[host].rect!)
+      );
+    });
+    return inside.length === 1 && bare ? layer : [];
   });
 }
