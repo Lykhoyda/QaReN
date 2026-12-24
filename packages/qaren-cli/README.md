@@ -4656,10 +4656,12 @@ place, beside the React surface in the container that is the activity's content,
 is the only layer of its shape, and holds one view of its own size, with no text,
 no identifier and no click handler. Any other view listed after the list still
 cuts the band, and plain Scroll is unchanged. In an app that wraps Expo's
-container in one of its own, the layer can still cut the band. One case stays
-open: in a build without Expo's dev menu, an app that wraps the React root in a
-container of its own and puts a full-screen overlay of exactly this shape beside
-it looks the same, and QaReN ignores the overlay.
+container in one of its own, the layer can still cut the band. An
+[installed release build](#test-an-installed-release-build) has no such layer, so
+there QaReN ignores nothing. One case stays open: on a screen where Expo has put
+no layer, such as in a debug build without its dev menu or on a native screen, an
+app's full-screen overlay of exactly this shape beside a frame in the container
+that is the activity's content looks the same, and QaReN ignores the overlay.
 
 Quoted scroll-until uses the current ordinary capture for target visibility and
 geometry, with the [iOS inferred-overlay probe](#covered-target-recovery) governing

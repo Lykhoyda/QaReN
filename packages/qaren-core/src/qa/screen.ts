@@ -903,6 +903,7 @@ export function join(
   reactHostEvidence?: ReactHostEvidence,
   nativePresence?: NativePresence | 'unknown',
   nativeAcquisition?: NonNullable<Screen['coverage']>['native'],
+  releaseApp = false,
 ): Screen {
   const presenceMode =
     nativePresence !== undefined || nodes.some((node) => Object.hasOwn(node, 'presence'));
@@ -1682,7 +1683,9 @@ export function join(
     }
     if (visibleText[visibleText.length - 1] !== line) visibleText.push(line);
   }
-  for (const i of androidEmptyDevMenuLayer(nodes)) emptyDevMenuLayers.add(elements[i]);
+  // An installed release build has no dev menu, so a view of the layer's shape there is the app's own.
+  if (!releaseApp)
+    for (const i of androidEmptyDevMenuLayer(nodes)) emptyDevMenuLayers.add(elements[i]);
   const textDescendants = new Map<number, number[]>();
   // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
   // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of

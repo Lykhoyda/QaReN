@@ -2,6 +2,7 @@
 // scroll position, so its place in the capture says nothing about what lies over a list.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { captureScreen } from '../../../dist/qa/capture.js';
 import { parsePlan, parseStep } from '../../../dist/qa/plan.js';
 import {
   horizontalScrollBand,
@@ -64,8 +65,15 @@ function container(app: Tree[], where: 'before' | 'after', devLayer: Tree = laye
 const screen = (app: Tree[], where: 'before' | 'after', devLayer?: Tree) =>
   windowOf([container(app, where, devLayer)]);
 
+const windowOf = (content: Tree[]): Screen => ({
+  ...join(captured(content), [], 'app', { native: 'complete', react: 'complete' }),
+  pointScale: 2.75,
+  statusBarBottom: 66,
+  keyboardVisible: false,
+});
+
 // `content` is what the app handed Android as the activity's content, and what it added beside that.
-function windowOf(content: Tree[]) {
+function captured(content: Tree[]): NativeNode[] {
   const window = ['', '', 'action_bar_root', 'content'].reduceRight<Tree[]>(
     (children, identifier, i) => [
       view(`widget.${i % 2 ? 'FrameLayout' : 'LinearLayout'}`, children, { identifier }),
@@ -100,13 +108,7 @@ function windowOf(content: Tree[]) {
       },
     ],
   });
-  const joined: Screen = {
-    ...join(nodes, [], 'app', { native: 'complete', react: 'complete' }),
-    pointScale: 2.75,
-    statusBarBottom: 66,
-    keyboardVisible: false,
-  };
-  return joined;
+  return nodes;
 }
 
 const until = (line: string) => {
@@ -213,6 +215,22 @@ test("an app overlay of the layer's shape is a cover, wherever the app put it ov
       assert.equal(scrollTargetCovered(byId(on, 'row-12'), on), true, `${name}, ${where}`);
     }
   }
+});
+
+test("an installed release build has no layer of Expo's, so the same shape there is a cover", async () => {
+  const nodes = captured([container([list(6)], 'after')]);
+  const read = (release: { releaseApp?: true }) =>
+    captureScreen({
+      ...release,
+      native: async () => ({ nodes, pointScale: 2.75, statusBarBottom: 66 }),
+      react: async () => ({}),
+    });
+  const development = await read({});
+  assert.deepEqual(scrollUntilBand(row30, development), FULL);
+  assert.equal(scrollTargetCovered(byId(development, 'row-12'), development), false);
+  const release = await read({ releaseApp: true });
+  assert.equal(scrollUntilBand(row30, release)!.height, 0);
+  assert.equal(scrollTargetCovered(byId(release, 'row-12'), release), true);
 });
 
 test('a sideways list keeps its band under the layer, and none under a real view', () => {
