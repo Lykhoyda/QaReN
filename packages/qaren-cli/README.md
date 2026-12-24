@@ -6063,10 +6063,11 @@ See the [CLI cancellation boundary](src/cancel.rs) and
 [core cancellation mechanism](../qaren-core/src/domain/cancellation.ts).
 A second signal exits immediately after one line on stderr; the next run must recover retained resources through their recorded ownership proofs. `update` keeps the first signal and ignores later ones until its own teardown ends (see `qaren update`). Every other command, `watch` included, and `check`, `pr` or `update` before their handler, still stops on SIGTERM, SIGINT or SIGHUP, ended by that signal, after one line on stderr naming it. A signal the caller started qaren with ignored stays ignored, except that `check`, `pr` and `update` take over all three for cancellation. Nothing can be printed on SIGKILL, before qaren has installed these handlers at the start of the program, or when stderr is unusable, and a blocked stderr delays the exit. If qaren cannot install these handlers, it stops before doing anything, after one line. Plain output, `--version` and a receipt that cannot be written are reported on stderr with a next step.
 
-A qaren that is ended with `SIGKILL` can clean up nothing itself. Native builds and Metro
-run only after their process group is saved in `run.json`, also when `expo run:android`
-builds and serves in one process: a qaren killed earlier leaves neither, and one killed
-later leaves what `qaren cleanup <run-id>` ends. Every other `pnpm` command, such as
+A qaren that is ended with `SIGKILL` can clean up nothing itself. Native builds, Metro, the
+ssh tunnel, the run's own adb server and the screen recorder run only after their process
+group is saved in `run.json`, also when `expo run:android` builds and serves in one process:
+a qaren killed earlier leaves none of them, and one killed later leaves what
+`qaren cleanup <run-id>` ends. Every other `pnpm` command, such as
 `pnpm install`, ends together with qaren, except for a process that has moved to a group
 of its own.
 
@@ -8829,7 +8830,9 @@ pulling the media. Unknown device state retains the resource and lease.
 The Android capture stays at `/data/local/tmp/qaren-<run-id>.mp4` until a
 successful pull to the run's `media/raw.mp4` has durable SHA-256 evidence.
 A failed pull preserves the device file and recorder resource for
-`qaren cleanup <run-id>` to retry. Recovery reuses a completed pull only when
+`qaren cleanup <run-id>` to retry. Only when the device's own shell reports that
+there is no such file, as after a recorder that never ran, does cleanup retire
+the recorder without a pull. Recovery reuses a completed pull only when
 the local bytes match its persisted digest, then retries device-file removal
 and recorder retirement. Cleanup recovers the raw media; it does not encode a
 video or upgrade the original publication verdict.

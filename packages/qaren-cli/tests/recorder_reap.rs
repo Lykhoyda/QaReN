@@ -59,6 +59,17 @@ fn ps_stat(pid: i32) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+fn runs(pgid: i32) -> bool {
+    let output = std::process::Command::new("ps")
+        .args(["-A", "-o", "pgid=,stat="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some(&pgid.to_string()) && !fields.next().unwrap().starts_with('Z')
+    })
+}
+
 fn kill_group(pgid: i32) {
     let _ = std::process::Command::new("/bin/kill")
         .args(["-KILL", "--", &format!("-{pgid}")])
@@ -166,4 +177,73 @@ fn a_zombie_leader_is_not_a_release_for_a_runner_that_does_not_own_it() {
 
     assert!(matches!(outcome, Outcome::Unresolved(_)), "{outcome:?}");
     assert!(record.resources.recorder.is_some());
+}
+
+// The ask: a qaren killed with SIGKILL right after it starts a recorder leaves none that its run record does not name.
+// The stand-in ps ends the qaren that asks it for the recorder's identity, which comes before the save.
+#[test]
+fn a_killed_qaren_leaves_no_recorder_that_it_did_not_record() {
+    for kind in ["ios", "android"] {
+        let (root, record) = walking_record();
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let ran = root.join("ran");
+        let recorder = format!(
+            "case \"$*\" in *record*) echo >> '{}'; exec sleep 60;; esac",
+            ran.display()
+        );
+        let asked = root.join("asked");
+        let ps = format!("echo \"$2\" > '{}'; kill -KILL $PPID", asked.display());
+        for (name, script) in [("xcrun", &recorder), ("adb", &recorder), ("ps", &ps)] {
+            use std::os::unix::fs::PermissionsExt;
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "caller_that_is_killed"])
+            .env("PATH", path)
+            .env("QAREN_TEST_ROOT", root.as_os_str())
+            .env("QAREN_TEST_RUN", &record.run_id)
+            .env("QAREN_TEST_RECORDER", kind)
+            .status()
+            .unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(ended.signal(), Some(libc::SIGKILL), "{kind}: {ended:?}");
+        let group: i32 = std::fs::read_to_string(&asked)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while runs(group) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left = runs(group);
+        kill_group(group);
+        assert!(!left, "{kind}: a process of the recorder's group runs on");
+        assert!(!ran.exists(), "{kind}: the recorder ran");
+        let saved = RunRecord::load(&root, &record.run_id).unwrap();
+        assert!(saved.resources.recorder.is_none(), "{kind}");
+    }
+}
+
+#[test]
+#[ignore = "the caller half of a_killed_qaren_leaves_no_recorder_that_it_did_not_record"]
+fn caller_that_is_killed() {
+    let root = PathBuf::from(std::env::var_os("QAREN_TEST_ROOT").unwrap());
+    let mut record = RunRecord::load(&root, &std::env::var("QAREN_TEST_RUN").unwrap()).unwrap();
+    let adb = root.join("bin/adb");
+    let target = if std::env::var("QAREN_TEST_RECORDER").unwrap() == "ios" {
+        record::RecordTarget::Ios("fixture-device")
+    } else {
+        record::RecordTarget::Android {
+            adb: &adb,
+            port: 5155,
+            serial: "fixture-device",
+        }
+    };
+    let _ = record::start(&mut runner(), &mut record, &root, target);
+    panic!("the recorder's start ended before the kill");
 }

@@ -2411,7 +2411,7 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
     ensure_running(ctx.runner, "allocate")?;
     let spawned = ctx
         .runner
-        .spawn_group(&tunnel_spec, &tunnel_log)
+        .spawn_group(&tunnel_spec.held(), &tunnel_log)
         .map_err(|e| {
             Failure::new(
                 "allocate",
@@ -2428,11 +2428,12 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
         log: tunnel_log.clone(),
     });
     ctx.save()?;
-    let Some(tunnel_identity) = identity else {
+    // Only now, as for Metro: a tunnel that ran before the save would outlive a killed qaren with no record to name it.
+    let Some(tunnel_identity) = identity.filter(|id| ctx.runner.start_held(id.pid).is_ok()) else {
         return Err(Failure::new(
             "allocate",
             FailureCode::TunnelFailed,
-            "ssh tunnel died before its identity could be captured".to_string(),
+            "ssh tunnel exited immediately".to_string(),
             format!(
                 "inspect {} and run qaren cleanup for this run",
                 tunnel_log.display()
@@ -2489,7 +2490,7 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
     ensure_running(ctx.runner, "allocate")?;
     let server = ctx
         .runner
-        .spawn_group(&server_spec, &server_log)
+        .spawn_group(&server_spec.held(), &server_log)
         .map_err(|e| {
             Failure::new(
                 "allocate",
@@ -2507,11 +2508,13 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
         log: server_log.clone(),
     });
     ctx.save()?;
-    let Some(server_identity) = server_identity else {
+    // Only now, as for Metro: the record above has to name this server before it runs.
+    let Some(server_identity) = server_identity.filter(|id| ctx.runner.start_held(id.pid).is_ok())
+    else {
         return Err(Failure::new(
             "allocate",
             FailureCode::AdbServerFailed,
-            "the private adb server died before its identity could be captured".to_string(),
+            "the private adb server exited immediately".to_string(),
             format!(
                 "inspect {} and run qaren cleanup for this run",
                 server_log.display()
@@ -3587,7 +3590,7 @@ fn allocate_usb(
     ensure_running(ctx.runner, "allocate")?;
     let server = ctx
         .runner
-        .spawn_group(&server_spec, &server_log)
+        .spawn_group(&server_spec.held(), &server_log)
         .map_err(|e| {
             Failure::new(
                 "allocate",
@@ -3605,11 +3608,13 @@ fn allocate_usb(
         log: server_log.clone(),
     });
     ctx.save()?;
-    let Some(server_identity) = server_identity else {
+    // Only now, as for Metro: the record above has to name this server before it runs.
+    let Some(server_identity) = server_identity.filter(|id| ctx.runner.start_held(id.pid).is_ok())
+    else {
         return Err(Failure::new(
             "allocate",
             FailureCode::AdbServerFailed,
-            "the run-scoped adb server died before its identity could be captured".to_string(),
+            "the run-scoped adb server exited immediately".to_string(),
             format!(
                 "inspect {} and run qaren cleanup for this run",
                 server_log.display()

@@ -1,6 +1,6 @@
 use crate::adapters::android;
 use crate::commands::cleanup::{cleanup_process_group, Outcome};
-use crate::exec::{CmdSpec, Runner};
+use crate::exec::{CmdSpec, Runner, Spawned};
 use crate::runrecord::{
     capture_pid_identity, probe_pid_identity, PidLiveness, RecorderKind, RecorderResource,
     RunRecord,
@@ -437,6 +437,42 @@ pub fn start(
     }
 }
 
+// The recorder runs only once run.json names it: a qaren killed earlier leaves none, and one killed later leaves one
+// that cleanup can end. A recorder that never ran has no media, so a failure here only ends its group.
+fn start_recorded(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    runs_root: &Path,
+    spec: CmdSpec,
+    kind: RecorderKind,
+    device: &str,
+    output: PathBuf,
+) -> Result<i32, VideoStatus> {
+    let log = segment_log(&RunRecord::run_dir(runs_root, &record.run_id));
+    let Ok(Spawned { pid, pgid }) = runner.spawn_group(&spec.held(), &log) else {
+        return Err(VideoStatus::unavailable("recorder did not spawn".into()));
+    };
+    let birth = capture_pid_identity(runner, pid);
+    record.resources.recorder = Some(RecorderResource {
+        pid: Some(pid),
+        birth: birth.clone(),
+        pulled_sha256: None,
+        kind,
+        device: device.into(),
+        output,
+    });
+    if birth.is_some() && record.save(runs_root).is_ok() && runner.start_held(pid).is_ok() {
+        return Ok(pid);
+    }
+    if cleanup_process_group(runner, birth.as_ref(), pgid, None).clean() {
+        record.resources.recorder = None;
+    }
+    let _ = record.save(runs_root);
+    Err(VideoStatus::unavailable(
+        "recorder identity was not persisted".into(),
+    ))
+}
+
 fn start_ios(
     runner: &mut dyn Runner,
     record: &mut RunRecord,
@@ -456,54 +492,12 @@ fn start_ios(
     let raw = media_dir(&run_dir).join("raw.mov");
     // An earlier attempt's capture holds only pre-walk frames.
     let _ = std::fs::remove_file(&raw);
-    let log = segment_log(&run_dir);
     let marker = recording_started_marker(&run_dir, attempt);
     let _ = std::fs::remove_file(&marker);
     let spec = record_spec(udid, &raw).recording_started_marker(&marker);
-    record.resources.recorder = Some(RecorderResource {
-        pid: None,
-        birth: None,
-        pulled_sha256: None,
-        kind: RecorderKind::IosSimulator,
-        device: udid.to_string(),
-        output: raw,
-    });
-    if record.save(runs_root).is_err() {
-        record.resources.recorder = None;
-        return Err(unavailable("run record not persisted"));
-    }
-    let spawned = match runner.spawn_group(&spec, &log) {
-        Ok(spawned) => spawned,
-        Err(_) => {
-            record.resources.recorder = None;
-            let _ = record.save(runs_root);
-            return Err(unavailable("recorder did not spawn"));
-        }
-    };
-    let birth = capture_pid_identity(runner, spawned.pid);
-    let proven = birth.is_some();
-    if let Some(recorder) = record.resources.recorder.as_mut() {
-        recorder.pid = Some(spawned.pid);
-        recorder.birth = birth;
-    }
-    if !proven || record.save(runs_root).is_err() {
-        if cleanup_process_group(
-            runner,
-            record
-                .resources
-                .recorder
-                .as_ref()
-                .and_then(|r| r.birth.as_ref()),
-            spawned.pgid,
-            None,
-        )
-        .clean()
-        {
-            record.resources.recorder = None;
-        }
-        let _ = record.save(runs_root);
-        return Err(unavailable("recorder identity was not persisted"));
-    }
+    let kind = RecorderKind::IosSimulator;
+    let pid = start_recorded(runner, record, runs_root, spec, kind, udid, raw)
+        .map_err(IosStart::Failed)?;
     let deadline = now_ms(runner) + START_WAIT_MS;
     let cause = loop {
         if let Some(reason) = runner.cancellation() {
@@ -517,7 +511,7 @@ fn start_ios(
         if marker.is_file() {
             return Ok(());
         }
-        if runner.child_exited(spawned.pid) {
+        if runner.child_exited(pid) {
             break NotStarted::Exited;
         }
         if now_ms(runner) >= deadline {
@@ -553,44 +547,17 @@ fn start_android(
     {
         return Err(unavailable("could not clear recorder device file"));
     }
-    record.resources.recorder = Some(RecorderResource {
-        pid: None,
-        birth: None,
-        pulled_sha256: None,
-        kind: RecorderKind::AndroidEmulator,
-        device: serial.into(),
-        output: output.clone(),
-    });
-    if record.save(runs_root).is_err() {
-        record.resources.recorder = None;
-        return Err(unavailable("run record not persisted"));
-    }
-    let spawned = match runner.spawn_group(
-        &android::screenrecord_spec(adb, port, serial, &output),
-        &segment_log(&run_dir),
-    ) {
-        Ok(spawned) => spawned,
-        Err(_) => {
-            let resource = record.resources.recorder.take();
-            if record.save(runs_root).is_err() {
-                record.resources.recorder = resource;
-            }
-            return Err(unavailable("recorder did not spawn"));
-        }
-    };
-    let birth = capture_pid_identity(runner, spawned.pid);
-    let proven = birth.is_some();
-    if let Some(recorder) = record.resources.recorder.as_mut() {
-        recorder.pid = Some(spawned.pid);
-        recorder.birth = birth;
-    }
-    if !proven || record.save(runs_root).is_err() {
-        let outcome = stop(runner, record, runs_root);
-        return Err(unavailable(&format!(
-            "recorder identity was not persisted (stop: {})",
-            outcome.render()
-        )));
-    }
+    let spec = android::screenrecord_spec(adb, port, serial, &output);
+    let kind = RecorderKind::AndroidEmulator;
+    start_recorded(
+        runner,
+        record,
+        runs_root,
+        spec,
+        kind,
+        serial,
+        output.clone(),
+    )?;
     let deadline = now_ms(runner) + START_WAIT_MS;
     loop {
         if let Some(reason) = runner.cancellation() {
@@ -686,7 +653,7 @@ fn stop_android(
         .as_ref()
         .is_some_and(|expected| capture_sha256(&raw).is_ok_and(|actual| actual == *expected));
     if !pulled {
-        if !runner
+        if runner
             .run(&android::pull_spec(
                 &adb,
                 port,
@@ -696,22 +663,32 @@ fn stop_android(
             ))
             .ok()
         {
-            return Outcome::Unresolved(format!(
-                "pull failed; media kept on device at {}",
-                recorder.output.display()
+            let Ok(digest) = capture_sha256(&raw) else {
+                return Outcome::Unresolved(
+                    "pulled recorder media is unreadable; media kept on device".into(),
+                );
+            };
+            record.resources.recorder.as_mut().unwrap().pulled_sha256 = Some(digest);
+            if record.save(runs_root).is_err() {
+                record.resources.recorder = Some(recorder.clone());
+                return Outcome::Unresolved(
+                    "recorder pull evidence was not persisted; media kept on device".into(),
+                );
+            }
+        } else {
+            // The record names a recorder before it runs: one that never ran left no file to pull.
+            let probe = runner.run(&android::device_absent_spec(
+                &adb,
+                port,
+                &serial,
+                &recorder.output,
             ));
-        }
-        let Ok(digest) = capture_sha256(&raw) else {
-            return Outcome::Unresolved(
-                "pulled recorder media is unreadable; media kept on device".into(),
-            );
-        };
-        record.resources.recorder.as_mut().unwrap().pulled_sha256 = Some(digest);
-        if record.save(runs_root).is_err() {
-            record.resources.recorder = Some(recorder.clone());
-            return Outcome::Unresolved(
-                "recorder pull evidence was not persisted; media kept on device".into(),
-            );
+            if !probe.ok() || probe.stdout.trim() != "absent" {
+                return Outcome::Unresolved(format!(
+                    "pull failed; media kept on device at {}",
+                    recorder.output.display()
+                ));
+            }
         }
     }
     if !runner

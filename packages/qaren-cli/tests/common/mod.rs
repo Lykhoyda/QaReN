@@ -271,6 +271,13 @@ pub fn identity(pid: i32, started_at: &str) -> PidIdentity {
     }
 }
 
+// What run.json named when the held command `pid` was let run.
+pub fn resources_at_start(mock: &MockRunner, pid: i32) -> qaren::runrecord::Resources {
+    let start = mock.started_held.iter().find(|(held, _)| *held == pid);
+    let (_, saved) = start.expect("the command must be held, then let run");
+    serde_json::from_str::<RunRecord>(saved).unwrap().resources
+}
+
 pub fn base_record(
     repo_root: &std::path::Path,
     yaml: &str,
@@ -1070,19 +1077,21 @@ impl qaren::exec::Runner for IosBuildRunner {
         self.inner.spawn_group_unchecked(spec, log)
     }
     fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
-        let run_dir = self.inner.spawned_logs.last().unwrap().ancestors().nth(2);
-        let record: RunRecord =
-            serde_json::from_slice(&std::fs::read(run_dir.unwrap().join("run.json")).unwrap())
-                .unwrap();
-        let metro = record
-            .resources
-            .metro
-            .expect("Metro must be recorded before opening its gate");
-        assert_eq!(
-            (metro.spawned.pgid, metro.identity.unwrap().pid),
-            (pid, pid)
+        self.inner.start_held(pid)?;
+        let named = resources_at_start(&self.inner, pid);
+        let groups = [
+            named.metro.map(|r| (r.spawned.pgid, r.identity)),
+            named.tunnel.map(|r| (r.spawned.pgid, r.identity)),
+            named.adb_server.map(|r| (r.spawned.pgid, r.identity)),
+            named.recorder.map(|r| (r.pid.unwrap(), r.birth)),
+        ];
+        assert!(
+            groups.into_iter().flatten().any(|(pgid, identity)| {
+                pgid == pid && identity.is_some_and(|identity| identity.pid == pid)
+            }),
+            "{pid} must be recorded before opening its gate"
         );
-        self.inner.start_held(pid)
+        Ok(())
     }
     fn spawn_piped_unchecked(
         &mut self,

@@ -12906,19 +12906,15 @@ impl Runner for PrRunner {
         self.inner.execute_private(spec, input, interruptible)
     }
     fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
-        self.inner.start_held(pid)
+        self.inner.start_held(pid)?;
+        // Only the recorder's own gate opens after the record names a recorder.
+        if let Some(recorder) = common::resources_at_start(&self.inner, pid).recorder {
+            self.recorder_persisted_before_spawn =
+                Some(recorder.pid == Some(pid) && recorder.birth.is_some());
+        }
+        Ok(())
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
-        if matches!(
-            spec.label.as_str(),
-            "simctl-record-video" | "adb-screenrecord"
-        ) {
-            let run_dir = log.parent().unwrap().parent().unwrap();
-            let record: RunRecord =
-                serde_json::from_slice(&std::fs::read(run_dir.join("run.json")).unwrap()).unwrap();
-            self.recorder_persisted_before_spawn =
-                Some(record.resources.recorder.is_some_and(|r| r.pid.is_none()));
-        }
         self.inner.spawn_group_unchecked(spec, log)
     }
     fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
@@ -13641,7 +13637,7 @@ fn recording_start_failures_remain_failed_through_cleanup_and_the_viewer() {
         assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
         assert!(receipt.outcomes["video"].starts_with("unavailable("));
         assert_eq!(runner.inner.remaining(), 0);
-        assert_eq!(runner.recorder_persisted_before_spawn, Some(true));
+        assert_eq!(runner.recorder_persisted_before_spawn, retained.then_some(true));
         if retained {
             assert_eq!(receipt.cleanup["recorder"], "removed");
         }

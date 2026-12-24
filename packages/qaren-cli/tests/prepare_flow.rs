@@ -3861,6 +3861,11 @@ fn android_prepare_happy_path_leases_tunnels_and_pins_serial() {
     assert_eq!(device.remote_serial.as_deref(), Some("emulator-5554"));
     assert_eq!(device.local_adb_serial.as_deref(), Some("127.0.0.1:5555"));
     assert_eq!(device.tunnel_local_port, Some(5555));
+    // The ask: a qaren killed before either of them is recorded leaves neither running.
+    let tunnel = common::resources_at_start(&mock.inner, 7000).tunnel;
+    assert_eq!(tunnel.unwrap().identity.unwrap().pid, 7000);
+    let server = common::resources_at_start(&mock.inner, 7100).adb_server;
+    assert_eq!(server.unwrap().identity.unwrap().pid, 7100);
 
     let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
     assert_eq!(record.phase, Phase::Ready);
