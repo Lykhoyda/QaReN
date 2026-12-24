@@ -4686,7 +4686,9 @@ Six limits remain on Android:
   `elevation` or none: Android's number says that the list is drawn last, while React
   Native paints the two in the order the app wrote them. When Android lists such a cover
   before the list and Expo's layer is ignored, QaReN misses the cover, can drag over it
-  and can find a target under it.
+  and can find a target under it. The other way round, a full-size background written
+  before the list and raised with more `elevation` counts as a cover, so scroll-until
+  refuses there although nothing covers the list.
 - A see-through full-screen view drawn over the list that lets every touch through,
   such as an empty container for toasts, counts as a cover, because the snapshot does not
   say that touches pass. Scroll until refuses there.
