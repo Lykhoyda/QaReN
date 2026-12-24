@@ -2783,7 +2783,7 @@ If the target is still absent, the failure adds “the keyboard was hidden and t
 target is still not found” when the fresh capture proves it hidden, or “the keyboard
 could not be hidden” otherwise. Authorization of the dismissal counts as dispatch;
 ordinary missing-target recovery still requires proof of a separate surface.
-This path does not run while the [launch-target wait](#step-recovery) is armed,
+This path does not run while the step's own first [launch-target wait](#step-recovery) is armed,
 after another keyboard dismissal in the attempt, or without proof that no modal is
 present. Disabled or otherwise ineligible targets, candidates all set aside,
 name mismatches, ambiguity, stored-selector replay misses, system dialogs, Fill
@@ -7081,7 +7081,8 @@ longer resolves before that step authorizes any mutation re-walks
 the block from that line; earlier completed steps are kept. The exception is the
 run's first Tap on Android when its stored identity is absent from a launch screen
 that shows neither it nor the authored text: that step waits for its stored
-identity, as [Step recovery](#step-recovery) describes, and never re-walks. A stored wait or
+identity, as [Step recovery](#step-recovery) describes, and re-walks only to start the
+[saved login](#late-login-screens). A stored wait or
 scroll-until first polls its full budget; the re-walk follows only if the identity
 never appears and the step has not authorized a mutation. Once that step authorizes
 a mutation, its selector failure is terminal; recovered selector misses follow
@@ -7377,15 +7378,16 @@ The first top-level Tap or Fill of a run gets one bounded wait for a quoted
 target that is absent while the screen is still loading; a passing login replay
 re-arms it for the step it retries, or for the next Tap or Fill. The first Tap or
 Fill consumes the allowance even when its target is already present. Ordinary
-retries, later blocks and replay falling back to a walk do not re-arm it;
-app-process changes remain terminal. Recovery runs first; when it has nothing to
+retries, later blocks and replay falling back to a walk do not re-arm it; a saved
+step hands its unused allowance on, as [below](#saved-first-step-wait).
+App-process changes remain terminal. Recovery runs first; when it has nothing to
 do and the step has not dispatched, QaReN polls
 captures every 500 ms for up to 15 s from the step's start and acts from that fresh
 capture. Tap requires a full label or testID match (never a segment of a merged
 label); Fill keeps its ordinary exact identities, including input placeholders.
 Disabled, ambiguous, off-screen, stored-selector and described targets keep their
 existing resolution and recovery behavior without this wait, apart from the saved
-Android first Tap below. Polling is never
+first Tap and Fill below. Polling is never
 repeated by an ordinary retry, and recovery does not renew its deadline.
 A read whose only gap is dropped nodes is read again inside the wait; drops that
 last longer than the retry window end the step with
@@ -7396,6 +7398,8 @@ read when it saw any, and a suggestion to insert a `Wait for` the target before
 that line, or move an earlier wait to an element that renders with it. A link-shaped
 target, such as a Fill placeholder of `https://`, gets the ordinary not-found suggestion
 instead. See [row timing](#row-timing) for the measured wait duration.
+When the wait's last read shows the login screen, the step first starts the
+[saved login](#late-login-screens).
 
 A saved block's first Tap on Android waits for its own stored identity. When the
 stored test id or label is missing from the step's first read, and that read shows
@@ -7424,7 +7428,10 @@ label and another test id neither ends the wait nor receives the Tap.
   `TARGET_NOT_FOUND` with a reason saying another surface was in front; a refused
   read, screen evidence, an error screen, a changed app process or a development
   overlay keep their own result and code, for example `NATIVE_SNAPSHOT_INCOMPLETE`
-  with its counts.
+  with its counts. The one exception is a deadline whose last read shows the login
+  screen with neither the stored identity nor the line's quoted text on it. The
+  [saved login](#late-login-screens) then runs, and the plan line after it. If the
+  login does not start, the step fails as at any deadline and taps nothing.
 - On the deadline, when the last read the step accepted shows the line's quoted
   text whole on another control and the stored identity nowhere, the suggestion is
   to re-record the block if that control is the step's target now. Otherwise the
@@ -7435,6 +7442,19 @@ now fails after up to 15 s instead of re-walking at once, a control the app
 renamed or replaced fails on this line instead of being repaired (re-record the
 block), and another surface in front or a stopped runner ends the step instead of
 being recovered.
+
+<a id="saved-first-step-wait"></a>
+A saved first Fill, a saved first Tap on iOS, and a saved first Tap on Android
+whose first read did not allow the wait above fall back to the plan line when the
+stored selector misses. The unused launch allowance goes with them and keeps its
+start time. The plan line first takes its ordinary looks: at once, after a
+declined prompt or a dismissal, and for an Android Fill once more after 500 ms.
+Then the wait begins, and only the stored test id or label, matched whole, ends
+it. A control with the plan's text and another test id does not end it and
+receives nothing. When the wait ends without the stored target, the step fails
+`TARGET_NOT_FOUND_AFTER_LAUNCH` or, on a login screen, starts the
+[saved login](#late-login-screens) before the plan line acts again. Such a step
+therefore fails up to 15 s after it started when its target never appears.
 
 Every top-level Tap that passes arms the same wait for the next top-level Tap,
 because the screen a Tap opens can still be loading when that Tap looks for its
@@ -7493,6 +7513,8 @@ differences.
   and the re-walk of that line continues the same allowance rather than starting
   a new one. The allowance bounds the poll only: a target that is already on
   screen when an attempt first reads is acted on as on any attempt.
+- When the deadline passes and the wait's last read shows the login screen, the
+  step first starts the [saved login](#late-login-screens).
 - The wait itself produces two failures, both with the code
   `TARGET_NOT_FOUND`: the surface one above, and, when the deadline passes
   without a usable match, one whose reason includes "the step did not find it
@@ -7527,7 +7549,8 @@ that decision refuses, its refusal carries "; decided again on a fresh read"
 interruption after it and let the step pass, and when the step ends on that
 refusal the receipt keeps the clause. A capture refusal, a later attempt's
 refusal or a cancellation keeps its own receipt. This happens at most once per
-step and never replaces the first-target launch wait. Stored selectors,
+step and never replaces the first-target launch wait. For a saved first Fill it
+comes before the [wait for its stored field](#saved-first-step-wait). Stored selectors,
 described targets, Tap, Wait, iOS, ambiguous targets and steps that already sent
 a scroll or Fill keep their behavior. A field that turns into a text field later
 than that one fresh capture still fails; wait for an element that renders
@@ -7653,7 +7676,9 @@ declined as described below; and when `loginMarker`
 saved block `loginBlock` (`.qaren/actions/<loginBlock>.yaml`, saved for this app and
 platform) replays by its stored identities. The two keys are set together, with
 exactly one nonempty marker `id` or `text`. A missing, unreadable or incompatible
-login block fails when login recovery is needed. A login or dev-menu recovery is the
+login block fails when login recovery is needed: the step fails with "the login block did not
+pass: the login screen was on the screen, and the saved login never began for this step: its
+block is missing, unreadable or saved for another app or platform". A login or dev-menu recovery is the
 step's only one. An explicit dialog step also gets at most one recovery, using its own
 accept or dismiss action. A failure after the last recovery fails the step, recovery never runs inside the login replay, and
 capture, Jev, process, replay-miss and cancellation refusals are never recovered. The
@@ -7661,6 +7686,31 @@ ledger's `recoveries` counts recoveries that let the step retry and attempted de
 failed; `escapes` and `llmTurns`
 stay `0`. Login fills are masked like plan fills; see [Video publication](#video-publication)
 for recording eligibility.
+
+<a id="late-login-screens"></a>
+An app can show its login screen after recovery has looked at the step, for example while it
+restores a session. A step that is still waiting then starts the saved login when its wait ends.
+This covers the launch wait, the wait a passed Tap arms and a literal check's wait below. When
+such a wait runs out without its target, and its last completed read has the app in front with
+`loginMarker` on it, recovery runs once more on a fresh read. If the login screen is still
+there, the login block replays and the step runs again, with a new launch allowance for a Tap or
+Fill. If it has left, nothing is sent.
+
+- The login never starts while the wait is running. A login screen that only flashes by
+  starts nothing, and a late login starts about 15 s after the step does.
+- A step starts at most one login, whether on its first look or after its wait.
+- An earlier declined prompt or dismissed interruption does not stop that login. The limit of two
+  interruption recoveries stays, so the extra recovery may first dismiss an eligible interruption
+  over the login screen, but never a third one and never the same one twice.
+- A step that meets the login screen after an unexpected sign-out signs in again and can pass. The
+  `recovered: login` row and the receipt's recovery count show it. Run a plan that tests signing
+  out, or the login screen itself, without `loginMarker`, or check the signed-out state with an
+  absence check, which starts no login.
+
+When a step fails because its target is absent, no saved login began for it, and the login
+screen is on its last read or was on the last read of its wait, the reason includes "; the login
+screen was on the screen, and the saved login never began for this step". Navigation-only mode and
+a physical iPhone start no login and never add these words.
 
 A definite failed literal check (`✓ "…"`) decided on a read with the app in front, which
 recovery leaves as it found it, then reads the screen again after each 500 ms pause, sending
@@ -7685,7 +7735,8 @@ refusal, a render error, a development error overlay and an app-process change a
 as on the check's first read. When a system dialog, the development menu or button, or a
 picker comes in front without the text, the wait ends at once and the check fails with ";
 the check stopped looking for it when <that surface> came in front"; recovery does not run
-again for it. Otherwise the check fails with "; the check did not find it within its 15 s
+again for it. When the wait ends on the login screen, the check first starts the
+[saved login](#late-login-screens). Otherwise the check fails with "; the check did not find it within its 15 s
 allowance" when the wait completed a read, adding " or in one more read after recovery" when
 that read ended after the 15 s. When its only read was cut short, the failure says "; the
 check's next read of the screen did not finish within its 15 s allowance"; if that read had
