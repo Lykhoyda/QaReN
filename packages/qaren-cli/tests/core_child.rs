@@ -4041,11 +4041,18 @@ fn screenshot_withholding_metrics_accept_only_closed_words_on_withheld_frames() 
     with_input_scope(inputs, || {
         let metric = json!({"kind":"metric","stage":"screenshot","edge":"point","outcome":"withheld","at":1,"withheld":"echo","source":"typed"});
         let qualified = json!({"kind":"other","stage":"screenshot","edge":"point","outcome":"withheld","at":1,"withheld":"generic-value"});
+        let unread = json!({"kind":"other","stage":"screenshot","edge":"point","outcome":"withheld","at":1,"withheld":"unread-secure"});
         let mut wrong_stage = qualified.clone();
         wrong_stage["stage"] = "capture".into();
         let mut wrong_kind = qualified.clone();
         wrong_kind["kind"] = "private-synthetic-value".into();
-        let mut payloads = vec![metric.clone(), qualified.clone(), wrong_stage, wrong_kind];
+        let mut payloads = vec![
+            metric.clone(),
+            qualified.clone(),
+            unread.clone(),
+            wrong_stage,
+            wrong_kind,
+        ];
         for (key, value) in [
             ("stage", "capture"),
             ("outcome", "ok"),
@@ -4078,7 +4085,7 @@ fn screenshot_withholding_metrics_accept_only_closed_words_on_withheld_frames() 
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(got, vec![metric, qualified]);
+        assert_eq!(got, vec![metric, qualified, unread]);
     });
 }
 

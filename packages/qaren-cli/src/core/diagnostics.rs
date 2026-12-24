@@ -686,6 +686,7 @@ fn clean(value: &Value) -> Option<Value> {
                 "code-row",
                 "echo",
                 "continued-private",
+                "unread-secure",
                 "run-policy",
                 "physical-device",
                 "request-fixture",

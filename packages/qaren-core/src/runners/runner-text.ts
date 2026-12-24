@@ -25,11 +25,12 @@ export function runnerMessage(
 }
 
 // The last 4,000 characters of the runner's start output, kept for its refusal. The instrumentation may print a typed
-// value or text from the screen, so a run with inputs, or one continuing a check that saw private text, keeps a
-// placeholder instead.
+// value or text from the screen, so a run with inputs, one continuing a check that saw private text, or one that saw a
+// secure value it did not type keeps a placeholder instead.
 export function runnerStartOutput(tail: string, chunk: string): string {
   const inputs = currentInputs();
-  if (inputs?.hasInputs || inputs?.screenTextWithheldFor === 'continued-private')
+  const cause = inputs?.screenTextWithheldFor;
+  if (inputs?.hasInputs || cause === 'continued-private' || cause === 'unread-secure')
     return '[private output withheld]';
   return (tail + chunk).slice(-4_000);
 }

@@ -38,8 +38,11 @@ export type JevErrorCode =
   | 'JEV_WITHHELD';
 
 export class JevError extends Error {
-  constructor(readonly code: JevErrorCode) {
-    super(`${code}: ${JEV_MESSAGES[code]}`);
+  constructor(
+    readonly code: JevErrorCode,
+    detail = JEV_MESSAGES[code],
+  ) {
+    super(`${code}: ${detail}`);
     this.name = 'JevError';
   }
 
@@ -135,6 +138,25 @@ export const unavailableJudge: Judge = {
     throw new JevError('JEV_UNAVAILABLE');
   },
 };
+
+const UNREAD_SECURE_WITHHELD =
+  'a secure field held a value this run did not type, so no screen is sent to the judgment service; use literal steps';
+
+// `withheld` is read at each question, since any observation of the walk can show the field.
+export function guardedJudge(judge: Judge, withheld: () => boolean): Judge {
+  return {
+    get calls() {
+      return judge.calls;
+    },
+    get elapsedMs() {
+      return judge.elapsedMs;
+    },
+    async ask(...question) {
+      if (withheld()) throw new JevError('JEV_WITHHELD', UNREAD_SECURE_WITHHELD);
+      return judge.ask(...question);
+    },
+  };
+}
 
 // Refuses before any request: a continued check's screens may hold private text it cannot mask.
 export const withheldJudge: Judge = {

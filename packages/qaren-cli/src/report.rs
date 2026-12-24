@@ -691,6 +691,12 @@ fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<Strin
         if cause.is_some_and(|cause| cause.reason == crate::core::WithholdCause::RequestFixture) {
             return Some("the run answers app requests from fixture files.".to_string());
         }
+        // The field may have left the screen before the published window opened.
+        if let Some(entry) =
+            cause.filter(|cause| cause.reason == crate::core::WithholdCause::UnreadSecure)
+        {
+            return Some(format!("{}{code}.", entry.reason.sentence()));
+        }
         return Some(format!(
             "a protected field or value was on screen in the published window{code}.{escape}"
         ));

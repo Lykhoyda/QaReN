@@ -196,6 +196,7 @@ fn non_strict_secret_causes_get_specific_wording_and_eligible_inputs_get_the_esc
         ("input-value", None),
         ("generic-value", None),
         ("runtime-input", None),
+        ("unread-secure", None),
         ("echo", Some("input")),
         ("echo", Some("secret")),
         ("echo", Some("concealed")),
@@ -222,19 +223,17 @@ fn non_strict_secret_causes_get_specific_wording_and_eligible_inputs_get_the_esc
         assert!(body.contains("Video policy: non-strict (declared in the selected app config)."));
         assert!(!body.contains(".qaren/target.yaml"), "{body}");
         assert!(!body.contains("Video of the walk is attached"));
-        if reason == "runtime-input" {
-            assert!(
-                body.contains("Video withheld: the run holds secret runtime inputs."),
-                "{body}"
-            );
-        } else {
-            assert!(
-                body.contains(&format!(
-                    "a protected field or value was on screen in the published window ({reason})."
-                )),
-                "{body}"
-            );
-        }
+        let sentence = match reason {
+            "runtime-input" => "Video withheld: the run holds secret runtime inputs.".to_string(),
+            "unread-secure" => {
+                "Video withheld: a secure field held a value this run did not type (unread-secure)."
+                    .to_string()
+            }
+            _ => format!(
+                "a protected field or value was on screen in the published window ({reason})."
+            ),
+        };
+        assert!(body.contains(&sentence), "{body}");
         let local = qaren::report::render(&ReportInput {
             installed_app: None,
             video: None,
