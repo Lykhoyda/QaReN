@@ -61,16 +61,20 @@ export function trimScrollBand(
 
 export const PLACING_DRAG_END_HOLD_MS = 250;
 
+// `always` holds a placing drag even when the band cuts it short.
+export type EndAtRest = boolean | 'always';
+
 // A placing scroll holds still before lifting only when its drag covers the distance asked.
-// A drag the band cuts short, even by a rounded point, keeps today's momentum, which may carry a far
-// target in.
+// A drag the band cuts short, even by a rounded point, keeps its momentum, which may carry a far
+// target in, unless the caller asks it to hold always.
 export function placingDragEndHold(
   direction: 'up' | 'down' | 'left' | 'right',
   coords: { x1: number; y1: number; x2: number; y2: number },
   distance: number | undefined,
-  endAtRest: boolean | undefined,
+  endAtRest: EndAtRest | undefined,
 ): number | undefined {
   if (!endAtRest || distance === undefined) return undefined;
+  if (endAtRest === 'always') return PLACING_DRAG_END_HOLD_MS;
   const travel =
     direction === 'up' || direction === 'down' ? coords.y2 - coords.y1 : coords.x2 - coords.x1;
   return Math.abs(travel) >= Math.round(distance) ? PLACING_DRAG_END_HOLD_MS : undefined;

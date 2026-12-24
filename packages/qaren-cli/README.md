@@ -3684,8 +3684,13 @@ minimum-distance clamp.
 Scrolls without a clearance distance keep the fixed amount of `0.6` on the window
 band; inside a caller band they span its clear interior, except
 a keyboard-bound edge, which the band clears by 48 pt so the drag never starts on
-the keyboard. One scroll-until attempt moves the list by one visible band and
-cannot carry the target past it. An explicit band shorter than 50 px or narrower
+the keyboard. A scroll-until drag of that full length glides on after the finger
+lifts, so a list shorter than the whole travel can pass over its target. On iOS,
+while the capture gives the target's position and its centre is outside the band,
+off screen or covered, a vertical scroll-until drag goes toward the band, is sized to
+bring that centre to its middle and ends at rest when it covers that distance. Once a
+scroll-until step's drag has had to turn back, its later sized drags end at rest even
+when the band cuts them short. An explicit band shorter than 50 px or narrower
 than 2 px refuses `SCROLL_BAND_TOO_SMALL` before anything is sent. A vertical drag
 inside an explicit band also refuses if its rounded endpoints leave less than
 48 px of travel, including when fractional band coordinates pass the size check,
@@ -4655,7 +4660,9 @@ the viewport scrolls up; one wholly below scrolls down. When its frame overlaps
 the viewport but it is reported not visible, as with an Android heading under
 the status bar, scrolling uses the clearance direction described above, regardless
 of the requested direction. With no single matching identity, an already visible
-target or no known viewport, the requested direction is retained. The
+target or no known viewport, the requested direction is retained. On iOS, a covered
+target whose centre is outside the drag band is an exception: the drag goes toward the
+band, whatever direction was requested. The
 scroll-until drag starts inside the list it is meant to move (the target's own
 scroll container, or the frontmost one above the keyboard), not at the screen
 centre. When that frontmost list's visible part, cut by the views in front of

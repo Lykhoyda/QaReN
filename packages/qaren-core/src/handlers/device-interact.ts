@@ -8,6 +8,7 @@ import {
   scrollAxis,
   androidVerticalInsets,
   HORIZONTAL_EDGE_INSET,
+  type EndAtRest,
   type ScrollBand as Band,
 } from '../domain/scroll-gesture.js';
 import { randomUUID } from 'node:crypto';
@@ -2859,7 +2860,7 @@ interface ScrollArgs {
   // The visible part of the scrolled view; the drag starts inside it.
   within?: Band;
   // A scroll that places a target at a distance ends without momentum when its drag covers it.
-  endAtRest?: boolean;
+  endAtRest?: EndAtRest;
 }
 
 export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolResult> {

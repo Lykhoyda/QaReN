@@ -1630,6 +1630,24 @@ export function scrollUntilDirection(
   return inside ? clearanceScroll(element, screen) : scrollTo(element).scroll;
 }
 
+// Where a drag brings a target the list has not shown yet, off screen or covered: toward `band`, by the distance
+// from the target's centre to the band's middle. Undefined when its position is unknown or its centre already
+// lies in the band, where placing it again would not uncover it.
+export function scrollUntilPlacement(
+  target: Target,
+  screen: Screen,
+  band: Rect,
+): { direction: 'up' | 'down'; distance: number } | undefined {
+  const matches = exactIdentities(screen, target, 'scroll');
+  const element = matches.length === 1 ? matches[0].element : undefined;
+  const frame = element && elementFrame(element);
+  if (!frame || !(element.offscreen || scrollTargetCovered(element, screen))) return undefined;
+  const y = frame.y + frame.height / 2;
+  if (y >= band.y && y < band.y + band.height) return undefined;
+  const below = y - (band.y + band.height / 2);
+  return { direction: below > 0 ? 'down' : 'up', distance: Math.abs(below) };
+}
+
 // Android containers that scroll only sideways cannot move a vertical scroll-until target.
 const HORIZONTAL_ONLY_SUFFIXES = ['HorizontalScrollView', 'ViewPager2', 'ViewPager'];
 // Android classes that scroll only vertically; an iOS ScrollView names no axis, so geometry decides there.
