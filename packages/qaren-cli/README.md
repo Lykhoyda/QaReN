@@ -5331,7 +5331,10 @@ withhold as well:
 seen, a field missing from the native tree, or dots an app draws itself without a
 secure field. It also cannot tell when an app swaps the typed value in the same field
 for another one of the same length, or for a shorter one before the typed value read
-back whole.
+back whole. The same goes for a value in another secure field that QaReN takes for the
+typed one: a field with the same `testID`, or, when neither has one, a field that
+replaces the typed one between two screen reads and whose label does not name another
+field. A `testID` of its own on each secure field keeps them apart.
 Nor can it see a value the app fills in when the form closes before the next screen
 read. The time between two reads depends on the computer and the device, so no delay is
 safe to rely on. If a later screen shows such a value as ordinary text, QaReN treats it
