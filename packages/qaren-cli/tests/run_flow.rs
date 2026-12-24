@@ -19887,6 +19887,59 @@ fn a_strict_generic_value_withholding_names_its_cause_and_the_next_step() {
     }
 }
 
+// A check keeps its pass when the iOS text reader did not work, so the run itself must say that a cut text could pass.
+#[test]
+fn a_run_whose_text_reader_did_not_work_says_how_many_texts_were_not_checked() {
+    let says = |which: &str, why: &str| {
+        Some(format!("{which} checked for being drawn cut off, because QaReN's text reader {why}. A text drawn cut off could have passed. Look at the step screenshots, or run the check again. If this happens on every run, reinstall QaReN."))
+    };
+    let (late, broke) = ("did not start in time", "failed or ran out of time");
+    for (drawn, notice) in [
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":1,"causes":{"reader-not-ready":1}}"#, says("No text was", late)),
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":2,"causes":{"reader-missing":2}}"#, says("No text was", late)),
+        (r#"{"whole":2,"cut":0,"unread":0,"notRun":1,"causes":{"reader-not-ready":1}}"#, says("1 of 3 texts were not", late)),
+        (r#"{"whole":0,"cut":0,"unread":2,"notRun":3,"causes":{"reader-timeout":2,"reader-unavailable":3}}"#, says("No text was", broke)),
+        (r#"{"whole":1,"cut":0,"unread":3,"notRun":1,"causes":{"reader-timeout":1,"reader-failed":1,"not-read":1,"reader-not-ready":1}}"#, says("3 of 5 texts were not", broke)),
+        (r#"{"whole":0,"cut":0,"unread":1,"notRun":0,"causes":{"budget":1}}"#, says("No text was", broke)),
+        (r#"{"whole":1,"cut":0,"unread":1,"notRun":0,"causes":{"not-read":1}}"#, None),
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":2,"causes":{"screenshot-withheld":1,"private-literal":1}}"#, None),
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":1,"causes":{"platform":1}}"#, None),
+    ] {
+        let (repo, app) = app_repo();
+        let req = request(&repo, &app, 30);
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let stdout = pass_stdout().replacen(
+            r#""recoveries":0}"#,
+            &format!(r#""recoveries":0,"drawnText":{drawn}}}"#),
+            1,
+        );
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{drawn} {:?}", receipt.failure);
+        // main.rs prints each hint's text to stderr as it is.
+        let hints: Vec<_> = receipt
+            .hints
+            .iter()
+            .filter(|hint| hint.code == "DRAWN_TEXT_NOT_CHECKED")
+            .map(|hint| hint.text.clone())
+            .collect();
+        let expected: Vec<_> = notice.iter().map(|text| format!("▸ drawn text: {text}")).collect();
+        assert_eq!(hints, expected, "{drawn}");
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        let (top, _) = report.split_once("## What was walked").unwrap();
+        assert_eq!(notice.as_ref().is_some_and(|text| top.contains(text)), notice.is_some(), "{report}");
+        assert_eq!(report.contains("checked for being drawn"), notice.is_some(), "{report}");
+        assert_eq!(mock.remaining(), 0, "{drawn}");
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
 // R4
 #[test]
 fn a_recorded_check_with_a_test_pii_input_follows_the_declared_video_policy() {

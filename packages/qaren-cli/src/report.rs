@@ -1,5 +1,5 @@
 use crate::commands::prepare::FailureCodeStr;
-use crate::core::{DrawnTextSummary, Ledger, Row};
+use crate::core::{DrawnCause, DrawnTextSummary, Ledger, Row};
 use crate::failure::{Failure, FailureCode, ScreenNow};
 use crate::interaction::{InteractionPolicy, Resolved};
 use crate::record::{VideoPublication, VideoReason, VideoStatus};
@@ -754,6 +754,9 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             }
         ));
     }
+    if let Some(notice) = drawn_text_notice(input.ledger) {
+        out.push_str(&format!("{}\n\n", prose(&notice)));
+    }
     out.push_str("## What was walked\n\n");
     for row in walked(input) {
         out.push_str(&row_line(row));
@@ -919,6 +922,52 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         out.push_str(&drawn_text_line(drawn));
     }
     out
+}
+
+// A check whose text the reader could not look at in time keeps its pass, so the run says how many a cut text could be among.
+fn drawn_text_gap(ledger: &Ledger) -> Option<String> {
+    use DrawnCause::*;
+    let drawn = ledger.drawn_text.as_ref()?;
+    let count = |causes: &[DrawnCause]| -> u64 {
+        causes
+            .iter()
+            .filter_map(|cause| drawn.causes.get(cause))
+            .sum()
+    };
+    let not_started = count(&[ReaderMissing, ReaderNotReady]);
+    let not_finished = count(&[ReaderUnavailable, ReaderTimeout, ReaderFailed, Budget]);
+    let unchecked = not_started + not_finished;
+    if unchecked == 0 {
+        return None;
+    }
+    let texts = drawn.whole + drawn.cut + drawn.unread + drawn.not_run;
+    let which = if unchecked == texts {
+        "No text was".to_string()
+    } else {
+        format!("{unchecked} of {texts} texts were not")
+    };
+    let why = if not_finished == 0 {
+        "did not start in time"
+    } else {
+        "failed or ran out of time"
+    };
+    Some(format!(
+        "{which} checked for being drawn cut off, because QaReN's text reader {why}. A text drawn cut off could have passed."
+    ))
+}
+
+fn drawn_text_notice(ledger: &Ledger) -> Option<String> {
+    Some(format!(
+        "{} Look at the step screenshots, or run the check again. If this happens on every run, reinstall QaReN.",
+        drawn_text_gap(ledger)?
+    ))
+}
+
+pub fn drawn_text_hint(ledger: &Ledger) -> Option<crate::receipt::Hint> {
+    Some(crate::receipt::Hint {
+        code: "DRAWN_TEXT_NOT_CHECKED".into(),
+        text: format!("▸ drawn text: {}", drawn_text_notice(ledger)?),
+    })
 }
 
 fn drawn_text_line(drawn: &DrawnTextSummary) -> String {
@@ -1454,8 +1503,11 @@ pub fn render_pr_description(
             .trim_end()
             .to_string(),
     };
+    let gap = drawn_text_gap(input.ledger)
+        .map(|gap| format!("{}\n\n", clean(&gap)))
+        .unwrap_or_default();
     format!(
-        "{PROOF_START}\n**QA proof** · {} · commit `{}` on {} · [QaReN comment]({comment_url})\n\n{video}\n\n{PROOF_END}\n",
+        "{PROOF_START}\n**QA proof** · {} · commit `{}` on {} · [QaReN comment]({comment_url})\n\n{gap}{video}\n\n{PROOF_END}\n",
         verdict_label(input.ledger, refusal),
         prose(&short),
         clean(input.platform)
@@ -1525,6 +1577,9 @@ pub fn render_pr_comment(
         );
     }
     out.push_str("\n\n");
+    if let Some(gap) = drawn_text_gap(input.ledger) {
+        out.push_str(&format!("{}\n\n", clean(&gap)));
+    }
     out.push_str(&format!("{}\n\n", clean(&video_policy_text(input.ledger, Some(PUBLIC_CONFIG)))));
     out.push_str(&video_lines(input, pr, &clean));
     match pr.plan_title {

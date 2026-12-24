@@ -36,6 +36,7 @@ export const DRAWN_UNREAD = [
   'screen-changed',
   'budget',
   'reader-timeout',
+  'reader-failed',
   'not-a-cut',
 ] as const;
 export type DrawnNotRun = (typeof DRAWN_NOT_RUN)[number];

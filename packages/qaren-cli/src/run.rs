@@ -2428,6 +2428,9 @@ fn run_inner(
         if let Some(hint) = report::generic_value_hint(&outcome.ledger, req.installed_app) {
             hints.push(hint);
         }
+        if let Some(hint) = report::drawn_text_hint(&outcome.ledger) {
+            hints.push(hint);
+        }
         let boundary = |core: &dyn Fn() -> Failure| {
             walk_failure(
                 outcome.failure.clone(),

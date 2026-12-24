@@ -264,18 +264,19 @@ test('text cut in one read and whole in the next keeps its pass', async () => {
   assert.equal(ledger.steps.at(-1)?.screenshot, device.shots[0], 'the check keeps its picture');
 });
 
+const withCopy = ({ nodes }: JoinArgs) => {
+  nodes.push({
+    ...nodes[12],
+    ref: '@copy',
+    index: nodes.length,
+    identifier: 'copy',
+    rect: { x: 16, y: 700, width: 160, height: 24 },
+  });
+};
+
 // R2.9 · fails on: one cut carrier speaking for another that nothing describes
 test('a second carrier without its own text block keeps the pass', async () => {
-  const edit = ({ nodes }: JoinArgs) => {
-    nodes.push({
-      ...nodes[12],
-      ref: '@copy',
-      index: nodes.length,
-      identifier: 'copy',
-      rect: { x: 16, y: 700, width: 160, height: 24 },
-    });
-  };
-  const ledger = await check(POLICY, app([{ capture: 'narrow', edit }]));
+  const ledger = await check(POLICY, app([{ capture: 'narrow', edit: withCopy }]));
   assertPassed(ledger, { drawnText: 'unread', drawnCause: 'no-text-facts' });
 });
 
@@ -436,12 +437,24 @@ test('a check waits for the reader within the walk and passes without it', async
   assert.equal(broken.waits.length, 0);
 });
 
-test('a reader that times out keeps the pass', async () => {
-  const device = app([{ capture: 'narrow' }], { read: async () => 'timeout' });
-  assertPassed(await check(POLICY, device), {
-    drawnText: 'unread',
-    drawnCause: 'reader-timeout',
+for (const [read, cause] of [
+  ['timeout', 'reader-timeout'],
+  ['failed', 'reader-failed'],
+] as const)
+  test(`a read that ends as ${read} keeps the pass and is counted as ${cause}`, async () => {
+    const device = app([{ capture: 'narrow' }], { read: async () => read });
+    const ledger = await check(POLICY, device);
+    assertPassed(ledger, { drawnText: 'unread', drawnCause: cause });
+    assert.deepEqual(ledger.drawnText?.causes, { [cause]: 1 });
   });
+
+// fails on: a reader failure hidden behind another element's cause, so the run does not say the text was not checked
+test('a failed confirming read is the cause, whatever another element with the text says', async () => {
+  const device: App = app([{ capture: 'narrow', edit: withCopy }], {
+    read: async (crop) => (device.captures.length > 1 ? 'failed' : recordedRead(crop)),
+  });
+  const ledger = await check(POLICY, device);
+  assertPassed(ledger, { drawnText: 'unread', drawnCause: 'reader-failed' });
 });
 
 // G2.8 · fails on: a read of pixels privacy would mask as text

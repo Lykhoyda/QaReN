@@ -415,6 +415,180 @@ test(
   },
 );
 
+// The start-up check asks codesign two questions about the running helper. One late or lost answer must not leave the
+// reader off for the run: every check then keeps its pass, also on a text drawn cut off.
+for (const question of ['--verify', '--display'])
+  test(
+    `the reader starts when codesign answers ${question} late`,
+    { skip: skipWithoutDarwin },
+    async (t) => {
+      onSignatureQuestion(t, (start, [asked, ...rest]) =>
+        asked === question
+          ? start('/bin/sh', ['-c', 'sleep 1; exec /usr/bin/codesign "$@"', 'sh', asked, ...rest])
+          : start('/usr/bin/codesign', [asked, ...rest]),
+      );
+      await assertStarts([/^drawn-text reader ready in \d+ ms$/]);
+    },
+  );
+
+test(
+  'the reader starts when this process is busy while codesign answers',
+  { skip: skipWithoutDarwin },
+  async (t) => {
+    onSignatureQuestion(t, (start, args) => {
+      const child = start('/usr/bin/codesign', args);
+      if (args[0] === '--display')
+        setImmediate(() => {
+          const until = performance.now() + 1_000;
+          while (performance.now() < until);
+        });
+      return child;
+    });
+    await assertStarts([/^drawn-text reader ready in \d+ ms$/]);
+  },
+);
+
+test(
+  'the reader starts again when codesign dies before it answers',
+  { skip: skipWithoutDarwin },
+  async (t) => {
+    let questions = 0;
+    onSignatureQuestion(t, (start, args) =>
+      ++questions === 1 ? start('/bin/sh', ['-c', 'kill -9 $$']) : start('/usr/bin/codesign', args),
+    );
+    await assertStarts([
+      /^drawn-text reader failed: signature check unanswered$/,
+      /^drawn-text reader ready in \d+ ms on start 2$/,
+    ]);
+  },
+);
+
+test(
+  'a reader that never starts is given up after three starts',
+  { skip: skipWithoutDarwin },
+  async () => {
+    const left: number[] = [];
+    let time = 0;
+    const log: string[] = [];
+    const reader = createTextReader({
+      path,
+      now: () => time,
+      log: (line) => log.push(line),
+      run: async ({ timeout }) => {
+        left.push(timeout);
+        time += 10_000.5;
+        return { status: 'failed', step: 'signature check unanswered' };
+      },
+    });
+    await usingReader(reader, async () => {
+      assert.equal(reader.state(), 'warming');
+      assert.equal(await reader.ready(60_000), false);
+      assert.equal(reader.state(), 'not-ready');
+      assert.deepEqual(left, [120_000, 109_999, 99_999]);
+      assert.deepEqual(
+        log,
+        Array.from({ length: 3 }, () => 'drawn-text reader failed: signature check unanswered'),
+      );
+      assert.equal(await reader.read(crop), 'failed');
+      assert.equal(left.length, 3);
+    });
+  },
+);
+
+test(
+  'the reader is not started again once its start-up time is used up',
+  { skip: skipWithoutDarwin },
+  async () => {
+    let time = 0;
+    let launches = 0;
+    const reader = createTextReader({
+      path,
+      now: () => time,
+      run: async ({ timeout }) => {
+        launches++;
+        time += timeout;
+        return { status: 'timeout' };
+      },
+    });
+    await usingReader(reader, async () => {
+      assert.equal(await reader.ready(60_000), false);
+      assert.equal(reader.state(), 'not-ready');
+      assert.equal(launches, 1);
+    });
+  },
+);
+
+test('a stopped reader is not started again', { skip: skipWithoutDarwin }, async () => {
+  let launches = 0;
+  const reader = createTextReader({
+    path,
+    run: async () => {
+      launches++;
+      setImmediate(() => reader.stop());
+      return { status: 'failed' };
+    },
+  });
+  await usingReader(reader, async () => {
+    assert.equal(await reader.ready(60_000), false);
+    // Longer than the pause before the next start.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(launches, 1);
+    assert.equal(reader.state(), 'unavailable');
+  });
+});
+
+test(
+  'a program with another identity gets no pixels and no second start',
+  { skip: skipWithoutDarwin },
+  async (t) => {
+    const started = observeProcesses(t);
+    const log: string[] = [];
+    const reader = createTextReader({
+      path,
+      run: createRunHelper(['0000000000000000000000000000000000000000']),
+      log: (line) => log.push(line),
+    });
+    await usingReader(reader, async () => {
+      assert.equal(await reader.ready(60_000), false);
+      assert.equal(reader.state(), 'not-ready');
+      await assertNoBytes(started);
+      assert.deepEqual(log, ['drawn-text reader failed: another program']);
+    });
+  },
+);
+
+async function assertStarts(expected: RegExp[]) {
+  const log: string[] = [];
+  const reader = createTextReader({ path, log: (line) => log.push(line) });
+  await usingReader(reader, async () => {
+    assert.equal(await reader.ready(60_000), true, log.join('\n'));
+    assert.equal(log.length, expected.length, log.join('\n'));
+    for (const [index, line] of log.entries()) assert.match(line, expected[index]);
+  });
+}
+
+type Start = (file: string, args: string[]) => ChildProcess;
+
+function onSignatureQuestion(
+  t: TestContext,
+  answer: (start: Start, args: string[]) => ChildProcess,
+) {
+  const original = childProcess.execFile;
+  const spy = t.mock.method(childProcess, 'execFile', (...args: unknown[]) => {
+    const [file, question, ...rest] = args;
+    if (file !== '/usr/bin/codesign') return Reflect.apply(original, undefined, args);
+    return answer(
+      (program, programArgs) => Reflect.apply(original, undefined, [program, programArgs, ...rest]),
+      question as string[],
+    );
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
 function observeProcesses(t: TestContext, onStart: (file: unknown) => void = () => {}) {
   const original = childProcess.execFile;
   const started: { file: unknown; child: ChildProcess; closed: Promise<unknown> }[] = [];
