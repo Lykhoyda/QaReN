@@ -7,9 +7,11 @@ import { test } from 'node:test';
 import { readBlock, serializeBlock, type StoredBlock } from '../../../dist/qa/blocks.js';
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
+import { literalEvidence } from '../../../dist/qa/evidence.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { INPUT_SCREEN_TEXT_WITHHELD, ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { literalCarriers } from '../../../dist/qa/rendered-text.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
@@ -128,8 +130,8 @@ const inserted = (rows: Row[], at: number, added: Row[]): Row[] => {
   return [...kept.slice(0, at), ...added, ...kept.slice(at)];
 };
 
-function android(keyboardVisible = true): Screen {
-  const recorded = FORM.nodes.filter(({ type }) => keyboardVisible || type !== 'Keyboard');
+function android(keyboardVisible = true, form = FORM.nodes): Screen {
+  const recorded = form.filter(({ type }) => keyboardVisible || type !== 'Keyboard');
   const nodes = recorded.map(
     ({ presence: _, rect, ...node }): NativeNode => ({
       ...node,
@@ -269,11 +271,204 @@ test('iOS does not advise waiting on the field when that field is what the keybo
   namesTheKeyboard(await walked('1. Wait for "New note" to appear', shown), 'text', true);
 });
 
+const inTheStrip = (rows: Row[]) => moved(rows, 25, 'profile-note-0', 'Ready for the demo');
+
 test('iOS names the keyboard over a note in the strip it draws above the frame iOS reports', async () => {
-  // The keyboard is drawn from y 566 and reported from 583; the note's centre comes to 574.
-  const shown = profileWith((rows) => moved(rows, 25, 'profile-note-0', 'Ready for the demo'));
+  // The keyboard is drawn from y 566 and reported from 583; the note's centre comes to 573.5.
+  const shown = profileWith(inTheStrip);
+  namesTheKeyboard(await walked('✓ "Ready for the demo"', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "Ready for the demo" to appear', shown), 'text');
   namesTheKeyboard(await walked('1. Wait for "profile-note-0" to appear', shown), 'element');
+});
+
+test('iOS fails a check for a label in that strip that iOS merged from the views inside', async () => {
+  // Such a row carries the words itself and lists no text inside.
+  const shown = profileWith((rows) =>
+    inTheStrip(rows).map(([parent, type, testID, label, ...row]): Row => {
+      const merged = testID === 'profile-note-0' ? 'Ready for the demo' : label;
+      const inside = type === 'StaticText' && label === 'Ready for the demo';
+      return [parent, type, testID, inside ? null : merged, ...row];
+    }),
+  );
+  const { outcome, seen } = await walked('✓ "Ready for the demo"', shown);
+  assert.equal(outcome, 'fail', seen);
+});
+
+test('iOS names the keyboard over a note in that strip on the replay of a saved check', async () => {
+  const [clear, shown] = [closedWith(inTheStrip), profileWith(inTheStrip)];
+  namesTheKeyboard(await replayed('✓ "Ready for the demo"', clear, shown), 'text');
+});
+
+test('iOS passes a check only for a note centred above the drawn keyboard', async () => {
+  // The recorded centre is y 548.5.
+  for (const [down, outcome] of [
+    [16, 'pass'],
+    [18, 'fail'],
+    [33, 'fail'],
+    [35, 'fail'],
+  ] as const) {
+    const shown = profileWith((rows) => moved(rows, down, 'profile-note-0', 'Ready for the demo'));
+    const result = await walked('✓ "Ready for the demo"', shown);
+    assert.equal(result.outcome, outcome, `moved ${down}: ${result.seen}`);
+  }
+});
+
+test('iOS passes a check for a note in that strip once the keyboard is gone or the text also shows above it', async () => {
+  const line = '✓ "Ready for the demo"';
+  const gone = await walked(line, closedWith(inTheStrip));
+  assert.equal(gone.outcome, 'pass', gone.seen);
+  const twice = profileWith((rows) =>
+    inTheStrip(rows).map(
+      ([parent, type, testID, label, ...row]): Row => [
+        parent,
+        type,
+        testID,
+        testID === 'profile-email' ? 'Ready for the demo' : label,
+        ...row,
+      ],
+    ),
+  );
+  const elsewhere = await walked(line, twice);
+  assert.equal(elsewhere.outcome, 'pass', elsewhere.seen);
+  // A check of text cut short on screen reads its drawn words, so only from the copy the user can see.
+  assert.deepEqual(
+    literalCarriers(twice.wait, 'Ready for the demo').map((e) => e.testID),
+    ['profile-email'],
+  );
+});
+
+// An app's own bar docked on the keyboard, as iOS 27.2 lists an InputAccessoryView 44 pt high: in the dock's window,
+// around the layer `inputView`, which stays where the keyboard starts. The keyboard's container grows up to hold it.
+const withBar = (rows: Row[]): Row[] => {
+  const dock = rows.findIndex(([, , testID]) => testID === 'inputView');
+  const grown = rows.map(([parent, type, testID, label, [x, y, width, height], hittable]): Row => {
+    const holdsKeyboard = y === 566 && height === 308 && testID !== 'inputView';
+    return [
+      parent,
+      type,
+      testID,
+      label,
+      holdsKeyboard ? [x, 522, width, 352] : [x, y, width, height],
+      hittable,
+    ];
+  });
+  return inserted(grown, dock, [
+    [rows[dock][0], 'Other', null, 'Done', [0, 522, 402, 44], true],
+    [dock, 'StaticText', null, 'Done', [184, 535, 34, 17], true],
+  ]);
+};
+
+test("iOS passes a check for the text on an app's bar docked on the keyboard", async () => {
+  const { outcome, seen } = await walked('✓ "Done"', profileWith(withBar));
+  assert.equal(outcome, 'pass', seen);
+});
+
+test('iOS names the keyboard over a note in that strip under such a bar', async () => {
+  const shown = profileWith((rows) => withBar(inTheStrip(rows)));
+  namesTheKeyboard(await walked('✓ "Ready for the demo"', shown), 'text');
+});
+
+test('iOS still passes a check for a word the keyboard itself shows in that strip', async () => {
+  // Inside the keyboard's container, and beside it in the keyboard's own window.
+  const withWord = (host: (rows: Row[]) => number) =>
+    profileWith((rows) => {
+      const at = host(rows);
+      return inserted(rows, at + 1, [
+        [at, 'StaticText', null, 'Tomorrow', [160, 566, 80, 17], true],
+      ]);
+    });
+  const container = withWord((rows) =>
+    rows.findIndex(([, , , label, [, y]]) => label === 'Emoji' && y === 566),
+  );
+  const { outcome, seen } = await walked('✓ "Tomorrow"', container);
+  assert.equal(outcome, 'pass', seen);
+  const window = withWord((rows) =>
+    rows.findIndex(([, type, , label]) => type === 'Window' && label === 'Emoji'),
+  );
+  for (const { full } of [container, window])
+    assert.equal(literalEvidence(full, 'Tomorrow', 'equals').verdict, 'pass');
+});
+
+// Three keyboards on an iPhone SE (3rd generation) simulator, iOS 27.2, in the short reading a step polls, without the
+// character keys. The screen puts words at set heights around the keyboard's edge. On this phone the views around the
+// Keyboard element start where the frame iOS reports does; only `inputView` starts where the keyboard is drawn.
+const SE: Record<'letters' | 'password' | 'bar', Row[]> = JSON.parse(
+  readFileSync(new URL('../../fixtures/keyboard-cover/iphone-se.json', import.meta.url), 'utf8'),
+);
+const onSE = (rows: Row[]) => ({ wait: ios('wait', rows), full: ios('full', rows) });
+
+test('iOS names the keyboard over words in that strip on an iPhone with a Home button', async () => {
+  // Drawn from y 434, reported from 451. Bravo is centred at 432, Charlie at 435 and Golf at 450.
+  const shown = onSE(SE.letters);
+  for (const word of ['Alpha', 'Bravo']) {
+    const { outcome, seen } = await walked(`✓ "${word}"`, shown);
+    assert.equal(outcome, 'pass', `${word}: ${seen}`);
+  }
+  for (const word of ['Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Juliet'])
+    namesTheKeyboard(await walked(`✓ "${word}"`, shown), 'text');
+  namesTheKeyboard(await walked('1. Wait for "Echo" to appear', shown), 'text');
+  const gone = await walked('✓ "Alpha"\n✓ "Echo" is not on screen', shown);
+  assert.equal(gone.outcome, 'fail');
+  assert.match(gone.seen, /was not proven: a node carrying it is still mounted but not shown/);
+});
+
+test("iOS passes a check for an app's docked bar and for iOS's own bar on that phone", async () => {
+  const bar = await walked('✓ "Bar finish"', onSE(SE.bar));
+  assert.equal(bar.outcome, 'pass', bar.seen);
+  // The Passwords bar, y 407 to 451, is part of the drawn keyboard and hides the app's words behind it.
+  const shown = onSE(SE.password);
+  for (const word of ['Passwords', 'Above words']) {
+    const { outcome, seen } = await walked(`✓ "${word}"`, shown);
+    assert.equal(outcome, 'pass', `${word}: ${seen}`);
+  }
+  for (const word of ['Strip words', 'Deep words'])
+    namesTheKeyboard(await walked(`✓ "${word}"`, shown), 'text');
+});
+
+test("iOS does not take an app's own view named inputView for the keyboard", async () => {
+  // The app's view, from `top` down to the bottom of the screen, beside iOS's own layer or without it.
+  const withView = (rows: Row[], top: number, layer: boolean): Row[] => {
+    const [, , , , [, , width, height]] = rows[0];
+    const kept = rows.map(([parent, type, testID, ...row]): Row => {
+      return [parent, type, testID === 'inputView' && !layer ? null : testID, ...row];
+    });
+    const view: Row = [0, 'Other', 'inputView', null, [0, top, width, height - top], true];
+    return inserted(kept, 1, [view]);
+  };
+  const passes = async (word: string, rows: Row[]) => {
+    const { outcome, seen } = await walked(`✓ "${word}"`, onSE(rows));
+    assert.equal(outcome, 'pass', `${word}: ${seen}`);
+  };
+  await passes('Alpha', withView(SE.letters, 0, true));
+  await passes('Alpha', withView(SE.letters, 0, false));
+  await passes('Alpha', withView(SE.letters, 100, true));
+  await passes('Bar finish', withView(SE.bar, 100, true));
+  await passes('Done', withView(withBar(PROFILE.wait), 100, true));
+  await passes('Ready for the demo', withView(PROFILE.wait, 100, false));
+  for (const top of [0, 100])
+    namesTheKeyboard(await walked('✓ "Echo"', onSE(withView(SE.letters, top, true))), 'text');
+});
+
+test('iOS finds no such strip over a keyboard narrower than the screen unless the views around it show one', async () => {
+  // Not a recording: the same keyboard, 20 points narrower, as one that floats would be.
+  const narrow = SE.letters.map(
+    ([parent, type, testID, label, [x, y, width, height], hit]): Row => {
+      const own = type === 'Keyboard' || (type === 'Other' && label === 'Padding-Left');
+      return [parent, type, testID, label, [x, y, own ? width - 20 : width, height], hit];
+    },
+  );
+  const { outcome, seen } = await walked('✓ "Echo"', onSE(narrow));
+  assert.equal(outcome, 'pass', seen);
+});
+
+test('iOS does not take a note in that strip as shown or as gone in an absence check', async () => {
+  const line = '✓ "1 note"\n✓ "Ready for the demo" is not on screen';
+  const above = await walked(line, profile);
+  assert.equal(above.outcome, 'fail');
+  assert.match(above.seen, /is still on screen/);
+  const hidden = await walked(line, profileWith(inTheStrip));
+  assert.equal(hidden.outcome, 'fail');
+  assert.match(hidden.seen, /was not proven: a node carrying it is still mounted but not shown/);
 });
 
 test("iOS keeps another reason when the app's own bar covers a note just above the drawn keyboard", async () => {
@@ -658,6 +853,20 @@ test('Android names the keyboard over a field a Wait names by its testID, also f
   namesTheKeyboard(await walked(FIELD, form, { platform: 'android' }), 'element', true);
   const clear = { wait: android(false), full: android(false) };
   namesTheKeyboard(await replayed(FIELD, clear, form, { platform: 'android' }), 'element', true);
+});
+
+test("Android does not take an app's own view named inputView for the keyboard", async () => {
+  // The recorded form spans y 283 to 2400 and the keyboard starts at 1517. The recording leaves out the words, so the
+  // text above the first field, at y 769, gets some here.
+  const named = FORM.nodes.map((node) => {
+    if (node.identifier === 'qa-keyboard-form') return { ...node, identifier: 'inputView' };
+    return node.index === 34 ? { ...node, label: 'Full name' } : node;
+  });
+  const shown = { wait: android(true, named), full: android(true, named) };
+  for (const line of ['✓ "Full name"', '1. Wait for "Full name" to appear']) {
+    const { outcome, seen } = await walked(line, shown, { platform: 'android' });
+    assert.equal(outcome, 'pass', `${line}: ${seen}`);
+  }
 });
 
 test('Android names the keyboard when the configured login block could not be loaded', async () => {

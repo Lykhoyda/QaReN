@@ -4532,7 +4532,7 @@ admitted observation shows the target in one place and the on-screen keyboard is
 the sole reason it did not count, on Android and iOS. The target is the quoted
 text or, for a Wait, the quoted testID or the one a saved block stored for it. A
 control and the one text it shows count as one place, as do the bare views iOS
-gives the same label. For a Wait the keyboard includes the strip iOS draws above
+gives the same label. The keyboard includes the strip iOS draws above
 the frame XCUI reports. The failure adds “the on-screen keyboard covers this
 text”, or “this element” when only a testID names the target. It does so also
 when screen text is withheld, when a later line's target is on the same screen,
@@ -4582,9 +4582,35 @@ Literal checks, quoted waits and scroll-until text do not count text or merged
 labels whose centre lies under a captured keyboard unless the keyboard is
 proven hidden. A docked full-width keyboard covers from its frame's top to the
 screen bottom, because its chrome paints below the frame XCUI reports. A Wait by
-testID and an `Expect field` line count an element centred there as covered too. The
-keyboard's own keys and the chrome in its window stay visible. Literal checks
-do not treat other overlays as occlusion evidence. Quoted waits additionally
+testID and an `Expect field` line count an element centred there as covered too.
+On an iPhone the keyboard is also drawn over a strip above that frame, about 17 pt
+high, and text centred in it does not count either. That strip starts at the
+layer iOS names `inputView`. It takes in the Passwords bar when iOS shows one
+above the keys; a literal check still passes on the words of that bar. An app's
+own bar docked on the keyboard lies above the strip and hides no text from a
+literal check. The keyboard's own keys and the chrome in its window stay visible.
+
+QaReN finds no strip in a capture without that layer. It also finds none over a
+keyboard narrower than the app when the views around that keyboard start no
+higher than the reported frame. Then only the reported frame hides text, and a
+literal check can still pass on words the keyboard hides just above it. A
+floating or split keyboard hides only text within its own frame, and in the strip
+above it when QaReN finds one.
+
+On an iPad (A16, iPadOS 27.2) with an app made for iPhone only, QaReN finds no
+strip: iOS lists `inputView` only as wide as the app's window, and the keyboard is
+wider. A literal check can then pass on words hidden in the 55 pt above the
+reported frame. An app made for iPad has not been tried, and neither has a
+floating or split keyboard.
+
+This centre rule also covers a row that iOS reads as one text, such as a tall
+pressable row with a title and a detail line. When the middle of the row is
+behind the keyboard or the strip, the whole row counts as hidden. A check for its
+title then fails, even if the title still shows above the keyboard. Check the
+title before the step that opens the keyboard, or close the keyboard first with a
+control in the app.
+
+Literal checks do not treat other overlays as occlusion evidence. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict
@@ -4613,9 +4639,10 @@ passes, when that view spans the app's whole area above the keyboard, or when it
 holds the element whole and iOS lists it before the element. iOS lists the
 see-through views React Native apps lay over every screen, and the card around
 an element, the same way, and neither reading tells whether a view is opaque.
-iOS draws the keyboard from up to about 17 pt above the frame XCUI reports; an
-element centred in that strip stays covered, and so does every element in the
-margin when the capture does not show the strip. Tap, Fill and scroll-until keep
+On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
+reports, or about 44 pt when it shows the Passwords bar; an element centred in
+that strip stays covered, and so does every element in the margin when the
+capture does not show the strip. Tap, Fill and scroll-until keep
 the whole margin. An uncovered occurrence still satisfies the wait, and missing
 geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
