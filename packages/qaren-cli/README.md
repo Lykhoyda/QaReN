@@ -3672,11 +3672,11 @@ band; inside a caller band they span its clear interior, except
 a keyboard-bound edge, which the band clears by 48 pt so the drag never starts on
 the keyboard. A scroll-until drag of that full length glides on after the finger
 lifts, so a list shorter than the whole travel can pass over its target. On iOS,
-while the target is unseen but the capture gives its position, outside the band or
-48 pt or more from its middle, a vertical scroll-until drag is sized to bring its centre
-there and ends at rest when it covers that distance. Once a scroll-until step's
-drag has had to turn back, its later sized drags end at rest even when the band
-cuts them short. An explicit band shorter than 50 px or narrower
+while the capture gives the target's position and its centre is outside the band,
+off screen or covered, a vertical scroll-until drag goes toward the band, is sized to
+bring that centre to its middle and ends at rest when it covers that distance. Once a
+scroll-until step's drag has had to turn back, its later sized drags end at rest even
+when the band cuts them short. An explicit band shorter than 50 px or narrower
 than 2 px refuses `SCROLL_BAND_TOO_SMALL` before anything is sent. A vertical drag
 inside an explicit band also refuses if its rounded endpoints leave less than
 48 px of travel, including when fractional band coordinates pass the size check,

@@ -4,7 +4,6 @@ import {
   computeScrollFromDirection,
   androidVerticalInsets,
   HORIZONTAL_EDGE_INSET,
-  MIN_DRAG_TRAVEL,
   MIN_SCROLL_BAND_HEIGHT,
 } from '../domain/scroll-gesture.js';
 import { pointInside } from '../domain/stroke-path.js';
@@ -1631,22 +1630,22 @@ export function scrollUntilDirection(
   return inside ? clearanceScroll(element, screen) : scrollTo(element).scroll;
 }
 
-// How far a drag in `direction` must move an unseen target of known position to bring its centre to the
-// middle of `band`. Undefined when the position is unknown, or when the target already lies in the band
-// less than the shortest drag from that middle: placing it there again would not uncover it.
-export function scrollUntilDistance(
+// Where a drag brings a target the list has not shown yet, off screen or covered: toward `band`, by the distance
+// from the target's centre to the band's middle. Undefined when its position is unknown or its centre already
+// lies in the band, where placing it again would not uncover it.
+export function scrollUntilPlacement(
   target: Target,
   screen: Screen,
-  direction: 'up' | 'down',
   band: Rect,
-): number | undefined {
+): { direction: 'up' | 'down'; distance: number } | undefined {
   const matches = exactIdentities(screen, target, 'scroll');
   const element = matches.length === 1 ? matches[0].element : undefined;
-  const frame = element?.offscreen ? elementFrame(element) : undefined;
-  if (!frame) return undefined;
-  const below = frame.y + frame.height / 2 - (band.y + band.height / 2);
-  const distance = direction === 'down' ? below : -below;
-  return distance >= Math.min(MIN_DRAG_TRAVEL, band.height / 2) ? distance : undefined;
+  const frame = element && elementFrame(element);
+  if (!frame || !(element.offscreen || scrollTargetCovered(element, screen))) return undefined;
+  const y = frame.y + frame.height / 2;
+  if (y >= band.y && y < band.y + band.height) return undefined;
+  const below = y - (band.y + band.height / 2);
+  return { direction: below > 0 ? 'down' : 'up', distance: Math.abs(below) };
 }
 
 // Android containers that scroll only sideways cannot move a vertical scroll-until target.

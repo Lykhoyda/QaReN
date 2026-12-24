@@ -21,8 +21,6 @@ const GLIDES = { 570: 134, 470: 145, 270: 150, 220: 186, 170: 196, 140: 211 } as
 type Height = keyof typeof GLIDES;
 // A held drag moved the content this much less than the finger moved.
 const HELD_LOSS = 10;
-// Home's floating add button, which cuts the drag band 53 pt above the list's end.
-const ADD_BUTTON = { x: 340, y: 742, width: 42, height: 42 };
 // Test App Home rows and their centres in the list's content, as captured on that device.
 const ROWS = {
   'home-feature-0': 988.7,
@@ -31,8 +29,52 @@ const ROWS = {
 } as const;
 const ROW_HEIGHT = 38;
 
-function home(listHeight: number, offset: number): Screen {
-  const top = LIST_BOTTOM - listHeight;
+const LISTED = 3 + Object.keys(ROWS).length;
+type Bounds = { top: number; bottom: number };
+type Layout = { list: Bounds; cover: NativeNode };
+
+// Home, whose floating add button cuts the drag band 53 pt above the list's end.
+const homeLayout = (listHeight: number): Layout => ({
+  list: { top: LIST_BOTTOM - listHeight, bottom: LIST_BOTTOM },
+  cover: {
+    ref: '@add',
+    index: LISTED,
+    parentIndex: 1,
+    type: 'Button',
+    identifier: 'quick-add-fab',
+    label: 'Quick add',
+    hittable: true,
+    rect: { x: 340, y: 742, width: 42, height: 42 },
+  },
+});
+
+// A list that runs on behind an open keyboard, whose drag margin of 48 pt leaves 270 pt free.
+const UNDER_KEYBOARD: Layout = {
+  list: { top: 220, bottom: WINDOW.height },
+  cover: {
+    ref: '@keyboard',
+    index: LISTED,
+    parentIndex: 0,
+    type: 'Keyboard',
+    rect: { x: 0, y: 538, width: 402, height: 336 },
+  },
+};
+// The same free 270 pt under a bar drawn over the list's top.
+const UNDER_TOP_BAR: Layout = {
+  list: { top: 401, bottom: LIST_BOTTOM },
+  cover: {
+    ref: '@bar',
+    index: LISTED,
+    parentIndex: 1,
+    type: 'Button',
+    identifier: 'top-bar',
+    label: 'Filters',
+    hittable: true,
+    rect: { x: 0, y: 401, width: 402, height: 120 },
+  },
+};
+
+function home({ list: { top, bottom }, cover }: Layout, offset: number): Screen {
   const nodes: NativeNode[] = [
     { ref: '@app', index: 0, type: 'Application', rect: WINDOW },
     { ref: '@win', index: 1, parentIndex: 0, type: 'Window', rect: WINDOW },
@@ -42,7 +84,7 @@ function home(listHeight: number, offset: number): Screen {
       parentIndex: 1,
       type: 'ScrollView',
       identifier: 'home-welcome',
-      rect: { x: 0, y: top, width: WINDOW.width, height: listHeight },
+      rect: { x: 0, y: top, width: WINDOW.width, height: bottom - top },
     },
     ...Object.entries(ROWS).map(([id, centre], i): NativeNode => {
       const y = top + centre - offset;
@@ -53,26 +95,25 @@ function home(listHeight: number, offset: number): Screen {
         type: 'Button',
         identifier: id,
         label: id,
-        hittable: y >= top && y < LIST_BOTTOM,
+        hittable: y >= top && y < bottom,
         rect: { x: 14, y: y - ROW_HEIGHT / 2, width: 374, height: ROW_HEIGHT },
       };
     }),
-    {
-      ref: '@add',
-      index: 3 + Object.keys(ROWS).length,
-      parentIndex: 1,
-      type: 'Button',
-      identifier: 'quick-add-fab',
-      label: 'Quick add',
-      hittable: true,
-      rect: ADD_BUTTON,
-    },
+    cover,
   ];
-  return join(nodes, [], 'app', { native: 'complete', react: 'complete' });
+  return {
+    ...join(nodes, [], 'app', { native: 'complete', react: 'complete' }),
+    keyboardVisible: cover.type === 'Keyboard',
+  };
 }
 
 // The list answers with the drag the real gesture builder draws, and glides on unless the drag is held.
-function homeWalker(listHeight: Height, start = 0, platform: 'ios' | 'android' = 'ios') {
+function homeWalker(
+  listHeight: Height,
+  start = 0,
+  platform: 'ios' | 'android' = 'ios',
+  layout = homeLayout(listHeight),
+) {
   let offset = start;
   const f = walker(
     [],
@@ -80,10 +121,14 @@ function homeWalker(listHeight: Height, start = 0, platform: 'ios' | 'android' =
   );
   f.deps.platform = platform;
   const drags: { direction: string; distance?: number; held: boolean }[] = [];
-  f.deps.captureScreen = async () => home(listHeight, offset);
+  f.deps.captureScreen = async () => home(layout, offset);
   f.deps.scroll = async (direction, _context, distance, within, endAtRest) => {
     assert.ok(within && (direction === 'down' || direction === 'up'));
-    const band = trimScrollBand(within, WINDOW, null);
+    const band = trimScrollBand(
+      within,
+      WINDOW,
+      layout === UNDER_KEYBOARD ? layout.cover.rect!.y : null,
+    );
     const coords = computeScrollFromDirection(direction, 0.6, band, distance);
     assert.ok(coords);
     const held = placingDragEndHold(direction, coords, distance, endAtRest) !== undefined;
@@ -112,6 +157,22 @@ for (const height of [570, 470, 270, 220, 170, 140] as const)
         assert.equal(result.verdict, 'PASS', `${direction}, ${away}: ${JSON.stringify(w.drags)}`);
       }
   });
+
+// iOS does not mark a row covered inside its list as off screen, so its position must count there too.
+for (const [name, layout] of [
+  ['the open keyboard', UNDER_KEYBOARD],
+  ['a bar over the top of the list', UNDER_TOP_BAR],
+] as const)
+  for (const direction of ['down', 'up'] as const)
+    test(`Scroll ${direction} until reaches a row that comes to rest under ${name}`, async () => {
+      // The row's first place on screen, from above the list to below it.
+      for (let y = -600; y <= 1200; y += 10) {
+        const start = ROWS['qa-open-press-guard'] + layout.list.top - y;
+        const w = homeWalker(270, start, 'ios', layout);
+        const result = await scrollUntil(w, `Scroll ${direction} until "qa-open-press-guard"`);
+        assert.equal(result.verdict, 'PASS', `from ${y}: ${JSON.stringify(w.drags)}`);
+      }
+    });
 
 test('an unlisted target still gets six full gliding drags and the same failure', async () => {
   const w = homeWalker(270);
