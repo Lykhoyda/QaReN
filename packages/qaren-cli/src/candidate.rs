@@ -856,8 +856,8 @@ pub fn resolve(
     resolve_for_app(runner, scenario, scenario_dir, None)
 }
 
-// `app_root` is the folder QaReN saves blocks and plans in when a config below the project root is selected; what lies
-// there must be left out of this reading and of every later comparison alike.
+// `app_root` is the selected app's folder when its config lies below the project root. Only the blocks, plans, playbooks
+// and QA profile in its `.qaren` are left out, of this reading and of every later comparison alike; its source counts.
 pub fn resolve_for_app(
     runner: &mut dyn Runner,
     scenario: &Scenario,
