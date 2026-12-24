@@ -210,8 +210,8 @@ impl MockEnding<'_> {
         let on = |act: &str| self.acts.iter().flatten().any(|done| *done == act);
         let (ios, android) = (!self.android, self.android);
         let (draw, twice, hide) = (on("draw"), on("press-double"), on("keyboard-hide"));
-        // iOS reads a press back, and a drawing reads every stroke's outcome.
-        let pressed = ios && (on("press") || twice);
+        // iOS reads a press back, also the one that closes a pop-up; a drawing reads every stroke's outcome.
+        let pressed = ios && (on("press") || twice || on("dismissal"));
         let read_back = draw || pressed;
         let reached = match code {
             "BUNDLE_TARGET_NOT_FOUND"
@@ -277,7 +277,8 @@ impl MockEnding<'_> {
             "ACTION_CONTEXT_CHANGED" => read_back || (android && (opening || hide)),
             "SYSTEM_DIALOG_INTERRUPTED" => read_back || (android && opening),
             "PRESS_NOT_REGISTERED" => pressed,
-            "SCROLL_NAVIGATED" => on("scroll"),
+            // A wait scrolls once, to a target only React sees; just iOS reads where that is.
+            "SCROLL_NAVIGATED" => on("scroll") || (ios && on("wait")),
             "BLOCK_START_MISSING" => on("wait"),
             "KEYBOARD_HIDE_UNAVAILABLE" | "KEYBOARD_RUNNER_PAIR_REQUIRED" => {
                 android && (opening || hide)

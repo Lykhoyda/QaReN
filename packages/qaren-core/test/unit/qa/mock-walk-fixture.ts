@@ -55,6 +55,8 @@ export interface Script {
   veto?: true;
   // walkApp: what became of the debugger connection at the nth screen read.
   connection?: Record<number, 'lost' | 'reconnected'>;
+  // walkApp: what React says of the first screen, where that is more than the platform reports.
+  react?: Record<string, unknown>;
   // What the device answers to an action instead of having carried it out, by the action's name. One
   // it answers with mutation none never reached the app.
   replies?: Record<string, Partial<ActResult>>;
@@ -453,6 +455,7 @@ async function walkApp(
             verdict: { state: 'ok', path: 'interactive', complete: true },
             hostEvidence: { hosts: [], complete: true },
             interactive: [],
+            ...(count.send ? {} : script.react),
           };
         },
       });

@@ -655,6 +655,8 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         "home": inside("Home", area(0, 900, 400, 44)) });
     let row = json!({ "a": { "type": "ScrollView", "rect": area(0, 300, 400, 60) },
         "b": inside("Tea", area(20, 308, 160, 44)), "c": inside("Milk", area(200, 308, 160, 44)) });
+    let mut offer = row.clone();
+    offer["b"]["label"] = "Not now".into();
     let mut alert = json!({ "a": { "type": "Window", "rect": area(0, 0, 400, 800) },
         "b": inside("Saved", area(40, 324, 320, 152)), "c": inside("All done", area(70, 360, 260, 18)),
         "d": inside("OK", area(56, 412, 288, 48)), "e": { "type": "Window", "rect": area(0, 0, 400, 800) } });
@@ -664,6 +666,18 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         alert[part]["parentIndex"] = 2.into();
         alert[part]["depth"] = 3.into();
     }
+    // Only React knows of Home, below the end of the list that holds it.
+    let form = json!({ "a": alert["a"],
+        "form": { "type": "ScrollView", "parentIndex": 1, "depth": 2, "rect": area(0, 0, 400, 800) } });
+    let hosts = ["form", "home"]
+        .map(|id| json!({ "testID": id, "role": null, "roleSource": "none", "capabilities": {} }));
+    let below = json!({ "interactive": [{ "role": "button", "testID": "home" }], "hostEvidence": { "complete": true,
+        "hosts": hosts,
+        "typography": { "version": 1, "complete": true, "durationMs": 5, "coordinateSpace": "window-points", "nodes": [
+            { "hostIndex": 0, "parentHostIndex": null, "rootIndex": 0, "hostType": "RCTScrollView",
+                "rect": area(0, 0, 400, 800), "text": { "kind": "none" } },
+            { "hostIndex": 1, "parentHostIndex": 0, "rootIndex": 0, "hostType": "RCTView",
+                "rect": area(0, 900, 400, 44), "text": { "kind": "none" } }] } } });
     // The app takes a signature's eight strokes, then lets the user go on.
     let next = json!({ "label": "Next", "enabled": false, "hittable": false });
     let mut signature = vec![json!({ "next": next, "pad": pad }); 8];
@@ -845,6 +859,26 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         ),
         "refused, PRESS_NOT_REGISTERED, confirmed, line 1, sent, plan 1 fail",
         "expose_selection_in_row_list",
+    );
+    // The same for the tap that declines a pop-up during a step that taps nothing itself.
+    ends(
+        Ios,
+        "1. Wait for \"Home\"",
+        with(
+            shows(json!([offer])),
+            "replies",
+            json!({ "press": { "proven": false } }),
+        ),
+        "refused, PRESS_NOT_REGISTERED, confirmed, line 1, support 1 fail, plan 1 fail",
+        "resolve the refusal, then re-run",
+    );
+    // The one scroll a wait makes for its target opens another screen.
+    ends(
+        Ios,
+        "1. Wait for \"home\"",
+        with(shows(json!([form, { "open": "Open" }])), "react", below),
+        "refused, CORE_REFUSED, SCROLL_NAVIGATED, confirmed, line 1, sent, plan 1 fail",
+        "resolve the refusal, then re-run",
     );
 
     // The runtime is lost with an action under way, or before one the device never carried out.
@@ -1345,6 +1379,8 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         (Ios, BOTH, unsent("TARGET_NOT_FOUND", ""), REJECTED, MATCH_CORE),
         (Ios, BOTH, unsent("CDP_NOT_CONNECTED", ""), REJECTED, MATCH_CORE),
         (Ios, BOTH, unsent("RN_FAST_RUNNER_DOWN", ""), REJECTED, MATCH_CORE),
+        // Only on iOS does a wait scroll.
+        (Android, "1. Tap \"Home\"\n2. Wait for \"Open\"", unsent("SCROLL_NAVIGATED", ""), REJECTED, MATCH_CORE),
     ];
     // A code that another platform, or another kind of step, can end with.
     let misplaced = [

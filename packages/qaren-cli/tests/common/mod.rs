@@ -1295,8 +1295,9 @@ impl qaren::exec::Runner for IosBuildRunner {
         }
         let played = |core: &&mut BuiltCore| spec.label == "core-walk" && !core.script.is_null();
         if let Some(core) = self.built_core.as_mut().filter(played) {
-            // The scripted child only holds the walk's place among the run's commands.
-            drop(self.inner.spawn_piped_unchecked(spec, log)?);
+            // The scripted child holds the walk's place among the run's commands, and its process number: a real
+            // one can be the number the script gave another process.
+            let pid = self.inner.spawn_piped_unchecked(spec, log)?.pid;
             // The app proves itself with what its own launch command gave it, not with the walk's request.
             let launched = self.inner.calls.iter().find_map(|call| {
                 let flag =
@@ -1308,7 +1309,8 @@ impl qaren::exec::Runner for IosBuildRunner {
                 .as_str()
                 .into();
             let spec = core.spec(spec, WALK_FIXTURE);
-            return core.runner.spawn_piped_unchecked(&spec, log);
+            let child = core.runner.spawn_piped_unchecked(&spec, log)?;
+            return Ok(qaren::exec::PipedChild { pid, ..child });
         }
         if let Some(fault) = self
             .build_spawn_fault
