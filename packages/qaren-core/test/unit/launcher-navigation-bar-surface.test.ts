@@ -55,12 +55,29 @@ const tabletBar = [
   node(LAUNCHER, 'Calendar', [1136, 1496, 1232, 1592], 'Calendar'),
 ];
 
+// The same tablet turned, with no app icons in its bar. Android takes touches only on the three buttons then,
+// and the runner cuts every frame to that area but leaves the empty side containers where they are.
+const turnedTablet = [0, 0, 1600, 2560];
+const turnedTabletBar = [
+  node(LAUNCHER, '', [1090, 2376, 1450, 2464]),
+  node(LAUNCHER, 'taskbar_container', [1090, 2376, 1450, 2464]),
+  node(LAUNCHER, 'taskbar_scrim', [1090, 2376, 1450, 2464]),
+  node(LAUNCHER, 'navbuttons_view', [1090, 2376, 1450, 2464]),
+  node(LAUNCHER, 'start_contextual_buttons', [32, 2364, 152, 2476]),
+  node(LAUNCHER, 'end_nav_buttons', [1090, 2376, 1450, 2464]),
+  node(LAUNCHER, 'back', [1090, 2376, 1178, 2464], 'Back'),
+  node(LAUNCHER, 'home', [1226, 2376, 1314, 2464], 'Home'),
+  node(LAUNCHER, 'recent_apps', [1362, 2376, 1450, 2464], 'Recents'),
+  node(LAUNCHER, 'end_contextual_buttons', [1558, 2364, 1600, 2476]),
+];
+
 const surface = (nodes: Node[]) => foregroundSurfaceFromSnapshot(okResult({ nodes }), APP);
 
 test('the app under the launcher’s navigation bar is in front', () => {
   assert.equal(surface([...phoneBar, ...app(phone)]), 'app', 'phone');
   assert.equal(surface([...turnedBar, ...app(turned)]), 'app', 'turned phone');
   assert.equal(surface([...tabletBar, ...app(tablet)]), 'app', 'tablet');
+  assert.equal(surface([...turnedTabletBar, ...app(turnedTablet)]), 'app', 'turned tablet');
 });
 
 test('the developer menu is still recognised above the launcher’s navigation bar', () => {
@@ -77,7 +94,7 @@ test('what covers the app beside the launcher’s navigation bar is not the bar'
   const prompt = node('com.android.permissioncontroller', 'grant_dialog', [80, 900, 1000, 1500]);
   assert.equal(surface([...phoneBar, prompt, ...app(phone)]), 'unknown', 'a permission prompt');
 
-  const other = node('com.example.other', 'Calendar', [434, 2279, 644, 2395], 'Calendar');
+  const other = node('com.example.other', 'home', [434, 2279, 644, 2395], 'Home');
   assert.equal(surface([...phoneBar, other, ...app(phone)]), 'unknown', 'another app over the bar');
 
   // The tablet's bar while the menu of an app icon in it is open.

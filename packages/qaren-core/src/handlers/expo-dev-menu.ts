@@ -170,15 +170,16 @@ function hasBlockingForeignSurface(nodes: SurfaceNode[], boundAppId: string): bo
   return nodes.some((node) => {
     const packageName = typeof node.packageName === 'string' ? node.packageName.trim() : '';
     if (!packageName || packageName === boundAppId) return false;
-    const rect = surfaceRect(node);
-    if (packageName !== SYSTEM_UI_PACKAGE)
-      return (
-        !rect || !bars.some((bar) => bar.owner === packageName && rectContains(bar.rect, rect))
-      );
+    const regions =
+      packageName === SYSTEM_UI_PACKAGE
+        ? chromeRegions
+        : bars.filter((bar) => bar.owner === packageName).map((bar) => bar.rect);
+    if (packageName !== SYSTEM_UI_PACKAGE && regions.length === 0) return true;
     const identifier =
       typeof node.identifier === 'string' ? node.identifier.trim().toLowerCase() : '';
     if (SYSTEM_CHROME_IDENTIFIERS.has(identifier)) return false;
-    return !rect || !chromeRegions.some((region) => rectContains(region, rect));
+    const rect = surfaceRect(node);
+    return !rect || !regions.some((region) => rectContains(region, rect));
   });
 }
 
