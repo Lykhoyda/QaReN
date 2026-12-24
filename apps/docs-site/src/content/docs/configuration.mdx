@@ -25,7 +25,7 @@ loginMarker:
 | `appId`           | string           | —       | Required. The app's bundle ID on iOS or package name on Android.                              |
 | `devClientScheme` | string           | —       | Required for `check` and `pr`. The app's registered dev-client URI scheme, 1–128 bytes matching `[A-Za-z][A-Za-z0-9+.-]*`. |
 | `video` | `strict` or `non-strict` | dev mode (non-strict rules) | Screenshot and video privacy policy; see [video](#video). |
-| `packageManager`  | string           | `pnpm`  | The app's package manager. Only `pnpm` is supported.                                          |
+| `packageManager`  | `pnpm` or `npm` | read from the app | The app's package manager. Unset, QaReN picks it from the app's lockfile and `package.json`; see [package managers](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#package-managers). |
 | `metroPort`       | integer          | `8791`  | The port of the Metro server the run starts. At least `1024`.                                 |
 | `nodePath`        | string           | `node` on `PATH` | An absolute path to the Node binary to use. It must be Node 24 or newer.             |
 | `registryAuthEnv` | list of strings  | `[]`    | Names, never values, of extra environment variables kept for private-registry auth; see the [registry-auth scope and output policy](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence). |

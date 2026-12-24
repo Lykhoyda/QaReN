@@ -1600,11 +1600,47 @@ pub fn valid_registry_auth_env_names(names: &[String]) -> bool {
     names.len() <= 64 && names.iter().all(|name| valid_registry_auth_env_name(name))
 }
 
+// Classification only: which children may receive registry auth. What each receives is `registry_grant`.
 pub(crate) fn is_registry_child(label: &str) -> bool {
+    is_pnpm_registry_child(label) || is_app_registry_child(label)
+}
+
+fn is_pnpm_registry_child(label: &str) -> bool {
     matches!(
         label,
         "pnpm-install" | "expo-prebuild" | "deps-cache-pnpm" | "deps-cache-config"
     )
+}
+
+// npm's install and config reads, and an npm app's Expo prebuild.
+pub(crate) fn is_app_registry_child(label: &str) -> bool {
+    matches!(label, "npm-install" | "npm-config" | "expo-prebuild-app")
+}
+
+const PNPM_AUTOMATIC_GRANTS: [&str; 6] = [
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "YARN_NPM_AUTH_TOKEN",
+    "COREPACK_NPM_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+];
+
+// pnpm's children keep their six usual names plus the listed ones. An npm app's children receive only the
+// valid names the app lists in `registryAuthEnv`; an empty list grants nothing.
+pub(crate) fn registry_grant(label: &str, key: &std::ffi::OsStr, registry_auth_env: &[String]) -> bool {
+    let listed = valid_registry_auth_env_names(registry_auth_env)
+        && registry_auth_env
+            .iter()
+            .any(|allowed| key == std::ffi::OsStr::new(allowed));
+    if is_pnpm_registry_child(label) {
+        PNPM_AUTOMATIC_GRANTS.iter().any(|allowed| key == std::ffi::OsStr::new(allowed)) || listed
+    } else {
+        // A listed fixture name never reaches a child (scrub_secret_env always removes it), so it grants nothing.
+        is_app_registry_child(label)
+            && listed
+            && !fixture_env(&key.as_encoded_bytes().to_ascii_uppercase())
+    }
 }
 
 pub(crate) const RECOVERY_FIXTURE: &str = "QAREN_RECOVERY_FIXTURE";
@@ -1648,21 +1684,7 @@ pub fn scrub_secret_env(
                 key == "TYPESAFE_API_KEY" && matches!(label, "core-walk" | "plan-preflight");
             let github = crate::github::is_github_child(label)
                 && (key == "GH_TOKEN" || key == "GITHUB_TOKEN");
-            let registry = is_registry_child(label)
-                && ([
-                    "NPM_TOKEN",
-                    "NODE_AUTH_TOKEN",
-                    "YARN_NPM_AUTH_TOKEN",
-                    "COREPACK_NPM_TOKEN",
-                    "GITHUB_TOKEN",
-                    "GH_TOKEN",
-                ]
-                .iter()
-                .any(|allowed| key == *allowed)
-                    || (valid_registry_auth_env_names(registry_auth_env)
-                        && registry_auth_env
-                            .iter()
-                            .any(|allowed| key.as_os_str() == std::ffi::OsStr::new(allowed))));
+            let registry = registry_grant(label, key.as_os_str(), registry_auth_env);
             secret && !model && !registry && !github
         })
         .collect();

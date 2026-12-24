@@ -230,7 +230,8 @@ fn registry_worker(test: &str) {
         .env("private_registry_token", "synthetic-case-variant")
         .env("EMPTY_SECRET", "")
         .env("UNREQUESTED_SECRET", "synthetic-unrequested")
-        .env("REGISTRY_AUTH", "synthetic-ordinary");
+        .env("REGISTRY_AUTH", "synthetic-ordinary")
+        .env("RN_QAREN_FIXTURE_REGISTRY", "synthetic-fixture");
     for name in SECRETS {
         worker.env(name, "synthetic-existing");
     }
@@ -410,5 +411,217 @@ fn prebuild_descendant_fixture_worker() {
             !requested.is_empty()
         );
         assert!(!observed.lines().any(|line| line == "unrequested"));
+    }
+}
+
+// npm registry grants, under the `listed` policy: the three npm app command labels receive only the valid names `registryAuthEnv` lists, never pnpm's six automatic names, and their output
+// is withheld only while a granted name is present in the child's environment.
+const APP_REGISTRY_LABELS: &[&str] = &[
+    "npm-install",
+    "npm-config",
+    "expo-prebuild-app",
+];
+
+#[test]
+fn npm_app_children_receive_only_listed_registry_names() {
+    registry_worker("listed_registry_fixture_worker");
+}
+
+#[test]
+fn listed_registry_fixture_worker() {
+    let Some(dir) = std::env::var_os("QAREN_DECLARED_FIXTURE_DIR") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    let observe = |label: &str, names: &[&str], route: &str| {
+        let spec = declared_spec(label, PRESENCE, names)
+            .cwd(dir)
+            .env("APP_SECRET_OVERRIDE", "synthetic-explicit");
+        run_registry_fixture(dir, &spec, route)
+    };
+    let has = |observed: &str, name: &str| observed.lines().any(|line| line == name);
+    let listed = [
+        "PRIVATE_REGISTRY_TOKEN",
+        "EMPTY_SECRET",
+        "ABSENT_SECRET",
+        "REGISTRY_AUTH",
+    ];
+    for label in APP_REGISTRY_LABELS {
+        for route in ["captured", "piped", "group"] {
+            let observed = observe(label, &listed, route);
+            assert!(has(&observed, "requested"), "{label} {route}");
+            assert!(has(&observed, "empty"), "{label} {route}");
+            assert!(has(&observed, "ordinary"), "{label} {route}");
+            // NPM_TOKEN is one of pnpm's automatic names; under `listed` it reaches no npm app child.
+            for name in [
+                "conventional",
+                "matches",
+                "variant",
+                "unrequested",
+                "explicit",
+                "model",
+                "input",
+                "input_lower",
+                "absent",
+            ] {
+                assert!(!has(&observed, name), "{label} {route} {name}");
+            }
+        }
+        // An empty list grants nothing, not even the automatic names.
+        let observed = observe(label, &[], "captured");
+        assert!(!has(&observed, "requested") && !has(&observed, "conventional"), "{label}");
+        // An automatic name reaches the child only when it is listed.
+        let observed = observe(label, &["NPM_TOKEN"], "captured");
+        assert!(has(&observed, "conventional"), "{label}");
+        assert!(!has(&observed, "requested"), "{label}");
+        // Forbidden and malformed names never widen a grant.
+        for names in [
+            vec!["TYPESAFE_API_KEY"],
+            vec!["qaren_input_lower"],
+            vec!["QAREN_INPUT_SLOT"],
+            vec!["BAD=NAME"],
+        ] {
+            let observed = observe(label, &names, "captured");
+            for name in ["model", "input", "input_lower", "requested", "conventional"] {
+                assert!(!has(&observed, name), "{label} {names:?} {name}");
+            }
+        }
+        // A listed name missing from the environment is not invented.
+        let spec = declared_spec(label, PRESENCE, &["PRIVATE_REGISTRY_TOKEN"])
+            .cwd(dir)
+            .env_remove("PRIVATE_REGISTRY_TOKEN");
+        assert!(!has(&run_registry_fixture(dir, &spec, "captured"), "requested"));
+    }
+    // Metro, the native builds and the screen child never receive a listed name, whatever the app lists.
+    for label in [
+        "expo-start",
+        "expo-run-ios",
+        "expo-run-android",
+        "gradle-assemble",
+        "xcodebuild-ios",
+        "core-walk",
+    ] {
+        let observed = observe(label, &listed, "captured");
+        for name in ["requested", "empty", "conventional"] {
+            assert!(!has(&observed, name), "{label} {name}");
+        }
+    }
+    // pnpm's own labels keep their automatic names.
+    let observed = observe("pnpm-install", &[], "captured");
+    assert!(has(&observed, "conventional"));
+}
+
+const LEAK: &str = "echo synthetic-registry-reply; echo synthetic-registry-error >&2; exit 1";
+
+#[test]
+fn npm_app_output_is_withheld_exactly_while_a_granted_name_is_present() {
+    registry_worker("withheld_output_fixture_worker");
+}
+
+#[test]
+fn withheld_output_fixture_worker() {
+    let Some(dir) = std::env::var_os("QAREN_DECLARED_FIXTURE_DIR") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    let summary = |spec: CmdSpec| {
+        let out = RealRunner::new().run(&spec.cwd(dir));
+        assert!(!out.ok());
+        out.summary()
+    };
+    let withheld = |text: &str| {
+        !text.contains("synthetic-registry-reply")
+            && !text.contains("synthetic-registry-error")
+            && text.contains("[private output withheld]")
+    };
+    for label in APP_REGISTRY_LABELS {
+        let present = summary(declared_spec(label, LEAK, &["PRIVATE_REGISTRY_TOKEN"]));
+        assert!(withheld(&present), "{label}: {present}");
+        // Present but empty still counts: presence, not truthiness.
+        let empty = summary(declared_spec(label, LEAK, &["EMPTY_SECRET"]));
+        assert!(withheld(&empty), "{label}: {empty}");
+        let absent = summary(declared_spec(label, LEAK, &["ABSENT_SECRET"]));
+        assert!(absent.contains("synthetic-registry-error"), "{label}: {absent}");
+        let removed = summary(
+            declared_spec(label, LEAK, &["PRIVATE_REGISTRY_TOKEN"]).env_remove("PRIVATE_REGISTRY_TOKEN"),
+        );
+        assert!(removed.contains("synthetic-registry-error"), "{label}: {removed}");
+        let none = summary(declared_spec(label, LEAK, &[]));
+        assert!(none.contains("synthetic-registry-error"), "{label}: {none}");
+        // A forbidden name is never granted, so it never withholds either.
+        let forbidden = summary(declared_spec(label, LEAK, &["TYPESAFE_API_KEY"]));
+        assert!(forbidden.contains("synthetic-registry-error"), "{label}: {forbidden}");
+    }
+    // pnpm's install keeps today's rule: a nonempty list withholds even when the name is absent.
+    let legacy = summary(declared_spec("pnpm-install", LEAK, &["ABSENT_SECRET"]));
+    assert!(withheld(&legacy), "{legacy}");
+    // A listed fixture name is always removed before a child starts, so it grants nothing and withholds nothing.
+    for label in APP_REGISTRY_LABELS {
+        let fixture = summary(declared_spec(label, LEAK, &["RN_QAREN_FIXTURE_REGISTRY"]));
+        assert!(fixture.contains("synthetic-registry-error"), "{label}: {fixture}");
+    }
+    // npm's private settings read gets its own answer while a granted name is present, and its output still never
+    // reaches a printed summary.
+    const ANSWER: &str = "echo ignore-scripts=false; echo synthetic-registry-error >&2";
+    for names in [&["PRIVATE_REGISTRY_TOKEN"][..], &["EMPTY_SECRET"][..], &[][..]] {
+        let private = RealRunner::new().run_private(&declared_spec("npm-config", ANSWER, names).cwd(dir), &[]);
+        assert_eq!(private.exit_code(), Some(0), "{names:?}");
+        assert_eq!(private.stdout().trim(), "ignore-scripts=false", "{names:?}");
+        assert!(!private.summary().contains("synthetic"), "{names:?}");
+    }
+    let public = RealRunner::new().run(&declared_spec("npm-config", ANSWER, &["PRIVATE_REGISTRY_TOKEN"]).cwd(dir));
+    assert!(withheld(&public.summary()) && !public.stdout.contains("ignore-scripts"));
+    install_route_writes_no_registry_output(dir);
+}
+
+// The install route as a run takes it: the start gate of every build, on its private terminal, spawned piped with the
+// real log helper into the run's logs folder. Markers on both streams and the granted value
+// itself reach no file the run writes while a granted name is present; without one the markers are logged, which
+// shows the scan reads the log the route writes.
+fn install_route_writes_no_registry_output(dir: &Path) {
+    use std::io::Write;
+    const PRINTS: &str = "echo synthetic-registry-reply; echo synthetic-registry-error >&2; echo \"value:$PRIVATE_REGISTRY_TOKEN\" >&2; exit 1";
+    let binary = Path::new(env!("CARGO_BIN_EXE_qaren"));
+    let label = "npm-install";
+    for (names, withheld) in [(&["PRIVATE_REGISTRY_TOKEN"][..], true), (&[][..], false)] {
+        let run = dir.join(format!("run-{label}-{withheld}"));
+        let log = run.join("logs").join(format!("{label}.log"));
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        let install = CmdSpec::new(label, "/bin/sh", &["-c", PRINTS], 5).registry_auth_env(&names);
+        let spec = qaren::commands::prepare::gated_build(&install.cwd(&run), false);
+        let mut runner = RealRunner::with_log_executable(binary.to_path_buf());
+        let mut child = runner.spawn_piped(&spec, &log).unwrap();
+        child.stdin.write_all(b"start\n").unwrap();
+        let mut stdout = String::new();
+        child.stdout.read_to_string(&mut stdout).unwrap();
+        let mut status = None;
+        until(|| {
+            status = child.handle.try_wait().unwrap();
+            status.is_some()
+        });
+        assert_eq!(status, Some(1), "{label} {withheld}");
+        runner.flush_logs().unwrap();
+        let mut written = stdout;
+        let mut folders = vec![run.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    written.push_str(&std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        assert!(!written.contains("synthetic-requested"), "{label} {withheld}: {written}");
+        if withheld {
+            assert!(!written.contains("synthetic-registry-reply"), "{label}: {written}");
+            assert!(!written.contains("synthetic-registry-error"), "{label}: {written}");
+            assert!(written.contains("[private output withheld]"), "{label}: {written}");
+        } else {
+            assert!(written.contains("synthetic-registry-reply"), "{label}: {written}");
+            assert!(written.contains("synthetic-registry-error"), "{label}: {written}");
+        }
     }
 }

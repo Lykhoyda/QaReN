@@ -25,8 +25,17 @@ pub(super) fn open() -> io::Result<Terminal> {
     create().map_err(|e| unavailable(&e))
 }
 
+const PNPM_ADVICE: &str = "; pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run";
+
 fn unavailable(reason: &dyn std::fmt::Display) -> io::Error {
-    io::Error::other(format!("{UNAVAILABLE} ({reason}); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run"))
+    io::Error::other(format!("{UNAVAILABLE} ({reason}){PNPM_ADVICE}"))
+}
+
+// Why a command got no private terminal, without the advice to pnpm users; None for any other error.
+pub(crate) fn loss(error: &str) -> Option<&str> {
+    error
+        .starts_with(UNAVAILABLE)
+        .then(|| error.strip_suffix(PNPM_ADVICE).unwrap_or(error))
 }
 
 pub(super) fn explain(error: io::Error) -> io::Error {
@@ -169,6 +178,19 @@ mod tests {
             Some(&open().unwrap()),
         );
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    // Intent: an npm run without a terminal names that cause without pnpm, and blames no other error on it.
+    #[test]
+    fn a_lost_terminal_is_told_from_other_errors_and_its_reason_leaves_out_pnpm() {
+        let full = unavailable(&io::Error::from_raw_os_error(libc::ENOSPC)).to_string();
+        assert!(full.contains("pnpm is not the cause"), "{full}");
+        assert_eq!(
+            loss(&full),
+            Some("cannot give the command a private terminal (No space left on device (os error 28))")
+        );
+        let missing = super::super::spawn_leader(&mut Command::new("/no/such/program"), None).unwrap_err();
+        assert_eq!(loss(&missing.to_string()), None);
     }
 
     // No command inherits an end: a server that kept one would keep the terminal of another command open.

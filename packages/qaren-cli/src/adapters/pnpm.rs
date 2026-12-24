@@ -1,5 +1,6 @@
 use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
+use crate::package_manager::Manager;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,21 +11,37 @@ pub const GROUP_FIX: &str = "select a pnpm version whose exec preserves process 
 
 pub const TERMINAL_FIX: &str = "end unused terminal sessions or other runs on this computer (or raise its limit on terminals), then re-run; changing pnpm does not help";
 
-pub(crate) fn no_terminal(phase: &str, reason: &str) -> Failure {
+pub(crate) const TERMINAL_LOST: &str = "no-private-terminal";
+
+pub(crate) fn no_terminal(phase: &str, manager: Manager, reason: &str) -> Failure {
+    let name = manager.name();
+    let reason = match manager {
+        Manager::Pnpm => reason,
+        Manager::Npm => crate::exec::terminal_loss(reason).unwrap_or(reason),
+    };
     Failure::new(
         phase,
         FailureCode::PrivateTerminalUnavailable,
-        format!("{reason}; QaReN starts pnpm on one so that it can stop everything pnpm starts"),
-        TERMINAL_FIX,
+        format!("{reason}; QaReN starts {name} on one so that it can stop everything {name} starts"),
+        TERMINAL_FIX.replace("pnpm", name),
     )
+}
+
+// An npm run asks for a terminal before its run record exists, so this is one lost since then. QaReN 2.6.0 cannot load
+// a record that holds PRIVATE_TERMINAL_UNAVAILABLE, so its `qaren cleanup` could not settle the run; it knows this code.
+pub(crate) fn npm_terminal_lost(reason: &str) -> Failure {
+    let mut failure = no_terminal("deps", Manager::Npm, reason);
+    failure.code = FailureCode::HostUnderPressure;
+    failure.subreason = Some(TERMINAL_LOST.into());
+    failure
 }
 
 // For a pnpm fetch or install that failed. qaren prepare and qaren prewarm run no group probe, so this is where they
 // learn of a missing terminal. pnpm may still have run and failed by itself, so its own error is kept.
 pub(crate) fn deps_failure(runner: &mut dyn Runner, detail: String, fix: &str) -> Failure {
     match runner.private_terminal() {
-        Err(reason) if detail.contains(&reason) => no_terminal("deps", &reason),
-        Err(reason) => no_terminal("deps", &format!("{detail}; {reason}")),
+        Err(reason) if detail.contains(&reason) => no_terminal("deps", Manager::Pnpm, &reason),
+        Err(reason) => no_terminal("deps", Manager::Pnpm, &format!("{detail}; {reason}")),
         Ok(()) => Failure::new("deps", FailureCode::DepsInstallFailed, detail, fix),
     }
 }

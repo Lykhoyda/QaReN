@@ -20,6 +20,15 @@ pub struct Candidate {
     pub lockfile_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_fingerprint: Option<WorktreeFingerprint>,
+    // Absent for pnpm, so a pnpm candidate serializes as it always has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_manager: Option<crate::package_manager::Manager>,
+}
+
+impl Candidate {
+    pub fn manager(&self) -> crate::package_manager::Manager {
+        crate::package_manager::Manager::of_record(self.package_manager)
+    }
 }
 
 // The digest decides whether the checkout changed. The state of each file behind it only lets a failure name
@@ -671,11 +680,7 @@ pub fn filter_integration_entries(
 // The project's pnpm-lock.yaml hash, None when it is absent (a deletion is
 // compared as drift); any other read failure leaves the candidate unreadable.
 pub fn lockfile_sha256(project_root: &Path) -> Result<Option<String>, String> {
-    match std::fs::read(project_root.join("pnpm-lock.yaml")) {
-        Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read pnpm-lock.yaml: {}", e.kind())),
-    }
+    crate::package_manager::lockfile_sha256(project_root, crate::package_manager::Manager::Pnpm)
 }
 
 // Why a recorded candidate did not verify. Drifted is a proven change to a
@@ -841,9 +846,11 @@ fn verify_unchanged_inner(
             ));
         }
     }
-    let lockfile_now = lockfile_sha256(&recorded.project_root).map_err(Unreadable)?;
+    let manager = recorded.manager();
+    let lockfile_now = crate::package_manager::lockfile_sha256(&recorded.project_root, manager)
+        .map_err(Unreadable)?;
     if lockfile_now != recorded.lockfile_sha256 {
-        return Err(Drifted("pnpm-lock.yaml changed".to_string()));
+        return Err(Drifted(format!("{} changed", manager.lockfile())));
     }
     Ok(())
 }
@@ -864,6 +871,168 @@ pub fn resolve_for_app(
     scenario_dir: &Path,
     app_root: Option<&Path>,
 ) -> Result<Candidate, Failure> {
+    let options = Resolve {
+        app_root,
+        ..Resolve::default()
+    };
+    resolve_with(runner, scenario, scenario_dir, options)
+}
+
+// How `resolve_with` reads the app beyond its Git provenance.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Resolve<'a> {
+    // As in `resolve_for_app`.
+    pub app_root: Option<&'a Path>,
+    // The app config's `packageManager` key; without it the app's lockfile and package.json decide.
+    pub declared: Option<crate::package_manager::Manager>,
+    // A pull request's head: the checkout must be exactly it before any package file is read.
+    pub pinned_head: Option<&'a str>,
+    // Installed-app mode installs and builds nothing, so it reads no registry or install settings.
+    pub provenance_only: bool,
+}
+
+// The files that decide the manager and what it installs. A clean status does not see ignored files, and a sparse
+// checkout can leave a committed file out, so in every pull request's worktree each one on disk must be a regular
+// file the head commits with the same bytes (the pinned commit is the evidence: its blobs cannot change), and each
+// the head commits must be on disk as one; anything else refuses before any of them is read.
+const HEAD_MANAGER_INPUTS: [&str; 5] = [
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+];
+
+pub(crate) fn check_head_manager_inputs(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    project_root: &Path,
+    pinned: &str,
+) -> Result<(), Failure> {
+    let refuse = |detail: String| {
+        Failure::new(
+            "pr",
+            FailureCode::CandidateUnavailable,
+            detail,
+            "re-run qaren pr; the worktree must hold exactly the files the pull request head commits",
+        )
+    };
+    let mut on_disk = Vec::new();
+    for name in HEAD_MANAGER_INPUTS {
+        match std::fs::symlink_metadata(project_root.join(name)) {
+            Ok(meta) => on_disk.push((name, meta.file_type().is_file())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(refuse(format!(
+                    "cannot inspect {} in the pull request worktree ({})",
+                    name,
+                    error.kind()
+                )))
+            }
+        }
+    }
+    let rel = project_root.strip_prefix(repo_root).unwrap_or(Path::new(""));
+    let paths: Vec<String> = HEAD_MANAGER_INPUTS
+        .iter()
+        .map(|name| rel.join(name).to_string_lossy().into_owned())
+        .collect();
+    let mut args = vec![
+        "-C".to_string(),
+        repo_root.to_string_lossy().into_owned(),
+        "ls-tree".into(),
+        "-z".into(),
+        "--full-tree".into(),
+        pinned.to_string(),
+        "--".into(),
+    ];
+    args.extend(paths.iter().cloned());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    // The paths are the app's literal file names, never patterns.
+    let listed = runner.run(&CmdSpec::new("git-head-inputs", "git", &arg_refs, 30).env("GIT_LITERAL_PATHSPECS", "1"));
+    if !listed.ok() {
+        return Err(refuse(format!(
+            "cannot list the pull request head's package files: {}",
+            listed.summary()
+        )));
+    }
+    let mut committed = Vec::new();
+    for entry in listed.stdout.split('\0').filter(|e| !e.is_empty()) {
+        // <mode> SP <type> SP <object> TAB <path>
+        let Some((meta, path)) = entry.split_once('\t') else {
+            return Err(refuse(format!("unreadable git ls-tree entry {entry:?}")));
+        };
+        let regular = meta.starts_with("100644 blob ") || meta.starts_with("100755 blob ");
+        let object = meta.rsplit(' ').next().unwrap_or_default().to_string();
+        committed.push((path.to_string(), regular, object));
+    }
+    let mut compare = Vec::new();
+    for (name, path) in HEAD_MANAGER_INPUTS.iter().zip(&paths) {
+        let disk = on_disk.iter().find(|(n, _)| n == name).map(|(_, file)| *file);
+        let head = committed.iter().find(|(p, _, _)| p == path);
+        match (disk, head.map(|(_, regular, _)| *regular)) {
+            (None, None) => {}
+            (Some(true), Some(true)) => compare.push((*name, path.clone(), head.unwrap().2.clone())),
+            (Some(_), None) => {
+                return Err(refuse(format!(
+                    "{name} is in the pull request worktree but the head does not commit it"
+                )))
+            }
+            (None, Some(_)) => {
+                return Err(refuse(format!(
+                    "the pull request head commits {name} but the worktree does not hold it"
+                )))
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "{name} is not a regular file in both the pull request head and its worktree"
+                )))
+            }
+        }
+    }
+    if compare.is_empty() {
+        return Ok(());
+    }
+    // Git's object ids of the worktree bytes exactly as they are: no clean filter or line-ending conversion, which
+    // could make other bytes hash to the committed blob.
+    let mut args = vec![
+        "-C".to_string(),
+        repo_root.to_string_lossy().into_owned(),
+        "hash-object".into(),
+        "--no-filters".into(),
+        "--".into(),
+    ];
+    args.extend(compare.iter().map(|(_, path, _)| path.clone()));
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let hashed = runner.run(&CmdSpec::new("git-head-input-ids", "git", &arg_refs, 30));
+    let ids: Vec<&str> = hashed.stdout.lines().collect();
+    if !hashed.ok() || ids.len() != compare.len() {
+        return Err(refuse(format!(
+            "cannot read the pull request worktree's package files: {}",
+            hashed.summary()
+        )));
+    }
+    for ((name, _, committed), id) in compare.iter().zip(ids) {
+        if id.trim() != committed {
+            return Err(refuse(format!(
+                "{name} in the pull request worktree differs from the file its head commits"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn resolve_with(
+    runner: &mut dyn Runner,
+    scenario: &Scenario,
+    scenario_dir: &Path,
+    options: Resolve,
+) -> Result<Candidate, Failure> {
+    let Resolve {
+        app_root,
+        declared,
+        pinned_head,
+        provenance_only,
+    } = options;
     let repo_root = match &scenario.candidate.worktree {
         Some(worktree) => resolve_explicit_worktree(runner, worktree)?,
         None => {
@@ -976,15 +1145,50 @@ pub fn resolve_for_app(
             "ensure git can inspect the checkout",
         ));
     }
-    let lockfile = project_root.join("pnpm-lock.yaml");
-    let lockfile_sha256 = match std::fs::read(&lockfile) {
+    // A pull request's checkout is compared with its pinned head before its package files are read. A clean status at
+    // that head proves its tracked files; it cannot see an ignored or sparse-checkout-omitted manager input, which
+    // `check_head_manager_inputs` proves before this runs.
+    if let Some(pinned) = pinned_head {
+        let state = porcelain_without_qaren_state(
+            &porcelain.stdout,
+            &repo_root,
+            app_root.unwrap_or(&project_root),
+        );
+        if git_sha != pinned || !state.trim().is_empty() {
+            return Err(Failure::new(
+                "pr",
+                FailureCode::PrWorktreeFailed,
+                format!(
+                    "the worktree is at {git_sha} (dirty={}), not the clean pull request head {pinned}",
+                    !state.trim().is_empty()
+                ),
+                "re-run qaren pr; the worktree must hold exactly the pull request head",
+            ));
+        }
+    }
+    let manager = crate::package_manager::select(&project_root, &repo_root, declared)?;
+    // Installed-app provenance reads no registry or install settings: nothing installs.
+    if !provenance_only {
+        crate::package_manager::check_registry_auth(
+            runner,
+            &project_root,
+            manager,
+            &scenario.deps.registry_auth_env,
+        )?;
+        crate::package_manager::admit_install(runner, &project_root, manager)?;
+    }
+    let lockfile = project_root.join(manager.lockfile());
+    let lockfile_sha256 = match crate::package_manager::read_file(&lockfile) {
         Ok(bytes) => Some(sha256_hex(&bytes)),
         Err(e) => {
             return Err(Failure::new(
                 "validate",
                 FailureCode::CandidatePathInvalid,
                 format!("cannot read {} for provenance: {e}", lockfile.display()),
-                "the candidate must carry a pnpm-lock.yaml; commit one or fix project_root",
+                format!(
+                    "the candidate must carry a {}; commit one or fix project_root",
+                    manager.lockfile()
+                ),
             ))
         }
     };
@@ -1033,6 +1237,7 @@ pub fn resolve_for_app(
         git_dirty: !project_state.trim().is_empty(),
         lockfile_sha256,
         worktree_fingerprint: Some(fingerprint),
+        package_manager: manager.recorded(),
     })
 }
 
