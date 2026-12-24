@@ -626,6 +626,40 @@ fn confirmed_removal_of_unknown_run_is_refused_with_receipt() {
     assert_eq!(value["failure"]["code"], "RUN_RECORD_UNAVAILABLE");
 }
 
+#[test]
+fn doctor_reads_the_native_cache_folder_the_environment_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = common::temp_dir("doctor-native-cache");
+    let store = home.join("store");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (value, expected) in [
+        (std::ffi::OsStr::new("relative"), "invalid absolute path"),
+        #[cfg(target_os = "macos")]
+        (store.as_os_str(), "has mode 0755 and needs mode 0700"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env_clear()
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("PATH", &home)
+            .env("QAREN_NATIVE_CACHE_ROOT", value)
+            .args(["doctor", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let row = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "native-cache")
+            .unwrap();
+        assert_eq!(row["status"], "fail", "{row}");
+        assert!(row["detail"].as_str().unwrap().contains(expected), "{row}");
+    }
+}
+
 // `doctor --json --device <device>` against a closed adb port, so no row reads this host's real
 // adb server; asserts there is no ios-lane row and returns (android-target row, exit code, port).
 fn doctor_android_target(device: &str) -> (serde_json::Value, Option<i32>, u16) {

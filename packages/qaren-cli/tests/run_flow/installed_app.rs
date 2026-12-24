@@ -102,6 +102,8 @@ fn installed_app_walks_the_installed_release_build_and_leaves_it_in_place() {
     script_installed_launch(&mut mock, &bundle);
     script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
     let req = installed_request(&repo, &app);
+    // This mode builds nothing, so a build store it could not use does not stop it.
+    cache_root_with_mode(&req.native_cache_root, 0o755);
 
     let receipt = run(&mut mock, &req);
 

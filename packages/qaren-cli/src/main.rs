@@ -669,6 +669,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         report
             .checks
             .push(doctor::build_lock_row(&mut runner, lock_root()));
+        report
+            .checks
+            .push(doctor::native_cache_row(native_cache_root()));
         if let Some(udid) = device.as_deref() {
             let mut row = doctor::lane_row(&mut runner, &home, udid);
             if let Some(note) = lock_root()

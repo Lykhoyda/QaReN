@@ -7891,30 +7891,21 @@ fn unsafe_native_root_fails_normal_prepare_and_read_only_dry_run() {
             .unwrap();
         let mut mock = MockRunner::new();
         script_validation(&mut mock, &repo, IOS_TOOLS);
-        if dry_run {
-            mock.expect_run(
-                "expo run:ios --help",
-                CmdOutput::success(common::IOS_BUILD_HELP),
-            );
-            mock.expect_run("lsof", free_port());
-        } else {
-            mock.expect_run("lsof", free_port());
-            mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
-            mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
-            common::script_ios_deps(&mut mock);
-        }
-        mock.expect_run("ls-files", CmdOutput::success(""));
-        common::script_xcode(&mut mock);
         let receipt = prepare(&mut mock, &args);
         assert_eq!(receipt.result, ReceiptResult::Failed);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::PrereqMissing);
+        assert!(!failure.code.is_refusal());
         assert_eq!(
-            receipt.failure.as_ref().unwrap().code,
-            FailureCode::PrereqMissing
+            failure.detail.to_string(),
+            "native cache root: it has mode 0755 and needs mode 0700"
         );
-        assert!(!receipt.failure.as_ref().unwrap().code.is_refusal());
+        assert_eq!(
+            receipt.next_action,
+            "set QAREN_NATIVE_CACHE_ROOT to a supported private absolute directory with mode 0700; `qaren doctor` names the folder and its fix"
+        );
         assert!(receipt.build.is_none());
         assert_eq!(mock.remaining(), 0);
-        assert!(!mock.calls.iter().any(|c| c.label == "simctl-create"));
         assert_eq!(
             std::fs::metadata(&args.native_cache_root)
                 .unwrap()
@@ -7923,9 +7914,7 @@ fn unsafe_native_root_fails_normal_prepare_and_read_only_dry_run() {
                 & 0o777,
             0o755
         );
-        if dry_run {
-            assert!(!repo.join(".qaren").exists());
-        }
+        assert!(!repo.join(".qaren").exists());
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::adapters::{android, ios, pnpm};
+use crate::buildplan::FolderRule;
 use crate::commands::prepare::missing_android_sdk;
 use crate::commands::update::{dev_version, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST};
 use crate::config::{AndroidConfig, CheckConfig, DEFAULT_CONFIG_PATH};
@@ -582,6 +583,80 @@ pub fn held_note(lock_root: &Path, runs_root: &Path, udid: &str) -> Option<Strin
         holder.run_id,
         crate::lease::cleanup_command(&holder.run_id, &holder)
     ))
+}
+
+fn writable(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(folder.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 })
+}
+
+// The folder rules a check applies to the iOS build store, read without creating the folder.
+pub fn native_cache_row(root: Result<PathBuf, String>) -> Check {
+    const ID: &str = "native-cache";
+    let root = match root {
+        Ok(root) => root,
+        Err(error) => {
+            return Check::fail(
+                ID,
+                format!("{error}; every check and prepare stops on it"),
+                "set QAREN_NATIVE_CACHE_ROOT to an absolute path with no `.` or `..` part, or unset it to use the default folder",
+            )
+        }
+    };
+    if !cfg!(target_os = "macos") {
+        return Check::skip(ID, "used by iOS builds only, which need a Mac");
+    }
+    let shown = printable(&root.display().to_string());
+    let fix = crate::buildplan::NATIVE_ROOT_FIX;
+    let fault = match crate::buildplan::inspect_native_root(&root) {
+        Ok(exists) => {
+            let deepest = root.ancestors().find(|folder| folder.is_dir());
+            let deepest = deepest.unwrap_or(Path::new("/"));
+            return if !writable(deepest) {
+                Check::warn(
+                    ID,
+                    format!(
+                        "no iOS build can be stored in {shown}: you cannot write to {}; iOS checks still run, but keep no build for reuse",
+                        printable(&deepest.display().to_string())
+                    ),
+                    format!("connect the drive it is on, or {fix} that you can write to"),
+                )
+            } else if exists {
+                Check::pass(ID, format!("{shown} is private, mode 0700"))
+            } else {
+                Check::pass(
+                    ID,
+                    format!("{shown} does not exist yet; the first stored iOS build creates it"),
+                )
+            };
+        }
+        Err(fault) => fault,
+    };
+    let repair = match fault.rule {
+        FolderRule::Mode { needed, .. } if fault.yours => {
+            Some(format!("chmod {needed:04o} {}", sh(fault.folder.display())))
+        }
+        FolderRule::Acl if fault.yours => Some(format!("chmod -N {}", sh(fault.folder.display()))),
+        FolderRule::Link => fault.folder.canonicalize().ok().map(|real| {
+            let rest = root.strip_prefix(&fault.folder).unwrap_or(Path::new(""));
+            // Collecting the parts drops the trailing slash an empty rest leaves.
+            let direct: PathBuf = real.join(rest).components().collect();
+            format!("export QAREN_NATIVE_CACHE_ROOT={}", sh(direct.display()))
+        }),
+        _ => None,
+    };
+    Check::fail(
+        ID,
+        format!(
+            "{fault} ({}); iOS checks and prepares stop on it",
+            printable(&fault.folder.display().to_string())
+        ),
+        match repair {
+            Some(command) => format!("run `{command}`, or {fix}"),
+            None => fix.to_string(),
+        },
+    )
 }
 
 const BUILD_LOCK_FIX: &str = "a check or prepare waits for it within its build budget; if the holder is dead, run its qaren cleanup from its home (its resources only)";
@@ -5289,6 +5364,172 @@ mod build_lock_row_tests {
         assert_eq!(unreadable.status, Status::Warn);
         assert!(unreadable.detail.contains("unreadable"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod native_cache_row_tests {
+    use super::*;
+    use crate::test_tmp::TestDir;
+
+    fn private(path: PathBuf) -> PathBuf {
+        std::fs::create_dir(&path).unwrap();
+        set_mode(&path, 0o700);
+        path
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    // Runs the command the row prints and returns the root the next doctor run would read.
+    fn run_printed_fix(row: &Check, root: &Path) -> PathBuf {
+        let fix = row.fix.as_deref().unwrap();
+        assert!(fix.ends_with(crate::buildplan::NATIVE_ROOT_FIX), "{fix}");
+        let command = fix.split('`').nth(1).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("{command} && printf %s \"$QAREN_NATIVE_CACHE_ROOT\""),
+            ])
+            .env("QAREN_NATIVE_CACHE_ROOT", root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{command}: {output:?}");
+        PathBuf::from(String::from_utf8(output.stdout).unwrap())
+    }
+
+    #[test]
+    fn a_folder_that_breaks_a_rule_fails_and_the_printed_command_repairs_it() {
+        for (case, reason) in [
+            ("mode", "it has mode 0755 and needs mode 0700"),
+            ("sticky", "it has mode 1700 and needs mode 0700"),
+            ("above", "a path above it has mode 0775 and needs mode 0755"),
+            (
+                "acl",
+                "it has access rules (an ACL) that let others in or cannot be read",
+            ),
+            ("link", "it is a symbolic link"),
+            ("link-above", "a path above it is a symbolic link"),
+        ] {
+            let dir = TestDir::new("qaren-doctor-native-cache");
+            let parent = private(dir.join("parent folder"));
+            let store = private(parent.join("it's a cache"));
+            let link = dir.join("link");
+            let (root, folder) = match case {
+                "mode" | "sticky" => {
+                    set_mode(&store, if case == "mode" { 0o755 } else { 0o1700 });
+                    (store.clone(), store.clone())
+                }
+                "above" => {
+                    set_mode(&parent, 0o775);
+                    (store.clone(), parent.clone())
+                }
+                "acl" => {
+                    let added = std::process::Command::new("/bin/chmod")
+                        .args(["+a", "everyone allow read"])
+                        .arg(&store)
+                        .status()
+                        .unwrap();
+                    assert!(added.success());
+                    (store.clone(), store.clone())
+                }
+                "link" => {
+                    std::os::unix::fs::symlink(&store, &link).unwrap();
+                    (link.clone(), link.clone())
+                }
+                _ => {
+                    std::os::unix::fs::symlink(&parent, &link).unwrap();
+                    (link.join("it's a cache"), link.clone())
+                }
+            };
+
+            let row = native_cache_row(Ok(root.clone()));
+
+            assert_eq!(row.status, Status::Fail, "{case}");
+            assert_eq!(
+                row.detail,
+                format!(
+                    "native cache root: {reason} ({}); iOS checks and prepares stop on it",
+                    folder.display()
+                ),
+                "{case}"
+            );
+            let repaired = run_printed_fix(&row, &root);
+            let row = native_cache_row(Ok(repaired));
+            assert_eq!(row.status, Status::Pass, "{case}: {}", row.detail);
+        }
+    }
+
+    #[test]
+    fn a_fault_no_command_repairs_names_only_the_rule() {
+        let dir = TestDir::new("qaren-doctor-native-cache");
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        let dangling = dir.join("dangling");
+        std::os::unix::fs::symlink(dir.join("absent"), &dangling).unwrap();
+        for root in [
+            file,
+            dangling,
+            // Root's own folder: a chmod for it would need an administrator.
+            PathBuf::from("/private/var/tmp"),
+        ] {
+            let row = native_cache_row(Ok(root.clone()));
+            assert_eq!(row.status, Status::Fail, "{}", root.display());
+            assert_eq!(
+                row.fix.as_deref(),
+                Some(crate::buildplan::NATIVE_ROOT_FIX),
+                "{}",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_folder_passes_and_a_missing_one_is_not_created() {
+        let dir = TestDir::new("qaren-doctor-native-cache");
+        let store = private(dir.join("store"));
+        assert_eq!(native_cache_row(Ok(store)).status, Status::Pass);
+        let missing = dir.join("a/b");
+        let row = native_cache_row(Ok(missing));
+        assert_eq!(row.status, Status::Pass);
+        assert!(row.detail.contains("does not exist yet"), "{}", row.detail);
+        assert!(!dir.join("a").exists());
+    }
+
+    #[test]
+    fn a_missing_folder_you_cannot_create_warns_and_names_the_folder_above_it() {
+        let dir = TestDir::new("qaren-doctor-native-cache");
+        let closed = private(dir.join("closed"));
+        set_mode(&closed, 0o500);
+        for (root, folder) in [
+            (closed.join("a/b"), closed.as_path()),
+            // A drive that is not connected: root owns the folder drives appear in.
+            (
+                PathBuf::from("/Volumes/qaren-absent-drive/cache"),
+                Path::new("/Volumes"),
+            ),
+        ] {
+            let row = native_cache_row(Ok(root));
+            assert_eq!(row.status, Status::Warn, "{}", row.detail);
+            let named = format!("you cannot write to {};", folder.display());
+            assert!(row.detail.contains(&named), "{}", row.detail);
+            assert!(row.fix.unwrap().contains("that you can write to"));
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_an_absolute_path_fails() {
+        let root = crate::buildplan::resolve_native_cache_root(Some("~/cache".as_ref()), 501);
+        let row = native_cache_row(root);
+        assert_eq!(row.status, Status::Fail);
+        assert!(
+            row.detail.contains("invalid absolute path"),
+            "{}",
+            row.detail
+        );
+        assert!(!row.detail.contains("~/cache"));
+        assert!(row.fix.unwrap().contains("unset it"));
     }
 }
 

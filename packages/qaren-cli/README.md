@@ -86,6 +86,7 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `metro-bind` | With a configured candidate: who listens on its `metroPort` and whether `/status` answers on `127.0.0.1` and `[::1]`; passes on `127.0.0.1`, fails when a Metro answers on `[::1]` only, warns for another service or a read that failed or answered nothing, and skips when nothing listens or no candidate is configured |
 | `host-load` | One-, five- and fifteen-minute load averages, logical CPU count and sampled CPU idle; warns about readiness deadlines under load |
 | `native-build-lock` | Read-only iOS lock and shared [build-slot observation](#native-fingerprint-build-selection); never claims or reclaims a lock |
+| `native-cache` | Read-only: the folder for reusable iOS builds follows the [rules a check applies](#native-fingerprint-build-selection), or does not exist yet; never creates or changes a folder. It warns when you cannot write to that folder, or to the nearest existing one above a missing folder, because a check then runs but stores no build. A failing row names the folder and, where one command repairs it, that command. Skipped off macOS, except that an invalid `QAREN_NATIVE_CACHE_ROOT` fails on every host |
 | `android-sdk`, `android-avd` | When `android` is configured: `ANDROID_HOME`, an executable `adb` file (never run; its version is not checked), the emulator binary and the configured AVD via `emulator -list-avds` |
 | `android-devices` | When `android-sdk` passes or warns: the physical devices the running adb server lists, described [below](#android-device-rows); an unusable device warns, no answering server skips unless the default-server inventory finds a ready phone |
 | `ios-device-target` | Only with `--device <physical iPhone UDID>`: the same read-only admission [`check --installed-app`](#on-a-physical-iphone) runs on that iPhone (paired, cabled, Developer Mode, unlocked, tunnel); anything but ready fails with the refusal code `check` would give |
@@ -9512,8 +9513,13 @@ for example, use `/private/var/tmp/<private-directory>` on macOS rather than the
 symlinked `/var/tmp` path. macOS accepts only absent, empty or deny-only ACLs;
 allow/unknown ACLs are rejected. Linux rejects present POSIX access/default ACL
 attributes and accepts only `ENODATA` as proof of absence; this supports guarded
-filesystem fixtures, not a Linux iOS backend. Unsafe root access yields
-`PREREQ_MISSING` (failed receipt, exit 1), including dry-run; unsafe entries are
+filesystem fixtures, not a Linux iOS backend. An unsafe root stops an iOS
+`check`, `pr` or `prepare`, including `prepare --dry-run`, with `PREREQ_MISSING`
+(failed receipt, exit 1) before it installs packages or takes a device. The
+receipt names the broken rule, with the current and the required mode when the
+mode is wrong, but never the path; the `native-cache` row of
+[`qaren doctor`](#doctor) names the folder and its fix. Installed-app
+checks build nothing and do not read the root. Unsafe entries are
 ignored for reuse and left unchanged. Publication checks the boundary again and
 skips optional caching on failure, retaining run-owned outputs. Root/setuid cache
 mutations are unsupported. Private app binaries are never shared across UIDs;
