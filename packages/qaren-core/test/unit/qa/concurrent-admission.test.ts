@@ -12,7 +12,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { createStop } from '../../../dist/qa/stop.js';
 import { CDPClient } from '../../../dist/cdp-client.js';
 import { NO_REPLY, startFakeCDP } from '../../helpers/fake-cdp-server.js';
+import { okResult } from '../../../dist/utils.js';
 import { prove, SCRIPT_URL_EXPRESSION, MODULE_NAMES_EXPRESSION } from '../../../dist/qa/prove.js';
+import { clearDevOverlays, createDevSettingsHandler } from '../../../dist/handlers/dev-settings.js';
 
 const worktree = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -125,6 +127,80 @@ test('Android reloads recover from slow CDP reads and replacement pages on their
       (lane.slow === 'helpers' || lane.slow === 'page' ? lane.helpers() : lane.proofs()) >= 2,
     );
   }
+});
+
+test('an Android app that reloads before it answers the Fast Refresh setting gets its walk helpers back', async (t) => {
+  const fake = await startFakeCDP(0, {
+    targets: [
+      {
+        id: 'app',
+        title: 'com.example.app (Pixel 9)',
+        appId: 'com.example.app',
+        type: 'node',
+        deviceName: 'Pixel 9',
+        description: 'React Native Bridgeless [C++ connection]',
+      },
+    ],
+  });
+  const client = new CDPClient(fake.port);
+  t.after(async () => {
+    await client.disconnect();
+    await fake.close();
+  });
+  await client.connectExact(fake.port, { platform: 'android', bundleId: 'com.example.app' });
+  const bootRuntime = () => ({
+    __turboModuleProxy: () => ({
+      setIsShakeToShowDevMenuEnabled() {},
+      // The app's own order: the reload replaces the runtime on the same page before the reply leaves it.
+      setHotLoadingEnabled() {
+        reloads++;
+        runtime = bootRuntime();
+        fake.emitEvent('Runtime.executionContextsCleared', {});
+      },
+    }),
+  });
+  let reloads = 0;
+  let runtime: Record<string, unknown> = bootRuntime();
+  fake.setResponse('Runtime.evaluate', ({ expression }: { expression: string }) => {
+    if (expression.includes('__QAREN_BUNDLE_MARK') || expression.includes('DevSettings')) {
+      const before = reloads;
+      const value = runInNewContext(expression, runtime);
+      return reloads === before ? { result: { value } } : NO_REPLY;
+    }
+    return { result: { value: true } };
+  });
+  const reload = createBundleReload({
+    evaluate: (expression) => client.evaluate(expression),
+    reinjectHelpers: (waitMs) => client.reinjectHelpers(waitMs, true),
+    prove: async () => ({
+      ok: true,
+      scriptURL: `http://127.0.0.1:${fake.port}/index.bundle`,
+      appModules: 3,
+    }),
+    remainingMs: () => 10_000,
+    pollMs: 1,
+  });
+  const devSettings = createDevSettingsHandler(() => client);
+  const helpersAtRead: boolean[] = [];
+  const cleared = await clearDevOverlays({
+    platform: 'android',
+    deadline: performance.now() + 10_000,
+    devSettings: (args) =>
+      args.action === 'disableFastRefresh'
+        ? devSettings({ ...args, timeoutMs: 100 })
+        : args.action === 'disableDevMenu'
+          ? devSettings(args)
+          : Promise.resolve(okResult({ executed: true })),
+    observeDevOverlay: async () => {
+      helpersAtRead.push(client.helpersInjected);
+      return { state: 'clear', front: 'app' };
+    },
+    fastRefreshReload: reload,
+    log() {},
+  });
+  assert.notEqual(cleared.isError, true);
+  assert.equal(reloads, 1);
+  assert.deepEqual(helpersAtRead, [true], 'the first screen read already has the walk helpers');
 });
 
 for (const method of ['Network.enable', 'Log.enable', 'Profiler.enable', 'HeapProfiler.enable']) {

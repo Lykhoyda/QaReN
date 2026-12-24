@@ -424,7 +424,13 @@ export function createBundleReload(steps: BundleReloadSteps): {
   };
   return {
     async mark() {
-      const answer = await interruptible(() => steps.evaluate(markBundleExpression(mark)));
+      let answer: { value?: unknown; error?: string };
+      try {
+        answer = await interruptible(() => steps.evaluate(markBundleExpression(mark)));
+      } catch (error) {
+        if (isAbort(error)) throw error;
+        answer = { error: describeError(error).message };
+      }
       if (answer.value !== mark)
         throw new HandlerError(
           'CDP_NOT_CONNECTED',

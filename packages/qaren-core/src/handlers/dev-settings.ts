@@ -123,12 +123,13 @@ async function clearOverlays(
   const started = now();
   const expired = new Error('dev-overlay admission deadline');
   const witness: {
-    phase: 'read' | 'evaluate' | 'evaluate_retry' | 'other';
+    phase: 'read' | 'evaluate' | 'evaluate_retry' | 'reload' | 'other';
     observation: DevOverlayObservation;
   } = { phase: 'read', observation: { state: 'unknown', error: 'timeout' } };
   let readAttempts = 0;
   let evaluateAttempts = 0;
   let fabHideUnavailable = false;
+  let fastRefreshUnanswered = false;
   let lastEvaluationSubreason: OverlaySubreason = 'EVALUATE_FAILED';
   let lastError: DevOverlayReadError | 'evaluation' | 'none' = 'none';
   const remaining = () => Math.max(0, deps.deadline - now());
@@ -192,6 +193,7 @@ async function clearOverlays(
         } catch (error) {
           rethrowCancellationOrAuthority(error);
           lastError = readErrorClass(error);
+          fastRefreshUnanswered = reload !== undefined;
           result = failResult(
             'Dev settings failed',
             lastError === 'timeout'
@@ -203,7 +205,15 @@ async function clearOverlays(
         failed = result.isError === true;
         if (action === 'hideDevMenuFab' && !failed && deps.platform === 'android' && !recovering)
           fabHideUnavailable = envelopeData(result)?.executed === false;
-        if (!failed && envelopeData(result)?.executed === true) await reload?.settled();
+        // The reload the setting starts can end the runtime before it replies, so a missing reply says nothing
+        // about whether the app reloaded: only the proof does.
+        if (reload && (fastRefreshUnanswered || envelopeData(result)?.executed === true)) {
+          if (fastRefreshUnanswered)
+            deps.log(`${action}: no answer; checking whether the app reloaded`);
+          witness.phase = 'reload';
+          await reload.settled();
+          failed = false;
+        }
         if (!failed) break;
         subreason =
           envelopeCode(result) === 'DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT'
@@ -243,6 +253,12 @@ async function clearOverlays(
   } catch (error) {
     throwIfCancelled();
     if (error !== expired) throw error;
+    if (witness.phase === 'reload')
+      return failResult(
+        `the Fast Refresh reload was not proven finished within ${Math.max(0, Math.round(now() - started))} ms${fastRefreshUnanswered ? '; the app did not answer the setting that starts it' : ''}`,
+        'CDP_NOT_CONNECTED',
+        { action: 'clearDevOverlays' },
+      );
     if (witness.phase === 'evaluate_retry') return refused(lastEvaluationSubreason);
     if (witness.phase === 'evaluate') {
       lastError = 'timeout';

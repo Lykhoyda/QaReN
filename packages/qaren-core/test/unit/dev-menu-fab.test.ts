@@ -11,6 +11,7 @@ import { failResult, okResult, warnResult, type ToolResult } from '../../dist/ut
 import { createMockClient } from '../helpers/mock-cdp-client.js';
 import { parseEnvelope } from '../helpers/result-helpers.js';
 import { describeError } from '../../dist/qa/adapt.js';
+import { CDPRequestTimeoutError, CDPTargetClosedError } from '../../dist/cdp/transport.js';
 import { RunCancelledError, withCancellation } from '../../dist/domain/cancellation.js';
 import { nativeDevOverlayObservation, type NativeObservation } from '../../dist/qa/capture.js';
 
@@ -400,6 +401,93 @@ test('Android: an unproven reload aborts before native proof', async () => {
   );
   assert.ok(!fixture.calls.includes('read'));
 });
+
+// The app under Android's Fast Refresh setting: the reload it starts can drop the reply to the setting itself.
+function unansweredSetting(
+  lost: Error,
+  settled: () => Promise<void>,
+  platform?: 'ios',
+  budgetMs = 2000,
+) {
+  const fixture = overlays([clear], {}, budgetMs, platform ?? 'android');
+  const answered = fixture.deps.devSettings;
+  const deps = {
+    ...fixture.deps,
+    async devSettings(args: { action: DevAction; timeoutMs?: number }) {
+      const result = await answered(args);
+      if (args.action === 'disableFastRefresh') throw lost;
+      return result;
+    },
+    ...(platform
+      ? {}
+      : {
+          fastRefreshReload: {
+            async mark() {
+              fixture.calls.push('mark');
+            },
+            async settled() {
+              fixture.calls.push('settled');
+              await settled();
+            },
+          },
+        }),
+  };
+  return { calls: fixture.calls, run: () => clearDevOverlays(deps) };
+}
+
+for (const lost of [
+  new CDPRequestTimeoutError('no reply'),
+  new CDPTargetClosedError('WebSocket closed'),
+  new Error('WebSocket closed'),
+]) {
+  test(`Android: the reload is still proven when the setting that starts it ends with ${lost.constructor.name}`, async () => {
+    const fixture = unansweredSetting(lost, async () => {});
+    assert.equal(parseEnvelope(await fixture.run()).ok, true);
+    const mark = fixture.calls.indexOf('mark');
+    assert.deepEqual(
+      fixture.calls.slice(mark).filter((call) => !call.startsWith('log ')),
+      ['mark', 'disableFastRefresh', 'settled', 'read'],
+    );
+    assert.ok(!fixture.calls.includes('log disableFastRefresh: failed'));
+  });
+}
+
+test('Android: an unanswered setting whose reload cannot be proven refuses before native proof', async () => {
+  const fixture = unansweredSetting(new CDPRequestTimeoutError('no reply'), async () => {
+    throw new Error('reload unproven');
+  });
+  await assert.rejects(fixture.run(), /reload unproven/);
+  assert.ok(!fixture.calls.includes('read'));
+});
+
+test('iOS: an unanswered setting reloads nothing, so clearance continues', async () => {
+  const fixture = unansweredSetting(new CDPRequestTimeoutError('no reply'), async () => {}, 'ios');
+  assert.equal(parseEnvelope(await fixture.run()).ok, true);
+  assert.deepEqual(fixture.calls.slice(-2), ['log disableFastRefresh: failed', 'read']);
+});
+
+for (const answered of [true, false]) {
+  test(`Android: a reload still unproven at the startup deadline is named as the cause, setting ${answered ? 'answered' : 'unanswered'}`, async () => {
+    const never = () => new Promise<void>(() => {});
+    const fixture = answered
+      ? overlays([clear], {}, 40, 'android')
+      : unansweredSetting(new CDPRequestTimeoutError('no reply'), never, undefined, 40);
+    const run =
+      'deps' in fixture
+        ? () =>
+            clearDevOverlays({
+              ...fixture.deps,
+              fastRefreshReload: { mark: async () => {}, settled: never },
+            })
+        : fixture.run;
+    const env = parseEnvelope(await run());
+    assert.equal(env.ok, false);
+    assert.equal(env.code, 'CDP_NOT_CONNECTED');
+    assert.match(env.error, /Fast Refresh reload was not proven finished/);
+    assert.equal(/did not answer/.test(env.error), !answered);
+    assert.ok(!fixture.calls.includes('read'));
+  });
+}
 
 test('observation: a complete permission dialog is clear for overlay admission', async () => {
   const observation = nativeDevOverlayObservation({

@@ -1264,6 +1264,41 @@ test('a runtime that cannot be marked refuses before the setting that reloads it
   await assert.rejects(reload.mark(), { code: 'CDP_NOT_CONNECTED' });
 });
 
+test('a runtime that does not answer the mark refuses with the connection as the cause', async () => {
+  const reload = createBundleReload({
+    evaluate: async () => {
+      throw new CDPRequestTimeoutError('CDP timeout (10000ms): Runtime.evaluate');
+    },
+    reinjectHelpers: async () => true,
+    prove: async () => PROVEN,
+    remainingMs: () => 5_000,
+    pollMs: 1,
+  });
+  await assert.rejects(reload.mark(), {
+    code: 'CDP_NOT_CONNECTED',
+    message:
+      /could not be marked before Fast Refresh was turned off \(CDP timeout \(10000ms\): Runtime\.evaluate\)/,
+  });
+});
+
+test('cancellation while the runtime is being marked stays a cancellation', async () => {
+  const stop = createStop();
+  const reload = createBundleReload({
+    evaluate: () => new Promise<never>(() => {}),
+    reinjectHelpers: async () => true,
+    prove: async () => PROVEN,
+    remainingMs: () => 5_000,
+    pollMs: 1,
+  });
+  const refused = assert.rejects(
+    withCancellation(stop.signal, () => reload.mark()),
+    { code: 'RUN_CANCELLED' },
+  );
+  await nextTurn();
+  stop.begin();
+  await refused;
+});
+
 test('a reloaded bundle the walk helpers cannot reach refuses before the origin proof', async () => {
   const client = devClient();
   let proven = false;

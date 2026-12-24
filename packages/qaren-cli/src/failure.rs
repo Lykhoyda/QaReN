@@ -170,6 +170,13 @@ pub const INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT: &str =
     "re-run once; if it repeats, report the code with the run id";
 const APP_NOT_RESPONDING_NEXT: &str =
     "Android's own \"isn't responding\" dialog is in front, and it is about the app under test: the app stopped answering Android. QaReN never answers the dialog. Press Close app in the dialog on the device, then run again. If it comes back, look for what blocks the app's main thread at that point.";
+// The core's own words in both refusals around the reload that turning Fast Refresh off causes on Android.
+const FAST_REFRESH_RELOAD_REASONS: [&str; 2] = [
+    "the Fast Refresh reload was not proven finished",
+    "the running bundle could not be marked before Fast Refresh was turned off",
+];
+const FAST_REFRESH_RELOAD_NEXT: &str =
+    "No step ran: before step 1 QaReN turns Fast Refresh off, which reloads the app, and the app did not prove ready again. Re-run once. If it repeats, open the app on the device, check that it loads its bundle from Metro, and report the code with the run id.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
 
@@ -1177,6 +1184,13 @@ impl Failure {
                 return next;
             }
         }
+        if code == "CDP_NOT_CONNECTED"
+            && FAST_REFRESH_RELOAD_REASONS
+                .iter()
+                .any(|reason| message.starts_with(reason))
+        {
+            return FAST_REFRESH_RELOAD_NEXT;
+        }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
         }
@@ -1438,6 +1452,23 @@ mod keyboard_hide_next_action_tests {
                 "in the saved login block, line 2: anything"
             ),
             Failure::core_refusal_next_action("DRAW_NOT_REGISTERED")
+        );
+    }
+
+    #[test]
+    fn an_unproven_fast_refresh_reload_gets_its_own_next_action() {
+        for message in [
+            "the Fast Refresh reload was not proven finished within 119998 ms; the app did not answer the setting that starts it",
+            "the running bundle could not be marked before Fast Refresh was turned off (no answer)",
+        ] {
+            assert_eq!(
+                Failure::core_refusal_next_action_for("CDP_NOT_CONNECTED", message),
+                FAST_REFRESH_RELOAD_NEXT
+            );
+        }
+        assert_eq!(
+            Failure::core_refusal_next_action_for("CDP_NOT_CONNECTED", "no dev target answered"),
+            Failure::core_refusal_next_action("CDP_NOT_CONNECTED")
         );
     }
 
