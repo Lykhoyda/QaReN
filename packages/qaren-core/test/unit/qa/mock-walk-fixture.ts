@@ -2,43 +2,95 @@
 // result leaves on stdout exactly as the CLI sees them. `openApp` runs the real session open against
 // scripted JavaScript runtimes behind a real debugger socket; `walkApp` replaces only the session, for
 // what a walk does after admission.
+import '../../helpers/no-adb.ts';
+import { once } from 'node:events';
 import { text } from 'node:stream/consumers';
+import { join } from 'node:path';
 import { createContext, runInContext, type Context } from 'node:vm';
-import { startFakeCDP } from '../../helpers/fake-cdp-server.js';
+import { setTimeout as pause } from 'node:timers/promises';
+import { NO_REPLY, startFakeCDP } from '../../helpers/fake-cdp-server.js';
 import {
   _setActiveSessionForTest,
   _setRunAgentDeviceForTest,
 } from '../../../dist/agent-device-wrapper.js';
 import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
+import { updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
+import { captureScreen, type NativeObservation } from '../../../dist/qa/capture.js';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import { currentInputs, withInputs } from '../../../dist/qa/inputs.js';
-import { mockSession } from '../../../dist/qa/mock-scenario.js';
-import { parsePlan } from '../../../dist/qa/plan.js';
+import { mockSession, type MockRuntime } from '../../../dist/qa/mock-scenario.js';
+import { ReactCaptureIncomplete } from '../../../dist/qa/private-input.js';
+import type { NativeNode } from '../../../dist/qa/screen.js';
 import { mainRequest, openSession, stop } from '../../../dist/qa/walk.js';
+import type { ActResult } from '../../../dist/qa/walker.js';
+import type { NativeRequest } from '../../../dist/qa/keyboard-hide.js';
 import { readPrivateRequest, type WireRequest } from '../../../dist/qa/wire.js';
-import { okResult } from '../../../dist/utils.js';
-import { choice, element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { getAndroidRunnerState } from '../../../dist/runners/qaren-android-runner-client.js';
+import { getFastRunnerState } from '../../../dist/runners/qaren-ios-runner-client.js';
+import { failResult, okResult } from '../../../dist/utils.js';
+import { choice, scriptedJudge, walker } from './judgment-fixtures.ts';
 
-export type Marker = 'match' | 'absent' | 'mismatch' | 'getter' | 'later';
+// A silent runtime never answers the read of its marker, and a dropped one goes away with it.
+export type Marker = 'match' | 'absent' | 'mismatch' | 'getter' | 'later' | 'silent' | 'dropped';
+
+// One node the app shows: a button's label, or what else the platform reports of the node.
+type Shown = string | Partial<NativeNode>;
 
 export interface Script {
   // openApp: the marker of the runtime QaReN attaches to, and of the one its Fast Refresh change
-  // starts on Android. A step that fails here starts the real runner; plans that fail use `screens`.
+  // starts on Android. A script without one is played by walkApp.
   first?: Marker;
   reloaded?: Marker;
-  // walkApp: what the app shows after each action it receives, as test ID to label; the last stays.
-  screens?: Record<string, string>[];
-  // walkApp: the pinned login block's plan. Its screen is the one holding the test ID login-screen.
+  // openApp: the nonce of the command that launched the app, where a run launched it.
+  nonce?: string;
+  // openApp on Android: another test tool drives the device, or QaReN's own runner cannot be built, for
+  // this cause.
+  driver?: string;
+  build?: string;
+  // What the app shows after each action it receives, by test ID; the last stays.
+  screens?: Record<string, Shown>[];
+  // walkApp: the software keyboard is up until the app receives an action.
+  keyboard?: true;
+  // walkApp: the model may be asked whether a window covers the app.
+  veto?: true;
+  // walkApp: what became of the debugger connection at the nth screen read.
+  connection?: Record<number, 'lost' | 'reconnected'>;
+  // What the device answers to an action instead of having carried it out, by the action's name. One
+  // it answers with mutation none never reached the app.
+  replies?: Record<string, Partial<ActResult>>;
+  // walkApp: the saved login block. Whoever starts this process puts it in the app's corpus and pins it
+  // in the request; its screen is the one holding the test ID login-screen.
   login?: string;
-  // What happens to an admitted walk at its nth screen read, or as the nth action reaches the app.
-  change?: { at: 'read' | 'send'; n: number; to: Change };
+  // What happens, in this order, to an admitted walk at its nth screen read or as the nth action reaches
+  // the app, or to a confirmed app at the read that proves a prepared simulator's first screen.
+  change?: At | At[];
+  // openApp: QaReN starts its runner for real, up to the process it launches, and these are the ends of
+  // those processes in the order they start.
+  starts?: ('ready' | 'dies' | 'cancelled')[];
+  // openApp: the debugger socket breaks while the device session is still closing, or right after.
+  closing?: 'broken first' | 'broken last';
   // Text the private change shows; it holds a declared secret where QaReN must not hash it.
   secret?: string;
   // Changes outgoing lines, as a core that does not match the CLI would.
   forge?: Forge[];
+  // The code the child exits with, whatever its result says.
+  exit?: number;
 }
 
-type Change = 'reloaded' | 'restarted' | 'disconnected' | 'cancelled' | 'private';
+interface At {
+  at: 'read' | 'send' | 'warm';
+  n: number;
+  to: Change | Change[];
+}
+
+type Change =
+  | 'reloaded'
+  | 'restarted'
+  | 'disconnected'
+  | 'cancelled'
+  | 'private'
+  | 'thrown'
+  | 'runner stopped';
 
 export interface Forge {
   type: string;
@@ -48,30 +100,111 @@ export interface Forge {
   set?: Record<string, unknown>;
   repeat?: true;
   drop?: true;
-  // Breaks the line's JSON.
-  garble?: true;
+  // Breaks the line's JSON, one byte of its text, or its ending.
+  garble?: 'json' | 'byte' | 'end';
 }
 
 const script: Script = JSON.parse(process.env.QAREN_MOCK_FIXTURE!);
+if (script.starts) process.env.PATH = join(process.env.QAREN_NATIVE_RUNNER_ROOT!, 'bin');
 const event = (name: string): void => void process.stderr.write(`EVENT ${name}\n`);
 const app = {
   pid: 41,
   current: true,
-  reload: (): void => void (app.current = false),
-  disconnect: (): void => {},
+  reload: async (): Promise<void> => void (app.current = false),
+  disconnect: async (): Promise<void> => {},
+  stopRunner: async (): Promise<void> => {},
 };
-const count = { read: 0, send: 0 };
+const count = { read: 0, send: 0, warm: 0 };
 
-function reached(at: 'read' | 'send'): void {
+async function reached(at: keyof typeof count): Promise<void> {
   count[at] += 1;
-  const { change } = script;
-  if (change?.at !== at || change.n !== count[at]) return;
-  event(`app ${change.to}`);
-  if (change.to === 'reloaded') app.reload();
-  if (change.to === 'restarted') app.pid = 42;
-  if (change.to === 'disconnected') app.disconnect();
-  if (change.to === 'cancelled') process.kill(process.pid, 'SIGTERM');
-  if (change.to === 'private') currentInputs()!.assertHashSafe(script.secret!);
+  const changes = [script.change ?? []].flat();
+  for (const to of changes.flatMap((c) => (c.at === at && c.n === count[at] ? c.to : []))) {
+    event(`app ${to}`);
+    if (to === 'reloaded') await app.reload();
+    if (to === 'restarted') app.pid = 42;
+    if (to === 'disconnected') await app.disconnect();
+    if (to === 'runner stopped') await app.stopRunner();
+    if (to === 'cancelled') {
+      // Waiting for a signal does not keep the process running, so a timer does.
+      const alive = setInterval(() => {}, 1_000);
+      const heard = once(process, 'SIGTERM');
+      process.kill(process.pid, 'SIGTERM');
+      await heard;
+      clearInterval(alive);
+    }
+    if (to === 'private') currentInputs()!.assertHashSafe(script.secret!);
+    if (to === 'thrown') throw new Error('app-only-text');
+  }
+}
+
+// What the platform reports of the screen the app shows now.
+function shownNodes(): NativeNode[] {
+  const screens = script.screens ?? [{ save: 'Save' }, { save: 'Saved' }];
+  const shown = Object.entries(screens[Math.min(count.send, screens.length - 1)]);
+  const node = { enabled: true, hittable: true };
+  const box = (y: number, height: number) => ({ rect: { x: 0, y, width: 400, height } });
+  return [
+    { ...node, ref: 'e0', index: 0, depth: 0, type: 'Application', ...box(0, 800) },
+    ...shown.map(([identifier, own], i) => ({
+      ...node,
+      ref: `e${i + 1}`,
+      index: i + 1,
+      parentIndex: 0,
+      depth: 1,
+      type: 'Button',
+      identifier,
+      ...box(60 + 60 * i, 44),
+      ...(typeof own === 'string' ? { label: own } : own),
+    })),
+  ];
+}
+
+const keyboardVisible = () => script.keyboard === true && count.send === 0;
+let generation = 0;
+
+// One complete read of that screen. An iOS read of what a person can see is given a budget, and also
+// says how and when each node was seen.
+function platformRead(appId: string, appliedBudgetMs?: number) {
+  generation += 1;
+  const captureId = `capture-${generation}`;
+  const nodes = shownNodes().map((node, nodeIndex) =>
+    appliedBudgetMs === undefined
+      ? node
+      : {
+          ...node,
+          presence: {
+            captureId,
+            generation,
+            nodeIndex,
+            status: 'observed',
+            labelSource: 'direct',
+            observedUptimeMs: 150,
+          },
+        },
+  );
+  const presenceCapture = {
+    version: 2,
+    source: 'xcui-live',
+    enumeration: 'raw-unfiltered',
+    appliedBudgetMs,
+    captureId,
+    appId,
+    generation,
+    complete: true,
+    startedUptimeMs: 100,
+    endedUptimeMs: 200,
+  };
+  return {
+    nodes,
+    keyboardVisible: keyboardVisible(),
+    focusedWindowId: 1,
+    truncated: false,
+    normalizationDroppedNodes: 0,
+    snapshotGeneration: generation,
+    snapshotVerdict: { state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: [] },
+    ...(appliedBudgetMs === undefined ? {} : { presenceCapture }),
+  };
 }
 
 // One JavaScript runtime of a development build, with only what the session open reads from it.
@@ -81,10 +214,12 @@ function runtime(
   marker: Marker,
   fastRefreshOff: () => void,
 ): Context {
-  const { name, nonce } = mockScenario!;
+  const { name } = mockScenario!;
+  const nonce = script.nonce ?? mockScenario!.nonce;
   const world = createContext({
     __DEV__: true,
     setTimeout,
+    clearTimeout,
     expo: {
       modules: {
         DevMenuPreferences: {
@@ -144,8 +279,18 @@ async function openApp(...args: OpenArgs) {
     cdp.emitEvent('Runtime.executionContextsCleared', {});
     announce();
   };
-  app.reload = replace;
-  app.disconnect = cdp.disconnectAll;
+  const mock = mockSession() as unknown as {
+    admitted: boolean;
+    world?: object;
+    runtime: MockRuntime;
+  };
+  // Returns once QaReN's own debugger client has noticed, as it would have by its next look.
+  const noticed = async (change: () => void) => {
+    change();
+    while (mock.world && mock.runtime.isHelperWorldCurrent(mock.world)) await pause(1);
+  };
+  app.reload = () => noticed(replace);
+  app.disconnect = () => noticed(cdp.disconnectAll);
   // Only Android restarts the bundle when Fast Refresh changes.
   world = runtime(request, cdp.port, script.first!, () => {
     if (platform === 'android') setImmediate(replace);
@@ -156,7 +301,11 @@ async function openApp(...args: OpenArgs) {
     return {};
   });
   cdp.setResponse('Runtime.evaluate', ({ expression }: { expression: string }) => {
-    if (expression.includes('__QAREN_MOCK_READY')) event('marker read');
+    if (expression.includes('__QAREN_MOCK_READY')) {
+      event('marker read');
+      if (script.first === 'dropped') cdp.disconnectAll();
+      if (script.first === 'silent') return NO_REPLY;
+    }
     try {
       const value = runInContext(expression, world, { timeout: 1_000 });
       return { result: { type: typeof value, value } };
@@ -171,45 +320,71 @@ async function openApp(...args: OpenArgs) {
     appId,
     openedAt: new Date().toISOString(),
   });
-  _setRunAgentDeviceForTest(async ([command], { qaContext } = {}) => {
-    qaContext?.authorize();
-    event(`runner ${command}`);
-    reached('send');
-    return okResult({ message: 'done' });
-  });
-  const mock = mockSession() as unknown as { admitted: boolean };
-  const capture = () => {
-    if (mock.admitted) reached('read');
-    const box = (y: number, height: number) => ({ rect: { x: 0, y, width: 400, height } });
-    const label = count.send ? 'Saved' : 'Save';
-    return okResult(
-      {
-        appProcessIdentifier: app.pid,
-        nodes: [
-          { ref: 'e0', index: 0, parentIndex: -1, depth: 0, type: 'Application', ...box(0, 800) },
-          { ref: 'e1', index: 1, parentIndex: 0, depth: 1, type: 'Button', label, ...box(40, 40) },
-        ],
-        truncated: false,
-        normalizationDroppedNodes: 0,
-      },
-      {
-        meta: {
-          snapshotVerdict: { state: 'ok', nodeCount: 2, refMapUpdated: true, reasons: [] },
-        },
-      },
-    );
+  const runner = () => (platform === 'ios' ? getFastRunnerState() : getAndroidRunnerState());
+  let runnerStopped = false;
+  app.stopRunner = async () => {
+    const pid = runner()?.pid;
+    if (pid) process.kill(pid, 'SIGKILL');
+    while (runner()) await pause(1);
+    runnerStopped = true;
   };
-  return openSession(
+  const capture = async (budgetMs?: number) => {
+    if (mock.world) await reached(mock.admitted ? 'read' : 'warm');
+    if (runnerStopped && !runner()) return failResult('the runner is gone', 'RN_FAST_RUNNER_DOWN');
+    const { snapshotVerdict, ...seen } = platformRead(appId, budgetMs);
+    updateRefMapFromFlat(seen.nodes as Parameters<typeof updateRefMapFromFlat>[0], {
+      snapshotGeneration: seen.snapshotGeneration,
+      keyboardVisible: false,
+    });
+    return okResult({ appProcessIdentifier: app.pid, ...seen }, { meta: { snapshotVerdict } });
+  };
+  let typed: string | undefined;
+  _setRunAgentDeviceForTest(async ([command, , value], { qaContext } = {}) => {
+    if (command === 'snapshot') return capture();
+    if (command === 'verify-input')
+      return okResult({
+        verifyVerdict: typed === value ? 'exact' : 'mismatch',
+        verifyStable: true,
+      });
+    qaContext?.authorize();
+    if (command === 'fill') typed = value;
+    event(`runner ${command}`);
+    const { error, ...reply } = script.replies?.[command] ?? {};
+    if (reply.mutation !== 'none') await reached('send');
+    return error ? failResult(error, reply) : okResult({ message: 'done', ...reply });
+  });
+  const session = await openSession(
     ...args,
     async () => 'loaded',
     () => async (input) => {
       event(`${input.action}${input.attachOnly ? ' attach-only' : ''}`);
-      return input.action === 'snapshot' ? capture() : okResult({});
+      if (input.action === 'close' && script.closing) {
+        cdp.disconnectAll();
+        // Longer than an ordinary client waits before it looks for the app again.
+        if (script.closing === 'broken first') await pause(1_300);
+      }
+      return input.action === 'snapshot'
+        ? capture(input.platformPresence ? input.presenceBudgetMs : undefined)
+        : okResult({});
     },
     async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
     async () => app.pid,
-    async () => undefined,
+    async () => script.driver,
+    async () => {
+      event('prepare runner');
+      if (script.build) throw new Error(`${script.build}: app-only-text`);
+      return { status: 'embedded', ms: 0 };
+    },
   );
+  // A step that waits for the app in vain takes its whole budget, but not in real time.
+  let waited = 0;
+  const { now } = session.deps;
+  Object.assign(session.deps, {
+    now: () => now() + waited,
+    sleep: async (ms: number) => void (waited += ms),
+    screenshot: async () => undefined,
+  });
+  return session;
 }
 
 // A model that picks the first choice and is sure of every yes.
@@ -224,7 +399,7 @@ const agreeable = () =>
   );
 
 async function walkApp(
-  ...[request, row, start, onClose, privacy, , diagnostic]: OpenArgs
+  ...[request, row, start, onClose, privacy, login, diagnostic]: OpenArgs
 ): ReturnType<typeof openSession> {
   const mock = mockSession()!;
   const world = {};
@@ -240,45 +415,69 @@ async function walkApp(
   diagnostic({ kind: 'mock-phase', phase: 'overlay-settled', reloaded: false });
   await mock.confirm(Infinity);
   diagnostic({ kind: 'mock-phase', phase: 'marker-confirmed' });
-  const screens = script.screens!.map((shown) =>
-    screen(
-      Object.entries(shown).map(([testID, label], index) =>
-        element(`e${index}`, label, { testID, kind: testID === 'field' ? 'input' : 'button' }),
-      ),
-    ),
-  );
-  const { deps } = walker(screens, agreeable());
+  const { deps } = walker([], agreeable());
+  const { platform, appId } = request;
   const send =
     (action: string) =>
     async (...args: unknown[]) => {
+      const reply = script.replies?.[action];
+      if (reply?.mutation === 'none') return { ok: false, proven: false, ...reply };
       const context = args.find((value) => value instanceof QaDispatchContext);
       (context as QaDispatchContext | undefined)?.authorize();
       event(`runner ${action}`);
-      reached('send');
-      return { ok: true, proven: true } as const;
+      await reached('send');
+      return { ok: true, proven: true, ...reply };
     };
   Object.assign(deps, {
     row,
     start,
     privacy,
-    platform: request.platform,
-    captureScreen: async () => {
-      const shown = screens[Math.min(count.send, screens.length - 1)];
-      reached('read');
-      return shown;
+    platform,
+    interruptionVeto: script.veto,
+    captureScreen: async (input?: { hideGuardRead?: true; platformPresence?: boolean }) => {
+      const { hideGuardRead, platformPresence } = input ?? {};
+      await reached('read');
+      const connection = script.connection?.[count.read];
+      return captureScreen({
+        appId,
+        requirePrivateInputs: true,
+        now: deps.now,
+        hideGuardRead,
+        platformPresence,
+        native: async (budgetMs) =>
+          platformRead(appId, platformPresence ? budgetMs : undefined) as NativeObservation,
+        react: async () => {
+          if (connection === 'lost') throw new ReactCaptureIncomplete('disconnected');
+          return {
+            ...(connection ? { reconnected: true } : {}),
+            verdict: { state: 'ok', path: 'interactive', complete: true },
+            hostEvidence: { hosts: [], complete: true },
+            interactive: [],
+          };
+        },
+      });
+    },
+    keyboardHide: {
+      admit: async () => ({ ok: true, authority: 'runner' }),
+      appProcess: async () => app.pid,
+      state: async () => ({ kind: 'state', ime: keyboardVisible() ? 'shown' : 'absent' }),
+      runtimeWorld: () => undefined,
+      native: async ({ context, evidence, preSend }: NativeRequest<string>) => {
+        await preSend();
+        if (script.replies?.hide?.mutation === 'none')
+          return { refusedBeforeAct: 'KEYBOARD_HIDE_UNAVAILABLE' };
+        evidence.nativeDispatched();
+        await send('hide')(context);
+        return 'acknowledged';
+      },
     },
     press: send('press'),
     fill: send('fill'),
+    draw: send('draw'),
+    scroll: send('scroll'),
     back: send('back'),
     hideDevMenu: send('hide-dev-menu'),
-    ...(script.login
-      ? {
-          login: {
-            marker: { id: 'login-screen' },
-            block: { ...parsePlan(script.login).blocks![0], slug: 'login' },
-          },
-        }
-      : {}),
+    ...(login ? { login: { marker: request.loginMarker!, block: login } } : {}),
   });
   const close = async () => {
     event('close');
@@ -301,13 +500,20 @@ function forgeOutput(changes: Forge[], nonce: string): void {
     seen[line.type] = nth + 1;
     const mine = changes.filter((change) => change.type === line.type && (change.nth ?? 0) === nth);
     if (mine.some((change) => change.drop)) return true;
-    if (mine.some((change) => change.garble)) return write(`FORGED ${written}`);
+    const garble = mine.find((change) => change.garble)?.garble;
+    if (garble === 'json') return write(`FORGED ${written}`);
     for (const [path, value] of mine.flatMap((change) => Object.entries(change.set ?? {}))) {
       const keys = path.split('.');
       const key = keys.pop()!;
       const owner = keys.reduce((node, part) => node[part], line.payload);
       if (value === null) delete owner[key];
       else owner[key] = value === 'NONCE' ? nonce : value;
+    }
+    if (garble) {
+      const bytes = Buffer.from(`${JSON.stringify({ ...line, seq: seq++ })}\n`);
+      if (garble === 'end') return write(bytes.subarray(0, -1));
+      bytes[bytes.lastIndexOf('"text":"') + '"text":"'.length] = 0xff;
+      return write(bytes);
     }
     if (mine.some((change) => change.repeat)) put(line);
     return put(line);
@@ -322,10 +528,11 @@ if (process.argv[2] === '--preflight-stdin') {
 } else {
   const parsed = await readPrivateRequest(process.stdin);
   if (script.forge) forgeOutput(script.forge, parsed.request.mockScenario!.nonce);
+  if (script.exit !== undefined) process.on('exit', () => void (process.exitCode = script.exit));
   parsed.inputs.onRefusal((reason) => stop.begin(reason));
   await withInputs(parsed.inputs, () =>
     mainRequest(parsed.request, parsed.privacy, process.ppid, undefined, (...args) =>
-      (script.screens ? walkApp : openApp)(...(args as unknown as OpenArgs)),
+      (script.first ? openApp : walkApp)(...(args as unknown as OpenArgs)),
     ),
   );
 }

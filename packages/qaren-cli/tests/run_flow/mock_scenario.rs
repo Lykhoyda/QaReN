@@ -14,23 +14,6 @@ const WORLD_CHANGED: &str = "The mocked app process or JavaScript runtime change
 const MATCH_CORE: &str = "Rebuild or reinstall a matching QaReN CLI and core runtime";
 const INSPECT: &str = "review any available evidence without repeating the action";
 
-// The saved block of `✓ "Email"` and `Tap "Log in"`, as QaReN writes it.
-const LOGIN: &str = r#"appId: com.rndevagent.testapp
----
-# id: login
-# intent: login
-# status: active
-# appId: com.rndevagent.testapp
-# plan: login
-# planHash: 72a2c7e01487dd600c7dd5fe312b50d5bdc251ca2599e618fede9b319ff514dd
-# platform: ios
-
-# ✓ "Email"
-- assertVisible: { text: "Email" }
-# 1. Tap "Log in"
-- tapOn: { id: "login-screen" }
-"#;
-
 enum Walk {
     // The built core plays this `Script` of qaren-core's mock-walk-fixture.ts.
     Played(Value),
@@ -42,6 +25,8 @@ enum Walk {
 }
 
 struct Seen {
+    // Every surface that tells of the run: its files, its receipt and what `qaren status` prints.
+    told: Vec<(String, String)>,
     receipt: Value,
     ledger: Value,
     diagnostics: Vec<Value>,
@@ -50,22 +35,42 @@ struct Seen {
 }
 
 fn mocked(platform: Platform, plan: &str, walk: &Walk) -> Seen {
-    // A private input withholds the core log by itself, so only the plan that uses one gets it.
-    let inputs = plan.contains("input").then(|| ("QAREN_INPUT_EMAIL".into(), SECRET.into()));
-    let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries(inputs));
-    qaren::redact::with_input_scope(inputs, || in_scope(platform, plan, walk))
+    let video = match walk {
+        Walk::Played(script) => script["video"].as_str(),
+        _ => None,
+    };
+    mocked_under(video, platform, plan, walk)
 }
 
-fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
+fn mocked_under(video: Option<&str>, platform: Platform, plan: &str, walk: &Walk) -> Seen {
+    // A private input withholds the core log by itself, so only the plan that uses one gets it.
+    let inputs = plan
+        .contains("input")
+        .then(|| ("QAREN_INPUT_EMAIL".into(), SECRET.into()));
+    let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries(inputs));
+    qaren::redact::with_input_scope(inputs, || in_scope(video, platform, plan, walk))
+}
+
+fn in_scope(video: Option<&str>, platform: Platform, plan: &str, walk: &Walk) -> Seen {
     let (repo, app) = app_repo();
     std::fs::write(app.join("package.json.ts"), "").unwrap();
     let android = platform == Platform::Android;
+    let script = match walk {
+        Walk::Played(script) => script.clone(),
+        _ => Value::Null,
+    };
+    // Whether an earlier run left the app's native build behind, or this one makes it.
+    let stored = script["stored"].as_bool().unwrap_or(android);
     let (mut req, mut mock) = if android {
-        common::seed_cached_apk(&repo, &app);
         (android_request(&repo, &app), android_mock())
     } else {
         (request(&repo, &app, 30), MockRunner::new())
     };
+    match (stored, android) {
+        (true, true) => drop(common::seed_cached_apk(&repo, &app)),
+        (true, false) => common::seed_cached_app(&repo, &app),
+        (false, _) => {}
+    }
     // A plan of the app's own book, where an ordinary verdict would add or clear the broken mark.
     std::fs::create_dir_all(app.join(".qaren/plans")).unwrap();
     std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
@@ -73,13 +78,13 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
     std::fs::write(&req.plan_file, plan).unwrap();
     req.hold = Some(false);
     req.mock_scenario = Some(qaren::mock_scenario::MockScenarioName::parse(NAME).unwrap());
-    let script = match walk {
-        Walk::Played(script) => script.clone(),
-        _ => Value::Null,
-    };
     let canned = script.is_null();
-    if script["login"].is_string() {
-        std::fs::write(app.join(".qaren/actions/login.yaml"), LOGIN).unwrap();
+    if let Some(video) = video {
+        let config = std::fs::read_to_string(&req.config_path).unwrap();
+        std::fs::write(&req.config_path, format!("{config}video: {video}\n")).unwrap();
+    }
+    if let Some(login) = script["login"].as_str() {
+        std::fs::write(app.join(".qaren/actions/login.yaml"), login).unwrap();
         let config = std::fs::read_to_string(&req.config_path).unwrap();
         let login = "loginBlock: login\nloginMarker: { id: login-screen }\n";
         std::fs::write(&req.config_path, config + login).unwrap();
@@ -106,6 +111,11 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
             mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
             mock.expect_run("ls-files", CmdOutput::success(""));
         }
+        if !stored {
+            mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+            script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+            script_android_gradle_build(&mut mock, GRADLE);
+        }
         match walk {
             Walk::NoRandomSource => {}
             Walk::Unlaunched(launch) => {
@@ -120,11 +130,14 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
                 script_android_after_install_metro(&mut mock, 0, probe, metro.dev_button, metro);
                 script_metro_teardown(&mut mock, EMULATOR, None);
                 mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-                mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-                mock.expect_run("reverse --list", CmdOutput::success(""));
+                common::script_reverse_removed(&mut mock);
             }
             _ => {
-                script_android_reuse_launch(&mut mock, 0);
+                if stored {
+                    script_android_reuse_launch(&mut mock, 0);
+                } else {
+                    script_android_launch(&mut mock, 0);
+                }
                 script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
                 script_android_walk_exit(&mut mock, stdout, exit);
                 script_borrowed_release(&mut mock, false);
@@ -137,11 +150,13 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
         if !mock.no_random_source {
             common::script_ios_deps(&mut mock);
             script_non_dev_probe(&mut mock);
-            mock.expect_run("ls-files", CmdOutput::success(""));
-            script_clean_build_plan(&mut mock);
-            common::script_finite_ios_build_only(&mut mock, "expo run:ios");
-            script_candidate_recheck(&mut mock);
             script_fingerprint_recheck(&mut mock, "");
+            if !stored {
+                mock.expect_run("df", df_ok());
+                common::script_finite_ios_build_only(&mut mock, "expo run:ios");
+                script_candidate_recheck(&mut mock);
+                script_fingerprint_recheck(&mut mock, "");
+            }
             script_check_until_launch(&mut mock);
         }
         match walk {
@@ -187,13 +202,14 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
         .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
         .collect();
     let file = |name: &str| files.iter().find(|(path, _)| path.ends_with(name));
+    assert!(files.iter().all(|(_, text)| !text.is_empty()));
     let parsed = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
     let receipt = parsed(&receipt.to_json());
 
     // What holds for every mocked run, however it ends.
     assert!(
         mock.no_random_source || mock.remaining() == 0,
-        "{}",
+        "{} commands left: {receipt}",
         mock.remaining()
     );
     let opened = |spec: &&qaren::exec::CmdSpec| {
@@ -215,20 +231,32 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
     if let Some(nonce) = &nonce {
         assert!(nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
     }
-    let receipt_text = receipt.to_string();
     let known = known.to_json();
-    let told = files
-        .iter()
-        .map(|(_, text)| text)
-        .chain([&receipt_text, &known]);
-    for text in told {
-        for secret in [
-            nonce.as_deref().unwrap_or(SECRET),
-            SECRET,
-            "app-only-text",
-            "FORGED",
-        ] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+    let named = files.iter().map(|(path, text)| {
+        (
+            path.file_name().unwrap().to_string_lossy().into_owned(),
+            text.clone(),
+        )
+    });
+    let told: Vec<(String, String)> = named
+        .chain([
+            ("receipt".into(), receipt.to_string()),
+            ("status".into(), known.clone()),
+        ])
+        .collect();
+    for (surface, text) in &told {
+        let private = [
+            ("the nonce", nonce.as_deref()),
+            ("the input", Some(SECRET)),
+            ("the app's text", Some("app-only-text")),
+            ("the child's text", Some("FORGED")),
+        ];
+        for (what, words) in private {
+            // The failure names the leak without repeating it.
+            assert!(
+                !words.is_some_and(|words| text.contains(words)),
+                "{surface} holds {what}"
+            );
         }
     }
     assert_eq!(walk_files(&app.join(".qaren")), corpus);
@@ -238,6 +266,11 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
     assert_eq!(mark["scenario"], NAME);
     let mut ledger = Value::Null;
     if receipt["run_id"] != "none" {
+        // A later check could continue from a recorded process.
+        assert_eq!(
+            parsed(&file("run.json").unwrap().1).get("app_process"),
+            None
+        );
         assert_eq!(parsed(&known)["mock"], *mark);
         let events = &file("events.jsonl").unwrap().1;
         let end = parsed(events.lines().last().unwrap());
@@ -256,19 +289,24 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
         assert_eq!(file("report.md").unwrap().1.matches(&label).count(), 2);
         let log = file("core.log").map_or("", |(_, text)| text);
         assert_eq!(log.is_empty(), canned);
+        let withheld = |line: &str| {
+            line == "[private output withheld]" || line.starts_with("media-withheld {")
+        };
         assert!(
-            log.lines().all(|line| line == "[private output withheld]"),
-            "{log}"
+            log.lines().all(withheld),
+            "core.log holds more than its withheld lines"
         );
     }
+    let diagnostics = file("core-diagnostics.jsonl")
+        .map_or("", |(_, text)| text)
+        .lines()
+        .map(parsed)
+        .collect();
     Seen {
+        told,
         receipt,
         ledger,
-        diagnostics: file("core-diagnostics.jsonl")
-            .map_or("", |(_, text)| text)
-            .lines()
-            .map(parsed)
-            .collect(),
+        diagnostics,
         launch: launches.first().map_or(String::new(), |args| {
             args.join(" ").replace(nonce.as_deref().unwrap(), "NONCE")
         }),
@@ -277,14 +315,19 @@ fn in_scope(platform: Platform, plan: &str, walk: &Walk) -> Seen {
 
 impl Seen {
     // How the run ended: result, code, confirmation, the marker's fault, the failed line and its send,
-    // then every finished row.
+    // every finished row, then what the model was asked, if anything.
     fn ended(&self) -> String {
         let failure = &self.receipt["failure"];
         let word = |value: &Value| value.as_str().map(String::from);
         let mut ended = vec![word(&self.receipt["result"]).unwrap()];
         ended.extend(word(&failure["code"]));
-        ended.extend(word(&self.receipt["mock"]["confirmation"]));
         let detail = failure["detail"].as_str().unwrap_or("");
+        // A core's own refusal names its cause first.
+        let cause = detail.split_once(": ").map_or("", |(cause, _)| cause);
+        if failure["code"] != cause && cause.bytes().all(|b| b == b'_' || b.is_ascii_uppercase()) {
+            ended.extend((!cause.is_empty()).then(|| cause.into()));
+        }
+        ended.extend(word(&self.receipt["mock"]["confirmation"]));
         ended.extend(
             detail
                 .split_once("(reason=")
@@ -300,7 +343,40 @@ impl Seen {
                 ended.push(format!("{origin} {} {outcome}", row["line"]));
             }
         }
+        ended.extend(common::asked(&self.ledger["jev"]));
         ended.join(", ")
+    }
+
+    // The surfaces that hold this text, by name.
+    fn surfaces(&self, words: &str) -> String {
+        let holding = self.told.iter().filter(|(_, text)| text.contains(words));
+        let mut names: Vec<&str> = holding.map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        names.join(" ")
+    }
+
+    // The video setting, whether strict and other rules let a video out, the kinds of media withheld
+    // and whether the report tells of a withheld video.
+    fn media(&self) -> String {
+        let keys = ["videoPolicy", "videoPublication", "nonStrictPublication"];
+        let mut media: Vec<&str> = keys
+            .iter()
+            .filter_map(|key| self.ledger[key].as_str())
+            .collect();
+        let kinds = self.ledger["mediaWithheld"].as_object();
+        media.extend(kinds.into_iter().flatten().map(|(kind, _)| kind.as_str()));
+        let report = &self
+            .told
+            .iter()
+            .find(|(name, _)| name == "report.md")
+            .unwrap()
+            .1;
+        media.extend(
+            report
+                .contains("\n- Video withheld: ")
+                .then_some("no video"),
+        );
+        media.join(", ")
     }
 
     fn advice(&self) -> &str {
@@ -321,12 +397,11 @@ fn check((platform, plan, script, ended, advice): &Case) {
     );
     assert_eq!(seen.ended(), *ended, "{case}");
     assert!(seen.advice().contains(advice), "{case}");
-    // The questions asked before the walk stay counted, however it ends.
-    assert_eq!(seen.ledger["jev"]["calls"] != 0, *plan == PHRASES, "{case}");
 }
 
 const HOME: &str = "1. Tap \"Home\"";
 const BOTH: &str = "1. Tap \"Home\"\n2. Tap \"Open\"";
+const FILL: &str = "1. Fill \"Email\" with input EMAIL";
 const TWICE: &str = "1. Go back\n2. Go back";
 const PHRASES: &str = "1. Tap the save button\n✓ the saved item is shown\n2. Tap the close button";
 
@@ -337,6 +412,19 @@ fn changed(at: &str, n: u8, to: &str) -> Value {
 // An app for HOME and BOTH, and what happens to it.
 fn app(change: Value) -> Value {
     json!({ "screens": [{ "home": "Home" }, { "home": "Home", "open": "Open" }], "change": change })
+}
+
+// The saved login with its first check in words only the model can judge.
+fn saved_phrase() -> String {
+    let saved = "# ✓ \"Email\"\n- assertVisible: { text: \"Email\" }";
+    assert!(common::MOCK_LOGIN.contains(saved));
+    common::MOCK_LOGIN.replace(saved, "# ✓ the email field is shown")
+}
+
+// The saved login with these steps instead of its own.
+fn login_of(steps: &str) -> String {
+    let (head, _) = common::MOCK_LOGIN.split_once("# ✓").unwrap();
+    format!("{head}{steps}")
 }
 
 // An app for PHRASES.
@@ -369,7 +457,11 @@ fn account(edits: &Value) -> String {
     let mut lines: Vec<(String, String, Value)> = serde_json::from_str(ACCOUNT).unwrap();
     for result in [false, true] {
         if result {
-            let mut steps: Vec<Value> = lines.iter().filter(|line| line.1 == "row" && line.0 != "startup").map(|line| line.2.clone()).collect();
+            let mut steps: Vec<Value> = lines
+                .iter()
+                .filter(|line| line.1 == "row" && line.0 != "startup")
+                .map(|line| line.2.clone())
+                .collect();
             for step in &mut steps {
                 step.as_object_mut().unwrap().remove("sent");
                 step["block"] = "plan".into();
@@ -388,7 +480,12 @@ fn account(edits: &Value) -> String {
                 (None, _) => lines.truncate(named(to.as_str().unwrap()).unwrap() + 1),
                 (Some(at), _) if !field.is_empty() => {
                     let (owner, key) = path[name.len()..].rsplit_once('/').unwrap();
-                    let owner = lines[at].2.pointer_mut(owner).unwrap().as_object_mut().unwrap();
+                    let owner = lines[at]
+                        .2
+                        .pointer_mut(owner)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap();
                     owner.insert(key.into(), to.clone());
                     owner.retain(|_, value| !value.is_null());
                 }
@@ -404,7 +501,11 @@ fn account(edits: &Value) -> String {
 }
 
 fn forged(mut script: Value, forge: Value) -> Value {
-    script["forge"] = if forge.is_array() { forge } else { json!([forge]) };
+    script["forge"] = if forge.is_array() {
+        forge
+    } else {
+        json!([forge])
+    };
     script
 }
 
@@ -422,32 +523,49 @@ fn a_saved_broken_plan_passes_mocked_after_the_app_proves_the_scenario() {
         --es qaren.mock.scenario comments-roundtrip --es qaren.mock.nonce NONCE \
         com.rndevagent.testapp";
     // Only Android restarts the app's JavaScript when Fast Refresh goes off, so its first marker is void.
+    let on_ios = json!({ "first": "match" });
+    let on_android = json!({ "first": "absent", "reloaded": "match" });
     #[rustfmt::skip]
-    let cases = [
-        (Platform::Ios, "ios", json!({ "first": "match" }), ios.as_str(), false),
-        (Platform::Android, "android", json!({ "first": "absent", "reloaded": "match" }), android, true),
-    ];
-    common::each(&cases, |(platform, name, script, launch, reloaded)| {
-        let plan = format!("<!-- qaren:broken {name} -->\n1. Go back");
-        let seen = mocked(*platform, &plan, &Walk::Played(script.clone()));
-        assert_eq!(seen.ended(), "pass, confirmed, plan 2 pass");
-        assert_eq!(seen.launch, *launch);
-        assert_eq!(
-            seen.diagnostics,
-            [
-                json!({ "kind": "mock-phase", "phase": "overlay-settled", "reloaded": reloaded }),
-                json!({ "kind": "mock-phase", "phase": "marker-confirmed" }),
-                json!({ "kind": "mock-phase", "phase": "admitted" }),
-            ]
-        );
-    });
+    let cases = [true, false].into_iter().flat_map(|stored| [
+        (stored, Platform::Ios, "ios", &on_ios, ios.as_str(), false),
+        (stored, Platform::Android, "android", &on_android, android, true),
+    ]).collect::<Vec<_>>();
+    common::each(
+        &cases,
+        |(stored, platform, name, script, launch, reloaded)| {
+            let plan = format!("<!-- qaren:broken {name} -->\n1. Go back");
+            let mut script = (*script).clone();
+            script["stored"] = (*stored).into();
+            let seen = mocked(*platform, &plan, &Walk::Played(script));
+            assert_eq!(seen.ended(), "pass, confirmed, plan 2 pass");
+            assert_eq!(seen.launch, *launch);
+            assert_eq!(
+                seen.diagnostics,
+                [
+                    json!({ "kind": "mock-phase", "phase": "overlay-settled", "reloaded": reloaded }),
+                    json!({ "kind": "mock-phase", "phase": "marker-confirmed" }),
+                    json!({ "kind": "mock-phase", "phase": "admitted" }),
+                ]
+            );
+        },
+    );
 }
 
 #[test]
 fn a_mocked_check_ends_as_its_walk_ended() {
     let popup = json!([{ "offer": "Not now" }, { "home": "Home" }, { "home": "Open" }]);
     let gate = json!([{ "login-screen": "Log in", "email": "Email" }, { "home": "Home" }]);
-    let login = |change: Value| json!({ "screens": gate, "login": "✓ \"Email\"\n1. Tap \"Log in\"", "change": change });
+    let login =
+        |change: Value| json!({ "screens": gate, "login": common::MOCK_LOGIN, "change": change });
+    let mut phrase = login(Value::Null);
+    phrase["login"] = saved_phrase().into();
+    let phrases = |change: Value| {
+        let mut script = form();
+        script["change"] = change;
+        script
+    };
+    let mut unproven = form();
+    unproven["first"] = "mismatch".into();
     let private = json!({ "screens": [{ "email": "Email" }], "secret": SECRET,
         "change": changed("read", 1, "private") });
     use Platform::{Android, Ios};
@@ -487,11 +605,348 @@ fn a_mocked_check_ends_as_its_walk_ended() {
             "fail, PLAN_STEP_FAILED, confirmed, line 1, plan 1 fail", "fix the app or the plan"),
         (Ios, HOME, json!({ "screens": popup }),
             "pass, confirmed, support 1 pass, plan 1 retry, plan 1 pass", ""),
+        (Ios, HOME, json!({ "screens": popup, "veto": true }),
+            "pass, confirmed, support 1 pass, plan 1 retry, plan 1 pass, asked 1 for 10 in 20: interruption", ""),
         (Ios, HOME, login(Value::Null),
             "pass, confirmed, support 1 pass, support 2 pass, plan 1 retry, plan 1 pass", ""),
-        (Ios, PHRASES, form(), "pass, confirmed, plan 1 pass, plan 2 pass, plan 3 pass", ""),
+        (Ios, HOME, phrase, "pass, confirmed, support 1 pass, support 2 pass, plan 1 retry, plan 1 pass, \
+            asked 1 for 10 in 20: check_1", ""),
+        (Ios, "1. Tap \"Ho\u{fffd}me\"", json!({ "screens": [{ "home": "Ho\u{fffd}me" }] }), "pass, confirmed, plan 1 pass", ""),
+        // What the model was asked counts however the walk ends. A check in words shares its question with
+        // the line after it; a quoted line has none of its own.
+        (Ios, PHRASES, form(), "pass, confirmed, plan 1 pass, plan 2 pass, plan 3 pass, \
+            asked 3 for 31 in 20: preflight target_1 check_2+target_3", ""),
+        (Android, PHRASES, form(), "pass, confirmed, plan 1 pass, plan 2 pass, plan 3 pass, \
+            asked 3 for 31 in 20: preflight target_1 check_2+target_3", ""),
+        (Ios, "1. Tap the save button\n✓ \"Close\"\n2. Tap the close button", form(), "pass, confirmed, \
+            plan 1 pass, plan 2 pass, plan 3 pass, asked 3 for 31 in 20: preflight target_1 target_3", ""),
+        (Ios, "1. Tap \"Save\"\n✓ the saved item is shown", form(),
+            "pass, confirmed, plan 1 pass, plan 2 pass, asked 2 for 20 in 20: preflight check_2", ""),
+        (Ios, "1. Tap the save button\n✓ \"Order lost\"", form(), "fail, PLAN_STEP_FAILED, confirmed, line 2, \
+            plan 1 pass, plan 2 fail, asked 2 for 20 in 20: preflight target_1", "fix the app or the plan"),
+        (Ios, PHRASES, phrases(changed("send", 2, "reloaded")), "refused, MOCK_SCENARIO_LOST, lost, line 3, sent, \
+            plan 1 pass, plan 2 pass, plan 3 fail, asked 3 for 31 in 20: preflight target_1 check_2+target_3", INSPECT),
+        (Ios, PHRASES, phrases(changed("send", 1, "cancelled")),
+            "refused, RUN_CANCELLED, confirmed, asked 2 for 20 in 20: preflight target_1", INSPECT),
+        (Ios, PHRASES, phrases(changed("send", 1, "thrown")),
+            "fail, PLAN_STEP_FAILED, confirmed, line 1, asked 2 for 20 in 20: preflight target_1", INSPECT),
+        (Ios, PHRASES, unproven.clone(), "refused, MOCK_SCENARIO_UNCONFIRMED, requested, mismatch, attempts=1, \
+            asked 1 for 10 in 20: preflight", ENABLE_HOOK),
+        // A core that ends this early may leave its account out; the CLI already has the preflight's.
+        (Ios, PHRASES, forged(unproven, json!({ "type": "result", "set": { "jev": null } })),
+            "refused, MOCK_SCENARIO_UNCONFIRMED, requested, mismatch, attempts=1, asked 1 for 10 in 20: preflight", ENABLE_HOOK),
     ];
     common::each(&cases, check);
+}
+
+#[test]
+fn a_step_ends_the_run_by_what_it_really_did() {
+    use Platform::{Android, Ios};
+    // Declaring an input keeps QaReN from taking pictures, so a later step must prove a drawing.
+    const PRIVATE: &str = "1. Tap \"Home\"\n2. Fill \"Email\" with input EMAIL";
+    const DOUBLE: &str = "1. Double tap \"Home\"";
+    const HIDE: &str = "1. Hide the keyboard";
+    let area = |x: u16, y: u16, width: u16, height: u16| json!({ "x": x, "y": y, "width": width, "height": height });
+    let inside = |label: &str, rect: Value| json!({ "label": label, "parentIndex": 1, "depth": 2, "rect": rect });
+    let email = json!({ "type": "TextField", "label": "Email" });
+    let pad = json!({ "type": "Other", "label": "Sign here", "rect": area(20, 335, 360, 198) });
+    let wall = json!({ "login-screen": "Log in", "email": email, "pad": pad });
+    let list = json!({ "a": { "type": "ScrollView", "rect": area(0, 0, 400, 800) },
+        "home": inside("Home", area(0, 900, 400, 44)) });
+    let row = json!({ "a": { "type": "ScrollView", "rect": area(0, 300, 400, 60) },
+        "b": inside("Tea", area(20, 308, 160, 44)), "c": inside("Milk", area(200, 308, 160, 44)) });
+    let mut alert = json!({ "a": { "type": "Window", "rect": area(0, 0, 400, 800) },
+        "b": inside("Saved", area(40, 324, 320, 152)), "c": inside("All done", area(70, 360, 260, 18)),
+        "d": inside("OK", area(56, 412, 288, 48)), "e": { "type": "Window", "rect": area(0, 0, 400, 800) } });
+    alert["b"]["type"] = "Element(7)".into();
+    alert["c"]["type"] = "StaticText".into();
+    for part in ["c", "d"] {
+        alert[part]["parentIndex"] = 2.into();
+        alert[part]["depth"] = 3.into();
+    }
+    // The app takes a signature's eight strokes, then lets the user go on.
+    let next = json!({ "label": "Next", "enabled": false, "hittable": false });
+    let mut signature = vec![json!({ "next": next, "pad": pad }); 8];
+    signature.extend([
+        json!({ "next": "Next", "pad": pad }),
+        json!({ "email": email }),
+    ]);
+
+    let shows = |screens: Value| json!({ "screens": screens });
+    let with = |mut script: Value, key: &str, value: Value| {
+        script[key] = value;
+        script
+    };
+    let answers = |action: &str, reply: Value| {
+        with(
+            shows(json!([{ "email": email, "home": "Home" }])),
+            "replies",
+            json!({ action: reply }),
+        )
+    };
+    let typed = "Type \"a@b.test\" into \"Email\"\n- tapOn: { text: \"Email\" }\n- inputText: \"a@b.test\"\n";
+    let signed = "Sign \"Sign here\"\n# qaren: draw sign text \"Sign here\"\n";
+    let last_signs = login_of(&format!("# 1. {typed}# 2. {signed}"));
+    let then_masked = login_of(&format!("# 1. {signed}# 2. {typed}"));
+    let behind_login = |screens: Value, login: &str| with(shows(screens), "login", login.into());
+    let on_android = |step: &str, screens: Value| {
+        let login = login_of(step).replace("platform: ios", "platform: android");
+        let script = json!({ "first": "match", "reloaded": "match", "screens": screens });
+        with(script, "login", login.into())
+    };
+    let keyboard = |key: &str, value: Value| {
+        with(
+            json!({ "screens": [{ "home": "Home" }], "keyboard": true }),
+            key,
+            value,
+        )
+    };
+    let popup = json!([{ "offer": "Not now" }, { "home": "Home" }, { "home": "Open" }]);
+    let gone = json!({ "mutation": "none", "error": "NOT_READY: nothing was typed" });
+    let mut cases: Vec<Case> = Vec::new();
+    let mut ends =
+        |platform, plan, script, ended, advice| cases.push((platform, plan, script, ended, advice));
+
+    // A saved login's drawing that nothing after it can prove, before and after it is drawn. Its strokes
+    // are the login's own: the plan's line sent only what it sent itself.
+    ends(Ios, PRIVATE, behind_login(json!([wall]), &last_signs),
+        "refused, CORE_REFUSED, DRAW_NOT_PROVEN, confirmed, line 1, support 1 pass, support 2 fail, plan 1 fail",
+        "the drawing is in the saved login block");
+    ends(Ios, PRIVATE, with(behind_login(json!([wall]), &then_masked), "replies", json!({ "fill": { "proven": false, "evidence": "masked" } })),
+        "refused, CORE_REFUSED, DRAW_NOT_PROVEN, confirmed, line 1, support 1 pass, support 2 fail, plan 1 fail",
+        "the drawing is in the saved login block");
+    ends(Ios, PRIVATE, behind_login(json!([list, wall]), &last_signs),
+        "refused, CORE_REFUSED, DRAW_NOT_PROVEN, confirmed, line 1, sent, support 1 pass, support 2 fail, plan 1 fail",
+        INSPECT);
+    // The plan's own drawing: last, proven by the next step, and with its runtime lost at a stroke.
+    ends(
+        Ios,
+        "1. Fill \"Email\" with input EMAIL\n2. Sign \"Sign here\"",
+        shows(json!([wall])),
+        "refused, CORE_REFUSED, DRAW_NOT_PROVEN, confirmed, line 2, plan 1 pass, plan 2 fail",
+        "Follow the line with a step that only works once it is drawn",
+    );
+    const SIGN: &str = "1. Sign \"Sign here\"\n2. Tap \"Next\"\n3. Fill \"Email\" with input EMAIL";
+    ends(
+        Ios,
+        SIGN,
+        shows(json!(signature)),
+        "pass, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
+        "",
+    );
+    ends(
+        Ios,
+        SIGN,
+        with(
+            shows(json!(signature)),
+            "change",
+            changed("send", 1, "reloaded"),
+        ),
+        "refused, MOCK_SCENARIO_LOST, lost, line 1, sent, plan 1 fail",
+        INSPECT,
+    );
+    // The step after a drawing proves it, and a declaration is no such step.
+    let drawn = with(
+        shows(json!(signature)),
+        "change",
+        changed("send", 10, "reloaded"),
+    );
+    let unproven = json!({ "type": "result", "set": { "code": "DRAW_NOT_PROVEN" } });
+    ends(
+        Ios,
+        SIGN,
+        forged(drawn, unproven),
+        "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 fail",
+        INSPECT,
+    );
+    ends(
+        Ios,
+        "1. Fill \"Email\" with input EMAIL\n2. Sign \"Sign here\"\n3. Expect input EMAIL on screen\n4. Fill \"Email\" with input EMAIL",
+        with(
+            shows(json!([wall])),
+            "replies",
+            json!({ "fill": { "proven": false, "evidence": "masked" } }),
+        ),
+        "refused, CORE_REFUSED, DRAW_NOT_PROVEN, confirmed, line 4, sent, plan 1 pass, plan 2 pass, plan 3 declared, plan 4 fail",
+        "Follow the line with a step that only works once it is drawn",
+    );
+
+    // A double tap an alert, a keyboard key or Android cannot take is never sent.
+    ends(
+        Ios,
+        "1. Double tap \"OK\"",
+        shows(json!([alert])),
+        "refused, CORE_REFUSED, DOUBLE_TAP_UNSUPPORTED, confirmed, line 1, plan 1 fail",
+        "Write Tap with the button's label instead",
+    );
+    ends(
+        Ios,
+        DOUBLE,
+        answers(
+            "press",
+            json!({ "ok": false, "mutation": "none",
+        "error": "DOUBLE_TAP_UNSUPPORTED: a keyboard key cannot be double-tapped; no gesture was performed." }),
+        ),
+        "refused, CORE_REFUSED, DOUBLE_TAP_UNSUPPORTED, confirmed, line 1, plan 1 fail",
+        "Nothing was tapped. Double tap needs",
+    );
+    let doubled = on_android(
+        "# 1. Double tap \"Log in\"\n- doubleTapOn: { text: \"Log in\" }\n",
+        json!([{ "login-screen": "Log in" }]),
+    );
+    // Only iOS tells an alert from another control.
+    let alerted = json!({ "type": "result", "set": { "remedy": "double-alert" } });
+    ends(
+        Android,
+        HOME,
+        forged(doubled.clone(), alerted),
+        "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 fail, plan 1 fail",
+        MATCH_CORE,
+    );
+    ends(
+        Android,
+        HOME,
+        doubled,
+        "refused, CORE_REFUSED, DOUBLE_TAP_UNSUPPORTED, confirmed, line 1, support 1 fail, plan 1 fail",
+        "Double tap runs on iOS only",
+    );
+    ends(
+        Android,
+        HOME,
+        on_android(
+            "# 1. Tap \"Log in\"\n- tapOn: { text: \"Log in\" }\n",
+            json!([{ "login-screen": "Log in" }, { "home": "Home" }, { "open": "Open" }]),
+        ),
+        "pass, confirmed, support 1 pass, plan 1 retry, plan 1 pass",
+        "",
+    );
+    ends(
+        Ios,
+        DOUBLE,
+        answers("press", json!({})),
+        "refused, CORE_REFUSED, DOUBLE_TAP_UNCONFIRMED, confirmed, line 1, sent, plan 1 fail",
+        "may have received one tap",
+    );
+    ends(
+        Ios,
+        DOUBLE,
+        answers("press", json!({ "taps": 2 })),
+        "pass, confirmed, plan 1 pass",
+        "",
+    );
+    // A tap whose only effect would be a selection the app does not report.
+    ends(
+        Ios,
+        "1. Tap \"Tea\"",
+        with(
+            shows(json!([row])),
+            "replies",
+            json!({ "press": { "proven": false } }),
+        ),
+        "refused, PRESS_NOT_REGISTERED, confirmed, line 1, sent, plan 1 fail",
+        "expose_selection_in_row_list",
+    );
+
+    // The runtime is lost with an action under way, or before one the device never carried out.
+    ends(
+        Android,
+        HIDE,
+        keyboard("change", Value::Null),
+        "pass, confirmed, plan 1 pass",
+        "",
+    );
+    ends(
+        Android,
+        HIDE,
+        keyboard("change", changed("send", 1, "reloaded")),
+        "refused, MOCK_SCENARIO_LOST, lost, line 1, sent, plan 1 fail",
+        INSPECT,
+    );
+    ends(
+        Android,
+        HIDE,
+        keyboard("replies", json!({ "hide": { "mutation": "none" } })),
+        "refused, CORE_REFUSED, KEYBOARD_HIDE_UNAVAILABLE, confirmed, line 1, plan 1 fail",
+        "Nothing was sent",
+    );
+    ends(
+        Ios,
+        FILL,
+        with(
+            answers("fill", json!({})),
+            "change",
+            changed("send", 1, "reloaded"),
+        ),
+        "refused, MOCK_SCENARIO_LOST, lost, line 1, sent, plan 1 fail",
+        INSPECT,
+    );
+    ends(
+        Ios,
+        FILL,
+        with(
+            answers("fill", gone),
+            "change",
+            changed("read", 2, "reloaded"),
+        ),
+        "refused, MOCK_SCENARIO_LOST, lost, line 1, plan 1 fail",
+        WORLD_CHANGED,
+    );
+
+    // An unexpected error settles nothing about a step it interrupts, nor about one it says nothing of.
+    ends(
+        Ios,
+        HOME,
+        app(changed("read", 1, "thrown")),
+        "fail, PLAN_STEP_FAILED, confirmed, line 1",
+        INSPECT,
+    );
+    ends(
+        Ios,
+        HOME,
+        app(changed("send", 1, "thrown")),
+        "fail, PLAN_STEP_FAILED, confirmed, line 1",
+        INSPECT,
+    );
+    ends(
+        Ios,
+        BOTH,
+        app(changed("read", 3, "thrown")),
+        "fail, PLAN_STEP_FAILED, confirmed, line 2, plan 1 pass",
+        INSPECT,
+    );
+    ends(
+        Ios,
+        HOME,
+        with(shows(popup), "change", changed("read", 5, "thrown")),
+        "fail, PLAN_STEP_FAILED, confirmed, line 1, support 1 pass",
+        INSPECT,
+    );
+    // The debugger connection breaks during a step, for good or for a moment.
+    ends(
+        Ios,
+        BOTH,
+        with(app(Value::Null), "connection", json!({ "2": "lost" })),
+        "refused, CORE_REFUSED, REACT_COVERAGE_LOST, confirmed, plan 1 pass, plan 2 pass",
+        "resolve the refusal, then re-run",
+    );
+    ends(
+        Ios,
+        BOTH,
+        with(
+            app(Value::Null),
+            "connection",
+            json!({ "2": "lost", "3": "reconnected" }),
+        ),
+        "pass, confirmed, plan 1 pass, plan 2 pass",
+        "",
+    );
+    common::each(&cases, |case| {
+        for video in [Value::Null, "strict".into()] {
+            let mut case = case.clone();
+            case.2["video"] = video.into();
+            check(&case);
+        }
+    });
 }
 
 #[test]
@@ -502,34 +957,88 @@ fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
     const REFUSED: &str = "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed";
     const LOST: &str = "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 fail";
     const ASKED: &str =
-        "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass";
+        "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass, \
+            asked 1 for 10 in 20: preflight";
     let pressed = json!({ "subreason": "selection_unverified", "heldPress": "not_tried_unsafe",
         "outsideTargetChange": true, "captures": 2 });
-    use Platform::Ios;
+    let facts = json!({ "attempt": 1, "lastStarted": "attach", "lastCompleted": "none", "inner": "none",
+        "relaunches": 0, "relaunchFailed": false, "liveness": "alive", "elapsedMs": 9, "remainingMs": 1,
+        "budgetMs": 10 });
+    // Line 1 lost its debugger connection for good, or the app went away as an error ended line 2.
+    let mut uncovered = app(Value::Null);
+    uncovered["connection"] = json!({ "2": "lost" });
+    let died = app(json!({ "at": "read", "n": 3, "to": ["restarted", "thrown"] }));
+    let mut gone_after = uncovered.clone();
+    gone_after["change"] = changed("read", 4, "restarted");
+    let email = json!({ "screens": [{ "email": { "type": "TextField", "label": "Email" } }] });
+    let mut typing = email.clone();
+    typing["change"] = changed("send", 1, "reloaded");
+    let mut private = email.clone();
+    private["change"] = changed("read", 1, "private");
+    private["secret"] = SECRET.into();
+    let unasked = json!({ "autoDecline": false, "status": "none", "promptShown": false, "shown": 0,
+        "pressed": 0, "declined": 0, "leftToOperator": 0, "unresolved": 0, "outcomes": [] });
+    use Platform::{Android, Ios};
     #[rustfmt::skip]
     let results = [
         // Line 2 lost its runtime as it was sent.
         (BOTH, &lost, LOST, INSPECT, vec![
             json!({ "failure.step": 99 }), json!({ "refusedPlanLine": 99 }), json!({ "refusedLineSent": null }),
+            json!({ "refusedPlanLine": null, "refusedLineSent": null }),
             json!({ "steps.0.reason": "NONCE" }), json!({ "lease": "FORGED" }), json!({ "code": null }),
-            json!({ "stop": "cancel" }), json!({ "lost": true }),
-            json!({ "unconfirmed": { "reason": "absent", "attempts": 1 } }),
+            json!({ "stop": "cancel" }), json!({ "lost": true }), json!({ "code": "REACT_COVERAGE_LOST" }),
+            json!({ "unconfirmed": { "reason": "absent", "attempts": 1 } }), json!({ "remedy": "walk-runner-down" }),
+            json!({ "playProtect": unasked }),
         ]),
         // The run was stopped while a step was under way.
         ("1. Go back", &cancelled, REFUSED, INSPECT, vec![
             json!({ "stop": null }), json!({ "stop": "privacy" }), json!({ "stop": "FORGED" }),
-            json!({ "code": "CORE_REFUSED" }),
+            json!({ "code": "CORE_REFUSED" }), json!({ "admission": facts }), json!({ "lost": false }),
+            json!({ "stop": null, "code": "FORGED" }), json!({ "stop": "privacy", "code": "CORE_REFUSED" }),
+            json!({ "remedy": "login-draw" }), json!({ "videoPublication": "eligible" }),
         ]),
         // The app never proved the scenario.
         ("1. Go back", &json!({ "first": "absent" }), "refused, MOCK_PROTOCOL_UNAVAILABLE, requested", MATCH_CORE, vec![
             json!({ "unconfirmed": null }), json!({ "unconfirmed.reason": "FORGED" }), json!({ "lost": true }),
+            json!({ "unconfirmed.attempts": 0 }), json!({ "unconfirmed.attempts": 3 }),
+            json!({ "code": "RUN_CANCELLED", "unconfirmed": null, "stop": "cancel", "lost": true }),
             json!({ "code": "MOCK_SCENARIO_LOST", "unconfirmed": null }), json!({ "pressEvidence": pressed }),
             json!({ "code": "DRAW_NOT_PROVEN", "unconfirmed": null, "remedy": "login-draw" }),
+            json!({ "code": "JEV_AUTH_FAILED", "unconfirmed": null }),
+            json!({ "code": "RN_FAST_RUNNER_DOWN", "unconfirmed": null, "remedy": "walk-runner-down" }),
+            json!({ "code": "RUN_CANCELLED", "unconfirmed": null, "stop": "cancel", "pressEvidence": pressed }),
         ]),
+        ("1. Go back", &json!({ "first": "absent", "exit": 0 }), "refused, MOCK_PROTOCOL_UNAVAILABLE, requested", MATCH_CORE, vec![
+            json!({ "verdict": "PASS", "code": null, "message": null, "lease": null, "unconfirmed": null }),
+        ]),
+        // What ended the walk is told at the line where it happened.
+        (BOTH, &uncovered, "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass", MATCH_CORE, vec![
+            json!({ "failure.step": 2 }), json!({ "pressEvidence": pressed }),
+        ]),
+        (BOTH, &died, "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT, vec![
+            json!({ "failure.step": 1 }), json!({ "failure": null }), json!({ "failure.cause": "keyboard_hide" }),
+            json!({ "code": "NATIVE_CAPTURE_UNAVAILABLE" }),
+        ]),
+        ("✓ \"Home\"", &app(changed("read", 1, "restarted")), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", MATCH_CORE, vec![
+            json!({ "code": "NATIVE_CAPTURE_UNAVAILABLE" }),
+        ]),
+        (BOTH, &gone_after, "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass", MATCH_CORE, vec![
+            json!({ "failure": null }),
+        ]),
+        // What a press left behind is told only of a press that was refused.
+        ("1. Tap \"Missing\"", &app(Value::Null), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 fail", MATCH_CORE, vec![
+            json!({ "pressEvidence": pressed }),
+        ]),
+        (FILL, &typing, "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 fail", INSPECT, vec![
+            json!({ "pressEvidence": pressed }),
+        ]),
+        (FILL, &private, REFUSED, INSPECT, vec![json!({ "pressEvidence": pressed })]),
         // Questions the plan never asked, or numbers that do not add up.
         (PHRASES, &form(), ASKED, MATCH_CORE, vec![
             json!({ "jev.calls": 9 }), json!({ "jev.callDetails.0.ms": 999 }), json!({ "jev.callDetails.0.questionIds": ["target_9"] }),
             json!({ "jev.callDetails.1.scope": "preflight" }), json!({ "jev.callDetails.1.questionIds": ["target_9"] }),
+            json!({ "jev.callDetails.1.questionIds": [] }), json!({ "jev.callDetails.1.questionIds": ["target_1", "target_1"] }),
+            json!({ "jev.callDetails.2.questionIds": ["target_3", "check_2"] }), json!({ "jev.callDetails.2.questionIds": ["target_1", "check_2"] }),
         ]),
     ];
     let mut cases: Vec<Case> = Vec::new();
@@ -542,33 +1051,128 @@ fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
     let row = |nth: u8, how: &str, to: Value| {
         forged(lost.clone(), json!({ "type": "row", "nth": nth, how: to }))
     };
+    let gate = json!([{ "login-screen": "Log in", "email": "Email" }, { "home": "Home" }]);
+    // One more question to the model, about this id alone.
+    let asked = |id: &str| json!({ "scope": "walk", "questionIds": [id], "inputTokens": 7, "ms": 20, "outcome": "ok" });
+    let start = |nth: u8, asks: Value, result: Value| {
+        forged(
+            form(),
+            json!([
+                { "type": "start", "nth": nth, "set": { "asks": asks } },
+                { "type": "result", "set": result },
+            ]),
+        )
+    };
+    let end = |how: &str| forged(form(), json!({ "type": "result", how: true }));
     let mut gone = form();
     gone["change"] = changed("send", 1, "reloaded");
+    let mut wrong = form();
+    wrong["exit"] = 1.into();
     let late = json!({ "steps.0.selector": { "id": "late" }, "steps.0.reason": "late" });
+    let mut typed = json!({ "screens": gate, "login": common::MOCK_LOGIN });
+    typed["screens"][1] = json!({ "name": { "type": "TextField", "label": "Name" } });
+    typed["change"] = changed("send", 2, "reloaded");
+    let mut behind = json!({ "screens": gate, "login": common::MOCK_LOGIN });
+    behind["change"] = changed("send", 3, "reloaded");
+    const DECLARED: &str = "1. Fill \"Email\" with input EMAIL\n2. Expect input EMAIL on screen";
+    // The run was stopped just after line 2 failed, before its ledger was written.
+    let mut stopped =
+        json!({ "code": "RUN_CANCELLED", "stop": "cancel", "videoPublication": "unknown" });
+    let ledger =
+        "path blocks steps llmTurns escapes recoveries failure refusedPlanLine refusedLineSent \
+        videoPolicy nonStrictPublication admittedAtMs publicationInterrupted continuityEvents \
+        continuityEventsDropped";
+    for key in ledger.split(' ') {
+        stopped[key] = Value::Null;
+    }
     #[rustfmt::skip]
     cases.extend([
         (Ios, BOTH, row(2, "set", json!({ "sent": false })), LOST, MATCH_CORE),
-        (Ios, BOTH, row(1, "drop", true.into()), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 2 fail", INSPECT),
-        (Ios, BOTH, row(1, "repeat", true.into()),
-            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 1 pass, plan 2 fail", INSPECT),
-        (Ios, BOTH, row(1, "garble", true.into()), REFUSED, INSPECT),
+        // Nothing after the first contradiction is believed, not even a line that reads well by itself.
+        (Ios, BOTH, row(1, "drop", true.into()), REFUSED, INSPECT),
+        (Ios, BOTH, row(1, "repeat", true.into()), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
+        (Ios, BOTH, row(1, "garble", "json".into()), REFUSED, INSPECT),
+        // One byte that is not text, or a last line cut short, although the rest of it reads well.
+        (Ios, HOME, forged(app(Value::Null), json!({ "type": "result", "garble": "byte" })),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
+        (Ios, HOME, forged(app(Value::Null), json!({ "type": "result", "garble": "end" })),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
         // What only the finished ledger may add is no contradiction.
         (Ios, BOTH, forged(lost.clone(), json!({ "type": "result", "set": late })),
             "refused, MOCK_SCENARIO_LOST, lost, line 2, sent, plan 1 pass, plan 2 fail", INSPECT),
         (Ios, "1. Go back", forged(cancelled, json!({ "type": "result", "set": { "lost": true } })),
             "refused, RUN_CANCELLED, lost", INSPECT),
+        // A finished walk accounts for its questions, and none of a refused account is kept.
         (Ios, PHRASES, forged(gone, json!({ "type": "result", "set": { "jev": null } })),
-            "refused, MOCK_SCENARIO_LOST, lost, line 1, sent, plan 1 fail", INSPECT),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 fail, asked 1 for 10 in 20: preflight", INSPECT),
+        (Ios, PHRASES, wrong, ASKED, MATCH_CORE),
+        // Nothing may come after the result, and without one only the preflight's own question stands.
+        (Ios, PHRASES, end("repeat"), ASKED, INSPECT),
+        (Ios, PHRASES, end("drop"), "fail, CORE_RESULT_MISSING, confirmed, plan 1 pass, plan 2 pass, plan 3 pass, \
+            asked 1 for 10 in 20: preflight", "inspect the core log"),
         // An interruption is judged alone, even on a step that may ask about one.
         (Ios, PHRASES, forged(form(), json!([
             { "type": "start", "set": { "asks": ["target_1", "interruption"] } },
             { "type": "result", "set": { "jev.callDetails.1.questionIds": ["target_1", "interruption"] } },
         ])), ASKED, MATCH_CORE),
+        // A step announces exactly the questions the plan gives it, in the order it asks them.
+        (Ios, PHRASES, start(1, json!(["target_3", "check_2"]), json!({})),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, asked 1 for 10 in 20: preflight", INSPECT),
+        (Ios, PHRASES, start(1, json!(["check_2"]), json!({ "jev.callDetails.2.questionIds": ["check_2"] })),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, asked 1 for 10 in 20: preflight", INSPECT),
+        (Ios, PHRASES, start(0, json!(["interruption", "target_1"]), json!({})),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, asked 1 for 10 in 20: preflight", INSPECT),
+        // It may still ask only part of them, ask again, or ask about an interruption by itself.
+        (Ios, PHRASES, forged(form(), json!({ "type": "result", "set": { "jev.callDetails.2.questionIds": ["target_3"] } })),
+            "pass, confirmed, plan 1 pass, plan 2 pass, plan 3 pass, asked 3 for 31 in 20: preflight target_1 target_3", ""),
+        (Ios, PHRASES, start(0, json!(["target_1", "interruption"]), json!({
+            "jev.calls": 5, "jev.inputTokens": 45, "jev.callDetails.3": asked("target_1"), "jev.callDetails.4": asked("interruption"),
+        })), "pass, confirmed, plan 1 pass, plan 2 pass, plan 3 pass, \
+            asked 5 for 45 in 20: preflight target_1 check_2+target_3 target_1 interruption", ""),
+        // A saved check that kept its text asks nothing, even where a saved phrase would.
+        (Ios, HOME, forged(json!({ "screens": gate, "login": common::MOCK_LOGIN }), json!([
+            { "type": "start", "nth": 1, "set": { "asks": ["check_1"] } },
+            { "type": "result", "set": { "jev": { "calls": 1, "medianMs": 20, "inputTokens": 7, "callDetails": [asked("check_1")] } } },
+        ])), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed", INSPECT),
+        // A lost connection is told only once every line has finished, and a lost app comes before it.
+        (Ios, BOTH, forged(uncovered, json!([
+            { "type": "row", "nth": 2, "set": { "outcome": "retry" } },
+            { "type": "result", "set": { "steps.1.outcome": "retry" } },
+        ])), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 retry", INSPECT),
+        (Ios, BOTH, gone_after, "refused, MOCK_SCENARIO_LOST, lost, plan 1 pass, plan 2 pass", WORLD_CHANGED),
+        (Ios, BOTH, died, "refused, MOCK_SCENARIO_LOST, lost, plan 1 pass", INSPECT),
+        (Ios, BOTH, forged(lost.clone(), json!({ "type": "result", "set": stopped })),
+            "refused, RUN_CANCELLED, confirmed, plan 1 pass, plan 2 fail", INSPECT),
+        // The login of an earlier line failed at a tap; the line that failed now only went back.
+        (Ios, "1. Tap \"Home\"\n2. Go back", forged(behind, json!([
+            { "type": "row", "nth": 2, "set": { "outcome": "fail" } },
+            { "type": "result", "set": { "steps.1.outcome": "fail", "code": "PRESS_NOT_REGISTERED" } },
+        ])), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 pass, support 2 fail, plan 1 retry, plan 1 pass, \
+            plan 2 fail", INSPECT),
+        // Its login passed at a tap, and the line itself only typed.
+        (Ios, "1. Type \"a\" into \"Name\"", forged(typed, json!({ "type": "result", "set": { "code": "PRESS_NOT_REGISTERED" } })),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 pass, support 2 pass, plan 1 retry, plan 1 fail", INSPECT),
+        // Declaring an input is no action.
+        (Ios, DECLARED, email.clone(), "pass, confirmed, plan 1 pass, plan 2 declared", ""),
+        (Ios, DECLARED, forged(email.clone(), json!({ "type": "row", "nth": 2, "set": { "sent": true } })),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
+        (Ios, DECLARED, forged(email, json!({ "type": "start", "nth": 1, "set": { "asks": ["interruption"] } })),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
+        // Android does not look back at a press.
+        (Android, BOTH, forged(lost.clone(), json!({ "type": "result", "set": { "pressEvidence": pressed } })), LOST, INSPECT),
     ]);
     // A refused line is one still open or failed, with the send its rows counted.
     for (outcome, sent, ended) in [
-        ("retry", Value::Null, "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 retry"),
-        ("pass", true.into(), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass"),
+        (
+            "retry",
+            Value::Null,
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 retry",
+        ),
+        (
+            "pass",
+            true.into(),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass",
+        ),
     ] {
         let forge = json!([
             { "type": "row", "nth": 2, "set": { "outcome": outcome } },
@@ -583,7 +1187,15 @@ fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
 fn an_account_that_breaks_one_rule_is_refused_whole() {
     // A changed row changes the result alike, so nothing but the rule it breaks can refuse it.
     let failed = |step: u8| json!({ "kind": "step", "step": step, "seen": "" });
-    let fault = json!({ "line": 2, "action": "status", "status": 500, "scope": "next", "count": 1 });
+    let unkind = json!({ "step": 2, "seen": "" });
+    let fault =
+        json!({ "line": 2, "action": "status", "status": 500, "scope": "next", "count": 1 });
+    let mut late = fault.clone();
+    late["afterMs"] = 250.into();
+    let mut matched = late.clone();
+    matched["matched"] = 1.into();
+    let faults = json!({ "rules": [matched], "cleanup": "cleared" });
+    let hidden = json!({ "kind": "step", "step": 2, "seen": "", "cause": "keyboard_hide" });
     #[rustfmt::skip]
     let requested = [
         // Nothing was admitted: one exact startup row comes first, then this protocol's admission.
@@ -596,11 +1208,19 @@ fn an_account_that_breaks_one_rule_is_refused_whole() {
         json!({ "phase": "admitted" }),
         // A start that the plan, or the step it runs for, does not explain.
         json!({ "next/line": 99, "second/line": 99 }), json!({ "next/kind": "check", "second/kind": "check" }),
-        json!({ "next/asks": ["target_9"] }), json!({ "popup/parent": 9 }), json!({ "popup/support": "FORGED" }),
-        json!({ "popup/line": 2, "closed/line": 2 }),
-        json!({ "again/asks": ["interruption"] }), json!({ "covered/outcome": "pass" }),
+        json!({ "next/asks": ["target_9"] }), json!({ "popup/support": "FORGED" }),
+        json!({ "popup/line": 2, "closed/line": 2 }), json!({ "popup/operationId": 9, "closed/operationId": 9 }),
+        json!({ "again/asks": ["interruption"] }), json!({ "covered/outcome": "pass" }), json!({ "again": "first" }),
+        json!({ "closed": null, "popup/parent": 9 }), json!({ "popup/asks": ["interruption"] }),
+        json!({ "first/outcome": "fail", "result/verdict": "FAIL", "result/failure": unkind }),
+        // A support step after the step it runs for has finished, or one that starts again once it has.
+        json!({ "again": "popup", "closed": null, "covered/outcome": "pass", "covered/sent": true, "first": null, "popup": null }),
+        json!({ "again": "popup" }),
         // A row that its start does not explain.
-        json!({ "again": "next" }),
+        json!({ "again": "next" }), json!({ "again": "closed" }), json!({ "second/taps": 2 }), json!({ "second/unverifiedDraw": true }),
+        json!({ "again": "closed", "closed": null, "covered/outcome": "pass", "covered/sent": true, "first": null }),
+        json!({ "closed": null, "second/operationId": 2, "second/line": 1, "second/origin": "support", "second/sent": null,
+            "result/verdict": "FAIL", "result/failure": unkind }),
         json!({ "second/operationId": 1, "second/line": 1 }), json!({ "second/operationId": 9 }),
         json!({ "second/origin": "support" }), json!({ "second/line": 1 }), json!({ "second/kind": "check" }),
         json!({ "second/sent": null }), json!({ "closed/sent": true }), json!({ "covered/sent": true, "first/sent": false }),
@@ -608,40 +1228,72 @@ fn an_account_that_breaks_one_rule_is_refused_whole() {
         json!({ "second/block": "FORGED" }), json!({ "second/text": "FORGED" }), json!({ "second/reason": "FORGED" }),
         json!({ "second/other": "FORGED" }), json!({ "second/attempt": 0 }), json!({ "second/resolvedBy": "FORGED" }),
         json!({ "second/outcome": "FORGED" }), json!({ "second/screenshot": "screenshots/FORGED.png" }),
-        json!({ "second/requestFault": fault }),
+        json!({ "second/requestFault": fault }), json!({ "second/requestFault": late }), json!({ "second/requestFault": matched }),
         // A result that its rows do not explain.
         json!({ "first": null }), json!({ "second": null }), json!({ "result/steps": [] }), json!({ "result/steps/0/line": 99 }),
         json!({ "result/steps/0/origin": "plan" }), json!({ "result/steps/3/operationId": 9 }),
-        json!({ "result/other": "FORGED" }), json!({ "result/path": "replay" }), json!({ "result/jev/calls": 1 }),
+        json!({ "result/other": "FORGED" }), json!({ "result/requestFaults": faults }), json!({ "result/path": "replay" }), json!({ "result/jev/calls": 1 }),
         json!({ "result/blocks/0/source": "replayed" }), json!({ "result/blocks/0/saved": false }),
         json!({ "result/blocks/0/unsavable": "FORGED" }),
         json!({ "result/blocks/0/outcome": "fail" }), json!({ "second/outcome": "fail" }),
         json!({ "result/failure": { "step": 2, "seen": "" } }), json!({ "result/verdict": "FAIL" }),
-        json!({ "closed/outcome": "fail", "result/verdict": "FAIL", "result/failure": failed(1) }),
+        json!({ "closed/outcome": "fail" }), json!({ "second/outcome": "declared" }),
+        json!({ "second/outcome": "fail", "result/failure": failed(2) }),
+        json!({ "second": null, "result/verdict": "FAIL", "result/failure": failed(2) }),
+        json!({ "second/outcome": "fail", "result/verdict": "FAIL", "result/failure": hidden }),
         json!({ "second/outcome": "fail", "result/verdict": "FAIL", "result/failure": failed(1) }),
         json!({ "result/refusedLineSent": true }),
         json!({ "second/outcome": "fail", "result/verdict": "FAIL", "result/failure": failed(2), "result/refusedPlanLine": 2, "result/refusedLineSent": true }),
         json!({ "result/code": "FORGED" }), json!({ "result/lost": true }), json!({ "result/stop": "cancel" }),
+        json!({ "second/reactCoverage": "lost" }),
+        json!({ "first/reactCoverage": "lost", "result/verdict": "FAIL", "result/failure": { "step": 1, "seen": "" } }),
     ];
     let requested = requested.iter().map(|edits| (edits, "requested"));
-    let cases: Vec<_> = requested.chain(confirmed.iter().map(|edits| (edits, "confirmed"))).collect();
+    let cases: Vec<_> = requested
+        .chain(confirmed.iter().map(|edits| (edits, "confirmed")))
+        .collect();
     let ended = |edits: &Value| {
         let exit = i32::from(edits["result/verdict"] == "FAIL");
-        mocked(Platform::Ios, TWICE, &Walk::Written(account(edits), Some(exit))).ended()
+        mocked(
+            Platform::Ios,
+            TWICE,
+            &Walk::Written(account(edits), Some(exit)),
+        )
+        .ended()
     };
     common::each(&cases, |(edits, confirmation)| {
         let refused = format!("refused, MOCK_PROTOCOL_UNAVAILABLE, {confirmation}");
-        assert!(ended(edits).starts_with(&refused), "{edits}: {}", ended(edits));
+        assert!(
+            ended(edits).starts_with(&refused),
+            "{edits}: {}",
+            ended(edits)
+        );
     });
-    // A core may also fail the step still running, or one whose coverage was lost.
-    let unkind = |step: u8| json!({ "step": step, "seen": "" });
+    // A core may also break off at a step still running, which may have acted; a step that failed is settled.
+    let retried =
+        json!({ "second/outcome": "retry", "result/verdict": "FAIL", "result/failure": unkind });
     let explained = [
-        (2, json!({ "second": null, "result/verdict": "FAIL", "result/failure": unkind(2) })),
-        (1, json!({ "first/reactCoverage": "lost", "result/verdict": "FAIL", "result/failure": unkind(1) })),
+        (
+            json!({ "second": null, "result/verdict": "FAIL", "result/failure": unkind }),
+            "",
+            INSPECT,
+        ),
+        (retried, ", plan 2 retry", INSPECT),
+        (
+            json!({ "second/outcome": "fail", "result/verdict": "FAIL", "result/failure": failed(2) }),
+            ", plan 2 fail",
+            "fix the app or the plan",
+        ),
     ];
-    common::each(&explained, |(line, edits)| {
-        let failed = format!("fail, PLAN_STEP_FAILED, confirmed, line {line}, ");
-        assert!(ended(edits).starts_with(&failed), "{edits}: {}", ended(edits));
+    common::each(&explained, |(edits, last, advice)| {
+        let seen = mocked(
+            Platform::Ios,
+            TWICE,
+            &Walk::Written(account(edits), Some(1)),
+        );
+        let ended = format!("fail, PLAN_STEP_FAILED, confirmed, line 2, support 1 pass, plan 1 retry, plan 1 pass{last}");
+        assert_eq!(seen.ended(), ended, "{edits}");
+        assert!(seen.advice().contains(advice), "{edits}: {}", seen.advice());
     });
 }
 
@@ -664,34 +1316,126 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
     const REJECTED: &str =
         "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 fail";
     const IN_FRONT: &str =
-        "refused, DEVICE_UNAVAILABLE, confirmed, line 2, plan 1 pass, plan 2 fail";
+        "refused, DEVICE_UNAVAILABLE, ANDROID_WALK_LAUNCHER_IN_FRONT, confirmed, line 2, plan 1 pass, plan 2 fail";
     const STALE_RUNNER: &str = "update QaReN so the device gets its matching runner";
-    use qaren::failure::{
-        DOUBLE_TAP_ANDROID_NEXT, DOUBLE_TAP_APP_ALERT_NEXT, LOGIN_DRAW_NOT_PROVEN_NEXT,
-    };
     use Platform::{Android, Ios};
     #[rustfmt::skip]
-    let cases: Vec<Case> = vec![
-        (Ios, BOTH, unsent("DRAW_NOT_PROVEN", "login-draw"), REFUSED, LOGIN_DRAW_NOT_PROVEN_NEXT),
-        (Ios, BOTH, unsent("DRAW_NOT_PROVEN", ""), REFUSED, "the drawing needs a later step to prove it"),
-        (Ios, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", "double-alert"), REFUSED, DOUBLE_TAP_APP_ALERT_NEXT),
-        (Ios, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", ""), REFUSED, "Point the line at the app's own control"),
-        (Android, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", ""), REFUSED, DOUBLE_TAP_ANDROID_NEXT),
+    let mut cases: Vec<Case> = vec![
+        // Neither step drew or double tapped, and no saved login ran.
+        (Ios, BOTH, unsent("DRAW_NOT_PROVEN", "login-draw"), REJECTED, MATCH_CORE),
+        (Ios, BOTH, unsent("DRAW_NOT_PROVEN", ""), REJECTED, MATCH_CORE),
+        (Ios, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", "double-alert"), REJECTED, MATCH_CORE),
+        (Ios, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", ""), REJECTED, MATCH_CORE),
+        (Android, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", ""), REJECTED, MATCH_CORE),
         (Android, BOTH, unsent("DOUBLE_TAP_UNSUPPORTED", "double-alert"), REJECTED, MATCH_CORE),
         (Android, BOTH, unsent("ANDROID_WALK_LAUNCHER_IN_FRONT", "stale-front"), IN_FRONT, STALE_RUNNER),
         (Android, BOTH, unsent("ANDROID_WALK_LAUNCHER_IN_FRONT", ""), IN_FRONT, "Open the app under test"),
-        (Android, BOTH, unsent("RUNNER_COMMANDS_STALE", ""), REFUSED, STALE_RUNNER),
-        (Ios, BOTH, unsent("RN_FAST_RUNNER_DOWN", "walk-runner-down"), REFUSED, "iOS runner was not answering"),
-        (Android, BOTH, unsent("RN_ANDROID_RUNNER_DOWN", "walk-runner-down"), REFUSED, "Android runner was not"),
+        (Android, BOTH, unsent("RUNNER_COMMANDS_STALE", ""),
+            "refused, CORE_REFUSED, RUNNER_COMMANDS_STALE, confirmed, line 2, plan 1 pass, plan 2 fail", STALE_RUNNER),
+        (Ios, BOTH, unsent("RN_FAST_RUNNER_DOWN", "walk-runner-down"),
+            "refused, CORE_REFUSED, RN_FAST_RUNNER_DOWN, confirmed, line 2, plan 1 pass, plan 2 fail", "iOS runner was not answering"),
+        (Android, BOTH, unsent("RN_ANDROID_RUNNER_DOWN", "walk-runner-down"),
+            "refused, CORE_REFUSED, RN_ANDROID_RUNNER_DOWN, confirmed, line 2, plan 1 pass, plan 2 fail", "Android runner was not"),
         (Ios, BOTH, unsent("RN_ANDROID_RUNNER_DOWN", "walk-runner-down"), REJECTED, MATCH_CORE),
         (Ios, BOTH, unsent("FORGED_CODE", ""), REFUSED, "resolve the refusal"),
         (Ios, BOTH, unsent("FORGED_CODE", "login-draw"), REJECTED, MATCH_CORE),
         (Ios, BOTH, unsent("DRAW_NOT_PROVEN", "FORGED"), REJECTED, MATCH_CORE),
-        // Every one of these remedies says that nothing was sent; an action that was sent outranks it.
-        (Ios, BOTH, told("DRAW_NOT_PROVEN", "login-draw", changed("send", 2, "reloaded")),
-            "refused, CORE_REFUSED, confirmed, line 2, sent, plan 1 pass, plan 2 fail", INSPECT),
+        (Ios, BOTH, told("DRAW_NOT_PROVEN", "login-draw", changed("send", 2, "reloaded")), REJECTED, INSPECT),
+        // A code of another kind of run, of the time before admission, or without the remedy it always has.
+        (Ios, BOTH, unsent("TARGET_NOT_FOUND", ""), REJECTED, MATCH_CORE),
+        (Ios, BOTH, unsent("CDP_NOT_CONNECTED", ""), REJECTED, MATCH_CORE),
+        (Ios, BOTH, unsent("RN_FAST_RUNNER_DOWN", ""), REJECTED, MATCH_CORE),
     ];
+    // A code that another platform, or another kind of step, can end with.
+    let misplaced = [
+        (Ios, "ANDROID_WALK_LAUNCHER_IN_FRONT"),
+        (Ios, "BLOCK_START_MISSING"),
+        (Ios, "DOUBLE_TAP_UNCONFIRMED"),
+        (Ios, "DRAW_SURFACE_CHANGED"),
+        (Ios, "KEYBOARD_PLATFORM_UNSUPPORTED"),
+        (Ios, "RN_FAST_RUNNER_STALE"),
+        (Ios, "RN_FAST_RUNNER_START_TIMEOUT"),
+        (Ios, "RUNNER_COMMANDS_STALE"),
+        (Ios, "RUNNER_LEAK"),
+        (Ios, "SCROLL_NAVIGATED"),
+        (Android, "ACTION_CONTEXT_CHANGED"),
+        (Android, "EVIDENCE_EXPIRED"),
+        (Android, "KEYBOARD_HIDE_UNAVAILABLE"),
+        (Android, "PRESS_NOT_REGISTERED"),
+        (Android, "RUNNER_INSTALL_BLOCKED"),
+        (Android, "SYSTEM_DIALOG_INTERRUPTED"),
+    ];
+    cases.extend(
+        misplaced.map(|(platform, code)| (platform, BOTH, unsent(code, ""), REJECTED, MATCH_CORE)),
+    );
+    // A code the core can end with here, but never with this advice.
+    let remedies = [
+        "login-draw",
+        "double-alert",
+        "stale-front",
+        "walk-runner-down",
+    ];
+    let advised = remedies.map(|remedy| unsent("NATIVE_CAPTURE_UNAVAILABLE", remedy));
+    cases.extend(advised.map(|script| (Ios, BOTH, script, REJECTED, MATCH_CORE)));
     common::each(&cases, check);
+}
+
+#[test]
+fn a_mocked_run_names_why_its_android_runner_was_not_built() {
+    use Platform::{Android, Ios};
+    const BACK: &str = "1. Go back";
+    const REJECTED: &str = "refused, MOCK_PROTOCOL_UNAVAILABLE, requested";
+    let causes = [
+        (
+            "ANDROID_RUNNER_BUILD_FAILED",
+            "QaReN could not build its own Android runner before attaching to the app.",
+            "refused, CORE_REFUSED, ANDROID_RUNNER_BUILD_FAILED, requested",
+            "Check JDK 17 (JAVA_HOME or PATH) and Android SDK (ANDROID_HOME)",
+        ),
+        (
+            "ANDROID_RUNNER_BUILD_TIMEOUT",
+            "QaReN stopped its Android runner build at the time limit before attaching to the app.",
+            "refused, CORE_REFUSED, ANDROID_RUNNER_BUILD_TIMEOUT, requested",
+            "increase QAREN_WALK_SECONDS",
+        ),
+    ];
+    common::each(&causes, |(cause, message, ended, advice)| {
+        let result = |set: Value| json!({ "type": "result", "set": set });
+        let failed = json!({ "first": "match", "build": cause });
+        // Whatever words the child gives the cause, only QaReN's own are repeated.
+        let reworded = forged(failed.clone(), result(json!({ "message": "FORGED" })));
+        for script in [failed, reworded] {
+            let seen = mocked(Android, BACK, &Walk::Played(script));
+            assert_eq!(seen.ended(), *ended);
+            assert!(seen.advice().contains(advice), "{}", seen.advice());
+            let detail = format!("{cause}: {message}");
+            assert_eq!(seen.receipt["failure"]["detail"], detail);
+            assert_eq!(seen.diagnostics, Vec::<Value>::new());
+        }
+        // An iPhone needs no such build, and an app that was already admitted had its runner.
+        let told = result(json!({ "code": cause, "message": message, "unconfirmed": null }));
+        let absent = json!({ "first": "absent" });
+        check(&(
+            Ios,
+            BACK,
+            forged(absent, told.clone()),
+            REJECTED,
+            MATCH_CORE,
+        ));
+        // Nor has a build anything to tell of how QaReN reached the app.
+        let facts = json!({ "attempt": 1, "lastStarted": "attach", "lastCompleted": "none",
+            "inner": "none", "relaunches": 0, "relaunchFailed": false, "liveness": "alive",
+            "elapsedMs": 9, "remainingMs": 1, "budgetMs": 10 });
+        let failed = json!({ "first": "match", "build": cause });
+        let reached = forged(failed, result(json!({ "admission": facts })));
+        check(&(Android, BACK, reached, REJECTED, MATCH_CORE));
+        let lost = app(changed("read", 1, "reloaded"));
+        let admitted = "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 fail";
+        check(&(Android, HOME, forged(lost, told), admitted, MATCH_CORE));
+    });
+    let held = json!({ "first": "match", "driver": "another tool drives the device" });
+    let busy = "refused, CORE_REFUSED, BUSY_FOREIGN_FLOW, requested";
+    check(&(Android, BACK, held, busy, "resolve the refusal"));
 }
 
 #[test]
@@ -746,4 +1490,162 @@ fn a_named_scenario_is_launched_at_most_once() {
             "Restore access to the operating system random source, then start a new check."
         );
     });
+}
+
+// Every way a mocked run ends, for each kind of input, under one video setting: what it leaves behind is
+// exactly this. `media` is what the README's media rules ("Video publication", "Runtime inputs") come to
+// for a whole walk without an input, with a test-pii one and with a secret one.
+fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
+    const LAUNCHED: &str =
+        "com.rndevagent.testapp.json events.jsonl metro-listen-pin.cjs receipt report.md \
+        run.json runtime-version-pin.cjs status";
+    const WALKED: &str =
+        "com.rndevagent.testapp.json core-diagnostics.jsonl core.lines core.log events.jsonl \
+        ledger.json metro-listen-pin.cjs receipt report.md run.json runtime-version-pin.cjs status";
+    const ADMITTED: &str = "overlay-settled marker-confirmed admitted";
+    const SAVED: &str = "Saved order 12";
+    let played = |key: &str, value: Value| {
+        let email = json!({ "type": "TextField", "label": "Email" });
+        let mut script = json!({ "first": "match", "screens": [{ "email": email, "hint": "Hint" },
+            { "email": email, "save": "Save" }, { "saved": SAVED }] });
+        script[key] = value;
+        Walk::Played(script)
+    };
+    let whole = || played("change", Value::Null);
+    let torn = |how: &str| played("forge", json!([{ "type": "result", "garble": how }]));
+    let mut launch = CmdOutput::failed(1, "app-only-text");
+    launch.stdout = "app-only-text".into();
+    // The app, what line 3 looks for, how the run ends, its advice, the phases the core reported, and the
+    // media of a run whose walk did not end whole.
+    let endings = [
+        (
+            whole(),
+            SAVED,
+            "pass, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
+            "",
+            ADMITTED,
+            None,
+        ),
+        (
+            whole(),
+            "Order lost",
+            "fail, PLAN_STEP_FAILED, confirmed, line 3, plan 1 pass, plan 2 pass, plan 3 fail",
+            "fix the app or the plan",
+            ADMITTED,
+            None,
+        ),
+        (
+            played("change", changed("send", 2, "reloaded")),
+            SAVED,
+            "refused, MOCK_SCENARIO_LOST, lost, line 2, sent, plan 1 pass, plan 2 fail",
+            INSPECT,
+            ADMITTED,
+            None,
+        ),
+        (
+            played("first", "getter".into()),
+            SAVED,
+            "refused, MOCK_SCENARIO_UNCONFIRMED, requested, invalid, attempts=1",
+            ENABLE_HOOK,
+            "overlay-settled",
+            Some("unknown, no video"),
+        ),
+        (
+            torn("json"),
+            SAVED,
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
+            INSPECT,
+            ADMITTED,
+            Some("no video"),
+        ),
+        (
+            torn("end"),
+            SAVED,
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
+            INSPECT,
+            ADMITTED,
+            Some("no video"),
+        ),
+        (
+            Walk::Unlaunched(launch),
+            SAVED,
+            "failed, BUILD_FAILED, requested",
+            "qaren cleanup ",
+            "",
+            Some(""),
+        ),
+    ];
+    let cells: Vec<usize> = (0..endings.len() * 3).collect();
+    common::each(&cells, |cell| {
+        let (walk, looked_for, ended, advice, phases, cut) = &endings[cell / 3];
+        let first = [
+            "Tap \"Hint\"",
+            "Fill \"Email\" with input EMAIL (test-pii)",
+            "Fill \"Email\" with input EMAIL",
+        ][cell % 3];
+        let plan = format!("1. {first}\n2. Tap \"Save\"\n✓ \"{looked_for}\"");
+        let seen = mocked_under(video, Platform::Ios, &plan, walk);
+        let case = format!("{video:?} {first}: {ended}");
+        assert_eq!(seen.ended(), *ended, "{case}");
+        assert!(seen.advice().contains(advice), "{case}");
+        let walked = !phases.is_empty();
+        assert_eq!(
+            seen.surfaces(""),
+            if walked { WALKED } else { LAUNCHED },
+            "{case}"
+        );
+        let reported = seen
+            .diagnostics
+            .iter()
+            .filter_map(|fact| fact["phase"].as_str());
+        assert_eq!(reported.collect::<Vec<_>>().join(" "), *phases, "{case}");
+        if walked {
+            let media = cut.unwrap_or(media[cell % 3]);
+            assert_eq!(seen.media(), format!("{policy}, {media}"), "{case}");
+        }
+        if *looked_for != SAVED {
+            // The label the app showed instead stays readable, unless a secret input hides the screen.
+            let shown = ["ledger.json receipt report.md run.json", ""][cell % 3 / 2];
+            assert_eq!(seen.surfaces(SAVED), shown, "{case}");
+        }
+    });
+}
+
+#[test]
+fn a_mocked_run_leaves_only_this_without_a_video_setting() {
+    leaves(
+        None,
+        "default-non-strict",
+        [
+            "eligible, eligible",
+            "withheld-fill, eligible",
+            "withheld-fill, withheld-secret, screenshots, video, no video",
+        ],
+    );
+}
+
+#[test]
+fn a_mocked_run_leaves_only_this_when_non_strict() {
+    leaves(
+        Some("non-strict"),
+        "non-strict",
+        [
+            "eligible, eligible",
+            "withheld-fill, eligible",
+            "withheld-fill, withheld-secret, screenshots, video, no video",
+        ],
+    );
+}
+
+#[test]
+fn a_mocked_run_leaves_only_this_when_strict() {
+    leaves(
+        Some("strict"),
+        "strict",
+        [
+            "eligible, eligible",
+            "withheld-fill, eligible, screenshots, no video",
+            "withheld-fill, withheld-secret, screenshots, no video",
+        ],
+    );
 }

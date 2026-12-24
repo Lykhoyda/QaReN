@@ -8,7 +8,7 @@ import { assertLoginPolicy, inputInventory } from './input-preflight.js';
 import { readBlock } from './blocks.js';
 import { isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { Ledger, LedgerRow, Remedy, StepStart, WalkResult } from './ledger.js';
+import type { Ledger, LedgerRow, RefusedLedger, Remedy, StepStart, WalkResult } from './ledger.js';
 import { ledgerWithoutResult } from './ledger.js';
 import {
   MOCK_PROTOCOL_VERSION,
@@ -151,11 +151,17 @@ export function resultForWalk(result: WalkResult, lease: string): ResultPayload 
 
 // A lost scenario replaces the walk's verdict and keeps what the walk observed, its failed line included.
 export function lostMockResult(
-  { interaction: _interaction, ...walked }: ResultPayload,
+  walked: Partial<Omit<RefusedLedger, 'verdict'>> & { interaction?: unknown },
   lease: string,
   failed: { line: number; sent: boolean } | undefined,
 ): Refusal {
-  const { recipe: _recipe, ...observed } = walked;
+  const {
+    interaction: _interaction,
+    recipe: _recipe,
+    refusedPlanLine: _line,
+    refusedLineSent: _sent,
+    ...observed
+  } = walked;
   return {
     ...observed,
     ...(failed && failed.line === observed.failure?.step

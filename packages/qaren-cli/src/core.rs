@@ -81,7 +81,7 @@ pub struct CoreMockScenario {
     pub nonce: String,
     // The kinds of the saved login's steps, which the CLI checks the walk against and never sends.
     #[serde(skip)]
-    pub login_steps: Vec<String>,
+    pub login_steps: Vec<crate::mock_scenario::LoginStep>,
 }
 
 // The nonce never reaches a log, so a request printed for debugging leaves it out.
@@ -3269,6 +3269,8 @@ pub fn observe_foreign_driver(
 enum Msg {
     Line(String),
     Oversize,
+    // A mocked walk's line that is not whole UTF-8 text.
+    Garbled,
     Eof,
 }
 
@@ -3391,6 +3393,7 @@ pub fn spawn_private(
     let (tx, rx) = mpsc::sync_channel::<Msg>(INBOX_DEPTH);
     let mut stdout = std::mem::replace(&mut child.stdout, Box::new(std::io::empty()));
     let input_scope = crate::redact::capture_input_scope();
+    let strict = request.mock_scenario.is_some();
     std::thread::spawn(move || {
         let mut read = || {
             let mut line = Vec::new();
@@ -3402,6 +3405,8 @@ pub fn spawn_private(
                     Ok(_) => {
                         let msg = if line.len() > MAX_LINE_BYTES {
                             Msg::Oversize
+                        } else if strict && !whole_text(&line) {
+                            Msg::Garbled
                         } else {
                             Msg::Line(String::from_utf8_lossy(&line).trim_end().to_string())
                         };
@@ -3433,6 +3438,12 @@ pub fn spawn_private(
         mock: crate::mock_scenario::walk::Walk::new(request),
     })
 }
+
+fn whole_text(line: &[u8]) -> bool {
+    line.ends_with(b"\n") && std::str::from_utf8(line).is_ok()
+}
+
+const MOCK_WIRE_BROKEN: &str = "a mocked walk broke its wire's rules";
 
 struct Inbox {
     run_id: String,
@@ -3489,7 +3500,7 @@ impl Inbox {
                 return false;
             }
             if !mock.accepts(kind.unwrap_or(""), &mut value) {
-                self.violation = Some("a mocked walk broke its wire's rules".to_string());
+                self.violation = Some(MOCK_WIRE_BROKEN.to_string());
                 return false;
             }
         }
@@ -3741,6 +3752,11 @@ pub fn wait_recording(
             Ok(Msg::Oversize) => {
                 inbox.violation = Some(format!("a wire line exceeded {MAX_LINE_BYTES} bytes"));
             }
+            Ok(Msg::Garbled) => {
+                inbox
+                    .violation
+                    .get_or_insert_with(|| MOCK_WIRE_BROKEN.to_string());
+            }
             Ok(Msg::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 eof = true;
                 runner.sleep(Duration::from_millis(50));
@@ -3906,27 +3922,30 @@ fn interpret_mocked(
     Option<Failure>,
     Option<crate::mock_scenario::walk::WalkFacts>,
 ) {
-    use crate::mock_scenario::{refusal, walk::WalkFacts, PROTOCOL};
-    // `wait` gives a broken wire this code; every other early end came from outside the child.
+    use crate::mock_scenario::{refusal, PROTOCOL};
+    // `wait` gives a broken wire this code; every other early end came from outside the child, and a
+    // result it cut short or outran is not read at all.
     let stopped = deadline_failure
         .as_ref()
         .is_some_and(|failure| failure.code != FailureCode::CoreResultMissing);
-    let facts = inbox.result.as_mut().and_then(|result| mock.result(result));
-    let mut broken =
-        inbox.violation.take().is_some() || (inbox.result.is_some() && facts.is_none());
-    let believed = facts.and(inbox.result.take());
-    let jev = believed
-        .as_ref()
-        .and_then(|result| serde_json::from_value(result["jev"].clone()).ok())
-        .unwrap_or_else(|| mock.preflight_calls());
-    let complete = believed.is_some() && !stopped;
-    inbox.result = believed;
+    let garbled = inbox.violation.take().is_some();
+    let told = inbox.result.take().filter(|_| !stopped);
+    let mut broken = garbled && !stopped;
+    let mut believed = None;
+    if let Some(mut result) = told {
+        believed = mock.result(&mut result).and_then(|facts| {
+            let jev = serde_json::from_value(result["jev"].clone()).ok()?;
+            Some((facts, jev))
+        });
+        broken |= believed.is_none();
+        inbox.result = believed.is_some().then_some(result);
+    }
     let rows = inbox.rows.clone();
     let (mut ledger, mut verdict, mut failure) =
         interpret(inbox, exit, deadline_failure, killed_after_result);
     // With its result in hand, a walk that still has no usable one was refused by the ordinary checks.
-    broken |= complete && failure.is_some();
-    if broken && !stopped {
+    broken |= believed.is_some() && failure.is_some();
+    if broken {
         let message = refusal(PROTOCOL).map_or("", |(_, detail, _)| detail);
         ledger = synthesized_ledger(&rows, "REFUSED", message);
         verdict = Verdict::Refused {
@@ -3935,11 +3954,10 @@ fn interpret_mocked(
         };
         failure = None;
     }
+    let (facts, jev) = believed
+        .filter(|_| !broken)
+        .unwrap_or_else(|| (mock.unexplained(garbled), mock.preflight_calls()));
     ledger.jev = jev;
-    let facts = facts.filter(|_| !broken).unwrap_or_else(|| WalkFacts {
-        unsettled: mock.unsettled(),
-        ..WalkFacts::default()
-    });
     (ledger, verdict, failure, Some(facts))
 }
 

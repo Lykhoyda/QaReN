@@ -266,6 +266,7 @@ import {
   type BlockPlatform,
   type StoredBlock,
   loadBlock,
+  literalCheck,
   loginStepsAllowed,
   readBlock,
   recipeMarkdown,
@@ -6638,7 +6639,9 @@ async function walkBlockScoped(
       ...Object.values(
         item.kind === 'check' ? questionIds(item, lookahead(item)) : questionIds(undefined, item),
       ),
-      ...(opts.recover !== false && deps.interruptionVeto ? ['interruption'] : []),
+      ...(opts.recover !== false && deps.interruptionVeto && item.kind !== 'echo'
+        ? ['interruption']
+        : []),
     ],
   });
 
@@ -10377,7 +10380,7 @@ async function walkBlockScoped(
             if (recovering) return recovering;
             recoveryIdle = true;
           } catch (recoveryError) {
-            if (isAbort(recoveryError) || mockWorldLost()) throw recoveryError;
+            if (isAbort(recoveryError)) throw recoveryError;
             error =
               recoveryError instanceof NativeSnapshotIncomplete
                 ? withStepReason(recoveryError, first, held, item)
@@ -11282,7 +11285,7 @@ export function loginBlock(slug: string, stored: StoredBlock): Block {
         return {
           kind: 'check',
           text: step.text ?? step.raw.replace(/^(?:[-*]\s*)?[✓✔]\s*/, ''),
-          literal: step.text !== undefined,
+          literal: literalCheck(step),
           ...(step.absent ? { absent: true as const } : {}),
           ...at,
         };

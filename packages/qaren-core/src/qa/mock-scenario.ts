@@ -1,4 +1,8 @@
-import { interruptible, isAbort, sleep } from '../domain/cancellation.js';
+import { interruptible, isAbort, NoTimeLeft, sleep } from '../domain/cancellation.js';
+import {
+  ANDROID_RUNNER_BUILD_FAILED,
+  ANDROID_RUNNER_BUILD_TIMEOUT,
+} from '../domain/android-runner-build.js';
 import { currentMockWorld, type MockWorld } from '../domain/mock-world.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
 import { HandlerError } from './adapt.js';
@@ -28,6 +32,19 @@ export const mockRefusal = (code: MockRefusalCode): { code: MockRefusalCode; mes
   code,
   message: MESSAGES[code],
 });
+
+// QaReN's own Android runner build: its real error names paths, times and build steps, which a mocked
+// check must not repeat.
+export const MOCK_BUILD_MESSAGES = new Map<string, string>([
+  [
+    ANDROID_RUNNER_BUILD_FAILED,
+    'QaReN could not build its own Android runner before attaching to the app.',
+  ],
+  [
+    ANDROID_RUNNER_BUILD_TIMEOUT,
+    'QaReN stopped its Android runner build at the time limit before attaching to the app.',
+  ],
+]);
 
 // Why the app's marker did not confirm the scenario, and how many times it was really read.
 export interface MockUnconfirmed {
@@ -97,14 +114,14 @@ export class MockSession implements MockWorld {
   private closed = false;
   private disposed = false;
   private runtime?: MockRuntime;
-  private readProcess: () => Promise<number | undefined> = async () => undefined;
+  private readProcess: (until: number) => Promise<number | undefined> = async () => undefined;
 
   constructor(
     readonly scenario: MockWalkScenario,
     private readonly now: () => number = () => performance.now(),
   ) {}
 
-  attach(runtime: MockRuntime, readProcess: () => Promise<number | undefined>): void {
+  attach(runtime: MockRuntime, readProcess: (until: number) => Promise<number | undefined>): void {
     this.runtime = runtime;
     this.readProcess = readProcess;
   }
@@ -123,18 +140,20 @@ export class MockSession implements MockWorld {
     this.pid = undefined;
   }
 
-  async proveProcess(): Promise<void> {
-    const pid = await this.process();
+  async proveProcess(until = Infinity): Promise<void> {
+    const pid = await this.process(until);
+    if (this.now() >= until) this.refuseWorld('timeout');
     if (pid === undefined || (this.pid !== undefined && pid !== this.pid)) this.refuseProcess();
     this.pid = pid;
   }
 
+  // One deadline covers the whole proof, so a proof that finishes after it admits nothing.
   async confirm(deadline: number): Promise<void> {
-    const world = this.runtime?.currentHelperToken();
-    await this.proveProcess();
     const until = Math.min(deadline, this.now() + PROOF_MS);
+    const world = this.runtime?.currentHelperToken();
+    await this.proveProcess(until);
     let outcome = world ? await this.readMarker(world, until) : 'disconnected';
-    await this.proveProcess();
+    await this.proveProcess(until);
     if (outcome === 'match' && !this.current(world)) outcome = 'world-changed';
     if (outcome !== 'match') this.refuseWorld(outcome);
     this.world = world!;
@@ -142,7 +161,7 @@ export class MockSession implements MockWorld {
   }
 
   async prove(identity = this.world ?? this.runtime?.currentHelperToken()): Promise<object> {
-    const pid = this.closed ? undefined : await this.process();
+    const pid = this.closed ? undefined : await this.process(Infinity);
     if (this.closed) throw new QaDispatchError('RUN_CANCELLED');
     if (pid === undefined || pid !== this.pid) this.refuseProcess();
     if (!identity || !this.live(identity))
@@ -174,9 +193,10 @@ export class MockSession implements MockWorld {
   }
 
   // Undefined when the app is not running or its process cannot be read.
-  private process(): Promise<number | undefined> {
-    return interruptible(this.readProcess).catch((error: unknown) => {
+  private process(until: number): Promise<number | undefined> {
+    return interruptible(() => this.readProcess(until)).catch((error: unknown) => {
       if (isAbort(error)) throw error;
+      if (error instanceof NoTimeLeft) this.refuseWorld('timeout');
       return undefined;
     });
   }
@@ -201,25 +221,24 @@ export class MockSession implements MockWorld {
     until: number,
   ): Promise<MockUnconfirmed['reason'] | 'match'> {
     const read = async () => {
+      if (!this.current(world)) return 'world-changed';
       const startedAt = this.now();
       const budget = Math.min(READ_MS, Math.floor(until - startedAt));
-      if (budget <= 0) return undefined;
+      if (budget <= 0) return 'timeout';
       this.attempts += 1;
-      const answer = await this.runtime!.readHelperWorld(
-        world,
-        markerExpression(this.scenario),
-        budget,
+      const answer = await interruptible(() =>
+        this.runtime!.readHelperWorld(world, markerExpression(this.scenario), budget),
       );
+      if (this.now() - startedAt >= budget) return 'timeout';
       if ('failure' in answer) return answer.failure;
-      if (this.now() - startedAt > budget) return 'timeout';
       const { value } = answer;
       return value === 'match' || value === 'absent' || value === 'mismatch' ? value : 'invalid';
     };
-    const first = (await read()) ?? 'timeout';
+    const first = await read();
     // Only absence can still change: the app defines its marker once, after its mocks are in place.
     if (first !== 'absent' || until - this.now() <= REREAD_AFTER_MS) return first;
     await sleep(REREAD_AFTER_MS);
-    return (await read()) ?? 'absent';
+    return read();
   }
 }
 

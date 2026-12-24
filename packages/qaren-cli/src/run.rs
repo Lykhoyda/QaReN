@@ -472,9 +472,8 @@ fn run_inner(
         .filter(|_| req.platform == Platform::Ios)
         .and_then(crate::ios_target::canonical_physical_udid);
     let mock = req.mock_scenario.as_ref();
-    let phone = |serial: &String| {
-        req.platform == Platform::Android && android::is_physical_serial(serial)
-    };
+    let phone =
+        |serial: &String| req.platform == Platform::Android && android::is_physical_serial(serial);
     if mock.is_some()
         && (req.installed_app
             || req.continuation.is_some()
@@ -482,7 +481,10 @@ fn run_inner(
             || physical_udid.is_some()
             || req.device.as_ref().is_some_and(phone))
     {
-        return Err(mock_scenario::failure("preflight", mock_scenario::UNSUPPORTED));
+        return Err(mock_scenario::failure(
+            "preflight",
+            mock_scenario::UNSUPPORTED,
+        ));
     }
     if physical_udid.is_some() {
         iphone::refuse_pairs(req)?;
@@ -632,6 +634,8 @@ fn run_inner(
         &login_source,
         mock,
     )?;
+    let login_steps = preflight::login_steps(&inventory)
+        .ok_or_else(|| mock_scenario::failure("preflight", mock_scenario::PROTOCOL))?;
     let names = inventory_names(&inventory)?;
     // Before any secret is asked for: the mode types nothing, so no input can be used.
     if navigation_only && !names.is_empty() {
@@ -809,9 +813,8 @@ fn run_inner(
     if answered_requests {
         crate::redact::withhold_for_request_fixtures();
     }
-    if req.pr.is_none()
-        && config.login_block.is_some()
-        && input_inventory(
+    if req.pr.is_none() && config.login_block.is_some() {
+        let again = input_inventory(
             runner,
             &node,
             &req.runtime_dir,
@@ -821,9 +824,10 @@ fn run_inner(
             req.platform,
             &login_source,
             mock,
-        )? != inventory
-    {
-        return Err(input_refused());
+        )?;
+        if again != inventory {
+            return Err(changed_inventory(mock, &inventory, &again));
+        }
     }
     if req.dry_run {
         return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
@@ -879,8 +883,16 @@ fn run_inner(
             adb_server_started,
         )?,
     };
-    if mock.is_some() && device.android.as_ref().is_some_and(|android| android.physical) {
-        return Err(mock_scenario::failure("preflight", mock_scenario::UNSUPPORTED));
+    if mock.is_some()
+        && device
+            .android
+            .as_ref()
+            .is_some_and(|android| android.physical)
+    {
+        return Err(mock_scenario::failure(
+            "preflight",
+            mock_scenario::UNSUPPORTED,
+        ));
     }
     if let Some(android) = device.android.as_ref().filter(|_| req.installed_app) {
         // Proven on emulators only; a phone adds a USB claim and its own install protection to the start.
@@ -1879,13 +1891,15 @@ fn run_inner(
                 Some(_) => Some("mock"),
                 None => req.installed_app.then_some("installed"),
             },
-            mock_scenario: ctx.mock_launch.as_ref().map(|launch| core::CoreMockScenario {
-                v: mock_scenario::MOCK_PROTOCOL_VERSION,
-                name: launch.name.to_string(),
-                nonce: launch.nonce.as_str().to_string(),
-                login_steps: serde_json::from_value(inventory["loginSteps"].clone())
-                    .unwrap_or_default(),
-            }),
+            mock_scenario: ctx
+                .mock_launch
+                .as_ref()
+                .map(|launch| core::CoreMockScenario {
+                    v: mock_scenario::MOCK_PROTOCOL_VERSION,
+                    name: launch.name.to_string(),
+                    nonce: launch.nonce.as_str().to_string(),
+                    login_steps: login_steps.clone(),
+                }),
             screen_content: screen_content.as_ref().map(|(policy, _)| *policy),
             interaction: navigation_only.then(|| core::CoreInteraction {
                 policy: InteractionPolicy::NavigationOnly.as_str(),
@@ -2035,8 +2049,8 @@ fn run_inner(
             let record = &mut ctx.record;
             let runs_root = &ctx.runs_root;
             let udid = device.id.clone();
-            core::wait_recording(ctx.runner, core_child, req.budgets, &mut |runner, announced| {
-                let pid = match announced {
+            core::wait_recording(ctx.runner, core_child, req.budgets, &mut |runner, told| {
+                let pid = match told {
                     core::Announced::Driver(pid) => pid,
                     core::Announced::Admitted => {
                         if let Some(mock) = record.mock.as_mut() {
@@ -2101,7 +2115,10 @@ fn run_inner(
             ctx.notes.push(("runner_driver".to_string(), note));
         }
         if let Some(f) = confirmation_unsaved {
-            ctx.notes.push(("mock_confirmation".to_string(), format!("not persisted: {}", f.detail)));
+            ctx.notes.push((
+                "mock_confirmation".to_string(),
+                format!("not persisted: {}", f.detail),
+            ));
         }
         // A wire violation, or a core that ended without a result line, can hide a runner driver announcement.
         if req.platform == Platform::Ios
@@ -2811,7 +2828,9 @@ fn run_inner(
         };
         let inspect = || {
             OutputText::from_output(&format!(
-                "{} {}", crate::failure::UNCERTAIN_REVIEW, crate::failure::UNCERTAIN_STOP
+                "{} {}",
+                crate::failure::UNCERTAIN_REVIEW,
+                crate::failure::UNCERTAIN_STOP
             ))
         };
         let project_refusal = |mut failure: Failure, line: Option<u64>| {
@@ -3162,8 +3181,7 @@ fn run_inner(
         }
         // Both normal teardown and iOS runner cleanup can replace the original inspection advice.
         if let Some(failure) = receipt.failure.as_mut().filter(|f| {
-            (!all_clean || runner_cleanup.is_some())
-                && may_repeat(f.code, f.progress.as_ref())
+            (!all_clean || runner_cleanup.is_some()) && may_repeat(f.code, f.progress.as_ref())
         }) {
             let step = match runner_cleanup {
                 Some(r) if r.next_rung.is_none() => r.runner_next_action(&run_id),
@@ -6038,6 +6056,14 @@ pub(crate) fn input_refused() -> Failure {
     )
 }
 
+// With the login file unchanged, a mocked check blames the core for a second answer that differs.
+fn changed_inventory(mock: Option<&MockScenarioName>, first: &Value, again: &Value) -> Failure {
+    if mock.is_some() && first["loginSnapshot"] == again["loginSnapshot"] {
+        return mock_scenario::failure("preflight", mock_scenario::PROTOCOL);
+    }
+    input_refused()
+}
+
 pub(crate) fn inventory_names(value: &Value) -> Result<Vec<String>, Failure> {
     if value.get("inputProtocol").and_then(Value::as_u64) != Some(1)
         || value.get("ok").and_then(Value::as_bool) != Some(true)
@@ -6089,7 +6115,11 @@ fn non_secret_names(value: &Value, required: &[String]) -> Result<Vec<String>, F
     Ok(names)
 }
 
-pub(crate) fn plan_lines_refused(code: FailureCode, value: &Value, plan_file: &Path) -> Option<Failure> {
+pub(crate) fn plan_lines_refused(
+    code: FailureCode,
+    value: &Value,
+    plan_file: &Path,
+) -> Option<Failure> {
     let entries = value.get("refused")?.as_array()?;
     if entries.is_empty() {
         return None;
@@ -6771,6 +6801,48 @@ mod last_screen_tests {
             repeat_of(&older, &current, &failure).unwrap().passed_since,
             None
         );
+    }
+
+    // The approved design of named mock runs: a mocked run and an ordinary one are never each other's
+    // history.
+    #[test]
+    fn a_repeated_failure_counts_only_runs_of_its_own_kind() {
+        let root = crate::test_tmp::TestDir::new("qaren-repeat-mocked");
+        let failure = step_failure(&ledger_failure(screen()));
+        let name = MockScenarioName::parse("comments-roundtrip");
+        let mark = name.ok().map(MockSummary::requested);
+        let ran = |time: &str, mock: &Option<MockSummary>, passed: bool| {
+            let mut run = record(&format!("check-20261208T{time}Z"), "abc");
+            run.mock.clone_from(mock);
+            run.failure = (!passed).then(|| failure.clone());
+            run.terminal = passed.then(|| {
+                serde_json::from_value(json!({
+                    "verdict": "PASS", "cancelled": false, "ownershipProven": true,
+                    "finalVerification": {"tested": "candidate", "match": true},
+                }))
+                .unwrap()
+            });
+            run.save(&root).unwrap();
+            run
+        };
+        let seen = |run: &RunRecord| {
+            let repeat = repeat_of(&root, run, &failure).unwrap();
+            let at = |id: &str| id[15..21].to_string();
+            (
+                at(&repeat.previous_run_id),
+                repeat.count,
+                repeat.passed_since.map(|id| at(&id)),
+            )
+        };
+        ran("100000", &None, false);
+        ran("101000", &mark, false);
+        ran("102000", &mark, true);
+        let mocked = ran("120000", &mark, false);
+        let ordinary = ran("110000", &None, false);
+        assert_eq!(seen(&ordinary), ("100000".into(), 1, None));
+        assert_eq!(seen(&mocked), ("101000".into(), 1, Some("102000".into())));
+        ran("103000", &None, true);
+        assert_eq!(seen(&ordinary), ("100000".into(), 1, Some("103000".into())));
     }
 
     #[test]

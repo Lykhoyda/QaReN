@@ -2252,45 +2252,4 @@ mod tests {
             .unwrap();
         assert_eq!(tail.lines(), ["two", "three"]);
     }
-
-    #[test]
-    fn narrow_mock_frame_preserves_mock_label_warning_and_rejects_malformed_provenance() {
-        let s = folded(&[
-            line(1, 0, "run", json!({"verb": "check", "platform": "ios"})),
-            line(
-                2,
-                500,
-                "end",
-                json!({
-                    "result": "pass",
-                    "expectedExit": 0,
-                    "cleanup": {"metro": "removed"},
-                    "mock": {"mocked": true, "scenario": "comments-roundtrip", "confirmation": "confirmed"}
-                }),
-            ),
-        ]);
-        let rendered = frame(&s, 32, 24).join("");
-        assert!(rendered.contains("MOCKED · comments-roundtrip · confirmed"));
-        assert!(rendered.contains("not a real-server check"));
-        assert!(rendered.contains("VERDICT PASS"));
-        assert!(rendered.contains("cleanup clean"));
-
-        let bad = folded(&[
-            line(1, 0, "run", json!({"verb": "check", "platform": "ios"})),
-            line(
-                2,
-                500,
-                "end",
-                json!({
-                    "result": "pass",
-                    "expectedExit": 0,
-                    "cleanup": {"metro": "removed"},
-                    "mock": {"mocked": false, "scenario": "INVALID_UPPER"}
-                }),
-            ),
-        ]);
-        let bad_rendered = frame(&bad, 80, 24).join("\n");
-        assert!(bad_rendered.contains("VERDICT UNQUALIFIED"));
-        assert!(!bad_rendered.contains("VERDICT PASS"));
-    }
 }

@@ -4,9 +4,17 @@ import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +23,16 @@ import {
   relaunchIosDevClient,
   startAndroidDevClient,
 } from '../../../dist/handlers/app-lifecycle.js';
+import { androidAppProcessId, iosAppProcessId } from '../../../dist/handlers/device-session.js';
+import {
+  NoTimeLeft,
+  RunCancelledError,
+  timeLeft,
+  withCancellation,
+} from '../../../dist/domain/cancellation.js';
+import { describeError } from '../../../dist/qa/adapt.js';
 import { androidStartSteps } from '../../../dist/qa/android-start-steps.js';
-import { serializeBlock } from '../../../dist/qa/blocks.js';
+import { readBlock, serializeBlock, type StoredBlock } from '../../../dist/qa/blocks.js';
 import { cleanDiagnostic } from '../../../dist/qa/diagnostics.js';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import {
@@ -27,8 +43,9 @@ import {
 } from '../../../dist/qa/mock-scenario.js';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import type { Judge } from '../../../dist/qa/questions.js';
-import { parsePublicRequest } from '../../../dist/qa/wire.js';
-
+import { loginBlock } from '../../../dist/qa/walker.js';
+import { lostMockResult, parsePublicRequest } from '../../../dist/qa/wire.js';
+import { nodeStandIn } from '../../helpers/node-stand-in.ts';
 import type { Script } from './mock-walk-fixture.ts';
 
 const NAME = 'comments-roundtrip';
@@ -81,7 +98,23 @@ const FAULTS = [
   'Fail the next POST request to "/comments" with status 500',
   'Fail every request to "/comments" with a network error',
   'Delay the next 2 GET requests to "/comments" by 3 seconds',
+  'Fail the next PATCH request to "/comments" with status 500 after 10 seconds',
+  'Fail every GET request to "/comments" with a network error after 250 ms',
 ];
+
+// A login as QaReN saves it, its targets found by these test IDs.
+function savedLogin(steps: string, ids: Record<number, string>): string {
+  const block = parsePlan(`### login\n${steps}`).blocks![0];
+  const rows = block.items.map(({ line }) => ({
+    block: 'login',
+    line,
+    outcome: 'pass' as const,
+    ...(ids[line] ? { selector: { id: ids[line] } } : {}),
+  }));
+  const stored = serializeBlock(block, rows, { appId: APP, platform: 'ios' });
+  assert.ok('yaml' in stored, JSON.stringify(stored));
+  return stored.yaml;
+}
 
 test('a mocked plan with a request fault anywhere QaReN would run it is refused before any input or model', async () => {
   // The second step needs an input nobody supplied and the third needs the model.
@@ -104,6 +137,7 @@ test('a mocked plan with a request fault anywhere QaReN would run it is refused 
 test('request-fault words that QaReN would not run as a rule do not stop a mocked plan', async () => {
   const plans: [string, string[]][] = [
     [`1. Tap "${FAULTS[0].split('"')[0].trim()}"`, ['press']],
+    [`1. Tap "with status 500 after 10 seconds"`, ['press']],
     [`1. Tap "Save"\n<!-- 2. ${FAULTS[0]} -->`, ['press']],
     // A Cleanup section after QA is deferred: nothing runs it, so nothing of it is prepared.
     [`## QA\n1. Tap "Save"\n## Cleanup\n1. ${FAULTS[0]}`, ['press']],
@@ -176,30 +210,44 @@ test('a scenario name is a short lowercase slug, and its proof only travels with
 });
 
 test('a mocked inventory names the lines the model still has to parse and the kinds of the login steps', async () => {
-  const saved = parsePlan('### login\n1. Fill "email" with input EMAIL\n2. Tap "Log in"');
-  const stored = serializeBlock(
-    saved.blocks![0],
-    [
-      { block: 'login', line: 2, outcome: 'pass', selector: { id: 'email' } },
-      { block: 'login', line: 3, outcome: 'pass', selector: { id: 'submit' } },
-    ],
-    { appId: APP, platform: 'ios' },
+  const content = savedLogin(
+    `✓ "Welcome"
+✓ "Loading" is not on screen
+✓ the email field is shown
+1. Fill "email" with input EMAIL
+2. Double tap "Log in"
+3. Tap "Log in"
+4. Go back`,
+    { 5: 'email', 6: 'submit', 7: 'submit' },
   );
-  assert.ok('yaml' in stored, JSON.stringify(stored));
   const plan = '1. Tap "Save"\n2. Visit the profile\n✓ "Saved"';
   assert.deepEqual(
     await inventory(plan, {
-      login: { slug: 'login', source: { kind: 'git', content: stored.yaml } },
+      login: { slug: 'login', source: { kind: 'git', content } },
     }),
     {
       ok: true,
       inputProtocol: 1,
       mockProtocol: 1,
       requiredInputs: ['EMAIL'],
-      loginSnapshot: { slug: 'login', content: stored.yaml },
+      loginSnapshot: { slug: 'login', content },
       pendingLines: [2],
-      loginSteps: ['fill', 'press'],
+      loginSteps: [
+        'check-literal',
+        'check-literal',
+        'check-phrase',
+        'fill',
+        'press-double',
+        'press',
+        'back',
+      ],
     },
+  );
+  // The walk replays the same steps by the same rule: only the phrase is the model's to judge.
+  const replayed = loginBlock('login', readBlock(content) as StoredBlock).items;
+  assert.deepEqual(
+    replayed.map((item: any) => item.literal ?? item.double ?? item.kind),
+    [true, true, false, 'fill', true, 'press', 'back'],
   );
 });
 
@@ -338,6 +386,8 @@ test('the one Android restart sends the same scenario once, after the old proces
   assert.deepEqual(order, ['stop', 'relaunching', SCENARIO]);
 });
 
+type Reading = ReturnType<MockRuntime['readHelperWorld']>;
+
 // An app's JavaScript runtime behind the debugger, as the session sees it.
 function appRuntime(marker?: string) {
   const world = createContext({ log: [] as string[] });
@@ -352,18 +402,28 @@ function appRuntime(marker?: string) {
     clock: 0,
     define,
     ran: () => runInContext('log.length', world) as number,
-    onRead: (): void | Awaited<ReturnType<MockRuntime['readHelperWorld']>> => undefined,
+    onRead: (): void | Awaited<Reading> | Reading => undefined,
+    // The deadline each look at the app's process was given, and what happens during the nth one.
+    looks: [] as number[],
+    onLook: (_nth: number): void => undefined,
+    // When each read of the marker began, and how long it was given.
+    reads: [] as [at: number, budgetMs: number][],
   };
   const token = {};
   const runtime: MockRuntime = {
     currentHelperToken: () => (app.connected ? token : undefined),
     isHelperWorldCurrent: () => app.current,
     pinHelperWorld: (world) => void (app.pinned = world === token),
-    readHelperWorld: async (_token, expression) =>
-      app.onRead() ?? { value: runInContext(expression, world) },
+    readHelperWorld: async (_token, expression, budgetMs) => {
+      app.reads.push([app.clock, budgetMs]);
+      return app.onRead() ?? { value: runInContext(expression, world) };
+    },
   };
   const session = new MockSession(SCENARIO, () => app.clock);
-  session.attach(runtime, async () => app.pid);
+  session.attach(runtime, async (until) => {
+    app.onLook(app.looks.push(until));
+    return app.pid;
+  });
   return Object.assign(app, { session });
 }
 
@@ -391,6 +451,7 @@ test("only the app's own fixed marker for this launch confirms the scenario; any
     ['no marker', undefined, 9_999, ['absent', 2]],
     ['no marker and no time to look again', undefined, 500, ['absent', 1]],
     ['no time at all', READY, 0, ['timeout', 0]],
+    ['less than a millisecond', READY, 0.5, ['timeout', 0]],
     ['another scenario', `{value:'v1:other:${NONCE}'}`, 9_999, ['mismatch', 1]],
     ['another launch', `{value:'v1:${NAME}:${'0'.repeat(32)}'}`, 9_999, ['mismatch', 1]],
     ['a writable marker', READY.replace('{', '{writable:true,'), 9_999, ['invalid', 1]],
@@ -411,7 +472,59 @@ test("only the app's own fixed marker for this launch confirms the scenario; any
       READY,
       9_999,
       ['timeout', 1],
-      (app) => (app.onRead = () => void (app.clock = 1_501)),
+      (app) => (app.onRead = () => void (app.clock = 1_500)),
+    ],
+    [
+      'a late read that also failed',
+      READY,
+      9_999,
+      ['timeout', 1],
+      (app) => (app.onRead = () => ((app.clock = 1_500), { failure: 'disconnected' })),
+    ],
+    [
+      'a runtime that changed before its first read',
+      READY,
+      9_999,
+      ['world-changed', 0],
+      (app) => (app.onLook = () => void (app.current = false)),
+    ],
+    [
+      'a debugger that drops between two reads',
+      undefined,
+      9_999,
+      ['world-changed', 1],
+      (app) => (app.onRead = () => void setImmediate(() => (app.current = false))),
+    ],
+    [
+      'a proof whose first look at the process took all its time',
+      READY,
+      9_999,
+      ['timeout', 0],
+      (app) => (app.onLook = () => void (app.clock = 3_500)),
+    ],
+    [
+      'a proof whose pause took all its time',
+      undefined,
+      9_999,
+      ['timeout', 1],
+      (app) => (app.onRead = () => void setImmediate(() => (app.clock = 3_500))),
+    ],
+    [
+      'a matching proof that ends with its time',
+      READY,
+      9_999,
+      ['timeout', 1],
+      (app) => (app.onLook = (nth) => void (app.clock = nth === 2 ? 3_500 : 0)),
+    ],
+    [
+      'a process that could not be read in the time left',
+      READY,
+      9_999,
+      ['timeout', 0],
+      (app) =>
+        (app.onLook = () => {
+          throw new NoTimeLeft();
+        }),
     ],
     [
       'a runtime that changed during a matching read',
@@ -442,8 +555,99 @@ test("only the app's own fixed marker for this launch confirms the scenario; any
       const outcome = await app.session.confirm(deadline).then(() => 'confirmed', refusal);
       assert.deepEqual(outcome, expected, name);
       assert.equal(app.ran(), 0, name);
+      assert.equal(app.pinned, expected === 'confirmed', name);
+      // One deadline for the whole proof: the walk's own or 3.5 seconds, whichever comes first.
+      const until = Math.min(deadline, 3_500);
+      assert.ok(app.looks.length && app.looks.every((given) => given === until), name);
+      const fits = ([at, budget]: number[]) =>
+        budget > 0 && budget <= 1_500 && at + budget <= until;
+      assert.ok(app.reads.every(fits), `${name}: ${app.reads}`);
     }),
   );
+});
+
+test('a run stopped while its app is being proven ends as stopped, and what the app answers then proves nothing', async () => {
+  type App = ReturnType<typeof appRuntime>;
+  const stops: [string, string | undefined, (app: App, stop: () => void) => void, number][] = [
+    ['the first look at the process', READY, (app, stop) => (app.onLook = stop), 0],
+    [
+      'a read of the marker that never ends',
+      READY,
+      (app, stop) => (app.onRead = () => (stop(), new Promise(() => undefined))),
+      1,
+    ],
+    [
+      'the pause before another read',
+      undefined,
+      (app, stop) => (app.onRead = () => void setImmediate(stop)),
+      1,
+    ],
+    [
+      'the last look at the process',
+      READY,
+      (app, stop) => (app.onLook = (nth) => nth === 2 && stop()),
+      1,
+    ],
+  ];
+  for (const [name, marker, when, reads] of stops) {
+    const app = appRuntime(marker);
+    const run = new AbortController();
+    when(app, () => run.abort(new RunCancelledError()));
+    const proof = withCancellation(run.signal, () => app.session.confirm(9_999));
+    await assert.rejects(proof, { code: 'RUN_CANCELLED' }, name);
+    assert.deepEqual([app.reads.length, app.pinned], [reads, false], name);
+  }
+});
+
+test("a look at the app's process takes no longer than its proof has left, and leaves no command behind", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mock-look-'));
+  const pid = join(dir, 'pid');
+  // Both tools answer nothing for far longer than the proof has left.
+  for (const tool of ['adb', 'xcrun']) {
+    writeFileSync(join(dir, tool), `#!/bin/sh\necho $$ > '${pid}'\nexec /bin/sleep 4\n`);
+    chmodSync(join(dir, tool), 0o755);
+  }
+  // Rounded down, a last moment would become a limit of zero, which is none.
+  const clock = t.mock.method(performance, 'now', () => 0.5);
+  assert.equal(timeLeft(5_000, 1), 1);
+  clock.mock.restore();
+  const looks = [
+    (until: number) => iosAppProcessId(APP, 'synthetic-device', until),
+    (until: number) => androidAppProcessId(APP, 'emulator-5554', undefined, undefined, until),
+  ];
+  const { PATH } = process.env;
+  process.env.PATH = dir;
+  try {
+    for (const look of looks) {
+      await assert.rejects(look(performance.now()), NoTimeLeft);
+      assert.equal(existsSync(pid), false);
+      const until = performance.now() + 1_000;
+      await assert.rejects(look(until), (error) => !(error instanceof NoTimeLeft));
+      const over = performance.now() - until;
+      assert.ok(over >= 0 && over < 2_000, `${over} ms past the deadline`);
+      assert.throws(() => process.kill(Number(readFileSync(pid, 'utf8')), 0), { code: 'ESRCH' });
+      rmSync(pid);
+    }
+  } finally {
+    process.env.PATH = PATH;
+  }
+
+  // An Android app that looks stopped is asked again after a second, when that still fits.
+  for (const [left, expected] of [
+    [1_000, [1, []]],
+    [60_000, [2, [1_000]]],
+  ] as const) {
+    let reads = 0;
+    const pauses: number[] = [];
+    const empty = async () => ((reads += 1), { code: 1, stdout: '', stderr: '' });
+    const pause = async (ms: number) => void pauses.push(ms);
+    const until = performance.now() + left;
+    const found = await androidAppProcessId(APP, 'emulator-5554', empty, pause, until).catch(
+      (error) => error,
+    );
+    assert.equal(found instanceof NoTimeLeft, left === 1_000);
+    assert.deepEqual([reads, pauses], expected);
+  }
 });
 
 test('a confirmed app that changes before admission is unproven; after admission the loss stays recorded', async () => {
@@ -504,11 +708,59 @@ test('a mock phase leaves the core only as its closed words', () => {
     assert.equal(cleanDiagnostic({ ...event, ...over }), undefined, JSON.stringify(over));
 });
 
+// What the CLI adds to a request once it has read the app's saved login.
+function pinned(dir: string, content?: string): object {
+  if (content === undefined) return {};
+  mkdirSync(join(dir, '.qaren/actions'), { recursive: true });
+  writeFileSync(join(dir, '.qaren/actions/login.yaml'), content);
+  return {
+    loginBlock: 'login',
+    loginMarker: { id: 'login-screen' },
+    loginSnapshot: { slug: 'login', content },
+    inputProtocol: 1,
+    inputs: {},
+  };
+}
+
+// The files QaReN's runner clients look for before they start a runner, with tools that stand in for
+// Apple's and Android's.
+function runnerTools(app: string, ends: Script['starts']): NodeJS.ProcessEnv {
+  const dir = join(app, 'runners');
+  const { href } = new URL('./mock-runner-fixture.ts', import.meta.url);
+  const tool = nodeStandIn(`import(${JSON.stringify(href)});`);
+  const android = 'qaren-android-runner/app/build/outputs/apk';
+  for (const [path, body] of [
+    ['bin/xcodebuild', tool],
+    ['bin/xcrun', tool],
+    ['bin/adb', tool],
+    ['qaren-ios-runner/QarenIosRunner/QarenIosRunner.xcodeproj', ''],
+    ['qaren-ios-runner/build/DerivedData/Build/Products/runner.xctestrun', ''],
+    ['qaren-android-runner/gradlew', '#!/bin/sh\n'],
+    [`${android}/debug/app-debug.apk`, 'app'],
+    [`${android}/androidTest/debug/app-debug-androidTest.apk`, 'test'],
+    ['starts', ''],
+  ]) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), body, { mode: 0o755 });
+  }
+  return {
+    QAREN_HOME: join(dir, 'home'),
+    QAREN_NATIVE_RUNNER_ROOT: dir,
+    QAREN_MOCK_RUNNER: JSON.stringify({ dir, ends }),
+    RN_RUNNER_BUILD: 'local',
+  };
+}
+
 // Runs the real walk entry in its own process and reads what the CLI would read.
-async function mockWalk(plan: string, script: Script, platform: Platform = 'ios', over = {}) {
+async function mockWalk(
+  plan: string,
+  script: Script,
+  platform: Platform = 'ios',
+  { target = {}, ...over }: { target?: object; [field: string]: unknown } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'mock-walk-'));
   writeFileSync(join(dir, 'package.json.ts'), '');
-  const request = wireRequest(platform, plan, dir);
+  const request = { ...wireRequest(platform, plan, dir), ...pinned(dir, script.login) };
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL('./mock-walk-fixture.ts', import.meta.url))],
@@ -517,11 +769,12 @@ async function mockWalk(plan: string, script: Script, platform: Platform = 'ios'
         ...process.env,
         QAREN_DEVICE_LEASE: request.lease,
         QAREN_MOCK_FIXTURE: JSON.stringify(script),
+        ...(script.starts ? runnerTools(dir, script.starts) : {}),
       },
     },
   );
   const prepared = preparePlan(plan, parsePlan(plan).blocks!);
-  const payload = { ...request, prepared, ...over };
+  const payload = { ...request, prepared, ...over, target: { ...request.target, ...target } };
   child.stdin.end(
     `${JSON.stringify({ v: 1, runId: request.runId, seq: 1, type: 'request', payload })}\n`,
   );
@@ -548,6 +801,8 @@ async function mockWalk(plan: string, script: Script, platform: Platform = 'ios'
     phases: of('diagnostic').filter((event) => event.kind === 'mock-phase'),
     events: [...stderr.matchAll(/^EVENT (.*)$/gm)].map(([, name]) => name),
     output: stdout + stderr,
+    runnerStarts:
+      script.starts && readFileSync(join(dir, 'runners/starts'), 'utf8').match(/start/g)?.length,
   };
 }
 
@@ -579,6 +834,8 @@ test('the real session admits only the runtime the walk will use, after its over
     ['android', { first: 'match', reloaded: 'mismatch' }, ['mismatch', 1]],
     ['ios', { first: 'getter' }, ['invalid', 1]],
     ['ios', { first: 'absent' }, ['absent', 2]],
+    ['ios', { first: 'silent' }, ['timeout', 1]],
+    ['ios', { first: 'dropped' }, ['disconnected', 1]],
   ];
   await Promise.all(
     cases.map(async ([platform, script, expected]) => {
@@ -604,6 +861,133 @@ test('the real session admits only the runtime the walk will use, after its over
   );
 });
 
+test('a prepared simulator proves its first screen in the runtime that confirmed the scenario, or nothing is sent', async () => {
+  const email = { type: 'TextField', label: 'Email' };
+  const screens = [{ email }, { email, save: 'Save' }];
+  const warm = (plan: string, change?: Script['change']) => {
+    const inputs = plan.includes('EMAIL') ? { EMAIL: 'pw-synthetic-7741' } : {};
+    const over = { inputProtocol: 1, inputs, target: { warmLane: true } };
+    return mockWalk(plan, { first: 'match', screens, change }, 'ios', over);
+  };
+  const at = (...to: ('reloaded' | 'restarted' | 'thrown')[]) =>
+    ({ at: 'warm', n: 1, to }) as const;
+  const cases: [Script['change'], string, unknown?][] = [
+    [at('reloaded'), 'MOCK_SCENARIO_UNCONFIRMED', { reason: 'world-changed', attempts: 1 }],
+    [
+      at('reloaded', 'thrown'),
+      'MOCK_SCENARIO_UNCONFIRMED',
+      { reason: 'world-changed', attempts: 1 },
+    ],
+    [at('restarted'), 'MOCK_SCENARIO_PROCESS_UNPROVEN'],
+    [at('restarted', 'thrown'), 'MOCK_SCENARIO_PROCESS_UNPROVEN'],
+    [at('thrown'), 'LANE_NOT_WARM'],
+  ];
+  // With and without a private input, which puts stricter limits on what may be read of the screen.
+  for (const plan of ['1. Go back', '1. Fill "Email" with input EMAIL']) {
+    const [stable, ...refused] = await Promise.all([
+      warm(plan),
+      ...cases.map(([change]) => warm(plan, change)),
+    ]);
+    assert.deepEqual([stable.exit, stable.said], [0, ['plan 1 pass sent']]);
+    cases.forEach(([change, code, unconfirmed], i) => {
+      const { exit, result, events, order, output } = refused[i];
+      const name = `${plan} ${change!.to}: ${result.message}`;
+      assert.deepEqual([exit, result.code, result.unconfirmed], [4, code, unconfirmed], name);
+      assert.equal(events.filter((event) => event === 'marker read').length, 1, name);
+      assert.equal(
+        events.some((event) => event.startsWith('runner')),
+        false,
+        name,
+      );
+      assert.equal(order.includes('admitted') || order.includes('start'), false, name);
+      assert.equal(output.includes('app-only-text'), false, name);
+    });
+  }
+});
+
+test('a debugger that breaks while a finished walk closes the app costs it neither its verdict nor a new connection', async () => {
+  const walks = (['broken first', 'broken last'] as const).map((closing) =>
+    mockWalk('1. Go back', { first: 'match', closing }),
+  );
+  for (const { exit, said, result, events } of await Promise.all(walks)) {
+    assert.deepEqual([exit, said, result.lost], [0, ['plan 1 pass sent'], undefined]);
+    assert.equal(events.filter((event) => event === 'debugger attached').length, 1);
+    assert.equal(events.at(-1), 'close');
+  }
+});
+
+test("an Android runner that cannot be prepared ends the walk before the app is touched, without the build's own words", async () => {
+  const start = (platform: Platform, over: Partial<Script>) =>
+    mockWalk('1. Go back', { first: 'match', ...over }, platform);
+  const causes: [string, string][] = [
+    [
+      'ANDROID_RUNNER_BUILD_FAILED',
+      'QaReN could not build its own Android runner before attaching to the app.',
+    ],
+    [
+      'ANDROID_RUNNER_BUILD_TIMEOUT',
+      'QaReN stopped its Android runner build at the time limit before attaching to the app.',
+    ],
+  ];
+  const [busy, ios, ...failed] = await Promise.all([
+    start('android', { driver: 'another tool drives the device' }),
+    start('ios', { build: causes[0][0] }),
+    ...causes.map(([build]) => start('android', { build })),
+  ]);
+  assert.deepEqual([busy.exit, busy.result.code, busy.phases], [4, 'BUSY_FOREIGN_FLOW', []]);
+  assert.deepEqual([ios.exit, ios.said], [0, ['plan 1 pass sent']]);
+  assert.equal(ios.events.includes('prepare runner'), false);
+  causes.forEach((cause, i) => {
+    const { exit, result, events, order, output } = failed[i];
+    assert.deepEqual([exit, result.code, result.message], [4, ...cause]);
+    // One attempt to prepare it, and nothing after: no attach, marker read or action.
+    assert.deepEqual(events, ['prepare runner']);
+    assert.deepEqual(order, ['row', 'result']);
+    assert.equal(output.includes('app-only-text'), false);
+  });
+});
+
+test('a walk starts its stopped runner twice in all, each once, and never after a step that may have reached the app', async () => {
+  const plan = '1. Tap "Save"\n2. Tap "Next"\n3. Tap "Last"';
+  const screens = [{ save: 'Save' }, { next: 'Next' }, { last: 'Last' }, { end: 'End' }];
+  const down = { ios: 'RN_FAST_RUNNER_DOWN', android: 'RN_ANDROID_RUNNER_DOWN' };
+  const first = ['plan 1 retry unsent', 'plan 1 pass sent'];
+  // The screen read at which the runner has stopped: 1, 5 and 9 come before a step's tap, 4 after one.
+  const cases: [number[], NonNullable<Script['starts']>, string | typeof down, string[], number][] =
+    [
+      [
+        [1, 5, 9],
+        ['ready', 'ready', 'ready'],
+        down,
+        [...first, 'plan 2 retry unsent', 'plan 2 pass sent', 'plan 3 fail unsent'],
+        2,
+      ],
+      [[1, 5], ['ready', 'dies', 'ready'], down, [...first, 'plan 2 fail unsent'], 2],
+      [
+        [1, 4],
+        ['ready', 'ready'],
+        'NATIVE_CAPTURE_UNAVAILABLE',
+        ['plan 1 retry unsent', 'plan 1 fail sent'],
+        1,
+      ],
+      [[1], ['cancelled', 'ready'], 'RUN_CANCELLED', [], 1],
+    ];
+  for (const platform of PLATFORMS)
+    await Promise.all(
+      cases.map(async ([reads, starts, code, said, started]) => {
+        const change = reads.map((n) => ({ at: 'read', n, to: 'runner stopped' }) as const);
+        const script = { first: 'match', screens, starts, change } as const;
+        const walk = await mockWalk(plan, script, platform);
+        assert.deepEqual(
+          [walk.exit, walk.result.code, walk.said, walk.runnerStarts],
+          [4, typeof code === 'string' ? code : code[platform], said, started],
+          `${platform} ${starts}`,
+        );
+        assert.equal(walk.events.filter((event) => event.startsWith('open')).length, 1);
+      }),
+    );
+});
+
 test('the app is proven again before every send, and one that restarted or lost its debugger is never attached to again', async () => {
   const [restarted, ...sent] = await Promise.all([
     mockWalk('1. Go back', { first: 'match', change: { at: 'read', n: 1, to: 'restarted' } }),
@@ -622,7 +1006,7 @@ test('the app is proven again before every send, and one that restarted or lost 
 
 const LOGIN: Script = {
   screens: [{ 'login-screen': 'Log in', email: 'Email' }, { home: 'Home' }],
-  login: '✓ "Email"\n1. Tap "Log in"',
+  login: savedLogin('✓ "Email"\n1. Tap "Log in"', { 3: 'login-screen' }),
 };
 const POPUP: Script = { screens: [{ offer: 'Not now' }, { home: 'Home' }, { home: 'Open' }] };
 const TWO: Script = { screens: [{ home: 'Home' }, { home: 'Home', open: 'Open' }] };
@@ -690,6 +1074,30 @@ test('a lost scenario refuses with exactly what was done: every finished row onc
   );
 });
 
+test('a loss that replaces another refusal repeats neither its line nor its advice', () => {
+  const undrawn = {
+    code: 'DRAW_NOT_PROVEN',
+    message: 'the drawing was not proven',
+    refusedPlanLine: 2,
+    refusedLineSent: true as const,
+    remedy: 'login-draw' as const,
+  };
+  const lost = lostMockResult(undrawn, 'mock-run:lease', undefined);
+  const { code, refusedPlanLine, refusedLineSent, remedy } = lost;
+  assert.deepEqual(
+    [code, refusedPlanLine, refusedLineSent, remedy],
+    ['MOCK_SCENARIO_LOST', undefined, undefined, undefined],
+  );
+});
+
+test("an unexpected error's own words stay out of a mocked run, and only there", async () => {
+  const change = { at: 'read', n: 1, to: 'thrown' } as const;
+  const walk = await mockWalk(TAP, { ...TWO, change });
+  assert.deepEqual([walk.exit, walk.result.failure.step], [1, 1]);
+  assert.equal(walk.output.includes('app-only-text'), false);
+  assert.equal(describeError(new Error('app-only-text')).message, 'app-only-text');
+});
+
 test('a scenario that stays confirmed keeps the ordinary verdicts, a saved login and a closed pop-up included', async () => {
   const cases: [string, string, Script, number, string[]][] = [
     [
@@ -728,6 +1136,31 @@ test('a step tells the CLI which questions it may ask, and the walk asks no othe
   assert.deepEqual([first.origin, first.asks], ['plan', ['target_1']]);
   // A phrase check may already look up the next step's target.
   assert.deepEqual(check.asks, ['check_2', 'target_3']);
+  // A saved login asks only what its phrase checks need, whatever its next step is.
+  const login = savedLogin('✓ the email field is shown\n1. Tap "Log in"', { 3: 'login-screen' });
+  const replay = await mockWalk(TAP, { ...LOGIN, login });
+  assert.deepEqual(
+    replay.starts.map((start: any) => [start.support, start.line, start.asks]),
+    [
+      [undefined, 1, []],
+      ['login', 1, ['check_1']],
+      ['login', 2, []],
+      [undefined, 1, []],
+    ],
+  );
+  const { calls, callDetails } = replay.result.jev;
+  assert.deepEqual([calls, callDetails[0].questionIds], [1, ['check_1']]);
+  // Whether a window covers the app is asked of every step but a declaration, which needs no screen.
+  const declared = await mockWalk(
+    '1. Fill "Email" with input EMAIL\n2. Expect input EMAIL on screen',
+    { screens: [{ email: { type: 'TextField', label: 'Email' } }], veto: true },
+    'ios',
+    { inputProtocol: 1, inputs: { EMAIL: 'pw-synthetic-7741' } },
+  );
+  assert.deepEqual(
+    declared.starts.map((start: any) => start.asks),
+    [['interruption'], []],
+  );
 });
 
 test('a cancelled or private stop keeps its own cause without a ledger', async () => {

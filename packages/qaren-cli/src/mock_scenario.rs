@@ -103,7 +103,8 @@ pub struct MockNonce(String);
 impl MockNonce {
     pub fn generate(source: &std::path::Path) -> Result<Self, &'static str> {
         let mut bytes = [0u8; 16];
-        let mut file = File::open(source).map_err(|_| "operating system random source unavailable")?;
+        let mut file =
+            File::open(source).map_err(|_| "operating system random source unavailable")?;
         file.read_exact(&mut bytes)
             .map_err(|_| "operating system random source unreadable")?;
         Ok(Self(bytes.iter().map(|b| format!("{b:02x}")).collect()))
@@ -118,6 +119,25 @@ impl fmt::Debug for MockNonce {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MockNonce([REDACTED])")
     }
+}
+
+// A saved login step as the core names it. What a step may ask the model depends on it, so a kind the
+// CLI does not know is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoginStep {
+    CheckLiteral,
+    CheckPhrase,
+    Press,
+    PressDouble,
+    Wait,
+    Fill,
+    Scroll,
+    Back,
+    Dialog,
+    Echo,
+    Draw,
+    Field,
 }
 
 #[derive(Debug, Clone)]
@@ -229,7 +249,10 @@ mod tests {
             "café",
             "a;rm -rf /",
         ] {
-            assert!(MockScenarioName::parse(bad).is_err(), "expected err for {bad:?}");
+            assert!(
+                MockScenarioName::parse(bad).is_err(),
+                "expected err for {bad:?}"
+            );
         }
     }
 

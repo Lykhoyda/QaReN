@@ -1,4 +1,4 @@
-use super::{calls, exact, failure, CONFLICT, PROTOCOL};
+use super::{calls, exact, failure, LoginStep, CONFLICT, PROTOCOL};
 use crate::candidate::sha256_hex;
 use crate::core::JevRollup;
 use crate::exec::PrivateOutput;
@@ -17,6 +17,14 @@ const REPAIRS: &str = r#"QaReN has no step that opens a link yet; a Tap or Wait 
 remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID
 QaReN has no optional or conditional steps; every plan line runs
 remove the condition; if the control shows on every run, keep the step as a plain line, otherwise leave it out or start the app in a state where it never shows
+a Wait waits for its target to appear, never for it to go away
+use the check ✓ "text" is not on screen, which waits up to 15 s for the text to go, after a line in the same block that names the screen, such as Wait for "Orders"
+a Wait waits for its target to appear, never for it to finish or end
+wait for a text that shows once it has finished, as in Wait for "Done"; if the text leaves the screen then, use the check ✓ "text" is not on screen, after a line in the same block that names the screen
+QaReN would misread or ignore the other words in this Fill
+write only Fill "field" with "text" or Type "text" into "field", with nothing after the last quote; put any other action on its own numbered line
+QaReN acts on one quoted target and would ignore the other words in this line
+quote the one control or text, as in Tap "Save", Wait for "Welcome" to appear or starts on: "Home", and remove the other words; when several controls share the text, quote the testID of the one meant; put each further or repeated action on its own numbered line
 keyboard action needs one explicit Enter or Done
 use Keyboard Enter or Keyboard Done
 another block is already named
@@ -86,7 +94,7 @@ update qaren, or remove the line
 horizontal scroll needs an until target
 use Scroll right until "target" or Swipe left until "target"
 request fault needs Fail the next request to "text" with status 500, Fail the next request to "text" with a network error, or Delay the next request to "text" by 3 seconds
-use Fail the next request to "/path" with status 500, Fail the next request to "/path" with a network error, or Delay the next request to "/path" by 3 seconds; write the next 3 requests for a count, or every request for all of them
+use Fail the next request to "/path" with status 500, Fail the next request to "/path" with a network error, or Delay the next request to "/path" by 3 seconds; write the next 3 requests for a count, or every request for all of them; end a Fail line with after 10 seconds to hold the request before it fails
 request fault count must be from 1 to 20
 use a count from 1 to 20, or every request
 request fault method must be one of GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS
@@ -97,8 +105,20 @@ request fault status must be from 400 to 599
 use an HTTP error status from 400 to 599
 request fault delay must be from 1 ms to 60 seconds
 use a delay from 1 ms to 60 seconds
+request fixture needs Answer the next request to "text" with fixture "name.json", optionally followed by with status 200
+use Answer the next GET request to "/path" with fixture "name.json", optionally followed by with status 200; write the next 3 requests for a count, or every request for all of them
+request fixture file must be a plain .json file name in quotes
+name a file in .qaren/fixtures with letters, digits, _ or - and the ending .json, without a folder
+request fixture status must be from 200 to 599, and not 204, 205 or 304
+use a status from 200 to 599 whose response has a body, or leave it out
+request fixture cannot answer HEAD, which has no body
+name GET or another method, or leave the method out
+this line needs the model, and a plan with an Answer step runs quoted lines only
+quote the target (its testID or exact label) or make the ✓ line a quoted literal; the model gets nothing from a run whose requests are answered from files
 this line needs the model, and installed-app mode runs quoted lines only
 quote the target (its testID or exact label) or make the ✓ line a quoted literal; or run without --installed-app
+this line needs the model, and no line is sent to it after the check this one continues saw private text
+quote the target (its testID or exact label) or make the ✓ line a quoted literal; or start a new check without --continue-from
 Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens
 tap a control in the app that closes the keyboard instead; or run without --installed-app
 navigation-only mode types nothing
@@ -122,14 +142,12 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 // The reply as JSON, and whether it is a success, only when it is one whole line that agrees with the exit.
-fn reply(output: &PrivateOutput, plan: &str) -> Option<(Value, bool)> {
-    let line = output.stdout().strip_suffix('\n')?;
+fn reply(output: &PrivateOutput) -> Option<(Value, bool)> {
+    let line = output.exact_stdout()?.strip_suffix('\n')?;
     let value: Value = serde_json::from_str(line).ok()?;
     let ok = value.get("ok")?.as_bool()?;
-    // A repeated key or padding would not be written back, and bytes that are not text arrive as U+FFFD.
-    let whole = line.len() < PRIVATE_REPLY_MAX
-        && value.to_string().len() == line.len()
-        && (plan.contains('\u{fffd}') || !line.contains('\u{fffd}'));
+    // A repeated key or padding would not be written back.
+    let whole = line.len() < PRIVATE_REPLY_MAX && value.to_string().len() == line.len();
     (whole && output.exit_code() == Some(if ok { 0 } else { 4 })).then_some((value, ok))
 }
 
@@ -145,6 +163,11 @@ fn negotiated(value: &Value) -> bool {
     value["inputProtocol"] == 1 && value["mockProtocol"] == 1
 }
 
+// The kinds of the saved login's steps in order, none without a login to replay.
+pub(crate) fn login_steps(inventory: &Value) -> Option<Vec<LoginStep>> {
+    inventory.get("loginSteps").map_or(Some(Vec::new()), exact)
+}
+
 pub(crate) fn inventory(
     output: &PrivateOutput,
     plan: &str,
@@ -155,13 +178,14 @@ pub(crate) fn inventory(
         return Err(input_refused());
     }
     let read = || {
-        let (value, ok) = reply(output, plan)?;
+        let (value, ok) = reply(output)?;
         if !ok {
             return Some(Err(refused_early(&value, plan, plan_file)?));
         }
         let snapshot = value.get("loginSnapshot");
         let content = snapshot.and_then(|snapshot| snapshot["content"].as_str());
-        let kinds: Vec<String> = value.get("loginSteps").map_or(Some(Vec::new()), exact)?;
+        let steps = login_steps(&value)?;
+        let pending: Vec<u64> = exact(value.get("pendingLines")?)?;
         let expected = [
             Some("inputProtocol"),
             login.and(Some("loginSnapshot")),
@@ -179,7 +203,8 @@ pub(crate) fn inventory(
             && negotiated(&value)
             && inventory_names(&value).is_ok()
             && snapshot_fits
-            && kinds.is_empty() == content.is_none())
+            && in_plan(&pending, plan)
+            && steps.is_empty() == content.is_none())
         .then_some(Ok(value))
     };
     read().unwrap_or_else(|| Err(failure("preflight", PROTOCOL)))
@@ -199,7 +224,7 @@ pub(crate) fn plan(
         return Err(unavailable());
     }
     let read = || {
-        let (value, ok) = reply(output, plan)?;
+        let (value, ok) = reply(output)?;
         let Some(jev) = value.get("jev") else {
             return Some((None, Err(refused_early(&value, plan, plan_file)?)));
         };
@@ -222,7 +247,8 @@ pub(crate) fn plan(
         if ok {
             let needed = value["jevRequired"].as_bool()?;
             let prepared = value.get("prepared")?;
-            return (shape == "inputProtocol jev jevRequired mockProtocol ok prepared requiredInputs"
+            return (shape
+                == "inputProtocol jev jevRequired mockProtocol ok prepared requiredInputs"
                 && echoed()
                 && judged
                 && needed == asked.is_some()
@@ -234,11 +260,10 @@ pub(crate) fn plan(
                 "PLAN_UNPARSEABLE",
                 "code inputProtocol jev message mockProtocol ok refused requiredInputs",
             ) if echoed() && asked != Some(false) => plan_lines(&value, plan, plan_file)?,
-            ("JEV_UNREACHABLE", "code inputProtocol jev message mockProtocol ok requiredInputs")
-                if echoed() =>
-            {
-                unavailable()
-            }
+            (
+                "JEV_UNREACHABLE",
+                "code inputProtocol jev message mockProtocol ok requiredInputs",
+            ) if echoed() => unavailable(),
             (CONFLICT, "code jev message ok") if judged => failure("preflight", CONFLICT),
             (_, "code jev message ok") if judged => keyboard_refusal(&value, platform)
                 .or_else(|| double_tap_refusal(&value, platform))?,
@@ -253,8 +278,9 @@ pub(crate) fn plan(
 
 // The refusals the core reaches before it can count model calls, the same in both phases.
 fn refused_early(value: &Value, plan: &str, plan_file: &Path) -> Option<Failure> {
-    let core_refused =
-        |detail: &str, next: &str| Failure::new("preflight", FailureCode::CoreRefused, detail, next);
+    let core_refused = |detail: &str, next: &str| {
+        Failure::new("preflight", FailureCode::CoreRefused, detail, next)
+    };
     Some(match (value["code"].as_str()?, shape(value)?.as_str()) {
         ("PLAN_UNPARSEABLE", "code ok refused") => plan_lines(value, plan, plan_file)?,
         (code @ (CONFLICT | PROTOCOL), "code message ok") => failure("preflight", code),
@@ -289,7 +315,9 @@ fn plan_lines(value: &Value, plan: &str, plan_file: &Path) -> Option<Failure> {
 fn in_plan(lines: &[u64], plan: &str) -> bool {
     lines.windows(2).all(|pair| pair[0] < pair[1])
         && lines.first().is_none_or(|first| *first > 0)
-        && lines.last().is_none_or(|last| *last <= plan.split('\n').count() as u64)
+        && lines
+            .last()
+            .is_none_or(|last| *last <= plan.split('\n').count() as u64)
 }
 
 // The prepared plan's structure. What its steps mean stays the core's to decide and to check again.
@@ -354,7 +382,10 @@ fn item_fits(item: &Value, platform: Platform, inventory: &Value) -> Option<bool
         "echo" => ("input", true),
         "draw" => ("style target", true),
         "field" => ("target", true),
-        "check" => ("absent? literal text", !has("absent") || item["literal"] == true),
+        "check" => (
+            "absent? literal text",
+            !has("absent") || item["literal"] == true,
+        ),
         _ => return Some(false),
     };
     let mut seen = 4;

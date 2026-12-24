@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { repairRunner } from '../../../dist/domain/mock-world.js';
 import { inMock, mockWorld } from '../qa/judgment-fixtures.ts';
+import '../../helpers/unhurried-identity.ts';
 
 const RUNNER = 'dev.lykhoyda.qaren.androidrunner';
 
@@ -145,9 +146,14 @@ test('a runner the device killed for memory before readiness refuses ANDROID_DEV
     exited = false;
     const before = spawns.length;
     const pending = android.startAndroidRunner('emulator-test', 'com.example.app', 0);
-    while (spawns.length === before) await setImmediate();
+    let ended = false;
+    const end = () => {
+      ended = true;
+    };
+    pending.then(end, end);
+    while (spawns.length === before && !ended) await setImmediate();
     exited = true;
-    spawns.at(-1)!.emit('exit', 0, null);
+    if (!ended) spawns.at(-1)!.emit('exit', 0, null);
     return pending.then(
       () => assert.fail('a runner that exited must not be ready'),
       (error: Error) => error.message,

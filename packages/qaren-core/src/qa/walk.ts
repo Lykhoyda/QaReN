@@ -196,7 +196,7 @@ import {
   resultForWalk,
   startupRow,
 } from './wire.js';
-import { MockRefused, MockSession, mockSession } from './mock-scenario.js';
+import { MOCK_BUILD_MESSAGES, MockRefused, MockSession, mockSession } from './mock-scenario.js';
 import { createTextReader } from './text-reader.js';
 import {
   RequestFaultSession,
@@ -384,7 +384,11 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
   ...ANDROID_RUNNER_PACKAGES,
 ];
 
-type AppProcessRead = (bundleId: string, deviceId: string) => Promise<number | undefined>;
+type AppProcessRead = (
+  bundleId: string,
+  deviceId: string,
+  until?: number,
+) => Promise<number | undefined>;
 
 // The closed reason a continued run's refusal carries beside its sentence, which strict inputs mask.
 function continuationOf(code: string, meta: unknown): { continuation?: ContinuationReason } {
@@ -413,7 +417,8 @@ function keptAppNote<T extends { refusalNote(facts?: AdmissionRefusalFacts): str
 
 function platformAppProcessRead(platform: string): AppProcessRead {
   return platform === 'android'
-    ? (bundleId, deviceId) => androidAppProcessId(bundleId, deviceId)
+    ? (bundleId, deviceId, until) =>
+        androidAppProcessId(bundleId, deviceId, undefined, undefined, until)
     : iosAppProcessId;
 }
 
@@ -967,7 +972,7 @@ export async function openSession(
   });
   const cdp = new CDPClient(target.metroPort);
   const getClient = (): CDPClient => cdp;
-  mock?.attach(cdp, () => appProcessId(appId, target.deviceId));
+  mock?.attach(cdp, (until) => appProcessId(appId, target.deviceId, until));
   const snapshot: Handler<{
     action: 'open' | 'close' | 'snapshot';
     appId?: string;
@@ -2186,9 +2191,10 @@ async function walkRequest(
 
   const refuseCaught = (error: unknown, close?: () => Promise<void>): Promise<never> => {
     const { code, message } = describeError(error);
+    const build = mock && MOCK_BUILD_MESSAGES.get(code);
     return refuse(
       code,
-      message,
+      build ?? message,
       close,
       error instanceof HandlerError ? error.meta : undefined,
       error instanceof MockRefused && error.unconfirmed ? { unconfirmed: error.unconfirmed } : {},

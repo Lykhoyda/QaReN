@@ -3,6 +3,7 @@ import {
   execFile as execFileCb,
   interruptible,
   cancellationSignal,
+  timeLeft,
   sleep,
   withCancellation,
 } from '../domain/cancellation.js';
@@ -149,9 +150,10 @@ export function iosAppJobRunning(launchctlList: string, bundleId: string): boole
 export async function iosAppProcessId(
   bundleId: string,
   deviceId: string,
+  until = Infinity,
 ): Promise<number | undefined> {
   const { stdout } = await execFile('xcrun', buildIosAppRunningArgs(deviceId), {
-    timeout: 5000,
+    timeout: timeLeft(5000, until),
     encoding: 'utf8',
   });
   return iosAppJobPid(stdout, bundleId);
@@ -203,9 +205,10 @@ export function androidPidofAnswer({
   return 'fault';
 }
 
-async function adbPidof(args: string[]): Promise<AndroidPidofRead> {
+async function adbPidof(args: string[], until = Infinity): Promise<AndroidPidofRead> {
+  const timeout = timeLeft(5000, until);
   try {
-    const { stdout, stderr } = await execFile('adb', args, { timeout: 5000, encoding: 'utf8' });
+    const { stdout, stderr } = await execFile('adb', args, { timeout, encoding: 'utf8' });
     return { code: 0, stdout, stderr };
   } catch (error) {
     if (isAbort(error)) throw error;
@@ -247,8 +250,9 @@ export async function androidAppProcess(
 export async function androidAppProcessId(
   appId: string,
   serial: string,
-  run: (args: string[]) => Promise<AndroidPidofRead> = adbPidof,
+  run: (args: string[], until?: number) => Promise<AndroidPidofRead> = adbPidof,
   pause: (ms: number) => Promise<void> = sleep,
+  until = Infinity,
 ): Promise<number | undefined> {
   if (
     typeof appId !== 'string' ||
@@ -259,13 +263,15 @@ export async function androidAppProcessId(
     throw new Error('the app process read needs an exact app id and adb serial');
   const args = [...resolveAndroidLifecycleTarget(serial), 'shell', 'pidof', appId];
   for (let attempt = 1; ; attempt++) {
-    const read = await run(args);
+    const read = await run(args, until);
     const answer = androidPidofAnswer(read);
     const pids = read.stdout.split(/\s+/).filter((token) => /^\d+$/.test(token));
     if (answer === 'fault' || (answer === 'running' && pids.length !== 1))
       throw new Error("the app's single process could not be read");
     if (answer === 'running') return Number(pids[0]);
     if (attempt === 2) return undefined;
+    // The pause and at least a moment to read after it.
+    timeLeft(1000, until - 1000);
     await pause(1000);
   }
 }

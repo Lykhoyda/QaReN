@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { inMock, mockWorld } from './qa/judgment-fixtures.ts';
+import '../helpers/unhurried-identity.ts';
 
 // The installer reads its runner directory at import: point it at a fixture first.
 const root = mkdtempSync(join(tmpdir(), 'qaren-play-protect-'));

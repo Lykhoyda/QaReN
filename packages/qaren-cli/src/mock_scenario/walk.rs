@@ -1,12 +1,21 @@
-use super::{calls, exact, LOST, UNCONFIRMED};
+use super::{calls, exact, LoginStep, LOST, UNCONFIRMED};
 use crate::core::{BlockResult, CoreRequest, JevCall, JevRollup, Row, RowOrigin};
-use crate::failure::{mock_walk_code, MockRemedy};
+use crate::failure::{mock_build_refusal, MockEnding, MockRemedy};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+const COVERAGE_LOST: &str = "REACT_COVERAGE_LOST";
+
 // Row facts only the finished ledger carries; the stream sends each row without them.
-const LEDGER_ONLY: [&str; 6] = ["reason", "selector", "ref", "dialog", "kept", "caseNormalized"];
+const LEDGER_ONLY: [&str; 6] = [
+    "reason",
+    "selector",
+    "ref",
+    "dialog",
+    "kept",
+    "caseNormalized",
+];
 
 #[rustfmt::skip]
 const ENDED: [&str; 9] = [
@@ -22,16 +31,32 @@ const WALKED: [&str; 29] = [
     "steps", "llmTurns", "escapes", "recoveries", "declinedOptIns", "speed", "failure",
 ];
 
-// What a step may announce when it starts.
+// What a step must announce when it starts.
 struct Step {
+    // What it does, in the core's word for it.
+    act: String,
     kind: &'static str,
+    // The questions it asks about its own screen, in order.
     asks: Vec<String>,
+    // It may also ask whether something else covers the app.
+    veto: bool,
+}
+
+impl Step {
+    fn announces(&self, asks: &[String]) -> bool {
+        let screen = match asks.split_last() {
+            Some((last, screen)) if self.veto && last == "interruption" => screen,
+            _ => asks,
+        };
+        screen == self.asks
+    }
 }
 
 struct Operation {
     // The start as announced, without its time: a step that starts again repeats it.
     identity: Value,
     line: u64,
+    act: String,
     asks: Vec<String>,
     // The plan step a login or interruption step runs for; None for a plan step.
     parent: Option<u64>,
@@ -39,6 +64,8 @@ struct Operation {
     failed: bool,
     // Started, and no final row since.
     open: bool,
+    // A drawing that ended without its own proof.
+    unproven: bool,
 }
 
 // What the walk's result said beyond an ordinary ledger, plus what only the stream shows.
@@ -46,7 +73,7 @@ struct Operation {
 pub(crate) struct WalkFacts {
     pub(crate) remedy: Option<MockRemedy>,
     pub(crate) lost: bool,
-    // No ledger says whether the last plan step acted, and it never ended or failed after acting.
+    // The last plan step may have acted, and nothing the CLI believes says how it ended.
     pub(crate) unsettled: bool,
 }
 
@@ -55,6 +82,25 @@ pub(crate) struct WalkFacts {
 struct Unconfirmed {
     reason: String,
     attempts: u8,
+}
+
+// What ended a walk from outside, ahead of whatever the walk itself came to.
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Stop {
+    Cancel,
+    Privacy,
+    Teardown,
+}
+
+impl Stop {
+    fn told(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Cancel => ("RUN_CANCELLED", "the run was cancelled"),
+            Self::Privacy => ("CORE_REFUSED", "runtime input privacy refused"),
+            Self::Teardown => ("CORE_REFUSED", "private run teardown refused"),
+        }
+    }
 }
 
 // A mocked walk as the CLI saw it. The child owns the ledger; this only refuses one that differs from
@@ -81,32 +127,49 @@ impl Walk {
         for block in list(&request.prepared["blocks"]) {
             let items = list(&block["items"]);
             for (at, item) in items.iter().enumerate() {
-                let mut asks = vec!["interruption".to_string()];
-                let check = item["kind"] == "check";
+                let act = match item["kind"].as_str()? {
+                    "press" if item["double"] == true => "press-double",
+                    act => act,
+                };
+                let check = act == "check";
+                let mut asks = Vec::new();
                 if check && item["literal"] != true {
                     asks.push(format!("check_{}", item["line"]));
                     // A phrase check is decided together with the step after it.
                     asks.extend(items.get(at + 1).and_then(target_question));
                 }
                 asks.extend(target_question(item));
-                let kind = if check { "check" } else { "step" };
-                plan.insert(item["line"].as_u64()?, Step { kind, asks });
+                let step = Step {
+                    act: act.to_string(),
+                    kind: if check { "check" } else { "step" },
+                    asks,
+                    veto: act != "echo",
+                };
+                plan.insert(item["line"].as_u64()?, step);
             }
         }
-        // The CLI knows only the kinds of a saved login's steps, so their questions are held to shape.
-        let login = (1u64..).zip(&scenario.login_steps).map(|(line, kind)| Step {
-            kind: if kind == "check" { "check" } else { "step" },
-            asks: ["check", "target", "visibility"]
-                .iter()
-                .flat_map(|ask| [line, line + 1].map(|line| format!("{ask}_{line}")))
-                .collect(),
-        });
+        // A saved step targets the control it found when it was saved, so only a phrase check still asks.
+        let mut login = Vec::new();
+        for (line, step) in (1..).zip(&scenario.login_steps) {
+            let (kind, asks) = match step {
+                LoginStep::CheckPhrase => ("check", vec![format!("check_{line}")]),
+                LoginStep::CheckLiteral => ("check", Vec::new()),
+                _ => ("step", Vec::new()),
+            };
+            let act = json!(step).as_str()?.to_string();
+            login.push(Step {
+                act,
+                kind,
+                asks,
+                veto: false,
+            });
+        }
         Some(Self {
             nonce: scenario.nonce.clone(),
             lease: request.lease.clone(),
             android: request.platform == "android",
             plan,
-            login: login.collect(),
+            login,
             prefix: request.preflight_calls.clone(),
             startup: false,
             admitted: false,
@@ -123,10 +186,11 @@ impl Walk {
         }
         let payload = &mut line["payload"];
         match kind {
-            // The ordinary wire refuses a second admission.
             "admitted" => {
-                self.admitted = true;
-                self.startup && std::mem::replace(payload, json!({})) == json!({ "mockProtocol": 1 })
+                let ready = self.startup && *payload == json!({ "mockProtocol": 1 });
+                self.admitted |= ready;
+                *payload = json!({});
+                ready
             }
             "start" => self.start(payload).is_some(),
             "row" => self.row(payload).is_some(),
@@ -144,43 +208,54 @@ impl Walk {
         let role = fields.remove("support");
         let parent = fields.remove("parent");
         let asks: Vec<String> = exact(&fields.remove("asks")?)?;
-        let dismissal = Step { kind: "step", asks: Vec::new() };
-        let step = match (origin.as_str()?, &role, &parent) {
-            ("plan", None, None) => self.plan.get(&line)?,
-            ("support", Some(role), Some(parent)) if parent.as_u64() == self.current => {
-                match role.as_str()? {
-                    "login" => self.login.get(usize::try_from(line).ok()?.checked_sub(1)?)?,
-                    "interruption" if line == self.running()?.line => &dismissal,
+        let running = self.running();
+        let dismissal = Step {
+            act: "dismissal".to_string(),
+            kind: "step",
+            asks: Vec::new(),
+            veto: false,
+        };
+        let (step, parent) = match (origin.as_str()?, role, parent) {
+            ("plan", None, None) => (self.plan.get(&line)?, None),
+            // A support step runs only for a plan step that is still under way.
+            ("support", Some(role), Some(parent)) => {
+                let parent = parent.as_u64().filter(|id| self.current == Some(*id))?;
+                let under = running.filter(|step| step.open)?;
+                let step = match role.as_str()? {
+                    "login" => self
+                        .login
+                        .get(usize::try_from(line).ok()?.checked_sub(1)?)?,
+                    "interruption" if line == under.line => &dismissal,
                     _ => return None,
-                }
+                };
+                (step, Some(parent))
             }
             _ => return None,
         };
-        if !self.admitted
-            || fields.get("kind")? != step.kind
-            || !asks.iter().all(|ask| step.asks.contains(ask))
-        {
+        if !self.admitted || fields.get("kind")? != step.kind || !step.announces(&asks) {
             return None;
         }
-        let parent = parent.and(self.current);
-        let last = self.operations.last_key_value().map_or(0, |(id, _)| *id);
-        if id > last {
-            let operation = Operation {
-                identity,
-                line,
-                asks,
-                parent,
-                sent: false,
-                failed: false,
-                open: true,
-            };
-            self.operations.insert(id, operation);
-        } else {
-            let again = self.operations.get(&id)?;
-            if !again.open || again.identity != identity {
-                return None;
-            }
+        if let Some(again) = self.operations.get(&id) {
+            return (again.open && again.identity == identity).then_some(());
         }
+        let last = self.operations.last_key_value().map_or(0, |(id, _)| *id);
+        // A plan step begins once the one before it has finished without failing.
+        let follows = parent.is_some() || running.is_none_or(|step| !step.open && !step.failed);
+        if id <= last || !follows {
+            return None;
+        }
+        let operation = Operation {
+            identity,
+            line,
+            act: step.act.clone(),
+            asks,
+            parent,
+            sent: false,
+            failed: false,
+            open: true,
+            unproven: false,
+        };
+        self.operations.insert(id, operation);
         if parent.is_none() {
             self.current = Some(id);
         }
@@ -191,22 +266,32 @@ impl Walk {
         if !self.admitted {
             let startup = json!({ "block": "", "line": 0, "text": "startup", "attempt": 1,
                 "kind": "step", "resolvedBy": "exact", "t": 0, "outcome": "pass" });
-            let first = !std::mem::replace(&mut self.startup, true);
-            return (first && *payload == startup).then_some(());
+            let first = !self.startup && *payload == startup;
+            self.startup |= first;
+            return first.then_some(());
         }
         let sent = payload.as_object_mut()?.remove("sent");
         let row = exact_row(payload)?;
+        let under_way = self.running()?.open;
         let operation = self.operations.get_mut(&row.operation_id)?;
         let (origin, sent) = match (operation.parent, sent) {
             (None, Some(Value::Bool(sent))) => (RowOrigin::Plan, sent),
             (Some(_), None) => (RowOrigin::Support, false),
             _ => return None,
         };
-        if operation.parent.or(Some(row.operation_id)) != self.current
+        let act = operation.act.as_str();
+        if !under_way
+            || !operation.open
+            || operation.parent.or(Some(row.operation_id)) != self.current
             || row.origin != Some(origin)
             || row.line != operation.line
             || operation.identity["kind"] != row.kind.as_str()
             || (operation.sent && !sent)
+            // Only a declaration declares, and it never acts.
+            || (act == "echo") != (row.outcome == "declared")
+            || (act == "echo" && sent)
+            || (act != "press-double" && row.taps.is_some())
+            || (act != "draw" && row.unverified_draw)
             || payload["block"] != ""
             || payload["text"] != ""
             || LEDGER_ONLY.iter().any(|key| payload.get(key).is_some())
@@ -214,8 +299,9 @@ impl Walk {
             return None;
         }
         operation.sent = sent;
-        operation.failed |= row.outcome == "fail";
+        operation.failed = row.outcome == "fail";
         operation.open = row.outcome == "retry";
+        operation.unproven = act == "draw" && (operation.failed || row.unverified_draw);
         self.rows.push(payload.clone());
         Some(())
     }
@@ -224,9 +310,14 @@ impl Walk {
         self.operations.get(&self.current?)
     }
 
-    pub(crate) fn unsettled(&self) -> bool {
-        self.running()
-            .is_some_and(|operation| operation.open || (operation.failed && operation.sent))
+    // What the stream alone shows when no result is believed. After a broken line it shows too little to
+    // tell whether a step acted.
+    pub(crate) fn unexplained(&self, broken: bool) -> WalkFacts {
+        let acted = |step: &Operation| step.open || (step.failed && step.sent);
+        WalkFacts {
+            unsettled: (broken && self.admitted) || self.running().is_some_and(acted),
+            ..WalkFacts::default()
+        }
     }
 
     // The accounting the CLI verified before the walk, for an ending that brings none of its own.
@@ -240,55 +331,66 @@ impl Walk {
         let fields = result.as_object_mut()?;
         let remedy: Option<MockRemedy> = taken(fields, "remedy")?;
         let unconfirmed: Option<Unconfirmed> = taken(fields, "unconfirmed")?;
-        let stop: Option<String> = taken(fields, "stop")?;
+        let stop: Option<Stop> = taken(fields, "stop")?;
         let lost: Option<bool> = taken(fields, "lost")?;
         let refused = fields.get("verdict")? == "REFUSED";
-        if ["code", "message", "lease"]
-            .iter()
-            .any(|key| fields.get(*key).is_some_and(Value::is_string) != refused)
-            || (refused && fields["lease"] != self.lease.as_str())
-        {
-            return None;
-        }
-        let code = fields.get("code").and_then(Value::as_str).unwrap_or("").to_string();
+        let text = |key: &str| fields.get(key).and_then(Value::as_str);
+        let code = text("code").unwrap_or("").to_string();
+        let ledger = fields.contains_key("steps");
+        // A finished walk always accounts for its questions, even when it asked none.
         let asked = match fields.get("jev") {
             Some(raw) => calls::rollup(raw)?,
+            None if ledger => return None,
             None => self.preflight_calls(),
         };
-        let allowed = self.operations.values().map(|operation| operation.asks.as_slice());
-        let ledger = fields.contains_key("steps");
+        let allowed = self
+            .operations
+            .values()
+            .map(|operation| operation.asks.as_slice());
         let known: &[&str] = if ledger { &WALKED } else { &ENDED };
+        let press = match stop {
+            None => {
+                let pressed = |step: &Operation| step.failed && step.act.starts_with("press");
+                refused && self.running().is_some_and(pressed)
+            }
+            Some(stop) => self.admitted && stop == Stop::Cancel,
+        };
         if !calls::walk(&asked.call_details, &self.prefix, allowed)
             || fields.keys().any(|key| !known.contains(&key.as_str()))
-            || lost.is_some_and(|lost| !lost || !self.admitted)
+            || ["code", "message", "lease"].iter().any(|key| text(key).is_some() != refused)
+            || (refused && fields["lease"] != self.lease.as_str())
+            // Only a finished walk knows more of its video than that nobody checked it.
+            || (!ledger && text("videoPublication") != Some("unknown"))
+            || (fields.contains_key("pressEvidence") && (self.android || !press))
+            || (fields.contains_key("playProtect") && !self.android)
+            || (fields.contains_key("admission") && stop.is_some())
+            || lost.is_some_and(|lost| !lost || !self.admitted || stop.is_none())
+            || (stop.is_some() && (ledger || remedy.is_some()))
             || unconfirmed.is_some() != (code == UNCONFIRMED)
-            || remedy.is_some_and(|remedy| {
-                !remedy.fits(&code, self.android)
-                    || !(self.admitted || remedy == MockRemedy::StaleFront)
-            })
-            || (super::refusal(&code).is_some() && (code == LOST) != (self.admitted && ledger))
         {
             return None;
         }
-        let agrees = if ledger {
-            self.admitted && stop.is_none() && lost.is_none() && self.walked(fields)?
-        } else {
-            let ending = match stop.as_deref() {
-                None => !self.admitted,
-                Some("cancel") => code == "RUN_CANCELLED",
-                Some("privacy" | "teardown") => code == "CORE_REFUSED",
-                _ => false,
-            };
-            refused
-                && ending
-                && (self.admitted || !fields.contains_key("pressEvidence"))
+        let agrees = match stop {
+            Some(Stop::Cancel) => true,
+            // Only private inputs have a privacy to protect, and a teardown of their own.
+            Some(_) => crate::redact::input_namespace_present(),
+            None if ledger => self.admitted && self.walked(fields, &code)?,
+            None => !self.admitted,
         };
         if !agrees {
             return None;
         }
         fields.insert("jev".into(), serde_json::to_value(asked).ok()?);
-        if refused && stop.is_none() {
-            let (code, message) = shown(&code, unconfirmed)?;
+        if refused {
+            let (code, message) = match stop.map(Stop::told) {
+                Some((told, message)) => {
+                    (code == told).then(|| (told, Some(message.to_string())))?
+                }
+                None => self.shown(&code, remedy, unconfirmed)?,
+            };
+            if mock_build_refusal(code).is_some() && fields.contains_key("admission") {
+                return None;
+            }
             fields.insert("code".into(), code.into());
             if let Some(message) = message {
                 fields.insert("message".into(), message.into());
@@ -297,18 +399,16 @@ impl Walk {
         Some(WalkFacts {
             remedy,
             lost: lost == Some(true) || code == LOST,
-            unsettled: !ledger && self.unsettled(),
+            unsettled: self
+                .running()
+                .is_some_and(|step| step.open || (!ledger && step.failed && step.sent)),
         })
     }
 
-    // A finished walk's ledger: exactly the rows the stream showed, and an outcome they can explain.
-    fn walked(&self, fields: &Map<String, Value>) -> Option<bool> {
+    // A finished walk's ledger: exactly the rows the stream showed, and an outcome they explain.
+    fn walked(&self, fields: &Map<String, Value>, code: &str) -> Option<bool> {
         let steps = fields.get("steps")?.as_array()?;
         let blocks: Vec<BlockResult> = exact(fields.get("blocks")?)?;
-        let failure = fields.get("failure");
-        let failed = blocks.iter().any(|block| block.outcome == "fail")
-            || self.rows.iter().any(|row| row["outcome"] == "fail");
-        let unfinished = self.operations.values().any(|step| step.parent.is_none() && step.open);
         Some(
             steps.len() == self.rows.len()
                 && steps
@@ -317,55 +417,137 @@ impl Walk {
                     .all(|(step, seen)| streamed(step).as_ref() == Some(seen))
                 // A mocked walk replays and saves nothing, so its blocks were all just walked.
                 && blocks.iter().all(|block| {
-                    block.source == "discovered" && block.saved.is_none() && block.unsavable.is_none()
+                    block.source == "discovered"
+                        && block.saved.is_none()
+                        && block.unsavable.is_none()
+                        && (fields["verdict"] != "PASS" || block.outcome != "fail")
                 })
-                && match fields["verdict"].as_str()? {
-                    "PASS" => !failed && failure.is_none() && !unfinished,
-                    "FAIL" => failure.is_some(),
-                    _ => true,
-                }
                 && fields.get("path")? == "walk"
-                && failure.is_none_or(|failure| self.observed(failure))
-                && self.refused_line(fields),
+                && self.explained(fields, code)?,
         )
     }
 
-    // A failure names a line that was seen to fail or to lose its coverage, or the step still running.
-    fn observed(&self, failure: &Value) -> bool {
-        let line = &failure["step"];
-        let failed = |row: &&Value| row["line"] == *line && row["outcome"] == "fail";
-        match failure.get("kind") {
-            Some(kind) => {
-                kind == "step" && self.rows.iter().filter(failed).any(|row| row["origin"] == "plan")
+    // Whether the rows show what the ledger says ended the walk, and at which line.
+    fn explained(&self, fields: &Map<String, Value>, code: &str) -> Option<bool> {
+        let verdict = fields["verdict"].as_str()?;
+        let failure = fields.get("failure");
+        let line = match failure {
+            Some(failure) => Some(failure.get("step")?.as_u64()?),
+            None => None,
+        };
+        let named = [fields.get("refusedPlanLine"), fields.get("refusedLineSent")];
+        let hidden = failure.is_some_and(|failure| failure["cause"] == "keyboard_hide");
+        let running = self.running();
+        // The plan step that failed is the one the outcome names, with the send its rows counted.
+        if let Some(step) = running.filter(|step| step.failed) {
+            let (at, sent) = (json!(step.line), json!(true));
+            return Some(
+                line == Some(step.line)
+                    && (!hidden || step.act == "keyboard-hide")
+                    && match verdict {
+                        "FAIL" => named == [None, None],
+                        "REFUSED" => {
+                            code != COVERAGE_LOST
+                                && named == [Some(&at), step.sent.then_some(&sent)]
+                        }
+                        _ => false,
+                    },
+            );
+        }
+        // No plan step failed: the walk passed, lost its React coverage or its app, or broke off.
+        let settled = running.is_none_or(|step| !step.open);
+        let broke_off = running.map_or(0, |step| step.line);
+        let gap = self.coverage_gap();
+        let passed = settled && self.rows.iter().all(|row| row["outcome"] != "fail");
+        Some(
+            named == [None, None]
+                && failure.is_none_or(|failure| !hidden && failure.get("kind").is_none())
+                && match (verdict, line) {
+                    ("PASS", None) => passed && gap.is_none(),
+                    ("REFUSED", None) => code == LOST && passed && gap.is_none(),
+                    ("REFUSED", Some(_)) if code == COVERAGE_LOST => passed && line == gap,
+                    ("REFUSED", Some(at)) => code == LOST && (at == broke_off || line == gap),
+                    ("FAIL", Some(at)) => at == broke_off,
+                    _ => false,
+                },
+        )
+    }
+
+    // The first line whose React coverage was lost, when the walk never got it back.
+    fn coverage_gap(&self) -> Option<u64> {
+        let last = self
+            .rows
+            .iter()
+            .rev()
+            .find_map(|row| row.get("reactConnections")?.as_array()?.last());
+        let lost = |row: &&Value| row["reactCoverage"] == "lost";
+        let first = self.rows.iter().find(lost)?;
+        last.is_none_or(|event| event != "reconnected")
+            .then(|| first["line"].as_u64())?
+    }
+
+    // The code and, where the child's own text must not be repeated, the message the CLI shows instead.
+    // None when the core cannot refuse this way at this point of the walk.
+    fn shown<'a>(
+        &self,
+        code: &'a str,
+        remedy: Option<MockRemedy>,
+        unconfirmed: Option<Unconfirmed>,
+    ) -> Option<(&'a str, Option<String>)> {
+        if let Some((_, detail, _)) = super::refusal(code) {
+            if remedy.is_some() || (code == LOST) != self.admitted {
+                return None;
             }
-            None => {
-                self.running().map_or(0, |operation| operation.line) == *line
-                    || self.rows.iter().any(|row| {
-                        failed(&row) || (row["line"] == *line && row["reactCoverage"] == "lost")
-                    })
+            let Some(Unconfirmed { reason, attempts }) = unconfirmed else {
+                return Some((code, Some(detail.to_string())));
+            };
+            let counted = match reason.as_str() {
+                "absent" | "invalid" | "mismatch" => 1..=2,
+                "disconnected" | "timeout" | "world-changed" => 0..=2,
+                _ => return None,
+            };
+            return counted.contains(&attempts).then(|| {
+                (
+                    code,
+                    Some(format!("{detail} (reason={reason}, attempts={attempts})")),
+                )
+            });
+        }
+        match self.ending().reaches(code, remedy) {
+            Some(true) => {
+                let fixed = mock_build_refusal(code).map(|(detail, _)| detail.to_string());
+                Some((code, fixed))
             }
+            None if remedy.is_none() => {
+                let message = "the core child refused the mocked run";
+                Some(("CORE_REFUSED", Some(message.to_string())))
+            }
+            _ => None,
         }
     }
 
-    // A refused line is the running plan step's, and its send is the one the stream counted.
-    fn refused_line(&self, fields: &Map<String, Value>) -> bool {
-        let sent = match fields.get("refusedLineSent") {
-            None => false,
-            Some(Value::Bool(true)) => true,
-            Some(_) => return false,
-        };
-        let Some(line) = fields.get("refusedPlanLine") else {
-            return !sent;
-        };
-        fields["verdict"] == "REFUSED"
-            && self.running().is_some_and(|step| {
-                step.line == *line
-                    && if step.open {
-                        sent || !step.sent
-                    } else {
-                        step.failed && sent == step.sent
-                    }
+    fn ending(&self) -> MockEnding<'_> {
+        let steps = |support: bool| {
+            self.operations.values().rev().filter(move |step| {
+                step.parent.is_some() == support && (!support || step.parent == self.current)
             })
+        };
+        // The last drawing, unless a later step got past it and so proved it; a declaration proves nothing.
+        let undrawn = |support: bool| {
+            steps(support)
+                .find(|step| step.act == "draw" || !(step.failed || step.act == "echo"))
+                .is_some_and(|step| step.unproven)
+        };
+        let nested = steps(true).next().filter(|step| step.failed);
+        let acts = self.running().into_iter().chain(nested);
+        MockEnding {
+            android: self.android,
+            acts: self
+                .admitted
+                .then(|| acts.map(|step| step.act.as_str()).collect()),
+            plan_undrawn: undrawn(false),
+            login_undrawn: undrawn(true),
+        }
     }
 }
 
@@ -385,7 +567,11 @@ fn streamed(step: &Value) -> Option<Value> {
 fn target_question(item: &Value) -> Option<String> {
     let kind = item["kind"].as_str()?;
     let target = item.get(if kind == "scroll" { "until" } else { "target" })?;
-    let question = if matches!(kind, "wait" | "scroll") { "visibility" } else { "target" };
+    let question = if matches!(kind, "wait" | "scroll") {
+        "visibility"
+    } else {
+        "target"
+    };
     target
         .get("quoted")
         .is_none()
@@ -412,24 +598,6 @@ fn exact_row(raw: &Value) -> Option<Row> {
         && row.request_fault.is_none()
         && row.screenshot.as_ref().is_none_or(image))
     .then_some(row)
-}
-
-// The code and, where the child's own text must not be repeated, the message the CLI shows instead.
-fn shown(code: &str, unconfirmed: Option<Unconfirmed>) -> Option<(&str, Option<String>)> {
-    if let Some((_, detail, _)) = super::refusal(code) {
-        let Some(Unconfirmed { reason, attempts }) = unconfirmed else {
-            return Some((code, Some(detail.to_string())));
-        };
-        return matches!(
-            reason.as_str(),
-            "absent" | "invalid" | "mismatch" | "disconnected" | "timeout" | "world-changed"
-        )
-        .then(|| (code, Some(format!("{detail} (reason={reason}, attempts={attempts})"))));
-    }
-    if code != "CORE_REFUSED" && mock_walk_code(code).is_some() {
-        return Some((code, None));
-    }
-    Some(("CORE_REFUSED", Some("the core child refused the mocked run".to_string())))
 }
 
 // Removes a private field: Some(None) when it is absent, None when it cannot be read.
@@ -467,14 +635,18 @@ mod tests {
         let row: serde_json::Value = serde_json::from_str(&row).unwrap();
         // Every key of the core's ledger row but `requestFault`, which no mocked row may carry.
         assert_eq!(row.as_object().unwrap().len(), 40);
-        let core = concat!(env!("CARGO_MANIFEST_DIR"), "/../qaren-core/dist/qa/walker.js");
+        let core = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/dist/qa/walker.js"
+        );
         let output = std::process::Command::new("node")
             .args(["--input-type=module", "-e"])
             .arg("const { valueFree } = await import(process.argv[1]); process.stdout.write(JSON.stringify(valueFree(JSON.parse(process.argv[2]))));")
             .args([core, &row.to_string()])
             .output()
             .expect("node runs");
-        let told: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the core strips it");
+        let told: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("the core strips it");
         assert_eq!(super::streamed(&row), Some(told));
     }
 }

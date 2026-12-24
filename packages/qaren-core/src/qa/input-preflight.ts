@@ -1,5 +1,11 @@
 import { isAbsolute } from 'node:path';
-import { loadBlock, loginStepsAllowed, readBlock } from './blocks.js';
+import {
+  literalCheck,
+  loadBlock,
+  loginStepsAllowed,
+  readBlock,
+  type StoredStep,
+} from './blocks.js';
 import type { CorpusScope } from '../domain/action-store.js';
 import {
   collectInputInventory,
@@ -192,10 +198,15 @@ function mockRequested(value: Record<string, unknown>): boolean {
   return true;
 }
 
+function loginStepKind(step: StoredStep): string {
+  if (step.kind === 'check') return literalCheck(step) ? 'check-literal' : 'check-phrase';
+  return step.kind === 'press' && step.double ? 'press-double' : step.kind;
+}
+
 // Kinds only: the CLI matches a replayed login step to its kind and never sees the step's words.
 function loginStepKinds(content: string | null | undefined): { loginSteps?: string[] } {
   const stored = content ? readBlock(content) : undefined;
-  return stored && !('invalid' in stored) ? { loginSteps: stored.steps.map((s) => s.kind) } : {};
+  return stored && !('invalid' in stored) ? { loginSteps: stored.steps.map(loginStepKind) } : {};
 }
 
 function requiredAppReply(plan: unknown): { requiredApp: object | null } {

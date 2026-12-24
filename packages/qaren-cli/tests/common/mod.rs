@@ -100,6 +100,67 @@ pub fn each<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
     });
 }
 
+// What the model was asked, if anything: how often, for how many tokens and in what median time, then
+// each time's question ids.
+pub fn asked(jev: &serde_json::Value) -> Option<String> {
+    let calls = jev["callDetails"].as_array().into_iter().flatten();
+    let ids = |call: &serde_json::Value| {
+        let ids = call["questionIds"].as_array().unwrap().iter();
+        ids.map(|id| id.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    let calls: Vec<String> = calls.map(ids).collect();
+    let any = jev["calls"].as_u64().is_some_and(|count| count > 0) || !calls.is_empty();
+    let [count, tokens, ms] = ["calls", "inputTokens", "medianMs"].map(|key| &jev[key]);
+    any.then(|| format!("asked {count} for {tokens} in {ms}: {}", calls.join(" ")))
+}
+
+// A terminal of this size: the side that shows what was written to it, then the side to write to.
+pub fn terminal(width: u16, height: u16) -> (std::fs::File, std::fs::File) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let (mut shows, mut takes) = (-1, -1);
+    let mut size = libc::winsize {
+        ws_row: height,
+        ws_col: width,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let none = std::ptr::null_mut();
+    let opened = unsafe { libc::openpty(&mut shows, &mut takes, none, none.cast(), &mut size) };
+    assert_eq!(opened, 0);
+    let [shows, takes] = [shows, takes].map(|fd| unsafe { std::fs::File::from_raw_fd(fd) });
+    let nonblocking = unsafe { libc::fcntl(shows.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    assert_ne!(nonblocking, -1);
+    (shows, takes)
+}
+
+// All that a viewer writes to its terminal until it ends by itself, as it must within five seconds.
+pub fn shown(mut viewer: std::process::Command, width: u16, height: u16) -> String {
+    use std::io::Read;
+    let (mut terminal, output) = terminal(width, height);
+    let input = std::process::Stdio::null();
+    // `viewer` keeps its side of the terminal open, so what the program wrote last is still there to read.
+    let mut child = viewer.stdin(input).stdout(output).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut bytes = Vec::new();
+    loop {
+        let ended = child.try_wait().unwrap();
+        // It has read all there is once it ends in an error; a program that is gone writes no more.
+        let _ = terminal.read_to_end(&mut bytes);
+        if let Some(status) = ended {
+            assert!(status.success());
+            return String::from_utf8(bytes).unwrap();
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the viewer did not exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 // Renames `from` to `to` now and back again when the returned value drops, so a panic while the
 // path is away leaves no stray sibling of an owned folder.
 pub struct RenamedAway {
@@ -771,6 +832,23 @@ pub struct IosBuildRunner {
     build_lock_dir: Option<PathBuf>,
 }
 
+// The saved block of `✓ "Email"` and `Tap "Log in"`, as QaReN writes it.
+pub const MOCK_LOGIN: &str = r#"appId: com.rndevagent.testapp
+---
+# id: login
+# intent: login
+# status: active
+# appId: com.rndevagent.testapp
+# plan: login
+# planHash: 72a2c7e01487dd600c7dd5fe312b50d5bdc251ca2599e618fede9b319ff514dd
+# platform: ios
+
+# ✓ "Email"
+- assertVisible: { text: "Email" }
+# 1. Tap "Log in"
+- tapOn: { id: "login-screen" }
+"#;
+
 pub struct BuiltCore {
     runner: qaren::exec::RealRunner,
     // What the played app does: a `Script` of qaren-core's mock-walk-fixture.ts, or null for a walk
@@ -799,7 +877,8 @@ impl BuiltCore {
                 *arg = core.join(entry).to_string_lossy().into_owned();
             }
         }
-        spec.env.push(("QAREN_MOCK_FIXTURE".into(), self.script.to_string()));
+        spec.env
+            .push(("QAREN_MOCK_FIXTURE".into(), self.script.to_string()));
         spec
     }
 }
@@ -1000,7 +1079,11 @@ impl qaren::exec::Runner for IosBuildRunner {
         self.inner.left_running()
     }
     fn random_source(&self) -> &Path {
-        Path::new(if self.no_random_source { "/nonexistent" } else { "/dev/urandom" })
+        Path::new(if self.no_random_source {
+            "/nonexistent"
+        } else {
+            "/dev/urandom"
+        })
     }
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
@@ -1129,11 +1212,22 @@ impl qaren::exec::Runner for IosBuildRunner {
                 std::os::unix::fs::symlink(&outside, &source).unwrap();
             }
         }
-        if let Some(core) = self.built_core.as_mut().filter(|_| spec.label == "plan-preflight") {
+        if let Some(core) = self
+            .built_core
+            .as_mut()
+            .filter(|_| spec.label == "plan-preflight")
+        {
             self.inner.calls.push(spec.clone());
             // Only the fixture has a model to answer a plan's phrases.
             let judged = core.script.get("screens").is_some();
-            let spec = core.spec(spec, if judged { WALK_FIXTURE } else { "dist/qa/walk.js" });
+            let spec = core.spec(
+                spec,
+                if judged {
+                    WALK_FIXTURE
+                } else {
+                    "dist/qa/walk.js"
+                },
+            );
             return core.runner.execute_private(&spec, input, interruptible);
         }
         self.inner.execute_private(spec, input, interruptible)
@@ -1203,6 +1297,16 @@ impl qaren::exec::Runner for IosBuildRunner {
         if let Some(core) = self.built_core.as_mut().filter(played) {
             // The scripted child only holds the walk's place among the run's commands.
             drop(self.inner.spawn_piped_unchecked(spec, log)?);
+            // The app proves itself with what its own launch command gave it, not with the walk's request.
+            let launched = self.inner.calls.iter().find_map(|call| {
+                let flag =
+                    |arg: &String| arg.ends_with("mock-nonce") || arg.ends_with("mock.nonce");
+                call.args.iter().skip_while(|arg| !flag(arg)).nth(1)
+            });
+            core.script["nonce"] = launched
+                .expect("the launch carries a nonce")
+                .as_str()
+                .into();
             let spec = core.spec(spec, WALK_FIXTURE);
             return core.runner.spawn_piped_unchecked(&spec, log);
         }
@@ -1657,6 +1761,19 @@ pub fn seed_cached_apk_for(repo: &Path, app: &Path, abi: Option<&str>) -> std::p
     )
     .unwrap();
     apk
+}
+
+// A stored iOS build whose native fingerprint matches the test app, so an iOS check installs it.
+pub fn seed_cached_app(repo: &Path, app: &Path) {
+    let built = repo.join("cached/testapp.app");
+    write_ios_app(&built);
+    let mut inputs = MockRunner::new();
+    inputs.expect_run("ls-files", CmdOutput::success(""));
+    script_xcode(&mut inputs);
+    let inputs = qaren::fingerprint::compute(&mut inputs, repo, app, "ios").unwrap();
+    let kind = qaren::buildplan::ArtifactKind::AppBundle;
+    let store = repo.join(".native-store");
+    seed_store(&store, "ios", &inputs.value, &built, kind);
 }
 
 pub fn seed_generated_native_state(repo: &Path, platform: &str, fingerprint: &str) -> PathBuf {
