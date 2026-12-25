@@ -353,7 +353,9 @@ fn fresh_install_is_check_only_and_opt_in() {
 fn status_of_unknown_run_exits_3_with_receipt() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ghost = format!("ghost-run-{}", std::process::id());
+    let home = common::temp_dir("ghost-run");
     let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
         .current_dir(manifest_dir)
         .args(["status", &ghost, "--json"])
         .output()
@@ -607,7 +609,9 @@ fn remove_app_flags_are_usage_errors_unless_paired_on_cleanup() {
 fn confirmed_removal_of_unknown_run_is_refused_with_receipt() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ghost = format!("ghost-run-{}", std::process::id());
+    let home = common::temp_dir("ghost-run");
     let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
         .current_dir(manifest_dir)
         .args([
             "cleanup",
