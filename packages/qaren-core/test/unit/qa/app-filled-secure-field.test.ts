@@ -717,8 +717,8 @@ test('typing again explains the same field, never one with another name', async 
 });
 
 // Source: the QA of the same repair, which found an app value that fits only the first of two passwords typed into one
-// field. A second typing the app refuses leaves the first password in place, and that is still the run's own.
-test('after typing again only the value the field then shows is explained', async () => {
+// field. A first password that is back in the field looks the same, whether the app refused the second or put it back.
+test('after typing again only the newest value is explained', async () => {
   for (const platform of PLATFORMS) {
     const shows = passwords[platform];
     const [empty, long, short] = [
@@ -733,8 +733,8 @@ test('after typing again only the value the field then shows is explained', asyn
       { type: 'wrong-1', into: [long, 0] },
     ] satisfies Move[];
     assert.equal(withheldAfter(...again, short, short), false, `${platform}: the new one`);
-    assert.equal(withheldAfter(...again, long, long), false, `${platform}: the app refused it`);
     for (const [name, ...after] of [
+      ['the first, because the app refused the new one', long, long],
       ['the new one, then a value as long as the first', short, long],
       ['the new one as text, then as long as the first', await shows('wrong-1', undefined), long],
       ['nothing, then a value as long as the first', empty, long],
