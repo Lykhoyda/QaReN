@@ -209,28 +209,26 @@ const INSTALL = `function (owner, needs) {
   }
   // Numbers only: a message may hold the app's private text, so nothing but React Native's own fixed first words
   // is compared, and no message is kept or returned.
-  function storedLogs(data) {
+  // Counts into bar what the store gained since the last reading. Each message is counted against its own earlier
+  // count, never against the store's total, so an app that clears its messages changes nothing already counted and
+  // hides nothing that comes after.
+  function countNew(bar) {
     // Counted only after the unsubscribe: observe subscribes before it calls back, so an observer that throws
     // would stay in the app and throw there at every later message.
     var seen = null;
-    data.observe(function (now) { seen = now; }).unsubscribe();
-    var total = { logs: 0, rejections: 0 };
+    bar.data.observe(function (now) { seen = now; }).unsubscribe();
     seen.logs.forEach(function (log) {
       if (log.level !== 'error' && log.level !== 'warn') return;
-      total.logs += log.count;
       var text = log.message && log.message.content;
-      if (typeof text === 'string' && text.indexOf('Uncaught (in promise') === 0) total.rejections += log.count;
+      var gained = log.count - (bar.counted.get(log) || 0);
+      bar.counted.set(log, log.count);
+      bar.logs += gained;
+      if (typeof text === 'string' && text.indexOf('Uncaught (in promise') === 0) bar.rejections += gained;
     });
-    return total;
   }
-  // Keeps the highest count, so an app that clears its logs does not lower it.
   function readBar() {
     if (!S.bar) return;
-    try {
-      var now = storedLogs(S.bar.data);
-      S.bar.logs = Math.max(S.bar.logs, now.logs - S.bar.base.logs);
-      S.bar.rejections = Math.max(S.bar.rejections, now.rejections - S.bar.base.rejections);
-    } catch (e) {}
+    try { countNew(S.bar); } catch (e) {}
   }
   function hideBar() {
     if (typeof __DEV__ === 'undefined' || !__DEV__) return;
@@ -241,7 +239,11 @@ const INSTALL = `function (owner, needs) {
       if (!S.bar) {
         // The app's own choice, which must outlive the run. The next renewal asks again.
         if (data.isDisabled() === true) return;
-        S.bar = { data: data, base: storedLogs(data), logs: 0, rejections: 0 };
+        // Weak, so a message the app drops can leave its memory. What is stored already was not held back.
+        var bar = { data: data, counted: new WeakMap(), logs: 0, rejections: 0 };
+        countNew(bar);
+        bar.logs = bar.rejections = 0;
+        S.bar = bar;
         if (!S.held) S.held = { state: 'hidden', logs: 0, rejections: 0 };
       }
       if (data.isDisabled() !== true) data.setDisabled(true);

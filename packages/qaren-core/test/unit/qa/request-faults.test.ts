@@ -6780,6 +6780,23 @@ test('the app counts the messages held behind the LogBox bar, unhandled rejectio
   assert.equal(JSON.stringify([...replies, last]).includes('LOGBOX_CANARY'), false);
 });
 
+// A pull request review found it: the count came from how many messages were stored before the first rule, so an app
+// that cleared them left a later unhandled rejection out of the report.
+test('messages held behind the LogBox bar after the app cleared its earlier ones are still counted', () => {
+  const app = appRuntime({ logBox: {} });
+  app.logBox.store('warn', 'before the rule');
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.logBox.appClears();
+  app.logBox.store('error', REJECTION);
+  assert.deepEqual(renew(app).bar, { state: 'hidden', logs: 1, rejections: 1 });
+  app.logBox.store('error', 'one');
+  assert.deepEqual(renew(app).bar, { state: 'hidden', logs: 2, rejections: 1 });
+  app.logBox.appClears();
+  app.logBox.store('error', 'one');
+  assert.deepEqual(finish(app).bar, { state: 'hidden', logs: 3, rejections: 1 });
+});
+
 test('an app that keeps its LogBox bar off itself is left alone, and nothing is reported about the bar', () => {
   const app = appRuntime({ logBox: { off: true } });
   app.read(installExpression('run-1'));
