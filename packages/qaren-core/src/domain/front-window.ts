@@ -122,6 +122,20 @@ function notRespondingProcess(name: string, appId: string): NotRespondingProcess
   return name === 'com.android.systemui' ? 'system-ui' : 'other';
 }
 
+export type OpeningStep = 'stop' | 'bring-forward' | 'read-again';
+
+/**
+ * What an Android opening does next while the runner cannot read the app's screen. A window that waits
+ * for a person ends it, and so does an app that ended behind the launcher. The app is started again only
+ * from the launcher with its process proven alive: with the app in front, or nothing proven, it may still
+ * be drawing, and a second start could reset the screen it is on.
+ */
+export function judgeOpeningFront(read: BackFront): OpeningStep {
+  if (read.front === 'system-dialog' || read.front === 'other-app') return 'stop';
+  if (read.front !== 'launcher' || read.appAlive === undefined) return 'read-again';
+  return read.appAlive ? 'bring-forward' : 'stop';
+}
+
 export function frontReason(read: FrontRead): string {
   return 'notResponding' in read && read.notResponding !== undefined
     ? `; reason: not-responding; process: ${read.notResponding}`

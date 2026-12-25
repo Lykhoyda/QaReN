@@ -199,6 +199,7 @@ test('an attach-only Android open reads the running app read-only and never star
           deviceId: SERIAL,
           appId: APP_ID,
           attachOnly: true,
+          openDeadline: performance.now() + 120_000,
         }),
       );
       assert.equal(body.ok, inFront, JSON.stringify(body));
