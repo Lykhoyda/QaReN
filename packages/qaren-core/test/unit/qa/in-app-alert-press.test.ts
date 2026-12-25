@@ -179,9 +179,10 @@ test('an in-app alert button whose tap only closes the alert is not proven', asy
   );
 });
 
+// Only a whole value still hides the code; a shared part leaves it readable.
 test('input redaction cannot remove an alert press unverified status', async () => {
   const privacy = new ObservedPrivacy();
-  privacy.classifyInputs(['EXPRESS']);
+  privacy.classifyInputs(['PRESS']);
   const f = walker([wizard(true), wizard(false)], noJudge, { ok: true, proven: false });
   f.deps.privacy = privacy;
   const ledger = await runPlan([plan('1. Tap "Discard"')], f.deps);

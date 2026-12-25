@@ -6812,11 +6812,15 @@ whitespace-delimited token containing it. Numeric runs must occur contiguously
 in the code after removing whitespace, punctuation and symbols, including single
 digits: filling `48-15` protects a standalone `4`. Secure-text fragments match
 any three or more contiguous characters of the value, punctuation included and
-within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Fragment masks do not establish complete-value
-identity in model comparisons.
+within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Reports, logs and model
+requests hide text fragments in any letter case: `CANARY` for a typed `hunter-canary`, and
+`SCHMIDT` for the runtime input `anna.schmidt@example.com`. Saved blocks and the decision to
+withhold a picture or video compare fragments as typed. The failure codes QaReN reads back,
+such as `UNVERIFIED_FILL`, and its identity tokens stay readable when only a fragment matches
+them. Fragment masks do not establish complete-value identity in model comparisons.
 Known limit: unrelated text matching a fragment of a runtime input, a typed numeric code
-or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` this
-way from the start of the run, and a phrase check, wait or scroll that names such a word
+or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` and
+`Company` this way from the start of the run, and a phrase check, wait or scroll that names such a word
 ends unsure. A quoted check still compares the real text. To hide fewer words, see
 [Runtime inputs](#runtime-inputs) for choosing a test address.
 
@@ -7666,7 +7670,7 @@ subject cannot be read safely promotes only an input that is not TEST-PII. Liter
 is PUBLIC.
 
 Choose a short test address whose letters are rare in the app's own words: every word that
-shares three characters in a row with it prints as `•••`. With `qa+r1@example.org`,
+shares three characters in a row with it, in any letter case, prints as `•••`. With `qa+r1@example.org`,
 `Welcome` stays readable; with an address ending in `.com` it does not. Some backends refuse
 such domains; there, shorten the name before the `@`.
 
@@ -8481,8 +8485,8 @@ preclassified from the plan or protected by private observations or keyboard
 fallback anywhere in the same run are checked under those rules.
 A matching block title, header field, raw comment, fill
 literal, literal assertion or stored selector withholds the block rather than
-rewriting its bytes, including matches to filled-secret fragments under the
-[shared masking rules](#input-value-masking). Runtime input values match whole for
+rewriting its bytes, including matches to filled-secret fragments, compared as typed, under
+the [shared masking rules](#input-value-masking). Runtime input values match whole for
 these persistence decisions; partial echoes alone do not withhold a block, while
 output masking still covers fragments. Structural plan numbering is
 excluded from matching. The final serialized YAML check matches complete

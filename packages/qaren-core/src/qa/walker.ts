@@ -12729,7 +12729,7 @@ export async function runPlan(
     };
     const literals = planLiterals(deps.login?.block ? [...blocks, deps.login.block] : blocks);
     const unprotected = (value: string): boolean =>
-      !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+      !matchPrivate(value, privacy.privateSet('persisted'), 'identifier').hit &&
       (!privacy.screensWithheld || literals.has(value));
     const promptWords = new Set([...literals].map(foldApostrophes));
     // A row with a selector and a dialog proof is a Tap on a system prompt; it follows the rule of its walk.

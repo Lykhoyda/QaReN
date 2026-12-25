@@ -455,6 +455,39 @@ const whole = (pattern: string): string => `(?<![${WORD}])${pattern}(?![${WORD}]
 const foldCase = (text: string): string =>
   [...text].map((char) => char.toUpperCase().toLowerCase()).join('');
 
+const TOKEN_NAME = 'QAREN_VALUE';
+// The receipt, the pull request comment and the draw proof read these codes back from masked text, so a
+// value that shares letters with one must not hide it. A closed list: a code-shaped pattern would also
+// let an app's own ANNA_SCHMIDT through.
+const READ_BACK_CODES = [
+  'ANDROID_DEVICE_LOW_MEMORY',
+  'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+  'APP_LAUNCH_FAILED',
+  'CHECK_UNSURE',
+  'DRAW_AREA_TOO_SMALL',
+  'DRAW_NOT_PROVEN',
+  'DRAW_NOT_REGISTERED',
+  'DRAW_PROOF_UNAVAILABLE',
+  'DRAW_SURFACE_CHANGED',
+  'FIELD_ABSENT',
+  'FIELD_PRESENCE_UNSURE',
+  'RN_ANDROID_RUNNER_DOWN',
+  'RN_FAST_RUNNER_DOWN',
+  'RN_FAST_RUNNER_START_TIMEOUT',
+  'RUNNER_COMMANDS_STALE',
+  'TARGET_AMBIGUOUS',
+  'TARGET_NOT_FOUND',
+  'TEXT_CUT',
+  'UNEXPECTED_ERROR',
+  'UNVERIFIED_DRAW',
+  'UNVERIFIED_FILL',
+  'UNVERIFIED_PRESS',
+] as const;
+const OWN_WORDS = new RegExp(
+  whole(`(?:${TOKEN_NAME}(?:_+\\d+)?|${READ_BACK_CODES.join('|')})`),
+  'gu',
+);
+
 function forms(value: string): string[] {
   return [
     ...new Set(
@@ -534,7 +567,11 @@ export function matchPrivate(
       }));
     })
     .sort((a, b) => b.length - a.length);
-  const fragments = (set.fragments ?? []).flatMap(forms);
+  // Persisted decisions compare parts as typed; output hides them in any letter case.
+  const partsAnyCase = policy !== 'persisted';
+  const fragments = (set.fragments ?? [])
+    .flatMap(forms)
+    .map((part) => (partsAnyCase ? foldCase(part) : part));
   const listed = listedSpans(
     text,
     set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
@@ -616,9 +653,10 @@ export function matchPrivate(
   parts.push({ text: text.slice(offset), masked: false });
   const projected = parts
     .map((part) =>
-      part.masked
+      part.masked || !fragments.length
         ? part.text
         : part.text.replace(/\S+/gu, (match) => {
+            const shown = partsAnyCase ? foldCase(match.replace(OWN_WORDS, '\0')) : match;
             if (
               !fragments.some((value) => {
                 const digits = value.replace(new RegExp(DIGIT_GAP, 'gu'), '');
@@ -630,7 +668,7 @@ export function matchPrivate(
                 return letters.some(
                   (_, index) =>
                     index + SHORT <= letters.length &&
-                    match.includes(letters.slice(index, index + SHORT).join('')),
+                    shown.includes(letters.slice(index, index + SHORT).join('')),
                 );
               })
             )
@@ -1598,7 +1636,7 @@ export function modelMask(
   const unique = [
     ...new Set([...values, ...set.values.map((value) => value.text)].filter(Boolean)),
   ];
-  let prefix = 'QAREN_VALUE';
+  let prefix = TOKEN_NAME;
   while (source.some((text) => text.includes(`[${prefix}_`))) prefix += '_';
   const owner = (value: string): string => value.trim().normalize('NFC');
   const owners = [...new Set(unique.map(owner))];
