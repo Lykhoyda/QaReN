@@ -2,6 +2,7 @@
 // 10 seconds, either because the app was still coming up or because Android's own dialog covered it.
 import '../helpers/no-adb.ts';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mock, test } from 'node:test';
 import { throwIfCancelled } from '../../dist/domain/cancellation.js';
 import { createDeviceSnapshotHandler } from '../../dist/handlers/device-session.js';
@@ -12,6 +13,18 @@ import {
   readAndroidOpeningFront,
 } from '../../dist/qa/android-front.js';
 import { FOCUS_COMMAND } from '../../dist/runners/play-protect-guard.js';
+import {
+  getPluginVersion,
+  REQUIRED_ANDROID_COMMANDS,
+  REQUIRED_ANDROID_FEATURES,
+  RUNNER_PROTOCOL_VERSION,
+} from '../../dist/runners/protocol.js';
+import {
+  _resetCapabilitiesForTest,
+  _setAndroidRunnerStateForTest,
+  _setFetchForTest,
+  runAndroid,
+} from '../../dist/runners/qaren-android-runner-client.js';
 import { failResult, okResult } from '../../dist/utils.js';
 
 const SERIAL = 'emulator-5560';
@@ -24,6 +37,21 @@ const APP_WINDOW = focus(`${APP}/${APP}.MainActivity`);
 const STUCK_SYSTEM_UI = focus('Application Not Responding: com.android.systemui');
 const NO_WINDOW = 'mCurrentFocus=null';
 const MINUTES = 60_000;
+const RUNNER = {
+  instanceId: 'runner-a',
+  sessionId: 'session-a',
+  claimEpoch: 1,
+  deviceId: SERIAL,
+  protocolVersion: RUNNER_PROTOCOL_VERSION,
+  runnerVersion: getPluginVersion(),
+};
+const HEALTH = {
+  ...RUNNER,
+  ok: true,
+  appId: APP,
+  commands: [...REQUIRED_ANDROID_COMMANDS],
+  capabilities: [...REQUIRED_ANDROID_FEATURES, 'QA_READ_ONLY_V1'],
+};
 
 interface Device {
   /** When the runner can first read the app, in ms after the opening's first try. */
@@ -32,19 +60,22 @@ interface Device {
   /** What one adb read of the focused window takes. */
   focusReadMs?: number;
   process?: () => Promise<boolean>;
-  /** Replaces the runner's answer to one try. */
-  answer?: (tries: number) => ReturnType<typeof failResult> | undefined;
+  /** What is wrong with the runner; nothing unless it says so. */
+  runner?: (ms: number) => 'gone' | 'drops-commands' | 'no-accessibility' | undefined;
   reap?: () => Promise<void>;
 }
 
-/** Opens the app on a scripted device whose clock only its own work moves. */
+/**
+ * Opens the app on a scripted device whose clock only its own work moves. A read-only try goes through the
+ * real runner client, so a runner that is gone fails it the way it does on a device.
+ */
 async function open(device: Device, openWithinMs: number) {
   let clock = 1_000;
   const start = clock;
   const now = Object.getOwnPropertyDescriptor(performance, 'now');
   const write = process.stderr.write;
   Object.defineProperty(performance, 'now', { configurable: true, value: () => clock });
-  mock.timers.enable({ apis: ['setTimeout'] });
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   process.stderr.write = (() => true) as typeof process.stderr.write;
   _resetAndroidFrontForTest();
   const calls: string[] = [];
@@ -58,22 +89,58 @@ async function open(device: Device, openWithinMs: number) {
     }
     return true;
   };
-  let tries = 0;
+  const readable = () => clock - start >= (device.readableAt ?? Infinity);
+  let snapshotGeneration = 0;
+  _setAndroidRunnerStateForTest({
+    ...RUNNER,
+    schemaVersion: 1,
+    hostPort: 28889,
+    devicePort: 22089,
+    pid: 1,
+    startedAt: '',
+    bundleId: APP,
+  });
+  _setFetchForTest(async (url) => {
+    const health = String(url).endsWith('/health');
+    const fault = device.runner?.(clock - start);
+    if (fault === 'gone' || (fault === 'drops-commands' && !health)) {
+      // The client waits on timers between its tries, so time has to pass after the refused connection.
+      work(1_000).catch(() => {});
+      throw new TypeError('fetch failed');
+    }
+    if (health) return Response.json(HEALTH);
+    const error =
+      fault === 'no-accessibility'
+        ? { code: 'ACCESSIBILITY_UNAVAILABLE', message: 'UiAutomation is not connected' }
+        : (await work(2_000, readable))
+          ? undefined
+          : {
+              code: 'ACTION_CONTEXT_CHANGED',
+              message: 'QA read requires the unchanged foreground target; no recovery attempted',
+            };
+    return Response.json(
+      error
+        ? { ok: false, error }
+        : { ok: true, data: { nodes: [], snapshotGeneration: ++snapshotGeneration } },
+    );
+  });
   const handler = createDeviceSnapshotHandler({
     startAndroidRunner: async () => {},
     admitAndroidOpen: async () => ({ kind: 'not-applicable' }),
     launchAndroidApp: async () => void calls.push('launch'),
     // The runner's own waits: 10 s after starting the app, 2 s when it may only read.
-    probeAndroidUi: async (_serial, appId, readOnly) => {
+    probeAndroidUi: async (deviceId, appId, readOnly) => {
       calls.push(readOnly ? 'read' : 'start');
-      const answer = device.answer?.(++tries);
-      if (answer) return answer;
-      const readable = () => clock - start >= (device.readableAt ?? Infinity);
-      if (await work(readOnly ? 2_000 : 10_000, readable)) return okResult({ nodes: [] });
-      return readOnly
-        ? failResult('QA read requires the unchanged foreground target; no recovery attempted', {
-            code: 'ACTION_CONTEXT_CHANGED',
-          })
+      if (readOnly)
+        return runAndroid({
+          command: 'snapshot',
+          deviceId,
+          bundleId: appId,
+          interactiveOnly: false,
+          qaReadOnly: true,
+        });
+      return (await work(10_000, readable))
+        ? okResult({ nodes: [] })
         : failResult(`Package ${appId} did not foreground within 10000ms`, {
             code: 'RUNNER_ERROR',
           });
@@ -112,6 +179,9 @@ async function open(device: Device, openWithinMs: number) {
     return { body, calls, tookMs: clock - start };
   } finally {
     clearActiveSession();
+    _setAndroidRunnerStateForTest(null);
+    _setFetchForTest(globalThis.fetch);
+    _resetCapabilitiesForTest();
     process.stderr.write = write;
     mock.timers.reset();
     if (now) Object.defineProperty(performance, 'now', now);
@@ -211,23 +281,37 @@ test('without time for a second try the first refusal still asks the walk what i
   assert.deepEqual(calls, ['launch', 'start', 'reap']);
 });
 
-test('a runner that breaks during the wait is still reported as the runner', async () => {
-  const { body, calls } = await open(
-    {
-      focus: () => APP_WINDOW,
-      answer: (tries) =>
-        tries === 1
-          ? undefined
-          : failResult(
-              'qaren-android-runner is not reachable: fetch failed',
-              'RN_ANDROID_RUNNER_DOWN',
-            ),
-    },
-    2 * MINUTES,
-  );
-  assert.equal(body.code, 'RN_ANDROID_RUNNER_DOWN');
-  assert.match(body.error!, /not reachable/);
-  assert.deepEqual(calls, ['launch', 'start', 'read', 'reap']);
+test('a runner that is gone or drops the read during the wait is named, not the app', async () => {
+  for (const [fault, error] of [
+    ['gone', /QaReN's Android runner stopped answering while the app was coming up$/],
+    ['drops-commands', /qaren-android-runner is not reachable/],
+  ] as const) {
+    const { body, calls } = await open(
+      { focus: () => APP_WINDOW, runner: (ms) => (ms < 10_000 ? undefined : fault) },
+      2 * MINUTES,
+    );
+    assert.equal(body.code, 'RN_ANDROID_RUNNER_DOWN', fault);
+    assert.match(body.error!, error);
+    assert.equal(body.meta?.androidUiReadRefused, undefined, fault);
+    assert.deepEqual(calls, ['launch', 'start', 'read', 'reap'], fault);
+  }
+});
+
+test('a runner that still answers is waited with, also when it is slow to', async () => {
+  for (const fault of ['no-accessibility', 'gone'] as const) {
+    const { body, calls } = await open(
+      {
+        readableAt: 20_000,
+        focus: () => APP_WINDOW,
+        // It cannot read the app, or it answers nothing, for the 3 seconds after the first read-only try.
+        runner: (ms) => (ms >= 11_000 && ms < 14_000 ? fault : undefined),
+      },
+      2 * MINUTES,
+    );
+    assert.equal(body.ok, true, JSON.stringify(body));
+    assert.ok(calls.filter((call) => call === 'read').length > 1, fault);
+    assert.equal(calls.includes('reap'), false, fault);
+  }
 });
 
 test('a runner that cannot be stopped afterwards keeps both causes', async () => {
@@ -242,4 +326,57 @@ test('a runner that cannot be stopped afterwards keeps both causes', async () =>
   );
   assert.equal(body.code, 'RN_ANDROID_RUNNER_DOWN');
   assert.match(body.error!, /reason: not-responding.*RUNNER_CLEANUP_UNCONFIRMED/);
+});
+
+test("a check with a private input still names Android's dialog and whose process is stuck", () => {
+  const secret = 'synthetic-secret-7731';
+  const from = (names: string, path: string) =>
+    `import { ${names} } from ${JSON.stringify(new URL(`../../dist/${path}`, import.meta.url).href)};`;
+  const script = `
+    ${from('mainRequest', 'qa/walk.js')}
+    ${from('ObservedPrivacy', 'qa/privacy.js')}
+    ${from('RunInputs, withInputs', 'qa/inputs.js')}
+    ${from('adapt', 'qa/adapt.js')}
+    ${from('parsePublicRequest', 'qa/wire.js')}
+    ${from('parsePlan, preparePlan', 'qa/plan.js')}
+    ${from('readAndroidOpeningFront', 'qa/android-front.js')}
+    ${from('createDeviceSnapshotHandler', 'handlers/device-session.js')}
+    ${from('failResult', 'utils.js')}
+    const lease = 'synthetic-lease';
+    process.env.QAREN_DEVICE_LEASE = lease;
+    const plan = '1. Fill "password-input" with input PASSWORD';
+    const none = '/nonexistent-qaren-fixture';
+    const payload = { runId: 'syn-private-opening', t0: Date.now(), walkBudgetMs: 10000, attachBudgetMs: 10000,
+      plan, prepared: preparePlan(plan, parsePlan(plan).blocks), platform: 'android', appId: '${APP}',
+      appRoot: none, runDir: none, lease, target: { deviceId: '${SERIAL}', deviceName: 'Synthetic',
+        metroPort: 8081, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: none } };
+    const request = parsePublicRequest(JSON.stringify({ v: 1, runId: payload.runId, seq: 1, type: 'request', payload }));
+    const privacy = new ObservedPrivacy();
+    const open = adapt(createDeviceSnapshotHandler({
+      startAndroidRunner: async () => {},
+      admitAndroidOpen: async () => ({ kind: 'not-applicable' }),
+      launchAndroidApp: async () => {},
+      probeAndroidUi: async () => failResult('Package ${APP} did not foreground within 10000ms', { code: 'RUNNER_ERROR' }),
+      readAndroidOpeningFront: (serial, appId, deadline) => readAndroidOpeningFront(serial, appId, deadline, {
+        shell: async () => '${focus(`Application Not Responding: ${APP}`)}', process: async () => true, log: () => {} }),
+      reapAndroidRunner: async () => {},
+    }));
+    await withInputs(new RunInputs({ PASSWORD: '${secret}' }, ['PASSWORD'], privacy), () =>
+      mainRequest(request, privacy, process.ppid, undefined, async () => {
+        await open({ action: 'open', platform: 'android', deviceId: '${SERIAL}', appId: '${APP}',
+          openDeadline: performance.now() + 120000 });
+      }));
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+  assert.equal(child.status, 4, child.stderr + child.stdout);
+  const result = JSON.parse(child.stdout.trim().split('\n').at(-1)!).payload;
+  assert.equal(result.code, 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT');
+  assert.equal(
+    result.message,
+    'front: system-dialog; reason: not-responding; process: app-under-test',
+  );
+  assert.equal(child.stdout.includes(secret), false);
 });

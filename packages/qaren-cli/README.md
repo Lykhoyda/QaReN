@@ -1536,7 +1536,7 @@ The receipt's `build` has `decision: reuse`, `source: supplied`,
 to match this checkout`. The stage event and the report say `supplied`, and the
 report's Supplied APK section names the file and its hash. A run that installed
 the file and then fails, or refuses for a cause the app's own code can raise
-(the app exits at launch or never gets ready, the attach ends because the app
+(the app exits at launch, stops responding or never gets ready, the attach ends because the app
 crashed, never showed its first views or never proved development mode, its
 bundle does not load, a dev error overlay, a missing dev target, a step target
 the app does not show or a press it does not register (the `TARGET_*` and
@@ -3387,8 +3387,12 @@ first try makes no second one. If the launcher is still in front at the end, the
 refusal is `launcher`, and its detail adds whether the app is running and how long QaReN
 waited. Otherwise the run refuses `DEVICE_UNAVAILABLE` with `subreason: app-not-ready`
 and `ANDROID_APP_NOT_READY` in the detail. Each decision is one `open-wait` line in
-`core.log`. A check that continues on an app kept open by an earlier one reads it once
-and never starts it.
+`core.log`. If QaReN's own runner stops answering during the wait, the check ends with
+`RN_ANDROID_RUNNER_DOWN` instead. With less than 10 seconds of the attach budget left
+after the first try, QaReN reads the focused window only once more, for up to a second,
+and a receipt that cannot name it still says `CORE_REFUSED` with `RN_ANDROID_RUNNER_DOWN`.
+A check that continues on an app kept open by an earlier one reads it once and never
+starts it.
 
 <a id="android-not-responding"></a>
 Android's own "isn't responding" dialog stays above the app until someone

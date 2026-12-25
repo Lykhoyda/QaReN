@@ -43,6 +43,8 @@ import {
   reapActiveAndroidRunner,
   startAndroidRunner,
   runAndroid,
+  getAndroidRunnerState,
+  waitForAndroidRunnerHealth,
   consumePendingAndroidUpgradeNote,
 } from '../runners/qaren-android-runner-client.js';
 import { launchApp, resolveAndroidLifecycleTarget } from './app-lifecycle.js';
@@ -90,6 +92,8 @@ const ANDROID_OPENING_PAUSE_MS = 1_000;
 const ANDROID_OPENING_CLEANUP_MS = 10_000;
 // And this for the read that names what is in front when the tries end.
 const ANDROID_OPENING_LAST_READ_MS = 5_000;
+// A slow device's runner can miss the client's one-second health check, so it counts as gone only after this.
+const ANDROID_OPENING_HEALTH_MS = 5_000;
 
 type SnapshotAction = 'open' | 'close' | 'snapshot';
 
@@ -382,6 +386,7 @@ interface DeviceSnapshotDependencies {
   ) => Promise<AndroidOpenAdmission>;
   readAndroidOpeningFront?: typeof readAndroidOpeningFront;
   pauseAndroidOpening?: (ms: number) => Promise<void>;
+  androidRunnerAnswers?: (withinMs: number) => Promise<boolean>;
   bindRunner?: (
     platform: 'ios' | 'android',
     deviceId: string,
@@ -439,6 +444,15 @@ export function createDeviceSnapshotHandler(
   const admitOpen = deps.admitAndroidOpen ?? admitAndroidOpen;
   const readOpeningFront = deps.readAndroidOpeningFront ?? readAndroidOpeningFront;
   const pauseOpening = deps.pauseAndroidOpening ?? sleep;
+  const runnerAnswers =
+    deps.androidRunnerAnswers ??
+    (async (withinMs: number): Promise<boolean> => {
+      const runner = getAndroidRunnerState();
+      return (
+        runner !== null &&
+        (await waitForAndroidRunnerHealth(runner.hostPort, { timeoutMs: withinMs }))
+      );
+    });
   // Tries again only while the runner answers that it cannot read the app; any other refusal is the caller's.
   const readOpenedApp = async (
     deviceId: string,
@@ -482,11 +496,20 @@ export function createDeviceSnapshotHandler(
           appId,
         );
       } catch (error) {
-        // Both mean the app is still unread, so the refusal before this try stands.
         const unread =
           error === cut ||
           (error instanceof QaDispatchError && error.code === 'ACTION_CONTEXT_CHANGED');
         if (!unread) throw error;
+        // The client raises the same code for a runner that is gone. While the runner answers, the app is
+        // still unread, so the refusal before this try stands.
+        if (!(await interruptible(() => runnerAnswers(ANDROID_OPENING_HEALTH_MS)))) {
+          note('runner=not-answering next=stop');
+          return {
+            message:
+              "RN_ANDROID_RUNNER_DOWN: QaReN's Android runner stopped answering while the app was coming up",
+            unread: false,
+          };
+        }
       }
     }
   };
@@ -767,7 +790,7 @@ export function createDeviceSnapshotHandler(
         if (refusal) return failResult(refusal.text, refusal.code);
         // A runner that could not be stopped is the more urgent fact, so it keeps the runner's code.
         if (err instanceof AndroidOpeningError && cleanupFailure === undefined)
-          return failResult(err.message, err.code);
+          return failResult(err.message, err.code, { androidOpeningRefusal: true });
         const code = lockPlatform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
         return failResult(
           `Failed to start device runner: ${msg}`,
