@@ -6582,6 +6582,8 @@ A cover the picture cannot settle is judged from the snapshot too. That is so fo
   times, and then fails;
 - a cover over fewer than two whole words, such as a banner over one row, and a list with
   fewer than two, such as one long paragraph, a row of chips or a list of icons;
+- a page of running text over the list, such as terms of use, because its own letters lie
+  over the words of the list and the picture cannot tell whose letters it shows;
 - a photo, video, map or pattern over the list, and an all-black view over the whole
   window, which looks like a window that blocks pictures;
 - a list whose every card has a see-through layer of its own over its text.
