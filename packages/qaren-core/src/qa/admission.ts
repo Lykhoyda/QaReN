@@ -1407,6 +1407,8 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
                   lastCompleted = 'relaunch';
                   liveness = 'not_probed';
                   bundleRequest = 'not_probed';
+                  // The new start is held until its own bundle has run, and the attach budget starts after that hold.
+                  if (steps.holdsForBundle) registeredTargetSeen = false;
                   if (patientUntil !== undefined) {
                     nextNoTargetProbe = performance.now() + steps.readinessMs;
                     patientRefuseAt = Math.max(refuseStalledAt, nextNoTargetProbe);

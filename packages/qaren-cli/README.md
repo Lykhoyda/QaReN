@@ -8754,8 +8754,9 @@ It retries slow answers until the attach limit (or one readiness window,
 if that limit has passed); a manifest error, an unreachable Metro or no answer in
 time fails the relaunch. It relaunches on the exact simulator with the CLI's
 original `initialUrl` using `simctl launch --terminate-running-process` within
-the CLI launch's 60 s bound, then waits again within the original deadline; the
-relaunched app is preserved unless the patient manifest recovery below applies.
+the CLI launch's 60 s bound, then waits again within the original deadline, or
+with a new attach budget after the hold while the [iOS bundle hold](#ios-bundle-hold)
+applies; the relaunched app is preserved unless the patient manifest recovery below applies.
 A failed relaunch refuses without another wait.
 
 Patient manifest recovery requires no CDP target, a live iOS app, no bundle request

@@ -4,6 +4,7 @@ import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { registersItsBundle } from '../../../dist/qa/ios-bundle-hold.js';
+import { CDPHandshakeTimeoutError } from '../../../dist/cdp/connect.js';
 import { sleep } from '../../../dist/domain/cancellation.js';
 import { CLI, EXPO, HELD_APP, appFolder } from '../../helpers/app-folder.ts';
 import { end, proven, secondsSince, simulator } from '../../helpers/ios-attach-simulator.ts';
@@ -137,6 +138,29 @@ test('the start after an idle relaunch is held again and gets its own attach bud
   assert.equal(run.app.sent.length, 1);
   const again = run.app.tried.find((at) => at > run.app.sent[0])!;
   assert.ok(again >= run.app.sent[0] + 100_000, `connected at ${again} ms`);
+  assert.deepEqual(run.restarts, []);
+});
+
+test('the start after a relaunch for a debugger that never answered gets its own attach budget', async (t) => {
+  const run = simulator(t, {
+    hold: true,
+    next: {
+      pageAfterMs: 2_000,
+      requestAfterMs: 3_000,
+      builtAfterMs: 110_000,
+      bundleAfterMs: 115_000,
+    },
+    steps: (app) => ({
+      attach: async () => {
+        app.tried.push(Date.now());
+        if (app.sent.length === 0) throw new CDPHandshakeTimeoutError('no answer');
+      },
+    }),
+  });
+  proven(await run.settle());
+  assert.equal(run.app.sent.length, 1);
+  const again = run.app.tried.find((at) => at > run.app.sent[0])!;
+  assert.ok(again >= run.app.sent[0] + 115_000, `connected at ${again} ms`);
   assert.deepEqual(run.restarts, []);
 });
 
