@@ -242,6 +242,12 @@ class QaHierarchyFixtureActivity : Activity() {
                     column.id = if (column.id == rowId) View.NO_ID else rowId
                     true
                 }
+                COUNTER_MOVE_ROWS -> {
+                    // View.setTop and setBottom send no accessibility event.
+                    column.bottom = column.bottom + COUNTER_ROW_HEIGHT * 3
+                    column.top = column.top + COUNTER_ROW_HEIGHT * 3
+                    true
+                }
                 COUNTER_CLOSE -> {
                     finish()
                     isFinishing
@@ -308,6 +314,7 @@ class QaHierarchyFixtureActivity : Activity() {
         const val COUNTER_REPLACE = 3
         const val COUNTER_CLOSE = 4
         const val COUNTER_TOGGLE_ROW_ID = 5
+        const val COUNTER_MOVE_ROWS = 6
         const val COUNTER_ID = "qa_counter"
         const val COUNTER_SIBLING_ID = "qa_counter_sibling"
         const val COUNTER_ROW_ID = "qa_counter_row"

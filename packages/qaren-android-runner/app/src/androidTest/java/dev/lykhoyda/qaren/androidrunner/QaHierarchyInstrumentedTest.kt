@@ -5,6 +5,8 @@
 package dev.lykhoyda.qaren.androidrunner
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -254,6 +256,24 @@ class QaHierarchyInstrumentedTest {
             assertEquals(emptyMap<String, Boolean>(), painted(read))
         }
         assertEquals(0, pictures)
+    }
+
+    // The picture is blank where the rows were. Android announces no move here, as it need not in an app.
+    @Test
+    fun wordsThatMoveBeforeThePictureAreNotReportedMissing() {
+        val visit = CounterVisit()
+        val take = dispatcher.takeCoverScreenshot
+        dispatcher.takeCoverScreenshot = {
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_MOVE_ROWS, 0)
+            take()?.let { Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888) }?.apply { eraseColor(Color.WHITE) }
+        }
+        val read = try {
+            paintSnapshot()
+        } finally {
+            dispatcher.takeCoverScreenshot = take
+        }
+        assertEquals(emptyMap<String, Boolean>(), painted(read))
+        assertEquals("moved", read.getString("paintMissed"))
     }
 
     private fun paintSnapshot(): JSONObject =

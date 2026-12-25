@@ -845,7 +845,10 @@ class CommandDispatcher(
     ): PaintedCover.Words {
         val app = QaHierarchy.front(windows, appPackage) is QaHierarchy.Front.App
         val layers = windows.associate { it.id to it.layer }
-        val again by lazy { enumerateQa(appPackage, null)?.assembled?.nodes.orEmpty() }
+        val again by lazy {
+            dropCachedNodes()
+            enumerateQa(appPackage, null)?.assembled?.nodes.orEmpty()
+        }
         return PaintedCover.wordsShown(
             nodes.map { node ->
                 PaintedCover.Node(

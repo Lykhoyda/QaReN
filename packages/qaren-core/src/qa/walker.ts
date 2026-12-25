@@ -252,6 +252,7 @@ import {
   horizontalPlacement,
   horizontalScrollBand,
   horizontalStartBand,
+  sidewaysDragBand,
   sameScrollOwner,
   sameScrollOwnerIn,
   targetEvidence,
@@ -4100,13 +4101,13 @@ async function walkBlockScoped(
     if (!plain.length) return { observation };
     const leaveOut = new Set(plain);
     const band = horizontalScrollBand(owner, screen, leaveOut);
-    if (!band.band || band.status === 'too-small' || scrollBandTooSmall(band.band, 'horizontal'))
-      return settle({ status: 'band-too-small' });
-    const foreign = foreignViewOnBand(owner, band.band, screen, leaveOut);
+    const within = sidewaysDragBand(band);
+    if (!within) return settle({ status: 'band-too-small' });
+    const foreign = foreignViewOnBand(owner, within, screen, leaveOut);
     const frame = foreign && elementFrame(foreign);
     if (foreign && frame)
       return settle({ status: 'solid-view', ref: foreign.ref, kind: foreign.kind, frame });
-    const proof = await readWitnesses(item, observation, groundWitnesses(owner, band.band, screen));
+    const proof = await readWitnesses(item, observation, groundWitnesses(owner, within, screen));
     groundProofs.set(item.line, proof);
     return proof.status === 'proven' ? { observation, owner, band } : { observation };
   };
@@ -9211,18 +9212,15 @@ async function walkBlockScoped(
               }
             }
             scrollBands.set(item.line, band);
-            if (
-              !band.band ||
-              band.status === 'too-small' ||
-              scrollBandTooSmall(band.band, 'horizontal')
-            )
+            const within = sidewaysDragBand(band);
+            if (!within)
               return `TARGET_NOT_FOUND: the list holding "${target.phrase}" ${behindAlert ? "is behind the app's alert" : band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}${overList(cover)}; ${sentSoFar(attempts, motion)}`;
             const placement = horizontalPlacement(target, observation.screen, current, sideways);
             return {
               list: current,
               direction: placement?.direction ?? sideways,
               distance: placement?.distance,
-              within: band.band,
+              within,
             };
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {

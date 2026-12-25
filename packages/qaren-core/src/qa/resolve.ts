@@ -2122,8 +2122,9 @@ function frontOverlayFrames(
   const padding = 4 * (screen.pointScale ?? 1);
   const listFrame = elementFrame(container);
   const listClip = listFrame && clip(listFrame, elementViewport(container));
-  // Where Expo's empty layer is ignored, nothing else stops a drag over a view this read passes over elsewhere: one
-  // listed before the list, a disabled one, or a text over the whole list. Such a view counts here.
+  // Where Expo's empty layer is ignored, nothing else stops a drag over a view that no picture has judged and that
+  // this read passes over elsewhere: one listed before the list, a disabled one, or a text over the whole list. Such a
+  // view counts here.
   const layerIgnored = !touch && underEmptyDevMenuLayer(container, screen);
   const pictured = touch ? [] : coversByPicture(container, screen);
   for (const [i, other] of screen.elements.entries()) {
@@ -2590,6 +2591,13 @@ export function horizontalScrollBand(
 export interface ScrollBandReceipt {
   status: 'no-geometry' | 'overlay-cut' | 'clear' | 'unreachable' | 'too-small';
   band?: NonNullable<NativeNode['rect']>;
+}
+
+// The band when it can take a drag. A list covered whole still reports one, of height 0, as `overlay-cut`.
+export function sidewaysDragBand({ status, band }: ScrollBandReceipt): NativeNode['rect'] {
+  return band && status !== 'too-small' && !scrollBandTooSmall(band, 'horizontal')
+    ? band
+    : undefined;
 }
 
 export function containerBand(
@@ -3814,8 +3822,7 @@ export function scrollPictureRule(target: Target, sideways: boolean): PictureRul
   };
   const takesDrag = (list: Element, screen: Screen): boolean => {
     if (!sideways) return takesUntilDrag(scrollUntilBand(target, screen), screen);
-    const { status } = horizontalScrollBand(list, screen);
-    return status === 'clear' || status === 'overlay-cut';
+    return !!sidewaysDragBand(horizontalScrollBand(list, screen));
   };
   const reached = (screen: Screen) => settles(() => scrollUntilEvidence(target, screen) === 'pass');
   const blocks = (screen: Screen) => {

@@ -6527,8 +6527,8 @@ without such a view costs no picture.
 
 - Scroll until sends no drag onto such a cover. While the cover leaves no room, the step
   reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the cover
-  is gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL` and
-  `a view over the list hides its words`.
+  is gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways
+  step with `is covered`, and `a view over the list hides its words`.
 - A quoted Wait or check for a row under such a cover reads again until its own time is
   over, then fails with `is under a view that hides it`. A row whose own word shows is
   never hidden.

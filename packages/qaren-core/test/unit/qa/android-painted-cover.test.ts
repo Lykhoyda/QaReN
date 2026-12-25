@@ -106,7 +106,7 @@ const COVERS = [
 ];
 const OPEN = ['plain', 'background'];
 
-// The release build's list with other views in place of its cover. `before` views are listed before the list, a
+// A release build's list with other views in place of those listed before it. `before` views take their place, a
 // `parent` naming the view of `before` it lies in; `after` views follow the list. A word is missing from the
 // picture where a rect of `hidden` holds it.
 interface Over {
@@ -116,17 +116,20 @@ interface Over {
 }
 const holds = (outer: Rect, inner: Rect) =>
   outer[1] <= inner[1] && inner[1] + inner[3] <= outer[1] + outer[3];
-function release({ before = [], after = [], hidden = [] }: Over): Saved[] {
-  const page = saved.screens['release cover'];
+function release(
+  { before = [], after = [], hidden = [] }: Over,
+  name: 'release cover' | 'sideways list' = 'release cover',
+): Saved[] {
+  const page = saved.screens[name];
   const list = page.findIndex(([, , id]) => id === 'lab-list');
-  const cover = list - 1;
   const host = page[list][0];
-  const at = (index: number) => (index < cover ? index : index - 1 + before.length);
+  const first = host + 1;
+  const at = (index: number) => (index < first ? index : index - list + first + before.length);
   return [
-    ...page.slice(0, cover),
+    ...page.slice(0, first),
     ...before.map(
       ({ rect, type = 'view.ViewGroup', parent }, index): Saved => [
-        parent === undefined ? host : cover + parent,
+        parent === undefined ? host : first + parent,
         type,
         '',
         rect,
@@ -355,6 +358,36 @@ test('a Scroll until neither drags on a hidden list nor passes on a row under th
       assert.match(failure, /SCROLL_BAND_TOO_SMALL: the 0px band/, `${name}, ${id}`);
       assert.equal(drags, 0, `${name}, ${id}`);
     }
+});
+
+// A sideways drag moves a list of its own inside the page's list.
+test('a Scroll right until neither drags on a hidden list nor passes on a chip under the cover', async () => {
+  const chips: Rect = [0, 900, 1080, 420];
+  for (const rect of [WHOLE, chips])
+    for (const id of ['chip-12', 'chip-8']) {
+      const under = release({ before: [{ rect }], hidden: [rect] }, 'sideways list');
+      const plan = `1. Scroll right until "${id}"\n`;
+      const at = `${id} under ${rect}`;
+      const { outcome, failure, drags } = await walked(under, plan);
+      assert.equal(outcome, 'fail', at);
+      assert.match(failure, /is covered/, at);
+      assert.match(failure, /a view over the list hides its words/, at);
+      assert.equal(drags, 0, at);
+      const open = await walked(under, plan, { shown: 'shown' });
+      assert.equal(open.outcome, id === 'chip-8' ? 'pass' : 'fail', `${at}: ${open.failure}`);
+      assert.equal(open.drags, id === 'chip-8' ? 0 : 6, at);
+    }
+});
+
+test('a Scroll right until goes on once the cover is gone', async () => {
+  const under = release({ before: [{ rect: WHOLE }], hidden: [WHOLE] }, 'sideways list');
+  const { outcome, failure, drags, elapsed } = await walked(
+    under,
+    '1. Scroll right until "chip-8"\n',
+    { later: [[3_000, release({}, 'sideways list')]] },
+  );
+  assert.deepEqual([outcome, drags], ['pass', 0], failure);
+  assert.ok(elapsed >= 3_000, `passed after ${elapsed} ms, under the cover`);
 });
 
 test('a quoted Wait and a check fail for a row under a cover and pass for one that shows', async () => {
