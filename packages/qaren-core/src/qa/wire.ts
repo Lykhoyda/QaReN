@@ -75,6 +75,8 @@ export interface WireRequest {
   platform: 'ios' | 'android';
   appId: string;
   appRoot: string;
+  // A pull request run: its blocks are read and saved only in its own worktree, never through a link.
+  ownBlocksOnly?: true;
   runDir: string;
   lease: string;
   target: WireTarget;
@@ -284,6 +286,7 @@ export function parsePublicRequest(line: string): WireRequest {
     typeof p.appId !== 'string' ||
     typeof p.appRoot !== 'string' ||
     !isAbsolute(p.appRoot) ||
+    (p.ownBlocksOnly !== undefined && p.ownBlocksOnly !== true) ||
     typeof p.runDir !== 'string' ||
     typeof p.lease !== 'string' ||
     !target ||
@@ -363,6 +366,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'platform',
     'appId',
     'appRoot',
+    'ownBlocksOnly',
     'runDir',
     'lease',
     'target',

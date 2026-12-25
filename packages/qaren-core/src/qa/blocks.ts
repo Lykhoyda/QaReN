@@ -17,6 +17,7 @@ import {
   ownedActionPathIdentityMatches,
   splitYaml,
   resolveActionPath,
+  type CorpusScope,
 } from '../domain/action-store.js';
 import { parseM7Header, serializeM7Header } from '../domain/reusable-action.js';
 import { atomicWriter } from '../domain/atomic-writer.js';
@@ -605,8 +606,8 @@ function readOwnedFile(path: string): string | null {
   }
 }
 
-export function loadBlock(appRoot: string, slug: string): string | null {
-  const path = resolveActionPath(appRoot, slug);
+export function loadBlock(appRoot: string, slug: string, scope?: CorpusScope): string | null {
+  const path = resolveActionPath(appRoot, slug, scope);
   return path ? readOwnedFile(path) : null;
 }
 
@@ -636,8 +637,17 @@ export function storedFits(
   return 'yaml' in again && again.yaml === text;
 }
 
-export function writeBlock(appRoot: string, slug: string, text: string): 'written' | 'unchanged' {
-  const { filePath: canonicalPath, identity } = captureOwnedActionWriteContext(appRoot, slug);
+export function writeBlock(
+  appRoot: string,
+  slug: string,
+  text: string,
+  scope?: CorpusScope,
+): 'written' | 'unchanged' {
+  const { filePath: canonicalPath, identity } = captureOwnedActionWriteContext(
+    appRoot,
+    slug,
+    scope,
+  );
   const owned = (): void => {
     if (!ownedActionPathIdentityMatches(identity))
       throw new BlockWriteError(
@@ -647,7 +657,7 @@ export function writeBlock(appRoot: string, slug: string, text: string): 'writte
   };
   return atomicWriter.withLock(canonicalPath, () => {
     owned();
-    const path = resolveActionPath(appRoot, slug) ?? canonicalPath;
+    const path = resolveActionPath(appRoot, slug, scope) ?? canonicalPath;
     const existing = readOwnedFile(path);
     if (existing === text) return 'unchanged';
     const previous = existing !== null ? parseM7Header(existing) : null;

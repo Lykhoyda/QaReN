@@ -1825,6 +1825,7 @@ fn run_inner(
             platform: platform_str(req.platform).to_string(),
             app_id: config.app_id.clone(),
             app_root: app_root.clone(),
+            own_blocks_only: pr_state.is_some(),
             run_dir: run_dir.clone(),
             lease: lease.wire(),
             login_block: config.login_block.clone(),
@@ -2264,6 +2265,20 @@ fn run_inner(
         }
         let mut hints = Vec::new();
         let written = outcome.ledger.blocks_written.as_deref().unwrap_or_default();
+        let mut blocks = Vec::new();
+        let actions = if pr_state.is_some() {
+            let refused;
+            (blocks, refused) = worktree::copy_blocks(&app_root, written, &run_dir.join("blocks"));
+            if !refused.is_empty() {
+                ctx.notes.push((
+                    "blocks_not_saved".to_string(),
+                    format!("could not preserve {}", refused.join(", ")),
+                ));
+            }
+            crate::actions::own_actions_dir(&app_root)
+        } else {
+            crate::actions::actions_dir(ctx.runner, &app_root)
+        };
         let slugs: std::collections::BTreeSet<_> = written
             .iter()
             .chain(
@@ -2276,13 +2291,18 @@ fn run_inner(
             )
             .collect();
         for slug in slugs {
+            let run_only = pr_state.is_some() && written.contains(slug);
+            // The run-only hint says the run's evidence holds the block.
+            if run_only && !blocks.contains(slug) {
+                continue;
+            }
+            let Ok(actions) = &actions else { break };
             if let Some(hint) = crate::actions::login_hint(
-                ctx.runner,
-                &app_root,
+                actions,
                 slug,
                 platform_str(req.platform),
                 &config,
-                pr_state.is_none() || !written.contains(slug),
+                !run_only,
             ) {
                 hints.push(hint);
             }
@@ -2295,7 +2315,6 @@ fn run_inner(
             hints.push(crate::actions::corpus_hint(written.len()));
         }
         let mut early_cleanup = Vec::new();
-        let mut blocks = Vec::new();
         if ctx.record.resources.recorder.is_some() {
             let outcome = record::stop(ctx.runner, &mut ctx.record, &ctx.runs_root);
             let state = if outcome.clean() {
@@ -2313,22 +2332,6 @@ fn run_inner(
             }
             early_cleanup.push(("recorder".to_string(), outcome.render()));
         }
-        if pr_state.is_some() {
-            let refused;
-            (blocks, refused) = worktree::copy_blocks(
-                ctx.runner,
-                &app_root,
-                outcome.ledger.blocks_written.as_deref().unwrap_or_default(),
-                &run_dir.join("blocks"),
-            );
-            if !refused.is_empty() {
-                ctx.notes.push((
-                    "blocks_not_saved".to_string(),
-                    format!("could not preserve {}", refused.join(", ")),
-                ));
-            }
-        }
-
         // Read before teardown stops the runner hosts, so a later check --continue-from can prove it walks on this
         // same process. A cancelled run ends as RUN_CANCELLED and is never continued from.
         if physical.is_none()

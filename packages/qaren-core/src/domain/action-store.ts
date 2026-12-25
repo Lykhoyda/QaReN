@@ -126,10 +126,25 @@ function refuseReplacedActions(actionsDir: string): Error {
   return new Error(`Refusing replaced learned-action corpus symlink at ${actionsDir}.`);
 }
 
+// 'own-checkout' is a pull request run. Its worktree is a linked worktree too, but its blocks belong to the pull request,
+// so the main-copy link is not for it.
+export type CorpusScope = 'main-copy-link' | 'own-checkout';
+
 function corpusSymlinkRefusal(path: string, cause = 'unsupported symlink'): Error {
   return new Error(
     `Refusing learned-action corpus symlink at ${path}: ${cause}. Use a real directory, or link .qaren/actions directly to this repository main copy's actions directory.`,
   );
+}
+
+function ownCheckoutRefusal(path: string): Error {
+  return new Error(
+    `Refusing the saved blocks at ${path}: the path is a link or leads through one, and a pull request run uses only a real .qaren/actions directory in its own worktree.`,
+  );
+}
+
+function linkedCorpusTarget(projectRoot: string, actionsDir: string, scope: CorpusScope): string {
+  if (scope === 'own-checkout') throw ownCheckoutRefusal(actionsDir);
+  return mainCopyActionsTarget(projectRoot, actionsDir);
 }
 
 function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string {
@@ -191,8 +206,13 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
   }
 }
 
-export function resolveReadableActionCorpus(projectRoot: string): ReadableActionCorpus {
+export function resolveReadableActionCorpus(
+  projectRoot: string,
+  scope: CorpusScope = 'main-copy-link',
+): ReadableActionCorpus {
   const root = canonical(projectRoot) ?? resolve(projectRoot);
+  if (scope === 'own-checkout' && root !== projectRoot)
+    return { status: 'refused', reason: ownCheckoutRefusal(projectRoot).message };
   const rootStat = lstatIdentityIfPresent(root);
   if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory())
     return { status: 'absent' };
@@ -202,7 +222,8 @@ export function resolveReadableActionCorpus(projectRoot: string): ReadableAction
   if (!rnAgentStat) return { status: 'absent' };
   const refuse = (path: string): ReadableActionCorpus => ({
     status: 'refused',
-    reason: corpusSymlinkRefusal(path).message,
+    reason: (scope === 'own-checkout' ? ownCheckoutRefusal(path) : corpusSymlinkRefusal(path))
+      .message,
   });
   if (rnAgentStat.isSymbolicLink() || !rnAgentStat.isDirectory()) return refuse(rnAgentDir);
   const rnAgentIdentity = identityOf(rnAgentStat);
@@ -214,7 +235,7 @@ export function resolveReadableActionCorpus(projectRoot: string): ReadableAction
   if (actionsStat.isSymbolicLink()) {
     actionsLink = { path: actionsDir, identity: identityOf(actionsStat) };
     try {
-      actionsDir = mainCopyActionsTarget(root, actionsDir);
+      actionsDir = linkedCorpusTarget(root, actionsDir, scope);
       actionsStat = lstatIdentityIfPresent(actionsDir);
     } catch (error) {
       return { status: 'refused', reason: (error as Error).message };
@@ -303,9 +324,13 @@ export function assertReadableActionOperationUnchanged(
 }
 
 // Validate the action ID before resolving the owned corpus to prevent path traversal.
-export function actionPathFor(projectRoot: string, actionId: string): string {
+export function actionPathFor(
+  projectRoot: string,
+  actionId: string,
+  scope: CorpusScope = 'main-copy-link',
+): string {
   assertValidActionId(actionId, 'actionPathFor');
-  const actionsDir = ownedActionsDirectory(projectRoot);
+  const actionsDir = ownedActionsDirectory(projectRoot, scope);
   const fileName = `${actionId}.yaml`;
   assertWithinDir(fileName, actionsDir);
   return join(actionsDir, fileName);
@@ -315,13 +340,15 @@ export function assertOwnedActionCorpus(projectRoot: string): void {
   ownedActionsDirectory(projectRoot);
 }
 
-function ownedActionsDirectory(projectRoot: string): string {
+function ownedActionsDirectory(projectRoot: string, scope: CorpusScope = 'main-copy-link'): string {
+  if (scope === 'own-checkout' && canonical(projectRoot) !== projectRoot)
+    throw ownCheckoutRefusal(projectRoot);
   for (const path of [join(projectRoot, '.qaren'), join(projectRoot, '.qaren', 'actions')]) {
     const stat = lstatIfPresent(path);
     if (stat?.isSymbolicLink()) {
       if (basename(path) === 'actions')
-        return mainCopyActionsTarget(canonical(projectRoot) ?? resolve(projectRoot), path);
-      throw corpusSymlinkRefusal(path);
+        return linkedCorpusTarget(canonical(projectRoot) ?? resolve(projectRoot), path, scope);
+      throw scope === 'own-checkout' ? ownCheckoutRefusal(path) : corpusSymlinkRefusal(path);
     }
   }
   return join(projectRoot, '.qaren', 'actions');
@@ -375,11 +402,19 @@ interface OwnedActionPathEntry {
 export function captureOwnedActionPathIdentity(
   projectRoot: string,
   filePath?: string,
+  scope: CorpusScope = 'main-copy-link',
 ): OwnedActionPathEntry[] {
-  const actionsDir = ownedActionsDirectory(projectRoot);
+  const actionsDir = ownedActionsDirectory(projectRoot, scope);
   const linked = lstatSync(join(projectRoot, '.qaren', 'actions')).isSymbolicLink();
+  // An own-checkout directory also keeps its canonical path, so a link swapped in above it is refused too.
+  const pinned = linked || scope === 'own-checkout';
+  const qarenDir = join(projectRoot, '.qaren');
   const paths: Array<{ path: string; kind: OwnedActionPathEntry['kind']; target?: string }> = [
-    { path: join(projectRoot, '.qaren'), kind: 'directory' },
+    {
+      path: qarenDir,
+      kind: 'directory',
+      ...(scope === 'own-checkout' ? { target: qarenDir } : {}),
+    },
     ...(linked
       ? [
           {
@@ -390,7 +425,7 @@ export function captureOwnedActionPathIdentity(
           { path: dirname(actionsDir), kind: 'directory' as const, target: dirname(actionsDir) },
         ]
       : []),
-    { path: actionsDir, kind: 'directory', ...(linked ? { target: actionsDir } : {}) },
+    { path: actionsDir, kind: 'directory', ...(pinned ? { target: actionsDir } : {}) },
   ];
   if (filePath) paths.push({ path: filePath, kind: 'file' });
   return paths.map(({ path, kind, target }) => {
@@ -429,10 +464,14 @@ export function ownedActionPathIdentityMatches(entries: readonly OwnedActionPath
   }
 }
 
-export function captureOwnedActionWriteContext(projectRoot: string, actionId: string) {
-  const filePath = actionPathFor(projectRoot, actionId);
+export function captureOwnedActionWriteContext(
+  projectRoot: string,
+  actionId: string,
+  scope: CorpusScope = 'main-copy-link',
+) {
+  const filePath = actionPathFor(projectRoot, actionId, scope);
   mkdirSync(dirname(filePath), { recursive: true });
-  const identity = captureOwnedActionPathIdentity(projectRoot);
+  const identity = captureOwnedActionPathIdentity(projectRoot, undefined, scope);
   if (
     !identity.some((entry) => entry.kind === 'directory' && entry.path === dirname(filePath)) ||
     !ownedActionPathIdentityMatches(identity)
@@ -459,6 +498,7 @@ export interface ReadableActionLoadDependencies {
   actionId?: string;
   includeRunFlowFiles?: boolean;
   readFiles?: typeof readUnfollowedFiles;
+  scope?: CorpusScope;
 }
 
 function referencedActionPath(parentFile: string, reference: string): string | null {
@@ -506,7 +546,7 @@ export function openReadableActionLoadContext(
   projectRoot: string,
   dependencies: ReadableActionLoadDependencies = {},
 ): ReadableActionLoadContext | null {
-  const corpus = resolveReadableActionCorpus(projectRoot);
+  const corpus = resolveReadableActionCorpus(projectRoot, dependencies.scope);
   if (corpus.status === 'refused') throw new Error(corpus.reason);
   if (corpus.status !== 'owned-directory') return null;
   const snapshot = readableActionsSnapshot(corpus);
@@ -570,11 +610,16 @@ function resolveActionFileNameFromContext(
   return null;
 }
 
-export function resolveActionPath(projectRoot: string, actionId: string): string | null {
+export function resolveActionPath(
+  projectRoot: string,
+  actionId: string,
+  scope?: CorpusScope,
+): string | null {
   assertValidActionId(actionId, 'resolveActionPath');
   const context = openReadableActionLoadContext(projectRoot, {
     actionId,
     includeRunFlowFiles: false,
+    scope,
   });
   if (!context) return null;
   const fileName = resolveActionFileNameFromContext(actionId, context);

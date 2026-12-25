@@ -7215,7 +7215,7 @@ Both commands mask values from the invocation's `QAREN_INPUT_` namespace in stdo
 including values not required by a plan. With nothing to list, the plain output is one line saying so; `--json` prints `[]`.
 
 Saved-block reads, replay, writes, CLI inspection and PR block preservation normally
-use a real `.qaren/actions` directory. A linked Git
+use a real `.qaren/actions` directory. Except in the worktree `qaren pr` makes, a linked Git
 worktree may instead link that directory directly to an existing real
 `.qaren/actions` directory in this repository's main copy, at the same
 app-relative path. Git must prove that both copies share the same repository;
@@ -7241,6 +7241,21 @@ Use the same app-relative path in both copies (omit `app/` for a root app).
 QaReN does not create this link automatically; a real local actions directory
 keeps blocks local. Separate clones cannot use the link: commit the blocks to
 share them between clones.
+
+In its own worktree, `qaren pr` follows no such link: it replays and saves blocks only in
+a real `.qaren/actions` directory there. It never replays a block of the checkout it was
+started from, and saves none there. With a login block configured, it reads that checkout's
+login block only to compare the inputs it declares, as [Runtime inputs](#runtime-inputs)
+says. It refuses a pull request that commits `.qaren/actions`, or a folder above it, as a
+link, before the build:
+
+- with a login block configured, every such link, with `CORE_REFUSED`;
+- otherwise a link that leads out of the worktree or to nothing, with
+  `CANDIDATE_PATH_INVALID`.
+
+When `.qaren` or `.qaren/actions` is a link that is not refused, or becomes a link during
+the run, the run replays nothing and saves nothing from then on, and lists its new blocks
+in `blocks_not_saved`.
 
 PR runs copy saved blocks to the run's `blocks/` directory with their original
 extension and bytes. See [Test a pull request](#test-a-pull-request) for branch
@@ -8110,13 +8125,13 @@ that corpus holds untracked, modified or ignored blocks and passes once they are
 `qaren pr` reads login from the PR head's committed corpus, in the folder of the
 app whose config is selected, also when `--config` names an app below the folder
 the run started in. The run saves its blocks in that same folder of its worktree,
-and `qaren publish` uses that folder when it commits blocks. A PR that turns the
-app's folder into a link is refused: with `CORE_REFUSED` when a login block is
-configured, otherwise with `CANDIDATE_PATH_INVALID` if the link leads out of the
-worktree. Local hints do not publish configuration or blocks. A block the PR run
-saves stays only in that run's evidence. For a configured login block saved
-there, the CLI prints `LOGIN_BLOCK_RUN_ONLY` even if the marker matches or the
-block has no first selector. The sign-out and no-input warnings still take
+and `qaren publish` uses that folder when it commits blocks. [Saved blocks](#saved-blocks)
+says which links a PR may not commit there. Local hints do not
+publish configuration or blocks. A block the PR run saves stays only in that run's
+evidence, its `blocks/` directory, until `qaren publish` commits it; the run never
+saves one in the checkout it was started from. For a configured login block saved
+only in that evidence, the CLI prints `LOGIN_BLOCK_RUN_ONLY` even if the marker
+matches or the block has no first selector. The sign-out and no-input warnings still take
 precedence. Without a configured login block, the same run-only hint replaces
 the suggestion for a newly saved sign-in candidate unless it triggers the
 sign-out warning. The run-only hint includes no `loginBlock` or `loginMarker`

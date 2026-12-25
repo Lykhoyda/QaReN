@@ -211,14 +211,13 @@ impl LoginCandidate {
 }
 
 pub fn login_hint(
-    runner: &mut dyn Runner,
-    app_root: &Path,
+    actions: &Path,
     slug: &str,
     platform: &str,
     config: &crate::config::CheckConfig,
     kept: bool,
 ) -> Option<crate::receipt::Hint> {
-    let text = show_for(runner, app_root, slug, platform, &config.app_id)?;
+    let text = show_for(actions, slug, platform, &config.app_id)?;
     let slug_quoted = serde_json::to_string(slug).ok()?;
     let run_only_hint = |description| crate::receipt::Hint {
         code: "LOGIN_BLOCK_RUN_ONLY".into(),
@@ -243,14 +242,8 @@ pub fn login_hint(
     }
 }
 
-pub fn show_for(
-    runner: &mut dyn Runner,
-    app_root: &Path,
-    slug: &str,
-    platform: &str,
-    app_id: &str,
-) -> Option<String> {
-    let text = show(runner, app_root, slug).ok()?;
+pub fn show_for(actions: &Path, slug: &str, platform: &str, app_id: &str) -> Option<String> {
+    let text = show_in(actions, slug).ok()?;
     let fields = header(&text, slug)?;
     if fields.get("platform").map(String::as_str) != Some(platform)
         || fields.get("appId").map(String::as_str) != Some(app_id)
@@ -446,6 +439,20 @@ pub(crate) fn actions_dir(runner: &mut dyn Runner, app_root: &Path) -> Result<Pa
     Ok(dir)
 }
 
+// The blocks of a pull request run stay in its own worktree. That is a linked worktree too, so actions_dir, which also
+// takes the main-copy link, is not for it.
+pub(crate) fn own_actions_dir(app_root: &Path) -> Result<PathBuf, String> {
+    let dir = app_root.join(".qaren/actions");
+    match dir.canonicalize() {
+        Ok(found) if found == dir => Ok(dir),
+        Ok(_) => Err(format!(
+            "refusing the linked action corpus at {}",
+            dir.display()
+        )),
+        Err(e) => Err(format!("cannot read {}: {e}", dir.display())),
+    }
+}
+
 // Opens without following a symlink at the file and checks the opened descriptor is a regular file.
 fn read_action(path: &Path) -> Result<String, String> {
     let mut file = std::fs::OpenOptions::new()
@@ -521,6 +528,10 @@ pub fn list(runner: &mut dyn Runner, app_root: &Path) -> Result<Vec<ActionEntry>
 }
 
 pub fn show(runner: &mut dyn Runner, app_root: &Path, slug: &str) -> Result<String, String> {
+    show_in(&actions_dir(runner, app_root)?, slug)
+}
+
+fn show_in(actions: &Path, slug: &str) -> Result<String, String> {
     let valid = !slug.is_empty()
         && slug.len() <= 128
         && !slug.starts_with('.')
@@ -531,8 +542,8 @@ pub fn show(runner: &mut dyn Runner, app_root: &Path, slug: &str) -> Result<Stri
     if !valid {
         return Err(format!("{slug:?} is not an action slug"));
     }
-    let path = action_path(&actions_dir(runner, app_root)?, slug)?
-        .ok_or_else(|| format!("no saved action named {slug}"))?;
+    let path =
+        action_path(actions, slug)?.ok_or_else(|| format!("no saved action named {slug}"))?;
     let text = read_action(&path)?;
     if header(&text, slug).is_none() {
         return Err(format!("no valid action header for {slug}"));
@@ -735,15 +746,7 @@ mod tests {
         ]
         .map(|commands| {
             std::fs::write(corpus.join("sign-in.yaml"), block(commands)).unwrap();
-            login_hint(
-                &mut crate::exec::MockRunner::new(),
-                &root,
-                "sign-in",
-                "ios",
-                &config,
-                false,
-            )
-            .unwrap()
+            login_hint(&corpus, "sign-in", "ios", &config, false).unwrap()
         });
         assert_eq!(
             hints.each_ref().map(|hint| hint.code.as_str()),

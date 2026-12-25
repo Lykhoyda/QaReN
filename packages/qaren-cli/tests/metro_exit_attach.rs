@@ -26,6 +26,7 @@ fn request() -> CoreRequest {
         platform: "ios".to_string(),
         app_id: "com.rndevagent.testapp".to_string(),
         app_root: PathBuf::from("/tmp/app"),
+        own_blocks_only: false,
         run_dir: PathBuf::from("/tmp/qaren-runs/check"),
         lease: format!("{RUN}:abcdef0123456789abcdef0123456789"),
         login_block: None,
