@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import {
+  resetActiveSessionInMemoryForTest,
+  setActiveSessionInMemoryForTest,
+} from '../../../dist/agent-device-wrapper.js';
 import { clearRefMap, refCenter } from '../../../dist/fast-runner-ref-map.js';
+import { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
 import {
   _setFetchForTest,
   _setRunnerStateForTest,
@@ -358,7 +363,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability, clickab
 });
 
 // The words of an Android list decide whether a view lies over it, and only the runner sees the picture they come from.
-test('runAndroid asks for the paint of the words only when told to and keeps each answer', async (t) => {
+test('an Android device snapshot asks the runner for the paint of the words only when told to and keeps each answer', async (t) => {
   clearRefMap();
   _setAndroidRunnerStateForTest({
     hostPort: 22089,
@@ -368,7 +373,15 @@ test('runAndroid asks for the paint of the words only when told to and keeps eac
     bundleId: 'com.test',
     startedAt: 'now',
   });
+  setActiveSessionInMemoryForTest({
+    name: 'word-paint',
+    platform: 'android',
+    deviceId: 'test-emulator',
+    appId: 'com.test',
+    openedAt: 'now',
+  });
   t.after(() => {
+    resetActiveSessionInMemoryForTest();
     _setAndroidFetchForTest(globalThis.fetch);
     _setAndroidRunnerStateForTest(null);
     clearRefMap();
@@ -418,16 +431,12 @@ test('runAndroid asks for the paint of the words only when told to and keeps eac
       },
     });
   });
+  const snapshot = createDeviceSnapshotHandler();
   const read = async (textPaint?: boolean) =>
-    parseEnvelope(
-      await runAndroid({
-        command: 'snapshot',
-        deviceId: 'test-emulator',
-        bundleId: 'com.test',
-        qaReadOnly: true,
-        textPaint,
-      }),
-    ).data as { nodes: { textPainted?: boolean }[]; paintMissed?: string };
+    parseEnvelope(await snapshot({ action: 'snapshot', qaReadOnly: true, textPaint })).data as {
+      nodes: { textPainted?: boolean }[];
+      paintMissed?: string;
+    };
   const { nodes, paintMissed: reason } = await read(true);
   assert.deepEqual(
     nodes.map((node) => node.textPainted),
