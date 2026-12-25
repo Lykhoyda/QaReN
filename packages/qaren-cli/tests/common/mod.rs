@@ -324,6 +324,7 @@ pub fn base_record(
         schema: RUN_SCHEMA.to_string(),
         run_id: run_id.to_string(),
         created_at: "2026-08-12T16:00:00Z".to_string(),
+        machine: None,
         scenario,
         scenario_path: repo_root.join("scenario.yaml"),
         scenario_sha256: "0".repeat(64),

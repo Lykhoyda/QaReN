@@ -55,6 +55,7 @@ fn render(
         None,
         &PrRun {
             tested_sha: &"a1b2c3d".repeat(6)[..40],
+            tested_on: None,
             tested_older_commit: older,
             video,
             video_continuity: &[],
@@ -167,6 +168,7 @@ fn the_verdict_is_structured() {
         None,
         &PrRun {
             tested_sha: &"a".repeat(40),
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::TooLarge,
             video_continuity: &[],
@@ -335,6 +337,7 @@ fn a_suspected_video_stall_is_noted_only_beside_an_available_eligible_video() {
     ] {
         let pr = PrRun {
             tested_sha: "a1b2c3d",
+            tested_on: None,
             tested_older_commit: false,
             video: &video,
             video_continuity: &stalls,
@@ -385,6 +388,7 @@ fn the_comment_says_a_single_video_frame_can_be_half_drawn_only_beside_an_attach
     ] {
         let pr = PrRun {
             tested_sha: "a1b2c3d",
+            tested_on: None,
             tested_older_commit: false,
             video: &video,
             video_continuity: &[],
@@ -449,6 +453,7 @@ fn comment(ledger: &Ledger, refusal: Option<&Failure>) -> String {
         refusal,
         &PrRun {
             tested_sha: &"a1b2c3d".repeat(6)[..40],
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::Available,
             video_continuity: &[],
@@ -743,6 +748,7 @@ fn the_comment_names_the_plan_and_cleans_its_title() {
             None,
             &PrRun {
                 tested_sha: "a1b2c3d",
+                tested_on: None,
                 tested_older_commit: false,
                 video: &VideoStatus::Available,
                 video_continuity: &[],
@@ -800,6 +806,7 @@ fn the_pull_request_says_when_the_text_reader_did_not_check_every_text() {
         };
         let pr = PrRun {
             tested_sha: "a1b2c3d",
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::Available,
             video_continuity: &[],

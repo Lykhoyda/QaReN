@@ -108,6 +108,9 @@ pub struct Receipt {
     pub result: ReceiptResult,
     pub phase: String,
     pub emitted_at: String,
+    // The owner's name for the machine that ran the check, from QAREN_MACHINE_NAME.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<crate::host_capacity::RunSamples>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -197,6 +200,7 @@ impl Receipt {
             result,
             phase: phase.to_string(),
             emitted_at,
+            machine: None,
             host: None,
             device_helpers: Vec::new(),
             scenario: None,

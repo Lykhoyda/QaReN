@@ -1278,6 +1278,8 @@ pub(crate) fn write_host(
 
 pub struct PrRun<'a> {
     pub tested_sha: &'a str,
+    // From tested_on::words, which admits only strict forms: the comment shows it without redaction.
+    pub tested_on: Option<&'a str>,
     pub tested_older_commit: bool,
     pub video: &'a VideoStatus,
     pub video_continuity: &'a [crate::record::VideoStall],
@@ -1657,16 +1659,16 @@ pub fn render_pr_comment(
     out.push_str(&opt_in_note(&summary));
     out.push_str(&press_guard_note(&summary));
     out.push_str("\n\n");
-    out.push_str(&format!(
-        "Tested: commit `{}` on {}",
-        prose(&short),
-        prose(input.platform)
-    ));
-    if pr.tested_older_commit {
-        out.push_str(
-            " — this tested an older commit; the pull request moved on while the run was going",
-        );
-    }
+    let tested = |on: &str| {
+        let older = if pr.tested_older_commit {
+            " — this tested an older commit; the pull request moved on while the run was going"
+        } else {
+            ""
+        };
+        format!("Tested: commit `{}` on {on}{older}", prose(&short))
+    };
+    let tested_line = out.matches('\n').count();
+    out.push_str(&tested(&prose(input.platform)));
     out.push_str("\n\n");
     if let Some(notice) = app_restarted_notice(input.ledger) {
         out.push_str(&format!("{notice}\n\n"));
@@ -1726,7 +1728,17 @@ pub fn render_pr_comment(
         ));
     }
     out.push_str("\n\n</details>\n");
-    redact_machine(&public(&redact_machine(&out, machine)), machine)
+    let safe = redact_machine(&public(&redact_machine(&out, machine)), machine);
+    // The device words go in last: redaction masks the simulator's name, which is often its model. Text that
+    // redaction withheld whole has other lines, and stays withheld.
+    let Some(line) = pr.tested_on.map(tested) else {
+        return safe;
+    };
+    let mut lines: Vec<&str> = safe.split('\n').collect();
+    if lines.len() == out.split('\n').count() && lines[tested_line].starts_with("Tested: ") {
+        lines[tested_line] = &line;
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -1839,6 +1851,7 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &VideoStatus::Available,
                     video_continuity: &[],
@@ -1889,6 +1902,7 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &video,
                     video_continuity: &[],
@@ -2187,6 +2201,7 @@ mod tests {
         );
         let pr = PrRun {
             tested_sha: "abcdef1234567",
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::Available,
             video_continuity: &[],
@@ -2279,6 +2294,7 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &VideoStatus::Available,
                     video_continuity: &[],
@@ -2750,6 +2766,7 @@ mod tests {
             None,
             &PrRun {
                 tested_sha: "abcdef1234567",
+                tested_on: None,
                 tested_older_commit: false,
                 video: &VideoStatus::Available,
                 video_continuity: &[],
@@ -3273,6 +3290,7 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video,
                     video_continuity: &[],
@@ -3483,6 +3501,7 @@ mod tests {
             None,
             &PrRun {
                 tested_sha: "abcdef1234567",
+                tested_on: None,
                 tested_older_commit: false,
                 video: &VideoStatus::Available,
                 video_continuity: &[],

@@ -90,6 +90,7 @@ fn every_report_verdict_discloses_development_overlay_warnings() {
     };
     let pr = PrRun {
         tested_sha: "abcdef1234567",
+        tested_on: None,
         tested_older_commit: false,
         video: &VideoStatus::Available,
         video_continuity: &[],

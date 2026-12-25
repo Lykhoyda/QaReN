@@ -67,6 +67,7 @@ pub enum FailureCode {
     AppResetFailed,
     PlanUnparseable,
     FixtureEnvOutsideTestApp,
+    MachineNameInvalid,
     PlanInputMissing,
     NodeUnsupported,
     DiskBudgetExceeded,
@@ -221,6 +222,7 @@ impl FailureCode {
                 | FailureCode::AppPresenceUnknown
                 | FailureCode::PlanInputMissing
                 | FailureCode::FixtureEnvOutsideTestApp
+                | FailureCode::MachineNameInvalid
                 | FailureCode::PlanUnparseable
                 | FailureCode::NodeUnsupported
                 | FailureCode::DiskBudgetExceeded

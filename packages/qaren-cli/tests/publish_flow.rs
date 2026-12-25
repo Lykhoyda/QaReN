@@ -132,6 +132,8 @@ fn run_dir(cross_repository: bool) -> (common::TempRepo, PathBuf, PathBuf) {
         platform: "ios".into(),
         app_id: "com.rndevagent.testapp".into(),
         device: "qaren-check".into(),
+        tested_device: Default::default(),
+        machine: None,
         plan_sha256: "e".repeat(64),
         plan_title: None,
         video: VideoStatus::Available,
@@ -4220,5 +4222,111 @@ fn a_rerun_beside_a_killed_publishers_upload_posts_the_report_once() {
             "the second publish read the comments before the upload ended: {order}"
         );
         assert_eq!(count("posted"), 1);
+    }
+}
+
+const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
+const IOS: &str = "com.apple.CoreSimulator.SimRuntime.iOS-27-1";
+
+// Publishes a run whose pr.json was changed as given and returns the comment it posted.
+fn posted_with(change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let (_repo, runs, dir) = run_dir(false);
+    edit_pr(&dir, |pr| {
+        pr["blocks"] = serde_json::json!([]);
+        change(pr);
+    });
+    let mut runner = Git(MockRunner::new());
+    script_comment_and_label(&mut runner.0);
+    let receipt = publish(&mut runner, &runs, RUN, &machine());
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Published,
+        "{:?}",
+        receipt.failure
+    );
+    let body = std::fs::read_to_string(dir.join("comment.md")).unwrap();
+    report_content(&body, "").to_string()
+}
+
+fn tested_line(body: &str) -> &str {
+    let mut lines = body.lines().filter(|line| line.starts_with("Tested: "));
+    let line = lines.next().unwrap();
+    assert_eq!(lines.next(), None, "{body}");
+    line
+}
+
+// Intent: the report says which device and which of the owner's machines ran the check, leaves out what
+// is not known, and still publishes older records.
+#[test]
+fn the_comment_names_the_device_and_the_machine_that_ran_the_check() {
+    for (platform, device, name, expected) in [
+        (
+            "ios",
+            serde_json::json!({"deviceType": IPHONE, "runtime": IOS}),
+            Some("mac-1"),
+            "on iOS, iPhone 17 Pro, iOS 27.1, by mac-1",
+        ),
+        (
+            "ios",
+            serde_json::json!({"deviceType": IPHONE, "runtime": IOS}),
+            None,
+            "on iOS, iPhone 17 Pro, iOS 27.1",
+        ),
+        (
+            "ios",
+            serde_json::json!({"deviceType": IPHONE, "runtime": "unknown"}),
+            Some("mac-1"),
+            "on iOS, iPhone 17 Pro, by mac-1",
+        ),
+        (
+            "android",
+            serde_json::json!({"apiLevel": 35, "emulator": true}),
+            Some("linux-1"),
+            "on Android, API 35 emulator, by linux-1",
+        ),
+    ] {
+        let body = posted_with(|pr| {
+            pr["platform"] = platform.into();
+            pr["testedDevice"] = device;
+            if let Some(name) = name {
+                pr["machine"] = name.into();
+            }
+        });
+        assert_eq!(
+            tested_line(&body),
+            format!("Tested: commit `c0ffee0` {expected}")
+        );
+    }
+
+    let older = posted_with(|pr| {
+        let record = pr.as_object_mut().unwrap();
+        record.remove("testedDevice");
+        record.remove("machine");
+        record.insert("testedOlderCommit".into(), true.into());
+    });
+    assert_eq!(
+        tested_line(&older),
+        "Tested: commit `c0ffee0` on iOS — this tested an older commit; the pull request moved on while the run was going"
+    );
+}
+
+// Intent: host names and simulator names stay out of the comment, and masking a simulator's name does
+// not take the model with it.
+#[test]
+fn a_simulator_name_stays_private_while_its_model_is_shown() {
+    for simulator in ["iPhone 17 Pro", "qa-mac iPhone 17 Pro"] {
+        let body = posted_with(|pr| {
+            pr["device"] = simulator.into();
+            pr["identityValues"] = serde_json::json!([simulator]);
+            pr["planTitle"] = format!("Tasks on {simulator}").into();
+            pr["testedDevice"] = serde_json::json!({"deviceType": IPHONE, "runtime": IOS});
+            pr["machine"] = "mac-1".into();
+        });
+        assert_eq!(
+            tested_line(&body),
+            "Tested: commit `c0ffee0` on iOS, iPhone 17 Pro, iOS 27.1, by mac-1"
+        );
+        assert_eq!(body.matches("iPhone 17 Pro").count(), 1, "{body}");
+        assert!(!body.contains("qa-mac"), "{body}");
     }
 }

@@ -9408,7 +9408,7 @@ and recorder retirement. Cleanup recovers the raw media; it does not encode a
 video or upgrade the original publication verdict.
 
 `qaren publish` posts one comment: the structured PASS/FAIL/REFUSED verdict and refusal code, the
-tested commit, an eligible available video, the plan's title and its walked lines
+tested commit with [what it was tested on](#name-the-machine-in-the-report), an eligible available video, the plan's title and its walked lines
 with ✓/✗, an available failing screenshot and collapsed run details. The failing-step
 detail uses a fixed summary or an omission notice. Plan lines come only
 from the walk's own rows, never from the raw plan file, so typed values stay out.
@@ -9423,6 +9423,25 @@ ignores ASCII case and rejects matches next to ASCII letters, digits or hyphens;
 a recorded port number also masks the same number elsewhere in the text. It then
 removes the `needs-qa` label only if the current head is the tested head; otherwise
 `publication.json` and the receipt record `retained-head-changed`.
+
+### Name the machine in the report
+
+The comment's tested line says what the run read about its device, for example
+``Tested: commit `abc1234` on iOS, iPhone 17 Pro, iOS 27.1`` or
+``Tested: commit `abc1234` on Android, API 35 emulator``. The model comes from the simulator's
+device type, not from its name. A physical iPhone's model and iOS version are not named. A fact
+the run could not read, or that does not have its usual form, is left out.
+
+When several machines run your checks, set `QAREN_MACHINE_NAME` to a name you choose for each,
+such as `mac-1`. The line then ends with `by mac-1`; the local report, the receipt, `run.json`
+and `pr.json` carry the name as `machine`. The name has 1 to 32 lowercase letters, digits or
+hyphens and starts with a letter or digit. `qaren check` and `qaren pr` refuse any other value,
+and this computer's own host name (with or without its domain) or user name, with
+`MACHINE_NAME_INVALID` (exit 4) before a device or GitHub is touched. Unset or empty, no machine
+is named. The name is public in the comment, so choose one that says nothing private.
+Reports of runs from an earlier version still publish, with the platform alone.
+
+### Proof in the pull request description
 
 With `proofInDescription: true` in the app config when `qaren pr` runs (the choice is
 persisted in `pr.json`; publish never re-reads the config), `qaren publish` also writes one

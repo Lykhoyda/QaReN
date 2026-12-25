@@ -451,6 +451,7 @@ fn cleanup_with_authority(
                 timefmt::iso8601_utc(runner.now_epoch_ms()),
             );
             receipt.scenario = Some(super::scenario_identity(&record));
+            receipt.machine = record.machine.clone();
             receipt.candidate = Some(record.candidate.clone());
             receipt.device = Some(super::device_identity(&record));
             let next_action = match record.resources.borrowed_android() {
@@ -1133,6 +1134,7 @@ fn finish_cleanup(
 
     let mut receipt = Receipt::new("cleanup", run_id, result, record.phase.as_str(), at);
     receipt.scenario = Some(super::scenario_identity(&record));
+    receipt.machine = record.machine.clone();
     receipt.candidate = Some(record.candidate.clone());
     receipt.device = Some(super::device_identity(&record));
     receipt.build = record.build.clone();

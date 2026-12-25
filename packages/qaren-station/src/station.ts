@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync } from 'node:fs';
+import { hostname, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { StationFacts } from './board/facts.ts';
 import { BoardServer } from './board/server.ts';
@@ -191,7 +192,16 @@ export class Station {
 
   // Why no run can start now, or null. Cheapest first.
   async preflight(): Promise<string | null> {
-    const { app, qarenConfig, qarenHome, minimumFreeGiB } = this.#config;
+    const { app, qarenConfig, qarenHome, minimumFreeGiB, machine } = this.#config;
+    const host = hostname();
+    // Asked before every job, because a computer's name can change while the station runs.
+    if (
+      [host, host.split('.')[0], userInfo().username].some(
+        (own) => own?.toLowerCase() === machine,
+      )
+    ) {
+      return "machine in the station config must not be this computer's host name or user name";
+    }
     const settings = textOf(qarenConfig);
     if (settings === null) return 'the app config cannot be read';
     // Without it `qaren publish` could push saved blocks to a pull request's branch.
