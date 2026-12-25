@@ -335,7 +335,8 @@ interface TypedField {
   ids: string[];
   place?: number;
   label?: string;
-  // None once the field no longer showed what was typed: it then explains nothing, but still counts as typed into.
+  // Newest first. None once the field no longer showed what was typed: it then explains nothing, but still counts as
+  // typed into.
   values: string[];
   // It has read back a whole typed value, so a shorter reading is no longer typing cut short.
   whole: boolean;
@@ -355,16 +356,26 @@ const namesAnother = (field: TypedField, label: string | undefined): boolean =>
   !!label && !!field.label && label !== field.label;
 
 // Whether the input at the place of a typed field without a testID still holds what this run typed there. Once it was
-// seen empty again, under another name or with any other text, the next bullets in it may be the app's.
+// seen empty again, under another name or with any other text, the next bullets in it may be the app's. The first screen
+// after a typing settles which typed value is left in it: the one it shows whole, which is an earlier one when the app
+// refused the new text, or else the newest.
 function stillTyped(field: TypedField, element: Element | undefined): boolean {
-  if (!element) return false;
-  const shown =
-    !element.secure &&
-    fieldTexts(element).some((text) => field.values.some((value) => value.trim() === text.trim()));
-  if (shown) return (field.whole = true);
-  if (!element.secure || namesAnother(field, authoredLabel(element))) return false;
+  if (!element || (element.secure && namesAnother(field, authoredLabel(element)))) return false;
   const reading = secureBullets(element);
-  return reading === undefined ? !field.whole : explains(field, reading);
+  const read = field.values.find((value) =>
+    element.secure
+      ? reading !== undefined && masks(reading, value)
+      : fieldTexts(element).some((text) => text.trim() === value.trim()),
+  );
+  const halfway =
+    element.secure &&
+    !field.whole &&
+    field.values.length > 0 &&
+    (reading === undefined || masks(reading, field.values[0], true));
+  if (read === undefined && !halfway) return false;
+  field.values = [read ?? field.values[0]];
+  field.whole ||= read !== undefined;
+  return true;
 }
 
 // An input label equal to its own or a private value is that value, at any length.
@@ -1190,7 +1201,7 @@ export class ObservedPrivacy {
     else {
       known.ids.push(...ids);
       known.place = place;
-      known.values.push(value);
+      known.values.unshift(value);
       known.whole = false;
     }
   }
