@@ -128,7 +128,7 @@ import {
 import type { ToolResult } from '../utils.js';
 import type { QaDispatchContext } from '../domain/qa-dispatch.js';
 import { resolveKeyboardGuard } from '../runners/keyboard-guard.js';
-import { attachRestartOf, cleanAdmissionFacts, type AttachRestart } from './admission-facts.js';
+import { cleanAdmissionFacts, type AttachRestart } from './admission-facts.js';
 import { createIosAppWatch } from './ios-app-watch.js';
 import { bundleHold, registersItsBundle } from './ios-bundle-hold.js';
 import { HandlerError, adapt, describeError, fillEvidence, unwrap } from './adapt.js';
@@ -363,12 +363,14 @@ interface Session {
   // Epoch ms once the bundle is proven and dev overlays are cleared. The published clip starts no earlier; it shows an
   // earlier frame only when the recording ended before the clip starts and the CLI holds its last frame.
   admittedAtMs: number;
-  attachRestart?: AttachRestart;
 }
 
 type Handler<A> = (args: A) => Promise<ToolResult>;
 
 const stop = createStop();
+
+// Kept outside the session, because a walk that is refused or cancelled while it opens never gets one.
+let attachRestart: AttachRestart | undefined;
 
 const QAREN_RUNNER_APP_IDS: readonly string[] = [
   ...LEGACY_BUNDLE_IDS,
@@ -993,7 +995,6 @@ export async function openSession(
   const bundleRequests =
     target.metroBundleRequests && launchBundleRequests(target.metroBundleRequests);
   const walkDeadline = performance.now() + remainingMs();
-  let attachRestart: AttachRestart | undefined;
   const hold =
     platform === 'ios' &&
     !installed &&
@@ -1842,7 +1843,6 @@ export async function openSession(
     deps,
     close,
     admittedAtMs,
-    ...(attachRestart ? { attachRestart } : {}),
     ...(requestFaults ? { requestFaults } : {}),
   };
 }
@@ -1963,7 +1963,6 @@ export async function mainRequest(
   let written: 0 | 1 | 4 | undefined;
   let pressReadback: PressEvidence | undefined;
   let requestFaults: RequestFaultSession | undefined;
-  let attachRestart: AttachRestart | undefined;
   // Ends shaping while the debugger connection still stands: before close() and before the result line.
   const settleRequestFaults = (): Promise<RequestFaultSummary | undefined> =>
     withCancellation(undefined, () => requestFaults?.settle() ?? Promise.resolve(undefined)).catch(
@@ -2018,6 +2017,7 @@ export async function mainRequest(
               ? { pressEvidence: pressReadback }
               : {}),
             jev: payload.jev,
+            ...(attachRestart ? { attachRestart } : {}),
             ...(playProtect ? { playProtect } : {}),
             ...(faults ? { requestFaults: faults } : {}),
           }
@@ -2153,10 +2153,8 @@ export async function mainRequest(
         apiKey,
       ),
     );
-    attachRestart = opened.attachRestart;
   } catch (error) {
     const { code, message } = describeError(error);
-    attachRestart = error instanceof HandlerError ? attachRestartOf(error.meta) : undefined;
     if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
       const front = await failureFront();
       const hold = error.meta.androidFrontHold;

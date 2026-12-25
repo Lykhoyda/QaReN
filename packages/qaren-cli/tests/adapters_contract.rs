@@ -1568,7 +1568,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
     )
     .unwrap();
     assert_eq!(
-        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..),
+        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since),
         None
     );
     std::fs::write(&path, report("2026-10-28 00:23:01.1234 +0100", "EXC_CRASH")).unwrap();
@@ -1579,7 +1579,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
         .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
         .unwrap();
     assert_eq!(
-        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..)
+        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since)
             .unwrap()
             .exception
             .as_deref(),
@@ -1597,7 +1597,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
         .unwrap();
-    let facts = ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..).unwrap();
+    let facts = ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since).unwrap();
     assert_eq!(facts.exception.as_deref(), Some("EXC_NEWEST"));
     assert_eq!(
         facts.occurred_at_ms,
@@ -1611,7 +1611,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
     ] {
         std::fs::write(&path, report(invalid, "EXC_CRASH")).unwrap();
         assert_eq!(
-            ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..),
+            ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since),
             None
         );
     }
@@ -1622,6 +1622,7 @@ fn crash_report_yields_only_tokens_for_this_app_on_this_simulator() {
     let udid = "AAAABBBB-1111-2222-3333-444455556666";
     let report = |bundle: &str, device: &str, exception: &str, reason: &str| {
         let body = serde_json::json!({
+            "pid": 4711,
             "procPath": format!("/Users/someone/Library/Developer/CoreSimulator/Devices/{device}/data/App.app/App"),
             "exception": {"type": exception},
             "termination": {"namespace": "DYLD", "indicator": "Library missing", "reasons": [reason]},
@@ -1635,6 +1636,7 @@ fn crash_report_yields_only_tokens_for_this_app_on_this_simulator() {
         ios::parse_crash_report(&report(app, udid, "EXC_CRASH", dylib), app, udid),
         Some(ios::CrashFacts {
             occurred_at_ms: None,
+            pid: Some(4711),
             exception: Some("EXC_CRASH".into()),
             termination: Some("DYLD Library missing".into()),
             missing_library: Some("libMissing.dylib".into()),

@@ -6,6 +6,8 @@ const READ_RETRY_MS = 2_000;
 export interface AppEnd {
   // Epoch milliseconds of the first look that missed the process.
   endedAtMs: number;
+  // The process that ended, when it was read before its end: it tells two ends' crash reports apart.
+  pid?: number;
 }
 
 export class AppEndedError extends Error {
@@ -66,7 +68,10 @@ export function createIosAppWatch(source: AppWatchSource): AppWatch {
   const alive = source.alive ?? processAlive;
 
   const end = (life: Life): void => {
-    life.ended = new AppEndedError({ endedAtMs: life.missedAtMs ?? Date.now() });
+    life.ended = new AppEndedError({
+      endedAtMs: life.missedAtMs ?? Date.now(),
+      ...(life.pid === undefined ? {} : { pid: life.pid }),
+    });
     source.onEnd?.(life.ended.end);
     life.gone.abort(life.ended);
     life.loop.abort();

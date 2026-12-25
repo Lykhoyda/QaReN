@@ -34,7 +34,7 @@ import {
 import { REACT_READY_POLL_MS } from '../cdp/setup.js';
 import { CDPRequestTimeoutError } from '../cdp/transport.js';
 import { REACT_READY_PROBE_JS } from '../injected-helpers.js';
-import { ATTACH_RESTARTS, type AttachRestart } from './admission-facts.js';
+import type { AttachRestart } from './admission-facts.js';
 import { HandlerError, describeError } from './adapt.js';
 import { AppEndedError, type AppEnd, type AppWatch } from './ios-app-watch.js';
 import type { ProveOutcome } from './prove.js';
@@ -158,7 +158,6 @@ export type AdmissionRefusalFacts = {
   inference?: PlatformInferenceSummary;
   warmMs?: number;
   warmAttempts?: number;
-  attachRestart?: AttachRestart;
 };
 
 // Classified by type only; an error's message or name never reaches the record.
@@ -265,9 +264,6 @@ export function formatAdmissionRefusal(
         .filter((key) => facts[key] !== undefined)
         .map((key) => [key, count(facts[key])]),
     ),
-    ...(isObject(facts.attachRestart)
-      ? { attachRestart: member(facts.attachRestart.by, ATTACH_RESTARTS) }
-      : {}),
     ...(facts.warmMs === undefined ? {} : { warmMs: count(facts.warmMs) }),
     ...(facts.warmAttempts === undefined ? {} : { warmAttempts: count(facts.warmAttempts) }),
   };
@@ -316,13 +312,7 @@ export function admissionMetric(
   attachStage: 'wait_targets' | 'connect_exact' | undefined,
   at: number,
 ): TimingEvent {
-  const {
-    inference: _inference,
-    warmMs: _warmMs,
-    warmAttempts: _warmAttempts,
-    attachRestart: _attachRestart,
-    ...rest
-  } = facts;
+  const { inference: _inference, warmMs: _warmMs, warmAttempts: _warmAttempts, ...rest } = facts;
   return {
     stage: 'admission',
     edge: 'point',
@@ -976,7 +966,12 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
   const endedBefore = (probedAtMs: number): AppEndedError | undefined =>
     watch &&
     (watch.ended ??
-      (liveness === 'dead' ? new AppEndedError({ endedAtMs: probedAtMs }) : undefined));
+      (liveness === 'dead'
+        ? new AppEndedError({
+            endedAtMs: probedAtMs,
+            ...(watch.pid === undefined ? {} : { pid: watch.pid }),
+          })
+        : undefined));
   const timedRelaunch = async (
     relaunch: NonNullable<AdmissionSteps['relaunch']>,
     launchDeadline: number,
@@ -1678,7 +1673,6 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
           ? { inference: cause.inference }
           : {}),
         ...(warm ? { warmMs: warm.ms, warmAttempts: warm.attempts } : {}),
-        ...(attachRestart ? { attachRestart } : {}),
       };
       observe('refused', refusal);
     } catch {

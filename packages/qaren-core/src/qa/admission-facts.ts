@@ -4,21 +4,10 @@ import type { AppEnd } from './ios-app-watch.js';
 
 // The one restart after the app's process ended, recorded only once the app runs again. `session-open`: opening the
 // session started it; `outside`: something other than QaReN did.
-export const ATTACH_RESTARTS = ['relaunch', 'session-open', 'outside'] as const;
-export type AttachRestart = AppEnd & { by: (typeof ATTACH_RESTARTS)[number] };
+export type AttachRestart = AppEnd & { by: 'relaunch' | 'session-open' | 'outside' };
 
-export type AdmissionFacts = Omit<
-  AdmissionRefusalFacts,
-  'inference' | 'warmMs' | 'warmAttempts' | 'attachRestart'
->;
+export type AdmissionFacts = Omit<AdmissionRefusalFacts, 'inference' | 'warmMs' | 'warmAttempts'>;
 
-// The refusal's own field beside its admission facts, read from an error's untyped metadata.
-export function attachRestartOf(meta: unknown): AttachRestart | undefined {
-  const restart = (meta as { attachRestart?: Partial<AttachRestart> } | undefined)?.attachRestart;
-  if (!restart || !Number.isSafeInteger(restart.endedAtMs)) return undefined;
-  const by = ATTACH_RESTARTS.find((word) => word === restart.by);
-  return by && { endedAtMs: restart.endedAtMs!, by };
-}
 const REQUIRED = [
   'attempt',
   'lastStarted',

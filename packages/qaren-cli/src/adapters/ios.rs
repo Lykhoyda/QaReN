@@ -1687,6 +1687,7 @@ pub fn app_pid_in_launchctl(launchctl_output: &str, app_id: &str) -> Option<u32>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrashFacts {
     pub occurred_at_ms: Option<u64>,
+    pub pid: Option<u32>,
     pub exception: Option<String>,
     pub termination: Option<String>,
     pub missing_library: Option<String>,
@@ -1740,6 +1741,10 @@ pub fn parse_crash_report(text: &str, app_id: &str, udid: &str) -> Option<CrashF
         .find_map(missing_library_name);
     Some(CrashFacts {
         occurred_at_ms: text_at("/captureTime").and_then(crash_time_epoch_ms),
+        pid: body
+            .get("pid")
+            .and_then(|pid| pid.as_u64())
+            .and_then(|pid| u32::try_from(pid).ok()),
         exception: text_at("/exception/type").and_then(crash_token),
         termination: (!termination_text.is_empty()).then_some(termination_text),
         missing_library_embedded: missing_library.as_ref().is_some_and(|(_, e)| *e),
@@ -1815,14 +1820,26 @@ impl CrashFacts {
     }
 }
 
-// The newest crash inside the window. Report delivery can lag the crash; only captureTime establishes when it happened.
 pub fn recent_crash_facts(
     reports_dir: &Path,
     app_id: &str,
     udid: &str,
-    window: impl std::ops::RangeBounds<std::time::SystemTime>,
+    since: std::time::SystemTime,
 ) -> Option<CrashFacts> {
-    let mut newest: Option<(std::time::SystemTime, CrashFacts)> = None;
+    newest_crash_facts(reports_dir, app_id, udid, |at_ms, _| {
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(at_ms) >= since
+    })
+}
+
+// The newest crash that `holds` accepts by its epoch milliseconds and its process id. Report delivery can lag the
+// crash; only captureTime establishes when it happened.
+pub fn newest_crash_facts(
+    reports_dir: &Path,
+    app_id: &str,
+    udid: &str,
+    holds: impl Fn(u64, Option<u32>) -> bool,
+) -> Option<CrashFacts> {
+    let mut newest: Option<(u64, CrashFacts)> = None;
     for entry in std::fs::read_dir(reports_dir).ok()?.flatten() {
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "ips") {
@@ -1840,14 +1857,11 @@ pub fn recent_crash_facts(
         else {
             continue;
         };
-        let Some(occurred_at) = facts
-            .occurred_at_ms
-            .and_then(|ms| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms)))
-        else {
+        let Some(at_ms) = facts.occurred_at_ms else {
             continue;
         };
-        if window.contains(&occurred_at) && newest.as_ref().is_none_or(|(at, _)| occurred_at > *at) {
-            newest = Some((occurred_at, facts));
+        if holds(at_ms, facts.pid) && newest.as_ref().is_none_or(|(at, _)| at_ms > *at) {
+            newest = Some((at_ms, facts));
         }
     }
     newest.map(|(_, facts)| facts)

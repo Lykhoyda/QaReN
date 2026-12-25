@@ -7941,7 +7941,7 @@ fn app_exited_failure(ctx: &mut Ctx, watch: &AppWatch, since_ms: u64) -> Failure
                 + Duration::from_millis(watch.launched_epoch_ms.saturating_sub(5_000));
             let facts = reports
                 .as_deref()
-                .and_then(|dir| ios::recent_crash_facts(dir, &app_id, &sim.udid, since..));
+                .and_then(|dir| ios::recent_crash_facts(dir, &app_id, &sim.udid, since));
             match &facts {
                 Some(facts) => detail.push_str(&format!("; crash report: {}", facts.words())),
                 None => detail.push_str("; no crash report for this simulator was found"),

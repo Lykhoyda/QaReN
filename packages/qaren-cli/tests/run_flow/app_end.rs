@@ -12,6 +12,9 @@ const APP: &str = "com.rndevagent.testapp";
 // What a crash report can quote from the app itself; no receipt may carry it.
 const APP_LINE: &str = "synthetic-app-abort-message";
 const DRIVER_PID: i32 = 9001;
+// The app's processes: the one that ended first, and the one after its restart.
+const FIRST: u32 = 4_711;
+const SECOND: u32 = 4_822;
 const SENTENCE: &str =
     "The app's process ended once while QaReN was attaching, and the app was started again.";
 const NOT_ARRIVED: &str =
@@ -30,7 +33,14 @@ fn facts(edit: serde_json::Value) -> serde_json::Value {
 }
 
 fn restart(ended_ms: u64) -> serde_json::Value {
-    serde_json::json!({"endedAtMs": START + ended_ms, "by": "relaunch"})
+    serde_json::json!({"endedAtMs": START + ended_ms, "pid": FIRST, "by": "relaunch"})
+}
+
+// The core never read the process id before the app ended.
+fn restart_of_an_unread_process(ended_ms: u64) -> serde_json::Value {
+    let mut restart = restart(ended_ms);
+    restart.as_object_mut().unwrap().remove("pid");
+    restart
 }
 
 fn refused(code: &str, facts: serde_json::Value, restart: Option<serde_json::Value>) -> String {
@@ -44,12 +54,16 @@ fn refused(code: &str, facts: serde_json::Value, restart: Option<serde_json::Val
     result.to_string()
 }
 
-fn ended_twice() -> String {
+fn ended_again_after(restart: serde_json::Value) -> String {
     refused(
         "CDP_NOT_CONNECTED",
         facts(serde_json::json!({"relaunches": 1})),
-        Some(restart(2_000)),
+        Some(restart),
     )
+}
+
+fn ended_twice() -> String {
+    ended_again_after(restart(2_000))
 }
 
 fn passed(restart: Option<serde_json::Value>) -> String {
@@ -62,15 +76,22 @@ fn passed(restart: Option<serde_json::Value>) -> String {
     result.to_string()
 }
 
-fn crash(second: &str, exception: &str) -> String {
+fn crash(second: &str, pid: u32, exception: &str) -> String {
     let body = serde_json::json!({
+        "pid": pid,
         "procPath": format!("/Users/someone/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Application/X/testapp.app/testapp"),
-        "captureTime": format!("2026-02-02 02:40:{second}.0000 +0000"),
+        "captureTime": format!("2026-02-02 02:40:{second} +0000"),
         "exception": {"type": exception},
         "termination": {"namespace": "SIGNAL", "indicator": "Abort trap: 6"},
         "asi": {"libsystem_c.dylib": [APP_LINE]}
     });
     format!("{{\"bundleID\":\"{APP}\"}}\n{body}")
+}
+
+// macOS stamped a real crash of the Test App 96 ms after its process had exited, so the core can note an end before
+// the stamp of its own report.
+fn first_crash(exception: &str) -> String {
+    crash("02.0960", FIRST, exception)
 }
 
 // The scripted host, on which one crash report lands once the scripted clock reaches its time.
@@ -330,8 +351,8 @@ fn the_cli_accepts_every_admission_class_the_core_can_send() {
 
 #[test]
 fn a_refusal_for_an_ended_app_waits_for_that_ends_crash_report_and_no_longer() {
-    let first = || crash("01", "EXC_FIRST");
-    let second = || crash("04", "EXC_CRASH");
+    let first = || first_crash("EXC_FIRST");
+    let second = || crash("04.0000", SECOND, "EXC_CRASH");
     let named = "crash report of 2026-02-02T02:40:04Z: exception EXC_CRASH, termination SIGNAL";
     for (name, case, waited, words) in [
         ("none arrives", Case::default(), 15_000, NOT_ARRIVED),
@@ -365,12 +386,35 @@ fn a_refusal_for_an_ended_app_waits_for_that_ends_crash_report_and_no_longer() {
             "{name}"
         );
     }
+    // Without a restart there is only one end, and any crash of the app since its launch is that one.
+    let once = refused("CDP_NOT_CONNECTED", facts(serde_json::json!({})), None);
+    let ran = check(&once, Case { reports: vec![first()], ..Default::default() });
+    assert_eq!(ran.waited("app_crash_report"), Some(0));
+    assert!(
+        ran.detail().ends_with("crash report of 2026-02-02T02:40:02Z: exception EXC_FIRST, termination SIGNAL"),
+        "{}",
+        ran.detail()
+    );
     let ran = check(
         &ended_twice(),
         Case { cancel_after_ms: Some(3_000), ..Default::default() },
     );
     assert_eq!(ran.waited("app_crash_report"), Some(3_000));
     assert_eq!(ran.receipt.failure.unwrap().code, FailureCode::RunCancelled);
+}
+
+#[test]
+fn without_the_first_process_id_only_a_report_from_well_after_its_end_answers() {
+    let result = ended_again_after(restart_of_an_unread_process(2_000));
+    let mut reports = vec![first_crash("EXC_FIRST")];
+    let ran = check(&result, Case { reports: reports.clone(), ..Default::default() });
+    assert_eq!(ran.waited("app_crash_report"), Some(15_000));
+    assert!(ran.detail().ends_with(NOT_ARRIVED), "{}", ran.detail());
+
+    reports.push(crash("07.5000", SECOND, "EXC_CRASH"));
+    let ran = check(&result, Case { reports, ..Default::default() });
+    assert_eq!(ran.waited("app_crash_report"), Some(0));
+    assert!(ran.detail().contains("exception EXC_CRASH"), "{}", ran.detail());
 }
 
 #[test]
@@ -415,18 +459,23 @@ fn comment(result: &str, failure: Option<&qaren::failure::Failure>) -> String {
 
 #[test]
 fn a_run_that_recovered_says_so_once_and_never_waits() {
-    let recovered = passed(Some(restart(2_000)));
-    // The report of a crash long after the recorded end is some later crash of the app.
-    let reports = vec![crash("01", "EXC_CRASH"), crash("08", "EXC_LATER")];
-    let ran = check(&recovered, Case { reports, ..Default::default() });
-    assert_eq!(ran.receipt.result, ReceiptResult::Pass, "{:?}", ran.receipt.failure);
-    assert_eq!(ran.waited("app_crash_report"), Some(0));
-    assert_eq!(
-        ran.restarted(),
-        Some("the app's process ended at 2026-02-02T02:40:02Z while QaReN was attaching; QaReN started the app again; crash report of 2026-02-02T02:40:01Z: exception EXC_CRASH, termination SIGNAL")
-    );
-    assert_eq!(ran.report.matches(SENTENCE).count(), 1, "{}", ran.report);
-    assert_eq!(comment(&recovered, None).matches(SENTENCE).count(), 1);
+    // A later crash of the restarted app is told apart by its process, or without one by its time.
+    for (restart, later) in [
+        (restart(2_000), "04.0000"),
+        (restart_of_an_unread_process(2_000), "08.0000"),
+    ] {
+        let recovered = passed(Some(restart));
+        let reports = vec![first_crash("EXC_CRASH"), crash(later, SECOND, "EXC_LATER")];
+        let ran = check(&recovered, Case { reports, ..Default::default() });
+        assert_eq!(ran.receipt.result, ReceiptResult::Pass, "{:?}", ran.receipt.failure);
+        assert_eq!(ran.waited("app_crash_report"), Some(0));
+        assert_eq!(
+            ran.restarted(),
+            Some("the app's process ended at 2026-02-02T02:40:02Z while QaReN was attaching; QaReN started the app again; crash report of 2026-02-02T02:40:02Z: exception EXC_CRASH, termination SIGNAL")
+        );
+        assert_eq!(ran.report.matches(SENTENCE).count(), 1, "{}", ran.report);
+        assert_eq!(comment(&recovered, None).matches(SENTENCE).count(), 1);
+    }
 
     for (by, words) in [
         ("session-open", "opening the session started the app again"),
@@ -462,6 +511,39 @@ fn no_report_says_once_after_a_second_end_or_without_a_restart() {
     let ran = check(&refused("CDP_NOT_CONNECTED", other, Some(restart(2_000))), Case::default());
     assert_eq!(ran.report.matches(SENTENCE).count(), 1, "{}", ran.report);
     assert_eq!(ran.waited("app_crash_report"), Some(0));
+}
+
+// The CLI writes a cancelled run's ledger itself and takes only named parts from the core's last line.
+#[test]
+fn a_cancelled_run_still_says_that_the_app_ended_and_was_started_again() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let result = serde_json::json!({
+        "verdict": "REFUSED", "code": "RUN_CANCELLED", "message": "the run was cancelled",
+        "attachRestart": restart(2_000)
+    });
+    let line = envelope(2, "result", &result.to_string()) + "\n";
+    mock.expect_spawn_piped("walk.js", 9000, &line, None);
+    script_core_identity(&mut mock);
+    script_teardown_resources_unrecorded(
+        &mut mock,
+        CmdOutput::success("1 1 S\n6000 6000 S\n"),
+        false,
+        UDID,
+        Some(hosts_absent()),
+    );
+    mock.cancel_after = Some(("-p 9000".into(), "received SIGTERM".into()));
+    let req = request(&repo, &app, 30);
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::RunCancelled);
+    let note = receipt.outcomes.get("app_restarted_at_attach").expect("the receipt names the restart");
+    assert!(note.contains("QaReN started the app again"), "{note}");
+    let report = std::fs::read_to_string(req.runs_root.join(&receipt.run_id).join("report.md")).unwrap();
+    assert_eq!(report.matches(SENTENCE).count(), 1, "{report}");
 }
 
 // The README's promise for a kept app that exits or is replaced while QaReN waits for it to be ready.

@@ -14,7 +14,7 @@ mod app_end;
 mod diagnostics;
 mod metro_exit;
 mod recovery;
-pub use app_end::{AttachRestart, CrashWindow, StartedBy};
+pub use app_end::{AttachRestart, CrashWindow, CrashedProcess, StartedBy};
 pub use metro_exit::{name_metro_exit, MetroLook, RecordedMetro};
 
 pub const WIRE_VERSION: u64 = 1;
@@ -3785,6 +3785,11 @@ fn interpret(
             .filter(|result| request_faults_agree(result, &inbox.faults))
             .and_then(|result| result.get("requestFaults"))
             .and_then(parse_request_faults);
+        let attach_restart = inbox
+            .result
+            .as_ref()
+            .and_then(|result| result.get("attachRestart"))
+            .and_then(|restart| serde_json::from_value(restart.clone()).ok());
         let seen = failure.detail.to_string();
         if matches!(
             failure.code,
@@ -3792,6 +3797,7 @@ fn interpret(
         ) {
             let mut ledger = synthesized_ledger(&inbox.rows, "REFUSED", &seen);
             ledger.play_protect = play_protect;
+            ledger.attach_restart = attach_restart;
             if request_faults.is_some() {
                 ledger.request_faults = request_faults;
             }
@@ -3818,6 +3824,7 @@ fn interpret(
         }
         let mut ledger = synthesized_ledger(&inbox.rows, "FAIL", &seen);
         ledger.play_protect = play_protect;
+        ledger.attach_restart = attach_restart;
         if request_faults.is_some() {
             ledger.request_faults = request_faults;
         }

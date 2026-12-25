@@ -3083,6 +3083,7 @@ fn springboard_crash_after(
     let window = core::CrashWindow {
         since_ms,
         until_ms: None,
+        process: core::CrashedProcess::Any,
         wait_seconds,
     };
     let facts = wait_for_crash(runner, ios::SPRINGBOARD_BUNDLE_ID, udid, window)??;
@@ -3122,15 +3123,9 @@ fn wait_for_crash(
     window: core::CrashWindow,
 ) -> Option<Option<ios::CrashFacts>> {
     let reports = Path::new(&runner.env_var("HOME")?).join("Library/Logs/DiagnosticReports");
-    let at = |ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
-    let captured = (
-        std::ops::Bound::Included(at(window.since_ms)),
-        window
-            .until_ms
-            .map_or(std::ops::Bound::Unbounded, |ms| std::ops::Bound::Included(at(ms))),
-    );
+    let holds = |at_ms, pid| window.holds(at_ms, pid);
     for left in (0..=window.wait_seconds).rev() {
-        let found = ios::recent_crash_facts(&reports, bundle_id, udid, captured);
+        let found = ios::newest_crash_facts(&reports, bundle_id, udid, holds);
         if found.is_some() {
             return Some(found);
         }

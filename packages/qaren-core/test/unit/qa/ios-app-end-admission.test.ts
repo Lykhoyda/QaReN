@@ -240,12 +240,13 @@ test('the relaunch for a missing page counts a dead app it starts again', async 
     },
     next: { pageAfterMs: 20_000 },
   });
+  const firstPid = run.app.pid;
   const error = namesTheEndedApp(await run.settle());
   assert.equal(run.app.sent.length, 1);
   assert.ok(run.app.sent[0] >= READY_MS);
   assert.deepEqual(
-    run.restarts.map(({ by }) => by),
-    ['relaunch'],
+    run.restarts.map(({ by, pid }) => [by, pid]),
+    [['relaunch', firstPid]],
   );
   assert.equal(error.meta.relaunches, 1);
 });

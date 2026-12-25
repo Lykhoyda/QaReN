@@ -1,5 +1,6 @@
 // The whole core attaching to an iOS app on a stand-in simulator. The app is a real process, `xcrun` a script that
-// lists and starts it, and Metro lists no page unless the test asks for one.
+// lists and starts it, `ps` one that shows no other automation driver until the test starts one, and Metro lists no
+// page unless the test asks for one.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -13,16 +14,19 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocketServer } from 'ws';
 import { HELD_APP, appFolder } from '../../helpers/app-folder.ts';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import type { Envelope, Refusal, WireRequest } from '../../../dist/qa/wire.js';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const APP = 'com.example.synthetic';
+const UDID = '5A4DB0C5-0000-4000-8000-00000000F4CE';
 
 async function walk(
   t: TestContext,
-  { kept = false, page = false }: { kept?: boolean; page?: boolean } = {},
+  // `answers`: the page also takes a debugger connection; otherwise Metro closes each one.
+  { kept = false, page }: { kept?: boolean; page?: 'listed' | 'answers' } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'qaren-app-end-'));
   const pidFile = join(dir, 'app.pid');
@@ -45,6 +49,18 @@ esac
 `,
     { mode: 0o755 },
   );
+  const driver = join(dir, 'driver');
+  await writeFile(
+    join(dir, 'ps'),
+    `#!/bin/bash
+[ "$1" = axww ] || exec /bin/ps "$@"
+echo "501 /sbin/launchd_sim"
+if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} test flow.yaml"; fi
+`,
+    { mode: 0o755 },
+  );
+  // A walk that gets as far as the runner must not start a real one.
+  await writeFile(join(dir, 'xcodebuild'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
   const app = spawn('sleep', ['60'], { stdio: 'ignore' });
   await writeFile(pidFile, String(app.pid));
   const appPid = (): number => Number(readFileSync(pidFile, 'utf8'));
@@ -54,9 +70,18 @@ esac
     response.end(request.url === '/json/list' ? JSON.stringify(page ? [listed()] : []) : '{}');
   });
   let connections = 0;
-  metro.on('upgrade', (_request, socket) => {
+  const debuggers = new WebSocketServer({ noServer: true });
+  metro.on('upgrade', (request, socket, head) => {
     connections++;
-    socket.destroy();
+    if (page !== 'answers') return void socket.destroy();
+    debuggers.handleUpgrade(request, socket, head, (client) =>
+      client.on('message', (data) => {
+        const { id, params } = JSON.parse(String(data));
+        // The development check asks for a word; every other question here is answered yes.
+        const value = params?.expression?.startsWith('typeof __DEV__') ? 'true' : true;
+        client.send(JSON.stringify({ id, result: { result: { type: typeof value, value } } }));
+      }),
+    );
   });
   metro.listen(0, '127.0.0.1');
   await once(metro, 'listening');
@@ -90,7 +115,7 @@ esac
     runDir: dir,
     lease,
     target: {
-      deviceId: '5A4DB0C5-0000-4000-8000-00000000F4CE',
+      deviceId: UDID,
       deviceName: 'Sandbox iPhone',
       metroPort: port,
       metroUrlForDevice: `http://127.0.0.1:${port}`,
@@ -137,6 +162,8 @@ esac
       app.kill('SIGKILL');
       return Date.now();
     },
+    cancel: () => child.kill('SIGTERM'),
+    startDriver: () => writeFile(driver, ''),
     log: () => log,
     connections: () => connections,
     // Renamed into place, as the CLI does: the core gives up the hold on a count it cannot read.
@@ -165,6 +192,7 @@ test(
   { timeout: 40_000 },
   async (t) => {
     const run = await walk(t);
+    const firstPid = run.appPid();
     const endedAt = await run.end();
     while (!run.launched()) await delay(100);
     await delay(1_500);
@@ -177,12 +205,44 @@ test(
     assert.equal(result.admission?.liveness, 'dead');
     assert.equal('attachRestart' in result.admission!, false);
     assert.equal(result.attachRestart?.by, 'relaunch');
-    const noted = result.attachRestart!.endedAtMs - endedAt;
+    assert.equal(result.attachRestart.pid, firstPid);
+    const noted = result.attachRestart.endedAtMs - endedAt;
     assert.ok(noted >= 0 && noted <= 2_000, `noted ${noted} ms after the end`);
     assert.deepEqual(run.launches().length, 1);
     assert.match(run.launches()[0], /^simctl launch --terminate-running-process \S+ com\.example/);
     assert.equal(log.match(/ios start: the app's process ended at \d+ ms/g)?.length, 2);
     assert.match(log, /ios start: restart sent at \d+ ms/);
+  },
+);
+
+test(
+  'a refusal for another reason still says that the walk started the app again',
+  { timeout: 40_000 },
+  async (t) => {
+    const run = await walk(t, { page: 'answers' });
+    await run.end();
+    while (!run.log().includes('ios start: restart sent')) await delay(100);
+    // The driver check before the restart answers for the next 5 s too.
+    await delay(5_500);
+    await run.startDriver();
+    await run.registered(1);
+    const { result } = await run.result();
+    assert.equal(result.code, 'BUSY_FOREIGN_FLOW');
+    assert.equal(result.attachRestart?.by, 'relaunch');
+  },
+);
+
+test(
+  'a cancelled walk still says that it started the app again',
+  { timeout: 40_000 },
+  async (t) => {
+    const run = await walk(t);
+    await run.end();
+    while (!run.log().includes('ios start: restart sent')) await delay(100);
+    run.cancel();
+    const { result } = await run.result();
+    assert.equal(result.code, 'RUN_CANCELLED');
+    assert.equal(result.attachRestart?.by, 'relaunch');
   },
 );
 
@@ -201,7 +261,7 @@ test(
   'the walk connects to each start of the app only once Metro counts that bundle as run',
   { timeout: 40_000 },
   async (t) => {
-    const run = await walk(t, { page: true });
+    const run = await walk(t, { page: 'listed' });
     const holds = (): number => run.log().split('ios start: holding the debugger').length - 1;
     while (holds() === 0) await delay(100);
     await delay(2_000);
@@ -228,7 +288,7 @@ test(
   'the walk connects to a kept app without waiting for a registration',
   { timeout: 40_000 },
   async (t) => {
-    const run = await walk(t, { kept: true, page: true });
+    const run = await walk(t, { kept: true, page: 'listed' });
     while (run.connections() === 0) await delay(100);
     assert.doesNotMatch(run.log(), /hold/);
   },
