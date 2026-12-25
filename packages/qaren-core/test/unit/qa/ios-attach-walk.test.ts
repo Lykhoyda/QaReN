@@ -23,6 +23,11 @@ const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const APP = 'com.example.synthetic';
 const UDID = '5A4DB0C5-0000-4000-8000-00000000F4CE';
 
+// Stops with the test: a wait that outlived the test's timeout would keep the whole test run from ending.
+async function until(t: TestContext, seen: () => boolean): Promise<void> {
+  while (!seen()) await delay(100, undefined, { signal: t.signal });
+}
+
 async function walk(
   t: TestContext,
   // `answers`: the page also takes a debugger connection; otherwise Metro closes each one.
@@ -31,6 +36,7 @@ async function walk(
   const dir = await mkdtemp(join(tmpdir(), 'qaren-app-end-'));
   const pidFile = join(dir, 'app.pid');
   const launches = join(dir, 'launches');
+  const read = join(dir, 'read');
   await writeFile(
     join(dir, 'xcrun'),
     `#!/bin/bash
@@ -38,7 +44,8 @@ case "$*" in
   *" launchctl list")
     pid=$(cat "${pidFile}")
     printf 'PID\\tStatus\\tLabel\\n'
-    if kill -0 "$pid" 2>/dev/null; then printf '%s\\t0\\tUIKitApplication:${APP}[f00d][rb-legacy]\\n' "$pid"; fi ;;
+    if kill -0 "$pid" 2>/dev/null; then printf '%s\\t0\\tUIKitApplication:${APP}[f00d][rb-legacy]\\n' "$pid"; fi
+    : > "${read}" ;;
   "simctl launch "*)
     echo "$*" >> "${launches}"
     sleep 60 >/dev/null 2>&1 &
@@ -158,7 +165,8 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
   return {
     appPid,
     async end(): Promise<number> {
-      await delay(1_500);
+      // An end before the watch has read the process is noted without its process ID.
+      await until(t, () => existsSync(read));
       app.kill('SIGKILL');
       return Date.now();
     },
@@ -194,7 +202,7 @@ test(
     const run = await walk(t);
     const firstPid = run.appPid();
     const endedAt = await run.end();
-    while (!run.launched()) await delay(100);
+    await until(t, run.launched);
     await delay(1_500);
     const secondEnd = Date.now();
     process.kill(run.appPid(), 'SIGKILL');
@@ -221,7 +229,7 @@ test(
   async (t) => {
     const run = await walk(t, { page: 'answers' });
     await run.end();
-    while (!run.log().includes('ios start: restart sent')) await delay(100);
+    await until(t, () => run.log().includes('ios start: restart sent'));
     // The driver check before the restart answers for the next 5 s too.
     await delay(5_500);
     await run.startDriver();
@@ -238,7 +246,7 @@ test(
   async (t) => {
     const run = await walk(t);
     await run.end();
-    while (!run.log().includes('ios start: restart sent')) await delay(100);
+    await until(t, () => run.log().includes('ios start: restart sent'));
     run.cancel();
     const { result } = await run.result();
     assert.equal(result.code, 'RUN_CANCELLED');
@@ -263,24 +271,24 @@ test(
   async (t) => {
     const run = await walk(t, { page: 'listed' });
     const holds = (): number => run.log().split('ios start: holding the debugger').length - 1;
-    while (holds() === 0) await delay(100);
+    await until(t, () => holds() > 0);
     await delay(2_000);
     assert.equal(run.connections(), 0, run.log());
     await run.registered(1);
-    while (run.connections() === 0) await delay(100);
+    await until(t, () => run.connections() > 0);
     assert.match(
       run.log(),
       /ios start: the hold ended at \d+ ms: loaded\n(.*\n)*?.*ios start: debugger connect at \d+ ms/,
     );
 
     await run.end();
-    while (holds() === 1) await delay(100);
+    await until(t, () => holds() > 1);
     const before = run.connections();
     await delay(2_000);
     assert.equal(run.connections(), before, run.log());
     assert.equal(run.launches().length, 1);
     await run.registered(2);
-    while (run.connections() === before) await delay(100);
+    await until(t, () => run.connections() > before);
   },
 );
 
@@ -289,7 +297,7 @@ test(
   { timeout: 40_000 },
   async (t) => {
     const run = await walk(t, { kept: true, page: 'listed' });
-    while (run.connections() === 0) await delay(100);
+    await until(t, () => run.connections() > 0);
     assert.doesNotMatch(run.log(), /hold/);
   },
 );

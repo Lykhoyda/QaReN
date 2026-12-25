@@ -965,6 +965,7 @@ export async function openSession(
     platform?: string;
     attachOnly?: boolean;
     attachFirst?: boolean;
+    iosAppLaunched?: (pid: number) => Promise<void>;
     openDeadline?: number;
     iosPhysical?: IosPhysicalTarget;
     sessionName?: string;
@@ -1087,6 +1088,7 @@ export async function openSession(
       // A continued run must not bring the runner's host app to the front: that would background the kept app.
       attachOnly: continued !== undefined || physical !== undefined,
       attachFirst: true,
+      ...(appWatch ? { iosAppLaunched: appWatch.launched } : {}),
       openDeadline: deadline,
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,

@@ -11,7 +11,7 @@ import {
   type AdmissionSteps,
 } from '../../dist/qa/admission.js';
 import type { AttachRestart } from '../../dist/qa/admission-facts.js';
-import { createIosAppWatch } from '../../dist/qa/ios-app-watch.js';
+import { createIosAppWatch, type AppWatch } from '../../dist/qa/ios-app-watch.js';
 import { bundleHold } from '../../dist/qa/ios-bundle-hold.js';
 import { TargetReadinessTimeoutError } from '../../dist/cdp/discovery.js';
 import { CDPTargetClosedError, DevTargetUnavailableError } from '../../dist/cdp/connect.js';
@@ -54,7 +54,7 @@ export function simulator(
     // Metro's counter files that cannot be read.
     unreadable?: string[];
     events?: Record<number, (app: App) => void>;
-    steps?: (app: App) => Partial<AdmissionSteps>;
+    steps?: (app: App, watch: AppWatch) => Partial<AdmissionSteps>;
   } = {},
 ) {
   let now = 0;
@@ -138,7 +138,7 @@ export function simulator(
     close: async () => undefined,
     appWatch: watch,
     appStartedAgain: (restart) => void restarts.push(restart),
-    ...options.steps?.(app),
+    ...options.steps?.(app, watch),
   };
   let settled = false;
   const result: Promise<Outcome> = admit(steps, stop).then(

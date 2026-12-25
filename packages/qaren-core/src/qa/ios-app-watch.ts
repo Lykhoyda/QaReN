@@ -25,6 +25,8 @@ export interface AppWatch {
   // Follows the process that runs next. `running`: it should be there already, so its absence is an end;
   // `starting`: something else is starting it, so only a process that was seen can end.
   follow(expected: 'running' | 'starting'): void;
+  // A launch has just answered with this process. It may end before the next look, and that end counts too.
+  launched(pid: number): Promise<void>;
   // One look now, at a process already seen; a wait that failed may have failed because it ended.
   check(): Promise<AppEndedError | undefined>;
   // The followed process id once it is read; rejects with the end when there is none.
@@ -137,6 +139,15 @@ export function createIosAppWatch(source: AppWatchSource): AppWatch {
       void withCancellation(next.loop.signal, async () => {
         while (!next.loop.signal.aborted) await sleep(await look(next));
       }).catch(() => undefined);
+    },
+    async launched(pid) {
+      if (life.loop.signal.aborted) return;
+      // First the process followed so far: a launch that started another one shows that it has ended.
+      await interruptible(() => look(life));
+      if (life.pid !== undefined || life.loop.signal.aborted) return;
+      life.pid = pid;
+      life.missedAtMs = undefined;
+      life.seen(pid);
     },
     async check() {
       const current = life;

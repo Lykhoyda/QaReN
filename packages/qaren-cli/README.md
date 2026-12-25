@@ -8550,16 +8550,17 @@ never registers, so such a run connects up to 30 s later.
 
 QaReN also watches the app's process on an iOS simulator from the start of the
 attach until admission. It checks the process twice a second and confirms a
-missing one with a second read. No process, or a different process ID, means the
-app ended; a failed read concludes nothing. When the app ends, the current wait stops
+missing one with a second read. No process, or another process ID than the last one
+read, means the app ended; a failed read concludes nothing. When the app ends, the current wait stops
 and admission starts the app again once, without waiting for the next readiness
 window. It uses the relaunch described [below](#ios-attach-relaunch): it checks for a foreign
 driver before and after the manifest wait, needs 30 s of walk time, and gives the
 new start a full attach budget. It sends no launch command when a
 process of the app is running again by then. The session open starts an ended app
-by itself; that counts as the one restart, and QaReN connects again before it
-proves the bundle. A second end, an end after the open, a kept app, too little
-walk time or no relaunch left refuses at once; a kept app refuses as
+by itself; that counts as the one restart, also when the new process ends before
+the next look, and QaReN connects again before it proves the bundle. A second end,
+an end after the open, a kept app, too little walk time or no relaunch left refuses
+at once; a kept app refuses as
 [continuing an earlier check](#continue-a-check-on-the-kept-app) describes. The
 [watch](../qaren-core/src/qa/ios-app-watch.ts) and the
 [admission loop](../qaren-core/src/qa/admission.ts) own these rules. A Metro that

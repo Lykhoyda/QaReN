@@ -93,6 +93,8 @@ interface SnapshotArgs {
   /** A run's first open on iOS: start the runner attach-only when the app is running, with a full
    * start as the fallback; ignored on Android and when attachOnly is true. */
   attachFirst?: boolean;
+  /** Told the process that the open's own iOS launch answered with. */
+  iosAppLaunched?: (pid: number) => Promise<void>;
   /** AI-523: performance.now() ms by which the open must finish; its iOS runner start fits inside. */
   openDeadline?: number;
   /** An attach-only open on a physical iPhone: the CLI launched and proved the app; no simctl runs. */
@@ -302,7 +304,7 @@ interface DeviceSnapshotDependencies {
   ) => Promise<boolean>;
   isAppRunning?: (platform: string, appId: string, deviceId: string) => Promise<boolean>;
   startAndroidRunner?: (deviceId: string, appId: string) => Promise<unknown>;
-  launchIosApp?: (deviceId: string, appId: string) => Promise<unknown>;
+  launchIosApp?: (deviceId: string, appId: string) => Promise<{ stdout: string } | void>;
   launchAndroidApp?: (deviceId: string, appId: string) => Promise<void>;
   admitAndroidOpen?: (
     deviceId: string,
@@ -529,7 +531,7 @@ export function createDeviceSnapshotHandler(
             openNote(`ios-open start=${attached ? 'attach-only' : `full reason=${reason}`}`);
           }
           if (!attached) {
-            await interruptible(() =>
+            const launch = await interruptible(() =>
               deps.launchIosApp
                 ? deps.launchIosApp(deviceId, appId)
                 : execFile('xcrun', ['simctl', 'launch', deviceId, appId], {
@@ -539,6 +541,9 @@ export function createDeviceSnapshotHandler(
             ).catch((error) => {
               if (isAbort(error)) throw error;
             });
+            // `simctl launch` answers "<bundle id>: <pid>".
+            const pid = launch && /: (\d+)\s*$/.exec(launch.stdout)?.[1];
+            if (pid) await args.iosAppLaunched?.(Number(pid));
           }
         } else {
           // GH #418: open may invalidate stale runner APKs + Gradle-rebuild.

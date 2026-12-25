@@ -195,6 +195,37 @@ test('a second end during the open interrupts it', async (t) => {
   assert.ok(secondsSince(12_000, run.elapsed()) <= 5, `refused after ${run.elapsed()} ms`);
 });
 
+// Device QA ended the app 0.2 s after the open had started it again, between two looks at the process.
+for (const [name, launchesAfterMs] of [
+  ['the first end was seen', 3_000],
+  ['no look came between the two ends', 0],
+] as const)
+  test(`an app that ends as soon as the open has started it again has ended twice: ${name}`, async (t) => {
+    let endedAt = 0;
+    const run = simulator(t, {
+      steps: (app, watch) => ({
+        open: async () => {
+          app.end();
+          await sleep(launchesAfterMs);
+          app.start();
+          const pid = app.pid!;
+          app.end();
+          endedAt = Date.now();
+          await watch.launched(pid);
+          await sleep(4_000);
+        },
+      }),
+    });
+    const error = namesTheEndedApp(await run.settle());
+    assert.match(error.message, /ended again after its one restart/);
+    assert.equal(error.meta.relaunches, 1);
+    assert.deepEqual(
+      run.restarts.map(({ by, pid }) => [by, pid]),
+      [['session-open', 4_001]],
+    );
+    assert.ok(secondsSince(endedAt, run.elapsed()) <= 2, `refused at ${run.elapsed()} ms`);
+  });
+
 test('a kept app that ends while the session opens interrupts the open', async (t) => {
   const run = simulator(t, {
     steps: () => ({ relaunch: undefined, open: () => sleep(60_000) }),
