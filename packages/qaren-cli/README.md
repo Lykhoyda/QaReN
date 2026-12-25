@@ -5442,8 +5442,11 @@ field shows bullets the run cannot explain, until the end of the run:
 
 Bullets are explained when the run typed into that field and they stand for the typed
 value: as many as its characters, or fewer until the field has once read back whole.
-A field with a `testID` is recognised by it. A field without one is recognised
-only while it stays on screen, and never when its label names another field.
+A field with a `testID` is recognised by it. A field without one is recognised by its
+place among the screen's inputs that have none, so two such fields may share a label.
+It stays recognised while every screen shows it at that place with the typed value, as
+bullets or, when the user can show the password, as that exact text. It is never
+recognised when its label names another field.
 Bullets that are the field's own placeholder are explained when the field is shown
 to be empty. Anything else counts as a value the run did not type, so these cases
 withhold as well:
@@ -5455,14 +5458,28 @@ withhold as well:
   length reads the same. To let the run see that it is empty, give the field a `testID`
   no other field uses and a controlled `value`, or write the placeholder in words.
 
+A field without a `testID` also withholds in these cases, because QaReN can no longer
+tell that it is the field the run typed into. A `testID` no other field uses prevents
+each of them:
+
+- the form leaves the screen and comes back with the value still in it. On Android this
+  includes the app's own alert or `Modal` over the form, such as "Wrong password":
+  Android does not report the form behind it, so the app could have changed the value
+  there. An app that clears the field first loses nothing;
+- an input without a `testID` appears or goes away ahead of it, for example in a list
+  that drops the rows it scrolls past;
+- the run typed the password while the app was showing it, and the app hides it afterwards.
+
 **Known limits.** QaReN cannot detect a value shown before its secure field was first
 seen, a field missing from the native tree, or dots an app draws itself without a
 secure field. It also cannot tell when an app swaps the typed value in the same field
 for another one of the same length, or for a shorter one before the typed value read
 back whole. The same goes for a value in another secure field that QaReN takes for the
 typed one: a field with the same `testID`, or, when neither has one, a field that
-replaces the typed one between two screen reads and whose label does not name another
-field. A `testID` of its own on each secure field keeps them apart.
+takes the place of the typed one between two screen reads and whose label does not name
+another field. A `testID` of its own on each secure field keeps them apart. It also lets
+a plan name each of them: a step that quotes a label two reachable fields share refuses
+with `TARGET_AMBIGUOUS`.
 Nor can it see a value the app fills in when the form closes before the next screen
 read. The time between two reads depends on the computer and the device, so no delay is
 safe to rely on. If a later screen shows such a value as ordinary text, QaReN treats it

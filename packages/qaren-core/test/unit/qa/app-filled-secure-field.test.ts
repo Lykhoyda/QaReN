@@ -98,11 +98,12 @@ function android(natives: Node[]): Screen {
 }
 
 const NAMED = { testID: 'login_password', label: 'Password', labelOwn: true };
-const iosLogin = (count: number, identifier: string | undefined = 'login_password') =>
+// `null` gives a field without a testID; `undefined` would fall back to the default one.
+const iosLogin = (count: number, identifier: string | null = 'login_password') =>
   ios(
     [
       node('SecureTextField', 'Password', 100, {
-        identifier,
+        identifier: identifier ?? undefined,
         value: count ? bullets(count) : undefined,
         secure: true,
       }),
@@ -225,8 +226,8 @@ test('a check that typed the password itself still asks the judgment service, wi
     { name: 'iOS, by testID', login: await iosLogin(0), typed: await iosLogin(PASSWORD.length) },
     {
       name: 'iOS, by label',
-      login: await iosLogin(0, undefined),
-      typed: await iosLogin(PASSWORD.length, undefined),
+      login: await iosLogin(0, null),
+      typed: await iosLogin(PASSWORD.length, null),
     },
     {
       name: 'Android, by testID',
@@ -335,7 +336,8 @@ function withheldAfter(...moves: Move[]): boolean {
   for (const move of moves)
     if ('type' in move) {
       const [shown, index] = move.into;
-      privacy.didTypeInto(move.type, shown.elements.filter((element) => element.secure)[index]);
+      const inputs = shown.elements.filter((element) => element.nativeKind === 'input');
+      privacy.didTypeInto(move.type, inputs[index]);
     } else privacy.observe(move);
   return privacy.screenWithholdCause === 'unread-secure';
 }
@@ -433,6 +435,195 @@ test('a typed field without a testID stays explained only while it stays on scre
     true,
     'typing into one field explains no change in the other',
   );
+});
+
+// One form on both platforms: inputs labelled Password, without a testID, from the top down. Each holds nothing, bullets,
+// or a text the app shows instead of bullets.
+const hides = (text: string | undefined): boolean => text === undefined || text.startsWith('•');
+const passwords = {
+  ios: (...texts: (string | undefined)[]) =>
+    ios(
+      [
+        ...texts.map((value, i) =>
+          node(hides(value) ? 'SecureTextField' : 'TextField', 'Password', 60 + 60 * i, {
+            value,
+            secure: hides(value),
+          }),
+        ),
+        CONTINUE,
+        node('Button', 'Show or hide', 360, { identifier: 'login_reveal' }),
+      ],
+      texts.map(() => ({ label: 'Password', labelOwn: true })),
+    ),
+  android: async (...texts: (string | undefined)[]) =>
+    android([
+      ...texts.map((text, i) =>
+        node('android.widget.EditText', text ?? 'Password', 60 + 60 * i, { secure: hides(text) }),
+      ),
+      node('android.widget.Button', 'Continue', 300, { identifier: 'login_continue' }),
+      node('android.widget.Button', 'Show or hide', 360, { identifier: 'login_reveal' }),
+    ]),
+};
+const PLATFORMS = ['ios', 'android'] as const;
+const FULL = bullets(PASSWORD.length);
+
+// Source: the ask to keep a record for each of two typed fields that share a label and have no testID.
+test('two typed fields with one label are told apart by their place', async () => {
+  for (const platform of PLATFORMS) {
+    const shows = passwords[platform];
+    const [empty, first, both] = [
+      await shows(undefined, undefined),
+      await shows(FULL, undefined),
+      await shows(FULL, FULL),
+    ];
+    const one = [empty, { type: PASSWORD, into: [empty, 0] }, first] satisfies Move[];
+    const two = [...one, { type: PASSWORD, into: [first, 1] }] satisfies Move[];
+    assert.equal(withheldAfter(...two, both), false, `${platform}: both typed`);
+    assert.equal(withheldAfter(...one, both), true, `${platform}: the app filled the second`);
+    assert.equal(
+      withheldAfter(...two, await shows(bullets(9), FULL)),
+      true,
+      `${platform}: the app changed the first while the run typed the second`,
+    );
+  }
+});
+
+// Source: the same ask, "while a field the app filled still withholds them". Only a field that kept its place is proven.
+test('a typed field without a testID that moved or scrolled away explains nothing', async () => {
+  for (const platform of PLATFORMS) {
+    const shows = passwords[platform];
+    const [empty, first] = [await shows(undefined, undefined), await shows(FULL, undefined)];
+    const typed = [empty, { type: PASSWORD, into: [empty, 0] }, first] satisfies Move[];
+    assert.equal(
+      withheldAfter(...typed, empty, first),
+      true,
+      `${platform}: the list scrolled to an empty field, and the app filled that one`,
+    );
+    assert.equal(
+      withheldAfter(...typed, await shows(undefined, FULL)),
+      true,
+      `${platform}: a new field came in ahead of it`,
+    );
+  }
+
+  const shifted = (up: number, email = true) =>
+    ios(
+      [
+        ...(email ? [node('TextField', 'Email', 100 - up, { value: 'ada@example.test' })] : []),
+        node('SecureTextField', 'Password', 160 - up, {
+          value: up ? FULL : undefined,
+          secure: true,
+        }),
+      ],
+      [...(email ? ['Email'] : []), 'Password'].map((label) => ({ label, labelOwn: true })),
+      up > 0,
+    );
+  const rest = await shifted(0);
+  const typed = [rest, { type: PASSWORD, into: [rest, 1] }] satisfies Move[];
+  const opened = await shifted(150);
+  assert.equal(
+    opened.elements.find((element) => element.label === 'Email')?.offscreen,
+    true,
+    'the keyboard pushed the first field off the screen',
+  );
+  assert.equal(withheldAfter(...typed, opened), false, 'the keyboard shifted the whole form');
+  assert.equal(
+    withheldAfter(...typed, opened, await shifted(150, false)),
+    true,
+    'the shifted form no longer lists its first field',
+  );
+});
+
+// Source: the ask to keep a typed password that is shown and then hidden again, without vouching for a value the app
+// put in while it was shown.
+test('a typed password shown and hidden again stays explained while the app shows that very text', async () => {
+  const other = 'stored-Other-482';
+  assert.equal(other.length, PASSWORD.length);
+  for (const platform of PLATFORMS) {
+    const shows = passwords[platform];
+    const [empty, hidden, revealed] = [
+      await shows(undefined),
+      await shows(FULL),
+      await shows(PASSWORD),
+    ];
+    const typed = [empty, { type: PASSWORD, into: [empty, 0] }, hidden, revealed] satisfies Move[];
+    assert.equal(withheldAfter(...typed, hidden), false, `${platform}: shown and hidden`);
+    assert.equal(
+      withheldAfter(...typed, await shows(other), hidden),
+      true,
+      `${platform}: the app replaced it while it was shown`,
+    );
+    assert.equal(
+      withheldAfter(...typed, await shows(bullets(9))),
+      true,
+      `${platform}: it came back shorter`,
+    );
+    const again = [...typed, { type: 'wrong-1', into: [revealed, 0] }] satisfies Move[];
+    assert.equal(
+      withheldAfter(...again, await shows('wrong-1'), await shows(bullets(7))),
+      false,
+      `${platform}: typed again while it was shown`,
+    );
+  }
+});
+
+// Source: the same two asks, seen from a whole check: it keeps the phrase step that a withheld run refuses.
+test('a check that types into two like-named fields, or shows what it typed, keeps its phrase step', async () => {
+  const account = await iosAccount();
+  const type = `Type "${PASSWORD}" into "Password"`;
+  const reveal = 'Tap "Show or hide"';
+  for (const [name, platform, forms, steps] of [
+    // Two reachable fields with one label name no single target on iOS, so only Android can type both on one screen.
+    ['two fields', 'android', [[undefined], [FULL, undefined], [FULL, FULL]], [type, type]],
+    ...PLATFORMS.map(
+      (platform) =>
+        [
+          'shown and hidden',
+          platform,
+          [[undefined], [FULL], [PASSWORD], [FULL]],
+          [type, reveal, reveal],
+        ] as const,
+    ),
+  ] as const) {
+    const screens = [
+      ...(await Promise.all(forms.map((texts) => passwords[platform](...texts)))),
+      account,
+    ];
+    const { bodies, judge } = recorder();
+    const f = walker([], judge);
+    const privacy = new ObservedPrivacy();
+    let at = 0;
+    const next = async (): Promise<ActResult> => {
+      at += 1;
+      return { ok: true, proven: true };
+    };
+    Object.assign(f.deps, { platform, privacy, fill: next, press: next });
+    f.deps.captureScreen = async () => screens[at];
+    const plan = [...steps, 'Tap "Continue"'].map((step, i) => `${i + 1}. ${step}`).join('\n');
+    const result = await runPlan(
+      parsePlan(`### Account\n${plan}\n✓ the account page is open`).blocks!,
+      f.deps,
+    );
+    const where = `${name}, ${platform}`;
+    assert.equal(result.verdict, 'PASS', `${where}: ${JSON.stringify(result.failure)}`);
+    assert.equal(privacy.screenWithholdCause, undefined, where);
+    assert.equal(bodies.length, 1, where);
+    assert.ok(!bodies[0].includes(PASSWORD), where);
+  }
+});
+
+// Source: the loss the README names. Android does not report a form behind the app's own alert, so only a testID says
+// that the field after it is the one before it.
+test("after the app's own Android alert, only a field with a testID is still explained", () => {
+  const alert = android([
+    node('android.widget.TextView', 'Wrong password', 100),
+    node('android.widget.Button', 'OK', 300),
+  ]);
+  for (const testID of [undefined, 'login_password']) {
+    const [empty, full] = [androidLogin(0, testID), androidLogin(PASSWORD.length, testID)];
+    const typed = { type: PASSWORD, into: [empty, 0] as [Screen, number] };
+    assert.equal(withheldAfter(empty, typed, full, alert, full), !testID, String(testID));
+  }
 });
 
 test("Android's briefly shown last character counts only when it is the typed one", () => {
