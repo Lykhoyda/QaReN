@@ -33,7 +33,7 @@ test('the base fixture is develop at version 107', () => {
     sha256(baseline.program),
     '90fef0bbd29b4f9d54ae8ff3140eca74c86f20f0ccf82f848c2794d3f2c19694',
   );
-  assert.equal(HELPERS_VERSION, 115);
+  assert.equal(HELPERS_VERSION, 116);
 });
 
 test('C: the program outside the fragment is the base program with the declared edits', () => {
@@ -78,7 +78,7 @@ test('L: an app holding the base helpers receives the current helpers', () => {
 });
 
 test('F: the fragment is one ES2015 script statement without module or strict-mode syntax', () => {
-  assert.match(fragment, /^  \(\(\) => \{\n/);
+  assert.match(fragment, /^  \(\(\) ?=> ?\{/);
   const growth =
     (Buffer.byteLength(INJECTED_HELPERS) - Buffer.byteLength(baseline.program)) /
     Buffer.byteLength(baseline.program);
@@ -105,12 +105,9 @@ test('F: forbidden constructs fail generation with their cause', () => {
 });
 
 test('the generator refuses a fragment whose exports and aliases disagree', () => {
-  const missing = fragment.replace(/\n\s*hostKind\n/, '\n');
+  const missing = fragment.replace(',hostKind}', '}');
   assert.notEqual(missing, fragment);
-  assert.throws(
-    () => generateBundle(legacy, missing.replace(/isHostFiber,/, 'isHostFiber')),
-    /Alias hostKind is missing/,
-  );
+  assert.throws(() => generateBundle(legacy, missing), /Alias hostKind is missing/);
   assert.throws(
     () => generateBundle(legacy.replace('  var hostKind = __rt.hostKind;\n', ''), fragment),
     /Runtime export hostKind has no alias/,

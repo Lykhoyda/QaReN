@@ -545,23 +545,19 @@
     return { pointerEvents: pointerEvents, draw: draw };
   }
 
-  // React Native's ScrollView takes the first touch while the keyboard is open and only closes it, unless
-  // keyboardShouldPersistTaps keeps it. The answer covers everything the host contains, a Modal's content too.
+  // React Native's ScrollView takes the first touch while the keyboard is open, for everything it contains,
+  // a Modal's content too, unless keyboardShouldPersistTaps keeps the keyboard.
   function qaScrollTakesFirstTouch(fiber) {
     var props = qaData(fiber, 'memoizedProps', true);
-    if (typeof qaData(props, 'onScrollShouldSetResponder', true) !== 'function') return false;
-    if (qaData(props, 'disableScrollViewPanResponder', true) === true) return false;
     var mode = qaData(props, 'keyboardShouldPersistTaps', true);
-    return !mode || mode === 'never';
+    return typeof qaData(props, 'onScrollShouldSetResponder', true) === 'function'
+      && qaData(props, 'disableScrollViewPanResponder', true) !== true && (!mode || mode === 'never');
   }
 
-  // Only a JavaScript press can lose its touch to the scroll view. A gesture-handler button presses natively, and a
-  // control without a press handler of its own says nothing, so both read as unknown.
-  function qaFirstTouch(fiber, firstTouch, press) {
-    if (firstTouch !== 'scroll-view') return firstTouch;
-    if (!press) return 'unknown';
+  // Only a JavaScript press can lose its touch: a gesture-handler button presses natively.
+  function qaFirstTouch(fiber, press) {
     try {
-      for (var f = fiber, depth = 0; f && depth < 32; depth++, f = f.child) {
+      for (var f = fiber, depth = 0; press && f && depth < 32; depth++, f = f.child) {
         if (isHostFiber(f)) return String(qaHostType(f)).indexOf('RNGestureHandler') === 0 ? 'unknown' : 'scroll-view';
       }
     } catch (_) {}
@@ -1678,7 +1674,7 @@
           }
           if (!handled) entry.handlerless = true;
           if (hidden) entry.hidden = true;
-          if (firstTouch) entry.firstTouch = qaFirstTouch(ifiber, firstTouch, entry.capabilities.press);
+          if (firstTouch) entry.firstTouch = firstTouch === 'unknown' ? firstTouch : qaFirstTouch(ifiber, entry.capabilities.press);
           if (iprops.testID) entry.testID = iprops.testID;
           else if (iprops.nativeID) entry.nativeID = iprops.nativeID;
           var acc = { s: '' };

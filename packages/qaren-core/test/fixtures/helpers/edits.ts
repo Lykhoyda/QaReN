@@ -53,7 +53,7 @@ export const DECLARED_EDITS: EditList = {
     { name: 'hostKind' },
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 115;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 116;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -275,6 +275,64 @@ export const DECLARED_EDITS: EditList = {
     {
       from: '(width === 0 || height === 0)) evidence.complete = false;\n',
       to: "(width === 0 || height === 0) && !(measured.flat = asked && measured.hostType === 'RCTText')) evidence.complete = false;\n",
+      count: 1,
+    },
+    {
+      from: '  }\n' + '\n' + '  var qaCaptureSlot = null;\n',
+      to:
+        '  }\n' +
+        '\n' +
+        "  // React Native's ScrollView takes the first touch while the keyboard is open, for everything it contains,\n" +
+        "  // a Modal's content too, unless keyboardShouldPersistTaps keeps the keyboard.\n" +
+        '  function qaScrollTakesFirstTouch(fiber) {\n' +
+        "    var props = qaData(fiber, 'memoizedProps', true);\n" +
+        "    var mode = qaData(props, 'keyboardShouldPersistTaps', true);\n" +
+        "    return typeof qaData(props, 'onScrollShouldSetResponder', true) === 'function'\n" +
+        "      && qaData(props, 'disableScrollViewPanResponder', true) !== true && (!mode || mode === 'never');\n" +
+        '  }\n' +
+        '\n' +
+        '  // Only a JavaScript press can lose its touch: a gesture-handler button presses natively.\n' +
+        '  function qaFirstTouch(fiber, press) {\n' +
+        '    try {\n' +
+        '      for (var f = fiber, depth = 0; press && f && depth < 32; depth++, f = f.child) {\n' +
+        "        if (isHostFiber(f)) return String(qaHostType(f)).indexOf('RNGestureHandler') === 0 ? 'unknown' : 'scroll-view';\n" +
+        '      }\n' +
+        '    } catch (_) {}\n' +
+        "    return 'unknown';\n" +
+        '  }\n' +
+        '\n' +
+        '  var qaCaptureSlot = null;\n',
+      count: 1,
+    },
+    {
+      from: '        var itid = iprops.testID || iprops.nativeID;\n',
+      to:
+        '        var firstTouch = iframe.firstTouch;\n' +
+        '        var childFirstTouch = firstTouch;\n' +
+        "        if (privateCapture && firstTouch !== 'scroll-view' && isHostFiber(ifiber)) {\n" +
+        "          try { if (qaScrollTakesFirstTouch(ifiber)) childFirstTouch = 'scroll-view'; }\n" +
+        "          catch (_) { childFirstTouch = 'unknown'; }\n" +
+        '        }\n' +
+        '        var itid = iprops.testID || iprops.nativeID;\n',
+      count: 1,
+    },
+    {
+      from: '          if (iprops.testID) entry.testID = iprops.testID;\n',
+      to:
+        "          if (firstTouch) entry.firstTouch = firstTouch === 'unknown' ? firstTouch : qaFirstTouch(ifiber, entry.capabilities.press);\n" +
+        '          if (iprops.testID) entry.testID = iprops.testID;\n',
+      count: 1,
+    },
+    {
+      from: '            if (hostIndex !== null && forwarded.hostIndex === undefined && !beyondPortal.has(forwarded)) forwarded.hostIndex = hostIndex;\n',
+      to:
+        "            if (entry.firstTouch && forwarded.firstTouch !== 'scroll-view') forwarded.firstTouch = entry.firstTouch;\n" +
+        '            if (hostIndex !== null && forwarded.hostIndex === undefined && !beyondPortal.has(forwarded)) forwarded.hostIndex = hostIndex;\n',
+      count: 1,
+    },
+    {
+      from: '          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });\n',
+      to: '          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, firstTouch: childFirstTouch, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });\n',
       count: 1,
     },
   ],
