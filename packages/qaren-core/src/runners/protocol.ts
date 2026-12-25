@@ -64,6 +64,8 @@ export const REQUIRED_ANDROID_FEATURES = [
   'DRAWING_ORDER_V1',
   // Android omits non-touchable toast windows from accessibility; without the toast probe an absence check misses them.
   'ANDROID_TOAST_V1',
+  // A runner without it sends a shared label as if it were a testID, so an app-filled password would count as typed.
+  'IDENTIFIER_IS_LABEL_V1',
 ] as const;
 
 export const REQUIRED_ANDROID_COMMANDS = [

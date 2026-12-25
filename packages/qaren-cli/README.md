@@ -5435,6 +5435,12 @@ is `android:id/insertion_handle`, `android:id/selection_start_handle` or
 `android:id/selection_end_handle`, the platform's own text cursor and selection
 handles. Its uses are defined under [occluded taps and focus](#occluded-taps-and-focus).
 
+An Android QA snapshot node carries `identifierIsLabel` only when its view has no resource
+id and its `identifier` is therefore the `accessibilityLabel`, which several views may
+share. A step still finds the view by it. The required `IDENTIFIER_IS_LABEL_V1`
+capability makes an older runner stale in the same way, because the rule for
+[secure values the run did not type](#secure-values-the-run-did-not-type) depends on it.
+
 Android QA snapshots can also request native presence through the runner's
 `A11Y_PRESENCE_V2` capability; the core treats a runner without it, including
 one that advertises only the earlier `A11Y_PRESENCE_V1` rule, as stale. The runner
@@ -6870,10 +6876,13 @@ each of them:
   tap that hides it. The run keeps trusting a password shown this way only while that screen
   has as many other secure fields as the run typed into. On a sign-up form this holds when
   the run types the second password after the app hid the first again, but not when it typed
-  both before the app shows one of them. It is also so when one of two typed fields leaves
-  the screen, or when the run types the second while the app still shows the first. On iOS
-  two typed fields without an `accessibilityLabel` count as one, so there the run goes on
-  when one of them has left the screen;
+  both before the app shows one of them. On Android the fields of each `accessibilityLabel`
+  are counted on their own, so a sign-up form whose two password fields have different ones,
+  or where only one of the two has any, loses that trust as soon as the app shows the first.
+  A screen also shows fewer fields when one of two typed fields leaves the screen, or when
+  the run types the second while the app still shows the first. On iOS two typed fields
+  without an `accessibilityLabel` count as one, so there the run goes on when one of them has
+  left the screen;
 - the run types into a field with one label, and then into a field with another label at the
   same place, for example on two pages with one password field each. On iOS this takes an
   `accessibilityLabel` on both, because a placeholder is not a label there. On Android it

@@ -1142,6 +1142,12 @@ test('an accessibilityLabel that Android fields share explains only the field th
     true,
     'a labelled field does not stand in for a typed one without a label that the app shows and hides',
   );
+  const mixed = page(EMAIL, [undefined, undefined, 'Password']);
+  assert.equal(
+    withheldAfter(mixed, into(mixed, 1), page(EMAIL, [undefined, FULL]), page([undefined, FULL])),
+    false,
+    'a typed field without a label, after a labelled one above it went away',
+  );
 
   const known = (text?: string) =>
     page(['Password', text, 'Choose', 'new'], ['Password', undefined, 'Repeat', 'repeat']);

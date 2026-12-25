@@ -346,7 +346,7 @@ function masks(reading: string, value: string, partly = false): boolean {
 }
 
 // One field this run typed into. Without a testID only a secure one is kept, and it is known by its place among the
-// screen's inputs without one: Android names no filled field, and two fields may share a label.
+// screen's inputs without one: two fields may share a label, and a filled Android field no longer shows its placeholder.
 interface TypedField {
   ids: string[];
   place?: number;
