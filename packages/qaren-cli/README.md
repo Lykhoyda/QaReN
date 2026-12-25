@@ -96,8 +96,8 @@ applicable or its subject was not assessed, as explained in the row's detail.
 | `runtime-dirs` | Interrupted installs and other versions under `$QAREN_HOME/runtime/` |
 | `source-checkout` | From a QaReN checkout: its source version (`<version>-dev.<commit>`) matches this binary |
 | `config` | `.qaren/config.yaml` (or `--config`) loads and validates; a file it cannot see (including a missing one) is skipped; a failing row gives the code and, for the stated parse faults and value rules of the [configuration refusal contract](#check-a-plan), the statement and next step; it never prints a value from the file |
-| `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block |
-| `saved-blocks` | Reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy |
+| `login` | For each configured platform, checks a saved login block and its first-screen marker, or suggests a likely saved sign-in block; warns when a login block is configured and this checkout's saved blocks are not used |
+| `saved-blocks` | Reports a primary checkout; in a linked worktree, warns about an unsupported corpus path even without a valid app config, skips when there is no corpus or no valid app config, and otherwise distinguishes a committed or uncommitted local corpus from an approved link to the main copy; warns when Git tracks that link, because QaReN then does not use it |
 | `recovery-fixture` | Only when present: warns about recovery test settings without showing their values. Unset `QAREN_RECOVERY_FIXTURE`, `QAREN_RECOVERY_LEDGER` and names starting with `RN_QAREN_FIXTURE` or `TEST_RUNNER_RN_QAREN_FIXTURE` before a normal check. |
 | `ios-lane` | Only with `--device <simulator-UUID>`: read-only check of that simulator against the [warm-lane contract](#warm-lane) |
 | `ios-simulator-log` | Reports the [simulator system-log policy](#ios-admission-and-cleanup); this policy row does not inspect or clear a log |
@@ -7393,10 +7393,21 @@ use a real `.qaren/actions` directory. Except in the worktree `qaren pr` makes, 
 worktree may instead link that directory directly to an existing real
 `.qaren/actions` directory in this repository's main copy, at the same
 app-relative path. Git must prove that both copies share the same repository;
-another clone, another app path, a chained or dangling link, or an ancestor link
+another clone, another app path, a chained or dangling link, a link in a `.qaren` folder
+that is a Git repository of its own, or an ancestor link
 that escapes the expected main-copy path is refused. A directory alias is accepted
 when its canonical target matches that path. `.qaren` itself and individual action files must not be
-symlinks. Reads, replay and writes use the accepted main-copy corpus, so saved
+symlinks.
+
+The link counts only while Git does not track it in that worktree. A link that Git
+tracks, committed or only staged, belongs to the checked-out branch and is not used.
+With such a link `qaren check` still walks the whole plan, but it replays no block, saves
+none and reports `SAVED_BLOCKS_NOT_USED` on the receipt, as it does for any other refused
+link that kept a run from using saved blocks; `qaren doctor` warns about the link before a
+run. It cannot replay a configured login block either, so a plan for a signed-in
+app fails at the sign-in screen when the app is signed out.
+
+Reads, replay and writes use the accepted main-copy corpus, so saved
 blocks and patches are shared with the main copy. Main-copy link refusals identify
 a missing main-copy directory when verified; otherwise they report that the direct-link
 proof could not be verified. They recommend a real directory or the supported
@@ -7411,6 +7422,14 @@ that worktree's app directory:
 ln -s /absolute/path/to/main-copy/app/.qaren/actions .qaren/actions
 ```
 
+Keep this link out of commits. If it was committed, and you want this worktree's checks to
+use and change the main copy's blocks, stop tracking it from the app directory, which
+leaves the link in place:
+
+```bash
+git rm --cached .qaren/actions
+```
+
 Use the same app-relative path in both copies (omit `app/` for a root app).
 QaReN does not create this link automatically; a real local actions directory
 keeps blocks local. Separate clones cannot use the link: commit the blocks to
@@ -7420,8 +7439,8 @@ In its own worktree, `qaren pr` follows no such link: it replays and saves block
 a real `.qaren/actions` directory there. It never replays a block of the checkout it was
 started from, and saves none there. With a login block configured, it reads that checkout's
 login block only to compare the inputs it declares, as [Runtime inputs](#runtime-inputs)
-says. It refuses a pull request that commits `.qaren/actions`, or a folder above it, as a
-link, before the build:
+says; a link that Git tracks there counts as no login block. It refuses a pull request
+that commits `.qaren/actions`, or a folder above it, as a link, before the build:
 
 - with a login block configured, every such link, with `CORE_REFUSED`;
 - otherwise a link that leads out of the worktree or to nothing, with
@@ -8352,8 +8371,8 @@ If a target has neither a testID nor a label, the block cannot be saved; check
 
 Saved blocks in a linked worktree's real `.qaren/actions` leave with that worktree.
 Commit them to make them available in other checkouts and CI, or use the verified
-main-copy link described under [Saved blocks](#saved-blocks). `CORPUS_NOT_SHARED`
-points this out after a check writes blocks there; `qaren doctor` warns while
+main-copy link described under [Saved blocks](#saved-blocks), which Git must not track.
+`CORPUS_NOT_SHARED` points this out after a check writes blocks there; `qaren doctor` warns while
 that corpus holds untracked, modified or ignored blocks and passes once they are committed.
 `qaren pr` reads login from the PR head's committed corpus, in the folder of the
 app whose config is selected, also when `--config` names an app below the folder

@@ -1599,14 +1599,20 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
     if config.android.is_some() {
         platforms.push("android");
     }
-    let actions = crate::actions::actions_dir(runner, root).ok();
+    let actions = crate::actions::actions_dir(runner, root);
     platforms
         .into_iter()
         .map(|platform| {
             if let Some(slug) = &config.login_block {
-                let Some(text) = actions.as_deref().and_then(|actions| {
-                    crate::actions::show_for(actions, slug, platform, &config.app_id)
-                }) else {
+                let Ok(actions) = &actions else {
+                    return Check::warn(
+                        "login",
+                        format!("loginBlock {slug}: this checkout's saved blocks are not used"),
+                        "use a real .qaren/actions directory, or see the saved-blocks row",
+                    );
+                };
+                let Some(text) = crate::actions::show_for(actions, slug, platform, &config.app_id)
+                else {
                     return Check::warn(
                         "login",
                         format!("loginBlock {slug} is not saved for {platform}"),
@@ -1641,7 +1647,7 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
                     .unwrap_or_default()
                     .into_iter()
                     .filter_map(|entry| {
-                        let actions = actions.as_deref()?;
+                        let actions = actions.as_ref().ok()?;
                         crate::actions::login_hint(actions, &entry.slug, platform, config, true)
                     })
                     .collect();
@@ -1667,7 +1673,9 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
 }
 
 fn saved_blocks_check(runner: &mut dyn Runner, root: &Path, configured: bool) -> Check {
-    use crate::actions::{actions_dir, corpus_hint, corpus_location, CorpusLocation};
+    use crate::actions::{
+        actions_dir, corpus_hint, corpus_location, CorpusLocation, CorpusRefusal,
+    };
     let local = match corpus_location(runner, root) {
         CorpusLocation::NotGit => return Check::skip("saved-blocks", "not a Git checkout"),
         CorpusLocation::Primary => return Check::pass("saved-blocks", "primary checkout"),
@@ -1681,8 +1689,16 @@ fn saved_blocks_check(runner: &mut dyn Runner, root: &Path, configured: bool) ->
         )
     };
     // Validate links before checking absence or config so a rejected link cannot become a skip.
-    let Ok(dir) = actions_dir(runner, root) else {
-        return unsupported();
+    let dir = match actions_dir(runner, root) {
+        Ok(dir) => dir,
+        Err(CorpusRefusal::TrackedLink(_)) => {
+            return Check::warn(
+                "saved-blocks",
+                "Git tracks this worktree's saved-block link, so QaReN does not use it",
+                "use a real .qaren/actions directory, or see Saved blocks in the QaReN CLI README",
+            );
+        }
+        Err(CorpusRefusal::Link(_)) => return unsupported(),
     };
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
@@ -5083,6 +5099,40 @@ mod tests {
             saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
+        let login: CheckConfig = serde_yaml::from_str(
+            "appId: com.example.app\ndevClientScheme: exp+example\nloginBlock: sign-in\nloginMarker:\n  id: login-email\n",
+        )
+        .unwrap();
+        for (args, tracked) in [
+            (vec!["add", ".qaren/actions"], true),
+            (vec!["rm", "-q", "--cached", ".qaren/actions"], false),
+        ] {
+            let output = runner.run(&CmdSpec::new("test-git", "git", &args, 10).cwd(&linked));
+            assert!(output.ok(), "{}", output.stderr);
+            let blocks = saved_blocks_check(&mut runner, &linked, true);
+            let login = &login_checks(&mut runner, &linked, Some(&login))[0];
+            assert_eq!(blocks.status == Status::Warn, tracked, "{blocks:?}");
+            assert_eq!(blocks.detail.contains("Git tracks"), tracked, "{blocks:?}");
+            assert_eq!(login.status, Status::Warn, "{login:?}");
+            assert_eq!(
+                login
+                    .detail
+                    .ends_with("this checkout's saved blocks are not used"),
+                tracked,
+                "{login:?}"
+            );
+            assert_eq!(
+                login.fix.as_ref().unwrap().contains("saved-blocks row"),
+                tracked,
+                "{login:?}"
+            );
+            for row in [&blocks, login] {
+                assert!(
+                    !format!("{row:?}").contains(primary.to_str().unwrap()),
+                    "{row:?}"
+                );
+            }
+        }
         let private_root = s.join("private-corpus-canary");
         std::fs::rename(primary.join(".qaren"), &private_root).unwrap();
         std::os::unix::fs::symlink(&private_root, primary.join(".qaren")).unwrap();

@@ -109,6 +109,11 @@ fn main_copy_link_fixture_parity() {
         "wrong-app",
         "ancestor-link",
         "file-link",
+        "tracked",
+        "tracked-other-case",
+        "taken-over",
+        "unreadable-index",
+        "own-repository",
     ] {
         let root = temp_dir(&format!("main-copy-{scenario}"));
         let main = root.join("main");
@@ -191,7 +196,49 @@ fn main_copy_link_fixture_parity() {
         } else if scenario != "local-copy" {
             std::os::unix::fs::symlink(&target, app.join(".qaren/actions")).unwrap();
         }
-        let accepted = matches!(scenario, "accepted" | "aliased" | "local-copy");
+        match scenario {
+            "tracked" => git(&app, &["add", ".qaren/actions"]),
+            "taken-over" => {
+                git(&app, &["add", ".qaren/actions"]);
+                git(&app, &["rm", "-q", "--cached", ".qaren/actions"]);
+            }
+            "tracked-other-case" => {
+                std::fs::rename(app.join(".qaren"), app.join(".Qaren")).unwrap();
+                git(&app, &["add", ".Qaren/actions"]);
+                // Where names in another letter case are other files, a hard link gives the one link both names.
+                if !app.join(".qaren").exists() {
+                    std::fs::create_dir(app.join(".qaren")).unwrap();
+                    std::fs::hard_link(app.join(".Qaren/actions"), app.join(".qaren/actions"))
+                        .unwrap();
+                }
+            }
+            "unreadable-index" => std::fs::write(gitdir.join("index"), "not an index").unwrap(),
+            "own-repository" => {
+                let folder = app.join(".qaren");
+                git(&folder, &["init", "-q"]);
+                git(&folder, &["add", "actions"]);
+                let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+                git(&folder, &[&author[..], &["commit", "-qm", "link"]].concat());
+                git(&app, &["add", ".qaren"]);
+            }
+            _ => {}
+        }
+        let accepted = matches!(
+            scenario,
+            "accepted" | "aliased" | "local-copy" | "taken-over"
+        );
+        if !accepted {
+            for refusal in [
+                actions::list(&mut RealRunner::new(), &app).unwrap_err(),
+                actions::show(&mut RealRunner::new(), &app, "welcome").unwrap_err(),
+            ] {
+                assert_eq!(
+                    refusal.contains("Git tracks this link"),
+                    scenario.starts_with("tracked"),
+                    "{scenario}: {refusal}"
+                );
+            }
+        }
         assert_eq!(
             actions::list(&mut RealRunner::new(), &app).is_ok(),
             accepted,
