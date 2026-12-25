@@ -653,3 +653,123 @@ test('beside a hidden view on Android, a listed window of the app settles the wo
     ],
   ]);
 });
+
+// Intent: "Bronze total" passed as not on screen while a TouchableOpacity spoken as something else drew it in plain
+// sight and nothing was hidden. As in React Native, the composite holds onPress and its host onClick.
+const control = (props: Props, ...children: Fiber[]) =>
+  wrap(
+    { onPress: () => undefined, ...props },
+    pressable({ onClick: () => undefined, ...props }, ...children),
+  );
+const touchableOpacity = (props: Props, ...children: Fiber[]) =>
+  wrap(
+    { onPress: () => undefined, ...props },
+    animated(pressable({ onClick: () => undefined, ...props }, ...children)),
+  );
+const SPOKEN = { accessibilityLabel: 'Open order' };
+const uppercase = () => text('Copper total', { style: { textTransform: 'uppercase' } });
+
+test('with nothing hidden, words drawn on a control spoken under another label never pass as gone', () => {
+  const shown = (name: string, words: string, front: () => Fiber, expected = 'mounted'): Case => [
+    name,
+    words,
+    () => [pushed(front())],
+    expected,
+    'ios',
+  ];
+  const words = 'Copper total';
+  return assertVerdicts([
+    shown(
+      'capitals quoted as drawn',
+      'COPPER TOTAL',
+      () => control(SPOKEN, uppercase()),
+      'RCTText',
+    ),
+    shown('capitals quoted as written', words, () => control(SPOKEN, uppercase())),
+    shown('animated text in a Pressable', words, () => control(SPOKEN, animated(text(words)))),
+    shown('a TouchableOpacity', words, () => touchableOpacity(SPOKEN, text(words))),
+    shown('a text with an icon', words, () => control(SPOKEN, withIcon(words))),
+    shown('a Pressable on a JavaScript stack screen', words, () =>
+      animated(host('RCTView', {}, [control(SPOKEN, text(words))])),
+    ),
+    shown('plain words split over two texts', words, () =>
+      control(SPOKEN, text('Copper'), text('total')),
+    ),
+    // The app joins the strings of one text with a space.
+    shown(
+      'a price split inside one text',
+      '$5',
+      () =>
+        touchableOpacity(SPOKEN, host('RCTText', {}, [fiber(6, null, 'US$'), fiber(6, null, '5')])),
+      'RCTText',
+    ),
+    ...PLATFORMS.map(
+      (platform): Case => [
+        'animated words on a control without a label behind a see-through modal',
+        words,
+        () => [pushed(touchableOpacity({}, text(words)), modal())],
+        'mounted',
+        platform,
+      ],
+    ),
+  ]);
+});
+
+test('with nothing hidden, a control keeps the pass unless it may hold the words and be missing from the list', () => {
+  // Android's list of the screen `lab` draws, without the control; React measures lab-top at 200 by 40 points.
+  const list = (top: Rect): Listed => ({
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Lab top ready',
+    nodes: [
+      ['android.view.ViewGroup', '', 'lab-top', top],
+      ['android.widget.TextView', 'Lab top ready', '', [42, 363, 500, 65]],
+    ],
+  });
+  const clippedRow = () => [lab(touchableOpacity({}, text('Walnut deal')))];
+  return assertVerdicts([
+    [
+      'other words on a labelled TouchableOpacity',
+      'Report saved',
+      () => [pushed(touchableOpacity(SPOKEN, text('Copper total')))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'words inside a longer word',
+      'Me',
+      () => [pushed(touchableOpacity({ accessibilityLabel: 'Start page' }, text('Home')))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'a control without a label in a closed sheet, beside a labelled web view',
+      'Copper total',
+      () => [
+        pushed(
+          animated(host('RCTView', {}, [touchableOpacity({}, text('Copper total'))])),
+          labelled(host('RNCWebView')),
+        ),
+      ],
+      'PASS',
+      'ios',
+    ],
+    [
+      'a control the phone leaves out of a window it lists',
+      'Walnut deal',
+      clippedRow,
+      'PASS',
+      'android',
+      list([26, 53, 525, 105]),
+    ],
+    // The known price: without one view listed at its size, QaReN cannot tell whether that window is listed.
+    [
+      'a control the phone leaves out of a window with no view listed at its size',
+      'Walnut deal',
+      clippedRow,
+      'mounted',
+      'android',
+      list([26, 53, 300, 60]),
+    ],
+  ]);
+});

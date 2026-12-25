@@ -44,12 +44,25 @@ const any = (patterns: string[]): string => `(?:${patterns.join('|')})`;
 const literal = (value: string): string => value.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 
 // An unread style may change letter case and, in some locales, marks; the program folds the view's words the same way.
-const folded = (words: string): string =>
+const unstyled = (words: string): string =>
   words
     .toLowerCase()
     .toUpperCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f\s]/g, '');
+    .replace(/[\u0300-\u036f]/g, '');
+const folded = (words: string): string => unstyled(words).replace(/\s/g, '');
+
+// How a control's text holds the asked words: as quoted, or as whole words that differ only in letter case, accents
+// or spaces, since the drawn style is unknown. Inside a longer word that looser match says nothing: "Me" is not "Home".
+// Only a letter or digit beside another one is inside a word: "$5" is found in "US$ 5".
+export function drawnWords(drawn: string, words: string): 'match' | 'unread' | undefined {
+  const asked = [...folded(words)].map(literal);
+  if (asked.length === 0) return undefined;
+  if (drawn.includes(words)) return 'match';
+  const edge = '(?!(?<=[\\p{L}\\p{N}])[\\p{L}\\p{N}])';
+  const whole = new RegExp(`${edge}${asked.join('\\s*')}${edge}`, 'u');
+  return whole.test(unstyled(drawn)) ? 'unread' : undefined;
+}
 
 // Hermes refuses a debugger expression that holds a character past U+FFFF, such as an emoji, as invalid UTF-8, and
 // JSON leaves the two line separators raw. Escaped to ASCII, each string stays one literal in every engine.

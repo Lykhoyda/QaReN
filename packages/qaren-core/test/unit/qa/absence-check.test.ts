@@ -6,7 +6,7 @@ import { join as joinPath } from 'node:path';
 import assert from 'node:assert/strict';
 import { parsePlan, planDiagnostics, planJevLines } from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
-import { join, validateReactHostEvidence } from '../../../dist/qa/screen.js';
+import { join, markDrawnWords, validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import type { Element, NativeNode, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
 import type { HostTypography } from '../../../dist/qa/host-typography.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
@@ -897,4 +897,33 @@ test('a Wait whose words overlap the absent target stays skipped on replay thoug
   assert.equal(r.replay.blocks?.[0].source, 'replayed');
   assert.equal(r.replay.verdict, 'PASS', JSON.stringify(r.replay.failure));
   assert.equal(r.login.failure, undefined, JSON.stringify(r.login.failure));
+});
+
+// Intent: "Bronze total" passed as not on screen while a TouchableOpacity spoken as something else drew it in plain
+// sight. This real iOS read holds the same shape: nothing is hidden, and a button drawing "X" is spoken "Maybe later".
+test('the drawn words of a button spoken under another label never prove them gone', () => {
+  const { joinArgs: a } = JSON.parse(
+    readFileSync(
+      new URL('../../fixtures/ios-card-close/wait-timeout.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const evidence = markDrawnWords(validateReactHostEvidence(a.reactHostEvidence, 'X'), a.digest);
+  assert.equal(
+    evidence?.hosts.some((host) => host.hidden),
+    false,
+  );
+  const screen = join(
+    a.nodes,
+    a.digest,
+    a.front,
+    a.coverage,
+    evidence,
+    a.nativePresence,
+    a.nativeAcquisition,
+  );
+  assert.deepEqual(absenceEvidence(screen, 'X', undefined, 'required', 'ios'), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
 });

@@ -219,8 +219,8 @@ export type AbsenceEvidence =
   | { verdict: 'absent' }
   | { verdict: 'present'; via: AbsenceMatch }
   | { verdict: 'unsure'; cause: AbsenceCause }
-  // Views whose words a complete read could not read: hidden ones, texts without a size, and, beside either, shown
-  // ones the phone may leave out of its list.
+  // Views whose words a complete read could not read: hidden ones, texts without a size, and shown ones the phone may
+  // leave out of its list, beside either of those or in a control whose text may hold the words.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
@@ -413,16 +413,25 @@ function hiddenReactCarrier(
   let answered = compared;
   const open: string[] = [];
   const beside = typography.zeroSizeOnly === true || evidence.hosts.some((h) => h.hidden === true);
+  const marked = compared && evidence.hosts.some((h) => h.drawsWords !== undefined);
   let listed: number[][] | undefined;
   for (const [index, host] of evidence.hosts.entries()) {
     const node = typography.nodes[index];
     if (host.hidden !== true && !collapsed(typography, index)) {
       if (host.testID === text || (node?.text.kind === 'block' && node.text.content.includes(text)))
         return 'carrier';
-      if (beside && node && unreadable(node)) {
+      // The marks of the controls around a text: 'match' proves the words are in it, 'unread' that they may be.
+      const drawn =
+        marked && node && isText(node.hostType ?? '')
+          ? (hostPath(typography, index) ?? []).map((at) => evidence.hosts[at].drawsWords)
+          : [];
+      const exact = drawn.includes('match');
+      if (node && (exact || (unreadable(node) && (beside || drawn.includes('unread'))))) {
         if (platform === 'android') listed ??= listedIn(screen, evidence, typography);
-        if (mayBeUnlisted(typography, evidence.hosts, index, listed))
+        if (mayBeUnlisted(typography, evidence.hosts, index, listed)) {
+          if (exact) return 'carrier';
           open.push(node.hostType ?? '');
+        }
       }
       continue;
     }

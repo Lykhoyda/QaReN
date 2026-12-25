@@ -12,6 +12,7 @@ import {
   SCROLL_BAR_PERCENT,
   SYSTEM_SCROLL_BAR_LABEL,
 } from './privacy.js';
+import { drawnWords } from './absent-words.js';
 import { PRIVATE_INPUT_LIMITS } from './private-input-limits.js';
 import { INPUT_HOST_TYPES } from './input-host-types.js';
 import {
@@ -563,6 +564,8 @@ export interface ReactHostObservation {
   hidden?: true;
   // A hidden host's or zero-size text's own words against ReactHostEvidence.wordsOf, compared in the app.
   words?: (typeof HIDDEN_WORDS)[number];
+  // A control's text, as the app reports it, against ReactHostEvidence.wordsOf. Set by markDrawnWords, never by the app.
+  drawsWords?: 'match' | 'unread';
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
   zIndex?: number;
@@ -661,6 +664,27 @@ export function validateReactHostEvidence(
       ? { typography: wordsOf === undefined ? typography : markZeroSize(typography) }
       : {}),
     ...(wordsOf === undefined ? {} : { wordsOf }),
+  };
+}
+
+export function markDrawnWords(
+  evidence: ReactHostEvidence | undefined,
+  digest: DigestEntry[],
+): ReactHostEvidence | undefined {
+  const words = evidence?.wordsOf;
+  if (!evidence || words === undefined) return evidence;
+  const marks = new Map<number, 'match' | 'unread'>();
+  for (const { hostIndex, text } of digest) {
+    const mark = drawnWords(text ?? '', words);
+    if (hostIndex !== undefined && mark && marks.get(hostIndex) !== 'match')
+      marks.set(hostIndex, mark);
+  }
+  return {
+    ...evidence,
+    hosts: evidence.hosts.map((host, index) => {
+      const drawsWords = marks.get(index);
+      return drawsWords ? { ...host, drawsWords } : host;
+    }),
   };
 }
 
