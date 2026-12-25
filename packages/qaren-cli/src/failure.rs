@@ -274,6 +274,7 @@ impl MockEnding<'_> {
             | "INTERRUPTION_VETOED"
             | "JEV_AUTH_FAILED"
             | "JEV_REQUEST_INVALID"
+            | "JEV_WITHHELD"
             | "REACT_COVERAGE_LOST" => !opening,
             "ACTION_OUTCOME_UNCERTAIN"
             | "EVIDENCE_EXPIRED"
@@ -314,7 +315,6 @@ impl MockEnding<'_> {
             | "FRESH_INSTALL_ADMISSION_UNKNOWN"
             | "INPUT_PRIVACY_REFUSED"
             | "JEV_UNREACHABLE"
-            | "JEV_WITHHELD"
             | "OWNERSHIP_UNPROVEN"
             | "RUN_CANCELLED"
             | "TARGET_AMBIGUOUS"

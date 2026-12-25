@@ -881,6 +881,16 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         "resolve the refusal, then re-run",
     );
 
+    // The model is asked nothing more once the app shows a password this run did not type.
+    let filled = json!({ "type": "SecureTextField", "label": "Password", "value": "••••" });
+    ends(
+        Ios,
+        "1. Tap the save button",
+        shows(json!([{ "password": filled, "save": "Save" }])),
+        "refused, CORE_REFUSED, JEV_WITHHELD, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
+        "resolve the refusal, then re-run",
+    );
+
     // The runtime is lost with an action under way, or before one the device never carried out.
     ends(
         Android,
