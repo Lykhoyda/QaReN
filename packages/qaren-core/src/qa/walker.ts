@@ -1,6 +1,7 @@
 import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { DISPATCH_ACTIONS, DISPATCH_RESULT_CODES } from './diagnostics.js';
 import { IOS_OWNER_PROMPT_REFUSAL } from './physical-read-only.js';
+import type { ToolResult } from '../utils.js';
 import {
   FULL_INTERACTION,
   INTERACTION_POLICY_VIOLATION,
@@ -54,6 +55,9 @@ import {
   PRESS_RETRY_CONFIRM_LIMIT_MS,
   PRESS_RETRY_POLL_MS,
   recoveredPressProven,
+  seenAfterTapReason,
+  wordsAppeared,
+  wordsLeft,
   PRESS_RETRY_READS,
   PRESS_RETRY_WINDOW_MS,
 } from './press-retry.js';
@@ -589,6 +593,8 @@ export interface WalkerDeps {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
   };
+  // One settle read after a planned Tap, joined without React; it leaves nothing a later step reads.
+  settleScreen?(read: ToolResult): Promise<Screen | undefined>;
   // requireLiveHit: the runner taps only when its live hit read proves the target hittable.
   press(
     ref: string,
@@ -1257,6 +1263,8 @@ export interface WalkSequence {
   // When the plan's last acting or waiting step passed; a paced step counts its wait from here. Unset until the
   // first action passes, so nothing waits before it.
   screenSince?: number;
+  // The first reading after a Tap's send that showed the words of the quoted Wait right after it.
+  seenAfterTap?: { item: Item & { kind: 'wait' }; selector: Selector | undefined; afterMs: number };
   // Authorized dispatches a top-level plan item made for its own action that reached or may have
   // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
   // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
@@ -2665,6 +2673,45 @@ async function walkBlockScoped(
         at: deps.now(),
       });
   };
+  const seenFor = (item: Item): WalkSequence['seenAfterTap'] => {
+    const seen = sequence.seenAfterTap;
+    if (!seen || item.kind !== 'wait') return undefined;
+    // The replayed block after this one is built anew, so its Wait is another object with the same line and target.
+    return seen.item === item ||
+      (seen.item.line === item.line &&
+        seen.item.target.quoted === item.target.quoted &&
+        seen.item.target.exact === item.target.exact)
+      ? seen
+      : undefined;
+  };
+  const watchNext = (item: Item, before: Screen) => {
+    const next =
+      block.items[block.items.indexOf(item) + 1] ??
+      (opts.login ? undefined : opts.nextBlockItem?.());
+    if (next?.kind !== 'wait' || next.target.quoted === undefined) return undefined;
+    const { quoted } = next.target;
+    const old = [before];
+    let sentAt: number | undefined;
+    return {
+      sent: (): void => {
+        sentAt ??= deps.now();
+      },
+      offer: (screen: Screen): void => {
+        // Android may read once more before the send: that is the old screen too.
+        if (sentAt === undefined) old.push(screen);
+        else if (!sequence.seenAfterTap && old.every((o) => wordsAppeared(next, o, screen))) {
+          const found = visibleSelector(next.target, screen);
+          sequence.seenAfterTap = {
+            item: next,
+            // Only the plan's own words: this reading's private values were never collected.
+            selector: found && (found.id === quoted ? found : { text: quoted }),
+            afterMs: deps.now() - sentAt,
+          };
+        }
+      },
+    };
+  };
+  let watching: ReturnType<typeof watchNext>;
   const dispatchMutation = async (
     item: Item,
     observation: Observation,
@@ -2698,9 +2745,18 @@ async function walkBlockScoped(
       if (owner === 'step' && opts.recover !== false)
         sequence.stepSends = (sequence.stepSends ?? 0) + count;
     };
+    if (plannedPress) {
+      sequence.seenAfterTap = undefined;
+      watching = watchNext(item, observation.screen);
+    }
     const context = new (class extends QaDispatchContext {
       override get coverScreenshotAllowed(): boolean {
         return !picturesWithheld();
+      }
+      override async onSettleRead(read: unknown): Promise<void> {
+        if (!plannedPress || !watching) return;
+        const seen = await deps.settleScreen?.(read as ToolResult);
+        if (seen) watching.offer(seen);
       }
       override authorize(): void {
         if (spent?.pressAuthorized) this.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
@@ -2735,6 +2791,7 @@ async function walkBlockScoped(
           });
         super.check();
         dispatchedOn = observation.id;
+        if (plannedPress) watching?.sent();
       }
     })(
       observationDeadline(observation.timing, deadline),
@@ -7433,6 +7490,7 @@ async function walkBlockScoped(
           );
         }
         evidence.admit(observation.screen);
+        watching?.offer(observation.screen);
         // A dialog first seen after the window is not handed to the next item.
         if (evidence.interrupted && mayPass && !confirming) {
           report('dialog-interrupted');
@@ -7557,6 +7615,8 @@ async function walkBlockScoped(
   };
 
   items: for (const item of block.items) {
+    watching = undefined;
+    if (!seenFor(item)) sequence.seenAfterTap = undefined;
     if (opts.fromLine !== undefined && item.line < opts.fromLine) {
       if (item.kind === 'echo') declareEcho(item.input);
       continue;
@@ -8203,6 +8263,11 @@ async function walkBlockScoped(
           let hiddenPresent = false;
           // The native wrapper the passing observation counted for a React-only field (wrapperPresence).
           let wrapperPresent: Element | undefined;
+          const seen = seenFor(item);
+          // The passing observation no longer shows the words; a reading after the Tap did.
+          let counted = false;
+          const seenEarlier = ({ screen }: Observation): boolean =>
+            seen !== undefined && wordsLeft(item.target.quoted!, screen);
           let absent = 0;
           let observations = 0;
           let reactOnlyObservations = 0;
@@ -8212,6 +8277,14 @@ async function walkBlockScoped(
             try {
               observed = await probe(s, initial);
             } catch (error) {
+              if (
+                error instanceof ResolutionError &&
+                error.code === 'REPLAY_SELECTOR' &&
+                seenEarlier(s)
+              ) {
+                observation = s;
+                return (counted = true);
+              }
               if (
                 !(error instanceof ResolutionError) ||
                 error.code !== 'REPLAY_SELECTOR' ||
@@ -8227,6 +8300,7 @@ async function walkBlockScoped(
             unsure = observed.unsure === true;
             hiddenPresent = observed.hidden === true;
             wrapperPresent = observed.wrapper;
+            if (!observed.found && seenEarlier(observation)) return (counted = true);
             targetPending = !observed.found && item.target.quoted !== undefined;
             observations += 1;
             if (!observed.found && reactOnlyTarget(item.target, observation.screen))
@@ -8529,12 +8603,19 @@ async function walkBlockScoped(
             usable(observation, item, deadline);
             throw new EvidenceExpired(true);
           }
-          const { shot, cover } = await coverNote(item, observation);
+          // Words that have gone leave nothing to check a cover over.
+          const { shot, cover } = counted
+            ? {
+                shot: await shoot(item),
+                cover: deps.coverReads ? ('unchecked' as const) : undefined,
+              }
+            : await coverNote(item, observation);
           emit({
             ...base(item, 1),
             ...(shot ? { screenshot: shot } : {}),
             ...(cover ? { coverUnproven: cover } : {}),
             ...(alreadyThere ? { reason: ALREADY_ON_SCREEN_REASON } : {}),
+            ...(counted ? { reason: seenAfterTapReason(seen!.afterMs) } : {}),
             // A hidden pass stores the testID it counted, so a saved block replays under the same rule.
             ...(hiddenPresent
               ? { ...stored({ id: item.target.quoted! }), reason: redact(HIDDEN_PRESENT_REASON) }
@@ -8544,7 +8625,9 @@ async function walkBlockScoped(
                     ...stored({ id: wrapperPresent.testID }),
                     reason: redact(WRAPPER_PRESENT_REASON),
                   }
-                : targetSelector(item.target, observation)),
+                : counted
+                  ? stored(seen!.selector)
+                  : targetSelector(item.target, observation)),
             outcome: 'pass',
           });
           continue items;
@@ -11094,6 +11177,11 @@ async function walkBlockScoped(
           if (keyboardOnly && firstTouch === 'scroll-view') {
             changed = false;
             alreadySelected = staysSelected;
+          }
+          if (item.kind === 'press') {
+            watching?.offer(after.screen);
+            if (sequence.seenAfterTap && !selectionTarget && pressDisposition(act!) !== 'none')
+              changed = true;
           }
           diagnostic(item, after, 'decision', 'ACCEPTED');
           metric('readback', after);

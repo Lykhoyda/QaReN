@@ -268,6 +268,54 @@ export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
   }) as typeof process.stderr.write;
 }
 
+// The fields a screen is built from, out of one snapshot reply. A settle read's reply carries no admitted surface, so
+// with `appId` the surface is worked out from the reply itself.
+export function nativeObservation(result: ToolResult, appId?: string) {
+  const { data, meta } = unwrap<
+    NativeObservation & { presenceCapture?: unknown; snapshotGeneration?: unknown }
+  >(result);
+  return {
+    appProcessIdentifier: data.appProcessIdentifier,
+    pointScale: data.pointScale,
+    statusBarBottom: data.statusBarBottom,
+    keyboardVisible: data.keyboardVisible,
+    nodes: data.nodes,
+    presenceCapture: data.presenceCapture,
+    snapshotGeneration: data.snapshotGeneration,
+    truncated: data.truncated,
+    normalizationDroppedNodes: data.normalizationDroppedNodes,
+    appAlertWindowIndex: data.appAlertWindowIndex,
+    focusedWindowId: data.focusedWindowId,
+    ...(Object.hasOwn(data, 'toast') ? { toast: data.toast } : {}),
+    snapshotVerdict: meta?.snapshotVerdict,
+    systemModal: meta?.systemModal,
+    snapshotDiagnostics: data.snapshotDiagnostics,
+    surface:
+      typeof meta?.foregroundSurface === 'string'
+        ? meta.foregroundSurface
+        : appId
+          ? foregroundSurfaceFromSnapshot(result, appId)
+          : undefined,
+  };
+}
+
+/** One settle read as a screen, without React and without a trace in the walk's own readings. */
+export async function settleReadScreen(
+  read: ToolResult,
+  { appId, releaseApp }: { appId: string; releaseApp: boolean },
+): Promise<Screen | undefined> {
+  if (read.isError) return undefined;
+  const native = nativeObservation(read, appId);
+  // Another app over this one, or an alert: `captureScreen` would still call the front the app.
+  if (native.surface === 'unknown') return undefined;
+  return captureScreen({
+    appId,
+    releaseApp,
+    native: async () => native,
+    react: async () => ({}),
+  });
+}
+
 export async function reactFocused(client: CDPClient | null, testID: string): Promise<boolean> {
   return (await readReactInputValue(client, testID, { focusOnly: true }))?.focused === true;
 }
@@ -1474,27 +1522,7 @@ export async function openSession(
         ...(everyView ? { everyView: true } : {}),
         ...(includeToast ? { includeToast: true } : {}),
       });
-      const { data, meta } = unwrap<
-        NativeObservation & { presenceCapture?: unknown; snapshotGeneration?: unknown }
-      >(result);
-      return {
-        appProcessIdentifier: data.appProcessIdentifier,
-        pointScale: data.pointScale,
-        statusBarBottom: data.statusBarBottom,
-        keyboardVisible: data.keyboardVisible,
-        nodes: data.nodes,
-        presenceCapture: data.presenceCapture,
-        snapshotGeneration: data.snapshotGeneration,
-        truncated: data.truncated,
-        normalizationDroppedNodes: data.normalizationDroppedNodes,
-        appAlertWindowIndex: data.appAlertWindowIndex,
-        focusedWindowId: data.focusedWindowId,
-        ...(Object.hasOwn(data, 'toast') ? { toast: data.toast } : {}),
-        snapshotVerdict: meta?.snapshotVerdict,
-        systemModal: meta?.systemModal,
-        snapshotDiagnostics: data.snapshotDiagnostics,
-        surface: typeof meta?.foregroundSurface === 'string' ? meta.foregroundSurface : undefined,
-      };
+      return nativeObservation(result);
     } catch (error) {
       if (error instanceof HandlerError && error.meta?.reason === 'app-not-running')
         throw new AppProcessGoneError();
@@ -1755,6 +1783,7 @@ export async function openSession(
           throw ownerPromptStop(error);
         });
     },
+    settleScreen: (read) => settleReadScreen(read, { appId, releaseApp: installed }),
     captureScreen: (options) =>
       stop.track(() =>
         boundedCapture(options?.budgetMs, async () => {

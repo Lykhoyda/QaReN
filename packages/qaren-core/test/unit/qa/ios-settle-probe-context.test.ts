@@ -22,7 +22,14 @@ import {
   _setFastRunnerStateForTest,
   _setFetchForTest as setIosFetch,
 } from '../../../dist/runners/qaren-ios-runner-client.js';
-import { REQUIRED_IOS_COMMANDS, REQUIRED_IOS_FEATURES } from '../../../dist/runners/protocol.js';
+import {
+  REQUIRED_ANDROID_COMMANDS,
+  REQUIRED_ANDROID_FEATURES,
+  REQUIRED_IOS_COMMANDS,
+  REQUIRED_IOS_FEATURES,
+} from '../../../dist/runners/protocol.js';
+import { InputPrivacyRefusal, RunInputs, withInputs } from '../../../dist/qa/inputs.js';
+import { hashSnapshotNodes } from '../../../dist/lifecycle/settle-hash.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const failedProbe = () =>
@@ -167,3 +174,118 @@ test('Android settle probes retain dispatch-context invalidation on host-port ch
   assert.throws(() => context.assertComplete(), { code: 'ACTION_CONTEXT_CHANGED' });
   assert.equal(context.authorizations, 1);
 });
+
+const label = {
+  depth: 0,
+  index: 0,
+  type: 'StaticText',
+  label: 'Reminders',
+  identifier: 'list',
+  rect: { x: 21, y: 151, width: 360, height: 30 },
+};
+
+// The runner answers every snapshot with one label; `settle` returns what the settle asked, hashed and decided.
+function answering(platform: 'ios' | 'android') {
+  const requests: Record<string, unknown>[] = [];
+  const answer = async (url: unknown, init?: { body?: unknown }) => {
+    if (String(url).endsWith('/health'))
+      return Response.json({
+        ok: true,
+        protocolVersion: 2,
+        commands: platform === 'ios' ? REQUIRED_IOS_COMMANDS : REQUIRED_ANDROID_COMMANDS,
+        capabilities: [
+          ...(platform === 'ios' ? REQUIRED_IOS_FEATURES : REQUIRED_ANDROID_FEATURES),
+          'PLATFORM_PRESENCE_V2',
+          'QA_READ_ONLY_V1',
+        ],
+      });
+    const { commandId: _random, ...body } = JSON.parse(String(init?.body));
+    requests.push(body);
+    return Response.json({ ok: true, data: { nodes: [label] } });
+  };
+  setIosFetch(answer as typeof fetch);
+  setAndroidFetch(answer as typeof fetch);
+  if (platform === 'android')
+    _setAndroidRunnerStateForTest({
+      schemaVersion: 1,
+      hostPort: 23456,
+      devicePort: 7100,
+      pid: process.pid,
+      deviceId: 'sim',
+      bundleId: 'com.test',
+      startedAt: 'now',
+      protocolVersion: 2,
+    });
+  const build = platform === 'ios' ? buildIosProbes : buildAndroidProbes;
+  return async (context: QaDispatchContext) => {
+    requests.length = 0;
+    context.authorize();
+    let now = 0;
+    const hashes: (string | null)[] = [];
+    const probes = build('com.test', context);
+    const outcome = await waitForSettle({
+      platform,
+      capabilities: [],
+      initialSnapshotHash: 'before',
+      probes: {
+        ...probes,
+        snapshotHash: async () => {
+          const hash = await probes.snapshotHash();
+          hashes.push(hash);
+          return hash;
+        },
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+      },
+    });
+    context.assertComplete();
+    return { requests: [...requests], hashes, outcome };
+  };
+}
+
+class Listening extends QaDispatchContext {
+  readonly heard: string[] = [];
+  override async onSettleRead(read: unknown): Promise<void> {
+    this.heard.push(JSON.stringify(read));
+  }
+}
+
+// QARE-1752: the early reading adds no device read and cannot change the settle.
+for (const platform of ['ios', 'android'] as const) {
+  test(`S1: ${platform} settle asks and decides the same whether its reads are heard, ignored or fail in the hearer`, async () => {
+    const settle = answering(platform);
+    const plain = await settle(new QaDispatchContext(10_000, () => 0));
+    assert.ok(plain.requests.length >= 2);
+    assert.ok(plain.hashes.every((hash) => typeof hash === 'string'));
+    assert.equal(plain.outcome.hierarchyChanged, true);
+
+    const listening = new Listening(10_000, () => 0);
+    assert.deepEqual(await settle(listening), plain);
+    assert.equal(listening.heard.length, plain.requests.length);
+    assert.ok(listening.heard.every((read) => read.includes(label.label)));
+
+    let calls = 0;
+    class Failing extends QaDispatchContext {
+      override async onSettleRead(): Promise<void> {
+        calls += 1;
+        throw new Error('conversion failed');
+      }
+    }
+    assert.deepEqual(await settle(new Failing(10_000, () => 0)), plain);
+    assert.equal(calls, plain.requests.length);
+  });
+
+  test(`S2: ${platform} settle stops on a privacy refusal raised while a read is heard`, async () => {
+    const settle = answering(platform);
+    class Refusing extends QaDispatchContext {
+      override async onSettleRead(): Promise<void> {
+        hashSnapshotNodes([{ ...label, ref: '@e0', identifier: 'SentinelValue' }]);
+      }
+    }
+    await withInputs(new RunInputs({ PASSWORD: 'SentinelValue' }, ['PASSWORD']), () =>
+      assert.rejects(settle(new Refusing(10_000, () => 0)), InputPrivacyRefusal),
+    );
+  });
+}

@@ -258,6 +258,9 @@ export class QaDispatchContext {
     return false;
   }
 
+  // Called with the reply of each settle read; ignored unless the caller of the action overrides it.
+  async onSettleRead(_read: unknown): Promise<void> {}
+
   get refusal(): QaDispatchError | undefined {
     return this.failure;
   }

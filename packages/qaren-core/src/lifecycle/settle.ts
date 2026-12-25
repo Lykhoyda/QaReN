@@ -160,20 +160,30 @@ function envelopeData(result: ToolResult): unknown {
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-export function buildIosProbes(bundleId?: string, _qaContext?: QaDispatchContext): SettleProbes {
+// A failure here never changes the settle; only a privacy refusal or a cancelled run stops it.
+async function offer(qaContext: QaDispatchContext | undefined, read: ToolResult): Promise<void> {
+  try {
+    await qaContext?.onSettleRead(read);
+  } catch {
+    throwIfInputPrivacyRefused();
+    throwIfCancelled();
+  }
+}
+
+export function buildIosProbes(bundleId?: string, qaContext?: QaDispatchContext): SettleProbes {
   return {
     snapshotHash: async () => {
       try {
-        const data = envelopeData(
-          await runIOS({
-            command: 'snapshot',
-            advisorySnapshot: true,
-            interactiveOnly: true,
-            // An ordinary read reopens an app that the action closed; a mocked one would lose its scenario.
-            ...(isMockWalk() ? { qaReadOnly: true } : {}),
-            ...(bundleId ? { bundleId } : {}),
-          }),
-        );
+        const read = await runIOS({
+          command: 'snapshot',
+          advisorySnapshot: true,
+          interactiveOnly: true,
+          // An ordinary read reopens an app that the action closed; a mocked one would lose its scenario.
+          ...(isMockWalk() ? { qaReadOnly: true } : {}),
+          ...(bundleId ? { bundleId } : {}),
+        });
+        await offer(qaContext, read);
+        const data = envelopeData(read);
         const nodes = (data as { nodes?: FlatNode[] } | null)?.nodes;
         return Array.isArray(nodes) ? hashSnapshotNodes(nodes) : null;
       } catch {
@@ -204,9 +214,15 @@ export function buildAndroidProbes(bundleId?: string, qaContext?: QaDispatchCont
     try {
       if (pinnedHostPort === undefined || getAndroidRunnerHostPort() !== pinnedHostPort)
         qaContext!.invalidate();
-      return envelopeData(
-        await runAndroid({ command, bundleId, qaContext, timeoutMs, interactiveOnly: true }),
-      );
+      const read = await runAndroid({
+        command,
+        bundleId,
+        qaContext,
+        timeoutMs,
+        interactiveOnly: true,
+      });
+      if (command === 'snapshot') await offer(qaContext, read);
+      return envelopeData(read);
     } catch {
       throwIfInputPrivacyRefused();
       throwIfCancelled();
