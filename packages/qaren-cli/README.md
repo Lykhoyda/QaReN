@@ -4389,15 +4389,16 @@ casts a shadow; [draw-facts.ts](../qaren-core/src/runtime/fiber-access/draw-fact
 owns the list. So has every native view that is not a `View`. A prop the platform's
 renderer does not list, such as `elevation` on iOS, gives no layer. Before React
 Native's current renderer, a `zIndex` sorts only siblings, and QaReN keeps its fraction
-there. Four limits remain. A clear
+there. Five limits remain. A clear
 `View` that React Native never draws still counts as one that takes touches. A
 target that a negative `zIndex` draws below a painted plain view around it still
 counts as reached, because a touch on a view around the target does. A cover is looked for
 in its frame only, so a step can press a target whose touch goes to the `hitSlop` of a view
-beside it. And a `zIndex` that an animation library changes without a React render is read
-at its old value until React has the new one, normally one to two seconds after the
-animation ends. Until then a step can refuse an open target, or miss a cover raised that
-way.
+beside it. A view cut away by its parent's `overflow: 'hidden'` can still count as a cover,
+so QaReN may refuse a press that a finger could make. And a `zIndex` that an animation
+library changes without a React render is read at its old value until React has the new
+one, normally one to two seconds after the animation ends. Until then a step can refuse an
+open target, or miss a cover raised that way.
 
 Android phrase steps resolve against these observations. A valid capture whose
 interactive React hosts cannot all be associated (inputs the keyboard covers, or
