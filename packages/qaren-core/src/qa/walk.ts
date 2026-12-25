@@ -2307,6 +2307,9 @@ async function walkRequest(
       ),
     );
   } catch (error) {
+    // Fixed words and a number of seconds only, so a run with private inputs keeps this message whole.
+    if (error instanceof HandlerError && error.meta?.androidOpeningRefusal === true)
+      return refuse(error.code, error.message, release);
     if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
       const front = await failureFront();
       const hold = error.meta.androidFrontHold;
