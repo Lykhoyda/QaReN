@@ -1486,7 +1486,7 @@ fn continuity_lines(pr: &PrRun<'_>) -> String {
         .collect()
 }
 
-const VIDEO_ATTACHED: &str = "Video of the walk is attached below.\n\n";
+const VIDEO_ATTACHED: &str = "Video of the walk is attached below. A single frame can show a screen half-drawn while the app moves to the next one; play the video to see whether it stays that way.\n\n";
 pub const PROOF_START: &str = "<!-- qaren-proof:start -->";
 pub const PROOF_END: &str = "<!-- qaren-proof:end -->";
 
