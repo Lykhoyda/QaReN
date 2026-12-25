@@ -2470,9 +2470,10 @@ export interface NextUntilDrag {
   blockedBy?: Element;
 }
 
-// The next drag of a scroll-until. A target under a view only the picture shows comes out by going on, or by turning back
-// when the view leaves no room on that side. From then on the drags stay short, because a full one can carry the target
-// over the free part of the list again.
+// The next drag of a scroll-until. A target under a view only the picture shows goes on when short drags that way carry it
+// into the open. Otherwise it goes toward the free part of the list that takes the drag, which can mean turning back: that
+// drag is shorter than the part, so the target cannot jump over it. Going on comes first, because a list at its start or
+// end cannot move back. From then on the drags stay short, because a full one could carry the target over that part again.
 export function nextUntilDrag(
   target: Target,
   screen: Screen,
@@ -2486,23 +2487,29 @@ export function nextUntilDrag(
   if (!list || !covers.length) return { direction: ahead, room: screen, short };
   const named = exactIdentities(screen, target, 'scroll');
   const element = named.length === 1 ? named[0].element : undefined;
-  const over =
-    element && !element.offscreen && !scrollTargetCovered(element, bare)
-      ? covers.find((view) => viewHolds(view, element))
+  const hidden =
+    element &&
+    !element.offscreen &&
+    !scrollTargetCovered(element, bare) &&
+    covers.some((view) => viewHolds(view, element))
+      ? elementFrame(element)
       : undefined;
+  const room = scrollUntilBand(target, screen);
+  const free = untilDrag(room, screen, ahead);
   const shown = listClip(list, bare);
   let direction = ahead;
-  if (element && over && shown) {
-    const { y, height } = elementFrame(over)!;
-    const beyond = ahead === 'down' ? y - shown.y : shown.y + shown.height - y - height;
-    if (beyond < elementFrame(element)!.height / 2) direction = ahead === 'down' ? 'up' : 'down';
+  if (element && hidden && room && free && shown) {
+    const at = { ...hidden };
+    do at.y += free.y2 - free.y1;
+    while (holds(shown, at) && covers.some((view) => viewHolds(view, element, at)));
+    if (!holds(shown, at))
+      direction = hidden.y + hidden.height / 2 > room.y + room.height / 2 ? 'down' : 'up';
   }
   const full = untilDrag(scrollUntilBand(target, bare), bare, direction);
-  if (full && !over && !short && startsBeside(covers, full, screen))
+  if (full && !hidden && !short && startsBeside(covers, full, screen))
     return { direction, room: bare, short };
-  const free = untilDrag(scrollUntilBand(target, screen), screen, direction);
   const blockedBy = full && !free ? covers[0] : undefined;
-  return { direction, room: screen, short: short || !!over, blockedBy };
+  return { direction, room: screen, short: short || !!hidden, blockedBy };
 }
 
 // The visible part of a list's frame above the keyboard.

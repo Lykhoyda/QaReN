@@ -6532,14 +6532,15 @@ costs no picture.
   its full length and may pass over the cover. Where a full drag would start on the
   cover, the drags stay short, in the free part of the list, and a far row can then be
   out of reach of the six drags.
-- A row that comes to rest under the cover does not pass. The step drags on, or turns
-  back when the cover leaves no room on that side, and all its later drags stay short.
-  Turning back counts in the six drags. A sideways step does not turn back.
+- A row that comes to rest under the cover does not pass. The step drags on when short
+  drags that way bring the row into the open. Otherwise it goes toward the larger free
+  part of the list, which can mean turning back. All its later drags stay short. Turning
+  back counts in the six drags. A sideways step does not turn back.
 - While the cover leaves no room for a drag, or no vertical drag can bring the named row
-  out, such as from under a panel along one side, the step reads again every 0.5
-  seconds, for up to 15 seconds in all, and goes on once the cover is gone. If it stays,
-  the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways step with
-  `is covered`, and `a view over the list hides its words`.
+  out, such as from under a panel along one side that holds the row's whole text, the
+  step reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the
+  cover is gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a
+  sideways step with `is covered`, and `a view over the list hides its words`.
 - The exception is a cover with a vertical list of its own whose content reaches that
   list's lower edge, such as a picker or sheet with many options. Android can name the
   page's list last there. A drag on the page's list that starts on the cover's list then
@@ -6590,6 +6591,10 @@ A cover the picture cannot settle is judged from the snapshot too. That is so fo
 
 - a cover made of cards whose edges cross every word of the list, or a half-width drawer
   over long rows, because only a word that lies wholly under a view counts;
+- a panel along one side over short words, when their texts are as wide as the row. React
+  Native makes a text in a column that wide unless a style such as
+  `alignSelf: 'flex-start'` keeps it short, and Android tells the text's frame, not where
+  its letters end. A step can then pass for a row whose letters lie under the panel;
 - a cover with a header of its own that lies over no whole word of the list. Its body
   counts, but Scroll until takes the header for free room, may drag on it up to six
   times, and then fails;

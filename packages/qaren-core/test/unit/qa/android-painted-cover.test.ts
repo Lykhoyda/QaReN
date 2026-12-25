@@ -284,14 +284,17 @@ test('words under the sticky header of the list are not charged to a page backgr
 // before the list. As measured, words in the places of the status bar and the navigation handle have no paint.
 interface Moving {
   panel: Rect;
+  // The panel's own view below its header.
+  body?: Rect;
   // How far the list is moved at the start.
   from?: number;
   // How far the list moves for each pixel of a drag: a fling carries it further than the finger.
   glide?: number;
 }
 const LIST_END = 60 * 264 - HEIGHT;
-function moved({ panel }: Moving, offset: number): Saved[] {
-  const page = release({ before: [{ rect: panel }] });
+function moved({ panel, body }: Moving, offset: number): Saved[] {
+  const before = body ? [{ rect: panel }, { rect: body, parent: 0 }] : [{ rect: panel }];
+  const page = release({ before });
   const content = page.findIndex(([, , id]) => id === 'lab-list') + 1;
   const rows = Array.from({ length: 60 }, (_, index): Saved[] => {
     const y = index * 264 - offset;
@@ -721,6 +724,46 @@ test('a row that comes to rest under a cover is brought back and passes only in 
     assert.equal(got.outcome, 'pass', `${plan}: ${got.failure}`);
     assert.deepEqual(got.touches, touches, plan);
   }
+});
+
+test('a row under the body of a panel with a header turns back, for the header is no free part', async () => {
+  const { outcome, failure, touches } = await walked(
+    { panel: UPPER_PANEL, body: [0, 430, 1080, 892] },
+    '1. Scroll down until "Row 10"\n',
+  );
+  assert.deepEqual(touches, [FULL_DRAG, [540, 1421, 540, 2207]]);
+  assert.equal(outcome, 'pass', failure);
+});
+
+test('a row under a cover in the middle goes to the larger free part, which takes the drag', async () => {
+  for (const [plan, page, touches] of [
+    [
+      'Scroll down until "Row 11"',
+      { panel: [0, 500, 1080, 700] },
+      [FULL_DRAG, [540, 1311, 540, 2207]],
+    ],
+    [
+      'Scroll up until "Row 50"',
+      { panel: [0, 1140, 1080, 700], from: LIST_END },
+      [
+        [540, 349, 540, 2207],
+        [540, 1030, 540, 143],
+      ],
+    ],
+  ] as [string, Moving, number[][]][]) {
+    const got = await walked(page, `1. ${plan}\n`);
+    assert.deepEqual(got.touches, touches, plan);
+    assert.equal(got.outcome, 'pass', `${plan}: ${got.failure}`);
+  }
+});
+
+test('a row under a cover at the start of a list comes out by going on, for the list cannot move back', async () => {
+  const { outcome, failure, touches } = await walked(
+    { panel: [0, 700, 1080, 700] },
+    '1. Scroll down until "Row 5"\n',
+  );
+  assert.deepEqual(touches, [[540, 2128, 540, 1412]]);
+  assert.equal(outcome, 'pass', failure);
 });
 
 test('no full drag follows a turn, also once the row is no longer named', async () => {
