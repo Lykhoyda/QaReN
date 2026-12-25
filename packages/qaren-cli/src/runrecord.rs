@@ -41,7 +41,11 @@ impl Phase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PidIdentity {
     pub pid: i32,
+    // As ps prints it in the recording QaReN's own time zone and language; every version writes and reads it.
     pub started_at: String,
+    // The same moment in UTC and the C locale. Absent in a record of 2.6.0 or older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_utc: Option<String>,
     pub command: OutputText,
 }
 
@@ -94,6 +98,7 @@ impl From<StoredCoreResource> for CoreResource {
                 identity: Some(PidIdentity {
                     pid,
                     started_at,
+                    started_utc: None,
                     command,
                 }),
             },
@@ -1371,15 +1376,98 @@ impl RunRecord {
     }
 }
 
-pub fn capture_pid_identity(runner: &mut dyn Runner, pid: i32) -> Option<PidIdentity> {
-    let mut cleanup_runner = crate::exec::CleanupRunner(runner);
-    let runner: &mut dyn Runner = &mut cleanup_runner;
-    let started = runner.run(&CmdSpec::new(
+// Every process whose recorded start time cleanup compares before it frees a lock or sends a signal.
+pub(crate) fn recorded_processes(record: &RunRecord) -> Vec<PidIdentity> {
+    let resources = &record.resources;
+    let build = match resources.build_process() {
+        Some(BuildProcess::Running { identity, .. }) => identity.as_ref(),
+        _ => None,
+    };
+    let core = resources.core.as_ref().and_then(|c| c.identity.as_ref());
+    let metro = resources.metro.as_ref().and_then(|m| m.identity.as_ref());
+    let tunnel = resources.tunnel.as_ref().and_then(|t| t.identity.as_ref());
+    let adb = resources.adb_server.as_ref().and_then(|s| s.identity.as_ref());
+    let recorder = resources.recorder.as_ref().and_then(|r| r.birth.as_ref());
+    let drivers = resources.runner_drivers.iter().map(|d| &d.identity);
+    [record.prepare.as_ref(), build, core, metro, tunnel, adb, recorder]
+        .into_iter()
+        .flatten()
+        .chain(drivers)
+        .cloned()
+        .collect()
+}
+
+pub(crate) const UTC_START: &str = "ps-lstart-utc";
+
+fn local_start(pid: i32, timeout_seconds: u64) -> CmdSpec {
+    CmdSpec::new(
         "ps-lstart",
         "ps",
         &["-p", &pid.to_string(), "-o", "lstart="],
-        10,
-    ));
+        timeout_seconds,
+    )
+}
+
+fn utc_start(pid: i32, timeout_seconds: u64) -> CmdSpec {
+    let mut spec = local_start(pid, timeout_seconds)
+        .env("TZ", "UTC0")
+        .env("LC_ALL", "C");
+    spec.label = UTC_START.into();
+    spec
+}
+
+pub(crate) fn recorded_start(recorded: &PidIdentity, timeout_seconds: u64) -> CmdSpec {
+    if recorded.started_utc.is_some() {
+        utc_start(recorded.pid, timeout_seconds)
+    } else {
+        local_start(recorded.pid, timeout_seconds)
+    }
+}
+
+// Whether `printed`, the answer to `recorded_start`, is the recorded process's start. None when it cannot tell.
+pub(crate) fn same_start(recorded: &PidIdentity, printed: &str) -> Option<bool> {
+    let printed = printed.trim();
+    if let Some(utc) = &recorded.started_utc {
+        return Some(printed == utc);
+    }
+    if printed == recorded.started_at {
+        return Some(true);
+    }
+    // An older record names neither its zone nor its language. Zones differ by whole quarter hours, so only this part
+    // of the clock tells another process apart; the same process shows it in every zone and language.
+    let (now, then) = quarter_clock(printed).zip(quarter_clock(&recorded.started_at))?;
+    (now != then).then_some(false)
+}
+
+// The minute within its quarter hour and the second of the clock in `printed`, wherever its language puts it.
+fn quarter_clock(printed: &str) -> Option<(u32, u32)> {
+    printed.split_whitespace().find_map(|word| {
+        let mut clock = word.split(':').map(|part| part.parse::<u32>().ok());
+        let (_, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+        clock.next().is_none().then_some((minute % 15, second))
+    })
+}
+
+pub(crate) const START_RECHECK: &str = "ps-lstart-recheck";
+
+// Whether a process now has the recorded number that can be the recorded one as well as another program.
+pub(crate) fn start_is_unclear(runner: &mut dyn Runner, recorded: &PidIdentity) -> bool {
+    if recorded.started_utc.is_some() {
+        return false;
+    }
+    let mut spec = recorded_start(recorded, 10);
+    spec.label = START_RECHECK.into();
+    let printed = runner.run(&spec);
+    printed.ok()
+        && !printed.stdout.trim().is_empty()
+        && same_start(recorded, &printed.stdout).is_none()
+}
+
+pub fn capture_pid_identity(runner: &mut dyn Runner, pid: i32) -> Option<PidIdentity> {
+    let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+    let runner: &mut dyn Runner = &mut cleanup_runner;
+    let started = runner.run(&local_start(pid, 10));
+    let started_utc = runner.run(&utc_start(pid, 10));
     let command = runner.run(&CmdSpec::new(
         "ps-command",
         "ps",
@@ -1396,6 +1484,8 @@ pub fn capture_pid_identity(runner: &mut dyn Runner, pid: i32) -> Option<PidIden
     Some(PidIdentity {
         pid,
         started_at: started.stdout.trim().to_string(),
+        started_utc: (started_utc.ok() && !started_utc.stdout.trim().is_empty())
+            .then(|| started_utc.stdout.trim().to_string()),
         command: crate::redact::OutputText::from_output(command.stdout.trim()),
     })
 }
@@ -1442,12 +1532,7 @@ fn probe_pid_birth_until(
     let Some(seconds) = probe_seconds_left(runner, deadline_ms) else {
         return (PidLiveness::Unknown, false);
     };
-    let started = runner.run(&CmdSpec::new(
-        "ps-lstart",
-        "ps",
-        &["-p", &recorded.pid.to_string(), "-o", "lstart="],
-        seconds,
-    ));
+    let started = runner.run(&recorded_start(recorded, seconds));
     if started.timed_out || started.exit_code.is_none() || !started.stderr.trim().is_empty() {
         return (PidLiveness::Unknown, false);
     }
@@ -1456,8 +1541,10 @@ fn probe_pid_birth_until(
     }
     // lstart is the birth identity; the command line is advisory only, because
     // pnpm shims exec-transition (sh -> node) after our capture.
-    if started.stdout.trim() != recorded.started_at {
-        return (PidLiveness::AliveForeign, false);
+    match same_start(recorded, &started.stdout) {
+        Some(true) => {}
+        Some(false) => return (PidLiveness::AliveForeign, false),
+        None => return (PidLiveness::Unknown, false),
     }
     // A zombie keeps its lstart but is dead: unreaped child of a live
     // parent (e.g. a build that exited while prepare still polls it).
@@ -1540,6 +1627,36 @@ pub enum RunnerPresence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A live run is never taken for a dead one in another time zone, and a reused pid still proves its run gone.
+    #[test]
+    fn a_start_time_tells_the_recorded_process_from_a_later_one() {
+        let recorded = |utc: Option<&str>| PidIdentity {
+            pid: 7,
+            started_at: "Fri Dec  4 23:30:05 2026".into(),
+            started_utc: utc.map(String::from),
+            command: OutputText::from_output("qaren"),
+        };
+        let current = recorded(Some("Fri Dec  4 22:30:05 2026"));
+        let older = recorded(None);
+        for (identity, printed, same) in [
+            (&current, "Fri Dec  4 22:30:05 2026\n", Some(true)),
+            (&current, "Fri Dec  4 23:30:05 2026\n", Some(false)),
+            (&older, "Fri Dec  4 23:30:05 2026\n", Some(true)),
+            // Kathmandu is 4 h 45 min ahead; Kiritimati is 26 h ahead of Baker Island.
+            (&older, "Sat Dec  5 04:15:05 2026\n", None),
+            (&older, "Thu Dec  3 21:30:05 2026\n", None),
+            // A Mac prints British English and German with the day first; Japanese has no clock with colons.
+            (&older, "Fri  4 Dec 23:30:05 2026\n", None),
+            (&older, "Sa  5 Dez 04:15:05 2026\n", None),
+            (&older, "金 12月 4日 23時30分05秒 2026\n", None),
+            (&older, "Fri Dec  4 23:31:05 2026\n", Some(false)),
+            (&older, "Sat Dec  5 04:15:06 2026\n", Some(false)),
+            (&older, "Sa  5 Dez 04:15:06 2026\n", Some(false)),
+        ] {
+            assert_eq!(same_start(identity, printed), same, "{identity:?} {printed}");
+        }
+    }
 
     #[test]
     fn pool_member_defaults_false_and_round_trips() {

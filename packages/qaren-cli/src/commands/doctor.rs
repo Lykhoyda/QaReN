@@ -5369,6 +5369,7 @@ mod build_lock_row_tests {
             identity: Some(crate::runrecord::PidIdentity {
                 pid: 4242,
                 started_at: "Wed Aug 12 10:00:00 2026".into(),
+                started_utc: None,
                 command: crate::redact::OutputText::from_output("qaren check"),
             }),
             at: crate::timefmt::iso8601_utc(runner.now_epoch_ms() - 540_000),

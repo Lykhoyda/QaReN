@@ -10912,6 +10912,17 @@ now encoded once and replayed deterministically.
 - **Process-birth precision:** the [cleanup contract](#preparation-ownership-and-safety-rules)
   uses `ps lstart` for CLI process groups, allowing owned launcher exec
   transitions; same-second PID reuse on macOS remains a residual risk.
+  The start time is also recorded in UTC, so every later command knows the process
+  again from another time zone or system language. A record of 2.6.0
+  or older holds only the local time, in the language of its run. When the process
+  that now has the recorded number shows another text, QaReN compares only what
+  every time zone and language shares: the seconds, and the minutes within the
+  quarter hour. If those match, or if the text shows no clock such as `16:01:00`,
+  it can be the same process or another program. QaReN then sends it no signal and
+  keeps the locks that depend on it, and `qaren cleanup <run-id>` names it. If it
+  belongs to the run, run cleanup in the time zone and system language the run
+  started in. If it is another program, run cleanup once that program has ended or
+  the computer has restarted.
   Explicit runner recovery additionally compares the complete historical command
   and current native argv, but same-second reuse with an identical command and the
   observation-to-signal race remain possible under the trusted-record model.

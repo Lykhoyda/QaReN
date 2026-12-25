@@ -514,7 +514,7 @@ fn original_schema_core_never_adopts_reused_or_unknown_process_ownership() {
     for (inventory, birth, stat) in [
         (
             CmdOutput::success("1 1 S\n9000 9000 S\n"),
-            Some(CmdOutput::success("Thu Aug 13 16:01:00 2026")),
+            Some(CmdOutput::success("Thu Aug 13 16:01:07 2026")),
             None,
         ),
         (
@@ -1136,7 +1136,7 @@ fn a_reused_owner_pid_counts_as_gone() {
     let mut mock = MockRunner::new();
     mock.expect_run(
         "ps -p 999 -o lstart=",
-        CmdOutput::success("Thu Aug 13 09:00:00 2026"),
+        CmdOutput::success("Thu Aug 13 09:00:07 2026"),
     );
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n9001 9000 S\n"));
     mock.expect_run("ps -p 9000 -o lstart=", CmdOutput::failed(1, ""));
@@ -1179,11 +1179,19 @@ fn process_exists(pid: i32) -> bool {
         .success()
 }
 
-#[test]
-fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
+// A run of real processes: a live owner, its core and its Metro.
+struct RealRun {
+    processes: TestProcesses,
+    repo: common::TempRepo,
+    record: RunRecord,
+    core_pid: i32,
+    metro_pid: i32,
+}
+
+fn real_run() -> RealRun {
     let mut processes = TestProcesses {
         owner: std::process::Command::new("sleep")
-            .arg("30")
+            .arg("120")
             .spawn()
             .unwrap(),
         groups: Vec::new(),
@@ -1196,8 +1204,11 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
     let core_pid = core_identity.pid;
     let metro_identity = spawn_test_group(&mut processes);
     let metro_pid = metro_identity.pid;
-    let port_reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let metro_port = port_reservation.local_addr().unwrap().port();
+    let metro_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
 
     let repo = common::temp_repo();
     let mut record = common::base_record(
@@ -1221,37 +1232,173 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
         identity: Some(metro_identity),
         log: repo.join("metro.log"),
     });
-    record.save(&repo).unwrap();
-    let before = std::fs::read(RunRecord::run_dir(&repo, "core-run").join("run.json")).unwrap();
-    drop(port_reservation);
+    record.save(&repo.join("runs")).unwrap();
+    RealRun {
+        processes,
+        repo,
+        record,
+        core_pid,
+        metro_pid,
+    }
+}
 
-    let receipt = cleanup(&mut RealRunner::new(), &repo, "core-run");
-    assert_eq!(
-        receipt.cleanup["core"],
-        "refused: the run's qaren process is alive or unproven gone"
-    );
-    assert_eq!(receipt.result, ReceiptResult::Refused);
-    assert!(process_exists(core_pid));
-    assert!(process_exists(metro_pid));
-    assert_eq!(
-        std::fs::read(RunRecord::run_dir(&repo, "core-run").join("run.json")).unwrap(),
-        before
-    );
+impl RealRun {
+    fn saved(&self) -> Vec<u8> {
+        std::fs::read(RunRecord::path(&self.repo.join("runs"), "core-run")).unwrap()
+    }
 
-    processes.owner.kill().unwrap();
-    processes.owner.wait().unwrap();
-    let receipt = cleanup(&mut RealRunner::new(), &repo, "core-run");
+    fn end_owner(&mut self) {
+        self.processes.owner.kill().unwrap();
+        self.processes.owner.wait().unwrap();
+    }
+
+    // 2.6.0 and older record only their local time, here as `zone` shows it.
+    fn record_as_older(&mut self, zone: Option<&str>) {
+        let core = self.record.resources.core.as_mut().unwrap();
+        let metro = self.record.resources.metro.as_mut().unwrap();
+        for identity in [&mut self.record.prepare, &mut core.identity, &mut metro.identity] {
+            let identity = identity.as_mut().unwrap();
+            let mut ps = std::process::Command::new("ps");
+            ps.args(["-p", &identity.pid.to_string(), "-o", "lstart="])
+                .env("LC_ALL", "C");
+            if let Some(zone) = zone {
+                ps.env("TZ", zone);
+            }
+            let started = String::from_utf8(ps.output().unwrap().stdout).unwrap();
+            assert!(!started.trim().is_empty());
+            identity.started_at = started.trim().to_string();
+            identity.started_utc = None;
+        }
+        self.record.save(&self.repo.join("runs")).unwrap();
+    }
+
+    fn cleanup_in_zone(&self, zone: Option<&str>) -> serde_json::Value {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"));
+        command
+            .args(["cleanup", "core-run", "--json"])
+            .env("QAREN_HOME", &*self.repo)
+            .env("QAREN_LOCK_ROOT", self.repo.join("locks"))
+            // A Mac has German and prints its dates in another order. Where it is missing, ps answers as in C.
+            .env("LC_ALL", "de_DE.UTF-8");
+        if let Some(zone) = zone {
+            command.env("TZ", zone);
+        }
+        let out = command.output().unwrap();
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&out.stderr)))
+    }
+
+    fn assert_kept(&self, receipt: &serde_json::Value, before: &[u8]) {
+        assert_eq!(receipt["result"], "refused", "{receipt}");
+        assert_eq!(
+            receipt["cleanup"]["core"],
+            "refused: the run's qaren process is alive or unproven gone"
+        );
+        assert!(process_exists(self.core_pid));
+        assert!(process_exists(self.metro_pid));
+        assert_eq!(self.saved(), before);
+    }
+}
+
+#[test]
+fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
+    let mut run = real_run();
+    let runs = run.repo.join("runs");
+    let before = run.saved();
+
+    let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
+    run.assert_kept(&serde_json::to_value(&receipt).unwrap(), &before);
+
+    run.end_owner();
+    let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
     assert_eq!(receipt.cleanup["core"], "removed", "{:?}", receipt.cleanup);
     assert_eq!(receipt.cleanup["metro"], "removed", "{:?}", receipt.cleanup);
-    assert!(!process_exists(core_pid));
-    assert!(!process_exists(metro_pid));
+    assert!(!process_exists(run.core_pid));
+    assert!(!process_exists(run.metro_pid));
+}
+
+// The two ends of the world's clocks (POSIX signs are reversed): at least one differs from the zone of this test.
+const FAR_ZONES: [&str; 2] = ["EAST-14", "WEST12"];
+
+// Cleanup under another time zone took a live run for a dead one.
+#[test]
+fn cleanup_in_another_time_zone_knows_the_processes_of_a_run() {
+    let mut run = real_run();
+    let before = run.saved();
+    for zone in FAR_ZONES {
+        let receipt = run.cleanup_in_zone(Some(zone));
+        run.assert_kept(&receipt, &before);
+    }
+    run.end_owner();
+    let receipt = run.cleanup_in_zone(Some(FAR_ZONES[0]));
+    assert_eq!(receipt["cleanup"]["core"], "removed", "{receipt}");
+    assert_eq!(receipt["cleanup"]["metro"], "removed", "{receipt}");
+    assert!(!process_exists(run.core_pid));
+    assert!(!process_exists(run.metro_pid));
+}
+
+// Another program can get the number of an older run's dead process and have started whole hours apart from it, which
+// is also how the run's own process looks from another time zone.
+#[test]
+fn an_older_runs_unclear_processes_get_no_signal_and_cleanup_says_what_frees_its_locks() {
+    let mut run = real_run();
+    let lock_root = run.repo.join("locks");
+    let holder = qaren::buildplan::LockHolder {
+        holder: "qaren-core-run".into(),
+        run_id: "core-run".into(),
+        identity: None,
+        at: "2026-08-12T16:00:00Z".into(),
+        home: None,
+        qaren_home: None,
+        group: None,
+    };
+    let slot = lock_root.join("native-build-slot");
+    assert!(matches!(
+        qaren::buildplan::claim_lock(
+            &mut RealRunner::new(),
+            &lock_root,
+            "native-build-slot",
+            &holder,
+            qaren::buildplan::LockPolicy::Strict,
+        ),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    run.record.resources.build_slot = Some(qaren::runrecord::BuildSlotResource {
+        lock: qaren::runrecord::BuildLockResource {
+            lock_dir: slot.clone(),
+            holder: holder.holder.clone(),
+        },
+        work: qaren::runrecord::BuildSlotWork::Finite,
+    });
+    // No one lives at UTC-12, so this differs from the time of this test in every zone.
+    run.record_as_older(Some("WEST12"));
+
+    let receipt = run.cleanup_in_zone(None);
+    assert_eq!(receipt["result"], "refused", "{receipt}");
+    assert!(slot.exists());
+    let mut pids = [run.processes.owner.id() as i32, run.core_pid, run.metro_pid];
+    pids.sort_unstable();
+    let listed = pids.map(|pid| pid.to_string()).join(",");
+    let next = receipt["next_action"].as_str().unwrap();
+    assert!(next.contains(&format!("`ps -p {listed} -o pid=,lstart=,command=`")), "{next}");
+    assert!(next.contains("`qaren cleanup core-run` in the time zone and system language the run started in"), "{next}");
+    assert!(next.contains("once that program has ended"), "{next}");
+    assert_eq!(receipt["failure"]["next_action"], receipt["next_action"]);
+
+    // The number of the run's qaren is free again: its lock goes, and what has the other two numbers stays untouched.
+    run.end_owner();
+    let receipt = run.cleanup_in_zone(None);
+    assert_eq!(receipt["cleanup"]["build_slot"], "removed", "{receipt}");
+    assert!(!slot.exists());
+    assert!(process_exists(run.core_pid));
+    assert!(process_exists(run.metro_pid));
 }
 
 fn spawn_test_group(processes: &mut TestProcesses) -> qaren::runrecord::PidIdentity {
     let spawned = std::process::Command::new("sh")
         .args([
             "-c",
-            "perl -e 'setpgrp(0,0); exec q(sleep), 30' </dev/null >/dev/null 2>&1 & echo $!",
+            "perl -e 'setpgrp(0,0); exec q(sleep), 120' </dev/null >/dev/null 2>&1 & echo $!",
         ])
         .output()
         .unwrap();

@@ -2027,6 +2027,7 @@ fn an_ios_check_refuses_contention_when_its_slot_wait_expires() {
         identity: Some(qaren::runrecord::PidIdentity {
             pid: 4242,
             started_at: LSTART.into(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("qaren check"),
         }),
         at: qaren::timefmt::iso8601_utc(1_770_000_000_000),
@@ -4906,7 +4907,7 @@ fn script_unknown_admission(mock: &mut MockRunner) {
 
 #[test]
 fn a_dead_holders_run_is_cleaned_up_and_its_lease_reclaimed_without_a_manual_step() {
-    for holder_ps in ["", "Thu Aug 13 09:00:00 2026\n"] {
+    for holder_ps in ["", "Thu Aug 13 09:00:07 2026\n"] {
         let (repo, app) = app_repo();
         let held = plant_holder(&repo, |_| {});
         let mut mock = MockRunner::new();

@@ -267,6 +267,7 @@ pub fn identity(pid: i32, started_at: &str) -> PidIdentity {
     PidIdentity {
         pid,
         started_at: started_at.to_string(),
+        started_utc: None,
         command: qaren::redact::OutputText::from_output("node metro"),
     }
 }
