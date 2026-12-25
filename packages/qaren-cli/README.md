@@ -5479,10 +5479,13 @@ each of them:
 - the run types into a field with one label, and then into a field with another label at the
   same place, for example on two pages with one password field each;
 - the run typed the password while the app was showing it, and the app hides it afterwards;
-- the run types a shorter value into the field again, but the field then holds the earlier,
-  longer one, because the app refused the new one or put the earlier one back. When the Fill
-  reads back bullets of the wrong length, it [fails](#fill-verification-and-keyboard-fallback)
-  and the run ends there. When it cannot read the field back, the run goes on and withholds.
+- the run types into the field again after it had read back whole, and the next screen shows
+  the field empty or with only part of the new value;
+- the run types into the field again after it had read back whole, and the field then holds an
+  earlier value of another length, because the app refused the new one or put the earlier one
+  back. When the Fill reads back bullets of the wrong length, it
+  [fails](#fill-verification-and-keyboard-fallback) and the run ends there. When it cannot
+  read the field back, the run goes on and withholds.
 
 **Known limits.** QaReN cannot detect a value shown before its secure field was first
 seen, a field missing from the native tree, or dots an app draws itself without a
@@ -5495,13 +5498,16 @@ another field. When the run typed into two fields, both limits hold for each of 
 app can swap one of the two, or open a page or `Modal` with as many secure fields, without
 QaReN noticing. Until the typed value has read back whole, an empty field counts as typing
 not yet finished. When the app empties the field and then fills in a value no longer than
-the typed one, QaReN does not notice. In a field with a `testID`, every value the run
-typed there explains bullets of its length, also after the run typed another value. On
-Android, a field without a `testID` that has an `accessibilityLabel` is recognised by that
-label, as if it were the `testID`, so two secure fields with one `accessibilityLabel`
-count as the same field. A `testID` of its own on each secure field keeps them apart. It
-also lets a plan name each of them: a step that quotes a label two reachable fields share
-refuses with `TARGET_AMBIGUOUS`.
+the typed one, QaReN does not notice. Without a `testID` this ends once any typing into the
+field has read back whole. If the first typing never did, a second one also counts as not
+yet finished until it does, so QaReN does not notice when the app then fills in a value
+shorter than the second one, or as long. In a field with a `testID`, each new typing counts
+as not yet finished again, and every value the run typed there explains bullets of its
+length, also after the run typed another value. On Android, a field without a `testID` that
+has an `accessibilityLabel` is recognised by that label, as if it were the `testID`, so two
+secure fields with one `accessibilityLabel` count as the same field. A `testID` of its own
+on each secure field keeps them apart. It also lets a plan name each of them: a step that
+quotes a label two reachable fields share refuses with `TARGET_AMBIGUOUS`.
 Nor can it see a value the app fills in when the form closes before the next screen
 read. The time between two reads depends on the computer and the device, so no delay is
 safe to rely on. If a later screen shows such a value as ordinary text, QaReN treats it

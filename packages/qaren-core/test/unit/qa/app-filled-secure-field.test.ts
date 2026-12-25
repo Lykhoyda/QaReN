@@ -742,6 +742,35 @@ test('after typing again only the newest value is explained', async () => {
       ['the first, then a value as long as the refused one', long, short],
     ] as [string, ...Screen[]][])
       assert.equal(withheldAfter(...again, ...after), true, `${platform}: ${name}`);
+    assert.equal(
+      withheldAfter(
+        empty,
+        { type: 'wrong-1', into: [empty, 0] },
+        short,
+        { type: PASSWORD, into: [short, 0] },
+        short,
+      ),
+      true,
+      `${platform}: a shorter first one is not the start of the longer one the app refused`,
+    );
+  }
+});
+
+// Source: the decision to keep the earlier rule for a field with a testID, because one testID can stand on several fields.
+test('with a testID every value typed into the field stays explained', async () => {
+  for (const [platform, login] of [
+    ['ios', iosLogin],
+    ['android', async (count: number) => androidLogin(count, 'login_password')],
+  ] as const) {
+    const [empty, long, short, start] = await Promise.all([0, 16, 7, 3].map((n) => login(n)));
+    const again = [
+      empty,
+      { type: PASSWORD, into: [empty, 0] },
+      long,
+      { type: 'wrong-1', into: [long, 0] },
+    ] satisfies Move[];
+    assert.equal(withheldAfter(...again, long), false, `${platform}: the first value`);
+    assert.equal(withheldAfter(...again, start, short), false, `${platform}: seen halfway`);
   }
 });
 

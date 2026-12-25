@@ -1193,7 +1193,8 @@ export class ObservedPrivacy {
       // Without a testID an earlier value would explain one of its length that the app fills in later. One testID can
       // stand on several fields, so there every value typed counts.
       known.values = ids.length ? [...known.values, value] : [value];
-      known.whole = false;
+      // Without a testID, fewer bullets after a whole reading may be the earlier value and not the start of this one.
+      known.whole = !ids.length && known.whole;
     }
   }
 
