@@ -137,6 +137,7 @@ import {
   type Screen,
   type NativeNode,
   type VisibilityBlockerDiagnostic,
+  pressChangedScreen,
   screenSignature,
   alertPressEffect,
   appAlertInFront,
@@ -9744,7 +9745,7 @@ async function walkBlockScoped(
               pressMayHaveActed &&
               !act!.proven &&
               after.screen.front === 'dialog' &&
-              screenSignature(after.screen) === screenSignature(before.screen)
+              !pressChangedScreen(before.screen, after.screen)
             ) {
               metric('readback', after);
               const result = await observeLatePress(
@@ -9764,7 +9765,9 @@ async function walkBlockScoped(
           let changed =
             selectionTarget && !selectionExited && !(!act!.ok && act!.mutation === 'none')
               ? selectionProven
-              : screenSignature(after.screen) !== screenSignature(before.screen);
+              : item.kind === 'press'
+                ? pressChangedScreen(before.screen, after.screen)
+                : screenSignature(after.screen) !== screenSignature(before.screen);
           const afterTarget = element && after.screen.elements.find((e) => e.ref === element!.ref);
           // shortcut: single-choice and multi-select are indistinguishable from capture evidence; revisit if a role fact lands
           const alreadySelected =

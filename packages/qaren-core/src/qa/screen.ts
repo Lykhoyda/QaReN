@@ -2232,6 +2232,15 @@ export function screenSignature(screen: Screen): string {
   });
 }
 
+// Android removes its own text handle a few seconds after a touch, so one that went away is no sign that a press
+// worked. One that appeared counts: it can be all that a press on a focused field shows.
+export function pressChangedScreen(before: Screen, after: Screen): boolean {
+  const compared = after.elements.some((e) => textHandles.has(e))
+    ? before
+    : { ...before, elements: before.elements.filter((e) => !textHandles.has(e)) };
+  return screenSignature(after) !== screenSignature(compared);
+}
+
 // The iOS runner sends an app's alert and action sheet as raw XCUIElement types 7 and 5.
 function isAppAlertType(type: string | undefined): boolean {
   return type === 'Alert' || type === 'Element(7)' || type === 'Element(5)';
