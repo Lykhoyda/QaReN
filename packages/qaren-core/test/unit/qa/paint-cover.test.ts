@@ -240,3 +240,204 @@ test('a row behind the keyboard is not on screen, so no Wait on it is judged', a
     assert.equal(waitCover({ quoted, phrase: quoted }, screen), undefined);
   }
 });
+
+// Page sheets. iOS shows one lower than React lays it out, so an open element on it took the second reading every time,
+// and a covered one got no note.
+const NAME = 'rhf-preview-name';
+const FORM = ['rhf-live-preview', 'rhf-save-btn', 'rhf-name'];
+const SHEETS = ['sheet-open', 'sheet-cover'] as const;
+// What the name on each answers when the rows of iOS tell where the sheet is.
+const TOLD: Record<(typeof SHEETS)[number], [PaintCover, PaintCover]> = {
+  'sheet-open': ['clear', 'clear'],
+  'sheet-cover': ['look', 'suspect'],
+};
+const sheetIn = (state: Recorded): number =>
+  state.hosts.findIndex(([, type]) => type === 'RNSModalScreen');
+const sizeOf = ([, , width, height]: Frame): string => `${width}x${height}`;
+const move = (frame: Frame, x: number, y: number): void => {
+  frame[0] += x;
+  frame[1] += y;
+};
+const rowOf = (state: Recorded, testID: string): number =>
+  state.rows.findIndex(([, , id]) => id === testID);
+// The rows iOS lists for the sheet itself.
+const sheetRows = (state: Recorded) => {
+  const size = sizeOf(state.hosts[sheetIn(state)][3]!);
+  return state.rows.filter(([, , , frame]) => sizeOf(frame) === size);
+};
+// The rows the sheet holds, itself included.
+const inSheet = (state: Recorded) => {
+  const top = state.rows.indexOf(sheetRows(state)[0]);
+  const held = (row: number | null): boolean =>
+    row !== null && (row === top || held(state.rows[row][0]));
+  return state.rows.filter((_, row) => held(row));
+};
+
+for (const [name, target, answers, rest] of [
+  ['sheet-open', NAME, TOLD['sheet-open'], FORM],
+  ['sheet-cover', NAME, TOLD['sheet-cover'], FORM],
+  ['modal-sheet-open', 'sheet-row', TOLD['sheet-open'], ['sheet-cover-btn']],
+  ['modal-sheet-cover', 'sheet-row', TOLD['sheet-cover'], ['sheet-cover-btn']],
+] as const) {
+  const state = recorded(name);
+  test(`${state.state}: ${answers.join(', then ')}, and nothing over the rest`, async () => {
+    assert.deepEqual(await steps(state, byID(target)), answers);
+    for (const testID of rest)
+      assert.deepEqual(await steps(state, byID(testID)), ['clear', 'clear'], testID);
+  });
+}
+
+test('a page sheet is found where iOS shows it, however far that is and to the side too', async () => {
+  for (const name of SHEETS) {
+    const state = recorded(name);
+    const sheet = inSheet(state);
+    const [, , width, height] = state.app;
+    const wide: Frame = [0, 0, 834, 1194];
+    for (const [, , , frame] of [...state.rows, ...state.hosts])
+      if (frame && frame[2] === width && frame[3] === height) frame.splice(0, 4, ...wide);
+    for (const [, , , frame] of sheet) move(frame, 216, 129);
+    assert.deepEqual(await steps(state, byID(NAME)), TOLD[name], name);
+  }
+});
+
+test('a page sheet measured while it still comes up takes the second reading', async () => {
+  const state = recorded('sheet-open');
+  for (const [, , , frame] of inSheet(state)) move(frame, 0, 300);
+  assert.deepEqual(await steps(state, byID(NAME)), ['look', 'clear']);
+});
+
+test('where the rows on a page sheet disagree, its own row tells its place, and without one nothing does', async () => {
+  for (const name of SHEETS) {
+    const state = recorded(name);
+    move(state.rows[rowOf(state, 'rhf-save-btn')][3], 0, 7);
+    assert.deepEqual(await steps(state, byID(NAME)), ['look', TOLD[name][1]], name);
+    for (const row of sheetRows(state)) row[3] = [0, 0, 0, 0];
+    assert.deepEqual(await steps(state, byID(NAME)), ['look', 'unchecked'], name);
+  }
+});
+
+test('an element on a page sheet without a place is never clear, though another view has its frame', async () => {
+  const state = recorded('sheet-open');
+  move(state.rows[rowOf(state, 'rhf-save-btn')][3], 0, 7);
+  for (const row of sheetRows(state)) row[3] = [0, 0, 0, 0];
+  const [, , , name] = state.rows[rowOf(state, NAME)];
+  state.hosts.push([0, 'RCTView', null, [...name], { order: 9 }]);
+  assert.deepEqual(await steps(state, byID(NAME)), ['look', 'suspect']);
+});
+
+test('a testID listed twice does not tell where a page sheet is', async () => {
+  for (const twice of ['by iOS', 'by React']) {
+    const state = recorded('sheet-open');
+    const row = state.rows[rowOf(state, 'rhf-save-btn')];
+    if (twice === 'by iOS') state.rows.push(structuredClone(row));
+    else state.hosts.push([0, 'RCTView', 'rhf-save-btn', [0, 0, 60, 31], { order: 9 }]);
+    move(row[3], 0, 7);
+    assert.deepEqual(await steps(state, byID(NAME)), ['clear', 'clear'], twice);
+  }
+});
+
+test('a page sheet without a testID is found by its own row in the second reading, or not at all', async () => {
+  for (const name of SHEETS) {
+    const state = recorded(name);
+    const row = rowOf(state, NAME);
+    for (const fact of [...state.rows, ...state.hosts]) fact[2] = null;
+    assert.deepEqual(await steps(state, byRow(row)), ['look', TOLD[name][1]], name);
+    for (const itself of sheetRows(state)) itself[3] = [0, 0, 0, 0];
+    assert.deepEqual(await steps(state, byRow(row)), ['look', 'unchecked'], name);
+  }
+});
+
+test('a page sheet under the one that holds the element does not count, wherever it stands', async () => {
+  for (const name of SHEETS)
+    for (const nested of [false, true]) {
+      const state = recorded(name);
+      const upper = sheetIn(state);
+      const lower = state.hosts.length;
+      const { order } = state.hosts[upper][4];
+      state.hosts.push([
+        state.hosts[upper][0],
+        'RNSModalScreen',
+        null,
+        [0, 0, 402, 822],
+        { order, ownLayer: true },
+      ]);
+      state.hosts.push([
+        lower,
+        'RCTText',
+        'lower-title',
+        [16, 150, 200, 24],
+        { order: 0, ownLayer: true },
+      ]);
+      for (const host of state.hosts.slice(0, lower))
+        if (host[0] === state.hosts[lower][0] && host[4].order! >= order!) host[4].order! += 1;
+      if (nested) state.hosts[upper][0] = lower;
+      assert.deepEqual(await steps(state, byID(NAME)), TOLD[name], `${name}, nested ${nested}`);
+    }
+});
+
+test('a full-window Modal on a page sheet is not moved with the sheet', async () => {
+  for (const covered of [false, true])
+    for (const testID of ['dialog-ok', null]) {
+      const state = recorded('sheet-open');
+      const modal = state.hosts.length;
+      const button: Frame = [141, 500, 120, 44];
+      // React places a Modal where it stands among the views around it, and what it holds from 0.
+      state.hosts.push([
+        sheetIn(state),
+        'RCTModalHostView',
+        null,
+        [0, 116, 402, 874],
+        { order: 9 },
+      ]);
+      state.hosts.push([modal, 'RCTView', null, [...state.app], { order: 0 }]);
+      state.hosts.push([modal + 1, 'RCTView', testID, button, { order: 0 }]);
+      const window = state.rows.push([0, 'Window', null, [...state.app]]) - 1;
+      const row = state.rows.push([window, 'Button', testID, button]) - 1;
+      if (covered) {
+        const over: Frame = [150, 510, 100, 24];
+        state.hosts.push([modal + 1, 'RCTView', null, over, { order: 1 }]);
+        state.rows.push([window, 'Other', null, over]);
+      }
+      const expected = covered ? ['look', 'suspect'] : ['clear', 'clear'];
+      assert.deepEqual(await steps(state, byRow(row)), expected, `testID ${testID}`);
+    }
+});
+
+test('a modal over the whole window is judged as any other screen', async () => {
+  for (const name of ['milk-and-bread', 'plain-cover'] as const) {
+    const state = recorded(name);
+    const screen = state.hosts.findIndex(([, type]) => type === 'RNSScreen');
+    assert.equal(sizeOf(state.hosts[screen][3]!), sizeOf(state.app));
+    const before = await steps(state);
+    state.hosts[screen][1] = 'RNSModalScreen';
+    assert.deepEqual(await steps(state), before, name);
+    assert.equal(before[1], name === 'plain-cover' ? 'suspect' : 'clear');
+  }
+});
+
+test('a row on a page sheet that React does not list is no reason for a note, and never clear under a cover', async () => {
+  for (const covered of [false, true]) {
+    const state = recorded('sheet-open');
+    const title: Frame = [141, 700, 120, 24];
+    const itself = state.rows.indexOf(sheetRows(state).at(-1)!);
+    const row = state.rows.push([itself, 'StaticText', null, title]) - 1;
+    if (covered) {
+      const over: Frame = [100, 690, 200, 44];
+      state.rows.push([itself, 'Other', null, over]);
+      const laidOut: Frame = [...over];
+      move(laidOut, 0, -sheetRows(state)[0][3][1]);
+      state.hosts.push([sheetIn(state), 'RCTView', null, laidOut, { order: 9 }]);
+    }
+    assert.deepEqual(
+      await steps(state, byRow(row)),
+      covered ? ['look', 'unchecked'] : ['look', 'clear'],
+    );
+  }
+});
+
+test('a view outside the page sheet that iOS does not list gives an open element no note', async () => {
+  const state = recorded('sheet-open');
+  const [x, y] = middle(state.rows[rowOf(state, NAME)][3]);
+  state.hosts.push([0, 'RCTView', null, [x - 100, y - 20, 200, 40], { order: 9 }]);
+  assert.deepEqual(await steps(state, byID(NAME)), ['look', 'clear']);
+});

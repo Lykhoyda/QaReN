@@ -14,7 +14,7 @@ import type { Screen } from '../../../dist/qa/screen.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 import { noteScreen } from './keyboard-edge-fixtures.ts';
-import { keyboardClosed, layout, reading, type RowFact } from './paint-cover-fixtures.ts';
+import { keyboardClosed, layout, reading, recorded, type RowFact } from './paint-cover-fixtures.ts';
 
 const plain = keyboardClosed('plain-cover');
 const open = keyboardClosed('milk-and-bread');
@@ -101,6 +101,18 @@ test('a clear Wait costs one read of the layout, taken beside its screenshot', a
   assert.deepEqual([reads.layout, reads.everyView], [[1_000], []]);
   assert.equal(rows[0].coverUnproven, undefined);
   assert.deepEqual(order, ['screenshot begins', 'layout read', 'screenshot ends']);
+});
+
+test('a clear Wait on a page sheet costs no reading of every view', async () => {
+  const sheet = recorded('sheet-open');
+  const ordinary = await reading(sheet, false);
+  const { result, rows, reads } = await run(['Wait for "rhf-preview-name" to appear'], {
+    seen: () => ordinary,
+    layout: async () => layout(sheet),
+  });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  assert.deepEqual([reads.layout.length, reads.everyView.length], [1, 0]);
+  assert.equal(rows[0].coverUnproven, undefined);
 });
 
 test('a Wait that passes at the end of its limit is still checked', async () => {

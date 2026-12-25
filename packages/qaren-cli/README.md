@@ -4739,6 +4739,12 @@ from the pass itself. The check has these limits:
   note. Where one lies under it, a real cover with the frame of a view on the hidden
   page gets none.
 - A view moved by a native animation is judged at the frame iOS lists.
+- Page sheets are checked too, a navigator's and those of React Native's own `Modal`.
+  iOS shows one lower than React lays it out. QaReN measures how much from the views
+  on it that carry a testID, and from the sheet's own row when it reads every view. A
+  sheet without a testID that iOS and React both list once takes the second reading on
+  every Wait, and one iOS shows in another size gives `unchecked`. A view on it that a
+  native animation moves can mislead the measure.
 - The check looks up to one second after the pass, and then for one reading of every
   view, which takes longer on a busy computer. A view that arrives in that time gives
   a note; an element that leaves gives `unchecked`.
