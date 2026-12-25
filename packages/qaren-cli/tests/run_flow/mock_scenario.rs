@@ -885,7 +885,7 @@ fn a_step_ends_the_run_by_what_it_really_did() {
     let filled = json!({ "type": "SecureTextField", "label": "Password", "value": "••••" });
     ends(
         Ios,
-        "1. Tap the save button",
+        "✓ the saved item is shown",
         shows(json!([{ "password": filled, "save": "Save" }])),
         "refused, CORE_REFUSED, JEV_WITHHELD, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
         "resolve the refusal, then re-run",
