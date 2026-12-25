@@ -129,6 +129,8 @@ object QaHierarchy {
         // Emitted for every node; not a presence fact and not part of any screen-change comparison.
         val scrollable: Boolean = false,
         val textHandle: Boolean = false,
+        // The view has no resource id, so [identifier] is its content description, which several views may share.
+        val identifierIsLabel: Boolean = false,
     )
 
     sealed interface Front {
@@ -651,13 +653,14 @@ object QaHierarchy {
         val bounds = raw.bounds?.let { if (it.isInverted && !raw.visibleToUser) it.collapsed() else it }
         if (bounds == null || bounds.isInverted) return null
         val desc = raw.contentDescription.orEmpty()
+        val resourceId = normalizeIdentifier(raw.viewIdResourceName.orEmpty())
         return QaNode(
             index = 0,
             depth = 0,
             parentIndex = null,
             type = raw.className.orEmpty(),
             label = raw.text.orEmpty().ifBlank { desc },
-            identifier = normalizeIdentifier(raw.viewIdResourceName.orEmpty()).ifBlank { desc },
+            identifier = resourceId.ifBlank { desc },
             packageName = raw.packageName.orEmpty(),
             rect = bounds,
             enabled = raw.enabled,
@@ -675,6 +678,7 @@ object QaHierarchy {
             focused = raw.focused,
             scrollable = raw.scrollable,
             textHandle = raw.viewIdResourceName in TEXT_HANDLE_IDS,
+            identifierIsLabel = resourceId.isBlank() && desc.isNotBlank(),
         )
     }
 }

@@ -1,6 +1,6 @@
 import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
-import { ancestorsOf, elementFrame } from './screen.js';
+import { ancestorsOf, elementFrame, testIDIsLabel } from './screen.js';
 import {
   type ListedCause,
   listedSpans,
@@ -350,6 +350,7 @@ function masks(reading: string, value: string, partly = false): boolean {
 interface TypedField {
   ids: string[];
   place?: number;
+  androidLabel?: string;
   label?: string;
   // None once the field no longer showed what was typed: it then explains nothing, but still counts as typed into.
   values: string[];
@@ -370,10 +371,18 @@ const authoredLabel = (element: Element | undefined): string | undefined => {
 const namesAnother = (field: TypedField, label: string | undefined): boolean =>
   !!label && !!field.label && label !== field.label;
 
+// Android reports the accessibilityLabel of a field without a testID as its testID, also while the field is filled. So it
+// tells a field from one with another label, but never from one that shares it.
+const androidLabel = (element: Element | undefined): string | undefined =>
+  element && testIDIsLabel(element) ? element.testID : undefined;
+
+const ownTestID = (element: Element | undefined): string | undefined =>
+  element && !testIDIsLabel(element) ? element.testID : undefined;
+
 // Whether the input at the place of a typed field without a testID still holds what this run typed there. Once it was
 // seen empty again, under another name or with any other text, the next bullets in it may be the app's.
 function stillTyped(field: TypedField, element: Element | undefined): boolean {
-  if (!element) return false;
+  if (!element || androidLabel(element) !== field.androidLabel) return false;
   const shown =
     !element.secure &&
     fieldTexts(element).some((text) => field.values.some((value) => value.trim() === text.trim()));
@@ -1320,14 +1329,23 @@ export class ObservedPrivacy {
   // Called once a fill's text may have reached the app. The walk observes every screen before it acts on it, so a value
   // the app had already put in the field was counted then, and this record never explains it.
   didTypeInto(value: string, element: Element | undefined, ...names: (string | undefined)[]): void {
-    const ids = [element?.testID, ...names].filter((id): id is string => !!id);
+    const shared = androidLabel(element);
+    const ids = [element?.testID, ...names].filter((id): id is string => !!id && id !== shared);
     const place = element && this.places.get(element);
     if (!ids.length && (!element?.secure || place === undefined)) return;
     const label = authoredLabel(element);
     const known = ids.length
       ? this.typedFields.find((field) => field.ids.some((id) => ids.includes(id)))
-      : this.unnamedRecord(place, label);
-    if (!known) this.typedFields.push({ ids, place, label, values: [value], whole: false });
+      : this.recordWithoutID(place, label, shared);
+    if (!known)
+      this.typedFields.push({
+        ids,
+        place,
+        androidLabel: shared,
+        label,
+        values: [value],
+        whole: false,
+      });
     else {
       known.ids.push(...ids);
       known.place = place;
@@ -1341,11 +1359,13 @@ export class ObservedPrivacy {
 
   // The record of a field without a testID that was typed into before. A second record for it would outnumber the fields
   // on screen and end the proof of every one, so a field that moved after it was emptied is found again by its label.
-  private unnamedRecord(place?: number, label?: string): TypedField | undefined {
-    const unnamed = this.typedFields.filter((field) => !field.ids.length);
+  private recordWithoutID(place?: number, label?: string, shared?: string): TypedField | undefined {
+    const fields = this.typedFields.filter(
+      (field) => !field.ids.length && field.androidLabel === shared,
+    );
     return (
-      unnamed.find((field) => field.place === place && !namesAnother(field, label)) ??
-      unnamed.find((field) => !field.values.length && field.label === label)
+      fields.find((field) => field.place === place && !namesAnother(field, label)) ??
+      fields.find((field) => !field.values.length && field.label === label)
     );
   }
 
@@ -1353,29 +1373,40 @@ export class ObservedPrivacy {
   // One without is explained only at the place where the run typed, so typing into one never explains its neighbour, and
   // only while every app screen shows it there: a field that emptied, moved or scrolled away is withheld. From the first
   // app screen with fewer secure fields than the run typed into, none of them is explained any more, because the field
-  // now at such a place may be another one. That covers a typed password the app shows, unless that screen has as many
-  // other secure fields as the run typed into. With as many fields as before, one that takes the place of a typed one
-  // between two reads, with bullets that fit and no label of another field, is still taken for it: without a testID
-  // nothing tells them apart.
+  // now at such a place may be another one. Android fields are counted for each accessibilityLabel, since one with
+  // another label is no such field. That covers a typed password the app shows, unless that screen has as many other
+  // secure fields as the run typed into. With as many fields as before, one that takes the place of a typed one between
+  // two reads, with bullets that fit and no label of another field, is still taken for it: without a testID nothing
+  // tells them apart.
   private holdsUnreadSecure(screen: Screen): boolean {
     // A part keeps the places its whole screen gave: the walk observes that one first.
     const inputs = screen.part
       ? []
       : screen.elements.filter(
           (element) =>
-            !element.testID && (element.secure || (element.nativeKind ?? element.kind) === 'input'),
+            !ownTestID(element) &&
+            (element.secure || (element.nativeKind ?? element.kind) === 'input'),
         );
-    inputs.forEach((element, place) => this.places.set(element, place));
+    // An Android field without a label keeps its place when a labelled input ahead of it scrolls away. A labelled one
+    // does not, because another page may show the same label at another place.
+    const unlabelled = inputs.filter((element) => !androidLabel(element));
+    const placesOf = (label: string | undefined) => (label ? inputs : unlabelled);
+    for (const element of inputs)
+      this.places.set(element, placesOf(androidLabel(element)).indexOf(element));
     const wholeApp = screen.front === 'app' && !screen.part;
+    const typed = this.typedFields.filter((field) => !field.ids.length);
     if (
       wholeApp &&
-      inputs.filter((element) => element.secure).length <
-        this.typedFields.filter((field) => !field.ids.length).length
+      typed.some(
+        ({ androidLabel: label }) =>
+          inputs.filter((element) => element.secure && androidLabel(element) === label).length <
+          typed.filter((field) => field.androidLabel === label).length,
+      )
     )
       this.typedFields = this.typedFields.filter((field) => field.ids.length);
     const unread = screen.elements.some((element) => {
       const reading = secureBullets(element);
-      const id = element.testID;
+      const id = ownTestID(element);
       return (
         reading !== undefined &&
         !this.typedFields.some((field) =>
@@ -1389,7 +1420,8 @@ export class ObservedPrivacy {
     });
     if (wholeApp)
       for (const field of this.typedFields)
-        if (!field.ids.length && !stillTyped(field, inputs[field.place!])) field.values = [];
+        if (!field.ids.length && !stillTyped(field, placesOf(field.androidLabel)[field.place!]))
+          field.values = [];
     return unread;
   }
 

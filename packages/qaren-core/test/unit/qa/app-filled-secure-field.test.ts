@@ -101,6 +101,7 @@ function android(natives: Node[], fields: Node[] = []): Screen {
   );
 }
 
+const TEST_ID = { identifier: 'login_password' };
 const NAMED = { testID: 'login_password', label: 'Password', labelOwn: true };
 // `null` gives a field without a testID; `undefined` would fall back to the default one.
 const iosLogin = (count: number, identifier: string | null = 'login_password') =>
@@ -115,10 +116,12 @@ const iosLogin = (count: number, identifier: string | null = 'login_password') =
     ],
     [identifier ? NAMED : { label: 'Password', labelOwn: true }],
   );
-const androidLogin = (count: number, identifier?: string) =>
+// The Android runner sends the accessibilityLabel of a field without a testID as its identifier, and says so.
+const LABELLED = { identifier: 'Password', identifierIsLabel: true };
+const androidLogin = (count: number, identity: Node = {}, hint = 'Password') =>
   android([
-    node('android.widget.EditText', count ? bullets(count) : 'Password', 100, {
-      identifier,
+    node('android.widget.EditText', count ? bullets(count) : hint, 100, {
+      ...identity,
       secure: true,
     }),
     node('android.widget.Button', 'Continue', 300, { identifier: 'login_continue' }),
@@ -389,8 +392,14 @@ test('a check that typed the password itself still asks the judgment service, wi
     {
       name: 'Android, by testID',
       platform: 'android' as const,
-      login: androidLogin(0, 'login_password'),
-      typed: androidLogin(PASSWORD.length, 'login_password'),
+      login: androidLogin(0, TEST_ID),
+      typed: androidLogin(PASSWORD.length, TEST_ID),
+    },
+    {
+      name: 'Android, by accessibilityLabel',
+      platform: 'android' as const,
+      login: androidLogin(0, LABELLED, 'Enter it here'),
+      typed: androidLogin(PASSWORD.length, LABELLED),
     },
     {
       name: 'Android, by hint',
@@ -594,9 +603,21 @@ test('a typed field without a testID stays explained only while it stays on scre
   );
 });
 
-// One form on both platforms: inputs labelled Password, without a testID, from the top down. Each holds nothing, bullets,
-// or a text the app shows instead of bullets.
+// One form on both platforms: inputs without a testID, from the top down, that show Password while empty. On iOS that is
+// their label, on Android their hint, and in the last form also their accessibilityLabel. Each holds nothing, bullets, or
+// a text the app shows instead of bullets.
 const hides = (text: string | undefined): boolean => text === undefined || text.startsWith('•');
+const androidPasswords = async (identity: Node, texts: (string | undefined)[]) =>
+  android([
+    ...texts.map((text, i) =>
+      node('android.widget.EditText', text ?? 'Password', 60 + 60 * i, {
+        ...identity,
+        secure: hides(text),
+      }),
+    ),
+    node('android.widget.Button', 'Continue', 300, { identifier: 'login_continue' }),
+    node('android.widget.Button', 'Show or hide', 360, { identifier: 'login_reveal' }),
+  ]);
 const passwords = {
   ios: (...texts: (string | undefined)[]) =>
     ios(
@@ -612,16 +633,10 @@ const passwords = {
       ],
       texts.map(() => ({ label: 'Password', labelOwn: true })),
     ),
-  android: async (...texts: (string | undefined)[]) =>
-    android([
-      ...texts.map((text, i) =>
-        node('android.widget.EditText', text ?? 'Password', 60 + 60 * i, { secure: hides(text) }),
-      ),
-      node('android.widget.Button', 'Continue', 300, { identifier: 'login_continue' }),
-      node('android.widget.Button', 'Show or hide', 360, { identifier: 'login_reveal' }),
-    ]),
+  android: (...texts: (string | undefined)[]) => androidPasswords({}, texts),
+  'android, labelled': (...texts: (string | undefined)[]) => androidPasswords(LABELLED, texts),
 };
-const PLATFORMS = ['ios', 'android'] as const;
+const PLATFORMS = ['ios', 'android', 'android, labelled'] as const;
 const FULL = bullets(PASSWORD.length);
 
 // Source: the ask to keep a record for each of two typed fields that share a label and have no testID.
@@ -819,6 +834,14 @@ test('typing again explains the same field, never one with another name', async 
     ios: (label: string, value?: string) => form([label, value]),
     android: async (label: string, value?: string) =>
       android([node('android.widget.EditText', value ?? label, 100, { secure: true })]),
+    'android, labelled': async (label: string, value?: string) =>
+      android([
+        node('android.widget.EditText', value ?? 'Enter it here', 100, {
+          identifier: label,
+          identifierIsLabel: true,
+          secure: true,
+        }),
+      ]),
   };
   for (const platform of PLATFORMS) {
     const [empty, wrong, right] = [
@@ -835,11 +858,12 @@ test('typing again explains the same field, never one with another name', async 
       right,
     ] satisfies Move[];
     assert.equal(withheldAfter(...cleared), false, `${platform}: cleared and typed again`);
-    if (platform === 'ios')
+    // Android shows no hint on a filled field, so there only an accessibilityLabel names it.
+    if (platform !== 'android')
       assert.equal(
-        withheldAfter(...cleared, await only.ios('Vault key', FULL)),
+        withheldAfter(...cleared, await only[platform]('Vault key', FULL)),
         true,
-        'then a filled field with another name',
+        `${platform}: then a filled field with another name`,
       );
 
     const vault = await only[platform]('Vault key');
@@ -917,7 +941,7 @@ test('after typing again only the newest value is explained', async () => {
 test('with a testID every value typed into the field stays explained', async () => {
   for (const [platform, login] of [
     ['ios', iosLogin],
-    ['android', async (count: number) => androidLogin(count, 'login_password')],
+    ['android', async (count: number) => androidLogin(count, TEST_ID)],
   ] as const) {
     const [empty, long, short, start] = await Promise.all([0, 16, 7, 3].map((n) => login(n)));
     const again = [
@@ -955,6 +979,13 @@ test('a whole check asks about the page after its own sign-in, and never after o
       [type(own), type(own), go],
       false,
     ],
+    [
+      'one field, then one with its label that the app filled',
+      'android, labelled',
+      [[undefined], [FULL, FULL]],
+      [type(own)],
+      false,
+    ],
     ...PLATFORMS.map(
       (platform) =>
         [
@@ -978,7 +1009,8 @@ test('a whole check asks about the page after its own sign-in, and never after o
       at += 1;
       return { ok: true, proven: true };
     };
-    Object.assign(f.deps, { platform, privacy, fill: next, press: next });
+    f.deps.platform = platform === 'ios' ? 'ios' : 'android';
+    Object.assign(f.deps, { privacy, fill: next, press: next });
     f.deps.captureScreen = async () => screens[at];
     const plan = [...steps, go].map((step, i) => `${i + 1}. ${step}`).join('\n');
     const result = await runPlan(
@@ -1048,11 +1080,77 @@ test("after the app's own Android alert, only a field with a testID is still exp
     node('android.widget.TextView', 'Wrong password', 100),
     node('android.widget.Button', 'OK', 300),
   ]);
-  for (const testID of [undefined, 'login_password']) {
-    const [empty, full] = [androidLogin(0, testID), androidLogin(PASSWORD.length, testID)];
+  for (const identity of [{}, LABELLED, TEST_ID]) {
+    const [empty, full] = [androidLogin(0, identity), androidLogin(PASSWORD.length, identity)];
     const typed = { type: PASSWORD, into: [empty, 0] as [Screen, number] };
-    assert.equal(withheldAfter(empty, typed, full, alert, full), !testID, String(testID));
+    assert.equal(
+      withheldAfter(empty, typed, full, alert, full),
+      identity !== TEST_ID,
+      JSON.stringify(identity),
+    );
   }
+});
+
+// Source: the device QA of an earlier repair. Two password fields with one accessibilityLabel and no testID counted as
+// one field, so a value the app put into the other one reached the judgment service.
+test('an accessibilityLabel that Android fields share explains only the field the run typed into', () => {
+  // One field each: [accessibilityLabel, text, hint, testID]. Text that is not bullets is shown in the open.
+  type Field = [string | undefined, string | undefined, string?, string?];
+  const page = (...fields: Field[]) =>
+    android(
+      fields.map(([label, text, hint, testID], i) =>
+        node('android.widget.EditText', text ?? hint ?? label, 100 + 60 * i, {
+          identifier: testID ?? label,
+          identifierIsLabel: !testID && !!label,
+          secure: hides(text),
+        }),
+      ),
+    );
+  const into = (screen: Screen, index: number): Move => ({ type: PASSWORD, into: [screen, index] });
+  const EMAIL: Field = ['Email', 'ada@example.test'];
+  const login = page(EMAIL, ['Password', undefined]);
+  const signedIn = [login, into(login, 1), page(EMAIL, ['Password', FULL])];
+  assert.equal(
+    withheldAfter(...signedIn, page(['Password', FULL])),
+    true,
+    'one the app filled, on a page without the field above it',
+  );
+  assert.equal(
+    withheldAfter(...signedIn, page(EMAIL, ['Card PIN', FULL], ['Password', undefined])),
+    true,
+    'one with another label at its place',
+  );
+
+  const [first, second] = [page(['Password', undefined]), page(['Repeat password', undefined])];
+  const pages = [first, into(first, 0), page(['Password', FULL]), second, into(second, 0)];
+  assert.equal(
+    withheldAfter(...pages, page(['Repeat password', FULL])),
+    false,
+    'typed on two pages, each with a label of its own',
+  );
+  assert.equal(
+    withheldAfter(first, into(first, 0), page(['Password', FULL], [undefined, FULL])),
+    true,
+    'one without a label that the app filled beside it',
+  );
+
+  const pin: Field = ['Card PIN', undefined];
+  const open = page([undefined, undefined, 'Password'], pin);
+  const hidden = page([undefined, FULL], pin);
+  assert.equal(
+    withheldAfter(open, into(open, 0), hidden, page([undefined, PASSWORD], pin), hidden),
+    true,
+    'a labelled field does not stand in for a typed one without a label that the app shows and hides',
+  );
+
+  const known = (text?: string) =>
+    page(['Password', text, 'Choose', 'new'], ['Password', undefined, 'Repeat', 'repeat']);
+  const [empty, filled] = [known(), known(FULL)];
+  assert.equal(
+    withheldAfter(empty, into(empty, 0), filled, page(EMAIL), filled),
+    false,
+    'a field with a testID is known by that, whatever its label',
+  );
 });
 
 test("Android's briefly shown last character counts only when it is the typed one", () => {

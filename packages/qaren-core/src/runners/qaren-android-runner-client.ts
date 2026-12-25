@@ -290,6 +290,7 @@ interface RunnerSnapshotNode {
   heading?: boolean;
   scrollable?: boolean;
   textHandle?: boolean;
+  identifierIsLabel?: boolean;
   drawingOrder?: number;
   secure?: boolean;
   focused?: boolean;
@@ -3151,6 +3152,7 @@ function mapRunnerNodesToFlat(nodes: RunnerSnapshotNode[], qa = false): FlatNode
     if (qa && n.focused === true) flat.focused = true;
     if (qa && typeof n.scrollable === 'boolean') flat.scrollable = n.scrollable;
     if (qa && n.textHandle === true) flat.textHandle = true;
+    if (qa && n.identifierIsLabel === true) flat.identifierIsLabel = true;
     if (qa && isNonNegativeSafeInteger(n.drawingOrder)) flat.drawingOrder = n.drawingOrder;
     if (n.label !== undefined) flat.label = n.label;
     if (n.identifier !== undefined) flat.identifier = n.identifier;

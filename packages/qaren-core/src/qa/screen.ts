@@ -272,6 +272,7 @@ const scrollContainers = new WeakMap<Element, string>();
 // Elements whose native node reported `scrollable: false`; an absent report is never a member.
 const notScrollable = new WeakSet<Element>();
 const textHandles = new WeakSet<Element>();
+const labelIdentities = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
 // The subset of alerts the runner sends as action sheets (XCUIElement type 5).
@@ -285,6 +286,11 @@ const localCapabilities = new WeakMap<
   Element,
   Pick<NonNullable<Element['semantic']>, 'press' | 'fill'>
 >();
+
+// An Android view without a testID goes by its accessibilityLabel. That finds the view, but other views may share it.
+export function testIDIsLabel(element: Element): boolean {
+  return labelIdentities.has(element);
+}
 
 export function isKeyboardElement(element: Element): boolean {
   return keyboards.has(element);
@@ -623,6 +629,8 @@ export interface NativeNode {
   scrollable?: boolean;
   // Android only: one of the platform's own text cursor or selection handles, by its full resource id.
   textHandle?: boolean;
+  // Android only: `identifier` is the accessibilityLabel, because the view has no resource id.
+  identifierIsLabel?: boolean;
   // Android only: the node's place in the drawing order of its siblings, from 1. Zero means the platform had none.
   drawingOrder?: number;
   secure?: boolean;
@@ -2041,6 +2049,7 @@ export function join(
     if (isScrollContainerType(n.type)) scrollContainers.set(elements[i], n.type!);
     if (n.scrollable === false) notScrollable.add(elements[i]);
     if (n.textHandle === true) textHandles.add(elements[i]);
+    if (n.identifierIsLabel === true) labelIdentities.add(elements[i]);
     // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
     if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
       drawingOrders.set(elements[i], n.drawingOrder);
