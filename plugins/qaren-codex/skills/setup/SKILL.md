@@ -28,7 +28,10 @@ command -v qaren && qaren --version
 - If `qaren` is found and prints its version, use that binary for every later `qaren` command in this session.
 - If `qaren` is not found, stop and ask the user to install the matching `qaren` CLI release in their own terminal by following [Install the CLI from a release tag](https://github.com/Lykhoyda/QaReN#install-the-cli-from-a-release-tag) (matching `version` in `.claude-plugin/plugin.json`), confirm `qaren --version`, and then rerun `/qaren:setup`. Do not download or execute an installer script from this plugin.
 
-Run `qaren doctor` before setup continues. Stop on a `FAIL` and give its fix.
+Run `qaren doctor` before setup continues. Stop on a `FAIL` and give its fix, with one
+exception: when the only `FAIL` is the `npm` line and its fix says to add a variable the app's
+`.npmrc` reads to `registryAuthEnv`, show the user that variable's name, never its value, and
+continue; step 3 lists it, and setup runs doctor again there.
 Present `ios-toolchain-match` warnings before building.
 `DEVELOPER_DIR`, `TOOLCHAINS`, `EXPO_USE_PRECOMPILED_MODULES` and
 `RCT_USE_PREBUILT_RNCORE` are inherited. Native source/precompiled switches take
@@ -64,6 +67,8 @@ devClientScheme: "<selected scheme>"
 ```
 
 Read the linked [screenshot and video privacy policy](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#video-publication) and explain its limits. Ask which media policy applies to this checkout. Dev mode uses non-strict rules and is the default when video is absent. Choose `video: strict` when the app can show real private data. Write a declaration only after an explicit answer. With no answer, preserve the existing configuration. If the key is absent, say 'No video policy is declared. Dev-mode media rules apply. Set video: strict for strict media withholding.'
+
+If `qaren doctor` named a registry variable in step 1, tell the user that listing it lets the app's npm install, its install scripts included, read that token, and ask whether to list it. With their consent, add `registryAuthEnv: [<that name>]` to the config, or the name to an existing list: the name only, never its value. Without it, stop: the npm install would be refused. Then run `qaren doctor` again before step 4. Treat a further variable it names the same way, and stop on any other `FAIL` and give its fix.
 
 The keys and their validation are owned by the CLI's [`config.rs`](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/src/config.rs). Keep `.qaren/config.yaml` minimal and never read local credential stores or write secrets into the file.
 
