@@ -20,6 +20,7 @@ import {
   elementViewport,
   isKeyboardPart,
   isWindow,
+  keyboardPlace,
   nativeTypeOf,
   reportedNotVisibleToUser,
 } from './screen.js';
@@ -43,6 +44,7 @@ export type DrawSubreason =
   | 'surface-moved'
   | 'blocker-on-path'
   | 'keyboard'
+  | 'keyboard-unplaced'
   | 'contents-moved';
 
 export const DRAW_MESSAGES = {
@@ -57,6 +59,8 @@ export const DRAW_MESSAGES = {
   tooSmall:
     'the drawing area has no free part of at least 40x20 points clear of its controls and the screen edges; nothing was sent',
   keyboard: 'the keyboard covers too much of the drawing area; nothing was sent',
+  keyboardUnplaced:
+    'the keyboard is open, but QaReN cannot tell which part of the screen it covers; nothing was sent',
   proofUnavailable:
     'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
   contentsMoved:
@@ -238,9 +242,9 @@ export function drawBlockers(
     });
   }
   // iOS draws its row with the globe and the microphone below the frame it reports, so the whole cover counts.
-  const keyboard =
-    screen.keyboardVisible !== false ? (screen.keyboardCover ?? screen.keyboardFrame) : undefined;
-  if (keyboard) {
+  const keyboard = keyboardPlace(screen, platform);
+  if (keyboard === 'unplaced') blockers.push({ kind: 'keyboard', what: 'the keyboard', frame });
+  else if (keyboard) {
     const inset = KEYBOARD_EDGE_INSET * scale;
     blockers.push({
       kind: 'keyboard',
@@ -517,14 +521,17 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     observation,
     ...(subreason ? { subreason } : {}),
   });
-  if (!box.ok)
-    return box.subreason === 'keyboard'
-      ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard')
-      : refuse(
-          'DRAW_AREA_TOO_SMALL',
-          `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, blockers, scale)}`,
-          0,
-        );
+  if (!box.ok) {
+    if (box.subreason !== 'keyboard')
+      return refuse(
+        'DRAW_AREA_TOO_SMALL',
+        `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, blockers, scale)}`,
+        0,
+      );
+    return keyboardPlace(observation.screen, port.platform) === 'unplaced'
+      ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboardUnplaced, 0, 'keyboard-unplaced')
+      : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard');
+  }
   const segments = strokePlan(port.style, box.box, scale);
   const key = keyOf(observation.screen, surface, frame);
   let start = { screen: observation.screen, surface, frame };

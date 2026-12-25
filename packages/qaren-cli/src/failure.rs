@@ -1142,6 +1142,9 @@ impl Failure {
             ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
             ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced") => Some(
+                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. Add a step that hides the keyboard before the line, then re-run.",
+            ),
             _ => None,
         }
     }
@@ -1522,6 +1525,11 @@ mod keyboard_hide_next_action_tests {
                 "without controls",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard", "hides the keyboard"),
+            (
+                "DRAW_AREA_TOO_SMALL",
+                "keyboard-unplaced",
+                "hides the keyboard",
+            ),
             (
                 "DRAW_PROOF_UNAVAILABLE",
                 "contents-moved",

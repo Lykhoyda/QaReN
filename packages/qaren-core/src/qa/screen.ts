@@ -351,6 +351,25 @@ export function keyboardAreaOver(element: Element, screen: Screen): Screen['keyb
   return keyboardParts.has(element) ? frame : (screen.keyboardCover ?? frame);
 }
 
+// The area an open keyboard takes, 'unplaced' when it is open somewhere the read does not say, nothing when it is off
+// the screen. In landscape iOS lists the keyboard in the phone's portrait coordinates: taller than the screen while it
+// is open, and beside that portrait screen while it is parked. iOS's typing tip takes the keyboard's place, and a read
+// then calls the keyboard visible without listing one.
+export function keyboardPlace(
+  screen: Screen,
+  platform: 'ios' | 'android' | undefined,
+): Screen['keyboardFrame'] | 'unplaced' {
+  if (screen.keyboardVisible === false) return undefined;
+  const frame = screen.keyboardFrame;
+  if (!frame)
+    return platform !== 'android' && screen.keyboardVisible === true ? 'unplaced' : undefined;
+  const root = applicationFrame(screen);
+  if (platform === 'android' || !root || frame.height <= root.height)
+    return screen.keyboardCover ?? frame;
+  const portraitWidth = root.height;
+  return frame.x < portraitWidth && frame.x + frame.width > 0 ? 'unplaced' : undefined;
+}
+
 export function keyboardCoversElement(element: Element): boolean {
   return keyboardCoveredElements.has(element);
 }

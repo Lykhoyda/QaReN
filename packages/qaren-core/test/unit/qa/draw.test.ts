@@ -76,18 +76,20 @@ type RecordedRow = [
   [number, number, number, number],
   boolean,
 ];
-const KEYBOARD_READ: ProjectedNode[] = JSON.parse(
-  readFileSync(new URL('../../fixtures/keyboard-cover/ios-profile.json', import.meta.url), 'utf8'),
-)
-  .wait.slice(0, 46)
-  .map(([parent, type, identifier, label, [x, y, width, height], hittable]: RecordedRow) => ({
-    ...(parent === null ? {} : { parentIndex: parent }),
-    type,
-    ...(identifier ? { identifier } : {}),
-    ...(label ? { label } : {}),
-    rect: { x, y, width, height },
-    hittable,
-  }));
+const recordedRead = (file: string, read: string): ProjectedNode[] =>
+  JSON.parse(
+    readFileSync(new URL(`../../fixtures/keyboard-cover/${file}`, import.meta.url), 'utf8'),
+  )[read].map(
+    ([parent, type, identifier, label, [x, y, width, height], hittable]: RecordedRow) => ({
+      ...(parent === null ? {} : { parentIndex: parent }),
+      type,
+      ...(identifier ? { identifier } : {}),
+      ...(label ? { label } : {}),
+      rect: { x, y, width, height },
+      hittable,
+    }),
+  );
+const KEYBOARD_READ = recordedRead('ios-profile.json', 'wait').slice(0, 46);
 const keyboardOver = (rect: Rect): Screen =>
   Object.assign(
     join(
@@ -915,6 +917,62 @@ test("no stroke goes to an iOS keyboard's bottom row, and the refusal names the 
       assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
       assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard', which);
     }
+});
+
+// Intent (a bug this fixes): in landscape iOS lists its keyboard in the phone's portrait coordinates, and its typing tip,
+// which stands in the keyboard's place, as no keyboard at all; strokes went onto both. Recorded on iPhone 17 simulators:
+// the pad has room above the keyboard, and the parked keyboard belongs to a hardware keyboard and is off the screen.
+const landscape = (
+  read: 'open-right' | 'open-left' | 'tip' | 'parked-right' | 'parked-left',
+  pad?: Rect,
+): Screen =>
+  Object.assign(
+    join(
+      recordedRead('ios-landscape.json', read).map((node, index) => ({
+        ...node,
+        ...(pad && node.identifier === 'lab-pad' ? { rect: pad } : {}),
+        index,
+        ref: `@${index}`,
+      })),
+      [],
+    ),
+    { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
+  );
+
+test('an open iOS keyboard in landscape refuses before the first stroke and is named', async () => {
+  for (const read of ['open-right', 'open-left', 'tip'] as const)
+    for (const text of ['Sign "Lab pad"', 'Draw on "Lab pad"']) {
+      const f = fake([landscape(read)], { pixels: ink(), text });
+      const result = await runDrawLine(f.port);
+      const which = `${text}, ${read}: ${JSON.stringify(result.kind === 'refuse' && result.message)}`;
+      assert.deepEqual(f.sent, [], which);
+      assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
+      assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard-unplaced', which);
+      assert.match(result.kind === 'refuse' ? result.message : '', /^the keyboard is open/, which);
+    }
+});
+
+test('an iOS keyboard that opens in landscape stops the remaining strokes', async () => {
+  const f = fake((read) => landscape(read < 4 ? 'parked-right' : 'open-right'), {
+    text: 'Sign "Lab pad"',
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 3);
+});
+
+test('a parked iOS keyboard in landscape leaves the pad free', async () => {
+  // In landscape left iOS lists the parked keyboard from x 402 on, which leaves too little of this pad.
+  const beside = { x: 368, y: 246, width: 90, height: 62 };
+  for (const screen of [
+    landscape('parked-right'),
+    landscape('parked-left'),
+    landscape('parked-left', beside),
+  ]) {
+    const f = fake([screen], { pixels: ink(), text: 'Draw on "Lab pad"' });
+    assert.equal((await runDrawLine(f.port)).kind, 'pass');
+    assert.equal(f.sent.length, 4);
+  }
 });
 
 test('an iOS keyboard whose bottom row rises over the remaining strokes stops with blocker-on-path', async () => {

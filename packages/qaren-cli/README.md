@@ -1388,7 +1388,10 @@ screen and in any scroll view around it, with a margin of 8% (at least 6
 points), clear of controls inside it, the keyboard and the system gesture
 edges. On iOS a keyboard as wide as the screen counts down to its bottom edge,
 because an iPhone without a Home button draws the globe and the microphone below
-the frame it reports. On Android the gesture edges are 24 dp at each side and
+the frame it reports. With an iPhone's keyboard open in landscape, or iOS's
+typing tip in its place, QaReN cannot tell which part of the screen is covered,
+so the line refuses before the first stroke even when the area looks free; hide
+the keyboard first. On Android the gesture edges are 24 dp at each side and
 the same top and bottom edges a scroll keeps clear: 48 dp, or down to the bottom
 of a taller status bar. A child that covers everything inside that margin, such
 as a pressable wrapper around the canvas, is the drawing layer itself: strokes go onto it even
@@ -1444,7 +1447,7 @@ is a later step, the reason then names the drawing's line.
 | --- | --- | --- |
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
 | `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
-| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it; nothing is sent. Otherwise the reason ends with `blocked by` and up to three elements that leave no room, each with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Hide the keyboard first, remove what the reason names, or name a larger area |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown; nothing is sent. Otherwise the reason ends with `blocked by` and up to three elements that leave no room, each with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Hide the keyboard first, remove what the reason names, or name a larger area |
 | `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
