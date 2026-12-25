@@ -7154,7 +7154,7 @@ Both commands mask values from the invocation's `QAREN_INPUT_` namespace in stdo
 including values not required by a plan. With nothing to list, the plain output is one line saying so; `--json` prints `[]`.
 
 Saved-block reads, replay, writes, CLI inspection and PR block preservation normally
-use a real `.qaren/actions` directory. For commands other than `qaren pr`, a linked Git
+use a real `.qaren/actions` directory. Except in the worktree `qaren pr` makes, a linked Git
 worktree may instead link that directory directly to an existing real
 `.qaren/actions` directory in this repository's main copy, at the same
 app-relative path. Git must prove that both copies share the same repository;
@@ -7181,9 +7181,11 @@ QaReN does not create this link automatically; a real local actions directory
 keeps blocks local. Separate clones cannot use the link: commit the blocks to
 share them between clones.
 
-`qaren pr` never uses that link: it reads and saves blocks only in a real
-`.qaren/actions` directory of its own worktree, never in the checkout it was started
-from. It refuses a pull request that commits `.qaren/actions`, or a folder above it, as a
+In its own worktree, `qaren pr` follows no such link: it replays and saves blocks only in
+a real `.qaren/actions` directory there. It never replays a block of the checkout it was
+started from, and saves none there. With a login block configured, it reads that checkout's
+login block only to compare the inputs it declares, as [Runtime inputs](#runtime-inputs)
+says. It refuses a pull request that commits `.qaren/actions`, or a folder above it, as a
 link, before the build:
 
 - with a login block configured, every such link, with `CORE_REFUSED`;
