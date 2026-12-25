@@ -4741,14 +4741,16 @@ When the reading fails, nothing is withheld for it. The check has these limits:
     `RCTImageView`, a `ViewManagerAdapter_ExpoImage` and a
     `ViewManagerAdapter_ExpoBlur_ExpoBlurView` get one there.
   - A view with exactly the frame of a quoted text that has no testID.
-  - A view hidden from accessibility, because iOS does not list it.
+  - A view hidden from accessibility, because iOS does not list it. One of those three
+    types in one of those places still gets a note.
   - A view with exactly the frame of a view beneath it that iOS does not list, such as an
     empty view under the element, or an inner view that fills the element.
 - React reports the whole frame of content that a parent with `overflow: 'hidden'` cuts
   off. Only what a scroll view cuts off is left out. So an open element gets a wrong note
   when iOS lists such content and its hidden part would reach over the middle: a half
-  folded panel below the element, or a small box at its edge with wider content. A panel
-  folded to no height gives no note, because iOS does not list its content.
+  folded panel below the element, or a small box at its edge with wider content. The
+  content of a panel folded to no height gives no such note, because iOS does not list it.
+  A text in such a panel takes the check away, as told below.
 - A described Wait (no quotes), a text no single element carries, a Wait answered by
   a system dialog and an installed app are not checked. Their rows carry no field.
 - React also lays out pages iOS does not list, such as a pager's hidden page. Where
@@ -4765,9 +4767,18 @@ When the reading fails, nothing is withheld for it. The check has these limits:
   takes the second reading. A view that a native animation moves can mislead the measure.
 - iOS shows a sheet at half height smaller than React lays it out. Every Wait on one gives
   `unchecked`, usually without the second reading.
-- Nothing tells whether a view is see-through, so an element seen through one gets a note,
-  such as one under a layout view that has no background, or one beside the large title of
-  a header bar.
+- One view with a testID, or one text, that has no size takes the check away from the
+  whole page: every Wait there gives `unchecked`, covered or not. Seen with:
+  - a view with a testID and no height;
+  - a pull-to-refresh control with a testID; one without a testID leaves the check on;
+  - a text without words in a centred box, such as an empty box of a one-time code field;
+  - a text in a panel folded to no height;
+  - a text in a part of the page React itself hides, such as an `Activity` in hidden mode.
+- Nothing tells whether a view is see-through, so an element seen through one gets a note:
+  an element under a layout view that iOS lists and that has no background, one under a
+  view with `opacity: 0`, one beside the large title of a header bar, or a
+  `react-native-paper` text field with a `label`, which the library draws in a clear layer
+  over the whole field. On such a field the note is harmless.
 - The reading of every view does not look for a private value shown as plain text.
   The next step's reading does, so after a Wait on the last line none does.
 - The check looks up to one second after the pass, and then for one reading of every
