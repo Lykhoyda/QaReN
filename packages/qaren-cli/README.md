@@ -4695,12 +4695,14 @@ draws a view with `position: 'static'` under its siblings, so any of them that
 takes touches there covers such an element. A view that takes touches there
 covers the element even when it shows nothing: one that is clear, has opacity 0,
 or lies in a view folded to no height. A listed view that takes touches and is
-not over the element lies under it or is its own content, so it is no cover. An
-SVG icon in the element's middle still counts as one, because iOS lists its
-shapes in frames React does not report. A view that lets touches through, or a
-native one that React does not list, can hide the element and the line still
-passes, when that view spans the app's whole area above the keyboard, or when it
-holds the element whole and iOS lists it before the element. iOS lists the
+not over the element lies under it or is its own content, so it is no cover.
+Neither are the shapes the element's own SVG icon draws, which iOS lists under the
+icon in frames React does not report. So a view that only iOS lists and that has
+exactly the frame of that icon is no cover either, nor is what it holds. An own
+SVG icon that lets touches through still counts as a cover there. A view that lets
+touches through, or a native one that React does not list, can hide the element and
+the line still passes, when that view spans the app's whole area above the keyboard,
+or when it holds the element whole and iOS lists it before the element. iOS lists the
 see-through views React Native apps lay over every screen, and the card around
 an element, the same way, and neither reading tells whether a view is opaque.
 On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
@@ -6629,7 +6631,9 @@ the outcome and, where a plan edit applies, gives a suggestion:
 
 Gap results use `FIELD_PRESENCE_UNSURE`. In `--installed-app` mode only natively typed
 controls can pass, and an absent testID cannot produce `FIELD_ABSENT`. On iOS, `covered`
-uses capture geometry; the assertion does not probe a live hit to override it.
+uses capture geometry; the assertion does not probe a live hit to override it. Just above
+the iOS keyboard it follows the same rule as a quoted Wait, own icons included. Elsewhere
+it does not take the check of a passed Wait, so its row never carries `coverUnproven`.
 An incomplete native snapshot, unavailable capture or development error overlay keeps
 its existing typed refusal. On Android, when the last read failed or no read came back,
 QaReN first asks once [what is in front](#android-failure-front) and refuses with that

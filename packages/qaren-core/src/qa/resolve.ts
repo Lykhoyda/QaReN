@@ -1141,6 +1141,7 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const touch = reactTouchAt(screen, x, y);
   // Nothing of the app lies over its alert, and React knows none of the alert's views.
   if (!inAlert && !touch?.onTop(element)) return false;
+  const ownIcons = touch?.ownIcons(element) ?? [];
   const listedAt = screen.elements.indexOf(element);
   return !screen.elements.some((other, i) => {
     // iOS alone proves only a row listed under the element to be its content: it can list a field inside the element and
@@ -1160,6 +1161,9 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     // area over every React Native screen. It lists the views of a list by position, so the card around an element can
     // stand beside it, before it.
     if (holds(rect, open) || (i < listedAt && holds(rect, frame))) return false;
+    // iOS lists the shapes an SVG draws under the SVG's own row, in frames React does not report.
+    const drawnBy = ancestorsOf(other).flatMap((holder) => elementFrame(holder) ?? []);
+    if (drawnBy.some((holder) => ownIcons.some((icon) => nearRect(holder, icon)))) return false;
     // The element is on top, so a view that would take the touch without it lies under it or is its own content.
     return !touch?.takenBy(other) && !inScrollIndicator(other);
   });
@@ -1173,10 +1177,9 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
   if (!app || !evidence?.complete || !typography?.complete) return undefined;
   // On iOS a React frame is its native frame without the window's origin.
   const native = (rect: Rect) => ({ ...rect, x: rect.x + app.x, y: rect.y + app.y });
-  // Asks every view at the point that can be the element's, since a cover can share the element's frame. For an element
-  // React does not list the answer is no.
-  const everyViewOf = (element: Element, holdsFor: (host: number) => boolean): boolean => {
-    const views = typography.nodes.filter(
+  // Every view at the point that can be the element's, since a cover can share the element's frame.
+  const viewsOf = (element: Element) =>
+    typography.nodes.filter(
       ({ hostIndex, rect }) =>
         rect &&
         pointInside(x, y, native(rect)) &&
@@ -1185,6 +1188,9 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
           ? evidence.hosts[hostIndex].testID === element.testID
           : sameFrame(rect, elementFrame(element), { scale: 1, x: app.x, y: app.y, tolerance: 0 })),
     );
+  // For an element React does not list the answer is no.
+  const everyViewOf = (element: Element, holdsFor: (host: number) => boolean): boolean => {
+    const views = viewsOf(element);
     return views.length > 0 && views.every(({ hostIndex }) => holdsFor(hostIndex));
   };
   const pointerEvents = (host: number) => evidence.hosts[host].pointerEvents;
@@ -1206,6 +1212,17 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
       ),
     // The element's own view takes touches, so it would be on top if nothing lay over it.
     takenBy: (element: Element) => everyViewOf(element, takesTouch),
+    // The frames of the SVGs the element's own views hold.
+    ownIcons: (element: Element): Rect[] => {
+      const own = viewsOf(element).map(({ hostIndex }) => hostIndex);
+      return typography.nodes.flatMap(({ hostIndex, hostType, rect }) =>
+        rect &&
+        hostType === 'RNSVGSvgView' &&
+        hostPath(typography, hostIndex)?.some((at) => at !== hostIndex && own.includes(at))
+          ? native(rect)
+          : [],
+      );
+    },
   };
 }
 
