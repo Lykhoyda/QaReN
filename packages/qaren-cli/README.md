@@ -841,11 +841,17 @@ another tool in `package.json`, npm's `dry-run` or `package-lock-only` turned on
 an npm app whose `package.json` lists `workspaces` or that a parent folder's
 `package.json` lists among its workspaces (npm would install from and write the
 workspace root), and `qaren prewarm` or `deps.policy: require-prewarm` for an npm
-app. A declared manager without its lockfile fails as `CANDIDATE_PATH_INVALID`.
+app. A declared manager without its lockfile fails as `CANDIDATE_PATH_INVALID`, and
+so does an npm app whose `package-lock.json` is a link instead of a file.
 
-An npm app installs with `npm ci`, which never writes the lockfile. A dependency in
-`package.json` that the lockfile lacks fails as `DEPS_INSTALL_FAILED`. QaReN skips
-the install only when every installed package has the lockfile's name and
+An npm app installs with `npm ci`, which never writes the lockfile. A failed
+`npm ci` gives `DEPS_INSTALL_FAILED`. When npm's own error code is `EUSAGE`, as for a
+dependency in `package.json` that the lockfile lacks, the next step says that the
+lockfile must match `package.json`; after any other failure, such as an unreachable
+registry, a wrong checksum or a failing `postinstall` script, it points at npm's own
+error in the run's `npm-install.log` and gives the lockfile as one possible cause.
+
+QaReN skips the install only when every installed package has the lockfile's name and
 version, every linked package points at the target the lockfile records, no
 other package is on disk, every package the app or another package requires has a
 lockfile entry where npm looks for it, every entry records where it came from (and,
@@ -909,12 +915,14 @@ with none added automatically. The one exception is the `npm-config` read of
 `dry-run` and `package-lock-only` made while QaReN validates the app, which
 `qaren doctor`, `qaren prewarm` and `qaren prepare --dry-run` also make: it needs no
 registry token and receives none. Their output is withheld while a listed variable
-is present in their environment. When the app's `.npmrc` reads registry auth from
-`${NAME}` and `registryAuthEnv` does not list `NAME`, the run refuses with
-`REGISTRY_AUTH_NOT_LISTED` (exit code 4) before the install, naming the variable
-and never a value. When it is listed but the environment does not set it, the run
-refuses `PREREQ_MISSING` the same way; set to the empty string, it counts as set.
-`qaren doctor` gives each of these refusals in its npm row, before it runs npm.
+is present in their environment, so after a failed `npm ci` QaReN cannot tell a registry
+fault from any other: check the listed names and the app's registry setup, or run
+`npm ci` in the app folder to see npm's own error. When the app's `.npmrc` reads registry
+auth from `${NAME}` and `registryAuthEnv` does not list `NAME`, the run refuses with
+`REGISTRY_AUTH_NOT_LISTED` (exit code 4) before the install, naming the variable and
+never a value. When it is listed but the environment does not set it, the run refuses
+`PREREQ_MISSING` the same way; set to the empty string, it counts as set. `qaren doctor`
+gives each of these refusals in its npm row, before it runs npm.
 
 `qaren pr` selects the manager from the pull request's head only after its worktree
 proves to be exactly that head, and always with the caller's `.qaren/config.yaml`:
