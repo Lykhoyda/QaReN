@@ -2,4 +2,4 @@
 "qaren": patch
 ---
 
-A check that types into two secure fields with the same label and no `testID` keeps its phrase steps, screenshots and video, and so does one that shows a typed password and hides it again. QaReN now knows such a field by its place on the screen, and stops trusting it once it moves, goes empty or shows other text. On Android, a typed password without a `testID` still withholds them after the app's own alert or `Modal` covered the form; the README names this and the other remaining cases. A `testID` on the field prevents them.
+A check that types into two secure fields with the same label and no `testID` keeps its phrase steps, screenshots and video. QaReN now knows such a field by its place on the screen, and stops trusting it once it moves, goes empty, shows other text, or stands on a screen with fewer secure fields than the check typed into. A typed password without a `testID` still withholds them in some cases, such as after the app showed the password and hid it again, or, on Android, after the app's own alert or `Modal` covered the form. The README names them. A `testID` on the field prevents them.

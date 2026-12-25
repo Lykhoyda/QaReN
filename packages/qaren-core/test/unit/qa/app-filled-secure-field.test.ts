@@ -504,6 +504,18 @@ test('a typed field without a testID that moved or scrolled away explains nothin
       true,
       `${platform}: a new field came in ahead of it`,
     );
+    const [below, filled] = [await shows('Ada', undefined), await shows('Ada', FULL)];
+    assert.equal(
+      withheldAfter(
+        below,
+        { type: PASSWORD, into: [below, 1] },
+        filled,
+        await shows(undefined),
+        filled,
+      ),
+      true,
+      `${platform}: the field above it left, and came back with a filled one below`,
+    );
   }
 
   const shifted = (up: number, email = true) =>
@@ -534,60 +546,201 @@ test('a typed field without a testID that moved or scrolled away explains nothin
   );
 });
 
-// Source: the ask to keep a typed password that is shown and then hidden again, without vouching for a value the app
-// put in while it was shown.
-test('a typed password shown and hidden again stays explained while the app shows that very text', async () => {
+// Source: the decision that a typed password is not trusted once the app has shown it, because the app may put in another
+// one in the tap that hides it. While the form still shows another secure field, the ask to keep the run's steps holds.
+test('a typed password the app showed is explained again only beside another secure field', async () => {
   const other = 'stored-Other-482';
   assert.equal(other.length, PASSWORD.length);
   for (const platform of PLATFORMS) {
     const shows = passwords[platform];
-    const [empty, hidden, revealed] = [
-      await shows(undefined),
-      await shows(FULL),
-      await shows(PASSWORD),
-    ];
-    const typed = [empty, { type: PASSWORD, into: [empty, 0] }, hidden, revealed] satisfies Move[];
-    assert.equal(withheldAfter(...typed, hidden), false, `${platform}: shown and hidden`);
+    const alone = await shows(undefined);
     assert.equal(
-      withheldAfter(...typed, await shows(other), hidden),
+      withheldAfter(
+        alone,
+        { type: PASSWORD, into: [alone, 0] },
+        await shows(FULL),
+        await shows(PASSWORD),
+        await shows(FULL),
+      ),
+      true,
+      `${platform}: the only secure field shown, then a filled one, in the form or on the next page`,
+    );
+
+    const [empty, first] = [await shows(undefined, undefined), await shows(FULL, undefined)];
+    const shown = [
+      empty,
+      { type: PASSWORD, into: [empty, 0] },
+      first,
+      await shows(PASSWORD, undefined),
+    ] satisfies Move[];
+    assert.equal(
+      withheldAfter(...shown, first, { type: PASSWORD, into: [first, 1] }, await shows(FULL, FULL)),
+      false,
+      `${platform}: a sign-up form shows and hides the first before the second is typed`,
+    );
+    assert.equal(
+      withheldAfter(...shown, await shows(other, undefined), first),
       true,
       `${platform}: the app replaced it while it was shown`,
     );
     assert.equal(
-      withheldAfter(...typed, await shows(bullets(9))),
+      withheldAfter(...shown, await shows(bullets(9), undefined)),
       true,
       `${platform}: it came back shorter`,
     );
-    const again = [...typed, { type: 'wrong-1', into: [revealed, 0] }] satisfies Move[];
+    const open = await shows('', undefined);
     assert.equal(
-      withheldAfter(...again, await shows('wrong-1'), await shows(bullets(7))),
-      false,
-      `${platform}: typed again while it was shown`,
+      withheldAfter(
+        open,
+        { type: PASSWORD, into: [open, 0] },
+        await shows(PASSWORD, undefined),
+        first,
+      ),
+      true,
+      `${platform}: typed while the app was showing it`,
     );
   }
 });
 
-// Source: the same two asks, seen from a whole check: it keeps the phrase step that a withheld run refuses.
-test('a check that types into two like-named fields, or shows what it typed, keeps its phrase step', async () => {
-  const account = await iosAccount();
-  const type = `Type "${PASSWORD}" into "Password"`;
-  const reveal = 'Tap "Show or hide"';
-  for (const [name, platform, forms, steps] of [
+// Source: device QA of the first repair. After two typed fields, one filled field on the next page or in a Modal stands
+// at the place of the first, and the first repair took its password for the typed one.
+test('a screen with fewer secure fields than the run typed into explains none of them', async () => {
+  for (const platform of PLATFORMS) {
+    const shows = passwords[platform];
+    const [empty, first] = [await shows(undefined, undefined), await shows(FULL, undefined)];
+    const typed = [
+      empty,
+      { type: PASSWORD, into: [empty, 0] },
+      first,
+      { type: PASSWORD, into: [first, 1] },
+      await shows(FULL, FULL),
+    ] satisfies Move[];
+    assert.equal(withheldAfter(...typed, await shows(FULL)), true, `${platform}: one filled field`);
+    assert.equal(
+      withheldAfter(...typed, await shows(FULL, 'Ada')),
+      true,
+      `${platform}: one filled and one plain field`,
+    );
+  }
+
+  const known = (value?: string) => ['Password', value, 'login_password'] as const;
+  const [empty, first] = [
+    await form([...known()], ['Repeat password', undefined]),
+    await form([...known(FULL)], ['Repeat password', undefined]),
+  ];
+  assert.equal(
+    withheldAfter(
+      empty,
+      { type: PASSWORD, into: [empty, 0] },
+      first,
+      { type: PASSWORD, into: [first, 1] },
+      await form([...known(FULL)], ['Repeat password', FULL]),
+      await form([...known(FULL)]),
+    ),
+    false,
+    'a field with a testID neither counts as one of them nor loses its proof with them',
+  );
+});
+
+// Source: the review of the same repair. Typing again must not lend the proof of one field to a field with another name,
+// and a field typed into twice stays one field.
+test('typing again explains the same field, never one with another name', async () => {
+  const only = {
+    ios: (label: string, value?: string) => form([label, value]),
+    android: async (label: string, value?: string) =>
+      android([node('android.widget.EditText', value ?? label, 100, { secure: true })]),
+  };
+  for (const platform of PLATFORMS) {
+    const [empty, wrong, right] = [
+      await only[platform]('Password'),
+      await only[platform]('Password', bullets(7)),
+      await only[platform]('Password', FULL),
+    ];
+    const cleared = [
+      empty,
+      { type: 'wrong-1', into: [empty, 0] },
+      wrong,
+      empty,
+      { type: PASSWORD, into: [empty, 0] },
+      right,
+    ] satisfies Move[];
+    assert.equal(withheldAfter(...cleared), false, `${platform}: cleared and typed again`);
+    if (platform === 'ios')
+      assert.equal(
+        withheldAfter(...cleared, await only.ios('Vault key', FULL)),
+        true,
+        'then a filled field with another name',
+      );
+
+    const vault = await only[platform]('Vault key');
+    assert.equal(
+      withheldAfter(
+        empty,
+        { type: PASSWORD, into: [empty, 0] },
+        right,
+        vault,
+        { type: PASSWORD, into: [vault, 0] },
+        right,
+      ),
+      true,
+      `${platform}: typed into a Modal with its own field, then the form is back with a value`,
+    );
+
+    const shows = passwords[platform];
+    const [start, below] = [await shows(undefined), await shows('Ada', undefined)];
+    assert.equal(
+      withheldAfter(
+        start,
+        { type: 'wrong-1', into: [start, 0] },
+        await shows(bullets(7)),
+        below,
+        { type: PASSWORD, into: [below, 1] },
+        await shows('Ada', FULL),
+      ),
+      false,
+      `${platform}: the app cleared it and added a field above it`,
+    );
+  }
+});
+
+// Source: the ask and the device QA above, seen from a whole check. The last page shows a password only the app knows as
+// plain text, so a run that cannot explain every field must ask nothing about it.
+test('a whole check asks about the page after its own sign-in, and never after one it cannot explain', async () => {
+  const own = 'cedar-Lantern-29';
+  const type = (text: string) => `Type "${text}" into "Password"`;
+  const [reveal, go] = ['Tap "Show or hide"', 'Tap "Continue"'];
+  const two = [[undefined], [FULL, undefined], [FULL, FULL]];
+  for (const [name, platform, forms, steps, explained] of [
     // Two reachable fields with one label name no single target on iOS, so only Android can type both on one screen.
-    ['two fields', 'android', [[undefined], [FULL, undefined], [FULL, FULL]], [type, type]],
+    ['two fields', 'android', two, [type(own), type(own)], true],
+    [
+      'the first of two shown and hidden',
+      'android',
+      [[undefined], [FULL, undefined], [own, undefined], [FULL, undefined], [FULL, FULL]],
+      [type(own), reveal, reveal, type(own)],
+      true,
+    ],
+    [
+      'two fields, then one the app filled',
+      'android',
+      [...two, [FULL]],
+      [type(own), type(own), go],
+      false,
+    ],
     ...PLATFORMS.map(
       (platform) =>
         [
-          'shown and hidden',
+          'swapped in the tap that hides it',
           platform,
-          [[undefined], [FULL], [PASSWORD], [FULL]],
-          [type, reveal, reveal],
+          [[undefined], [FULL], [own], [FULL]],
+          [type(own), reveal, reveal],
+          false,
         ] as const,
     ),
   ] as const) {
     const screens = [
       ...(await Promise.all(forms.map((texts) => passwords[platform](...texts)))),
-      account,
+      await iosAccount(),
     ];
     const { bodies, judge } = recorder();
     const f = walker([], judge);
@@ -599,16 +752,16 @@ test('a check that types into two like-named fields, or shows what it typed, kee
     };
     Object.assign(f.deps, { platform, privacy, fill: next, press: next });
     f.deps.captureScreen = async () => screens[at];
-    const plan = [...steps, 'Tap "Continue"'].map((step, i) => `${i + 1}. ${step}`).join('\n');
+    const plan = [...steps, go].map((step, i) => `${i + 1}. ${step}`).join('\n');
     const result = await runPlan(
       parsePlan(`### Account\n${plan}\n✓ the account page is open`).blocks!,
       f.deps,
     );
     const where = `${name}, ${platform}`;
-    assert.equal(result.verdict, 'PASS', `${where}: ${JSON.stringify(result.failure)}`);
-    assert.equal(privacy.screenWithholdCause, undefined, where);
-    assert.equal(bodies.length, 1, where);
-    assert.ok(!bodies[0].includes(PASSWORD), where);
+    assert.equal(at, screens.length - 1, `${where}: the run reached the last page`);
+    assert.equal(bodies.length, explained ? 1 : 0, `${where}: ${JSON.stringify(result.failure)}`);
+    assert.equal(result.code, explained ? undefined : 'JEV_WITHHELD', where);
+    assert.ok(!bodies.join().includes(own), where);
   }
 });
 

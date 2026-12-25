@@ -335,6 +335,7 @@ interface TypedField {
   ids: string[];
   place?: number;
   label?: string;
+  // None once the field no longer showed what was typed: it then explains nothing, but still counts as typed into.
   values: string[];
   // It has read back a whole typed value, so a shorter reading is no longer typing cut short.
   whole: boolean;
@@ -350,6 +351,9 @@ const authoredLabel = (element: Element | undefined): string | undefined => {
   return label && !BULLET.test(label) ? label : undefined;
 };
 
+const namesAnother = (field: TypedField, label: string | undefined): boolean =>
+  !!label && !!field.label && label !== field.label;
+
 // Whether the input at the place of a typed field without a testID still holds what this run typed there. Once it was
 // seen empty again, under another name or with any other text, the next bullets in it may be the app's.
 function stillTyped(field: TypedField, element: Element | undefined): boolean {
@@ -358,8 +362,7 @@ function stillTyped(field: TypedField, element: Element | undefined): boolean {
     !element.secure &&
     fieldTexts(element).some((text) => field.values.some((value) => value.trim() === text.trim()));
   if (shown) return (field.whole = true);
-  const label = authoredLabel(element);
-  if (!element.secure || (label && field.label && label !== field.label)) return false;
+  if (!element.secure || namesAnother(field, authoredLabel(element))) return false;
   const reading = secureBullets(element);
   return reading === undefined ? !field.whole : explains(field, reading);
 }
@@ -1178,30 +1181,37 @@ export class ObservedPrivacy {
   didTypeInto(value: string, element: Element | undefined, ...names: (string | undefined)[]): void {
     const ids = [element?.testID, ...names].filter((id): id is string => !!id);
     const place = element && this.places.get(element);
-    const known = this.typedFields.find((field) =>
-      ids.length
-        ? field.ids.some((id) => ids.includes(id))
-        : !field.ids.length && field.place === place,
-    );
-    if (known) {
+    if (!ids.length && (!element?.secure || place === undefined)) return;
+    const label = authoredLabel(element);
+    const known = ids.length
+      ? this.typedFields.find((field) => field.ids.some((id) => ids.includes(id)))
+      : this.unnamedRecord(place, label);
+    if (!known) this.typedFields.push({ ids, place, label, values: [value], whole: false });
+    else {
       known.ids.push(...ids);
+      known.place = place;
       known.values.push(value);
       known.whole = false;
-    } else if (ids.length || (element?.secure && place !== undefined))
-      this.typedFields.push({
-        ids,
-        place,
-        label: authoredLabel(element),
-        values: [value],
-        whole: false,
-      });
+    }
+  }
+
+  // The record of a field without a testID that was typed into before. A second record for it would outnumber the fields
+  // on screen and end the proof of every one, so a field that moved after it was emptied is found again by its label.
+  private unnamedRecord(place?: number, label?: string): TypedField | undefined {
+    const unnamed = this.typedFields.filter((field) => !field.ids.length);
+    return (
+      unnamed.find((field) => field.place === place && !namesAnother(field, label)) ??
+      unnamed.find((field) => !field.values.length && field.label === label)
+    );
   }
 
   // A secure field shows a value this run did not type. A field with a testID is explained by typing into that testID.
-  // One without is explained only at the place where the run typed, so typing into one never explains its neighbour.
-  // The first app screen where that place no longer shows the typed field ends its record, so a field that moved or
-  // scrolled away is withheld. A field that takes that place between two reads, with bullets that fit and no label of
-  // another field, is still taken for the typed one: without a testID nothing tells them apart.
+  // One without is explained only at the place where the run typed, so typing into one never explains its neighbour, and
+  // only while every app screen shows it there: a field that emptied, moved or scrolled away is withheld. From the first
+  // app screen with fewer secure fields than the run typed into, none of them is explained any more, because the field
+  // now at such a place may be another one. That covers a typed password the app shows, unless another secure field is
+  // on that screen. With as many fields as before, one that takes the place of a typed one between two reads, with
+  // bullets that fit and no label of another field, is still taken for it: without a testID nothing tells them apart.
   private holdsUnreadSecure(screen: Screen): boolean {
     // A part keeps the places its whole screen gave: the walk observes that one first.
     const inputs = screen.part
@@ -1211,6 +1221,13 @@ export class ObservedPrivacy {
             !element.testID && (element.secure || (element.nativeKind ?? element.kind) === 'input'),
         );
     inputs.forEach((element, place) => this.places.set(element, place));
+    const wholeApp = screen.front === 'app' && !screen.part;
+    if (
+      wholeApp &&
+      inputs.filter((element) => element.secure).length <
+        this.typedFields.filter((field) => !field.ids.length).length
+    )
+      this.typedFields = this.typedFields.filter((field) => field.ids.length);
     const unread = screen.elements.some((element) => {
       const reading = secureBullets(element);
       const id = element.testID;
@@ -1225,10 +1242,9 @@ export class ObservedPrivacy {
         )
       );
     });
-    if (screen.front === 'app' && !screen.part)
-      this.typedFields = this.typedFields.filter(
-        (field) => field.ids.length || stillTyped(field, inputs[field.place!]),
-      );
+    if (wholeApp)
+      for (const field of this.typedFields)
+        if (!field.ids.length && !stillTyped(field, inputs[field.place!])) field.values = [];
     return unread;
   }
 
