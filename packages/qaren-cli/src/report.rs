@@ -37,6 +37,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("UNVERIFIED_DRAW", "", "UNVERIFIED_DRAW: QaReN reported an unverified drawing."),
     ("DRAW_NOT_REGISTERED", "", "DRAW_NOT_REGISTERED: QaReN reported that no ink appeared in the drawing area."),
     ("DRAW_SURFACE_CHANGED", "", "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent."),
+    ("DRAW_AREA_TOO_SMALL", "the keyboard is open, but QaReN cannot tell", "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that hides the keyboard before the drawing line, then run QaReN again."),
     ("DRAW_AREA_TOO_SMALL", "", "DRAW_AREA_TOO_SMALL: QaReN reported that the drawing area had no free part large enough to draw in; nothing was sent."),
     ("DRAW_PROOF_UNAVAILABLE", "", "DRAW_PROOF_UNAVAILABLE: QaReN could not picture the drawing area to prove the ink. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("DRAW_NOT_PROVEN", "", "DRAW_NOT_PROVEN: QaReN reported a drawing that no later step proved."),
@@ -2286,6 +2287,10 @@ mod tests {
             (
                 format!("DRAW_SURFACE_CHANGED: {row}"),
                 "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent.",
+            ),
+            (
+                format!("DRAW_AREA_TOO_SMALL: the keyboard is open, but QaReN cannot tell which part of the screen it covers; nothing was sent {row}"),
+                "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that hides the keyboard before the drawing line, then run QaReN again.",
             ),
             (
                 format!("DRAW_AREA_TOO_SMALL: {row}"),

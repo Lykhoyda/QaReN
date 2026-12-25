@@ -948,7 +948,12 @@ test('an open iOS keyboard in landscape refuses before the first stroke and is n
       assert.deepEqual(f.sent, [], which);
       assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
       assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard-unplaced', which);
-      assert.match(result.kind === 'refuse' ? result.message : '', /^the keyboard is open/, which);
+      // A pull request comment finds this refusal by these words (PUBLISHED in packages/qaren-cli/src/report.rs).
+      assert.match(
+        result.kind === 'refuse' ? result.message : '',
+        /^the keyboard is open, but QaReN cannot tell/,
+        which,
+      );
     }
 });
 
