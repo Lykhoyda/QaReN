@@ -97,6 +97,8 @@ export interface Screen {
   statusBarBottom?: number;
   renderError?: boolean;
   elements: Element[];
+  // Set on a copy without the elements a user cannot reach: a field it does not list is still in the app.
+  part?: true;
   visibleText: string[];
   paintedText?: string[];
   // Merged accessibility labels of visible label-only elements, and text on unresolved frames.

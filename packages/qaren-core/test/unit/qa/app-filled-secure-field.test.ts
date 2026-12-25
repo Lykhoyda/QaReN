@@ -612,6 +612,54 @@ test('a check that types into two like-named fields, or shows what it typed, kee
   }
 });
 
+// Source: the ask that a check which typed the password itself keeps its phrase steps. A described Scroll that finds its
+// target decides once more on the screen without the fields that are out of view; those are still in the form.
+test('a described Scroll past a field above the typed password keeps the phrase steps', async () => {
+  const form = (up: number) =>
+    ios(
+      [
+        node('TextField', 'Email', 100 - up, { value: 'ada@example.test' }),
+        node('SecureTextField', 'Password', 160 - up, {
+          value: up ? FULL : undefined,
+          secure: true,
+        }),
+        node('StaticText', 'End of the form', 240),
+        CONTINUE,
+      ],
+      ['Email', 'Password'].map((label) => ({ label, labelOwn: true })),
+    );
+  for (const [up, away] of [
+    [150, ['Email']],
+    [300, ['Email', 'Password']],
+  ] as const) {
+    const screens = [await form(0), await form(up), await iosAccount()];
+    assert.deepEqual(
+      screens[1].elements.filter((element) => element.offscreen).map((element) => element.label),
+      away,
+    );
+    const { bodies, judge } = recorder();
+    const f = walker([], judge);
+    const privacy = new ObservedPrivacy();
+    let at = 0;
+    const next = async (): Promise<ActResult> => {
+      at += 1;
+      return { ok: true, proven: true };
+    };
+    Object.assign(f.deps, { platform: 'ios', privacy, fill: next, press: next });
+    f.deps.captureScreen = async () => screens[at];
+    const result = await runPlan(
+      parsePlan(
+        `### Account\n1. Type "${PASSWORD}" into "Password"\n2. Scroll down until the end of the form\n3. Tap "Continue"\n✓ the account page is open`,
+      ).blocks!,
+      f.deps,
+    );
+    const where = `out of view: ${away.join(' and ')}`;
+    assert.equal(result.verdict, 'PASS', `${where}: ${JSON.stringify(result.failure)}`);
+    assert.equal(privacy.screenWithholdCause, undefined, where);
+    assert.equal(bodies.length, 3, `${where}: the Scroll asks twice, the check once`);
+  }
+});
+
 // Source: the loss the README names. Android does not report a form behind the app's own alert, so only a testID says
 // that the field after it is the one before it.
 test("after the app's own Android alert, only a field with a testID is still explained", () => {

@@ -1199,13 +1199,17 @@ export class ObservedPrivacy {
 
   // A secure field shows a value this run did not type. A field with a testID is explained by typing into that testID.
   // One without is explained only at the place where the run typed, so typing into one never explains its neighbour.
-  // The first app screen where that place no longer shows the typed field ends its record: a field that moved,
-  // scrolled away or was replaced is withheld, never taken for another.
+  // The first app screen where that place no longer shows the typed field ends its record, so a field that moved or
+  // scrolled away is withheld. A field that takes that place between two reads, with bullets that fit and no label of
+  // another field, is still taken for the typed one: without a testID nothing tells them apart.
   private holdsUnreadSecure(screen: Screen): boolean {
-    const inputs = screen.elements.filter(
-      (element) =>
-        !element.testID && (element.secure || (element.nativeKind ?? element.kind) === 'input'),
-    );
+    // A part keeps the places its whole screen gave: the walk observes that one first.
+    const inputs = screen.part
+      ? []
+      : screen.elements.filter(
+          (element) =>
+            !element.testID && (element.secure || (element.nativeKind ?? element.kind) === 'input'),
+        );
     inputs.forEach((element, place) => this.places.set(element, place));
     const unread = screen.elements.some((element) => {
       const reading = secureBullets(element);
@@ -1221,7 +1225,7 @@ export class ObservedPrivacy {
         )
       );
     });
-    if (screen.front === 'app')
+    if (screen.front === 'app' && !screen.part)
       this.typedFields = this.typedFields.filter(
         (field) => field.ids.length || stillTyped(field, inputs[field.place!]),
       );
