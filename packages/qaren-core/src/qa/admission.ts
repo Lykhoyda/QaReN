@@ -1380,28 +1380,35 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
                   if (isAbort(warmError)) throw warmError;
                   warmFailure = { error: warmError };
                 }
-                const gone = ended ?? endedBefore(probedAtMs);
-                let safe = !gone;
-                if (watch && gone) await restartEnded(watch, gone, relaunch, warmFailure);
-                else if (patientUntil !== undefined && noTarget) {
+                let foreign: string | undefined;
+                let gone = ended ?? endedBefore(probedAtMs);
+                if (!gone && noTarget && steps.manifest) {
+                  // The wait can outlive the decision. The bundle count is read last, right before the relaunch.
+                  foreign = await interruptible(steps.foreignDriver);
                   liveness = await probeLiveness(steps);
+                  gone = endedBefore(Date.now());
                   bundleRequest = await probeBundleRequest(steps);
-                  safe = liveness === 'alive' && bundleRequest === 'not_received';
-                  if (safe) await refuseForeignDriver(steps);
                 }
+                const silent = liveness === 'alive' && bundleRequest === 'not_received';
+                const asked = liveness !== 'dead' && bundleRequest === 'received';
+                const safe =
+                  !gone &&
+                  (!noTarget ||
+                    silent ||
+                    (patientUntil === undefined && liveness !== 'alive' && !asked));
+                if (watch && gone) await restartEnded(watch, gone, relaunch, warmFailure);
+                else if (safe && foreign !== undefined)
+                  throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
                 if (!gone && warmFailure && (safe || liveness === 'dead')) {
                   relaunches++;
                   throw warmFailure.error;
                 }
                 if (safe) {
-                  const launchDeadline =
-                    patientUntil === undefined
-                      ? until
-                      : Math.min(
-                          deadline,
-                          performance.now() + steps.remainingMs(),
-                          Math.max(refuseStalledAt, performance.now() + steps.readinessMs),
-                        );
+                  const launchDeadline = Math.min(
+                    deadline,
+                    performance.now() + steps.remainingMs(),
+                    Math.max(refuseStalledAt, performance.now() + steps.readinessMs),
+                  );
                   relaunches++;
                   await timedRelaunch(relaunch, launchDeadline);
                   lastCompleted = 'relaunch';
@@ -1414,6 +1421,8 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
                     patientRefuseAt = Math.max(refuseStalledAt, nextNoTargetProbe);
                   }
                 } else if (!gone) {
+                  // The kept app asked for its bundle: its target gets the normal attach budget.
+                  if (asked) patientUntil = undefined;
                   lastStarted = 'attach';
                   lastCompleted = completed;
                 }
