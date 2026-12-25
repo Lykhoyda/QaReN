@@ -66,6 +66,9 @@ function surfaceText(nodes: SurfaceNode[]): string[] {
   );
 }
 
+const SYSTEM_UI_PACKAGE = 'com.android.systemui';
+const LAUNCHER_BAR_IDENTIFIER = 'taskbar_container';
+
 const SYSTEM_CHROME_REGION_IDENTIFIERS = new Set([
   'status_bar',
   'status_bar_container',
@@ -135,24 +138,48 @@ function rectContains(container: SurfaceRect, candidate: SurfaceRect): boolean {
   );
 }
 
+// Android hands its navigation bar to the launcher on every large screen and on some phones. The bar and
+// the app icons in it sit in one container, which the launcher stretches over the display to open a folder
+// or a menu from the bar: a container that reaches the display's middle covers the app.
+function launcherBars(nodes: SurfaceNode[]): { owner: string; rect: SurfaceRect }[] {
+  const rects = nodes.flatMap((node) => surfaceRect(node) ?? []);
+  const middle = {
+    x: Math.max(...rects.map((rect) => rect.x + rect.width)) / 2,
+    y: Math.max(...rects.map((rect) => rect.y + rect.height)) / 2,
+    width: 0,
+    height: 0,
+  };
+  return nodes.flatMap((node) => {
+    const rect = node.identifier === LAUNCHER_BAR_IDENTIFIER ? surfaceRect(node) : null;
+    return rect && typeof node.packageName === 'string' && !rectContains(rect, middle)
+      ? [{ owner: node.packageName, rect }]
+      : [];
+  });
+}
+
 function hasBlockingForeignSurface(nodes: SurfaceNode[], boundAppId: string): boolean {
-  const systemNodes = nodes.filter((node) => node.packageName === 'com.android.systemui');
+  const systemNodes = nodes.filter((node) => node.packageName === SYSTEM_UI_PACKAGE);
   const chromeRegions = systemNodes.flatMap((node) => {
     const identifier =
       typeof node.identifier === 'string' ? node.identifier.trim().toLowerCase() : '';
     const rect = SYSTEM_CHROME_REGION_IDENTIFIERS.has(identifier) ? surfaceRect(node) : null;
     return rect ? [rect] : [];
   });
+  const bars = launcherBars(nodes);
 
   return nodes.some((node) => {
     const packageName = typeof node.packageName === 'string' ? node.packageName.trim() : '';
     if (!packageName || packageName === boundAppId) return false;
-    if (packageName !== 'com.android.systemui') return true;
+    const regions =
+      packageName === SYSTEM_UI_PACKAGE
+        ? chromeRegions
+        : bars.filter((bar) => bar.owner === packageName).map((bar) => bar.rect);
+    if (packageName !== SYSTEM_UI_PACKAGE && regions.length === 0) return true;
     const identifier =
       typeof node.identifier === 'string' ? node.identifier.trim().toLowerCase() : '';
     if (SYSTEM_CHROME_IDENTIFIERS.has(identifier)) return false;
     const rect = surfaceRect(node);
-    return !rect || !chromeRegions.some((region) => rectContains(region, rect));
+    return !rect || !regions.some((region) => rectContains(region, rect));
   });
 }
 

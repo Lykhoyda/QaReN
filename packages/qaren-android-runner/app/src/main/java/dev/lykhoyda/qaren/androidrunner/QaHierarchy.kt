@@ -98,6 +98,8 @@ object QaHierarchy {
         val bounds: Bounds,
         val root: RawNode? = null,
         val focused: Boolean = false,
+        // The navigation bar of a device whose launcher draws it; see [isLauncherBar].
+        val launcherBar: Boolean = false,
     )
 
     data class QaNode(
@@ -178,6 +180,17 @@ object QaHierarchy {
         return ImeState.SHOWN
     }
 
+    /**
+     * Whether [window] is the navigation bar where the launcher draws it instead of SystemUI, as on every
+     * large screen and on some phones. [launcher] is the package the device's own settings give the bar to.
+     * The launcher opens its app list, folders and menus over the app in system windows too, or stretches
+     * the bar for them: those take focus or reach the display's middle. The bar's reported area can end
+     * short of the display's edge, so the edge is no part of the proof.
+     */
+    fun isLauncherBar(window: RawWindow, launcher: String?, display: Bounds): Boolean =
+        launcher != null && window.packageName == launcher && window.kind == WindowKind.SYSTEM && !window.focused &&
+            !window.bounds.contains((display.left + display.right) / 2, (display.top + display.bottom) / 2)
+
     /** Which windows the snapshot reads, from window metadata alone; null when the app has no window. */
     fun front(windows: List<RawWindow>, appPackage: String): Front? {
         val appWindows = windows
@@ -193,6 +206,7 @@ object QaHierarchy {
                 (it.kind == WindowKind.APPLICATION || it.kind == WindowKind.SYSTEM) &&
                     it.packageName != appPackage &&
                     it.packageName != SYSTEM_UI_PACKAGE &&
+                    !it.launcherBar &&
                     it.layer > top.layer &&
                     it.bounds.intersects(top.bounds)
             }
