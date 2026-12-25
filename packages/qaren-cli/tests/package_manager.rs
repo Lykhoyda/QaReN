@@ -234,6 +234,17 @@ fn a_declared_manager_without_its_lockfile_is_a_candidate_fault() {
     assert!(!FailureCode::CandidatePathInvalid.is_refusal());
 }
 
+// Intent: a refusal names its real cause. A linked package-lock.json is there, so the app is not told it has none.
+#[test]
+fn a_linked_package_lock_refuses_as_a_link_rather_than_as_missing() {
+    let app = App::new();
+    app.package_json(Some("npm@11.6.0"));
+    let shared = app.repo.join("shared-package-lock.json");
+    std::fs::write(&shared, NPM_LOCK_HEAD).unwrap();
+    std::os::unix::fs::symlink(&shared, app.root().join("package-lock.json")).unwrap();
+    refused(app.select(None), FailureCode::CandidatePathInvalid, "test-app/package-lock.json for provenance: it is a link");
+}
+
 // The manager choice that doctor and check make, and the lockfile hash the native build and drift checks take,
 // refuse a pipe in place of package.json or a lockfile instead of waiting for a writer.
 #[test]

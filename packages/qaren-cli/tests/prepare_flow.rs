@@ -10657,7 +10657,7 @@ fn a_granted_registry_value_and_installer_output_reach_no_receipt_record_or_log(
     let bin = common::temp_dir("qaren-registry-npm");
     std::fs::write(
         bin.join("npm"),
-        "#!/bin/sh\necho synthetic-registry-reply\necho synthetic-registry-error >&2\necho \"value:$PRIVATE_REGISTRY_TOKEN\" >&2\nexit 1\n",
+        "#!/bin/sh\necho synthetic-registry-reply\necho synthetic-registry-error >&2\necho \"value:$PRIVATE_REGISTRY_TOKEN\" >&2\necho 'npm error code EUSAGE' >&2\nexit 1\n",
     )
     .unwrap();
     std::fs::set_permissions(bin.join("npm"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -10689,7 +10689,16 @@ fn registry_evidence_worker() {
         mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
         let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
         mock.real_piped.as_mut().unwrap().1.flush_logs().unwrap();
-        assert_eq!(receipt.failure.as_ref().map(|f| f.code), Some(FailureCode::DepsInstallFailed), "{listed}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{listed}");
+        if listed {
+            // npm's reason is not shown, so the next step may not pick one: it names the registry and the lockfile.
+            for words in ["cannot tell what failed", "check the listed names and the app's registry setup", "run npm ci in the app folder", "a lockfile that does not match package.json"] {
+                assert!(failure.next_action.contains(words), "{words}: {failure:?}");
+            }
+        } else {
+            assert!(failure.next_action.contains("the lockfile must match package.json"), "{failure:?}");
+        }
         assert_eq!(mock.remaining(), 0);
         let install = mock.calls.iter().find(|c| c.label == "npm-install").unwrap();
         assert_eq!(install.registry_auth_env, if listed { vec!["PRIVATE_REGISTRY_TOKEN".to_string()] } else { vec![] });
@@ -10815,7 +10824,7 @@ fn npm_frozen_install_refuses_a_dependency_missing_from_the_lockfile_and_keeps_t
     script_npm_until_install(&mut mock, &repo);
     script_npm_ci(
         &mut mock,
-        "npm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.\nnpm error Missing: left-pad@1.3.0 from lock file\n",
+        "npm error code EUSAGE\nnpm error\nnpm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.\nnpm error\nnpm error Missing: left-pad@1.3.0 from lock file\n",
         1,
     );
     let args = prepare_args(&scenario, false, None);
@@ -10824,6 +10833,7 @@ fn npm_frozen_install_refuses_a_dependency_missing_from_the_lockfile_and_keeps_t
     assert_eq!(receipt.result, ReceiptResult::Failed);
     assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{failure:?}");
     assert_eq!(failure.phase, "deps");
+    assert!(failure.next_action.contains("the lockfile must match package.json"), "{failure:?}");
     let log = failure.log.as_ref().expect("the installer log is kept").file.to_string();
     assert!(std::fs::read_to_string(log).unwrap().contains("Missing: left-pad@1.3.0 from lock file"));
     let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
@@ -11018,7 +11028,7 @@ fn an_npm_install_that_cannot_start_for_another_reason_keeps_that_reason() {
 fn an_npm_install_ended_by_a_signal_is_unfinished_and_one_that_exits_non_zero_failed() {
     for (exit, outcome, next) in [
         (-1, "npm ci did not finish; node_modules may be partly replaced", "the installer did not finish cleanly; run qaren cleanup"),
-        (1, "npm ci failed; node_modules may be partly replaced", "fix the dependency install in the app"),
+        (1, "npm ci failed; node_modules may be partly replaced", "read npm's own error in npm-install.log"),
     ] {
         let repo = npm_repo();
         let args = prepare_args(&write_scenario(&repo, &ios_scenario_yaml(8791)), false, None);
@@ -11031,6 +11041,35 @@ fn an_npm_install_ended_by_a_signal_is_unfinished_and_one_that_exits_non_zero_fa
         assert_eq!(receipt.outcomes["npm_install_outcome"], outcome, "{exit}");
         assert!(failure.next_action.starts_with(next), "{exit}: {failure:?}");
         assert_eq!(mock.remaining(), 0, "{exit}");
+    }
+}
+
+// Intent: a registry that cannot be reached, a wrong checksum and a failing package script are not blamed on the
+// lockfile. The person is sent to npm's own error first. The outputs are npm 11's, a failing script's also with the
+// output of an npm of its own, which must not pass for this install's code.
+#[test]
+fn a_failed_npm_install_blames_the_lockfile_only_when_npms_own_code_does() {
+    let nested = "npm error code EUSAGE\nnpm error The `npm ci` command can only install with an existing package-lock.json\n";
+    let script = "npm error code 1\nnpm error path /app/node_modules/native-addon\nnpm error command failed\nnpm error command sh -c npm ci --prefix tools\n";
+    for (case, log, lockfile_named) in [
+        ("unreachable registry", "npm error code ENOTFOUND\nnpm error syscall getaddrinfo\nnpm error errno ENOTFOUND\n".to_string(), false),
+        ("wrong checksum", "npm warn tarball tarball data for left-pad@1.3.0 seems to be corrupted. Trying again.\nnpm error code EINTEGRITY\n".to_string(), false),
+        ("failing script", format!("{script}npm error npm error code EUSAGE\n"), false),
+        ("failing foreground script", format!("{nested}{script}"), false),
+        ("lockfile, npm 11", nested.to_string(), true),
+        ("lockfile, older npm", nested.replace("npm error", "npm ERR!"), true),
+    ] {
+        let repo = npm_repo();
+        let args = prepare_args(&write_scenario(&repo, &ios_scenario_yaml(8791)), false, None);
+        let mut mock = MockRunner::new();
+        script_npm_until_install(&mut mock, &repo);
+        script_npm_ci(&mut mock, &log, 1);
+        let failure = prepare(&mut mock, &args).failure.unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{case}: {failure:?}");
+        assert!(failure.detail.contains("npm-install.log"), "{case}: {failure:?}");
+        let first = if lockfile_named { "fix the dependency install in the app (the lockfile must match" } else { "read npm's own error in npm-install.log" };
+        assert!(failure.next_action.starts_with(first), "{case}: {failure:?}");
+        assert_eq!(failure.next_action.contains("one possible cause"), !lockfile_named, "{case}: {failure:?}");
     }
 }
 
@@ -11124,9 +11163,9 @@ fn an_npm_app_whose_npm_would_not_install_refuses_and_leaves_its_tree_alone() {
             .filter(|p| p.join("run.json").is_file())
             .collect::<Vec<_>>()
     };
-    for (key, modes, config) in [
-        ("dry-run", "dry-run=true\npackage-lock-only=false\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=true\npackage-lock-only=false\n"),
-        ("package-lock-only", "dry-run=false\npackage-lock-only=true\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=true\n"),
+    for (key, variable, modes, config) in [
+        ("dry-run", "npm_config_dry_run", "dry-run=true\npackage-lock-only=false\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=true\npackage-lock-only=false\n"),
+        ("package-lock-only", "npm_config_package_lock_only", "dry-run=false\npackage-lock-only=true\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=true\n"),
     ] {
         for later in [false, true] {
             let case = format!("{key} later={later}");
@@ -11150,6 +11189,7 @@ fn an_npm_app_whose_npm_would_not_install_refuses_and_leaves_its_tree_alone() {
             let receipt = prepare(&mut mock, &args);
             let failure = receipt.failure.clone().unwrap();
             assert!(failure.detail.to_string().contains(&format!("npm's {key} setting is on")), "{case}: {failure:?}");
+            assert!(failure.next_action.to_string().contains(variable), "{case}: the next step hides the variable: {failure:?}");
             assert!(!mock.calls.iter().any(|c| c.label == "npm-install"), "{case}");
             assert!(!receipt.outcomes.contains_key("npm_install"), "{case}: {:?}", receipt.outcomes);
             if later {

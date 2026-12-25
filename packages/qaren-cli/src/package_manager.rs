@@ -65,6 +65,22 @@ fn unsupported(detail: String, next: impl Into<String>) -> Failure {
 
 fn missing_lock(project_root: &Path, manager: Manager) -> Failure {
     let lock = project_root.join(manager.lockfile());
+    if let Ok(entry) = std::fs::symlink_metadata(&lock) {
+        let kind = if entry.file_type().is_symlink() { "a link" } else { "not a regular file" };
+        return Failure::new(
+            "validate",
+            FailureCode::CandidatePathInvalid,
+            format!(
+                "cannot use {} for provenance: it is {kind}, and QaReN reads an {} app's lockfile only as a file of its own",
+                lock.display(),
+                manager.name()
+            ),
+            format!(
+                "commit a real {} file in its place beside package.json, then run the same command again",
+                manager.lockfile()
+            ),
+        );
+    }
     Failure::new(
         "validate",
         FailureCode::CandidatePathInvalid,
@@ -226,6 +242,15 @@ pub fn admit_install(runner: &mut dyn Runner, project_root: &Path, manager: Mana
     }
 }
 
+// The `$` is needed: redaction withholds a word that starts with npm_ and is longer than 20 characters as an npm token,
+// so the bare variable name would reach the user as <redacted>.
+pub(crate) fn turn_mode_off(key: &str) -> String {
+    format!(
+        "turn {key} off in the app's .npmrc, your user or global npmrc, or $npm_config_{} in the environment, then run the same command again",
+        key.replace('-', "_")
+    )
+}
+
 // npm's dry-run and package-lock-only settings make `npm ci` exit 0 without installing. npm is asked for them
 // privately. Reading them needs no registry token, so this read, which doctor, prewarm and prepare's dry run also make,
 // receives none of the listed names; the install and its own settings read keep them. An answer that cannot be read is
@@ -239,10 +264,7 @@ fn check_npm_installs(runner: &mut dyn Runner, project_root: &Path) -> Result<()
     match npm_skips_install(out.stdout()) {
         Some(Some(key)) => Err(unsupported(
             format!("npm's {key} setting is on for this app, so npm ci would exit without installing its packages"),
-            format!(
-                "turn {key} off in the app's .npmrc, your user or global npmrc, or npm_config_{} in the environment, then run the same command again",
-                key.replace('-', "_")
-            ),
+            turn_mode_off(key),
         )),
         _ => Ok(()),
     }
@@ -440,6 +462,26 @@ fn npm_spec(label: &str, args: &[&str], timeout_seconds: u64, project_root: &Pat
 // Frozen: `npm ci` installs from the lockfile and never writes it.
 pub fn npm_install_spec(project_root: &Path, timeout_seconds: u64, registry_auth_env: &[String]) -> CmdSpec {
     npm_spec(NPM_INSTALL_LABEL, &["ci"], timeout_seconds, project_root).registry_auth_env(registry_auth_env)
+}
+
+// What to do after `npm ci` itself failed, when its output is in the log.
+// npm gives `npm ci` the code EUSAGE only for a lockfile it cannot install from; any other code can come from the
+// registry, a wrong checksum or a package's script. The last whole code line is npm's own: npm prefixes the output of a
+// failed script, and a script run in the foreground writes before npm does.
+pub(crate) fn failed_npm_install_next_step(log: &Path) -> &'static str {
+    let text = read_file(log).unwrap_or_default();
+    let code = String::from_utf8_lossy(&text)
+        .lines()
+        .rev()
+        .find_map(|line| {
+            line.strip_prefix("npm error code ")
+                .or_else(|| line.strip_prefix("npm ERR! code "))
+                .map(|code| code.trim().to_string())
+        });
+    if code.as_deref() == Some("EUSAGE") {
+        return "fix the dependency install in the app (the lockfile must match package.json), then re-run";
+    }
+    "read npm's own error in npm-install.log, the log this failure names, and fix that; package-lock.json is one possible cause, such as a wrong checksum in it or a mismatch with package.json; then re-run"
 }
 
 // What the installed npm tree says about itself, compared with the lockfile and package.json.

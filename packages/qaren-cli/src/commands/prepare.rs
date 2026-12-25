@@ -1265,7 +1265,7 @@ fn read_npm_settings(ctx: &mut Ctx, project_root: &Path) -> Result<crate::packag
         return Err(deps_refusal(
             FailureCode::DepsInstallFailed,
             format!("npm's {key} setting is on for this app, so npm ci would exit without installing its packages; npm ci was not started"),
-            &format!("turn {key} off in the app's .npmrc, your user or global npmrc, or npm_config_{} in the environment, then run the same command again", key.replace('-', "_")),
+            &crate::package_manager::turn_mode_off(key),
         ));
     }
     Ok(settings)
@@ -1620,10 +1620,13 @@ fn install_npm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
                 CommandEnd::NotStarted => format!("npm ci did not start; {cleanup}"),
                 CommandEnd::Unfinished => format!("the installer did not finish cleanly; {cleanup}"),
                 CommandEnd::OwnExit if spec.withholds_registry_output() => {
-                    "dependency output was withheld; check the names in registryAuthEnv and the app's registry setup, then re-run".to_string()
+                    "npm's output was withheld because registryAuthEnv lists a variable that is set, so QaReN cannot tell what failed: check the listed names and the app's registry setup, or run npm ci in the app folder to see npm's own error, such as a lockfile that does not match package.json; then re-run".to_string()
                 }
                 CommandEnd::OwnExit => {
-                    "fix the dependency install in the app (the lockfile must match package.json), then re-run".to_string()
+                    let log = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id)
+                        .join("logs")
+                        .join(format!("{}.log", spec.label));
+                    crate::package_manager::failed_npm_install_next_step(&log).to_string()
                 }
             });
         }

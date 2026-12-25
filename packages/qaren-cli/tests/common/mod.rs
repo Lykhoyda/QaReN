@@ -1074,6 +1074,10 @@ impl qaren::exec::Runner for IosBuildRunner {
         if let Some(observe) = self.observe.as_mut() {
             observe(spec);
         }
+        // The production runner drains its log helpers with every command, so a log is whole after the next one.
+        if let Some((_, real)) = self.real_piped.as_mut() {
+            real.flush_logs().unwrap();
+        }
         if self.gated_group.is_some() && spec.program == "ps" {
             self.inner.calls.push(spec.clone());
             if self.gated_inventory_fails && spec.label == "ps-groups" {
