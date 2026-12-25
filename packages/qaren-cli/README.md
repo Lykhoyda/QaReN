@@ -5474,10 +5474,13 @@ each of them:
   tap that hides it. The run keeps trusting a password shown this way only while that screen
   has as many other secure fields as the run typed into. On a sign-up form this holds when
   the run types the second password after the app hid the first again, but not when it typed
-  both before the app shows one of them. It is also so when one of two typed fields leaves the
-  screen, or when the run types the second while the app still shows the first;
+  both before the app shows one of them. It is also so when one of two typed fields leaves
+  the screen, or when the run types the second while the app still shows the first. On iOS
+  two typed fields without an `accessibilityLabel` count as one, so there the run goes on
+  when one of them has left the screen;
 - the run types into a field with one label, and then into a field with another label at the
-  same place, for example on two pages with one password field each;
+  same place, for example on two pages with one password field each. On iOS this takes an
+  `accessibilityLabel` on both, because a placeholder is not a label there;
 - the run typed the password while the app was showing it, and the app hides it afterwards;
 - the run types into the field again after it had read back whole, and the next screen shows
   the field empty or with only part of the new value;
@@ -5496,10 +5499,20 @@ typed one: a field with the same `testID`, or, when neither has one, a field tha
 takes the place of the typed one between two screen reads and whose label does not name
 another field. When the run typed into two fields, both limits hold for each of them: the
 app can swap one of the two, or open a page or `Modal` with as many secure fields, without
-QaReN noticing. Until the typed value has read back whole, an empty field counts as typing
-not yet finished. When the app empties the field and then fills in a value no longer than
-the typed one, QaReN does not notice. Without a `testID` this ends once any typing into the
-field has read back whole. If the first typing never did, a second one also counts as not
+QaReN noticing. This includes fields that have only a placeholder, even a different one,
+because a filled field does not show it. A typed field that is no longer recognised counts
+as one with the next field of the same label that the run types into, for example when the
+app empties the first of two fields before the run types the second. QaReN then does not
+notice a screen with one secure field fewer than the run typed into: it keeps trusting a
+password shown and hidden there, and it takes a value the app filled in at the place of the
+last typed one, with bullets that fit, for the typed one. The same holds for two fields
+without any label that stand at the same place one after the other, such as the password
+fields of two pages. On iOS this includes fields that differ only in their placeholder.
+Until the typed value has read back whole, an empty field counts as typing not yet
+finished. When the app empties the field and then fills in a value no longer than the typed
+one, QaReN does not notice. Without a `testID` this ends once any typing into the field has
+read back whole, and starts over when the form leaves the screen and the run types into the
+field again once it is back. If the first typing never did, a second one also counts as not
 yet finished until it does, so QaReN does not notice when the app then fills in a value
 shorter than the second one, or as long. In a field with a `testID`, each new typing counts
 as not yet finished again, and every value the run typed there explains bullets of its
