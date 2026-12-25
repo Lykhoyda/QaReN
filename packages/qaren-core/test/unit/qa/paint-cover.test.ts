@@ -60,6 +60,16 @@ for (const [name, layoutOnly, everyView] of [
   });
 }
 
+// The recorded tab buttons have this shape: two React views of one frame, which iOS lists as one row.
+test('a cover of two React views with one frame is noted, though iOS lists it once', async () => {
+  const state = recorded('plain-cover');
+  const cover = state.hosts.findIndex(([, , testID]) => testID === NOTE) + 1;
+  const frame = state.hosts[cover][3]!;
+  assert.ok(holds(frame, middle(state.hosts[cover - 1][3]!)), 'the view drawn over the note');
+  state.hosts.push([cover, 'RCTView', null, [...frame], { order: 0 }]);
+  assert.deepEqual(await steps(state), ['look', 'suspect']);
+});
+
 test('the title of a navigation bar, which React does not list, is judged by the view that holds it', async () => {
   assert.deepEqual(await steps(recorded('milk-and-bread'), titleOf), ['clear', 'clear']);
 });
@@ -184,9 +194,48 @@ test('a Wait is judged by the element it counted, and by none for a text over se
   );
 });
 
+// Only a reading of every view lists a wide view without a label. No recording holds one at an edge of the list.
+for (const [edge, frame, testID, textAt] of [
+  ['bottom', [0, 731, 402, 60], 'profile-note-5', 1],
+  ['top', [0, 116, 402, 190], 'profile-name', 0],
+] as const satisfies [string, Frame, string, number][])
+  test(`a wide view without a label over the ${edge} of the list is noted, not left unchecked`, async () => {
+    const state = recorded('list');
+    const scroll = state.hosts.findIndex(([, type]) => type === 'RCTScrollView');
+    const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
+    const row = state.rows.findIndex(([, , id]) => id === testID);
+    assert.ok(holds(frame, middle(state.rows[row][3])), 'the view lies over the middle');
+    state.hosts.push([state.hosts[scroll][0], 'RCTView', null, frame, { order: 1 }]);
+    state.rows.push([state.rows[list][0], 'Other', null, frame]);
+    const labels = { [row + textAt]: 'Tea' };
+    const ordinary = await reading(state, false, labels);
+    const every = await reading(state, true, labels);
+    for (const quoted of [testID, 'Tea']) {
+      const target = { quoted, phrase: quoted };
+      assert.equal(targetEvidence(target, ordinary), 'pass', quoted);
+      assert.equal(waitCover(target, ordinary, layout(state)), 'look', quoted);
+      assert.equal(waitCover(target, every), 'suspect', quoted);
+    }
+  });
+
 test('a row under the tab bar is not on screen, so no Wait on it is judged', async () => {
   const screen = await reading(recorded('list'), true);
   for (const quoted of ['profile-note-6', 'profile-note-7']) {
+    assert.equal(targetEvidence({ quoted, phrase: quoted }, screen), 'fail');
+    assert.equal(waitCover({ quoted, phrase: quoted }, screen), undefined);
+  }
+});
+
+test('a row behind the keyboard is not on screen, so no Wait on it is judged', async () => {
+  // Its middle under the keys, then under the keyboard's top edge, which iOS draws above the frame it reports.
+  for (const higher of [0, 18]) {
+    const state = recorded('plain-cover');
+    const quoted = 'profile-note-1';
+    const keys = state.rows.find(([, type]) => type === 'Keyboard')![3][1];
+    const frame = state.rows.find(([, , testID]) => testID === quoted)![3];
+    frame[1] -= higher;
+    assert.equal(middle(frame)[1] < keys, higher > 0);
+    const screen = await reading(state, true);
     assert.equal(targetEvidence({ quoted, phrase: quoted }, screen), 'fail');
     assert.equal(waitCover({ quoted, phrase: quoted }, screen), undefined);
   }

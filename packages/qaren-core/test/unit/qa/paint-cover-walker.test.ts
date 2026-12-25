@@ -14,7 +14,7 @@ import type { Screen } from '../../../dist/qa/screen.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 import { noteScreen } from './keyboard-edge-fixtures.ts';
-import { keyboardClosed, layout, reading } from './paint-cover-fixtures.ts';
+import { keyboardClosed, layout, reading, type RowFact } from './paint-cover-fixtures.ts';
 
 const plain = keyboardClosed('plain-cover');
 const open = keyboardClosed('milk-and-bread');
@@ -270,10 +270,16 @@ test('a Wait that already read every view is judged on that reading', async () =
 test('no other line, platform or app takes the reads or carries the note', async () => {
   // iOS joins the texts a view holds into its label. Here no element carries one of them alone.
   const joined = await reading(open, false, { 52: 'Milk, 2 pints' });
+  // A reading with a system dialog in front holds the dialog alone.
+  const alert: RowFact = [null, 'Alert', null, [61, 330, 280, 180]];
+  const allow: RowFact = [0, 'Button', null, [201, 460, 140, 44]];
+  const dialog = await reading({ ...open, rows: [alert, allow] }, false, { 1: 'Allow' });
+  assert.equal(dialog.front, 'dialog');
   for (const [line, setup] of [
     [WAIT, { change: (deps: WalkerDeps) => (deps.platform = 'android') }],
     [WAIT, { change: (deps: WalkerDeps) => delete deps.coverReads }],
     ['Wait for "Milk" to appear', { seen: () => joined }],
+    ['Wait for "Allow" to appear', { seen: () => dialog }],
     ['Scroll down until "profile-note-0"', {}],
   ] as const) {
     const { result, rows, reads } = await run([line], setup);

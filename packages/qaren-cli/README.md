@@ -4720,7 +4720,8 @@ the element, QaReN also reads every view (about half a second). If a view iOS li
 lies over the middle, or a picture or blur fills the window over it, the Wait still
 passes and the run says so: the row carries `coverUnproven: suspect`, the line is
 named at the top of `report.md`, and the receipt carries the hint
-`COVER_NOT_PROVEN`. When the check itself could not run, the value is `unchecked`.
+`COVER_NOT_PROVEN` and lists the line in `ledger.unproven_covers`, which is omitted
+when empty. When the check itself could not run, the value is `unchecked`.
 A covered Wait does not fail yet. The check looks just after the pass, so a view
 that arrives in that moment is noted too; the step screenshot of a named line is
 from the pass itself. The check has these limits:
@@ -4734,8 +4735,9 @@ from the pass itself. The check has these limits:
 - A described Wait (no quotes), a text no single element carries, a Wait answered by
   a system dialog and an installed app are not checked. Their rows carry no field.
 - React also lays out pages iOS does not list, such as a pager's hidden page. Where
-  one lies over the element, most Waits take the second reading, some get a wrong
-  note, and a real cover with the frame of a view on the hidden page gets none.
+  one lies over the element, most Waits take the second reading and some get a wrong
+  note. Where one lies under it, a real cover with the frame of a view on the hidden
+  page gets none.
 - A view moved by a native animation is judged at the frame iOS lists.
 - The check looks up to one second after the pass, and then for one reading of every
   view, which takes longer on a busy computer. A view that arrives in that time gives

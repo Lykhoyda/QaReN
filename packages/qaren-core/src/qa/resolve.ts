@@ -1282,8 +1282,8 @@ interface LaterView {
   frame: Rect;
   // One of the views that hold the element: a negative zIndex can put the element under it.
   around: boolean;
-  // How many React views have this very frame, itself included.
-  framed: number;
+  // How many React views of this very frame are not drawn later themselves.
+  beneath: number;
 }
 
 // The app's React views drawn after an element's own at a point; undefined without a paint order. [own] is false when
@@ -1339,23 +1339,22 @@ function laterViews(
         !!frames[holder] &&
         !at(holder),
     );
+  const later = paint.order.filter(
+    (host) =>
+      place.get(host)! > last &&
+      at(host) &&
+      !lineage(host).some((held) => own.includes(held)) &&
+      !cut(host),
+  );
   return {
     own: own.length > 0,
-    later: paint.order
-      .filter(
-        (host) =>
-          place.get(host)! > last &&
-          at(host) &&
-          !lineage(host).some((held) => own.includes(held)) &&
-          !cut(host),
-      )
-      .map((host) => ({
-        host,
-        type: typography.nodes[host].hostType ?? '',
-        frame: frames[host]!,
-        around: around.has(host),
-        framed: framed(frames[host]!).length,
-      })),
+    later: later.map((host) => ({
+      host,
+      type: typography.nodes[host].hostType ?? '',
+      frame: frames[host]!,
+      around: around.has(host),
+      beneath: framed(frames[host]!).filter((same) => !later.includes(same)).length,
+    })),
     unplaced: paint.unknown.some(at),
     aroundFrames: own.length ? [...around].flatMap((host) => frames[host] ?? []) : [app],
   };
@@ -1390,12 +1389,12 @@ export function paintCover(
   if (layout) return left.length || drawn.unplaced ? 'look' : 'clear';
   const rows = screen.elements.filter((row) => !row.ref.startsWith('react:'));
   // React lays out views iOS never shows, such as a folded panel's. So a view counts only when iOS lists its frame more
-  // often than React's other views of that frame account for.
+  // often than React's views of that frame beneath it account for. iOS lists a button and its full-size background once.
   const listed = (view: LaterView) =>
     rows.filter((row) => {
       const rowFrame = elementFrame(row);
       return !!rowFrame && nearRect(rowFrame, view.frame);
-    }).length >= view.framed;
+    }).length > view.beneath;
   const answers = left.map((view): PaintCover => {
     if (shared(view) || view.around) return 'suspect';
     if (!listed(view)) return 'clear';
@@ -1467,6 +1466,21 @@ function idInView(element: Element, screen: Screen, hits?: OverlayHits): boolean
   if (!element.offscreen) return !presenceCovered(element, screen, hits);
   const view = oversizedView(element);
   return !!view?.inView && !presenceCovered(element, screen, hits, view.shown);
+}
+
+// Whether only a view that list order puts over the element takes it out of view: it is in its clip and clear of an open
+// keyboard and of the margin above it, which cuts the band with no view.
+function onlyOverlaid(element: Element, screen: Screen): boolean {
+  const long = element.offscreen ? oversizedView(element) : undefined;
+  if ((element.offscreen && !long?.inView) || behindAppAlert(element, screen)) return false;
+  let overlaid = false;
+  centreCovered(
+    element,
+    screen,
+    ({ branch, cutter }) => (overlaid = branch === 'overlay' && !!cutter),
+    long?.shown,
+  );
+  return overlaid;
 }
 
 export function overlayProbeCandidates(target: Target, screen: Screen): Element[] {
@@ -2822,13 +2836,18 @@ export function waitCover(
   const quoted = target.quoted;
   if (quoted === undefined) return undefined;
   const named = target.exact === 'text' ? [] : idIdentities(quoted, screen);
-  if (named.length === 1 && idInView(named[0].element, screen, hits))
-    return paintCover(named[0].element, screen, layout);
-  const carriers =
-    target.exact === 'id'
-      ? []
-      : equalTextCarriers(quoted, screen).filter((e) => !presenceCovered(e, screen, hits));
-  if (carriers.length) {
+  const ids = named.length === 1 ? [named[0].element] : [];
+  const texts = target.exact === 'id' ? [] : equalTextCarriers(quoted, screen);
+  // A reading of every view also lists wide views without a label, and list order takes one at an edge of the list for a
+  // cover. Whether it is one is paintCover's to say.
+  const overlaid = (element: Element) => !layout && onlyOverlaid(element, screen);
+  const carriers = [
+    ids.filter((element) => idInView(element, screen, hits)),
+    texts.filter((element) => !presenceCovered(element, screen, hits)),
+    ids.filter(overlaid),
+    texts.filter(overlaid),
+  ].find((some) => some.length);
+  if (carriers) {
     // One open carrier is enough for the Wait to be right.
     const answers = new Set(carriers.map((carrier) => paintCover(carrier, screen, layout)));
     return (['clear', 'look', 'suspect', 'unchecked'] as const).find((answer) =>
