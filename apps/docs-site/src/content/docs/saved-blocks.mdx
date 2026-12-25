@@ -91,6 +91,11 @@ For recovery triggers, ordering, default permission decline, optional app interr
 and terminal failures, see the authoritative
 [step recovery contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#step-recovery).
 Login recovery uses a saved sign-in block when its configured marker is visible.
+A login screen can also appear after a step has begun. A quoted Tap or Fill that waits for its
+target after launch, a quoted Tap after another Tap, and a literal check wait up to 15 s. If the
+login screen is there when that time ends, QaReN signs in once and runs the step again. A login
+screen that only flashes by starts no login. This also signs in again after an unexpected
+sign-out, so run a plan that tests signing out without `loginMarker`.
 Follow the [reusable sign-in worked example](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#reusable-sign-in-example) to save, configure and replay it.
 
 Configure the login block in `.qaren/config.yaml`:

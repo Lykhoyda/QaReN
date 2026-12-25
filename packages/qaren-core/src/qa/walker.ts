@@ -973,12 +973,29 @@ const storedMatch = (screen: Screen, item: Item & { kind: 'press' | 'fill' }): b
 // The fixed words of a saved first Tap's wait for its stored target (AI-867); no screen value enters them.
 const storedLaunchMiss = (target: Target): string =>
   `the saved step's stored ${target.exact === 'id' ? 'test id' : 'label'} was not found within its ${WAIT_BUDGET_MS / 1000} s allowance after launch`;
+const LOGIN_NEVER_BEGAN =
+  'the login screen was on the screen, and the saved login never began for this step';
+const LOGIN_BLOCK_MISSING = `${LOGIN_BLOCK_FAILED}${LOGIN_NEVER_BEGAN}: its block is missing, unreadable or saved for another app or platform`;
 const STORED_LAUNCH_OTHER_SURFACE =
   'another surface was in front of the app while the saved step waited for its stored target after launch';
 const STORED_PRESEND_OTHER_SURFACE =
   "another surface was in front of the app on the saved step's last read before its Tap";
 export const STORED_TARGET_ELSEWHERE =
   "the step's quoted text is on another element than the one this saved block stores; if that element is the step's target now, re-record the block";
+
+// A saved first Tap that goes to its plan line instead may be answered there by what carries the plan's own quote.
+const launchIdentityShown = (item: Item & { kind: 'press' }, screen: Screen): boolean => {
+  const declared = item.declared;
+  return (
+    declared?.quoted === undefined ||
+    exactIdentities(screen, item.target, 'press').length > 0 ||
+    exactIdentities(screen, declared, 'press').length > 0 ||
+    screen.elements.some(
+      (element) => element.testID === declared.quoted || element.label === declared.quoted,
+    ) ||
+    hiddenFromAccessibility(declared, screen, 'exact') !== undefined
+  );
+};
 
 // The refusal's own read lets a saved first Tap wait for its stored target only when it shows the app with neither
 // the stored nor the authored identity anywhere on it, no login wall and nothing recovery would dismiss.
@@ -987,17 +1004,7 @@ function storedLaunchEntry(
   screen: Screen,
   marker: LoginMarker | undefined,
 ): boolean {
-  const declared = item.declared;
-  if (declared?.quoted === undefined || screen.front !== 'app') return false;
-  if (
-    exactIdentities(screen, item.target, 'press').length > 0 ||
-    exactIdentities(screen, declared, 'press').length > 0 ||
-    screen.elements.some(
-      (element) => element.testID === declared.quoted || element.label === declared.quoted,
-    ) ||
-    hiddenFromAccessibility(declared, screen, 'exact')
-  )
-    return false;
+  if (screen.front !== 'app' || launchIdentityShown(item, screen)) return false;
   if (marker && loginWall(screen, marker)) return false;
   const target = recoveryTarget(item);
   return (
@@ -1007,7 +1014,7 @@ function storedLaunchEntry(
 
 // On expiry, the last admitted app read shows the authored quote whole on another element while the stored identity
 // is nowhere on it.
-function storedTargetElsewhere(item: Item & { kind: 'press' }, screen: Screen): boolean {
+function storedTargetElsewhere(item: Item & { kind: 'press' | 'fill' }, screen: Screen): boolean {
   const declared = item.declared;
   if (declared?.quoted === undefined || screen.front !== 'app') return false;
   if (screen.elements.some((element) => storedIdentity(element, item.target))) return false;
@@ -1051,6 +1058,22 @@ function markContinuity(
   sequence.publicationInterrupted = true;
 }
 
+// The allowance a Tap or Fill holds for its target to appear.
+interface LaunchWait {
+  startedAt: number;
+  // The Tap that armed it; none: launch.
+  afterTap?: number;
+  // A saved step's own selector, when its re-walk holds the launch allowance. The plan line takes its usual looks
+  // first. From `begun` on only this selector ends the wait, and the plan line decides nothing until this selector
+  // is found or a login ran.
+  stored?: {
+    item: Item & { kind: 'press' | 'fill' };
+    // The refusal the wait began on.
+    begun?: ResolutionError;
+    lastRead?: Screen;
+  };
+}
+
 export interface WalkSequence {
   observation: number;
   // Authorized dispatches across this walk and every nested recovery or login walk that shares it.
@@ -1082,8 +1105,9 @@ export interface WalkSequence {
   declinedOptIns?: Set<string>;
   // One entry per permission opt-in dismissal in this run.
   optInDeclines?: Array<{ line: number; afterPlannedPress: boolean }>;
-  // Armed at launch and after a login replay; the next top-level Tap or Fill spends it.
-  launchWait?: boolean;
+  // Armed at launch and after a login replay; the next top-level Tap or Fill spends it. An object only when a
+  // replay miss hands the unused allowance on to the re-walk of the same line, which keeps its deadline.
+  launchWait?: boolean | LaunchWait;
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
@@ -1486,11 +1510,13 @@ async function walkBlockScoped(
   let itemDispatched = false;
   // The current item's absent-target allowance, from when it was spent (afterTap: the passed Tap that armed it;
   // none: launch); its measured poll; preparation resets its captures saw.
-  let launchWait: { startedAt: number; afterTap?: number } | undefined;
+  let launchWait: LaunchWait | undefined;
   // A saved Android first Tap whose stored selector missed on the launch screen took the launch allowance for that
-  // selector alone (AI-867). Absent means stock behavior. Only a change of item clears it: from then on the item
-  // keeps the original deadline, waits only for its stored target, and every exit of the item is final (no
-  // re-walk, repair, recovery or runner restart). lastAdmitted is this item's newest admitted read, evidence only.
+  // selector alone (AI-867). Absent means stock behavior. From then on the item keeps the original deadline, waits
+  // only for its stored target, and every exit of the item is final (no re-walk, repair, recovery or runner
+  // restart). Only a change of item clears it, or that wait ending on the login screen before anything was sent,
+  // which hands the item to its plan line as a login screen on the first read does. lastAdmitted is this item's
+  // newest admitted read, evidence only.
   // pressAuthorized latches at the item's one planned Tap authorization, whether or not input then landed: no
   // dispatch context of the item may authorize another gesture after it.
   let consumed:
@@ -1554,6 +1580,29 @@ async function walkBlockScoped(
   };
   // The interruption a step's first decline answered; null once no further recovery is allowed.
   const recovered = new Map<Item, string | null>();
+  // What recovery hid or dismissed for an item, oldest first. Unlike `recovered` it tells a look that found
+  // nothing from a spent limit.
+  const handledFor = new Map<Item, string[]>();
+  // Items whose wait ended on the login screen. Only from then on may a login start despite an earlier recovery:
+  // before that, a login screen that flashes by after a declined prompt would be signed in to.
+  const loginSeen = new Set<Item>();
+  // At most one login per item, whether it began on the first look or after a wait.
+  const loginsBegun = new Set<Item>();
+  // The last admitted read of the current attempt's wait, set only when that wait ran out without its target.
+  let waitEnd: Screen | undefined;
+  const loginShows = (screen: Screen | undefined): boolean =>
+    deps.login !== undefined &&
+    deps.hideDevMenu !== undefined &&
+    opts.recover !== false &&
+    !opts.login &&
+    !deps.readOnly &&
+    !navigating &&
+    screen?.front === 'app' &&
+    loginWall(screen, deps.login.marker);
+  const loginNeverBegan = (item: Item, screen: Screen): string =>
+    !loginsBegun.has(item) && (loginSeen.has(item) || loginShows(screen))
+      ? `; ${LOGIN_NEVER_BEGAN}`
+      : '';
   const stepBudgets = (sequence.stepBudgets ??= new Map());
   const metric = (
     stage: TimingEvent['stage'],
@@ -4437,14 +4486,26 @@ async function walkBlockScoped(
       });
     };
   };
-  const focusProven = async (path: 'tap' | 'none', testID: string): Promise<boolean> => {
-    let focused = false;
+  const readFocus = async (testID: string): Promise<boolean> => {
     try {
-      focused = (await deps.reactFocused!(testID)) === true;
+      return (await deps.reactFocused!(testID)) === true;
     } catch (error) {
       if (isAbort(error)) throw error;
-      focused = false;
+      return false;
     }
+  };
+  // Whether a Fill can type into a field only React lists: after a tap on its wrapper, or while it holds focus.
+  const keyboardReaches = async (item: Item, screen: Screen): Promise<boolean> =>
+    item.kind === 'fill' &&
+    deps.typeFocused !== undefined &&
+    (keyboardFallbackTarget(item, screen) !== undefined ||
+      (screen.keyboardVisible === true &&
+        deps.reactFocused !== undefined &&
+        item.target.quoted !== undefined &&
+        item.target.exact !== 'text' &&
+        (await readFocus(item.target.quoted))));
+  const focusProven = async (path: 'tap' | 'none', testID: string): Promise<boolean> => {
+    const focused = await readFocus(testID);
     const at = deps.now();
     observeTiming(deps.timing, {
       stage: 'keyboard',
@@ -5226,6 +5287,7 @@ async function walkBlockScoped(
       return 'fail' as const;
     }
     loginReplayed = true;
+    loginsBegun.add(next);
     sequence.window = undefined;
     sequence.plannedPress = undefined;
     pressVetoed = undefined;
@@ -5312,14 +5374,26 @@ async function walkBlockScoped(
   // tap (the allowance a Tap armed): the poll reads the app alone. A read with any other front ends it with
   // 'left-app', and so does the overlay error of a step that started no mutation while no overlay was accepted
   // before. stored (a saved first Tap's own selector): the poll reads the app alone and ends on the first read with
-  // another front; only the whole stored test id or label matches, and an overlay keeps its own refusal.
+  // another front; only the whole stored test id or label matches, and an overlay keeps its own refusal. handed (the
+  // launch allowance of a saved step's re-walk): a launch wait that ends on that step's stored selector alone.
   const launchTarget = async (
     item: Item & { kind: 'press' | 'fill' },
     deadline: number,
     mode: 'launch' | 'tap' | 'stored' = 'launch',
+    handed?: LaunchWait['stored'],
   ): Promise<Observation | 'left-app' | undefined> => {
     const tap = mode === 'tap';
+    const sought = mode === 'stored' ? item : handed?.item;
     const startedAt = deps.now();
+    let lastRead = handed?.lastRead;
+    // The last read, while only React lists a Fill's field and the keyboard cannot reach it: the step refuses such
+    // a field, so the wait goes on. A login screen beside that field still ends the wait, so the login starts no
+    // later for it.
+    let reactOnly: Observation | undefined;
+    const ranOut = (): Observation | undefined => {
+      waitEnd = lastRead;
+      return reactOnly;
+    };
     try {
       // The poll count bounds the wait too, so a clock that does not advance cannot hold it open.
       for (let polls = 0; polls <= WAIT_BUDGET_MS / WAIT_POLL_MS; polls += 1) {
@@ -5334,24 +5408,38 @@ async function walkBlockScoped(
           true,
         );
         if (mode !== 'launch' && observation.screen.front !== 'app') return 'left-app';
+        lastRead = observation.screen;
+        // Kept as it arrives: a runner restart may leave the wait no time for another read.
+        if (handed) handed.lastRead = lastRead;
+        reactOnly = undefined;
         if (
-          mode === 'stored'
-            ? storedMatch(observation.screen, item)
+          sought
+            ? storedMatch(observation.screen, sought)
             : exactIdentities(observation.screen, item.target, item.kind).some(
                 ({ element }) =>
                   item.kind === 'fill' ||
                   (item.target.exact !== 'text' && element.testID === item.target.quoted) ||
                   (item.target.exact !== 'id' && element.label === item.target.quoted),
               )
-        )
-          return await enrichLabelProvenance(observation, item, deadline);
+        ) {
+          if (
+            item.kind !== 'fill' ||
+            loginShows(observation.screen) ||
+            exactIdentities(observation.screen, (sought ?? item).target, 'fill').some(
+              ({ tag }) => tag !== 'react-only',
+            ) ||
+            (await keyboardReaches(item, observation.screen))
+          )
+            return await enrichLabelProvenance(observation, item, deadline);
+          reactOnly = observation;
+        }
         const left = deadline - deps.now();
-        if (left <= 0) return undefined;
+        if (left <= 0) return ranOut();
         await pause(Math.min(WAIT_POLL_MS, left));
       }
-      return undefined;
+      return ranOut();
     } catch (error) {
-      if (error instanceof CaptureDeadline) return undefined;
+      if (error instanceof CaptureDeadline) return ranOut();
       // An overlay after a mutation of this item, or after a post-action overlay was accepted earlier in the
       // run, keeps its own terminal refusal.
       if (tap && error instanceof ResolutionError && error.code === 'DEV_REDBOX_NO_SAFE_DISMISS')
@@ -5372,7 +5460,10 @@ async function walkBlockScoped(
     // reports here that it could not finish, instead of ending the step.
     unread?: (error: NativeSnapshotIncomplete | ResolutionError) => void,
   ): Promise<'retry' | 'accepted' | WalkOutcome | undefined> => {
-    const first = recovered.get(item);
+    const remembered = recovered.get(item);
+    const lateLogin = loginSeen.has(item) && !loginsBegun.has(item);
+    const handled = handledFor.get(item) ?? [];
+    const first = !lateLogin ? remembered : handled.length < 2 ? handled[0] : null;
     if (opts.recover === false || !deps.hideDevMenu) return undefined;
     recovered.set(item, null);
     loginReplayed = false;
@@ -5419,8 +5510,8 @@ async function walkBlockScoped(
     }
     if (fresh.screen.front === 'dev-redbox') {
       // An overlay dismissal never spends the step's interruption recovery.
-      if (first === undefined) recovered.delete(item);
-      else recovered.set(item, first);
+      if (remembered === undefined) recovered.delete(item);
+      else recovered.set(item, remembered);
       return devErrorRecovery(item, attempt, fresh, itemDeadline);
     }
     // The person has the app until the limit ends: a prompt may be their tap's own, and a recovery would
@@ -5471,8 +5562,8 @@ async function walkBlockScoped(
       }
       return outcome;
     };
-    if (first === null) return undefined;
-    if (first !== undefined) {
+    if (first === null && !lateLogin) return undefined;
+    if (first != null) {
       if (fresh.screen.front !== 'dialog' && fresh.screen.front !== 'app') return undefined;
       if (
         fresh.screen.front === 'app' &&
@@ -5526,6 +5617,13 @@ async function walkBlockScoped(
       ];
     };
     let planTargets = targetsFor(fresh.screen);
+    // Both dismissals are spent, so only a login that nothing covers may still start.
+    if (
+      first === null &&
+      (fresh.screen.front !== 'app' ||
+        dismissCandidate(fresh.screen, planTargets, undefined, proof) !== undefined)
+    )
+      return undefined;
     recoveryVeto = undefined;
     if (interruptions.get(item.line)?.outcome !== 'dismissed') interruptions.delete(item.line);
     const interruptionRejected = (record: InterruptionDiagnostic, observation?: number) => {
@@ -5606,12 +5704,12 @@ async function walkBlockScoped(
             'recovery',
           ));
         },
-        ...(deps.login && first === undefined
+        ...(deps.login && (first === undefined || lateLogin)
           ? {
               replayLogin: async () => {
                 const replayed = await replayLogin(item);
                 loginMissing = replayed === 'fail';
-                return replayed;
+                return loginMissing ? { fail: LOGIN_BLOCK_MISSING } : replayed;
               },
             }
           : {}),
@@ -5807,18 +5905,20 @@ async function walkBlockScoped(
     if ('handled' in result) {
       interruptionWithheld = undefined;
       if (prompt !== undefined && result.handled === 'dialog') declinedPrompts.add(prompt);
+      const signature =
+        result.handled === 'dialog'
+          ? `dialog ${promptSignature(fresh.screen)}`
+          : result.handled === 'interruption'
+            ? `app ${result.label}`
+            : result.handled;
+      if (result.handled !== 'login') handledFor.set(item, [...handled, signature]);
       // A dialog step answers with its own action, so it never gets a second, decline-only recovery.
       if (
         first === undefined &&
         item.kind !== 'dialog' &&
         (result.handled === 'dialog' || result.handled === 'interruption')
       )
-        recovered.set(
-          item,
-          result.handled === 'dialog'
-            ? `dialog ${promptSignature(fresh.screen)}`
-            : `app ${result.label}`,
-        );
+        recovered.set(item, signature);
       // Counted from the decision taken at dispatch, which the re-check refreshes.
       if (result.handled === 'interruption' && optInDecided)
         (sequence.optInDeclines ??= []).push({
@@ -5894,6 +5994,29 @@ async function walkBlockScoped(
       ...failed(item, attempt, result.refuse.message, fresh.screen, shot),
       refusal: refuseItem(item, result.refuse),
     };
+  };
+
+  // A wait ran out: whether its last read shows the login screen and the step may still start the saved login.
+  const loginAfterWait = (item: Item): boolean => {
+    if (!loginShows(waitEnd)) return false;
+    loginSeen.add(item);
+    return !loginsBegun.has(item) && !deps.cancelled?.();
+  };
+  // Offers that login through recovery, which reads the screen again before it acts: a login screen that left since
+  // the wait's last read starts nothing. The wait already proved the target absent, so a recovery read that cannot
+  // finish leaves the step's own failure standing. loginOnly: the step gets no turn between a dismissal and the login.
+  const lateLogin = async (
+    item: Item,
+    attempt: number,
+    reason: string,
+    proof: InterruptionProof,
+    loginOnly = false,
+  ): ReturnType<typeof recovery> => {
+    if (!loginAfterWait(item)) return undefined;
+    for (;;) {
+      const recovering = await recovery(item, attempt, reason, undefined, proof, () => {});
+      if (recovering !== 'retry' || !loginOnly || loginsBegun.has(item)) return recovering;
+    }
   };
 
   const dismissDevError = async (
@@ -6459,12 +6582,17 @@ async function walkBlockScoped(
       scrollBands.delete(item.line);
       groundProofs.delete(item.line);
       targetRows.delete(item.line);
+      waitEnd = undefined;
       line = item.line;
       deps.continuityLine?.(lossLine());
       // Support blocks walk without recovery and never spend it; a login replay re-arms it for this retry.
       if (!consumed && opts.recover !== false && (item.kind === 'press' || item.kind === 'fill')) {
         // One allowance per step: launch first; else, for a Tap, the last passed Tap's. A Fill leaves that one.
-        if (sequence.launchWait) launchWait = { startedAt: deps.now() };
+        if (sequence.launchWait)
+          launchWait =
+            typeof sequence.launchWait === 'object'
+              ? sequence.launchWait
+              : { startedAt: deps.now() };
         else if (item.kind === 'press' && sequence.tapWait)
           launchWait = {
             startedAt: sequence.tapWait.startedAt ?? deps.now(),
@@ -6721,6 +6849,8 @@ async function walkBlockScoped(
       }
       if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
       try {
+        // A saved step's wait that already began, resumed: the plan line gets no look of its own.
+        if (launchWait?.stored?.begun) throw launchWait.stored.begun;
         if (item.kind === 'check' && item.absent) {
           const outcome = await absenceCheck(item);
           if (outcome) return outcome;
@@ -6909,10 +7039,16 @@ async function walkBlockScoped(
               if (lastRead && lastRead.timing.completedAt > deadline)
                 reason += ' or in one more read after recovery';
             }
+            waitEnd = lastRead?.screen;
+            const late = await lateLogin(item, 1, reason, 'absent-surface');
+            if (late === 'accepted') continue items;
+            if (late === 'retry') continue attempts;
+            if (late) return late;
             // The failure's screenshot shows the newest read, as its screen does, when that read was the last.
             if (admitted > 0 && !cut) failShot = await shoot(item);
           }
           const definite = decision.check === 'fail' && !undecided;
+          if (definite && item.literal) reason += loginNeverBegan(item, failScreen);
           const checkFailure = failed(
             item,
             1,
@@ -7864,7 +8000,7 @@ async function walkBlockScoped(
                   decided.missing &&
                   before.screen.keyboardVisible === true &&
                   before.screen.front === 'app' &&
-                  !(launchWait && launchWait.afterTap === undefined) &&
+                  !(launchWait && launchWait.afterTap === undefined && !launchWait.stored) &&
                   !itemKeyboardAttempted &&
                   !keyboardAttempted
                 ) {
@@ -10070,8 +10206,10 @@ async function walkBlockScoped(
         // A recovery probe that acts on nothing must not cost a polled step its retry budget.
         const priorRecovery = recovered.has(item) ? { state: recovered.get(item)! } : undefined;
         let recoveryIdle = false;
+        const resumed = launchWait?.stored?.begun !== undefined;
         if (
           !consumed &&
+          !resumed &&
           error instanceof ResolutionError &&
           !UNRECOVERABLE.has(error.code) &&
           !pressTerminal &&
@@ -10166,13 +10304,15 @@ async function walkBlockScoped(
           !deps.cancelled?.() &&
           storedLaunchEntry(item, storedRefusal.before.screen, deps.login?.marker)
         ) {
-          // Consumed before any await: the allowance is never restored, renewed or extended from here.
+          // Consumed before any await: the allowance is never renewed or extended from here, and only the login
+          // handover below gives it back, with its start unchanged.
           const deadline = launchWait.startedAt + WAIT_BUDGET_MS;
           consumed = {
             item,
             lastAdmitted: storedRefusal.before,
             pressAuthorized: false,
           };
+          const { startedAt } = launchWait;
           launchWait = undefined;
           try {
             const observation = await launchTarget(item, deadline, 'stored');
@@ -10181,11 +10321,37 @@ async function walkBlockScoped(
               cached = { item, observation };
               continue attempts;
             }
-            error = new ResolutionError(
-              observation === 'left-app'
-                ? { refuse: 'TARGET_NOT_FOUND', reason: STORED_LAUNCH_OTHER_SURFACE, missing: true }
-                : { refuse: LAUNCH_MISS, reason: storedLaunchMiss(item.target), missing: true },
-            );
+            // Nothing was sent, so the stored refusal re-walks the line. What carries its quote on the login screen
+            // is not the saved target, so that ends here instead.
+            if (
+              observation === undefined &&
+              loginAfterWait(item) &&
+              waitEnd &&
+              !launchIdentityShown(item, waitEnd)
+            ) {
+              consumed = undefined;
+              launchWait = {
+                startedAt,
+                stored: {
+                  item,
+                  begun: new ResolutionError({
+                    refuse: 'TARGET_NOT_FOUND',
+                    reason: storedLaunchMiss(item.target),
+                    missing: true,
+                  }),
+                  lastRead: waitEnd,
+                },
+              };
+            } else
+              error = new ResolutionError(
+                observation === 'left-app'
+                  ? {
+                      refuse: 'TARGET_NOT_FOUND',
+                      reason: STORED_LAUNCH_OTHER_SURFACE,
+                      missing: true,
+                    }
+                  : { refuse: LAUNCH_MISS, reason: storedLaunchMiss(item.target), missing: true },
+              );
           } catch (pollError) {
             if (isAbort(pollError)) throw pollError;
             assertActive();
@@ -10214,9 +10380,25 @@ async function walkBlockScoped(
           (recoveryRecord === undefined ||
             recoveryRecord.outcome === 'dismissed' ||
             (recoveryRecord.outcome === 'vetoed' && recoveryRecord.veto === 'no-candidate'));
+        // An authored quoted Android Fill whose target was refused on the app before the item sent any
+        // action of its own decides once more, on a fresh ordinary read after the launch poll's cadence.
+        const decidesAgain = (): boolean =>
+          !consumed &&
+          redecide === 'unused' &&
+          item.kind === 'fill' &&
+          deps.platform === 'android' &&
+          item.target.quoted !== undefined &&
+          item.target.exact === undefined &&
+          error instanceof ResolutionError &&
+          error.code === 'TARGET_NOT_FOUND' &&
+          refusedOnApp &&
+          !itemDispatched &&
+          !deps.cancelled?.();
         if (
           !consumed &&
           allowance &&
+          // A saved Fill's wait looks for its stored selector alone, so the plan line's second look comes first.
+          !(allowance.stored && decidesAgain()) &&
           // The allowance a Tap armed observes the app only: a refusal decided on another surface keeps its result.
           (allowance.afterTap === undefined || (refusedOnApp && recoveryLeavesWait)) &&
           !pressTerminal &&
@@ -10229,6 +10411,7 @@ async function walkBlockScoped(
           !deps.cancelled?.()
         ) {
           launchWait = undefined;
+          if (allowance.stored) allowance.stored.begun ??= error;
           // From here the wait's own reads supply the failure's screen. Recovery's `no-candidate` record
           // describes the read before them and adds no words or advice, so it goes; a dismissal stays.
           if (
@@ -10242,6 +10425,7 @@ async function walkBlockScoped(
               item,
               allowance.startedAt + WAIT_BUDGET_MS,
               allowance.afterTap !== undefined ? 'tap' : 'launch',
+              allowance.stored,
             );
             if (observation && observation !== 'left-app') {
               // Recovery returned without acting to reach this poll, so restore its state from before the probe.
@@ -10253,7 +10437,9 @@ async function walkBlockScoped(
             if (allowance.afterTap === undefined)
               error = new ResolutionError({
                 refuse: LAUNCH_MISS,
-                reason: `the first step after launch found its target absent for ${WAIT_BUDGET_MS / 1000} s${preparationResets ? `, the screen changed ${preparationResets} times during the presence read` : ''}`,
+                reason: allowance.stored
+                  ? storedLaunchMiss(allowance.stored.item.target)
+                  : `the first step after launch found its target absent for ${WAIT_BUDGET_MS / 1000} s${preparationResets ? `, the screen changed ${preparationResets} times during the presence read` : ''}`,
                 missing: true,
               });
             else {
@@ -10274,31 +10460,41 @@ async function walkBlockScoped(
             launchWait = allowance;
             error = pollError;
           }
+          if (error instanceof ResolutionError)
+            try {
+              const late = await lateLogin(
+                item,
+                currentAttempt,
+                error.message,
+                'surface',
+                allowance.stored !== undefined,
+              );
+              if (late === 'accepted') continue items;
+              if (late === 'retry') continue attempts;
+              if (late) return late;
+              // As before the wait: a record that recovery found nothing to dismiss adds nothing to a Tap's failure.
+              const record = interruptions.get(item.line);
+              if (tapWaitEnded && record?.outcome === 'vetoed' && record.veto === 'no-candidate')
+                interruptions.delete(item.line);
+            } catch (recoveryError) {
+              if (isAbort(recoveryError)) throw recoveryError;
+              error = recoveryError;
+            }
+          if (allowance.stored) {
+            // A runner restart below goes back into this wait, never to a look by the plan's text.
+            launchWait = allowance;
+          }
         }
-        // An authored quoted Android Fill whose target was refused on the app before the item sent any
-        // action of its own decides once more, on a fresh ordinary read after the launch poll's cadence.
-        if (
-          !consumed &&
-          redecide === 'unused' &&
-          item.kind === 'fill' &&
-          deps.platform === 'android' &&
-          item.target.quoted !== undefined &&
-          item.target.exact === undefined &&
-          error instanceof ResolutionError &&
-          error.code === 'TARGET_NOT_FOUND' &&
-          refusedOnApp &&
-          !itemDispatched &&
-          !deps.cancelled?.()
-        ) {
+        if (decidesAgain() && error instanceof ResolutionError) {
           redecide = error;
           emit({
             ...base(item, currentAttempt),
             outcome: 'retry',
             reason: redact(`${error.message.replace(/\.$/, '')}; deciding again on a fresh read`),
           });
-          // The fresh pass is judged on its own: no launch poll after it, no veto or undismissed
-          // interruption record carried from this one (the retry row above keeps it).
-          launchWait = undefined;
+          // The fresh pass is judged on its own: no launch poll after it but a saved step's, no veto or
+          // undismissed interruption record carried from this one (the retry row above keeps it).
+          if (!launchWait?.stored) launchWait = undefined;
           pressVetoed = undefined;
           recoveryVeto = undefined;
           if (interruptions.get(item.line)?.outcome !== 'dismissed')
@@ -10322,8 +10518,11 @@ async function walkBlockScoped(
         }
         // QaReN's own runner may be what failed. A step that has sent nothing asks it before any
         // verdict: a runner that came back starts the step again, one that stays down is the refusal.
+        // The re-walk's login look comes straight after the read that showed the login screen.
+        const loginNext = replay && launchWait?.stored !== undefined;
         if (
           !consumed &&
+          !loginNext &&
           deps.recoverRunner &&
           opts.recover !== false &&
           !mutationStarted &&
@@ -10515,9 +10714,13 @@ async function walkBlockScoped(
           item.kind !== 'check' &&
           error instanceof ResolutionError &&
           error.code === 'REPLAY_SELECTOR';
-        // The re-walk of this line still follows that Tap: it spends the allowance this replay pass left unused.
-        if (miss && launchWait?.afterTap !== undefined)
-          sequence.tapWait = { line: launchWait.afterTap, startedAt: launchWait.startedAt };
+        // The re-walk of this line still follows that launch or Tap: it spends the allowance this pass left unused.
+        if (miss && launchWait) {
+          const { afterTap, startedAt } = launchWait;
+          if (afterTap !== undefined) sequence.tapWait = { line: afterTap, startedAt };
+          else if (item.kind === 'press' || item.kind === 'fill')
+            sequence.launchWait = launchWait.stored ? launchWait : { startedAt, stored: { item } };
+        }
         const resolutionRefusal =
           error instanceof ResolutionError &&
           (error.code === 'APP_PROCESS_UNKNOWN' ||
@@ -10585,7 +10788,11 @@ async function walkBlockScoped(
           failed(
             item,
             currentAttempt,
-            `${error.message}${error instanceof EvidenceExpired && error.itemExpired ? lineLimitNote(item, 'the target could be decided') : ''}${front?.clause ?? (backFront?.kind === 'named' ? backFront.clause : '')}`,
+            `${error.message}${error instanceof EvidenceExpired && error.itemExpired ? lineLimitNote(item, 'the target could be decided') : ''}${front?.clause ?? (backFront?.kind === 'named' ? backFront.clause : '')}${
+              !miss && (terminalWaitMiss || (error instanceof ResolutionError && error.missing))
+                ? loginNeverBegan(item, reported)
+                : ''
+            }`,
             reported,
             shot,
             undefined,
@@ -10614,13 +10821,16 @@ async function walkBlockScoped(
           interruptions.get(item.line)?.provenance !== 'ownership'
         )
           caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
+        const storedWait =
+          consumed && item.kind === 'press'
+            ? { item, lastRead: consumed.lastAdmitted.screen }
+            : launchWait?.stored;
         if (
-          consumed &&
-          item.kind === 'press' &&
+          storedWait?.lastRead &&
           caughtOutcome.failure &&
           error instanceof ResolutionError &&
           error.code === LAUNCH_MISS &&
-          storedTargetElsewhere(item, consumed.lastAdmitted.screen)
+          storedTargetElsewhere(storedWait.item, storedWait.lastRead)
         )
           caughtOutcome.failure.suggestion = STORED_TARGET_ELSEWHERE;
         const cause = refusal ?? resolutionRefusal;
@@ -11289,8 +11499,8 @@ export async function runPlan(
         }
         const k = replayed.miss;
         patchedAt ??= k;
-        // A re-walk after a replay miss is not a launch.
-        sequence.launchWait = false;
+        // A re-walk after a replay miss is not a launch; only the allowance its own line handed on stays.
+        if (sequence.launchWait === true) sequence.launchWait = false;
         const rewalked = await walk(block, { fromLine: k }, operations);
         steps.push(...rewalked.rows);
         if (rewalked.failure) {

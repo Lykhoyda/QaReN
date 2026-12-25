@@ -1,4 +1,8 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { prepareTarget } from '../../../dist/qa/resolve.js';
@@ -177,6 +181,27 @@ test('an absent quoted Tap hides the keyboard once, resolves again and passes on
     f.captures.some((capture) => capture.presence),
     false,
   );
+});
+
+// QARE-1572 hands a saved first Tap's launch allowance to its plan line; that must not keep the keyboard up.
+test('a saved first Tap whose target the keyboard hides still hides it at once', async () => {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'qaren-saved-keyboard-'));
+  mkdirSync(joinPath(appRoot, '.qaren'));
+  const store = { appRoot, platform: 'ios' as const, appId: 'com.example.app' };
+  const plan = parsePlan('## QA\n\n### Submit\n\n1. Tap "submit"\n').blocks!;
+  const seed = (await runPlan(plan, device(screen({ target: true })).deps, [], store)) as Ledger;
+  assert.deepEqual(seed.blocksWritten, ['submit'], JSON.stringify(seed));
+  const f = device(screen({ keyboard: true }));
+  const dismiss = f.deps.dismissKeyboard!;
+  f.deps.dismissKeyboard = async (context) => {
+    const via = await dismiss(context);
+    f.show(screen({ target: true }));
+    return via;
+  };
+  const ledger = (await runPlan(plan, f.deps, [], store)) as Ledger;
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.actions, ['dismiss', 'press @submit']);
+  assert.ok(f.deps.now() < 3_000, `ended at ${f.deps.now()} ms`);
 });
 
 test('a target appearing during modal proof is resolved without an absent-target dismissal', async () => {

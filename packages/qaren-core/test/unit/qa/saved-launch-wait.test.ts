@@ -1,6 +1,7 @@
 // AI-867: a saved Android first Tap on a loading screen waits for its own stored target within the
 // launch allowance a fresh Tap gets, sends at most one planned Tap through the stored selector, and
-// otherwise finishes once without re-walking the authored label or rewriting the saved block.
+// otherwise finishes once without re-walking the authored label or rewriting the saved block, unless that wait
+// ends on the login screen (late-login.test.ts).
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -796,22 +797,28 @@ const FILL: Saved = {
     w.sends.some((s) => s.kind === 'fill') ? view([settings]) : view([home, email()]),
 };
 
-test('AI-867 G10: a saved first Fill hands on to its authored line before any stored wait', async () => {
+// QARE-1572 gives a saved Fill the launch wait on its plan line.
+test('AI-867 G10: a saved first Fill waits for its target on its authored line, not on its stored one', async () => {
   const app = device((t, w) =>
     w.sends.some((s) => s.kind === 'fill')
       ? view([settings])
       : view(t >= 1_500 ? [home, email('@e2')] : [home]),
   );
   const { ledger } = await consume(FILL, app);
-  // Stock: stored miss, authored read and recovery read, the Fill's one fresh decision after its 500 ms pause,
-  // and its own failure; no stored wait.
-  assert.deepEqual(trace(ledger, app.w), {
-    verdict: 'FAIL',
-    path: `replay→walk@${TAP_LINE}`,
-    rows: ['5:retry@100', '5:retry@300', '5:fail@1000'],
-    reads: ['0', '100', '200p', '800', '900p'],
-    sends: [],
-  });
+  // Stored miss, authored read and recovery read, the Fill's one fresh decision after its 500 ms pause with its
+  // own recovery read, then the launch wait's polls; the check reads last.
+  const seen = trace(ledger, app.w);
+  assert.equal(app.w.sends.length, 1);
+  assert.deepEqual(
+    { ...seen, sends: app.w.sends.map((s) => s.kind) },
+    {
+      verdict: 'PASS',
+      path: `replay→walk@${TAP_LINE}`,
+      rows: ['5:retry@100', '5:retry@300', '5:pass@1800', '6:pass@1900'],
+      reads: ['0', '100', '200p', '800', '900p', '1000', '1600', '1700', '1800'],
+      sends: ['fill'],
+    },
+  );
 });
 
 // G11a: a login replay re-arms the launch allowance for the step it retries; a later saved Tap still waits on its
@@ -896,22 +903,22 @@ test('AI-867 G11b: a login wall on the launch read keeps the stock login route b
   });
 });
 
-// G13–14: a saved late iOS first Tap keeps its stock iOS route.
+// G13–14: a saved late iOS first Tap keeps its stock iOS route, whose plan line has the launch wait (QARE-1572).
 const IOS_ARM: Arm = { ...ID_ARM, name: 'ios id', platform: 'ios' };
 
-test('AI-867 G13-14: a saved late iOS first Tap keeps the stock iOS route with no stored wait', async () => {
+test('AI-867 G13-14: a saved late iOS first Tap waits on its authored line with no stored wait', async () => {
   const app = device(
     (t, w) => (pressed(w) ? view([settings]) : view(t >= 1_500 ? [home, profileA('@a2')] : [home])),
     { platform: 'ios' },
   );
   const { ledger } = await consume(IOS_ARM, app);
-  // Stock iOS: stored miss, authored read and recovery read, then the authored line's own failure.
+  // Stored miss, authored read and recovery read, then the launch wait's polls and one Tap.
   assert.deepEqual(trace(ledger, app.w), {
-    verdict: 'FAIL',
+    verdict: 'PASS',
     path: `replay→walk@${TAP_LINE}`,
-    rows: ['5:retry@100', '5:fail@300'],
-    reads: ['0', '100', '200p'],
-    sends: [],
+    rows: ['5:retry@100', '5:pass@1700', '6:pass@1800'],
+    reads: ['0', '100', '200p', '300', '900', '1500', '1600', '1700'],
+    sends: ['press @a2@1600'],
   });
 });
 
