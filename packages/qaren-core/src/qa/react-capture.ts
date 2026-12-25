@@ -180,6 +180,10 @@ function publicObservation(tree: unknown, absent?: string): ReactObservation {
       if (entry.hidden !== true) throw entryShape();
       result.hidden = true;
     }
+    if (entry.firstTouch !== undefined) {
+      if (entry.firstTouch !== 'scroll-view' && entry.firstTouch !== 'unknown') throw entryShape();
+      result.firstTouch = entry.firstTouch;
+    }
     if (entry.compositeWrapper !== undefined) {
       if (entry.compositeWrapper !== true) throw entryShape();
       result.compositeWrapper = true;

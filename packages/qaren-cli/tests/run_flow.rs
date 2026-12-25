@@ -6603,7 +6603,7 @@ fn a_double_tap_preflight_reply_counts_only_on_android_with_its_fixed_copy() {
 const KEYBOARD_HIDE_IOS_MESSAGE: &str =
     "Hide the keyboard is not available on iOS; nothing was sent.";
 const KEYBOARD_HIDE_IOS_NEXT: &str =
-    "Hide the keyboard runs on Android only. On iOS, tap a control in the app that closes the keyboard.";
+    "Hide the keyboard runs on Android only. On iOS, tap plain text on the screen, such as a heading, or a control that closes the keyboard.";
 
 #[test]
 fn an_ios_hide_plan_refuses_at_preflight_with_hide_advice_before_any_device_preparation() {

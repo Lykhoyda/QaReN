@@ -102,6 +102,9 @@ pub struct LedgerSummary {
     // Lines whose Double tap the runner confirmed as two taps sent back to back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub double_taps: Vec<u64>,
+    // Passing iOS Taps before which QaReN closed the keyboard: a person's first touch there only closes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first_touch_taken: Vec<u64>,
     // One entry per permission opt-in recovery declined.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declined_opt_ins: Vec<DeclinedOptInLine>,
@@ -330,6 +333,14 @@ pub(crate) fn summarize_final(ledger: &Ledger, final_failure: Option<&Failure>) 
             .steps
             .iter()
             .filter(|row| row.taps.is_some())
+            .map(|row| row.line)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        first_touch_taken: ledger
+            .steps
+            .iter()
+            .filter(|row| row.outcome == "pass" && row.first_touch_taken)
             .map(|row| row.line)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -567,8 +578,9 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
         .taps
         .map(|count| format!("; {count} taps sent back to back"))
         .unwrap_or_default();
+    let first_touch = row.first_touch_note();
     format!(
-        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{declaration}\n",
+        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{first_touch}{declaration}\n",
         row.line
     )
 }
@@ -3655,6 +3667,37 @@ mod tests {
         assert!(render(&press_guard_input(&one)).starts_with(
             "# QaReN check: FAIL · 1 press sent after an inconclusive live check · outcome unknown for 1 press command\n"
         ));
+    }
+
+    // A person's first touch only closes the keyboard there, and a passing Tap has to say so.
+    #[test]
+    fn a_first_touch_row_is_noted_on_its_line_and_listed_only_when_it_passed() {
+        let ledger = press_guard_ledger(
+            "FAIL",
+            serde_json::json!([
+                {"block": "qa", "operationId": 1, "line": 1, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "pass",
+                    "text": "1. Tap \"send\"", "firstTouchTaken": true},
+                {"block": "qa", "operationId": 2, "line": 2, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "pass", "text": "2. Tap \"go\""},
+                {"block": "qa", "operationId": 3, "line": 3, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "fail",
+                    "text": "3. Tap \"done\"", "firstTouchTaken": true}
+            ]),
+        );
+        let report = render(&press_guard_input(&ledger));
+        for line in [
+            "- ✓ line 1: 1. Tap \"send\"; the first touch would only have closed the keyboard, so QaReN closed it first\n",
+            "- ✓ line 2: 2. Tap \"go\"\n",
+            "- ✗ line 3: 3. Tap \"done\"; the first touch would only have closed the keyboard, so QaReN closed it first\n",
+        ] {
+            assert!(report.contains(line), "{line}{report}");
+        }
+        let summary = serde_json::to_value(summarize(&ledger)).unwrap();
+        assert_eq!(summary["first_touch_taken"], serde_json::json!([1]));
+        let plain = press_guard_ledger("PASS", serde_json::json!([]));
+        let summary = serde_json::to_value(summarize(&plain)).unwrap();
+        assert!(summary.get("first_touch_taken").is_none());
     }
 
     #[test]

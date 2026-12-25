@@ -228,6 +228,12 @@ export function isKeyboardPart(element: Element): boolean {
   return keyboardParts.has(element);
 }
 
+// The keyboard, its keys, and whatever else stands in a window of its own. isKeyboardPart is wider: where the keyboard
+// has no such window, its container can also hold an app's bar, and a scroll view may take the touch from that one.
+export function onKeyboard(element: Element): boolean {
+  return keyboards.has(element) || ancestorsOf(element).some((a) => keyboards.has(a));
+}
+
 export function localPressCapability(element: Element): EvidenceStatus | undefined {
   return localCapabilities.get(element)?.press;
 }
@@ -337,6 +343,15 @@ export function frameMatchedHostOf(element: Element): number | undefined {
 // The same tie when it only locates the element: it may be cut off or under another element.
 export function frameLocatedOf(element: Element): FrameMatch | undefined {
   return frameMatches.get(element);
+}
+
+// Who gets the first touch at an element while the keyboard is open. `free`: no scroll view takes it from a control,
+// which includes plain text no React control claims.
+export type FirstTouch = 'scroll-view' | 'free' | 'unknown';
+const firstTouches = new WeakMap<Element, FirstTouch>();
+
+export function firstTouchOf(element: Element): FirstTouch {
+  return firstTouches.get(element) ?? 'unknown';
 }
 
 const labelledFrameHosts = new WeakMap<Element, number>();
@@ -552,6 +567,9 @@ export interface DigestEntry {
   hostIndex?: number;
   // Under a host view that hides its subtree from accessibility.
   hidden?: boolean;
+  // What takes the first touch here while the keyboard is open: a scroll view around it, or unreadable.
+  // Absent, the control does.
+  firstTouch?: 'scroll-view' | 'unknown';
 }
 
 export interface ReactHostObservation {
@@ -1469,6 +1487,24 @@ export function join(
           ? match.capabilities.press
           : undefined;
     if (ownPress !== undefined) hostPresses.set(element, ownPress);
+    const touches = hints.fill ? ['free'] : reactCandidates.map((d) => d.firstTouch ?? 'free');
+    // Text iOS exposes apart from the control holding it matches no candidate, yet its press is the control's.
+    const textOfControl =
+      nativeKind === 'text' &&
+      !!label &&
+      digest.some((d) => d.firstTouch !== undefined && norm(d.text).includes(norm(label)));
+    firstTouches.set(
+      element,
+      touches.includes('scroll-view')
+        ? 'scroll-view'
+        : coverage?.react !== 'complete' ||
+            !reactHostEvidence?.complete ||
+            touches.includes('unknown')
+          ? 'unknown'
+          : touches.length > 0 || (nativeKind === 'text' && !textOfControl)
+            ? 'free'
+            : 'unknown',
+    );
     const associatedIndex = associatedIndices.get(nodeIndex);
     if (associatedIndex !== undefined) associatedHostIndices.set(element, associatedIndex);
     const frameMatch = frameIndices.get(nodeIndex);
@@ -2263,7 +2299,10 @@ export function behindAppAlert(element: Element, screen: Screen): boolean {
 }
 
 // Native content rows of a screen, and the rows that belong to its alerts, keyboard, roots and windows.
-function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string> } {
+export function behindAlertRows(
+  screen: Screen,
+  states = false,
+): { rows: string[]; overlay: Set<string> } {
   // Roots, windows and the containers holding an alert or the keyboard carry labels copied from them.
   const holders = new Set(
     screen.elements.filter((e) => alerts.has(e) || keyboards.has(e)).flatMap(ancestorsOf),
@@ -2279,6 +2318,7 @@ function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string>
       e.secure && nativeLabelMayBeValue(e) ? null : (e.label ?? null),
       e.testID ?? null,
       e.secure ? null : (e.value ?? null),
+      ...(states ? [e.disabled, e.selected === true] : []),
     ]);
   const overlay = labelled.filter(
     (e) =>
@@ -2287,8 +2327,8 @@ function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string>
       holders.has(e) ||
       alerts.has(e) ||
       insideAlert(e) ||
-      keyboards.has(e) ||
-      ancestorsOf(e).some((a) => keyboards.has(a)),
+      onKeyboard(e) ||
+      (states && isKeyboardPart(e)),
   );
   return { rows: labelled.map(row), overlay: new Set(overlay.map(row)) };
 }

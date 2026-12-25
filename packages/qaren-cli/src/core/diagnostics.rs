@@ -369,7 +369,7 @@ fn clean_press_retry(fields: &Map<String, Value>) -> Option<Value> {
         || (outcome == "passed-late" && proof != 2)
         || !matches!(outcome, "passed-late" | "dialog-interrupted" | "capture-refused" | "process-ended" | "render-error"
             | "press-retry-screen-changed" | "press-retry-target-changed"
-            | "press-retry-no-effect" | "press-retry-evidence-unavailable")
+            | "press-retry-no-effect" | "press-retry-keyboard-closed" | "press-retry-evidence-unavailable")
         || !matches!(fields.get("firstDisposition")?.as_str()?, "none" | "possible" | "observed" | "unknown")
         || fields.get("networkIdle")?.as_str()? != "unknown"
     {
@@ -866,6 +866,9 @@ mod tests {
         interrupted["outcome"] = json!("dialog-interrupted");
         interrupted["proofReads"] = json!(0);
         assert_eq!(clean(&interrupted), Some(interrupted.clone()));
+        let mut keyboard_only = interrupted.clone();
+        keyboard_only["outcome"] = json!("press-retry-keyboard-closed");
+        assert_eq!(clean(&keyboard_only), Some(keyboard_only.clone()));
         let mut confirmed = event.clone();
         confirmed["confirmingRead"] = json!(true);
         confirmed["readsStarted"] = json!(9);

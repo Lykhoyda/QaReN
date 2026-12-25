@@ -728,6 +728,29 @@ export const INJECTED_HELPERS = `
     return { pointerEvents: pointerEvents, draw: draw };
   }
 
+  // React Native's ScrollView takes the first touch while the keyboard is open and only closes it, unless
+  // keyboardShouldPersistTaps keeps it. The answer covers everything the host contains, a Modal's content too.
+  function qaScrollTakesFirstTouch(fiber) {
+    var props = qaData(fiber, 'memoizedProps', true);
+    if (typeof qaData(props, 'onScrollShouldSetResponder', true) !== 'function') return false;
+    if (qaData(props, 'disableScrollViewPanResponder', true) === true) return false;
+    var mode = qaData(props, 'keyboardShouldPersistTaps', true);
+    return !mode || mode === 'never';
+  }
+
+  // Only a JavaScript press can lose its touch to the scroll view. A gesture-handler button presses natively, and a
+  // control without a press handler of its own says nothing, so both read as unknown.
+  function qaFirstTouch(fiber, firstTouch, press) {
+    if (firstTouch !== 'scroll-view') return firstTouch;
+    if (!press) return 'unknown';
+    try {
+      for (var f = fiber, depth = 0; f && depth < 32; depth++, f = f.child) {
+        if (isHostFiber(f)) return String(qaHostType(f)).indexOf('RNGestureHandler') === 0 ? 'unknown' : 'scroll-view';
+      }
+    } catch (_) {}
+    return 'unknown';
+  }
+
   var qaCaptureSlot = null;
   var qaCaptureCounter = 0;
 
@@ -1805,6 +1828,12 @@ export const INJECTED_HELPERS = `
         // A host view hiding its subtree from accessibility keeps that subtree out of the native tree.
         var hidden = iframe.hidden === true || (isHostFiber(ifiber) && (iprops['aria-hidden'] === true || iprops.accessibilityElementsHidden === true || iprops.importantForAccessibility === 'no-hide-descendants'));
         if (hidden && hostIndex !== null) hostEvidence.hosts[hostIndex].hidden = true;
+        var firstTouch = iframe.firstTouch;
+        var childFirstTouch = firstTouch;
+        if (privateCapture && firstTouch !== 'scroll-view' && isHostFiber(ifiber)) {
+          try { if (qaScrollTakesFirstTouch(ifiber)) childFirstTouch = 'scroll-view'; }
+          catch (_) { childFirstTouch = 'unknown'; }
+        }
         var itid = iprops.testID || iprops.nativeID;
         var forwarded = iframe.forwarded;
         var wrapperCandidate = iframe.wrapperCandidate;
@@ -1832,6 +1861,7 @@ export const INJECTED_HELPERS = `
           }
           if (!handled) entry.handlerless = true;
           if (hidden) entry.hidden = true;
+          if (firstTouch) entry.firstTouch = qaFirstTouch(ifiber, firstTouch, entry.capabilities.press);
           if (iprops.testID) entry.testID = iprops.testID;
           else if (iprops.nativeID) entry.nativeID = iprops.nativeID;
           var acc = { s: '' };
@@ -1855,6 +1885,7 @@ export const INJECTED_HELPERS = `
             if (!entry.handlerless) delete forwarded.handlerless;
             if (entry.disabled) forwarded.disabled = true;
             if (entry.hidden) forwarded.hidden = true;
+            if (entry.firstTouch && forwarded.firstTouch !== 'scroll-view') forwarded.firstTouch = entry.firstTouch;
             if (hostIndex !== null && forwarded.hostIndex === undefined && !beyondPortal.has(forwarded)) forwarded.hostIndex = hostIndex;
           } else {
             if (privateCapture && entry.role === 'textinput') noteInputEmptiness(entry, ifiber, iprops);
@@ -1884,7 +1915,7 @@ export const INJECTED_HELPERS = `
         var childOrdinal = 0;
         while (ich) {
           if (typography && (++iEnqueued > iBudget || Date.now() >= typography.deadline)) { iEnqueueTruncated = true; break; }
-          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
+          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, firstTouch: childFirstTouch, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
           ich = ich.sibling;
         }
       }

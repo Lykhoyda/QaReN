@@ -45,6 +45,7 @@ import {
   PressRetryEvidence,
   pressRetryDetail,
   isFixedPressRetryDetail,
+  KEYBOARD_CLOSED_FIRST,
   LATE_PRESS_PASS,
   LOGIN_BLOCK_FAILED,
   PRESS_RETRY_CONFIRM_LIMIT_MS,
@@ -138,6 +139,8 @@ import {
   type NativeNode,
   type VisibilityBlockerDiagnostic,
   screenSignature,
+  firstTouchOf,
+  onKeyboard,
   alertPressEffect,
   appAlertInFront,
   behindAppAlert,
@@ -239,6 +242,7 @@ import {
 import {
   absenceEvidence,
   literalEvidence,
+  onlyKeyboardClosed,
   soleKeyboardMiss,
   type AbsenceAnchor,
   type AbsenceEvidence,
@@ -1511,6 +1515,7 @@ async function walkBlockScoped(
   let fillMethod: FillMethod | undefined;
   let fillMismatch: EntryMismatch | undefined;
   let keyboardCleared: LedgerRow['keyboardCleared'];
+  let firstTouchTaken = false;
   let fillHandlerAttempted = false;
   let fillHandlerRefused = false;
   let itemStartedAt = 0;
@@ -3362,6 +3367,7 @@ async function walkBlockScoped(
       ...row,
       ...(fillMethod ? { method: fillMethod } : {}),
       ...(keyboardCleared ? { keyboardCleared } : {}),
+      ...(firstTouchTaken ? { firstTouchTaken: true as const } : {}),
       ...(implicitWaitMs !== undefined ? { implicitWaitMs } : {}),
       ...(fillMismatch && row.outcome !== 'pass' ? { entryMismatch: fillMismatch } : {}),
       operationId: operationFor(row.line),
@@ -6355,6 +6361,8 @@ async function walkBlockScoped(
     original: Element | undefined,
     maxAttempts: number,
     first?: Observation,
+    keyboardOnly = false,
+    closedFirst = false,
   ): Promise<'pass' | { lateInterruption: Observation } | WalkOutcome> => {
     const opened = deps.now();
     const until = Math.min(
@@ -6377,6 +6385,7 @@ async function walkBlockScoped(
       next,
       original,
       disposition,
+      keyboardOnly,
     );
     let readsStarted = 0;
     let readsAdmitted = 0;
@@ -6546,7 +6555,7 @@ async function walkBlockScoped(
     }
     const reason = evidence.failure();
     report(reason);
-    return finishPress(item, attempt, pressRetryDetail(reason, disposition), reason);
+    return finishPress(item, attempt, pressRetryDetail(reason, disposition, closedFirst), reason);
   };
 
   items: for (const item of block.items) {
@@ -6609,6 +6618,7 @@ async function walkBlockScoped(
     fillMethod = undefined;
     fillMismatch = undefined;
     keyboardCleared = undefined;
+    firstTouchTaken = false;
     fillHandlerAttempted = false;
     fillHandlerRefused = false;
     enrichment = undefined;
@@ -7932,7 +7942,10 @@ async function walkBlockScoped(
                 withheld?: WithheldDrag;
               })
             | undefined;
-          const dismissResolvedTarget = async (target: Element): Promise<boolean> => {
+          const dismissResolvedTarget = async (
+            target: Element,
+            forFirstTouch = false,
+          ): Promise<boolean> => {
             itemKeyboardAttempted = true;
             keyboardAttempted = true;
             const dismissal: { via: 'native-control' | 'js' | 'none' } = { via: 'none' };
@@ -7944,6 +7957,9 @@ async function walkBlockScoped(
             const settled = unnamedArmed()
               ? { observation: await settledCapture(item) }
               : await settledTarget(item, target);
+            // Set before a target that did not settle ends the line, so its row says why the keyboard is gone.
+            if (forFirstTouch)
+              firstTouchTaken = dismissal.via !== 'none' && latest.keyboardVisible === false;
             if ('frames' in settled) {
               outcome = failed(
                 item,
@@ -8632,6 +8648,10 @@ async function walkBlockScoped(
                 );
                 break;
               }
+              const scrollViewTakesIt =
+                element !== undefined &&
+                firstTouchOf(element) === 'scroll-view' &&
+                !onKeyboard(element);
               if (
                 item.kind === 'press' &&
                 deps.platform === 'ios' &&
@@ -8640,9 +8660,12 @@ async function walkBlockScoped(
                 !keyboardAttempted &&
                 before.screen.keyboardVisible === true &&
                 element !== undefined &&
-                selectionPressCandidate(element, before.screen)
+                (selectionPressCandidate(element, before.screen) || scrollViewTakesIt)
               ) {
-                if (!(await dismissResolvedTarget(element))) break;
+                if (!(await dismissResolvedTarget(element, scrollViewTakesIt))) {
+                  if (firstTouchTaken) outcome = withSuggestion(outcome!, KEYBOARD_CLOSED_FIRST);
+                  break;
+                }
                 continue;
               }
               let strictFillFocus = false;
@@ -9767,13 +9790,13 @@ async function walkBlockScoped(
               : screenSignature(after.screen) !== screenSignature(before.screen);
           const afterTarget = element && after.screen.elements.find((e) => e.ref === element!.ref);
           // shortcut: single-choice and multi-select are indistinguishable from capture evidence; revisit if a role fact lands
-          const alreadySelected =
+          const staysSelected =
             item.kind === 'press' &&
-            !changed &&
             act!.ok &&
             !act!.error &&
             element?.selected === true &&
             afterTarget?.selected === true;
+          let alreadySelected = !changed && staysSelected;
           if (
             !alreadySelected &&
             !changed &&
@@ -9811,6 +9834,30 @@ async function walkBlockScoped(
           if (postActionObservation) {
             after = postActionObservation;
             changed = true;
+          }
+          // The keyboard leaving proves no press where a scroll view takes, or may take, the first touch. Any other
+          // change, or a read taken before the keyboard left, leaves the pass standing but unverified there.
+          const firstTouch =
+            item.kind === 'press' &&
+            deps.platform === 'ios' &&
+            changed &&
+            !selectionTarget &&
+            !act!.proven &&
+            element !== undefined &&
+            !onKeyboard(element) &&
+            before.screen.keyboardVisible === true &&
+            before.screen.front === 'app' &&
+            after.screen.front === 'app'
+              ? firstTouchOf(element)
+              : 'free';
+          const keyboardOnly =
+            firstTouch !== 'free' && onlyKeyboardClosed(before.screen, after.screen);
+          const keyboardUnverified = keyboardOnly
+            ? firstTouch === 'unknown'
+            : firstTouch === 'scroll-view';
+          if (keyboardOnly && firstTouch === 'scroll-view') {
+            changed = false;
+            alreadySelected = staysSelected;
           }
           diagnostic(item, after, 'decision', 'ACCEPTED');
           metric('readback', after);
@@ -9894,6 +9941,8 @@ async function walkBlockScoped(
               element,
               maxAttempts,
               after,
+              keyboardOnly && firstTouch === 'scroll-view',
+              firstTouchTaken && before.screen.keyboardVisible !== true,
             );
             if (result === 'pass') continue items;
             if (!('lateInterruption' in result)) return result;
@@ -10026,13 +10075,20 @@ async function walkBlockScoped(
                                 : 'UNVERIFIED_PRESS: the alert or sheet closed and nothing behind it changed; any of its buttons closes it, so the press was not verified',
                             ),
                           }
-                        : hiddenPass
+                        : keyboardUnverified
                           ? {
+                              unverifiedPress: true,
                               reason: redact(
-                                `resolved through text hidden from accessibility; tapped ${hiddenPass.id !== undefined ? 'its' : 'the'} ${hiddenButton(hiddenPass)}`,
+                                'UNVERIFIED_PRESS: a scroll view may have taken this touch to close the keyboard, so the press was not verified',
                               ),
                             }
-                          : {}),
+                          : hiddenPass
+                            ? {
+                                reason: redact(
+                                  `resolved through text hidden from accessibility; tapped ${hiddenPass.id !== undefined ? 'its' : 'the'} ${hiddenButton(hiddenPass)}`,
+                                ),
+                              }
+                            : {}),
             });
             break;
           }
@@ -10996,6 +11052,7 @@ function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
     ...(row.unverifiedDraw ? { unverifiedDraw: true } : {}),
     ...(row.method ? { method: row.method } : {}),
     ...(row.keyboardCleared ? { keyboardCleared: row.keyboardCleared } : {}),
+    ...(row.firstTouchTaken ? { firstTouchTaken: true } : {}),
     ...(row.implicitWaitMs !== undefined ? { implicitWaitMs: row.implicitWaitMs } : {}),
     ...(row.retryCause ? { retryCause: row.retryCause } : {}),
     ...(row.devError ? { devError: row.devError } : {}),
