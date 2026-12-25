@@ -1,2 +1,2 @@
 // Bump when the injected surface changes so warm runtimes replace stale helpers.
-export const HELPERS_VERSION = 114;
+export const HELPERS_VERSION = 115;

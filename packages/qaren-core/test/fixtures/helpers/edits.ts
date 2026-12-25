@@ -53,7 +53,7 @@ export const DECLARED_EDITS: EditList = {
     { name: 'hostKind' },
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 114;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 115;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',

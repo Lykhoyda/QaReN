@@ -4382,7 +4382,8 @@ accessibility; assert a tap's expected result with the plan's next step.
 The React hit test serves an Android observation, the iOS cover lookup and the iOS
 press of an unnamed button. It follows the drawing order of React Native 0.85. A view
 with a `zIndex` is drawn among everything in the nearest layer around it, so it can
-cover a view outside the plain views that hold it. Equal places keep fiber order. A
+cover a view outside the plain views that hold it. Only the whole number counts, so 1.2
+and 1.9 are both 1 and -1.9 is -1. Equal places keep fiber order. A
 view with `position: 'static'` is drawn under its siblings, and its `zIndex` is
 ignored. A `Modal` lies over every other view. A `View` has a layer of its own when,
 for example, it has a `zIndex`, a `nativeID` or a touch, press or pointer handler, is
@@ -4390,10 +4391,17 @@ for example, it has a `zIndex`, a `nativeID` or a touch, press or pointer handle
 casts a shadow; [draw-facts.ts](../qaren-core/src/runtime/fiber-access/draw-facts.ts)
 owns the list. So has every native view that is not a `View`. A prop the platform's
 renderer does not list, such as `elevation` on iOS, gives no layer. Before React
-Native's current renderer, a `zIndex` sorts only siblings. Two limits remain. A clear
-`View` that React Native never draws still counts as one that takes touches. And a
+Native's current renderer, a `zIndex` sorts only siblings, and QaReN keeps its fraction
+there. Five limits remain. A clear
+`View` that React Native never draws still counts as one that takes touches. A
 target that a negative `zIndex` draws below a painted plain view around it still
-counts as reached, because a touch on a view around the target does.
+counts as reached, because a touch on a view around the target does. A cover is looked for
+in its frame only, so a step can press a target whose touch goes to the `hitSlop` of a view
+beside it. A view cut away by its parent's `overflow: 'hidden'` can still count as a cover,
+so QaReN may refuse a press that a finger could make. And a `zIndex` that an animation
+library changes without a React render is read at its old value until React has the new
+one, normally one to two seconds after the animation ends. Until then a step can refuse an
+open target, or miss a cover raised that way.
 
 Android phrase steps resolve against these observations. A valid capture whose
 interactive React hosts cannot all be associated (inputs the keyboard covers, or
