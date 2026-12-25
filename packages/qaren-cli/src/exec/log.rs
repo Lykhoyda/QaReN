@@ -20,9 +20,11 @@ const RECORDING_STARTED_ARG: &str = "--recording-started";
 // What `xcrun simctl io <udid> recordVideo` prints once frames are being captured.
 pub const RECORDING_STARTED: &str = "Recording started";
 const LINE_COUNT_INTERVAL: Duration = Duration::from_secs(1);
-// A command whose DEBUG names this namespace gets its bundle requests counted.
-pub const METRO_REQUEST_LOG: &str = "Metro:Server";
+// A command with this DEBUG gets its bundle requests, and the apps whose bundle has run, counted.
+pub const METRO_REQUEST_LOG: &str = "Metro:Server,Metro:HMR";
 const REQUEST_RECEIVED: &str = "Metro:Server Handling request: ";
+// Metro 0.83.2 and later print this when an app registers for updates. An iOS app does that once its bundle has run.
+const APP_REGISTERED: &str = "Metro:HMR Registering entry point: ";
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LINE: usize = 64 * 1024;
 
@@ -256,6 +258,19 @@ pub fn read_bundle_requests(log: &Path) -> Option<u64> {
         .ok()
 }
 
+pub fn bundle_registrations_path(log: &Path) -> PathBuf {
+    log.with_extension("bundle-registrations")
+}
+
+// Written as zero when the drain starts, so no file means unknown.
+pub fn read_bundle_registrations(log: &Path) -> Option<u64> {
+    std::fs::read_to_string(bundle_registrations_path(log))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 pub fn line_count_path(log: &Path) -> PathBuf {
     log.with_extension("lines")
 }
@@ -318,6 +333,7 @@ struct BundleRequests {
     path: PathBuf,
     count: Option<u64>,
     outcomes: Option<[u64; 2]>,
+    registrations: u64,
 }
 
 impl BundleRequests {
@@ -332,8 +348,33 @@ impl BundleRequests {
         self.path.with_extension("bundle-outcomes")
     }
 
+    fn registrations_path(&self) -> PathBuf {
+        self.path.with_extension("bundle-registrations")
+    }
+
+    fn write_registrations(&self) -> io::Result<()> {
+        Self::write(
+            &self.registrations_path(),
+            format!("{}\n", self.registrations),
+        )
+    }
+
+    fn retire(&self) {
+        for path in [
+            &self.path,
+            &self.outcomes_path(),
+            &self.registrations_path(),
+        ] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     fn observe(&mut self, line: &[u8]) -> io::Result<()> {
         let line = String::from_utf8_lossy(line);
+        if line.contains(APP_REGISTERED) {
+            self.registrations += 1;
+            self.write_registrations()?;
+        }
         let request = line
             .split_once(REQUEST_RECEIVED)
             .map(|(_, request)| request);
@@ -442,8 +483,7 @@ impl Sink {
         if let Some(bundles) = &mut self.bundles {
             // A count that may lag reads as no request, so a failed write retires the signal instead.
             if bundles.observe(bytes).is_err() {
-                let _ = std::fs::remove_file(&bundles.path);
-                let _ = std::fs::remove_file(bundles.outcomes_path());
+                bundles.retire();
                 self.bundles = None;
             }
         }
@@ -611,6 +651,14 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
             path: PathBuf::from(path),
             count: None,
             outcomes: None,
+            registrations: 0,
+        })
+        .filter(|bundles| {
+            let written = bundles.write_registrations().is_ok();
+            if !written {
+                bundles.retire();
+            }
+            written
         });
     let lines = args
         .iter()

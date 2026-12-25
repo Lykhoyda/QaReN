@@ -1,7 +1,13 @@
 import { cleanTimingEvent } from './timing.js';
 import type { AdmissionRefusalFacts } from './admission.js';
+import type { AppEnd } from './ios-app-watch.js';
+
+// The one restart after the app's process ended, recorded only once the app runs again. `session-open`: opening the
+// session started it; `outside`: something other than QaReN did.
+export type AttachRestart = AppEnd & { by: 'relaunch' | 'session-open' | 'outside' };
 
 export type AdmissionFacts = Omit<AdmissionRefusalFacts, 'inference' | 'warmMs' | 'warmAttempts'>;
+
 const REQUIRED = [
   'attempt',
   'lastStarted',

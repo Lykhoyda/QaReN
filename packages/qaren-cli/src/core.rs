@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+mod app_end;
 mod diagnostics;
 mod metro_exit;
 mod recovery;
+pub use app_end::{AttachRestart, CrashWindow, CrashedProcess, StartedBy};
 pub use metro_exit::{name_metro_exit, MetroLook, RecordedMetro};
 
 pub const WIRE_VERSION: u64 = 1;
@@ -132,6 +134,16 @@ pub struct MetroBundleRequests {
     pub outcomes_path: PathBuf,
     pub completed_at_launch: u64,
     pub failed_at_launch: u64,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub registered: Option<BundleRegistrations>,
+}
+
+// Apps on this Metro whose bundle has run: where they are counted, and the count when the app launched.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleRegistrations {
+    pub registered_path: PathBuf,
+    pub registered_at_launch: u64,
 }
 
 // The borrowed emulator the core's adb calls are pinned to.
@@ -292,6 +304,12 @@ pub struct Ledger {
         deserialize_with = "AdmissionFacts::deserialize_optional"
     )]
     pub admission: Option<AdmissionFacts>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub attach_restart: Option<AttachRestart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_evidence: Option<PressEvidence>,
     #[serde(
@@ -3773,6 +3791,11 @@ fn interpret(
             .filter(|result| request_faults_agree(result, &inbox.faults))
             .and_then(|result| result.get("requestFaults"))
             .and_then(parse_request_faults);
+        let attach_restart = inbox
+            .result
+            .as_ref()
+            .and_then(|result| result.get("attachRestart"))
+            .and_then(|restart| serde_json::from_value(restart.clone()).ok());
         let seen = failure.detail.to_string();
         if matches!(
             failure.code,
@@ -3780,6 +3803,7 @@ fn interpret(
         ) {
             let mut ledger = synthesized_ledger(&inbox.rows, "REFUSED", &seen);
             ledger.play_protect = play_protect;
+            ledger.attach_restart = attach_restart;
             if request_faults.is_some() {
                 ledger.request_faults = request_faults;
             }
@@ -3806,6 +3830,7 @@ fn interpret(
         }
         let mut ledger = synthesized_ledger(&inbox.rows, "FAIL", &seen);
         ledger.play_protect = play_protect;
+        ledger.attach_restart = attach_restart;
         if request_faults.is_some() {
             ledger.request_faults = request_faults;
         }
@@ -4044,7 +4069,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         normalized["refusedPlanLine"] = line.clone();
     }
     // Passive: copied as-is, and a malformed or null value is dropped on decode.
-    for key in ["speed", "drawnText"] {
+    for key in ["speed", "drawnText", "attachRestart"] {
         if let Some(value) = result.get(key) {
             normalized[key] = value.clone();
         }
@@ -4128,6 +4153,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
     let steps: Vec<Row> = rows.to_vec();
     Ledger {
         admission: None,
+        attach_restart: None,
         press_evidence: None,
         refused_plan_line: None,
         refused_line_sent: false,

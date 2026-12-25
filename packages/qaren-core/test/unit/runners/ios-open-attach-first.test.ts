@@ -288,6 +288,7 @@ async function openIos(
   const deviceId = randomUUID().toUpperCase();
   const reads: unknown[][] = [];
   const launches: unknown[][] = [];
+  const launched: number[] = [];
   const starts: EnsureRunnerDeps[] = [];
   let stops = 0;
   const notes = iosOpenNotes(t);
@@ -302,6 +303,7 @@ async function openIos(
     },
     launchIosApp: async (...launch) => {
       launches.push(launch);
+      return { stdout: `${APP}: 91987\n` };
     },
     stopIosRunner: async () => {
       stops += 1;
@@ -318,6 +320,7 @@ async function openIos(
       attachOnly: false,
       attachFirst: true,
       openDeadline: performance.now() + 120_000,
+      iosAppLaunched: async (pid) => void launched.push(pid),
       ...o.args,
     });
     assert.equal(starts.length, 1, 'one call to the start ladder');
@@ -326,6 +329,7 @@ async function openIos(
       deviceId,
       reads,
       launches,
+      launched,
       start: starts[0]!,
       stops,
       notes: notes(),
@@ -346,15 +350,16 @@ for (const [name, args] of [
     const seen = await openIos(t, { ready: { ok: true, attachFirst: 'attached' }, args });
     assert.equal(seen.start.attachFirst, true);
     assert.equal(seen.start.attachOnly, false);
-    assert.deepEqual(seen.launches, []);
+    assert.deepEqual([seen.launches, seen.launched], [[], []]);
     assert.deepEqual(seen.notes, ['qaren-core: ios-open start=attach-only']);
     assert.equal(seen.envelope.ok, true);
   });
 }
 
-test('R6 the ladder fell back: the app is launched as after any full start', async (t) => {
+test('R6 the ladder fell back: the app is launched as after any full start, and its process reported', async (t) => {
   const seen = await openIos(t, { ready: { ok: true, attachFirst: 'full-retry' } });
   assert.deepEqual(seen.launches, [[seen.deviceId, APP]]);
+  assert.deepEqual(seen.launched, [91987]);
   assert.deepEqual(seen.notes, ['qaren-core: ios-open start=full reason=attach-only-not-ready']);
 });
 

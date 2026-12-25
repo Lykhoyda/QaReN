@@ -12,6 +12,8 @@ mod android_lock_service;
 mod android_metro_port;
 #[path = "run_flow/android_native_cap.rs"]
 mod android_native_cap;
+#[path = "run_flow/app_end.rs"]
+mod app_end;
 #[path = "run_flow/app_file.rs"]
 mod app_file;
 mod common;
@@ -822,6 +824,17 @@ fn continued_walk_from(
     cancel_after_report: bool,
     arrange: impl FnOnce(&mut qaren::continuation::AppProcessRecord, &mut MockRunner),
 ) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
+    continued_walk_until(stdout, exit, cancel_after_report, arrange, script_teardown)
+}
+
+// The same walk, whose teardown `after_walk` scripts.
+fn continued_walk_until(
+    stdout: &str,
+    exit: i32,
+    cancel_after_report: bool,
+    arrange: impl FnOnce(&mut qaren::continuation::AppProcessRecord, &mut MockRunner),
+    after_walk: impl FnOnce(&mut MockRunner),
+) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
     let (repo, _app, mut req, artifact) = seeded_continue_check(false);
     req.hold = Some(false);
     let mut mock = MockRunner::new();
@@ -871,7 +884,7 @@ fn continued_walk_from(
     script_host_probe(&mut mock, UDID, hosts_absent());
     mock.expect_spawn_piped("walk.js", 9000, stdout, Some(exit));
     script_core_identity(&mut mock);
-    script_teardown(&mut mock);
+    after_walk(&mut mock);
 
     let receipt = run(&mut mock, &req);
     (repo, req, mock, receipt)

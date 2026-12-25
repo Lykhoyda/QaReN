@@ -1622,6 +1622,7 @@ fn crash_report_yields_only_tokens_for_this_app_on_this_simulator() {
     let udid = "AAAABBBB-1111-2222-3333-444455556666";
     let report = |bundle: &str, device: &str, exception: &str, reason: &str| {
         let body = serde_json::json!({
+            "pid": 4711,
             "procPath": format!("/Users/someone/Library/Developer/CoreSimulator/Devices/{device}/data/App.app/App"),
             "exception": {"type": exception},
             "termination": {"namespace": "DYLD", "indicator": "Library missing", "reasons": [reason]},
@@ -1635,6 +1636,7 @@ fn crash_report_yields_only_tokens_for_this_app_on_this_simulator() {
         ios::parse_crash_report(&report(app, udid, "EXC_CRASH", dylib), app, udid),
         Some(ios::CrashFacts {
             occurred_at_ms: None,
+            pid: Some(4711),
             exception: Some("EXC_CRASH".into()),
             termination: Some("DYLD Library missing".into()),
             missing_library: Some("libMissing.dylib".into()),
@@ -2232,10 +2234,9 @@ fn metro_logs_each_request_on_receipt_to_the_drained_stderr() {
         &[],
         None,
     );
-    assert!(spec.env.contains(&(
-        "DEBUG".to_string(),
-        qaren::exec::log::METRO_REQUEST_LOG.to_string()
-    )));
+    assert!(spec
+        .env
+        .contains(&("DEBUG".to_string(), "Metro:Server,Metro:HMR".to_string())));
     assert!(!spec.env.iter().any(|(k, _)| k == "LOG_EVENTS"));
 }
 
