@@ -5568,7 +5568,11 @@ digits: filling `48-15` protects a standalone `4`. Secure-text fragments match
 any three or more contiguous characters of the value, punctuation included and
 within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Fragment masks do not establish complete-value
 identity in model comparisons.
-Known limit: unrelated text matching a fragment of a filled secret is also masked.
+Known limit: unrelated text matching a fragment of a runtime input, a typed numeric code
+or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` this
+way from the start of the run, and a phrase check, wait or scroll that names such a word
+ends unsure. A quoted check still compares the real text. To hide fewer words, see
+[Runtime inputs](#runtime-inputs) for choosing a test address.
 
 Short typed values (one or two characters) are protected in straight or curly
 quoted plan slots, including parsing requests, input value slots and structural
@@ -6407,6 +6411,12 @@ states the default. A secure field, including a hidden one the app reports secur
 typing, promotes its runtime input to SECRET whatever the plan says; a field whose check
 subject cannot be read safely promotes only an input that is not TEST-PII. Literal plan text
 is PUBLIC.
+
+Choose a short test address whose letters are rare in the app's own words: every word that
+shares three characters in a row with it prints as `•••`. With `qa+r1@example.org`,
+`Welcome` stays readable; with an address ending in `.com` it does not. Some backends refuse
+such domains; there, shorten the name before the `@`.
+
 A SECRET value is never read back to the host: for a controlled non-secure field,
 the app compares it in place, and a mismatch records only value-free `entryMismatch` facts
 (`len`, `exp`, `prefix`, `suffix`, `caseEq`) on the ledger row. Secure fields retain the
