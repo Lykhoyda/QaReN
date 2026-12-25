@@ -5244,6 +5244,85 @@ fn request_fault_accounting_is_kept_on_each_result_and_rejects_inconsistent_inpu
     );
 }
 
+// Intent: a bug report showed React Native's LogBox bar over an error view a forced failure opened. The report says in
+// words that QaReN kept the bar off, how many messages it held back, and when it could not.
+#[test]
+fn a_log_box_reading_is_kept_in_the_ledger_and_named_in_the_report() {
+    use qaren::report::{self, ReportInput};
+    let off = "; React Native's LogBox bar was kept off the screen";
+    let hidden = |logs: u32, rejections: u32| {
+        serde_json::json!({"bar": "hidden", "hiddenLogs": logs, "unhandledRejections": rejections})
+    };
+    for (cleanup, log_box, words) in [
+        ("cleared", hidden(0, 0), off.to_string()),
+        (
+            "cleared",
+            hidden(1, 0),
+            format!("{off}, with 1 development log message behind it"),
+        ),
+        (
+            "cleared",
+            hidden(2, 1),
+            format!("{off}, with 2 development log messages behind it, 1 of them an unhandled promise rejection"),
+        ),
+        (
+            "cleared",
+            hidden(2, 2),
+            format!("{off}, with 2 development log messages behind it, 2 of them unhandled promise rejections"),
+        ),
+        (
+            "reloaded",
+            hidden(1, 0),
+            format!("{off}, with 1 development log message behind it, until the app's JavaScript restarted"),
+        ),
+        (
+            "cleared",
+            serde_json::json!({"bar": "unavailable"}),
+            "; React Native's LogBox bar could not be turned off and may cover part of a screen".into(),
+        ),
+    ] {
+        let mut result = block_ledger("walk", "discovered");
+        result["requestFaults"] = request_fault_wire();
+        result["requestFaults"]["cleanup"] = cleanup.into();
+        result["requestFaults"]["logBox"] = log_box.clone();
+        let outcome = run_result(&result, 0);
+        assert!(outcome.failure.is_none(), "{log_box}: {:?}", outcome.failure);
+        assert_eq!(
+            serde_json::to_value(&outcome.ledger).unwrap()["requestFaults"]["logBox"],
+            log_box
+        );
+        let line = report::summarize(&outcome.ledger)
+            .request_faults
+            .unwrap()
+            .summary_line();
+        assert!(line.ends_with(&words), "{line}");
+        let report = report::render(&ReportInput {
+            installed_app: None,
+            run_id: RUN,
+            platform: "ios",
+            app_id: "com.example",
+            device: "test-device",
+            ledger: &outcome.ledger,
+            video: None,
+        });
+        assert!(report.contains(&words), "{report}");
+    }
+    for bad in [
+        serde_json::json!({"bar": "shown"}),
+        serde_json::json!({"bar": "hidden", "hiddenLogs": 1}),
+        serde_json::json!({"bar": "hidden", "hiddenLogs": 1, "unhandledRejections": 2}),
+        serde_json::json!({"bar": "hidden", "hiddenLogs": 1, "unhandledRejections": 0, "text": "private-wire-field"}),
+        serde_json::json!({"bar": "unavailable", "text": "private-wire-field"}),
+    ] {
+        let mut result = block_ledger("walk", "discovered");
+        result["requestFaults"] = request_fault_wire();
+        result["requestFaults"]["logBox"] = bad.clone();
+        let failure = run_result(&result, 0).failure.expect("an unknown reading");
+        assert_eq!(failure.code, FailureCode::CoreResultMissing, "{bad}");
+        assert!(!failure.detail.contains("private-wire-field"));
+    }
+}
+
 #[test]
 fn a_rule_whose_count_the_app_lost_is_kept_without_a_count_and_never_reads_as_unmatched() {
     let mut wire = request_fault_wire();

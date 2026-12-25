@@ -450,6 +450,27 @@ pub struct RequestFaultSummary {
     // rule's URL text matched nothing: a matching request may have gone out unshaped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lease_expired: bool,
+    // Absent when the run never touched the bar, as in an app that keeps it off itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_box: Option<LogBoxBar>,
+}
+
+// What became of React Native's LogBox bar while the rules were set: numbers, never message text. The empty
+// braces keep serde refusing unknown fields, which it ignores on a unit variant of a tagged enum.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(
+    tag = "bar",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum LogBoxBar {
+    // unhandled_rejections is the part of hidden_logs that are unhandled promise rejections.
+    Hidden {
+        hidden_logs: u32,
+        unhandled_rejections: u32,
+    },
+    Unavailable {},
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -611,6 +632,7 @@ impl RequestFaultSummary {
             cleanup: RequestFaultCleanup::Lapsed,
             rearmed: None,
             lease_expired: false,
+            log_box: None,
         })
     }
 }
@@ -638,7 +660,41 @@ impl RequestFaultSummary {
         } else {
             ""
         };
-        format!("{}; {cleanup}{rearmed}{expired}", rules.join("; "))
+        format!(
+            "{}; {cleanup}{rearmed}{expired}{}",
+            rules.join("; "),
+            self.log_box_words()
+        )
+    }
+
+    fn log_box_words(&self) -> String {
+        let (logs, rejections) = match self.log_box {
+            None => return String::new(),
+            Some(LogBoxBar::Unavailable {}) => {
+                return "; React Native's LogBox bar could not be turned off and may cover part of a screen"
+                    .to_string()
+            }
+            Some(LogBoxBar::Hidden {
+                hidden_logs,
+                unhandled_rejections,
+            }) => (hidden_logs, unhandled_rejections),
+        };
+        let behind = match logs {
+            0 => String::new(),
+            1 => ", with 1 development log message behind it".to_string(),
+            _ => format!(", with {logs} development log messages behind it"),
+        };
+        let unhandled = match rejections {
+            0 => String::new(),
+            1 => ", 1 of them an unhandled promise rejection".to_string(),
+            _ => format!(", {rejections} of them unhandled promise rejections"),
+        };
+        let until = if self.cleanup == RequestFaultCleanup::Reloaded {
+            ", until the app's JavaScript restarted"
+        } else {
+            ""
+        };
+        format!("; React Native's LogBox bar was kept off the screen{behind}{unhandled}{until}")
     }
 
     pub fn unmatched_lines(&self) -> Vec<u64> {
@@ -689,7 +745,11 @@ pub(crate) fn parse_request_faults(value: &Value) -> Option<RequestFaultSummary>
     let summary = RequestFaultSummary::deserialize(value).ok()?;
     (!summary.rules.is_empty()
         && summary.rules.len() <= MAX_ROWS
-        && summary.rules.iter().all(RequestFaultRule::valid))
+        && summary.rules.iter().all(RequestFaultRule::valid)
+        && !matches!(
+            summary.log_box,
+            Some(LogBoxBar::Hidden { hidden_logs, unhandled_rejections }) if unhandled_rejections > hidden_logs
+        ))
     .then_some(summary)
 }
 

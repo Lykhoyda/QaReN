@@ -214,6 +214,15 @@ export interface RequestFaultRuleSummary {
 // had restarted and held no rules at the end.
 export type RequestFaultCleanup = 'cleared' | 'lapsed' | 'reloaded';
 
+// hidden: React Native's LogBox bar was kept off the screen while the rules were set. hiddenLogs counts every
+// message behind it, unhandledRejections the part of them that are unhandled promise rejections. unavailable: the
+// bar could not be turned off in at least one of the app's runtimes. Never message text.
+export type LogBoxBar =
+  | { bar: 'hidden'; hiddenLogs: number; unhandledRejections: number }
+  | { bar: 'unavailable' };
+
+const MAX_HIDDEN_LOGS = 9_999;
+
 export interface RequestFaultSummary {
   rules: RequestFaultRuleSummary[];
   cleanup: RequestFaultCleanup;
@@ -222,6 +231,8 @@ export interface RequestFaultSummary {
   // The app found its lease had run out with a rule unspent or a late failure held, so a total of 0 does not
   // show that the rule's URL text matched nothing: a matching request may have gone out unshaped.
   leaseExpired?: true;
+  // Absent when the run never touched the bar, as in an app that keeps it off itself.
+  logBox?: LogBoxBar;
 }
 
 function isLate(fault: RequestFault): fault is RequestFault & { action: { afterMs: number } } {
@@ -309,6 +320,23 @@ const UNAVAILABLE = {
 } as const;
 type UnavailableReason = keyof typeof UNAVAILABLE;
 type AppUnavailable = { key: string; reason: UnavailableReason };
+
+type BarReading = { state: 'hidden'; logs: number; rejections: number } | { state: 'unavailable' };
+
+function barReading(value: unknown): BarReading | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { state, logs, rejections } = value as Record<string, unknown>;
+  if (state === 'unavailable') return { state };
+  return state === 'hidden' &&
+    typeof logs === 'number' &&
+    typeof rejections === 'number' &&
+    Number.isSafeInteger(logs) &&
+    Number.isSafeInteger(rejections) &&
+    rejections >= 0 &&
+    rejections <= logs
+    ? { state, logs, rejections }
+    : undefined;
+}
 
 type AppReply =
   | {
@@ -449,6 +477,10 @@ export class RequestFaultSession {
   private stopRenew?: () => void;
   private rearmed = 0;
   private settled?: Promise<RequestFaultSummary | undefined>;
+  // The current runtime's last reading; its counts only grow, so a new one replaces it.
+  private bar?: BarReading;
+  // The last reading of each runtime a restart ended.
+  private readonly endedBars: BarReading[] = [];
   // Set before the first install is sent: an install may wrap the app's requests even when its arm then refuses.
   private installSent = false;
   // Set while the app may lack an unspent rule because it did not acknowledge setting it again.
@@ -595,6 +627,26 @@ export class RequestFaultSession {
       cleanup,
       ...(this.rearmed > 0 ? { rearmed: this.rearmed } : {}),
       ...(this.expired ? { leaseExpired: true as const } : {}),
+      ...this.logBox(),
+    };
+  }
+
+  private logBox(): { logBox?: LogBoxBar } {
+    const readings = [...this.endedBars, ...(this.bar ? [this.bar] : [])];
+    if (readings.length === 0) return {};
+    let hiddenLogs = 0;
+    let unhandledRejections = 0;
+    for (const reading of readings) {
+      if (reading.state === 'unavailable') return { logBox: { bar: 'unavailable' } };
+      hiddenLogs += reading.logs;
+      unhandledRejections += reading.rejections;
+    }
+    return {
+      logBox: {
+        bar: 'hidden',
+        hiddenLogs: Math.min(hiddenLogs, MAX_HIDDEN_LOGS),
+        unhandledRejections: Math.min(unhandledRejections, MAX_HIDDEN_LOGS),
+      },
     };
   }
 
@@ -636,7 +688,11 @@ export class RequestFaultSession {
       throw new RequestFaultUnavailable("the app's JavaScript did not accept the request hook");
     // A fresh runtime holds none of the session's rules, whatever this install goes on to refuse, so the
     // loss is recorded first. The line being walked again counts too: its earlier total went with the app.
-    if (caps.fresh === true) this.lose(this.unspent(), 'restarted');
+    if (caps.fresh === true) {
+      if (this.bar) this.endedBars.push(this.bar);
+      this.bar = undefined;
+      this.lose(this.unspent(), 'restarted');
+    }
     this.check();
     if (!caps.fetch && !caps.xhr)
       throw new RequestFaultUnavailable('the app has neither fetch nor XMLHttpRequest to shape');
@@ -855,6 +911,8 @@ export class RequestFaultSession {
     )
       return { state: 'unreachable', reason: 'the app gave an answer QaReN cannot trust' };
     this.held = waiting;
+    // A reading QaReN cannot trust is dropped: it says nothing about the rules, so the rest of the answer stands.
+    this.bar = barReading((value as { bar?: unknown }).bar) ?? this.bar;
     return {
       state: 'ok',
       counts: Array.isArray(value.counts) ? (value.counts as AppCount[]) : [],
