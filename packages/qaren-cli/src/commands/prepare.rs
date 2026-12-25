@@ -62,6 +62,15 @@ fn qaren_metro_port(scenario: &Scenario) -> u16 {
         .port
 }
 
+// What Metro's drain had counted when the CLI launched the app: bundle requests, (completed, failed) outcomes and, on
+// iOS, the apps whose bundle had run. No registration count means unknown.
+#[derive(Clone, Copy)]
+pub(crate) struct LaunchCounts {
+    pub(crate) requests: u64,
+    pub(crate) outcomes: (u64, u64),
+    pub(crate) registered: Option<u64>,
+}
+
 pub(crate) struct Ctx<'a> {
     pub(crate) runner: &'a mut dyn Runner,
     pub(crate) runs_root: PathBuf,
@@ -77,8 +86,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) timings: Vec<(String, u64)>,
     pub(crate) notes: Vec<(String, String)>,
     pub(crate) verb: &'static str,
-    // Metro's drained bundle-request count and (completed, failed) outcomes when the CLI launched the app.
-    pub(crate) bundle_requests_at_launch: Option<(u64, (u64, u64))>,
+    pub(crate) bundle_requests_at_launch: Option<LaunchCounts>,
+    // Epoch ms at which this run launched the app, or would have if it did not keep the running one.
+    pub(crate) app_launched_ms: Option<u64>,
     // The dev-client deep link of this run's own Android launch; the core's one restart sends it again.
     pub(crate) android_launch_url: Option<String>,
     // The dev client manifest warm-up that cleared the launch.
@@ -736,6 +746,7 @@ fn prepare_validated(
         notes: Vec::new(),
         verb: "prepare",
         bundle_requests_at_launch: None,
+        app_launched_ms: None,
         android_launch_url: None,
         manifest_warm: None,
         lane_owned: scenario.platform == Platform::Ios,
@@ -4414,23 +4425,33 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         },
         downs: 0,
     };
+    ctx.app_launched_ms = Some(watch.launched_epoch_ms);
     enter_substage(ctx, Some("app_launch"));
     if continuing {
         // The kept app loaded its bundle in the earlier run, so no request is expected since this launch.
         ctx.bundle_requests_at_launch = None;
     } else if matches!(ctx.record.scenario.platform, Platform::Ios) {
-        ctx.bundle_requests_at_launch = ctx.record.resources.metro.as_ref().map(|metro| {
-            (
-                crate::exec::log::read_bundle_requests(&metro.log).unwrap_or(0),
-                crate::exec::log::read_bundle_outcomes(&metro.log).unwrap_or((0, 0)),
-            )
-        });
+        ctx.bundle_requests_at_launch =
+            ctx.record
+                .resources
+                .metro
+                .as_ref()
+                .map(|metro| LaunchCounts {
+                    requests: crate::exec::log::read_bundle_requests(&metro.log).unwrap_or(0),
+                    outcomes: crate::exec::log::read_bundle_outcomes(&metro.log).unwrap_or((0, 0)),
+                    registered: crate::exec::log::read_bundle_registrations(&metro.log),
+                });
     } else {
         ctx.bundle_requests_at_launch = ctx.record.resources.metro.as_ref().and_then(|metro| {
             android_launch_counts(
                 crate::exec::log::read_bundle_requests(&metro.log),
                 crate::exec::log::read_bundle_outcomes(&metro.log),
             )
+            .map(|(requests, outcomes)| LaunchCounts {
+                requests,
+                outcomes,
+                registered: None,
+            })
         });
         if ctx.bundle_requests_at_launch.is_none() {
             ctx.notes
@@ -7072,6 +7093,7 @@ fn with_build_window<T>(
         notes: std::mem::take(&mut ctx.notes),
         verb: ctx.verb,
         bundle_requests_at_launch: ctx.bundle_requests_at_launch,
+        app_launched_ms: ctx.app_launched_ms,
         android_launch_url: ctx.android_launch_url.take(),
         manifest_warm: ctx.manifest_warm.take(),
         lane_owned: ctx.lane_owned,
@@ -7090,6 +7112,7 @@ fn with_build_window<T>(
     ctx.timings = scoped.timings;
     ctx.notes = scoped.notes;
     ctx.bundle_requests_at_launch = scoped.bundle_requests_at_launch;
+    ctx.app_launched_ms = scoped.app_launched_ms;
     ctx.android_launch_url = scoped.android_launch_url;
     ctx.manifest_warm = scoped.manifest_warm;
     ctx.lane_owned = scoped.lane_owned;
@@ -7918,23 +7941,9 @@ fn app_exited_failure(ctx: &mut Ctx, watch: &AppWatch, since_ms: u64) -> Failure
                 + Duration::from_millis(watch.launched_epoch_ms.saturating_sub(5_000));
             let facts = reports
                 .as_deref()
-                .and_then(|dir| ios::recent_crash_facts(dir, &app_id, &sim.udid, since));
+                .and_then(|dir| ios::recent_crash_facts(dir, &app_id, &sim.udid, since..));
             match &facts {
-                Some(facts) => {
-                    let parts = [
-                        facts.exception.as_ref().map(|e| format!("exception {e}")),
-                        facts
-                            .termination
-                            .as_ref()
-                            .map(|t| format!("termination {t}")),
-                        facts
-                            .missing_library
-                            .as_ref()
-                            .map(|l| format!("missing library {l}")),
-                    ];
-                    let parts: Vec<_> = parts.into_iter().flatten().collect();
-                    detail.push_str(&format!("; crash report: {}", parts.join(", ")));
-                }
+                Some(facts) => detail.push_str(&format!("; crash report: {}", facts.words())),
                 None => detail.push_str("; no crash report for this simulator was found"),
             }
             match facts
@@ -9085,6 +9094,7 @@ mod launch_tests {
                 notes: Vec::new(),
                 verb: "prepare",
                 bundle_requests_at_launch: None,
+                app_launched_ms: None,
                 android_launch_url: None,
                 manifest_warm: None,
                 lane_owned: false,

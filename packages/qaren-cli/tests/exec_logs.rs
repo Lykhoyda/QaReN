@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -174,6 +174,10 @@ fn a_log_without_a_private_key_keeps_every_line() {
 }
 
 fn drained_bundle_requests(lines: &[&str], counted: bool) -> (Option<String>, String) {
+    drained(lines, counted, qaren::exec::log::bundle_requests_path)
+}
+
+fn drained(lines: &[&str], counted: bool, counts: fn(&Path) -> PathBuf) -> (Option<String>, String) {
     let dir = common::temp_repo();
     let log = dir.join("metro.log");
     let script: String = lines
@@ -194,7 +198,7 @@ fn drained_bundle_requests(lines: &[&str], counted: bool) -> (Option<String>, St
     });
     std::thread::sleep(Duration::from_millis(100));
     runner.flush_logs().unwrap();
-    let count = std::fs::read_to_string(qaren::exec::log::bundle_requests_path(&log)).ok();
+    let count = std::fs::read_to_string(counts(&log)).ok();
     let stored = std::fs::read_to_string(&log).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     (count, stored)
@@ -333,6 +337,34 @@ fn the_bundle_request_count_exists_only_once_metro_logs_a_request() {
         count, None,
         "only a command that enabled the request log is counted"
     );
+}
+
+// The core holds the debugger until the app's bundle has run. Metro 0.84.5 printed these lines in the
+// baseline runs; only the first says so.
+const REGISTERED: &str = "2026-12-25T03:36:47.528Z Metro:HMR Registering entry point: http://127.0.0.1:8863/index.bundle?platform=ios&dev=true";
+const REWRITTEN: &str = "2026-12-25T03:36:47.529Z Metro:HMR Rewritten as: http://127.0.0.1:8863/index.bundle?platform=ios&dev=true";
+const HEARTBEAT: &str = "2026-12-25T03:37:07.541Z Metro:HMR Heartbeat received";
+
+#[test]
+fn the_metro_drain_counts_apps_whose_bundle_has_run_even_when_its_log_is_withheld() {
+    let drained = |lines: &[&str]| drained(lines, true, qaren::exec::log::bundle_registrations_path);
+    let lines = [PROBE, BUNDLE, REGISTERED, REWRITTEN, HEARTBEAT];
+    assert_eq!(drained(&lines).0.as_deref(), Some("1\n"));
+    let (count, stored) = drained(&[REGISTERED, "quoting a private key", REWRITTEN, REGISTERED]);
+    assert_eq!(count.as_deref(), Some("2\n"));
+    assert_eq!(stored, format!("{PRIVATE_KEY_WITHHELD}\n"));
+    assert_eq!(
+        drained_bundle_requests(&lines, true).0.as_deref(),
+        Some("1\n"),
+        "a registration is not a bundle request"
+    );
+}
+
+#[test]
+fn an_app_that_has_not_registered_yet_reads_as_zero_and_a_missing_count_as_unknown() {
+    let path = qaren::exec::log::bundle_registrations_path;
+    assert_eq!(drained(&["starting"], true, path).0.as_deref(), Some("0\n"));
+    assert_eq!(drained(&[REGISTERED], false, path).0, None);
 }
 
 #[test]

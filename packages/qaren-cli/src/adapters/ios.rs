@@ -1800,12 +1800,27 @@ fn missing_library_name(reason: &str) -> Option<(String, bool)> {
     crash_token(name).map(|name| (name, embedded))
 }
 
-// Report delivery can lag the crash; only captureTime establishes when it happened.
+impl CrashFacts {
+    // Tokens only: the report's own text is never quoted.
+    pub fn words(&self) -> String {
+        [
+            ("exception", &self.exception),
+            ("termination", &self.termination),
+            ("missing library", &self.missing_library),
+        ]
+        .into_iter()
+        .filter_map(|(name, token)| token.as_ref().map(|token| format!("{name} {token}")))
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+}
+
+// The newest crash inside the window. Report delivery can lag the crash; only captureTime establishes when it happened.
 pub fn recent_crash_facts(
     reports_dir: &Path,
     app_id: &str,
     udid: &str,
-    since: std::time::SystemTime,
+    window: impl std::ops::RangeBounds<std::time::SystemTime>,
 ) -> Option<CrashFacts> {
     let mut newest: Option<(std::time::SystemTime, CrashFacts)> = None;
     for entry in std::fs::read_dir(reports_dir).ok()?.flatten() {
@@ -1831,7 +1846,7 @@ pub fn recent_crash_facts(
         else {
             continue;
         };
-        if occurred_at >= since && newest.as_ref().is_none_or(|(at, _)| occurred_at > *at) {
+        if window.contains(&occurred_at) && newest.as_ref().is_none_or(|(at, _)| occurred_at > *at) {
             newest = Some((occurred_at, facts));
         }
     }

@@ -30,6 +30,7 @@ pub(crate) const INNER: &[&str] = &[
     "no_dev_target_unknown",
     "dev_runtime_unproven",
     "react_readiness_timeout",
+    "app_process_ended",
     "untyped",
     "none",
 ];
@@ -130,6 +131,11 @@ impl AdmissionFacts {
             && self.relaunch_blocked.is_none()
     }
 
+    // iOS: the core saw the app's process end while it attached.
+    pub fn app_ended(&self) -> bool {
+        self.inner == "app_process_ended"
+    }
+
     pub fn all_false(&self) -> bool {
         self.inner == "non_dev_bundle"
             && self.targets_total.is_some_and(|n| n > 0)
@@ -203,6 +209,20 @@ impl AdmissionCause {
             "react_readiness_timeout" => Some(Self::ReactReadinessTimeout),
             _ => None,
         }
+    }
+
+    // `restarted`: the app had already been started again once. `relaunches` cannot say so, because it also counts the
+    // relaunches of a living app.
+    pub fn from_app_end(facts: &AdmissionFacts, restarted: bool) -> Option<Self> {
+        facts.app_ended().then_some(if restarted {
+            Self::AppProcessDeadAfterRestart
+        } else if facts.relaunch_blocked.is_some() {
+            Self::AppRestartBlockedByDriver
+        } else if facts.relaunch_failed {
+            Self::AppRestartFailed
+        } else {
+            Self::AppProcessDead
+        })
     }
 
     // Android refusals carry the app's process and Metro's counts, so every end state gets a cause.
@@ -280,6 +300,17 @@ impl AdmissionCause {
     }
 }
 
+// The same causes on an iOS simulator, where QaReN has no adb and watched the process end.
+fn app_end_instruction(cause: AdmissionCause) -> Option<&'static str> {
+    match cause {
+        AdmissionCause::AppProcessDead => Some("The app's process ended while QaReN was attaching, and QaReN did not start the app again. Read the app's crash report in `~/Library/Logs/DiagnosticReports`, then re-run once."),
+        AdmissionCause::AppProcessDeadAfterRestart => Some("The app's process ended while QaReN was attaching, the app was started again once, and its process ended again. Read the app's crash reports in `~/Library/Logs/DiagnosticReports` and fix the crash before the next run."),
+        AdmissionCause::AppRestartBlockedByDriver => Some("The app's process ended while QaReN was attaching, and QaReN did not start the app again because another automation driver uses this simulator. Re-run once after that driver finishes."),
+        AdmissionCause::AppRestartFailed => Some("The app's process ended while QaReN was attaching, and QaReN's one restart of the app did not complete, so the app may be stopped. Check that the simulator is booted and that the app opens on it, then re-run once."),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdmissionRecovery {
     pub cause: AdmissionCause,
@@ -303,6 +334,11 @@ impl AdmissionRecovery {
         let non_dev = cause == AdmissionCause::NonDevBundle;
         let cancelled = cause == AdmissionCause::RunCancelled;
         let (action, _, instruction) = cause.action();
+        let instruction = admission
+            .as_ref()
+            .filter(|facts| facts.app_ended())
+            .and_then(|_| app_end_instruction(cause))
+            .unwrap_or(instruction);
         let first = if non_dev {
             "An unchanged retry cannot repair bundle mode; correct the build variant before starting a changed run; a build requires separate authorization."
         } else if cause == AdmissionCause::MetroExited {

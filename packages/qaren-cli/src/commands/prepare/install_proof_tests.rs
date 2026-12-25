@@ -211,6 +211,7 @@ impl Fixture {
             ios_generated_native: false,
             record: self.record.clone(),
             started_ms: 0,
+            app_launched_ms: None,
             timings: Vec::new(),
             notes: Vec::new(),
             verb,

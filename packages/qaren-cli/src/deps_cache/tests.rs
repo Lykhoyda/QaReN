@@ -53,6 +53,7 @@ impl Fixture {
             ios_generated_native: false,
             record,
             started_ms: 0,
+            app_launched_ms: None,
             timings: vec![],
             notes: vec![],
             verb: "pr",

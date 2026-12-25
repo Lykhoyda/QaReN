@@ -256,8 +256,19 @@ test('the target may carry the value-free Metro bundle-request signal', () => {
     failedAtLaunch: 0,
   };
   assert.deepEqual(parseRequest(line(outcomes)).target.metroBundleRequests, outcomes);
+  // The CLI's count of apps whose bundle has run.
+  const registered = {
+    ...outcomes,
+    registeredPath: '/tmp/qaren/runs/check-1/logs/metro.bundle-registrations',
+    registeredAtLaunch: 1,
+  };
+  assert.deepEqual(parseRequest(line(registered)).target.metroBundleRequests, registered);
   for (const bad of [
     null,
+    { ...registered, registeredPath: 'relative' },
+    { ...registered, registeredAtLaunch: -1 },
+    { ...registered, registeredAtLaunch: undefined },
+    { ...registered, registeredPath: undefined },
     { path: 'relative', atLaunch: 0 },
     { path: signal.path, atLaunch: -1 },
     { path: signal.path, atLaunch: 1.5 },

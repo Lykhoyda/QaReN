@@ -366,6 +366,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
     let dir = common::temp_repo();
     let ledger = qaren::core::Ledger {
         admission: None,
+        attach_restart: None,
         press_evidence: None,
         refused_plan_line: None,
         refused_line_sent: false,

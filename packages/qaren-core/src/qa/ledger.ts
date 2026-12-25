@@ -1,3 +1,4 @@
+import type { AttachRestart } from './admission-facts.js';
 import type { AppAlertFacts } from './app-alert.js';
 import type {
   CandidateExclusion,
@@ -248,6 +249,8 @@ export interface Ledger {
     video?: MediaLatch & { line: number };
   };
   admittedAtMs?: number;
+  // iOS: the app's process ended once while the session attached, and the app was started again.
+  attachRestart?: AttachRestart;
   publishFromMs?: number;
   publicationInterrupted?: boolean;
   continuityEvents?: ContinuityEvent[];

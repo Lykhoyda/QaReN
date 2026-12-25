@@ -2006,8 +2006,8 @@ the app's inspector does not reach the new Metro, admission refuses with its
 usual code and does not relaunch the app. A kept app that exits or runs as a
 different process before the walk starts, whether at the foreground, while
 QaReN waits for it to be ready or at the first screen, refuses with
-`CONTINUATION_UNPROVEN` (`app_process_changed`) and records the continuation as
-lost. A process
+`CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running` when nothing
+runs the app any more) and records the continuation as lost. A process
 change later in the walk ends the continuation as lost at the first line where
 the app left the kept process, whatever the verdict. The walk refuses with
 `APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
@@ -6793,7 +6793,9 @@ After teardown, an iOS check with a recorded runner driver scans
 `~/Library/Logs/DiagnosticReports` once immediately. A pass or a failure marked as
 a plan step's failure does not wait; other outcomes poll for up to 60 seconds,
 stopping early on a match or cancellation. A core execution failure or a surviving
-core process group always keeps that polling window. It looks for a SpringBoard
+core process group always keeps that polling window. The wait for the crash report
+of an [app that ended while attaching](#ios-app-ends-while-attaching) counts
+toward it. It looks for a SpringBoard
 `.ips` report whose body `captureTime` is at or after core spawn and whose device
 path or coalition matches the selected simulator. File modification time and the
 header's report-delivery timestamp do not establish crash time; a missing or
@@ -8445,7 +8447,9 @@ launch, or a bundle request inside that window, extends the wait once by the
 same window. Otherwise iOS relaunches the app once, through the same manifest
 warm-up as patient recovery and under its relaunch cap, clipped to the attach
 deadline and the walk budget; an empty list after that relaunch still qualifies
-for patient recovery. A second full idle window after the relaunch, or the
+for patient recovery. While the [iOS bundle hold](#ios-bundle-hold) applies, that
+relaunch also gets a new attach budget, because its bundle has to load again.
+A second full idle window after the relaunch, or the
 attach deadline while still idle, refuses `CORE_REFUSED` with inner
 `CDP_NOT_CONNECTED/dev_runtime_unproven` and `inspect_development_target`.
 Without a possible relaunch (Android, an already-opened session, the shared
@@ -8511,7 +8515,78 @@ unanswered check, check unavailable (holding, unanswered and unavailable carry
 their run time), target listed, debugger connect, the driver check allowing the
 opening (a decision, not proof of a readable driver table), proof start and
 admission return; the post-admission overlay phase is budgeted separately. iOS
-has no gate.
+waits for the app's bundle instead, as described next.
+
+<a id="ios-bundle-hold"></a>
+
+On an iOS simulator, QaReN does not connect the debugger while the app's bundle
+loads. Opening or closing a debugger session while vulnerable code runs can
+crash the app: Hermes before 250829098.0.17 frees memory that the running code
+still uses. Once Metro lists the app's page, QaReN therefore holds the
+connection until the app has registered on Metro, which it does after its bundle
+has run. The [hold implementation](../qaren-core/src/qa/ios-bundle-hold.ts) owns
+the rules:
+
+| The hold | When |
+| --- | --- |
+| ends, `loaded` | an app has registered on this Metro since the launch or the latest restart |
+| ends, `build failed` | Metro reported a failed build and no completed one since the launch or the latest restart |
+| ends, `signal missing` | 30 s after the last progress (page listed, bundle requested or build completed), or when Metro's count can no longer be read; while a build runs, only at the attach budget |
+| does not apply | a kept app (`--continue-from`), an installed app, a Metro that QaReN did not start, a missing or unreadable count, React Native before 0.83.0, a Metro before 0.83.2 anywhere in the app's own, Expo's or React Native's dependencies, or versions that cannot be read |
+
+After any end QaReN connects as it does without the hold. The attach budget starts
+after the hold, the walk budget bounds it, and `core.log` records value-free
+`ios start:` lines for its start, its end with the outcome, and each debugger
+connection.
+
+The hold narrows the risk; it does not repair the engine. After it, QaReN can
+still open a session while the app runs vulnerable code, and an affected engine
+can still crash. Metro's count covers the whole port, so another app on that
+Metro can end the hold early. A reload during the attach keeps the old
+registration, so its second load is not held. A bundle that throws while it loads
+never registers, so such a run connects up to 30 s later.
+
+<a id="ios-app-ends-while-attaching"></a>
+
+QaReN also watches the app's process on an iOS simulator from the start of the
+attach until admission. It checks the process twice a second and confirms a
+missing one with a second read. No process, or a different process ID, means the
+app ended; a failed read concludes nothing. When the app ends, the current wait stops
+and admission starts the app again once, without waiting for the next readiness
+window. It uses the relaunch described [below](#ios-attach-relaunch): it checks for a foreign
+driver before and after the manifest wait, needs 30 s of walk time, and gives the
+new start a full attach budget. It sends no launch command when a
+process of the app is running again by then. The session open starts an ended app
+by itself; that counts as the one restart, and QaReN connects again before it
+proves the bundle. A second end, an end after the open, a kept app, too little
+walk time or no relaunch left refuses at once; a kept app refuses as
+[continuing an earlier check](#continue-a-check-on-the-kept-app) describes. The
+[watch](../qaren-core/src/qa/ios-app-watch.ts) and the
+[admission loop](../qaren-core/src/qa/admission.ts) own these rules. A Metro that
+QaReN did not start is watched too, but not held. A physical iPhone is neither
+watched nor held.
+
+After a restart, the receipt carries the note `app_restarted_at_attach` with the
+time of the end, what started the app again (QaReN, the session open or something
+else) and what the app's crash report says, and the report and the pull request
+comment say "The app's process ended once while QaReN was attaching, and the app
+was started again." That sentence is left out when the app ended a second time,
+because the refusal then names both ends. A refusal for an ended app has the inner
+class `app_process_ended`, liveness `dead`, and one of these causes:
+
+| End state | Cause | `next_action` |
+| --- | --- | --- |
+| the app ended again after the one restart | `app_process_dead_after_restart` | `inspect_app_crash` |
+| another automation driver blocked the restart | `app_restart_blocked_by_driver` | `wait_for_other_driver` |
+| QaReN's restart did not complete | `app_restart_failed` | `check_device_connection` |
+| QaReN did not start the app again | `app_process_dead` | `inspect_app_crash` |
+
+Such a refusal reads the app's crash report after teardown. It waits up to 15 s for
+the report, stops at the first match or on cancellation, and takes only a crash of
+this app on this simulator from the end it reports. A run that recovered reads
+once and does not wait. The refusal and the note carry only the
+crash time and fixed tokens, never the report; without one they say "no crash
+report had arrived yet" and name the folder.
 
 On Android, when QaReN installs and launches the app itself and at least 15 s of
 the manifest warm-up are left, it runs Metro's request probe with a 5 s limit
@@ -8637,23 +8712,29 @@ device, admission refuses `CDP_NOT_CONNECTED` without relaunch or
 another attachment attempt. Exhausted readiness also refuses `CDP_NOT_CONNECTED`;
 malformed target-list responses and deterministic attachment rejections refuse
 immediately. Host load is diagnostic and does not decide whether the app is ready.
+
+<a id="ios-attach-relaunch"></a>
+
 After a target-readiness wait that saw no target on the selected device, or
 persistent runtime-probe or WebSocket-handshake timeouts lasting a full readiness
 window from the first such timeout (never before the original readiness window
 ends), an iOS dev
 client can normally be relaunched once if the remaining deadline still covers a full
 readiness wait. Individual target-list timeouts and inspector page closures do
-not trigger relaunch. Before a relaunch for a missing target, admission uses the
+not trigger relaunch. An app whose process ended does not wait for that window; see
+[the app's process ends while attaching](#ios-app-ends-while-attaching).
+Before a relaunch for a missing target, admission uses the
 [iOS app-job liveness rule](#check-a-plan). A live app skips that no-target
 relaunch and keeps waiting within the same deadline, unless Metro has seen no
 bundle request since the CLI launched the app: then it permits the one relaunch.
 This uses process and request evidence, without inspecting a launcher layout.
 The skipped decision is rechecked once per readiness window, so an app that later
 exits or an unknown request signal that becomes readable can still recover.
-The CLI enables Metro's `Metro:Server`
-request debug log and probes it once before launch; its Metro log drain counts
+The CLI enables Metro's `Metro:Server` and `Metro:HMR`
+debug logs and probes the request log once before launch; its Metro log drain counts
 bundle requests on receipt, before any dependency-graph wait, value-free and
-also when that log is withheld. Without a logged request (a failed request probe, a
+also when that log is withheld. In the same way it counts the apps that registered
+after running their bundle, for the [iOS bundle hold](#ios-bundle-hold). Without a logged request (a failed request probe, a
 Metro without that log, or Metro owned by an `expo run:*` build) the signal
 stays unknown and a live app keeps the skip. The count covers the whole
 Metro server, so another simulator's bundle request also keeps the skip.

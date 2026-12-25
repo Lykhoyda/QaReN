@@ -117,6 +117,7 @@ export const ADMISSION_INNER_CLASSES = [
   'cdp_handshake_timeout',
   'cdp_target_closed',
   'cdp_request_timeout',
+  'app_process_ended',
   'untyped',
   'none',
 ] as const;

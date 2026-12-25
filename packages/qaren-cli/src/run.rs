@@ -1232,6 +1232,7 @@ fn run_inner(
         .collect(),
         verb: verb(req),
         bundle_requests_at_launch: None,
+        app_launched_ms: None,
         android_launch_url: None,
         manifest_warm: None,
         lane_owned: req.platform == Platform::Ios
@@ -1861,15 +1862,21 @@ fn run_inner(
                 metro_bundle_requests: ctx
                     .bundle_requests_at_launch
                     .zip(ctx.record.resources.metro.as_ref())
-                    .map(
-                        |((at_launch, (completed, failed)), metro)| core::MetroBundleRequests {
-                            path: crate::exec::log::bundle_requests_path(&metro.log),
-                            at_launch,
-                            outcomes_path: crate::exec::log::bundle_outcomes_path(&metro.log),
-                            completed_at_launch: completed,
-                            failed_at_launch: failed,
-                        },
-                    ),
+                    .map(|(at_launch, metro)| core::MetroBundleRequests {
+                        path: crate::exec::log::bundle_requests_path(&metro.log),
+                        at_launch: at_launch.requests,
+                        outcomes_path: crate::exec::log::bundle_outcomes_path(&metro.log),
+                        completed_at_launch: at_launch.outcomes.0,
+                        failed_at_launch: at_launch.outcomes.1,
+                        registered: at_launch.registered.map(|registered_at_launch| {
+                            core::BundleRegistrations {
+                                registered_path: crate::exec::log::bundle_registrations_path(
+                                    &metro.log,
+                                ),
+                                registered_at_launch,
+                            }
+                        }),
+                    }),
                 manifest_warm: ctx.manifest_warm.clone(),
                 warm_lane: ctx.record.resources.lane.is_some(),
                 android_launch_url: ctx.android_launch_url.clone(),
@@ -2378,13 +2385,15 @@ fn run_inner(
                 answered_requests,
             });
         }
-        let runner_simulator = ctx
+        let simulator = ctx
             .record
             .resources
             .ios_simulator
             .as_ref()
-            .filter(|_| !ctx.record.resources.runner_drivers.is_empty())
             .map(|sim| sim.udid.clone());
+        let runner_simulator = simulator
+            .clone()
+            .filter(|_| !ctx.record.resources.runner_drivers.is_empty());
         // A phone is the owner's: QaReN's runner never stays on it for inspection.
         let hold = physical.is_none() && hold_after_walk(&mut ctx, req, &plan, &outcome);
         let (mut cleanup, mut all_clean, mut ownership_proven) = teardown(
@@ -2397,9 +2406,32 @@ fn run_inner(
             matches!(outcome.verdict, Verdict::Pass),
         );
         cleanup.splice(..0, early_cleanup);
-        let t = ctx.mark("teardown", t);
+        let mut t = ctx.mark("teardown", t);
+        let mut app_crash = None;
+        let mut waited_ms = 0;
+        let launched_ms = ctx.app_launched_ms.unwrap_or(ctx.started_ms);
+        if let Some((udid, window)) =
+            simulator.zip(outcome.ledger.app_crash_window(launched_ms))
+        {
+            app_crash = app_crash_words(ctx.runner, &config.app_id, &udid, window);
+            let read_at = ctx.mark("app_crash_report", t);
+            waited_ms = read_at.saturating_sub(t);
+            t = read_at;
+        }
+        if let Some(restart) = outcome.ledger.attach_restart {
+            let crash = app_crash
+                .as_ref()
+                .filter(|_| !outcome.ledger.refused_for_ended_app())
+                .map(|words| format!("; {words}"))
+                .unwrap_or_default();
+            ctx.notes.push((
+                "app_restarted_at_attach".to_string(),
+                format!("{}{crash}", restart.note()),
+            ));
+        }
         if let Some(udid) = runner_simulator {
-            let wait_seconds = springboard_scan_wait_seconds(&outcome);
+            let wait_seconds =
+                springboard_scan_wait_seconds(&outcome).saturating_sub(waited_ms / 1000);
             if let Some(note) =
                 springboard_crash_after(ctx.runner, &udid, runner_started_at, wait_seconds)
             {
@@ -2505,8 +2537,10 @@ fn run_inner(
         };
         // Android admission can refuse before the core compares the kept pid, as when the app it attaches to is
         // gone; the identity read above then proves the loss, which outranks the attach refusal. A cancelled run
-        // reads no identity, so its RUN_CANCELLED stands.
-        let gone_before_walk = (req.platform == Platform::Android
+        // reads no identity, so its RUN_CANCELLED stands. On iOS the core itself saw the kept process end, so the
+        // loss holds whatever runs now.
+        let ended_at_attach = outcome.ledger.refused_for_ended_app();
+        let gone_before_walk = ((req.platform == Platform::Android || ended_at_attach)
             && !outcome.admitted
             && late_reload.is_none()
             && matches!(outcome.verdict, Verdict::Refused { .. }))
@@ -2516,6 +2550,7 @@ fn run_inner(
                 Some(crate::continuation::AppIdentity::NotRunning) => {
                     Some(crate::continuation::Reason::AppNotRunning)
                 }
+                _ if ended_at_attach => Some(crate::continuation::Reason::AppProcessChanged),
                 Some(now) if now.is_known() && Some(now) != kept => {
                     Some(crate::continuation::Reason::AppProcessChanged)
                 }
@@ -2597,10 +2632,16 @@ fn run_inner(
                 Some(crate::failure::AdmissionCause::RunCancelled)
             } else {
                 outcome.ledger.admission.as_ref().and_then(|facts| {
-                    crate::failure::AdmissionCause::from_facts(
+                    crate::failure::AdmissionCause::from_app_end(
                         facts,
-                        req.platform == Platform::Android,
+                        outcome.ledger.attach_restart.is_some(),
                     )
+                    .or_else(|| {
+                        crate::failure::AdmissionCause::from_facts(
+                            facts,
+                            req.platform == Platform::Android,
+                        )
+                    })
                 })
             };
             if let Some(cause) = cause {
@@ -2610,6 +2651,12 @@ fn run_inner(
                 *failure = failure
                     .clone()
                     .with_admission_recovery(cause, outcome.ledger.admission.clone());
+            }
+            if let Some(words) = app_crash
+                .as_ref()
+                .filter(|_| outcome.ledger.refused_for_ended_app())
+            {
+                failure.detail = OutputText::from_output(&format!("{}; {words}", failure.detail));
             }
         }
         if outcome.ledger.press_evidence.is_some() {
@@ -3033,27 +3080,66 @@ fn springboard_crash_after(
     since_ms: u64,
     wait_seconds: u64,
 ) -> Option<String> {
+    let window = core::CrashWindow {
+        since_ms,
+        until_ms: None,
+        wait_seconds,
+    };
+    let facts = wait_for_crash(runner, ios::SPRINGBOARD_BUNDLE_ID, udid, window)??;
+    let exception = facts
+        .exception
+        .map(|e| format!(" ({e})"))
+        .unwrap_or_default();
+    Some(format!(
+        "Observed a SpringBoard crash at {} on this simulator{exception}; attribution to this run is unverified; the result stands",
+        timefmt::iso8601_utc(facts.occurred_at_ms?)
+    ))
+}
+
+fn app_crash_words(
+    runner: &mut dyn Runner,
+    app_id: &str,
+    udid: &str,
+    window: core::CrashWindow,
+) -> Option<String> {
+    let found = wait_for_crash(runner, app_id, udid, window)?;
+    Some(match found.and_then(|facts| Some((facts.occurred_at_ms?, facts))) {
+        Some((at_ms, facts)) => format!(
+            "crash report of {}: {}",
+            timefmt::iso8601_utc(at_ms),
+            facts.words()
+        ),
+        None => "no crash report had arrived yet, look in ~/Library/Logs/DiagnosticReports".into(),
+    })
+}
+
+// One look a second until the report is there, the wait is over or the run is cancelled. None: without a home folder
+// there is nowhere to look.
+fn wait_for_crash(
+    runner: &mut dyn Runner,
+    bundle_id: &str,
+    udid: &str,
+    window: core::CrashWindow,
+) -> Option<Option<ios::CrashFacts>> {
     let reports = Path::new(&runner.env_var("HOME")?).join("Library/Logs/DiagnosticReports");
-    let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms);
-    for left in (0..=wait_seconds).rev() {
-        if let Some(facts) =
-            ios::recent_crash_facts(&reports, ios::SPRINGBOARD_BUNDLE_ID, udid, since)
-        {
-            let exception = facts
-                .exception
-                .map(|e| format!(" ({e})"))
-                .unwrap_or_default();
-            return Some(format!(
-                "Observed a SpringBoard crash at {} on this simulator{exception}; attribution to this run is unverified; the result stands",
-                timefmt::iso8601_utc(facts.occurred_at_ms?)
-            ));
+    let at = |ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+    let captured = (
+        std::ops::Bound::Included(at(window.since_ms)),
+        window
+            .until_ms
+            .map_or(std::ops::Bound::Unbounded, |ms| std::ops::Bound::Included(at(ms))),
+    );
+    for left in (0..=window.wait_seconds).rev() {
+        let found = ios::recent_crash_facts(&reports, bundle_id, udid, captured);
+        if found.is_some() {
+            return Some(found);
         }
         if left == 0 || runner.cancellation().is_some() {
             break;
         }
         runner.sleep(std::time::Duration::from_secs(1));
     }
-    None
+    Some(None)
 }
 
 // ⑨: encode, trim and the window notes, shared by pr and check --record.
@@ -7871,6 +7957,7 @@ mod uncertain_ladder_tests {
             notes: Vec::new(),
             verb: "check",
             bundle_requests_at_launch: None,
+            app_launched_ms: None,
             android_launch_url: None,
             manifest_warm: None,
             lane_owned: false,

@@ -52,6 +52,9 @@ export interface WireTarget {
     outcomesPath?: string;
     completedAtLaunch?: number;
     failedAtLaunch?: number;
+    // iOS: the count of apps whose bundle has run, from a Metro log drain that counts them.
+    registeredPath?: string;
+    registeredAtLaunch?: number;
   };
   // The CLI's last dev client manifest warm-up before launch.
   manifestWarm?: { ms: number; attempts: number };
@@ -201,17 +204,20 @@ const TYPES: ReadonlySet<string> = new Set([
   'cancel',
 ]);
 
-// The outcome signal is all-or-nothing: a path with both launch baselines, or none of them.
-function outcomesSignalValid(signal: NonNullable<WireTarget['metroBundleRequests']>): boolean {
-  const { outcomesPath, completedAtLaunch, failedAtLaunch } = signal;
-  if (outcomesPath === undefined && completedAtLaunch === undefined && failedAtLaunch === undefined)
-    return true;
+// Each optional signal is all-or-nothing: a path with its launch baselines, or none of them.
+function signalValid(path: unknown, ...atLaunch: unknown[]): boolean {
+  if (path === undefined && atLaunch.every((count) => count === undefined)) return true;
   return (
-    typeof outcomesPath === 'string' &&
-    isAbsolute(outcomesPath) &&
-    [completedAtLaunch, failedAtLaunch].every(
-      (count) => Number.isSafeInteger(count) && (count as number) >= 0,
-    )
+    typeof path === 'string' &&
+    isAbsolute(path) &&
+    atLaunch.every((count) => Number.isSafeInteger(count) && (count as number) >= 0)
+  );
+}
+
+function optionalSignalsValid(signal: NonNullable<WireTarget['metroBundleRequests']>): boolean {
+  return (
+    signalValid(signal.outcomesPath, signal.completedAtLaunch, signal.failedAtLaunch) &&
+    signalValid(signal.registeredPath, signal.registeredAtLaunch)
   );
 }
 
@@ -300,7 +306,7 @@ export function parsePublicRequest(line: string): WireRequest {
         !isAbsolute(target.metroBundleRequests.path) ||
         !Number.isSafeInteger(target.metroBundleRequests.atLaunch) ||
         target.metroBundleRequests.atLaunch < 0 ||
-        !outcomesSignalValid(target.metroBundleRequests))) ||
+        !optionalSignalsValid(target.metroBundleRequests))) ||
     (target.manifestWarm !== undefined &&
       (!Number.isSafeInteger(target.manifestWarm?.ms) ||
         target.manifestWarm.ms < 0 ||

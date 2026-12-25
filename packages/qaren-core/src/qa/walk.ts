@@ -128,7 +128,9 @@ import {
 import type { ToolResult } from '../utils.js';
 import type { QaDispatchContext } from '../domain/qa-dispatch.js';
 import { resolveKeyboardGuard } from '../runners/keyboard-guard.js';
-import { cleanAdmissionFacts } from './admission-facts.js';
+import { attachRestartOf, cleanAdmissionFacts, type AttachRestart } from './admission-facts.js';
+import { createIosAppWatch } from './ios-app-watch.js';
+import { bundleHold, registersItsBundle } from './ios-bundle-hold.js';
 import { HandlerError, adapt, describeError, fillEvidence, unwrap } from './adapt.js';
 import {
   AppProcessGoneError,
@@ -361,6 +363,7 @@ interface Session {
   // Epoch ms once the bundle is proven and dev overlays are cleared. The published clip starts no earlier; it shows an
   // earlier frame only when the recording ended before the clip starts and the CLI holds its last frame.
   admittedAtMs: number;
+  attachRestart?: AttachRestart;
 }
 
 type Handler<A> = (args: A) => Promise<ToolResult>;
@@ -990,6 +993,31 @@ export async function openSession(
   const bundleRequests =
     target.metroBundleRequests && launchBundleRequests(target.metroBundleRequests);
   const walkDeadline = performance.now() + remainingMs();
+  let attachRestart: AttachRestart | undefined;
+  const hold =
+    platform === 'ios' &&
+    !installed &&
+    !continued &&
+    bundleRequests &&
+    target.metroBundleRequests?.registeredPath !== undefined &&
+    registersItsBundle(request.appRoot)
+      ? bundleHold({ counts: bundleRequests, budgetMs: request.attachBudgetMs, log, at: now })
+      : undefined;
+  // The next start owes nothing to what Metro counted before it.
+  const newIosStart = (): void => {
+    bundleRequests?.relaunching();
+    hold?.restart();
+  };
+  const appWatch =
+    platform === 'ios' && !installed
+      ? createIosAppWatch({
+          read: () => appProcessId(appId, target.deviceId),
+          onEnd: () => {
+            newIosStart();
+            log(`ios start: the app's process ended at ${now()} ms`);
+          },
+        })
+      : undefined;
   const gate =
     platform === 'android' && firstScreen
       ? androidStartGate({ read: () => firstScreen(appId, target.deviceId), log, at: now })
@@ -1049,6 +1077,7 @@ export async function openSession(
   // AI-523: the open's deadline; an iOS runner start is fitted inside it.
   const open = async (deadline: number): Promise<void> => {
     deviceOpen = true;
+    if (appWatch) log(`ios start: opening the session at ${now()} ms`);
     await adapt(snapshot)({
       action: 'open',
       appId,
@@ -1139,7 +1168,9 @@ export async function openSession(
                 },
               );
               if (gate) log(`android start: target listed at ${now()} ms`);
+              await hold?.wait();
             },
+            ...(hold ? { holdsForBundle: true } : {}),
             pages: () => pages,
             ...(platform === 'android'
               ? keptAppNote(
@@ -1160,7 +1191,7 @@ export async function openSession(
               : {}),
             attach: async (deadline) => {
               attachStage = 'connect_exact';
-              if (gate) log(`android start: debugger connect at ${now()} ms`);
+              if (gate || appWatch) log(`${platform} start: debugger connect at ${now()} ms`);
               await cdp.connectExact(
                 target.metroPort,
                 { platform, bundleId: appId, ...(devicePin ? { deviceName: devicePin } : {}) },
@@ -1193,8 +1224,8 @@ export async function openSession(
                   // A relaunch would end the kept app a continued run walks on, so its admission refuses instead.
                   ...(continued
                     ? {
-                        refusalNote: () =>
-                          `; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it: its inspector did not reach Metro on port ${target.metroPort}`,
+                        refusalNote: (facts?: AdmissionRefusalFacts) =>
+                          `; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it${facts?.inner === 'app_process_ended' ? '' : `: its inspector did not reach Metro on port ${target.metroPort}`}`,
                       }
                     : {
                         relaunch: async (deadline: number) => {
@@ -1202,7 +1233,7 @@ export async function openSession(
                             deadline,
                             new Error('Dev-client relaunch deadline exceeded'),
                             async () => {
-                              bundleRequests?.relaunching();
+                              newIosStart();
                               await relaunchIosDevClient(
                                 appId,
                                 target.deviceId,
@@ -1212,6 +1243,13 @@ export async function openSession(
                           );
                         },
                       }),
+                  appWatch,
+                  appStartedAgain: (restart) => {
+                    attachRestart = restart;
+                    log(
+                      `ios start: ${restart.by === 'relaunch' ? 'restart sent' : restart.by === 'session-open' ? 'started again by the session open' : 'started again by something other than QaReN'} at ${now()} ms`,
+                    );
+                  },
                   appAlive: async () => {
                     const alive = await isAppRunning('ios', appId, undefined, target.deviceId);
                     if (alive) log('app alive without a target');
@@ -1804,6 +1842,7 @@ export async function openSession(
     deps,
     close,
     admittedAtMs,
+    ...(attachRestart ? { attachRestart } : {}),
     ...(requestFaults ? { requestFaults } : {}),
   };
 }
@@ -1924,6 +1963,7 @@ export async function mainRequest(
   let written: 0 | 1 | 4 | undefined;
   let pressReadback: PressEvidence | undefined;
   let requestFaults: RequestFaultSession | undefined;
+  let attachRestart: AttachRestart | undefined;
   // Ends shaping while the debugger connection still stands: before close() and before the result line.
   const settleRequestFaults = (): Promise<RequestFaultSummary | undefined> =>
     withCancellation(undefined, () => requestFaults?.settle() ?? Promise.resolve(undefined)).catch(
@@ -1983,6 +2023,7 @@ export async function mainRequest(
           }
         : {
             ...payload,
+            ...(attachRestart ? { attachRestart } : {}),
             ...(playProtect ? { playProtect } : {}),
             ...(request.interaction ? { interaction: request.interaction.policy } : {}),
           },
@@ -2112,8 +2153,10 @@ export async function mainRequest(
         apiKey,
       ),
     );
+    attachRestart = opened.attachRestart;
   } catch (error) {
     const { code, message } = describeError(error);
+    attachRestart = error instanceof HandlerError ? attachRestartOf(error.meta) : undefined;
     if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
       const front = await failureFront();
       const hold = error.meta.androidFrontHold;

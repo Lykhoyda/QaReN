@@ -705,6 +705,14 @@ pub(crate) fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> O
     ))
 }
 
+const APP_RESTARTED: &str =
+    "The app's process ended once while QaReN was attaching, and the app was started again.";
+
+// Not after a second end: "once" would be false, and the refusal already names both.
+fn app_restarted_notice(ledger: &Ledger) -> Option<&'static str> {
+    (ledger.attach_restart.is_some() && !ledger.refused_for_ended_app()).then_some(APP_RESTARTED)
+}
+
 pub fn render(input: &ReportInput<'_>) -> String {
     render_final(input, None)
 }
@@ -753,6 +761,9 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
                 InteractionPolicy::Full => "",
             }
         ));
+    }
+    if let Some(notice) = app_restarted_notice(input.ledger) {
+        out.push_str(&format!("{notice}\n\n"));
     }
     if let Some(notice) = drawn_text_notice(input.ledger) {
         out.push_str(&format!("{}\n\n", prose(&notice)));
@@ -1577,6 +1588,9 @@ pub fn render_pr_comment(
         );
     }
     out.push_str("\n\n");
+    if let Some(notice) = app_restarted_notice(input.ledger) {
+        out.push_str(&format!("{notice}\n\n"));
+    }
     if let Some(gap) = drawn_text_gap(input.ledger) {
         out.push_str(&format!("{}\n\n", clean(&gap)));
     }

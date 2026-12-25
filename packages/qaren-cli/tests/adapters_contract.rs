@@ -1568,7 +1568,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
     )
     .unwrap();
     assert_eq!(
-        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since),
+        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..),
         None
     );
     std::fs::write(&path, report("2026-10-28 00:23:01.1234 +0100", "EXC_CRASH")).unwrap();
@@ -1579,7 +1579,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
         .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
         .unwrap();
     assert_eq!(
-        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since)
+        ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..)
             .unwrap()
             .exception
             .as_deref(),
@@ -1597,7 +1597,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
         .unwrap();
-    let facts = ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since).unwrap();
+    let facts = ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..).unwrap();
     assert_eq!(facts.exception.as_deref(), Some("EXC_NEWEST"));
     assert_eq!(
         facts.occurred_at_ms,
@@ -1611,7 +1611,7 @@ fn crash_scan_uses_capture_time_instead_of_report_delivery_time() {
     ] {
         std::fs::write(&path, report(invalid, "EXC_CRASH")).unwrap();
         assert_eq!(
-            ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since),
+            ios::recent_crash_facts(&root, ios::SPRINGBOARD_BUNDLE_ID, udid, since..),
             None
         );
     }
@@ -2232,10 +2232,9 @@ fn metro_logs_each_request_on_receipt_to_the_drained_stderr() {
         &[],
         None,
     );
-    assert!(spec.env.contains(&(
-        "DEBUG".to_string(),
-        qaren::exec::log::METRO_REQUEST_LOG.to_string()
-    )));
+    assert!(spec
+        .env
+        .contains(&("DEBUG".to_string(), "Metro:Server,Metro:HMR".to_string())));
     assert!(!spec.env.iter().any(|(k, _)| k == "LOG_EVENTS"));
 }
 
