@@ -4901,13 +4901,14 @@ async function walkBlockScoped(
   };
   // A listed text is masked in output only: its check still reads what is drawn, or the list would change a verdict.
   const privateLiteral = (screen: Screen, literal: string): boolean =>
-    privacy.redact(literal, false) !== literal || privacy.textWithheld(screen) !== undefined;
+    privacy.redact(literal, false, 'readable') !== literal ||
+    privacy.textWithheld(screen) !== undefined;
   const readableCarriers = (screen: Screen, literal: string): Element[] =>
     literalCarriers(screen, literal).filter(
       (carrier) =>
         carrier.kind !== 'input' &&
         !carrier.secure &&
-        privacy.redactElementLabel(carrier, false) === carrier.label,
+        privacy.redactElementLabel(carrier, false, 'readable') === carrier.label,
     );
   type RectRead = CountedLine[] | 'not-read' | 'reader-timeout' | 'reader-failed' | 'budget';
   // Reads rectangles of one step screenshot, decoded once; equal rectangles are read once.

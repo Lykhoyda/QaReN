@@ -6814,10 +6814,11 @@ digits: filling `48-15` protects a standalone `4`. Secure-text fragments match
 any three or more contiguous characters of the value, punctuation included and
 within longer words: `p@s` in `p@ss`, `s@w` and `@wo` in `p@s@word`. Reports, logs and model
 requests hide text fragments in any letter case: `CANARY` for a typed `hunter-canary`, and
-`SCHMIDT` for the runtime input `anna.schmidt@example.com`. Saved blocks and the decision to
-withhold a picture or video compare fragments as typed. The failure codes QaReN reads back,
-such as `UNVERIFIED_FILL`, and its identity tokens stay readable when only a fragment matches
-them. Fragment masks do not establish complete-value identity in model comparisons.
+`SCHMIDT` for the runtime input `anna.schmidt@example.com`. Saved blocks, the decision to
+withhold a picture or video and the decision to read a [drawn text](#drawn-text-on-ios)
+compare fragments as typed. The failure codes QaReN reads back, such as `UNVERIFIED_FILL`,
+and its identity tokens stay readable when only a fragment matches them. Fragment masks do
+not establish complete-value identity in model comparisons.
 Known limit: unrelated text matching a fragment of a runtime input, a typed numeric code
 or a secure field fill is also masked. A test address ending in `.com` hides `Welcome` and
 `Company` this way from the start of the run, and a phrase check, wait or scroll that names such a word

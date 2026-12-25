@@ -445,7 +445,8 @@ export interface PrivateSet {
   fragments?: readonly string[];
 }
 
-export type Policy = 'model' | 'durable' | 'identifier' | 'persisted';
+// 'readable' decides whether a text on screen may be read from its pixels; it prints nothing.
+export type Policy = 'model' | 'durable' | 'identifier' | 'persisted' | 'readable';
 
 const WORD = '\\p{L}\\p{M}\\p{N}_';
 export const SHORT = 3;
@@ -542,7 +543,7 @@ export function matchPrivate(
           ? [
               form,
               JSON.stringify(form).slice(1, -1),
-              // Derived forms widen output masking only; persisted decisions match the value itself.
+              // Persisted decisions match the value itself, without its derived forms.
               ...(policy === 'persisted' ? [] : emailForms(form)),
             ]
           : [form],
@@ -567,8 +568,8 @@ export function matchPrivate(
       }));
     })
     .sort((a, b) => b.length - a.length);
-  // Persisted decisions compare parts as typed; output hides them in any letter case.
-  const partsAnyCase = policy !== 'persisted';
+  // Saved data and the choice to read a text's pixels compare parts as typed; output hides them in any letter case.
+  const partsAnyCase = policy !== 'persisted' && policy !== 'readable';
   const fragments = (set.fragments ?? [])
     .flatMap(forms)
     .map((part) => (partsAnyCase ? foldCase(part) : part));
@@ -1527,10 +1528,10 @@ export class ObservedPrivacy {
     return this.withheldFor ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
   }
 
-  redactElementLabel(element: Element, listed = true): string {
+  redactElementLabel(element: Element, listed = true, policy?: 'durable' | 'readable'): string {
     return this.codeElements.has(element) || isPossibleInput(element)
       ? MASK
-      : this.redact(element.label ?? '', listed);
+      : this.redact(element.label ?? '', listed, policy);
   }
 
   redactListed(text: string): string {
@@ -1541,8 +1542,8 @@ export class ObservedPrivacy {
     return matchPrivate(text, { values }, 'durable').text;
   }
 
-  redact(text: string, listed = true): string {
-    const masked = matchPrivate(text, this.privateSet('durable', listed), 'durable').text;
+  redact(text: string, listed = true, policy: 'durable' | 'readable' = 'durable'): string {
+    const masked = matchPrivate(text, this.privateSet('durable', listed), policy).text;
     if (!this.withheldFor || !this.storedIdentities.size) return masked;
     const stored = [...this.storedIdentities].map((text) => ({
       text,
