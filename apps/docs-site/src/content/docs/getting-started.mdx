@@ -133,6 +133,11 @@ writes outside your app.
    or asks you to choose. If `scheme` is absent, setup uses `exp+<slug>` only when it
    knows the slug and `expo-dev-client` generates that scheme. It asks only for missing
    values and changes an existing config only with your consent. See [Configuration](../configuration/) for every key.
+
+   When `qaren doctor` finds in step 1 that an npm app's `.npmrc` reads registry auth from a
+   variable that `registryAuthEnv` does not list, setup continues to this step and asks whether
+   to list it. It writes the name only if you agree, never the value, then runs `qaren doctor`
+   again. If you decline, setup stops, because the npm install would be refused.
 4. **Device.** It reads the simulator inventory and never boots, shuts down or erases a
    simulator itself. With one booted simulator it passes no device flag. With none, it
    picks the newest available iPhone and passes `--boot-device --device <udid>`, so

@@ -116,8 +116,10 @@ traffic; those depend on your project and toolchain.
   [installation contract](../qaren-cli/README.md#plugin-runtime-installation).
 - **npm packages.** If Corepack has not downloaded the required pnpm version,
   prerequisite setup needs one network-enabled pnpm bootstrap. Installing your
-  app's dependencies with pnpm can also contact the npm registry
+  app's dependencies with pnpm or npm can also contact the npm registry
   (`https://registry.npmjs.org`) or the package registries configured by your app.
+  For an npm app, `qaren check` and `qaren pr` run that install themselves with
+  `npm ci`.
   Dependency and native build downloads depend on your app and toolchain. See
   [Doctor](../qaren-cli/README.md#doctor) for the bootstrap prerequisite.
 - **Pull requests and publication on GitHub.** `qaren pr` reads the pull request

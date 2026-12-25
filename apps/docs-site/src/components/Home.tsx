@@ -218,7 +218,7 @@ export function Home() {
                   <th scope="row">App</th>
                   <td>
                     An Expo React Native app that uses{' '}
-                    <code className="docs-ic">expo-dev-client</code> and pnpm.
+                    <code className="docs-ic">expo-dev-client</code> and pnpm or npm.
                   </td>
                 </tr>
                 <tr>
