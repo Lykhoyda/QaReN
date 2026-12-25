@@ -3716,7 +3716,8 @@ fn refusal_code(code: &str) -> FailureCode {
         | "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"
         | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT"
         | "ANDROID_WALK_OTHER_APP_IN_FRONT"
-        | "ANDROID_WALK_LAUNCHER_IN_FRONT" => FailureCode::DeviceUnavailable,
+        | "ANDROID_WALK_LAUNCHER_IN_FRONT"
+        | "ANDROID_APP_NOT_READY" => FailureCode::DeviceUnavailable,
         code if code.starts_with("DEV_REDBOX_") => FailureCode::DevRedbox,
         _ => FailureCode::CoreRefused,
     }

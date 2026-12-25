@@ -22,6 +22,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("RN_ANDROID_RUNNER_DOWN", "", "RN_ANDROID_RUNNER_DOWN: QaReN reported its Android runner as down. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("ANDROID_DEVICE_LOW_MEMORY", "", "ANDROID_DEVICE_LOW_MEMORY: The Android device ran out of memory and stopped QaReN's runner while it was starting. Give the emulator or device more memory, then run QaReN again."),
     ("ANDROID_WALK_NOT_RESPONDING_IN_FRONT", "", "ANDROID_WALK_NOT_RESPONDING_IN_FRONT: Android's own \"isn't responding\" dialog was in front of the app. Clear it on the emulator or device that ran QaReN, then run it again."),
+    ("ANDROID_APP_NOT_READY", "", "ANDROID_APP_NOT_READY: QaReN opened the app, but its screen did not become readable in time. Check that the app reaches its first screen on the emulator or device that ran QaReN, then run it again."),
     ("RN_FAST_RUNNER_DOWN", "", "RN_FAST_RUNNER_DOWN: QaReN reported a runner failure. Run it again. If it repeats, ask the run owner to review the failure locally."),
     ("RN_FAST_RUNNER_START_TIMEOUT", "", "RN_FAST_RUNNER_START_TIMEOUT: QaReN's iOS runner did not finish starting, after one restart when there was time for it; the app and the plan are not the cause. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("APP_LAUNCH_FAILED", "", "APP_LAUNCH_FAILED: QaReN reported an app-launch failure. Check that the app starts on the selected device, then run QaReN again."),
@@ -2259,6 +2260,10 @@ mod tests {
             (
                 format!("ANDROID_WALK_NOT_RESPONDING_IN_FRONT: {row}"),
                 "ANDROID_WALK_NOT_RESPONDING_IN_FRONT: Android's own \"isn't responding\" dialog was in front of the app. Clear it on the emulator or device that ran QaReN, then run it again.",
+            ),
+            (
+                format!("ANDROID_APP_NOT_READY: {row}"),
+                "ANDROID_APP_NOT_READY: QaReN opened the app, but its screen did not become readable in time. Check that the app reaches its first screen on the emulator or device that ran QaReN, then run it again.",
             ),
             (
                 format!("RN_FAST_RUNNER_DOWN: {row}"),

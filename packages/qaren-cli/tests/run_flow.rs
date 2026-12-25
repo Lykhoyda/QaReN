@@ -21024,8 +21024,11 @@ fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
          "Bring the app under test to the front, then run again."),
         ("ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT", "system-dialog", "front: system-dialog",
          "Resolve the system dialog on the device. Run again when the app is in front."),
-        ("ANDROID_WALK_LAUNCHER_IN_FRONT", "launcher", "front: launcher",
+        ("ANDROID_WALK_LAUNCHER_IN_FRONT", "launcher", "front: launcher; app: running; waited 60 s",
          "Open the app under test from the Android launcher, then run again."),
+        ("ANDROID_APP_NOT_READY", "app-not-ready",
+         "the app was opened, but QaReN could not read its screen; front: app; waited 60 s",
+         "QaReN opened the app and kept trying to read it, but its screen never became readable. QaReN's runner is not the cause. Look at the device: if the app is still starting, wait until its first screen is up, then run again; on an emulator that has just started, stop other heavy work on the computer first. If the app stays stuck there, look for what blocks its main thread while it starts."),
     ];
     for (code, cause, message, next_action) in codes {
         let (req, mut mock, _repo) = android_reuse_check();

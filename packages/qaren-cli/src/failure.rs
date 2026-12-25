@@ -1077,6 +1077,8 @@ impl Failure {
                 "Bring the app under test to the front, then run again.",
             "ANDROID_WALK_LAUNCHER_IN_FRONT" =>
                 "Open the app under test from the Android launcher, then run again.",
+            "ANDROID_APP_NOT_READY" =>
+                "QaReN opened the app and kept trying to read it, but its screen never became readable. QaReN's runner is not the cause. Look at the device: if the app is still starting, wait until its first screen is up, then run again; on an emulator that has just started, stop other heavy work on the computer first. If the app stays stuck there, look for what blocks its main thread while it starts.",
             // AI-523: the code carries the cause, so the ladder holds when a private run withholds the message.
             "RN_FAST_RUNNER_START_TIMEOUT" =>
                 "QaReN's own iOS runner did not finish starting in this run, after one restart when the attach budget had room for it; the app and the plan are not the cause. Next rungs, in order: re-run once (the new run starts the runner fresh; if the interrupted start is still exiting, the new run finishes this run's cleanup first or reports DEVICE_BUSY until it has exited); if it repeats on a busy machine, raise deadlines.attach_seconds in .qaren/config.yaml (the user's setting) so a slow start keeps more time; if it repeats on an idle machine or after that, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a slow runner start; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
@@ -1257,6 +1259,7 @@ impl Failure {
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => Some("system-dialog".to_string()),
             "ANDROID_WALK_OTHER_APP_IN_FRONT" => Some("other-app".to_string()),
             "ANDROID_WALK_LAUNCHER_IN_FRONT" => Some("launcher".to_string()),
+            "ANDROID_APP_NOT_READY" => Some("app-not-ready".to_string()),
             _ => None,
         }
     }

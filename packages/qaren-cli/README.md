@@ -3348,11 +3348,12 @@ not reopen the app inside the step; the next run launches the app as usual.
 iOS has no system Back and is unchanged.
 
 <a id="android-failure-front"></a>
-When the app's opening, a warm lane's first screen or an Android step stops
-because its screen could not be read or its dispatch was interrupted, QaReN
-reads the device's focused window once more (the same focus line, within one
-second and the remaining step and walk budgets, never a screen hierarchy) and
-can name a foreign window in the receipt. When no input can have reached the
+When a warm lane's first screen or an Android step stops because its screen
+could not be read or its dispatch was interrupted, QaReN reads the device's
+focused window once more (the same focus line, within one second and the
+remaining step and walk budgets, never a screen hierarchy) and can name a
+foreign window in the receipt. The app's opening reads it too, with
+[more time and more tries](#android-opening-wait). When no input can have reached the
 app, the run refuses `DEVICE_UNAVAILABLE` (exit 4) with `subreason`
 `system-dialog`, `not-responding-dialog`, `other-app`, `launcher` or
 `play-protect-prompt`, a detail such as `ANDROID_WALK_OTHER_APP_IN_FRONT: front: other-app`, and a next action
@@ -3365,6 +3366,29 @@ title or text is printed. The app's own window, an unreadable focus or a read
 that runs out of time adds nothing. A drawing that already sent a stroke and a
 selection press that was sent keep their own refusal and name no window. QaReN
 withholds the failed step's still when the read shows a foreign window.
+
+<a id="android-opening-wait"></a>
+An app can need longer than the runner's own 10 seconds to come to the front on a
+slow or just started Android device. While the runner cannot read the app that the
+check has just opened, QaReN looks at the focused window, with up to 5 seconds for
+the read, and decides:
+
+| In front | What QaReN does |
+| --- | --- |
+| A system dialog, the Play Protect prompt or another app | Stops at once and names it as above |
+| The launcher, with the app's process running | Brings the app to the front again |
+| The launcher, with the app's process gone | Stops at once with `launcher` |
+| The app itself, or a window it cannot tell | Waits a second and reads again; the app is not started again |
+
+The tries end 60 seconds after the first one, and never later than 15 seconds before
+the attach budget (`deadlines.attach_seconds`) runs out, so that the cause is still
+named and the runner stopped in time. A check with less time left than that after its
+first try makes no second one. If the launcher is still in front at the end, the
+refusal is `launcher`, and its detail adds whether the app is running and how long QaReN
+waited. Otherwise the run refuses `DEVICE_UNAVAILABLE` with `subreason: app-not-ready`
+and `ANDROID_APP_NOT_READY` in the detail. Each decision is one `open-wait` line in
+`core.log`. A check that continues on an app kept open by an earlier one reads it once
+and never starts it.
 
 <a id="android-not-responding"></a>
 Android's own "isn't responding" dialog stays above the app until someone

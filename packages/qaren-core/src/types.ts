@@ -327,6 +327,12 @@ export type ToolErrorCode =
   | 'RN_FAST_RUNNER_START_TIMEOUT' // AI-523: the iOS runner was not ready within its stage windows and at most one restart; a start may also have ended by itself
   | 'RN_ANDROID_RUNNER_DOWN' // #243: qaren-android-runner not reachable (cold-start race / can't bind port)
   | 'APP_LAUNCH_FAILED' // app launcher failed after the native runner was already ready
+  | 'ANDROID_APP_NOT_READY' // the launched app's screen stayed unreadable until the opening's limit
+  | 'ANDROID_WALK_PLAY_PROTECT_IN_FRONT'
+  | 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT'
+  | 'ANDROID_WALK_LAUNCHER_IN_FRONT'
+  | 'ANDROID_WALK_OTHER_APP_IN_FRONT'
+  | 'ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT'
   | 'SCREENSHOT_FAILED' // qaren-android-runner screenshot response missing pngBase64 payload
   | 'PATH_NOT_FOUND'
   | 'STORE_TRUNCATED' // expect_redux when store payload exceeded safeStringify cap
