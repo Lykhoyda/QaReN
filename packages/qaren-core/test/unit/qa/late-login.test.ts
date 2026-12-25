@@ -368,6 +368,38 @@ for (const [platform, kind, target] of SAVED_STEPS) {
     assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
     assert.equal(sentOf(app)[0], target);
   });
+
+  test(`${platform}: a runner restart that leaves a saved first ${kind}'s wait no time still starts the login it saw`, async () => {
+    const root = await savedRoot(platform, PLANS[kind]);
+    let restarted = 0;
+    const app = device(platform, lateWall(3_000));
+    const read = app.deps.captureScreen;
+    app.deps.captureScreen = async (...args) => {
+      if (app.deps.now() >= 6_000 && !restarted) {
+        await app.deps.sleep!(WAIT_BUDGET_MS);
+        throw new NativeCaptureError();
+      }
+      return read(...args);
+    };
+    app.deps.recoverRunner = async () => {
+      if (app.deps.now() < 6_000 || restarted) return 'alive';
+      restarted += 1;
+      return 'relaunched';
+    };
+    const ledger = await run(app, PLANS[kind], root);
+    assert.equal(restarted, 1);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.equal(logins(app), 1);
+  });
+
+  test(`${platform}: a saved first ${kind} whose words end up on another control advises recording the block again`, async () => {
+    const app = device(platform, (t) => (t < 3_000 ? blank : view([...twins])));
+    const ledger = await run(app, PLANS[kind], await savedRoot(platform, PLANS[kind]));
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.deepEqual(app.sent, []);
+    assert.match(ledger.failure!.seen, /^TARGET_NOT_FOUND_AFTER_LAUNCH: the saved step's stored/);
+    assert.equal(ledger.failure!.suggestion, STORED_TARGET_ELSEWHERE);
+  });
 }
 
 // The saved Android first Tap waits for its stored target alone, and that wait ends the step in every case but one.
@@ -466,6 +498,22 @@ for (const kind of ['Tap', 'check'] as const) {
     assert.equal(logins(app), 0);
   });
 }
+
+for (const front of ['dev-menu', 'dev-fab'] as const)
+  test(`a first Tap that cleared a ${front} still starts the saved login on a late login screen`, async () => {
+    let cleared: number | undefined;
+    const app = device('android', (t, app) =>
+      cleared === undefined ? view([], front) : lateWall(cleared + 3_000)(t, app),
+    );
+    app.deps.hideDevMenu = async () => {
+      cleared = app.deps.now();
+      return { ok: true, proven: true };
+    };
+    const ledger = await run(app, PLANS.Tap);
+    assert.notEqual(cleared, undefined);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.equal(logins(app), 1);
+  });
 
 test('a first Tap that dismissed two interruptions dismisses no third over the late login screen', async () => {
   const app = device('android', (t, app) => {

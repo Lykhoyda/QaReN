@@ -7678,8 +7678,9 @@ platform) replays by its stored identities. The two keys are set together, with
 exactly one nonempty marker `id` or `text`. A missing, unreadable or incompatible
 login block fails when login recovery is needed: the step fails with "the login block did not
 pass: the login screen was on the screen, and the saved login never began for this step: its
-block is missing, unreadable or saved for another app or platform". A login or dev-menu recovery is the
-step's only one. An explicit dialog step also gets at most one recovery, using its own
+block is missing, unreadable or saved for another app or platform". The saved login starts at
+most once per step. After a login or dev-menu recovery the step gets no other recovery, except that a
+[late login](#late-login-screens) may still follow a dev-menu recovery. An explicit dialog step also gets at most one recovery, using its own
 accept or dismiss action. A failure after the last recovery fails the step, recovery never runs inside the login replay, and
 capture, Jev, process, replay-miss and cancellation refusals are never recovered. The
 ledger's `recoveries` counts recoveries that let the step retry and attempted declines that
@@ -7699,7 +7700,8 @@ Fill. If it has left, nothing is sent.
 - The login never starts while the wait is running. A login screen that only flashes by
   starts nothing, and a late login starts about 15 s after the step does.
 - A step starts at most one login, whether on its first look or after its wait.
-- An earlier declined prompt or dismissed interruption does not stop that login. The limit of two
+- An earlier declined prompt, dismissed interruption or cleared dev menu or floating button does not
+  stop that login. The limit of two
   interruption recoveries stays, so the extra recovery may first dismiss an eligible interruption
   over the login screen, but never a third one and never the same one twice.
 - A step that meets the login screen after an unexpected sign-out signs in again and can pass. The

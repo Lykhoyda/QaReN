@@ -1,6 +1,7 @@
 // AI-867: a saved Android first Tap on a loading screen waits for its own stored target within the
 // launch allowance a fresh Tap gets, sends at most one planned Tap through the stored selector, and
-// otherwise finishes once without re-walking the authored label or rewriting the saved block.
+// otherwise finishes once without re-walking the authored label or rewriting the saved block, unless that wait
+// ends on the login screen (late-login.test.ts).
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -796,7 +797,7 @@ const FILL: Saved = {
     w.sends.some((s) => s.kind === 'fill') ? view([settings]) : view([home, email()]),
 };
 
-// QARE-1572 gives a saved Fill the launch wait on its plan line; until then it failed there at once.
+// QARE-1572 gives a saved Fill the launch wait on its plan line.
 test('AI-867 G10: a saved first Fill waits for its target on its authored line, not on its stored one', async () => {
   const app = device((t, w) =>
     w.sends.some((s) => s.kind === 'fill')

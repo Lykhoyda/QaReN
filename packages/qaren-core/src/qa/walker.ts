@@ -1010,7 +1010,7 @@ function storedLaunchEntry(
 
 // On expiry, the last admitted app read shows the authored quote whole on another element while the stored identity
 // is nowhere on it.
-function storedTargetElsewhere(item: Item & { kind: 'press' }, screen: Screen): boolean {
+function storedTargetElsewhere(item: Item & { kind: 'press' | 'fill' }, screen: Screen): boolean {
   const declared = item.declared;
   if (declared?.quoted === undefined || screen.front !== 'app') return false;
   if (screen.elements.some((element) => storedIdentity(element, item.target))) return false;
@@ -1060,7 +1060,8 @@ interface LaunchWait {
   // The Tap that armed it; none: launch.
   afterTap?: number;
   // A saved step's own selector, when its re-walk holds the launch allowance. The plan line takes its usual looks
-  // first. From `begun` on only this selector ends the wait, and the plan line decides nothing until a login ran.
+  // first. From `begun` on only this selector ends the wait, and the plan line decides nothing until this selector
+  // is found or a login ran.
   stored?: {
     item: Item & { kind: 'press' | 'fill' };
     // The refusal the wait began on.
@@ -5344,6 +5345,8 @@ async function walkBlockScoped(
         );
         if (mode !== 'launch' && observation.screen.front !== 'app') return 'left-app';
         lastRead = observation.screen;
+        // Kept as it arrives: a runner restart may leave the wait no time for another read.
+        if (handed) handed.lastRead = lastRead;
         if (
           sought
             ? storedMatch(observation.screen, sought)
@@ -10216,7 +10219,8 @@ async function walkBlockScoped(
           !deps.cancelled?.() &&
           storedLaunchEntry(item, storedRefusal.before.screen, deps.login?.marker)
         ) {
-          // Consumed before any await: the allowance is never restored, renewed or extended from here.
+          // Consumed before any await: the allowance is never renewed or extended from here, and only the login
+          // handover below gives it back, with its start unchanged.
           const deadline = launchWait.startedAt + WAIT_BUDGET_MS;
           consumed = {
             item,
@@ -10393,7 +10397,6 @@ async function walkBlockScoped(
             }
           if (allowance.stored) {
             // A runner restart below goes back into this wait, never to a look by the plan's text.
-            allowance.stored.lastRead = waitEnd;
             launchWait = allowance;
           }
         }
@@ -10733,13 +10736,16 @@ async function walkBlockScoped(
           interruptions.get(item.line)?.provenance !== 'ownership'
         )
           caughtOutcome.failure.suggestion = QUOTED_TAP_UNIQUE_ID;
+        const storedWait =
+          consumed && item.kind === 'press'
+            ? { item, lastRead: consumed.lastAdmitted.screen }
+            : launchWait?.stored;
         if (
-          consumed &&
-          item.kind === 'press' &&
+          storedWait?.lastRead &&
           caughtOutcome.failure &&
           error instanceof ResolutionError &&
           error.code === LAUNCH_MISS &&
-          storedTargetElsewhere(item, consumed.lastAdmitted.screen)
+          storedTargetElsewhere(storedWait.item, storedWait.lastRead)
         )
           caughtOutcome.failure.suggestion = STORED_TARGET_ELSEWHERE;
         const cause = refusal ?? resolutionRefusal;
