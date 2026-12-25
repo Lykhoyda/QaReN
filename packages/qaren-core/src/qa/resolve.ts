@@ -3,8 +3,11 @@ import {
   scrollBandTooSmall,
   computeScrollFromDirection,
   androidVerticalInsets,
+  scrollAxis,
+  FINGER_DIRECTION,
   HORIZONTAL_EDGE_INSET,
   MIN_SCROLL_BAND_HEIGHT,
+  type ScrollDirection,
 } from '../domain/scroll-gesture.js';
 import { pointInside } from '../domain/stroke-path.js';
 import type { OverlayHits } from './live-hit.js';
@@ -2420,7 +2423,7 @@ function hostsUntilDrag(container: Element, screen: Screen): boolean {
 function untilDrag(
   band: NativeNode['rect'],
   screen: Screen,
-  direction: 'down' | 'up' = 'down',
+  direction: ScrollDirection = 'down',
 ): ReturnType<typeof computeScrollFromDirection> {
   const root =
     applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
@@ -2431,10 +2434,75 @@ function untilDrag(
     screen.pointScale === undefined
       ? undefined
       : androidVerticalInsets(screen.pointScale, screen.statusBarBottom);
-  const gesture = trimScrollBand(band, root, keyboardTop, insets);
-  return scrollBandTooSmall(gesture)
+  const axis = scrollAxis(direction);
+  const sideInset =
+    axis === 'horizontal' ? HORIZONTAL_EDGE_INSET * (screen.pointScale ?? 1) : undefined;
+  const gesture = trimScrollBand(band, root, keyboardTop, insets, sideInset);
+  return scrollBandTooSmall(gesture, axis)
     ? undefined
-    : computeScrollFromDirection(direction, 0.5, gesture);
+    : computeScrollFromDirection(FINGER_DIRECTION[direction], 0.5, gesture);
+}
+
+// Android gives a whole touch to the view under its first point. So a drag that starts beside every view a picture
+// shows over the list, with the margin any cover gets, may pass over them and keeps its full length.
+function startsBeside(
+  views: readonly Element[],
+  { x1, y1 }: NonNullable<ReturnType<typeof untilDrag>>,
+  screen: Screen,
+): boolean {
+  const margin = 4 * (screen.pointScale ?? 1);
+  return views.every((view) => {
+    const { x, y, width, height } = elementFrame(view)!;
+    return (
+      Math.abs(x1 - x - width / 2) >= width / 2 + margin ||
+      Math.abs(y1 - y - height / 2) >= height / 2 + margin
+    );
+  });
+}
+
+export interface NextUntilDrag {
+  direction: 'up' | 'down';
+  // The read the drag takes its room from: without the picture it keeps its full length.
+  room: Screen;
+  // Whether this drag and every later one of the step have to stay in the free part of the list.
+  short: boolean;
+  // The view only a picture shows over the list, when it leaves the step no drag.
+  blockedBy?: Element;
+}
+
+// The next drag of a scroll-until. A target under a view only the picture shows comes out by going on, or by turning back
+// when the view leaves no room on that side. From then on the drags stay short, because a full one can carry the target
+// over the free part of the list again.
+export function nextUntilDrag(
+  target: Target,
+  screen: Screen,
+  heading: 'up' | 'down',
+  short = false,
+): NextUntilDrag {
+  const bare = withoutPaint(screen);
+  const list = scrollUntilContainer(target, bare);
+  const covers = list ? coversByPicture(list, screen) : [];
+  const ahead = scrollUntilDirection(target, screen, heading);
+  if (!list || !covers.length) return { direction: ahead, room: screen, short };
+  const named = exactIdentities(screen, target, 'scroll');
+  const element = named.length === 1 ? named[0].element : undefined;
+  const over =
+    element && !element.offscreen && !scrollTargetCovered(element, bare)
+      ? covers.find((view) => viewHolds(view, element))
+      : undefined;
+  const shown = listClip(list, bare);
+  let direction = ahead;
+  if (element && over && shown) {
+    const { y, height } = elementFrame(over)!;
+    const beyond = ahead === 'down' ? y - shown.y : shown.y + shown.height - y - height;
+    if (beyond < elementFrame(element)!.height / 2) direction = ahead === 'down' ? 'up' : 'down';
+  }
+  const full = untilDrag(scrollUntilBand(target, bare), bare, direction);
+  if (full && !over && !short && startsBeside(covers, full, screen))
+    return { direction, room: bare, short };
+  const free = untilDrag(scrollUntilBand(target, screen), screen, direction);
+  const blockedBy = full && !free ? covers[0] : undefined;
+  return { direction, room: screen, short: short || !!over, blockedBy };
 }
 
 // The visible part of a list's frame above the keyboard.
@@ -2640,6 +2708,23 @@ export function horizontalScrollBand(
   if (!best || best.width < MIN_SCROLL_BAND_HEIGHT || best.height < 2)
     return { status: 'overlay-cut', band: best ?? { ...band, height: 0 } };
   return { status: sameRect(band, best) ? 'clear' : 'overlay-cut', band: best };
+}
+
+// The part of a sideways list a sideways scroll-until drags across.
+export function sidewaysUntilBand(
+  target: Target,
+  owner: Element,
+  screen: Screen,
+  planned: 'left' | 'right',
+): ScrollBandReceipt {
+  const free = horizontalScrollBand(owner, screen);
+  const covers = coversByPicture(owner, screen);
+  if (!covers.length) return free;
+  const bare = withoutPaint(screen);
+  const whole = horizontalScrollBand(owner, bare);
+  const direction = horizontalPlacement(target, screen, owner, planned)?.direction ?? planned;
+  const full = untilDrag(sidewaysDragBand(whole), bare, direction);
+  return full && startsBeside(covers, full, screen) ? whole : free;
 }
 
 export interface ScrollBandReceipt {
@@ -3802,8 +3887,8 @@ export interface PictureRule {
   doubts(screen: Screen): (readonly [list: Element, view: Element])[];
   // The view a picture shows in the line's way; undefined when the line's answer is the same without the picture.
   hidden(screen: Screen): Element | undefined;
-  // Scroll until: such a view that leaves no room for a drag on its list.
-  blocks?(screen: Screen): Element | undefined;
+  // Scroll until: such a view that leaves no room for a drag on its list. `short` is that of the step's last drag.
+  blocks?(screen: Screen, short?: boolean): Element | undefined;
 }
 
 // The part idInView reads of an element longer than its visible area; undefined for any other element.
@@ -3869,21 +3954,21 @@ export function waitPictureRule(target: Target): PictureRule {
   );
 }
 
-export function scrollPictureRule(target: Target, sideways: boolean): PictureRule {
+export function scrollPictureRule(target: Target, direction: ScrollDirection): PictureRule {
   const listOn = (screen: Screen): Element | undefined => {
-    if (!sideways) return scrollUntilContainer(target, screen);
+    if (scrollAxis(direction) === 'vertical') return scrollUntilContainer(target, screen);
     const owner = horizontalScrollOwner(target, screen);
     return typeof owner === 'string' ? undefined : owner;
   };
-  const takesDrag = (list: Element, screen: Screen): boolean => {
-    if (!sideways) return !!untilDrag(scrollUntilBand(target, screen), screen);
-    return !!sidewaysDragBand(horizontalScrollBand(list, screen));
-  };
   const reached = (screen: Screen) => settles(() => scrollUntilEvidence(target, screen) === 'pass');
-  const blocks = (screen: Screen) => {
+  const blocks = (screen: Screen, short?: boolean) => {
+    if (direction === 'up' || direction === 'down')
+      return nextUntilDrag(target, screen, direction, short).blockedBy;
     const bare = withoutPaint(screen);
     const list = listOn(bare);
-    return list && !takesDrag(list, screen) && takesDrag(list, bare)
+    const takesDrag = (read: Screen) =>
+      list && sidewaysDragBand(sidewaysUntilBand(target, list, read, direction));
+    return list && !takesDrag(screen) && takesDrag(bare)
       ? coversByPicture(list, screen)[0]
       : undefined;
   };

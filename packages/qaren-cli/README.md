@@ -6526,11 +6526,20 @@ them. This works the same with and without Expo's layer, so also in an
 [installed release build](#test-an-installed-release-build). A screen without such a view
 costs no picture.
 
-- Scroll until sends no drag onto such a cover, apart from the exception below and the
-  cover's own header named in the limits. While the cover leaves no room, the step reads
-  again every 0.5 seconds, for up to 15 seconds in all, and goes on once the cover is
-  gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways
-  step with `is covered`, and `a view over the list hides its words`.
+- Scroll until starts no drag on such a cover or within 4 dp of it, apart from the
+  exception below and the cover's own header named in the limits. Android gives a whole
+  touch to the view under its first point, so a drag that starts beside the cover keeps
+  its full length and may pass over the cover. Where a full drag would start on the
+  cover, the drags stay short, in the free part of the list, and a far row can then be
+  out of reach of the six drags.
+- A row that comes to rest under the cover does not pass. The step drags on, or turns
+  back when the cover leaves no room on that side, and all its later drags stay short.
+  Turning back counts in the six drags. A sideways step does not turn back.
+- While the cover leaves no room for a drag, or no vertical drag can bring the named row
+  out, such as from under a panel along one side, the step reads again every 0.5
+  seconds, for up to 15 seconds in all, and goes on once the cover is gone. If it stays,
+  the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways step with
+  `is covered`, and `a view over the list hides its words`.
 - The exception is a cover with a vertical list of its own whose content reaches that
   list's lower edge, such as a picker or sheet with many options. Android can name the
   page's list last there. A drag on the page's list that starts on the cover's list then
@@ -6557,14 +6566,13 @@ costs no picture.
 
 `logs/core.log` gets at most one line of each kind per step, without any screen text.
 `cover-hidden {"line":6,"reads":3,"ms":2100}` says how many reads found a view in the
-way, and for how long. `cover-unjudged {"line":6,"reason":"runtime-input"}` says that no
+way, and for how long. `cover-unjudged {"line":6,"reason":"moved"}` says that no
 picture gave an answer. The snapshot alone then decides, as before. It misses a cover
 listed before the list in every app without Expo's layer, and beside that layer one that
 is raised less than the list:
 
 | Reason | Meaning |
 | --- | --- |
-| `runtime-input` | The run holds [runtime inputs](#runtime-inputs) under strict media rules, as every installed-app run that logs in does. QaReN then takes no picture, not even in memory. |
 | `screenshots-withheld` | A secure field, an input value or a setting [withholds screenshots](#why-were-my-screenshots-withheld). |
 | `incomplete-read` | A screen read was not complete. |
 | `no-word` | The picture shows no whole word that could settle it. |
@@ -6572,6 +6580,11 @@ is raised less than the list:
 | `picture-failed` | Android gave no usable picture. |
 | `moved` | The words moved while the picture was taken. |
 | `bar-place-unknown` | Android did not say where its status bar lies. |
+
+A run that holds [runtime inputs](#runtime-inputs) keeps both lines out of the log, with
+the rest of its reader's output. Under strict media rules, as in every installed-app run
+that logs in, QaReN also takes no picture then, not even in memory. The `media-withheld`
+line with the reason `runtime-input` in the same file is the sign of it.
 
 A cover the picture cannot settle is judged from the snapshot too. That is so for:
 

@@ -6,6 +6,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import {
+  androidVerticalInsets,
+  computeScrollFromDirection,
+  FINGER_DIRECTION,
+  scrollBandTooSmall,
+  trimScrollBand,
+} from '../../../dist/domain/scroll-gesture.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { parsePlan, parseStep } from '../../../dist/qa/plan.js';
@@ -115,7 +122,10 @@ interface Over {
   hidden?: Rect[];
 }
 const holds = (outer: Rect, inner: Rect) =>
-  outer[1] <= inner[1] && inner[1] + inner[3] <= outer[1] + outer[3];
+  [0, 1].every(
+    (axis) =>
+      outer[axis] <= inner[axis] && inner[axis] + inner[axis + 2] <= outer[axis] + outer[axis + 2],
+  );
 function release(
   { before = [], after = [], hidden = [] }: Over,
   name: 'release cover' | 'sideways list' = 'release cover',
@@ -270,6 +280,45 @@ test('words under the sticky header of the list are not charged to a page backgr
   assert.equal((await walked(pictures, plan)).outcome, 'fail');
 });
 
+// Sixty rows with a name and a price at the sizes of the release build's list, moved up by `offset`, and a panel listed
+// before the list. As measured, words in the places of the status bar and the navigation handle have no paint.
+interface Moving {
+  panel: Rect;
+  // How far the list is moved at the start.
+  from?: number;
+  // How far the list moves for each pixel of a drag: a fling carries it further than the finger.
+  glide?: number;
+}
+const LIST_END = 60 * 264 - HEIGHT;
+function moved({ panel }: Moving, offset: number): Saved[] {
+  const page = release({ before: [{ rect: panel }] });
+  const content = page.findIndex(([, , id]) => id === 'lab-list') + 1;
+  const rows = Array.from({ length: 60 }, (_, index): Saved[] => {
+    const y = index * 264 - offset;
+    const top = Math.max(0, y);
+    const height = Math.min(HEIGHT, y + 264) - top;
+    if (height <= 0) return [];
+    const words = [
+      ['Row', 66, 300],
+      ['Price', 700, 314],
+    ] as const;
+    return [
+      [content, 'view.ViewGroup', `row-${index + 1}`, [0, top, 1080, height], 2 * index + 1, ''],
+      ...words.flatMap(([word, x, width]): Saved[] => {
+        const rect: Rect = [x, y + 102, width, 59];
+        if (!holds(WHOLE, rect)) return [];
+        const beside =
+          rect[1] + 59 <= panel[1] || rect[1] >= panel[1] + panel[3] || x >= panel[0] + panel[2];
+        const judged = rect[1] >= 142 && rect[1] + 59 <= HEIGHT - 132;
+        const paint = judged ? (holds(panel, rect) ? 'm' : beside ? 'p' : '') : '';
+        const type = 'widget.TextView';
+        return [[content, type, '', rect, 2 * index + 2, `t${paint}`, `${word} ${index + 1}`]];
+      }),
+    ];
+  });
+  return [...page.slice(0, content + 1), ...rows.flat()];
+}
+
 interface Walk {
   shown?: 'shown';
   // The page from a time after the start on.
@@ -287,14 +336,18 @@ interface Walk {
   meanwhile?: Page;
 }
 
-// Walks one plan over a saved screen. Words carry their paint only on a read that asked for it.
-async function walked(page: Page, plan: string, options: Walk = {}) {
+// Walks one plan over a saved screen, or over a list that its drags move. Words carry their paint only on a read that
+// asked for it.
+async function walked(on: Page | Moving, plan: string, options: Walk = {}) {
   const f = walker(
     [],
     scriptedJudge(() => assert.fail('unexpected model call')),
   );
   const { costs = [100], later = [], missed } = options;
+  const moving = typeof on === 'string' || Array.isArray(on) ? undefined : on;
+  let offset = moving?.from ?? 0;
   const draggedAt: number[] = [];
+  const touches: [x1: number, y1: number, x2: number, y2: number][] = [];
   const bands: { y: number; height: number }[] = [];
   let asked = 0;
   const notes: string[] = [];
@@ -312,21 +365,37 @@ async function walked(page: Page, plan: string, options: Walk = {}) {
     await f.deps.sleep(Math.min(cost, budgetMs));
     if (cost > budgetMs) throw new CaptureDeadline();
     const now = f.deps.now();
+    const page = moving ? moved(moving, offset) : (on as Page);
     const at = later.findLast(([from]) => from <= now)?.[1] ?? page;
     if (textPaint && missed) return { ...screen(at, 'none'), paintMissed: missed };
     const paint = textPaint || options.always ? (options.shown ?? 'measured') : 'none';
     return screen(textPaint && options.meanwhile ? options.meanwhile : at, paint);
   };
-  f.deps.scroll = async (_direction, context, _clearance, within) => {
+  f.deps.scroll = async (direction, context, distance, within) => {
     if (!within || within.height < 48)
       return {
         ok: false,
         mutation: 'none',
         error: `SCROLL_BAND_TOO_SMALL: the ${within?.height}px band cannot host a 48px drag`,
       } as never;
+    // The finger as the device handler places it in the area it is given.
+    const sideways = direction === 'left' || direction === 'right';
+    const room = trimScrollBand(
+      within,
+      FULL,
+      null,
+      androidVerticalInsets(2.75, 142),
+      sideways ? 24 * 2.75 : undefined,
+    );
+    assert.equal(scrollBandTooSmall(room, sideways ? 'horizontal' : 'vertical'), undefined);
+    const finger = FINGER_DIRECTION[direction];
+    const { x1, y1, x2, y2 } = computeScrollFromDirection(finger, 0.5, room, distance)!;
     context!.authorize();
     draggedAt.push(f.deps.now());
     bands.push({ y: within.y, height: within.height });
+    touches.push([x1, y1, x2, y2]);
+    if (moving && !holds(moving.panel, [x1, y1, 0, 0]))
+      offset = Math.min(LIST_END, Math.max(0, offset + (y1 - y2) * (moving.glide ?? 1)));
     return { ok: true, proven: true };
   };
   const run = () => walkBlock(parsePlan(plan).blocks![0], f.deps);
@@ -336,6 +405,8 @@ async function walked(page: Page, plan: string, options: Walk = {}) {
     failure: JSON.stringify(failure ?? ''),
     drags: draggedAt.length,
     bands,
+    touches,
+    receipt: f.rows.at(-1)?.scrollBand,
     draggedAt,
     asked,
     elapsed: f.deps.now(),
@@ -593,6 +664,116 @@ test('a check that a row is not on screen fails under a cover with and without i
     const { outcome, failure } = await walked('release cover', plan, { always });
     assert.equal(outcome, 'fail', failure);
     assert.match(failure, /"step":2/);
+  }
+});
+
+// Android gives a whole touch to the view under its first point. So a drag that starts beside a cover moves the list even
+// where it passes over the cover, and a far row stays in reach of the six drags of a step.
+const FULL_DRAG = [540, 2001, 540, 143];
+const UPPER_PANEL: Rect = [0, 0, 1080, 1322];
+const SIDE_PANEL: Rect = [0, 0, 486, HEIGHT];
+
+test('a drag that starts beside a cover keeps its full length', async () => {
+  const { outcome, failure, touches, receipt } = await walked(
+    { panel: UPPER_PANEL },
+    '1. Scroll down until "Row 30"\n',
+  );
+  assert.equal(outcome, 'pass', failure);
+  assert.deepEqual(touches, Array(3).fill(FULL_DRAG));
+  assert.deepEqual(receipt, { status: 'clear', band: FULL });
+});
+
+test('a row beside a panel over the left part of a list is reached by full drags without a wait', async () => {
+  const { outcome, failure, touches, elapsed } = await walked(
+    { panel: SIDE_PANEL },
+    '1. Scroll down until "Price 30"\n',
+  );
+  assert.equal(outcome, 'pass', failure);
+  assert.deepEqual(touches, Array(3).fill(FULL_DRAG));
+  assert.ok(elapsed < 5_000, `took ${elapsed} ms`);
+});
+
+test('a drag that would start on a cover or within 4 dp of it stays in the free part of the list', async () => {
+  for (const [top, from, first] of [
+    [1322, 0, [540, 1194, 540, 143]],
+    [2011, 154, [540, 1814, 540, 143]],
+    [2012, 154, FULL_DRAG],
+  ] as const) {
+    const panel: Rect = [0, top, 1080, HEIGHT - top];
+    const { touches } = await walked({ panel, from }, '1. Scroll down until "Row 58"\n');
+    assert.deepEqual(touches[0], first, `a panel from ${top}`);
+  }
+});
+
+test('a row that comes to rest under a cover is brought back and passes only in the open', async () => {
+  for (const [plan, page, touches] of [
+    ['Scroll down until "Row 11"', { panel: UPPER_PANEL }, [FULL_DRAG, [540, 1421, 540, 2207]]],
+    [
+      'Scroll up until "Row 50"',
+      { panel: [0, 1018, 1080, 1322], from: LIST_END },
+      [
+        [540, 349, 540, 2207],
+        [540, 920, 540, 143],
+      ],
+    ],
+  ] as [string, Moving, number[][]][]) {
+    const got = await walked(page, `1. ${plan}\n`);
+    assert.equal(got.outcome, 'pass', `${plan}: ${got.failure}`);
+    assert.deepEqual(got.touches, touches, plan);
+  }
+});
+
+test('no full drag follows a turn, also once the row is no longer named', async () => {
+  // Each turn carries Row 16 past the lower edge of the screen, each drag on brings it back under the panel.
+  const { outcome, touches } = await walked(
+    { panel: UPPER_PANEL, glide: 1.6 },
+    '1. Scroll down until "Row 16"\n',
+  );
+  const back = [540, 1421, 540, 2207];
+  const on = [540, 2120, 540, 1334];
+  assert.deepEqual(touches, [FULL_DRAG, back, on, back, on, back]);
+  assert.equal(outcome, 'fail');
+});
+
+test('turning back counts in the six drags, and the failure names the view still over the row', async () => {
+  const { outcome, failure, touches } = await walked(
+    { panel: [0, 0, 1080, 1950] },
+    '1. Scroll down until "Row 10"\n',
+  );
+  assert.deepEqual(touches, [FULL_DRAG, ...Array(5).fill([540, 1986, 540, 2207])]);
+  assert.equal(outcome, 'fail');
+  assert.match(
+    failure,
+    /did not come into view after 6 scrolls; it is under a view that hides it \(at 0,0,1080,1950\)/,
+  );
+});
+
+test('a row no vertical drag can bring out from under a side panel ends the drags and names the panel', async () => {
+  const { outcome, failure, touches, elapsed } = await walked(
+    { panel: SIDE_PANEL },
+    '1. Scroll down until "Row 20"\n',
+  );
+  assert.deepEqual(touches, [FULL_DRAG, FULL_DRAG]);
+  assert.equal(outcome, 'fail');
+  assert.match(failure, /a view over the list hides its words \(at 0,0,486,2340\)/);
+  assert.ok(elapsed >= 15_000 && elapsed < 19_000, `took ${elapsed} ms`);
+});
+
+test('a sideways drag that starts beside a cover keeps its full length', async () => {
+  for (const [rect, touch] of [
+    [
+      [0, 900, 640, 420],
+      [919, 1106, 67, 1106],
+    ],
+    [
+      [440, 900, 640, 420],
+      [392, 1106, 67, 1106],
+    ],
+  ] as [Rect, number[]][]) {
+    const page = release({ before: [{ rect }], hidden: [rect] }, 'sideways list');
+    const { touches, draggedAt } = await walked(page, '1. Scroll right until "chip-12"\n');
+    assert.deepEqual(touches, Array(6).fill(touch), `under ${rect}`);
+    assert.ok(draggedAt[0] < 1_000, `the first drag came after ${draggedAt[0]} ms`);
   }
 });
 

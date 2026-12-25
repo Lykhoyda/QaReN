@@ -246,11 +246,12 @@ import {
   type CoveredBy,
   type GroundProof,
   type ScrollBandReceipt,
-  scrollUntilDirection,
+  nextUntilDrag,
   scrollUntilPlacement,
   horizontalScrollOwner,
   horizontalPlacement,
   horizontalScrollBand,
+  sidewaysUntilBand,
   horizontalStartBand,
   sidewaysDragBand,
   sameScrollOwner,
@@ -1044,6 +1045,8 @@ interface UntilDrag {
   direction: ScrollDirection;
   distance: number | undefined;
   within: NativeNode['rect'];
+  // As nextUntilDrag tells it. A sideways drag is never short.
+  short: boolean;
 }
 
 // Undefined when the reading lost the frame of the list. Where what lies in front leaves the list no room for a drag, so
@@ -2572,7 +2575,7 @@ async function walkBlockScoped(
     if (item.kind === 'wait')
       return item.target.quoted === undefined ? undefined : waitPictureRule(item.target);
     return item.kind === 'scroll' && item.until
-      ? scrollPictureRule(item.until, item.direction === 'left' || item.direction === 'right')
+      ? scrollPictureRule(item.until, item.direction)
       : undefined;
   };
   const coverLookFor = (item: Item): CoverLook<Observation> | undefined => {
@@ -9125,8 +9128,9 @@ async function walkBlockScoped(
           );
           let attempts = 0;
           // The last vertical drag, and whether any so far turned back over the target. A short list can glide
-          // further than it shows, so once a target was passed no later drag may glide over it again.
-          let lastDrag: { direction: 'down' | 'up'; turned: boolean } | undefined;
+          // further than it shows, so once a target was passed no later drag may glide over it again. `short` is that of
+          // nextUntilDrag.
+          let lastDrag: { direction: 'down' | 'up'; turned: boolean; short: boolean } | undefined;
           // Sideways drags whose list content moved, stayed still, or could not be compared.
           const motion = { moved: 0, still: 0, unknown: 0 };
           let container = sideways
@@ -9182,24 +9186,24 @@ async function walkBlockScoped(
             const target = item.until!;
             if (!sideways) {
               const { screen } = observation;
-              const within = bandFor(item, target, screen);
+              const heading = verticalScroll(item.direction);
+              const drag = nextUntilDrag(target, screen, heading, lastDrag?.short);
+              const within = bandFor(item, target, drag.room);
               // Android's drag cannot hold still before it lifts, so a distance would not place the target.
               const placement =
                 deps.platform === 'ios' && within
                   ? scrollUntilPlacement(target, screen, within)
                   : undefined;
-              const direction =
-                placement?.direction ??
-                scrollUntilDirection(target, screen, verticalScroll(item.direction));
+              const direction = placement?.direction ?? drag.direction;
               const list = scrollUntilContainer(target, screen);
-              return { list, direction, distance: placement?.distance, within };
+              return { list, direction, distance: placement?.distance, within, short: drag.short };
             }
             let current: ReturnType<typeof ownerNow> = ownerNow(observation.screen);
             if (typeof current === 'string')
               return `TARGET_NOT_FOUND: "${target.phrase}" ${SIDEWAYS_MISS[current]}; ${sentSoFar(attempts, motion)}`;
             owner ??= current;
             const behindAlert = behindAppAlert(current, observation.screen);
-            let band = horizontalScrollBand(current, observation.screen);
+            let band = sidewaysUntilBand(target, current, observation.screen, sideways);
             if (
               !behindAlert &&
               deps.platform === 'ios' &&
@@ -9224,11 +9228,12 @@ async function walkBlockScoped(
               direction: placement?.direction ?? sideways,
               distance: placement?.distance,
               within,
+              short: false,
             };
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
-            const cover = look?.rule.blocks?.(observation.screen);
+            const cover = look?.rule.blocks?.(observation.screen, lastDrag?.short);
             if (look && cover) {
               if (coverWaitMs < WAIT_BUDGET_MS) {
                 const from = deps.now();
@@ -9283,14 +9288,14 @@ async function walkBlockScoped(
             }
             next ??= await nextDrag(cover);
             if (typeof next === 'string') return unreached(next);
-            const { direction, distance, within } = next;
+            const { direction, distance, within, short } = next;
             const row = sideways && next.list;
             let endAtRest: EndAtRest = distance !== undefined;
             if (direction === 'up' || direction === 'down') {
               const turned =
                 lastDrag !== undefined && (lastDrag.turned || lastDrag.direction !== direction);
               if (endAtRest && turned) endAtRest = 'always';
-              lastDrag = { direction, turned };
+              lastDrag = { direction, turned, short };
             }
             beforeScroll = { screen: observation.screen, container: row || container };
             const send = (context: QaDispatchContext) =>
@@ -9332,7 +9337,7 @@ async function walkBlockScoped(
                 item,
                 attempts,
                 (act.error ?? 'scroll was not dispatched') +
-                  overList(look?.rule.blocks?.(observation.screen)),
+                  overList(look?.rule.blocks?.(observation.screen, lastDrag?.short)),
                 observation.screen,
                 await shoot(item),
                 undefined,

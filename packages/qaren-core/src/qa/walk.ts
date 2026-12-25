@@ -40,7 +40,7 @@ import {
 } from '../domain/play-protect-prompt.js';
 import { establishRunner, repairRunner, withMockWorld } from '../domain/mock-world.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
-import type { EndAtRest, ScrollDirection } from '../domain/scroll-gesture.js';
+import { FINGER_DIRECTION, type EndAtRest } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import { observeSnapshots } from '../runners/snapshot-observer.js';
 import {
@@ -344,14 +344,6 @@ export async function settleReadScreen(
 export async function reactFocused(client: CDPClient | null, testID: string): Promise<boolean> {
   return (await readReactInputValue(client, testID, { focusOnly: true }))?.focused === true;
 }
-
-// The scroll handler takes left and right as finger directions; the walker names the content side.
-const FINGER_DIRECTION = {
-  down: 'down',
-  up: 'up',
-  left: 'right',
-  right: 'left',
-} as const satisfies Record<ScrollDirection, ScrollDirection>;
 
 export function scrollArgs(
   direction: Parameters<WalkerDeps['scroll']>[0],

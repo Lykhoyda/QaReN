@@ -13,6 +13,14 @@ export type ScrollAxis = 'vertical' | 'horizontal';
 export const scrollAxis = (direction: ScrollDirection): ScrollAxis =>
   direction === 'left' || direction === 'right' ? 'horizontal' : 'vertical';
 
+// The scroll handler takes left and right as finger directions; the walker names the content side.
+export const FINGER_DIRECTION = {
+  down: 'down',
+  up: 'up',
+  left: 'right',
+  right: 'left',
+} as const satisfies Record<ScrollDirection, ScrollDirection>;
+
 // Points kept clear of each side screen edge by a horizontal drag: iOS and Android gesture
 // navigation start Back from there. Multiplied by the dispatch unit scale (pixels per point).
 export const HORIZONTAL_EDGE_INSET = 24;
