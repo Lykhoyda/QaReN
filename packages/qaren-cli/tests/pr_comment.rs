@@ -359,6 +359,59 @@ fn a_suspected_video_stall_is_noted_only_beside_an_available_eligible_video() {
     }
 }
 
+// A reviewer took one frame of a screen sliding in for an app defect, so the comment that carries the video says so.
+#[test]
+fn the_comment_says_a_single_video_frame_can_be_half_drawn_only_beside_an_attached_video() {
+    let sentence = "A single frame can show a screen half-drawn while the app moves to the next one; play the video to see whether it stays that way.";
+    let ledger = failing_ledger();
+    let input = ReportInput {
+        installed_app: None,
+        video: None,
+        run_id: "check-20261002T101500Z",
+        platform: "ios",
+        app_id: "com.rndevagent.testapp",
+        device: "qaren-check",
+        ledger: &ledger,
+    };
+    for (video, publication, times) in [
+        (VideoStatus::Available, VideoPublication::Eligible, 1),
+        (VideoStatus::Available, VideoPublication::WithheldPrivacy, 0),
+        (VideoStatus::TooLarge, VideoPublication::Eligible, 0),
+        (
+            VideoStatus::unavailable("ffmpeg is not installed".into()),
+            VideoPublication::Eligible,
+            0,
+        ),
+    ] {
+        let pr = PrRun {
+            tested_sha: "a1b2c3d",
+            tested_older_commit: false,
+            video: &video,
+            video_continuity: &[],
+            screenshot: None,
+            plan_sha256: "0",
+            plan_title: None,
+            video_publication: &publication,
+        };
+        let body = render_pr_comment(&input, None, &pr, &machine());
+        assert_eq!(body.matches(sentence).count(), times, "{body}");
+        for video_url in [
+            None,
+            Some("https://github.com/user-attachments/assets/video"),
+        ] {
+            let description = render_pr_description(
+                &input,
+                None,
+                &pr,
+                &machine(),
+                "https://github.com/o/r/pull/12#issuecomment-1",
+                video_url,
+            );
+            assert!(!description.contains("half-drawn"), "{description}");
+        }
+    }
+}
+
 const SEEN: &str = "qa704.seen@example.test";
 const ROW: &str = "qa704.row@example.test";
 const DETAIL: &str = "+12025550142";
