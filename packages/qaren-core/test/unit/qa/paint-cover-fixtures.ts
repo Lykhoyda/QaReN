@@ -24,7 +24,7 @@ export type HostFact = [
 ];
 export interface Recorded {
   state: string;
-  truth: 'open' | 'covered';
+  truth: 'open' | 'covered' | 'both';
   app: Frame;
   rows: RowFact[];
   hosts: HostFact[];

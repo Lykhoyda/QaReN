@@ -539,7 +539,7 @@ export interface WalkerDeps {
     pressGuardRead?: true;
     hideGuardRead?: true;
   }): Promise<Screen>;
-  // iOS development builds only: what a passed Wait is checked with. Neither read leaves anything a later step reads.
+  // iOS development builds only: what a passed Wait is checked with. No later step judges by either read.
   coverReads?: {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
@@ -3991,7 +3991,11 @@ async function walkBlockScoped(
       if (budgetMs <= 0) return undefined;
       // No shorter limit: the runner answers one request at a time, so the step after a reading given up early would
       // find it busy and end as refused.
-      return reads.everyView(Number.isFinite(budgetMs) ? budgetMs : undefined);
+      const views = await reads.everyView(Number.isFinite(budgetMs) ? budgetMs : undefined);
+      // The one thing this reading records: the video runs on past the Wait, so it may show what was read here.
+      privacy.observeMedia(views);
+      recordMediaLatch(privacy, sequence, deps, item.line);
+      return views;
     });
     const same =
       every?.front === 'app' &&

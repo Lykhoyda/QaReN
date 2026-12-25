@@ -4699,7 +4699,9 @@ not over the element lies under it or is its own content, so it is no cover.
 Neither are the shapes the element's own SVG icon draws, which iOS lists under the
 icon in frames React does not report. So a view that only iOS lists and that has
 exactly the frame of that icon is no cover either, nor is what it holds. An own
-SVG icon that lets touches through still counts as a cover there. A view that lets
+SVG icon that lets touches through still counts as a cover there. On a page sheet an
+element in the margin, such as a button or one with its own SVG icon, can stay
+covered with nothing over it. A view that lets
 touches through, or a native one that React does not list, can hide the element and
 the line still passes, when that view spans the app's whole area above the keyboard,
 or when it holds the element whole and iOS lists it before the element. iOS lists the
@@ -4724,7 +4726,10 @@ named at the top of `report.md`, and the receipt carries the hint
 when empty. When the check itself could not run, the value is `unchecked`.
 A covered Wait does not fail yet. The check looks just after the pass, so a view
 that arrives in that moment is noted too; the step screenshot of a named line is
-from the pass itself. The check has these limits:
+from the pass itself. When the reading of every view finds a secure field, or an
+element with a value, the rules of [video publication](#video-publication) apply to the
+video and later step screenshots as after any other reading, and the Wait still passes.
+The check has these limits:
 
 - A covered Wait passes. The note is the only signal.
 - Three kinds of cover get no note: a plain view over the whole window, or with
@@ -4737,14 +4742,21 @@ from the pass itself. The check has these limits:
 - React also lays out pages iOS does not list, such as a pager's hidden page. Where
   one lies over the element, most Waits take the second reading and some get a wrong
   note. Where one lies under it, a real cover with the frame of a view on the hidden
-  page gets none.
+  page gets none. The same goes for a cover on a page sheet with the frame of a view on
+  the screen behind the sheet.
 - A view moved by a native animation is judged at the frame iOS lists.
 - Page sheets are checked too, a navigator's and those of React Native's own `Modal`.
-  iOS shows one lower than React lays it out. QaReN measures how much from the views
-  on it that carry a testID, and from the sheet's own row when it reads every view. A
-  sheet without a testID that iOS and React both list once takes the second reading on
-  every Wait, and one iOS shows in another size gives `unchecked`. A view on it that a
-  native animation moves can mislead the measure.
+  iOS shows one lower than React lays it out, and a page under its header bar lower by
+  another measure. QaReN measures both from the bar and the views that carry a testID,
+  and from the rows of the sheet and the page when it reads every view. Where a sheet, or
+  the page under its bar, holds no testID that iOS and React both list once, every Wait
+  takes the second reading. A view that a native animation moves can mislead the measure.
+- iOS shows a sheet at half height smaller than React lays it out. Every Wait on one gives
+  `unchecked`, usually without the second reading.
+- Nothing tells whether a view is see-through, so an element seen through one gets a note,
+  such as one beside the large title of a header bar.
+- The reading of every view does not look for a private value shown as plain text.
+  The next step's reading does.
 - The check looks up to one second after the pass, and then for one reading of every
   view, which takes longer on a busy computer. A view that arrives in that time gives
   a note; an element that leaves gives `unchecked`.

@@ -2,9 +2,11 @@
 // what the note takes to make can end or change no run.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import {
   NativeSnapshotIncomplete,
   PrivateInputCaptureError,
@@ -103,17 +105,24 @@ test('a clear Wait costs one read of the layout, taken beside its screenshot', a
   assert.deepEqual(order, ['screenshot begins', 'layout read', 'screenshot ends']);
 });
 
-test('a clear Wait on a page sheet costs no reading of every view', async () => {
-  const sheet = recorded('sheet-open');
-  const ordinary = await reading(sheet, false);
-  const { result, rows, reads } = await run(['Wait for "rhf-preview-name" to appear'], {
-    seen: () => ordinary,
-    layout: async () => layout(sheet),
+for (const [name, testID, note] of [
+  ['sheet-open', 'rhf-preview-name', undefined],
+  ['sheet-header', 't-gap', undefined],
+  // The first look sees that iOS shows it smaller than React lays it out.
+  ['half-sheet', 't-gap', 'unchecked'],
+] as const) {
+  const sheet = recorded(name);
+  test(`a Wait on ${sheet.state} costs no reading of every view`, async () => {
+    const ordinary = await reading(sheet, false);
+    const { result, rows, reads } = await run([`Wait for "${testID}" to appear`], {
+      seen: () => ordinary,
+      layout: async () => layout(sheet),
+    });
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+    assert.deepEqual([reads.layout.length, reads.everyView.length], [1, 0]);
+    assert.equal(rows[0].coverUnproven, note);
   });
-  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
-  assert.deepEqual([reads.layout.length, reads.everyView.length], [1, 0]);
-  assert.equal(rows[0].coverUnproven, undefined);
-});
+}
 
 test('a Wait that passes at the end of its limit is still checked', async () => {
   const { result, rows, now } = await run([`${WAIT} within 2 s`], {
@@ -163,6 +172,73 @@ for (const [what, fault] of faults)
       ],
     );
   });
+
+// Asked for in the review of the pull request that added the note. The video runs on past the last Wait, so it may show a
+// password form that only the list of every view saw; the README keeps a video private once a capture holds such a field.
+test('a password field that only the list of every view shows keeps the video private', async () => {
+  // A recorded screen with a password field open on it.
+  const recording: RowFact[] = JSON.parse(
+    readFileSync(new URL('../../fixtures/keyboard-cover/iphone-se.json', import.meta.url), 'utf8'),
+  ).password.map(([parent, type, testID, , frame]: unknown[]) => [parent, type, testID, frame]);
+  const [, type, testID, frame] = recording.find((row) => row[1] === 'SecureTextField')!;
+  const withField = { ...plain, rows: [...plain.rows, [2, type, testID, frame] as RowFact] };
+  const beside = await reading(withField, true);
+  // Seen, and then no answer for the note.
+  const dropped = async (change: Partial<Screen>) =>
+    Object.assign(await reading(withField, true), change);
+  const instead = await reading({ ...plain, rows: recording }, true);
+  for (const [what, every, note] of [
+    ['no field', coveredEvery, 'suspect'],
+    ['a field beside the note', beside, 'suspect'],
+    ["a form in the note's place", instead, 'unchecked'],
+    ['a field as the app fails to render', await dropped({ renderError: true }), 'unchecked'],
+    ['a field behind an error', await dropped({ devError: { variant: 'logbox' } }), 'unchecked'],
+    ['a field behind a system dialog', await dropped({ front: 'dialog' }), 'unchecked'],
+    ['a field in another process', await dropped({ appProcessIdentifier: 77 }), 'unchecked'],
+  ] as const)
+    for (const videoPolicy of ['strict', 'non-strict'] as const)
+      for (const lines of [[WAIT], [WAIT, WAIT]]) {
+        const name = `${what}, ${videoPolicy}, ${lines.length} lines`;
+        let read = 0;
+        const { result, rows } = await run(lines, {
+          // The field is gone by the next step.
+          everyView: async () => (read++ === 0 ? every : coveredEvery),
+          change: (deps) => (deps.videoPolicy = videoPolicy),
+        });
+        const seen = every !== coveredEvery;
+        assert.equal(result.verdict, 'PASS', `${name}: ${JSON.stringify(result.failure)}`);
+        assert.equal(rows[0].coverUnproven, note, name);
+        assert.deepEqual(
+          rows.map((row) => row.screenshot),
+          ['screenshots/01-line1.png', seen ? undefined : 'screenshots/02-line2.png'].slice(
+            0,
+            lines.length,
+          ),
+          name,
+        );
+        assert.deepEqual(
+          [result.videoPublication, result.nonStrictPublication, result.mediaWithheld?.video],
+          seen
+            ? ['withheld-privacy', 'withheld-secret', { reason: 'secure-field', line: 1 }]
+            : ['eligible', 'eligible', undefined],
+          name,
+        );
+      }
+});
+
+// Why this list stays out of the rest of the run's privacy record. A filled field whose text could not be read
+// back still holds the media after a login, which starts the publishable part anew, until a step no longer sees it.
+test('a filled field keeps its hold on the media when only the list of every view lacks it', async () => {
+  const privacy = new ObservedPrivacy();
+  privacy.concealFallback('Milk, 2 pints', true, 'profile-avatar-picker');
+  const { result } = await run([WAIT, TAP], {
+    everyView: async () => screen([]),
+    change: (deps) => (deps.privacy = privacy),
+  });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  privacy.startWindow();
+  assert.deepEqual(privacy.windowLatched(), { reason: 'concealed-fill' });
+});
 
 test("the list of every view is given the walk's time left, and is unchecked past it", async () => {
   let deps: WalkerDeps;

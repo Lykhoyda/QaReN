@@ -1291,10 +1291,11 @@ const iosRows = (screen: Screen): Element[] =>
   screen.elements.filter((row) => !row.ref.startsWith('react:'));
 
 /**
- * The frame iOS shows each modal and page sheet at, undefined where nothing tells it, and the one nearest around each
- * React view. React lays out what a modal holds from 0, whatever place it gives the modal itself, and iOS shows a page
- * sheet lower. How much is measured, since it differs by device: by the row iOS lists for the sheet itself, else by the
- * rows that React and iOS both list once under one testID.
+ * Where iOS shows each modal, each page sheet and each page under a sheet's header bar: its frame, undefined where
+ * nothing tells it. Then which of them holds each React view, and the point that view's laid-out frame counts from.
+ * React lays out what a modal holds from 0, whatever place it gives the modal itself. iOS shows a page sheet lower, and
+ * a page under its bar lower by another measure. Both are measured, since they differ by device: by the row iOS lists
+ * for the sheet or page itself, else by the bar's row and those that React and iOS both list once under one testID.
  */
 function modalFrames(
   hosts: ReactHostEvidence['hosts'],
@@ -1302,30 +1303,55 @@ function modalFrames(
   screen: Screen,
   app: Rect,
   everyView: boolean,
-): { modalOf: (number | undefined)[]; shown: Map<number, Rect | undefined> } {
+) {
   const { nodes } = typography;
   const isModal = (host: number) =>
     nodes[host].hostType === 'RNSModalScreen' || MODAL_HOST_TYPES.has(nodes[host].hostType ?? '');
-  const modals = nodes.filter(({ hostIndex }) => isModal(hostIndex));
-  if (!modals.length) return { modalOf: [], shown: new Map() };
-  const modalOf = nodes.map(({ hostIndex }) => hostPath(typography, hostIndex)?.find(isModal));
+  const paths = nodes.some(({ hostIndex }) => isModal(hostIndex))
+    ? nodes.map(({ hostIndex }) => hostPath(typography, hostIndex) ?? [])
+    : [];
+  const modalOf = paths.map((path) => path.find(isModal));
+  const sheetAround = (host: number): Rect | undefined => {
+    const rect = nodes[modalOf[host] ?? -1]?.rect;
+    return rect && !sameSize(rect, app) ? rect : undefined;
+  };
+  const underBar = ({ hostIndex, hostType, rect }: (typeof nodes)[number]) =>
+    hostType === 'RNSScreenContentWrapper' &&
+    (rect?.y ?? 0) >= EDGE_NOISE &&
+    !!sheetAround(hostIndex);
+  const placeOf = paths.map((path) => path.find((host) => isModal(host) || underBar(nodes[host])));
   const rows = iosRows(screen);
+  const listed = rows.flatMap((row) => elementFrame(row) ?? []);
+  // iOS shows a sheet at half height smaller than React lays it out, and all it holds with it.
+  const shrunk = (place: number): boolean => {
+    const sheet = sheetAround(place);
+    if (!sheet || listed.some((frame) => sameSize(frame, sheet))) return false;
+    return listed.some(({ width, height }) => {
+      const share = width / sheet.width;
+      return share > 0.9 && share < 0.99 && Math.abs(height / sheet.height - share) < 0.002;
+    });
+  };
   const agreed = (frames: Rect[]): Rect | undefined =>
     frames.every((frame) => nearRect(frame, frames[0])) ? frames[0] : undefined;
-  const shownAt = (modal: number, size: Rect | undefined): Rect | undefined => {
-    if (!size) return undefined;
-    const itself = everyView
-      ? agreed(rows.flatMap((row) => elementFrame(row) ?? []).filter((row) => sameSize(row, size)))
-      : undefined;
+  const laidFrom = (place: number) => (isModal(place) ? { x: 0, y: 0 } : nodes[place].rect!);
+  const shownAt = (place: number): Rect | undefined => {
+    const size = nodes[place].rect;
+    if (!size || shrunk(place)) return undefined;
+    const itself = everyView ? agreed(listed.filter((frame) => sameSize(frame, size))) : undefined;
     if (itself) return itself;
-    const measured = nodes.flatMap(({ hostIndex, rect }) => {
+    const from = laidFrom(place);
+    const measured = nodes.flatMap(({ hostIndex, hostType, rect }) => {
       const { testID } = hosts[hostIndex];
-      if (!testID || !rect || modalOf[hostIndex] !== modal || hostIndex === modal) return [];
-      const [row, second] = rows.filter((other) => other.testID === testID);
+      const bar = hostType === 'RNSScreenStackHeaderConfig';
+      if (!(bar || testID) || !rect || placeOf[hostIndex] !== place || hostIndex === place)
+        return [];
+      const [row, second] = rows.filter((other) =>
+        bar ? nativeTypeOf(other) === 'NavigationBar' : other.testID === testID,
+      );
       const frame = row && !second ? elementFrame(row) : undefined;
-      const once = hosts.filter((other) => other.testID === testID).length === 1;
+      const once = bar || hosts.filter((other) => other.testID === testID).length === 1;
       if (!once || !frame || !sameSize(frame, rect)) return [];
-      return { ...size, x: frame.x - rect.x, y: frame.y - rect.y };
+      return { ...size, x: from.x + frame.x - rect.x, y: from.y + frame.y - rect.y };
     });
     if (!measured.length) return sameSize(size, app) ? app : undefined;
     const sheet = agreed(measured);
@@ -1333,10 +1359,15 @@ function modalFrames(
     const atRest = sheet && nearRect(clip(sheet, app), sheet);
     return everyView || atRest ? sheet : undefined;
   };
-  return {
-    modalOf,
-    shown: new Map(modals.map(({ hostIndex, rect }) => [hostIndex, shownAt(hostIndex, rect)])),
-  };
+  const places = nodes.flatMap((_, host) => (placeOf[host] === host ? [host] : []));
+  const shown = new Map(places.map((place) => [place, shownAt(place)]));
+  const origins = nodes.map((_, host) => {
+    const place = placeOf[host];
+    if (place === undefined) return app;
+    const [at, from] = [shown.get(place), laidFrom(place)];
+    return at && { x: at.x - from.x, y: at.y - from.y };
+  });
+  return { modalOf, placeOf, shown, origins, shrunk };
 }
 
 // The app's React views drawn after an element's own at a point; undefined without a paint order. [own] is false when
@@ -1349,19 +1380,26 @@ function laterViews(
   app: Rect,
   x: number,
   y: number,
-): { own: boolean; later: LaterView[]; unplaced: boolean; aroundFrames: Rect[] } | undefined {
+):
+  | { own: boolean; later: LaterView[]; unplaced: boolean; shrunk: boolean; aroundFrames: Rect[] }
+  | undefined {
   const typography = evidence?.typography;
   const paint = evidence?.complete && typography?.complete ? paintOrder(evidence) : undefined;
   if (!evidence || !typography || !paint) return undefined;
-  const { modalOf, shown } = modalFrames(evidence.hosts, typography, screen, app, everyView);
+  const { modalOf, placeOf, shown, origins, shrunk } = modalFrames(
+    evidence.hosts,
+    typography,
+    screen,
+    app,
+    everyView,
+  );
+  // On iOS a React frame is its native frame without the origin of the window, or of what holds it.
   const frames = typography.nodes.map(({ rect }, host) => {
-    const modal = modalOf[host];
-    // On iOS a React frame is its native frame without the origin of the window, or of the modal around it.
-    const from = modal === undefined ? app : shown.get(modal);
+    const from = origins[host];
     return rect && from && { ...rect, x: rect.x + from.x, y: rect.y + from.y };
   });
   const containers = [app, ...[...shown.values()].flatMap((frame) => frame ?? [])];
-  const lost = [...shown.keys()].filter((modal) => !shown.get(modal));
+  const lost = [...shown.keys()].filter((place) => !shown.get(place));
   const at = (host: number) => !!frames[host] && inside(frames[host], x, y);
   const hosts = frames.map((_, host) => host);
   const framed = (frame: Rect) =>
@@ -1371,7 +1409,7 @@ function laterViews(
       ? hosts.filter((host) => evidence.hosts[host].testID === element.testID)
       : [];
     if (named.some(at)) return named.filter(at);
-    const unseen = named.filter((host) => lost.includes(modalOf[host]!));
+    const unseen = named.filter((host) => lost.includes(placeOf[host]!));
     if (unseen.length) return unseen;
     const frame = elementFrame(element);
     const same = frame ? framed(frame) : [];
@@ -1408,6 +1446,13 @@ function laterViews(
       !lineage(host).some((held) => own.includes(held)) &&
       !cut(host),
   );
+  const missing = lost.filter(
+    (held) =>
+      !own.length ||
+      own.some((host) => [placeOf[host], modalOf[host]].includes(held)) ||
+      // Without a place in the order it may be the last one drawn.
+      !(place.get(held)! < last),
+  );
   return {
     own: own.length > 0,
     later: later.map((host) => ({
@@ -1417,15 +1462,8 @@ function laterViews(
       around: around.has(host),
       beneath: framed(frames[host]!).filter((same) => !later.includes(same)).length,
     })),
-    unplaced:
-      paint.unknown.some(at) ||
-      lost.some(
-        (modal) =>
-          !own.length ||
-          own.some((host) => modalOf[host] === modal) ||
-          // Without a place in the order it may be the last one drawn.
-          !(place.get(modal)! < last),
-      ),
+    unplaced: paint.unknown.some(at) || missing.length > 0,
+    shrunk: missing.some(shrunk),
     aroundFrames: own.length ? [...around].flatMap((host) => frames[host] ?? []) : containers,
   };
 }
@@ -1458,6 +1496,8 @@ export function paintCover(
   const shared = (view: LaterView) =>
     !view.around && drawn.aroundFrames.some((held) => nearRect(held, view.frame));
   const left = drawn.later.filter((view) => !shared(view) || DRAWING_TYPES.has(view.type));
+  // Nor could a reading of every view tell where iOS shows what a smaller sheet holds.
+  if (layout && !left.length && drawn.shrunk) return 'unchecked';
   if (layout) return left.length || drawn.unplaced ? 'look' : 'clear';
   const rows = iosRows(screen);
   // React lays out views iOS never shows, such as a folded panel's. So a view counts only when iOS lists its frame more

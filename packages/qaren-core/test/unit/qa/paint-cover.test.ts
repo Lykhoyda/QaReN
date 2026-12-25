@@ -441,3 +441,137 @@ test('a view outside the page sheet that iOS does not list gives an open element
   state.hosts.push([0, 'RCTView', null, [x - 100, y - 20, 200, 40], { order: 9 }]);
   assert.deepEqual(await steps(state, byID(NAME)), ['look', 'clear']);
 });
+
+// Header bars. React lays a page under the bar of a page sheet out 16 pt lower on the sheet than iOS shows it, so every
+// view on it was looked for too low, and a covered element there got no note.
+const COVERED = ['t-smallbar', 't-sameframe', 't-raisedearlier'];
+const OPEN = ['l1-title', 't-ownicon', 't-ownphoto', 't-gap'];
+// The rows of the title of the bar, of a text another view covers, and of one beside such a view: none has a testID.
+const BARS = {
+  'sheet-header': [10, 49, 53],
+  'sheet-inner-header': [12, 51, 55],
+  'full-modal-header': [7, 46, 50],
+  'sheet-header-unnamed': [10, 24, 28],
+} as const;
+const BAR_SHEETS = ['sheet-header', 'sheet-inner-header'] as const;
+const pageIn = (state: Recorded): number =>
+  state.hosts.findIndex(([, type, , frame]) => type === 'RNSScreenContentWrapper' && frame![1] > 0);
+const pageRows = (state: Recorded) => {
+  const size = sizeOf(state.hosts[pageIn(state)][3]!);
+  return state.rows.filter(([, , , frame]) => sizeOf(frame) === size);
+};
+
+for (const name of ['sheet-header', 'sheet-inner-header', 'full-modal-header'] as const) {
+  const state = recorded(name);
+  test(`${state.state}: only the covered ones are noted, and an open one costs one look`, async () => {
+    const [title, covered, open] = BARS[name];
+    for (const pick of [...COVERED.map(byID), byRow(covered)])
+      assert.deepEqual(await steps(state, pick), ['look', 'suspect']);
+    for (const pick of [...OPEN.map(byID), byRow(open), byRow(title)])
+      assert.deepEqual(await steps(state, pick), ['clear', 'clear']);
+  });
+}
+
+test('a page under a header bar without a testID is found by its own row in the second reading, or not at all', async () => {
+  const [title, covered, open] = BARS['sheet-header-unnamed'];
+  const state = recorded('sheet-header-unnamed');
+  assert.deepEqual(await steps(state, byRow(covered)), ['look', 'suspect']);
+  assert.deepEqual(await steps(state, byRow(open)), ['look', 'clear']);
+  assert.deepEqual(await steps(state, byRow(title)), ['clear', 'clear']);
+  for (const row of pageRows(state)) row[3] = [0, 0, 0, 0];
+  for (const row of [covered, open])
+    assert.deepEqual(await steps(state, byRow(row)), ['look', 'unchecked'], `row ${row}`);
+});
+
+test('a header bar iOS does not list leaves what it may cover on its sheet unchecked', async () => {
+  for (const name of BAR_SHEETS) {
+    const state = recorded(name);
+    for (const row of state.rows) if (row[1] === 'NavigationBar') row[1] = 'Other';
+    assert.deepEqual(await steps(state, byID('t-gap')), ['look', 'clear'], name);
+    for (const row of sheetRows(state)) row[3] = [0, 0, 0, 0];
+    assert.deepEqual(await steps(state, byID('t-gap')), ['look', 'unchecked'], name);
+  }
+});
+
+test('a row under a header bar that React does not list is never clear under a cover', async () => {
+  for (const covered of [false, true]) {
+    const state = recorded('sheet-header');
+    // As on a page without a safe area view, which is 16 pt shorter than the page.
+    const { 1: top, 3: height } = state.hosts[pageIn(state)][3]!;
+    for (const [, , , frame] of [...state.rows, ...state.hosts])
+      if (frame && frame[2] === 402 && frame[3] === height - 16)
+        frame.splice(1, 3, frame[1] - 16, 402, height);
+    assert.equal(top, 70);
+    const page = state.rows.indexOf(pageRows(state)[0]);
+    const row = state.rows.push([page, 'StaticText', null, [141, 700, 120, 24]]) - 1;
+    if (covered) {
+      state.rows.push([page, 'Other', null, [100, 690, 200, 44]]);
+      // The page lies at 116 on the screen and at 70 in React's layout.
+      state.hosts.push([pageIn(state), 'RCTView', null, [100, 644, 200, 44], { order: 9 }]);
+    }
+    assert.deepEqual(
+      await steps(state, byRow(row)),
+      covered ? ['look', 'unchecked'] : ['look', 'clear'],
+    );
+  }
+});
+
+test('an element under the header bar of a page sheet is noted', async () => {
+  for (const name of BAR_SHEETS) {
+    const state = recorded(name);
+    const under: Frame = [16, 118, 100, 12];
+    state.rows[rowOf(state, 't-gap')][3] = under;
+    const host = state.hosts.find(([, , id]) => id === 't-gap')!;
+    host[3] = [16, 72, 100, 12];
+    assert.deepEqual(await steps(state, byID('t-gap')), ['look', 'suspect'], name);
+  }
+});
+
+test('a page sheet with a header bar measured while it still comes up takes the second reading', async () => {
+  for (const name of BAR_SHEETS) {
+    const state = recorded(name);
+    for (const [, , , frame] of inSheet(state)) move(frame, 0, 300);
+    assert.deepEqual(await steps(state, byID('t-gap')), ['look', 'clear'], name);
+  }
+});
+
+// iOS shows a sheet at half height smaller than React lays it out, so no reading places what it holds.
+test('a page sheet iOS shows smaller is unchecked, after the first look when that lists the sheet', async () => {
+  for (const listed of [true, false]) {
+    const state = recorded('half-sheet');
+    // The runner lists a toolbar over the whole sheet in every reading.
+    const toolbar = state.rows.find(([, type]) => type === 'Toolbar')!;
+    assert.deepEqual(toolbar[3], [8, 385.26, 386, 480.74]);
+    if (!listed) toolbar[1] = 'Other';
+    for (const testID of [...COVERED, ...OPEN])
+      assert.deepEqual(
+        await steps(state, byID(testID)),
+        [listed ? 'unchecked' : 'look', 'unchecked'],
+        testID,
+      );
+  }
+});
+
+test('a page sheet with a smaller view of its shape on it is not taken for such a sheet', async () => {
+  const state = recorded('sheet-header-unnamed');
+  const [, , open] = BARS['sheet-header-unnamed'];
+  // A sheet of 402 by 812 points, and a view 96 percent as wide and as high.
+  state.rows.push([state.rows.indexOf(sheetRows(state)[0]), 'Other', null, [8, 78, 386, 780]]);
+  assert.deepEqual(await steps(state, byRow(open)), ['look', 'clear']);
+});
+
+test('a small element, shown less than a point smaller, does not place such a sheet', async () => {
+  const state = recorded('half-sheet');
+  // The same sheet without a page of its own under the bar.
+  const page = state.hosts[pageIn(state)];
+  page[1] = 'RCTView';
+  for (const fact of [...state.rows, ...state.hosts]) if (fact[2] !== 't-smallbar') fact[2] = null;
+  // iOS shows the sheet at 386 of its 402 points, from the point (8, 385.26).
+  const share = 386 / 402;
+  const dot: Frame = [190, 480, 20, 20];
+  state.hosts.push([state.hosts.indexOf(page), 'RCTView', 'dot', dot, { order: 9 }]);
+  const shown = dot.map((edge) => edge * share) as Frame;
+  move(shown, 8, 385.26);
+  state.rows.push([rowOf(state, 't-smallbar'), 'Other', 'dot', shown]);
+  assert.deepEqual(await steps(state, byID('t-smallbar')), ['unchecked', 'unchecked']);
+});

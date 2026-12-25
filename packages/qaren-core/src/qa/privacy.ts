@@ -1150,6 +1150,13 @@ export class ObservedPrivacy {
     if (secret) this.markSecret({ reason: 'echo', source: secret.provenance });
   }
 
+  // For a reading no step acts on. `observe` would count it as a step's, and a concealed field it does not show would
+  // no longer hold the media once a login starts the publishable window anew.
+  observeMedia(screen: Screen): void {
+    const cause = privateScreens.get(screen)?.cause;
+    if (cause) this.mark(cause);
+  }
+
   didFill(value?: string): void {
     this.filled = true;
     if (value) this.filledValues.add(value);
