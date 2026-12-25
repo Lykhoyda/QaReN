@@ -1154,6 +1154,20 @@ several unspent rules match one request, the earliest armed rule takes it,
 so an earlier `every` rule on the same URL text leaves a later rule nothing
 to shape.
 
+From the first `Fail`, `Delay` or `Answer` line to the end of the walk, QaReN keeps
+React Native's LogBox bar off the screen, so it cannot cover the error view the app
+draws for the failure. The plan needs no step for it, and the app no setting or
+change. The app's own setting comes back when the walk ends, or within 8 seconds when
+the run died; an app that turned the bar off itself is left alone. Crashes still stop
+the run with `DEV_REDBOX`. So does an error that an error boundary caught, because
+React Native covers the app with its full-screen error, so an error view drawn by an
+error boundary cannot be checked this way. From React Native 0.82, an unhandled
+promise rejection appears only in the bar, so pictures of such a run no longer show
+it; `unhandledRejections` in the receipt counts it. A rejection React Native has not
+reported when the walk ends is not counted, because it waits up to 2 seconds. A check
+that continues on the kept app (`--continue-from`) meets the bar again, with the
+messages stored meanwhile.
+
 Expo's `fetch` and React Native's own `fetch` fail, delay and reuse a request
 differently, so QaReN shapes a `fetch` request only when the app's global
 `fetch` itself carries the mark of exactly one of the two, not one it inherits. When
@@ -1261,6 +1275,14 @@ a matching request may have gone out in the gap. Otherwise a rule that shaped
 nothing adds the `REQUEST_FAULT_UNMATCHED` hint, which names the URL text, the
 request's timing and an earlier matching rule as the possible causes.
 
+`ledger.request_faults.logBox` says what became of the LogBox bar, in numbers and never
+message text, and the `request faults:` line says the same in words. With `bar: hidden`,
+`hiddenLogs` counts the development log messages behind the bar while it was off, and
+`unhandledRejections` the part of them that are unhandled promise rejections, each up
+to 9,999. `bar: unavailable` means QaReN could not turn the bar off, so it may cover part of
+a screen; the rules worked all the same. The field is absent when the app keeps the bar
+off itself, and when QaReN got no reading from the app.
+
 ### Answer an app request from a file
 
 An `Answer` line gives the app a response you wrote, so a plan can show a list, an
@@ -1284,7 +1306,8 @@ rules, renewal, restarts, lapses, unknown `fetch` functions and the platform lim
 status and a JSON content type, through `fetch` or `XMLHttpRequest`, and the request never
 leaves the app. An `XMLHttpRequest` that asks for anything but text or JSON is
 not answered: the app gets a network error and the walk refuses
-`REQUEST_FAULT_UNAVAILABLE`.
+`REQUEST_FAULT_UNAVAILABLE`. React Native's LogBox bar stays off the screen here too, as
+[described above](#fail-or-delay-an-app-request).
 
 Put the files in the app's `.qaren/fixtures/`, next to its `.qaren/config.yaml`. A line names
 a file only, never a folder: letters, digits, `_` and `-`, up to 96 characters with
@@ -7679,7 +7702,9 @@ with no Android device proof; Android LogBox is out of scope. On iOS, LogBox is
 currently recognize-and-refuse: its Dismiss control has no accessibility identifier,
 and the runner refuses the press as `TARGET_MOVED_BEFORE_DISPATCH`. That refusal is
 not retried. The step refuses `DEV_REDBOX_DISMISS_FAILED`, and the LogBox is never
-read as app content. RedBox dismissal is unaffected.
+read as app content. RedBox dismissal is unaffected. LogBox's bar at the bottom of the
+screen is not an overlay in this sense; for a plan with a `Fail`, `Delay` or `Answer`
+line, see [how QaReN keeps it off](#fail-or-delay-an-app-request).
 The overlays are recognized in the native capture by the
 fixed identifiers and controls React Native gives them (`redbox-dismiss`, `redbox-reload`,
 `redbox-copy`, `redbox-error`, `rn_redbox_stack`, `rn_redbox_dismiss_button`, or one window holding `Dismiss`, `Minimize` and a

@@ -212,7 +212,98 @@ afterEach(() => {
   appTimers.clear();
 });
 
-function appRuntime() {
+// Timers that wait for the test to move the app's clock, so a lease ends without real waiting.
+function heldTimers(clock: { now: number }) {
+  const waiting = new Map<number, { at: number; run: () => void }>();
+  let last = 0;
+  return {
+    waiting,
+    set(run: () => void, ms = 0) {
+      waiting.set((last += 1), { at: clock.now + ms, run });
+      return last;
+    },
+    clear: (id: number) => void waiting.delete(id),
+    pass(ms: number) {
+      const end = clock.now + ms;
+      for (;;) {
+        const [next] = [...waiting]
+          .filter(([, one]) => one.at <= end)
+          .sort((a, b) => a[1].at - b[1].at);
+        if (!next) break;
+        waiting.delete(next[0]);
+        clock.now = Math.max(clock.now, next[1].at);
+        next[1].run();
+      }
+      clock.now = end;
+    },
+  };
+}
+
+interface LogBoxApp {
+  // Whether the app was built for development; true unless given.
+  dev?: boolean;
+  // Whether the app itself turned the bar off before the run.
+  off?: boolean;
+  // A runtime whose LogBox QaReN cannot turn off, by what is wrong with it.
+  fault?: 'no-module' | 'two-modules' | 'set-throws' | 'set-does-nothing';
+}
+
+// React Native's LogBox store as Metro's development registry holds it, after React Native 0.85.3's
+// Libraries/LogBox/Data/LogBoxData.js: a message equal to the last one raises its count, and turning the bar off
+// changes only the flag. Its exports that clear, dismiss or open anything throw.
+const LOG_BOX = `(function (setup) {
+  var logs = new Set(); var disabled = !!setup.off; var observers = new Set();
+  function refuse(name) { return function () { throw new Error('LogBoxData.' + name + ' must not be called'); }; }
+  function state() { return { logs: logs, isDisabled: disabled, selectedLogIndex: -1 }; }
+  var LogBoxData = {
+    isDisabled: function () { return disabled; },
+    setDisabled: function (value) {
+      if (setup.fault === 'set-throws' && value) throw new Error('setDisabled failed');
+      if (setup.fault !== 'set-does-nothing') disabled = value;
+    },
+    observe: function (observer) {
+      var subscription = { observer: observer };
+      observers.add(subscription);
+      observer(state());
+      return { unsubscribe: function () { observers.delete(subscription); } };
+    },
+  };
+  ['clear', 'clearErrors', 'clearWarnings', 'dismiss', 'setSelectedLog', 'addLog', 'addException'].forEach(function (name) {
+    LogBoxData[name] = refuse(name);
+  });
+  function record(path, exports) { return { isInitialized: true, verboseName: 'node_modules/react-native/Libraries/' + path, publicModule: { exports: exports } }; }
+  var modules = new Map([[1, record('LogBox/LogBox.js', {})], [2, record('Components/TextInput/TextInputState.js', {})]]);
+  if (setup.fault !== 'no-module') modules.set(3, record('LogBox/Data/LogBoxData.js', LogBoxData));
+  if (setup.fault === 'two-modules') modules.set(4, record('LogBox/Data/LogBoxData.js', LogBoxData));
+  var reads = 0;
+  globalThis.__DEV__ = setup.dev !== false;
+  globalThis.__r = { getModules: function () { reads++; return modules; } };
+  return {
+    isOff: function () { return disabled; },
+    appSets: function (value) { disabled = value; },
+    store: function (level, content) {
+      var last = Array.from(logs).pop();
+      if (last && last.category === content) { last.count++; return; }
+      logs.add({ level: level, message: { content: content, substitutions: [] }, category: content, count: 1 });
+    },
+    appClears: function () { logs = new Set(); },
+    stored: function () { return Array.from(logs).map(function (log) { return log.message.content + ' x' + log.count; }); },
+    observers: function () { return observers.size; },
+    registryReads: function () { return reads; },
+  };
+})`;
+
+interface LogBoxStandIn {
+  isOff(): boolean;
+  appSets(off: boolean): void;
+  store(level: 'warn' | 'error' | 'fatal', content: string): void;
+  appClears(): void;
+  stored(): string[];
+  observers(): number;
+  registryReads(): number;
+}
+
+function appRuntime(setup: { logBox?: LogBoxApp } = {}) {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
   const headers: unknown[] = [];
@@ -222,13 +313,16 @@ function appRuntime() {
   const clock = { now: 1_000, wall: 0 };
   // How long the network takes to answer; a send whose own timeout is shorter times out instead.
   const network = { latency: 0 };
+  const held = heldTimers(clock);
   const context = vm.createContext({
-    setTimeout: (run: () => void, ms?: number) => {
-      const timer = setTimeout(run, ms);
-      appTimers.add(timer);
-      return timer;
-    },
-    clearTimeout,
+    setTimeout: setup.logBox
+      ? held.set
+      : (run: () => void, ms?: number) => {
+          const timer = setTimeout(run, ms);
+          appTimers.add(timer);
+          return timer;
+        },
+    clearTimeout: setup.logBox ? held.clear : clearTimeout,
     AbortController,
     Promise,
     TypeError,
@@ -455,6 +549,10 @@ function appRuntime() {
     context,
   );
   const run = (expression: string): unknown => vm.runInContext(expression, context);
+  const logBox = run(
+    `${LOG_BOX}(${JSON.stringify(setup.logBox ?? { dev: false })})`,
+  ) as LogBoxStandIn;
+  if (!setup.logBox) run('delete globalThis.__DEV__; delete globalThis.__r;');
   // Values made in the app's realm compared as plain data.
   const read = (expression: string): unknown =>
     JSON.parse(JSON.stringify(run(expression)) ?? 'null');
@@ -466,6 +564,10 @@ function appRuntime() {
     timeouts,
     clock,
     network,
+    logBox,
+    // Moves the app's clock and runs the timers due by then; only with a logBox setup.
+    pass: held.pass,
+    timersWaiting: () => held.waiting.size,
     run,
     read,
     evaluate: async (expression: string) => ({ value: read(expression) }),
@@ -6542,4 +6644,255 @@ test('a walk with an Answer line saves no block and no recipe, though its other 
   assert.equal(result.verdict, 'PASS');
   assert.equal(result.blocksWritten, undefined);
   assert.deepEqual(result.recipe, { unsavable: 'contains an Answer step' });
+});
+
+// ---------------------------------------------------------------- React Native's LogBox bar
+
+// Intent of this section: a bug report said that a forced failure left React Native's LogBox bar over the app's own
+// error view. A run with request rules keeps the bar off, puts the app's own setting back on every ending, and
+// reports how many messages it held back, never their text.
+
+const REJECTION = 'Uncaught (in promise, id: 0): "Error: LOGBOX_CANARY"';
+const failEvery = rule('a:1', {
+  scope: 'every',
+  match: '/save',
+  action: { kind: 'status', status: 503 },
+});
+const usedUp = {
+  ...rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+  matched: 1,
+  remaining: 0,
+};
+type LogBoxAppRuntime = ReturnType<typeof appRuntime>;
+const add = (app: LogBoxAppRuntime, one: unknown, owner = 'run-1') =>
+  app.read(addExpression(owner, one, REQUEST_FAULT_LEASE_MS)) as { state: string; bar?: unknown };
+const renew = (app: LogBoxAppRuntime, owner = 'run-1') =>
+  app.read(renewExpression(owner, REQUEST_FAULT_LEASE_MS)) as { lapsed?: true; bar?: unknown };
+// A shaped request answers from a timer of the app's, which these apps run only when the test lets time pass.
+async function saveStatus(app: LogBoxAppRuntime, init?: Record<string, unknown>) {
+  const response = app.fetch('https://api.example/save', init);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app.pass(0);
+  return (await response).status;
+}
+const finish = (app: LogBoxAppRuntime, owner = 'run-1') =>
+  app.read(finishExpression(owner)) as { state: string; bar?: unknown };
+
+test('a rule turns the LogBox bar off before a request can fail, and the end puts it back', async () => {
+  const app = appRuntime({ logBox: {} });
+  app.logBox.store('error', 'before the rule');
+  app.read(installExpression('run-1'));
+  assert.equal(app.logBox.isOff(), false);
+  assert.equal(add(app, failEvery).state, 'ok');
+  assert.equal(app.logBox.isOff(), true);
+  assert.equal(await saveStatus(app), 503);
+  app.logBox.store('error', 'save failed');
+  assert.equal(finish(app).state, 'ok');
+  assert.equal(app.logBox.isOff(), false);
+  assert.deepEqual([...app.logBox.stored()], ['before the rule x1', 'save failed x1']);
+  assert.equal(app.logBox.observers(), 0);
+  assert.equal(app.timersWaiting(), 0);
+});
+
+test('a LogBox bar the app turns on again during the walk is off after the next renewal', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.logBox.appSets(false);
+  renew(app);
+  assert.equal(app.logBox.isOff(), true);
+});
+
+test('when the run dies, the app itself puts the LogBox bar back once the last renewed lease ends', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.pass(2_000);
+  renew(app);
+  app.pass(REQUEST_FAULT_LEASE_MS - 1);
+  assert.equal(app.logBox.isOff(), true);
+  app.pass(1);
+  assert.equal(app.logBox.isOff(), false);
+  assert.equal(app.timersWaiting(), 0);
+});
+
+test('a renewal after a lease that ended with only spent rules hides the LogBox bar again, keeps the count, and still puts it back', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, usedUp);
+  app.logBox.store('error', 'one');
+  app.pass(REQUEST_FAULT_LEASE_MS + 1_000);
+  assert.equal(app.logBox.isOff(), false);
+  assert.equal(renew(app).lapsed, undefined);
+  assert.equal(app.logBox.isOff(), true);
+  app.logBox.store('error', 'two');
+  app.pass(REQUEST_FAULT_LEASE_MS);
+  assert.equal(app.logBox.isOff(), false);
+  assert.deepEqual(finish(app).bar, { state: 'hidden', logs: 2, rejections: 0 });
+});
+
+test('a LogBox bar the app turns on only after the rule was set goes off at the next renewal and comes back when the lease ends', () => {
+  const app = appRuntime({ logBox: { off: true } });
+  app.read(installExpression('run-1'));
+  add(app, usedUp);
+  app.logBox.appSets(false);
+  renew(app);
+  assert.equal(app.logBox.isOff(), true);
+  app.pass(REQUEST_FAULT_LEASE_MS);
+  assert.equal(app.logBox.isOff(), false);
+});
+
+test('a run that takes the app over starts its own LogBox count and leaves the bar on at its end', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.logBox.store('error', 'for run 1');
+  app.read(installExpression('run-2'));
+  assert.equal(app.logBox.isOff(), false);
+  add(app, failEvery, 'run-2');
+  assert.equal(app.logBox.isOff(), true);
+  assert.deepEqual(finish(app, 'run-2').bar, { state: 'hidden', logs: 0, rejections: 0 });
+  assert.equal(app.logBox.isOff(), false);
+});
+
+test('the app counts the messages held behind the LogBox bar, unhandled rejections apart, and never returns their text', () => {
+  const app = appRuntime({ logBox: {} });
+  app.logBox.store('error', 'LOGBOX_CANARY earlier');
+  app.logBox.store('error', REJECTION);
+  app.read(installExpression('run-1'));
+  const replies: unknown[] = [add(app, failEvery)];
+  app.logBox.store('error', 'LOGBOX_CANARY one');
+  app.logBox.store('error', 'LOGBOX_CANARY two');
+  app.logBox.store('error', 'LOGBOX_CANARY two');
+  app.logBox.store('error', REJECTION);
+  app.logBox.store('fatal', 'LOGBOX_CANARY crash');
+  replies.push(renew(app));
+  // An app that clears its own messages does not lower the count.
+  app.logBox.appClears();
+  const last = finish(app);
+  assert.deepEqual(last.bar, { state: 'hidden', logs: 4, rejections: 1 });
+  assert.deepEqual(finish(app), last);
+  assert.equal(JSON.stringify([...replies, last]).includes('LOGBOX_CANARY'), false);
+});
+
+test('an app that keeps its LogBox bar off itself is left alone, and nothing is reported about the bar', () => {
+  const app = appRuntime({ logBox: { off: true } });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  renew(app);
+  assert.equal('bar' in finish(app), false);
+  assert.equal(app.logBox.isOff(), true);
+});
+
+for (const fault of ['no-module', 'two-modules', 'set-throws', 'set-does-nothing'] as const)
+  test(`a LogBox bar that cannot be turned off (${fault}) is reported, and the rule still works`, async () => {
+    const app = appRuntime({ logBox: { fault } });
+    app.read(installExpression('run-1'));
+    assert.deepEqual(add(app, failEvery).bar, { state: 'unavailable' });
+    assert.equal(await saveStatus(app), 503);
+    renew(app);
+    assert.deepEqual(finish(app).bar, { state: 'unavailable' });
+    assert.equal(app.logBox.isOff(), false);
+  });
+
+test('an app without development mode has no LogBox, so its modules are not searched and nothing is reported', () => {
+  const app = appRuntime({ logBox: { dev: false } });
+  app.read(installExpression('run-1'));
+  assert.equal(add(app, failEvery).state, 'ok');
+  assert.equal('bar' in finish(app), false);
+  assert.equal(app.logBox.registryReads(), 0);
+  assert.equal(app.logBox.isOff(), false);
+});
+
+const logBoxOf = (summary: unknown) => (summary as { logBox?: unknown }).logBox;
+const tick = async (ticks: (() => void)[]) => {
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+test('a session hides the LogBox bar again after a restart and adds up what both runtimes held back', async () => {
+  let app = appRuntime({ logBox: {} });
+  const replies: string[] = [];
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      const reply = await app.evaluate(e);
+      replies.push(JSON.stringify(reply));
+      return reply;
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+  app.logBox.store('error', 'LOGBOX_CANARY one');
+  await tick(ticks);
+  app = appRuntime({ logBox: {} });
+  await tick(ticks);
+  assert.equal(app.logBox.isOff(), true);
+  app.logBox.store('error', 'LOGBOX_CANARY two');
+  app.logBox.store('error', REJECTION);
+  const summary = await session.settle();
+  assert.deepEqual(logBoxOf(summary), { bar: 'hidden', hiddenLogs: 3, unhandledRejections: 1 });
+  assert.equal([...replies, JSON.stringify(summary)].join().includes('LOGBOX_CANARY'), false);
+});
+
+test('a session that could not turn the LogBox bar off in one runtime never reports it as kept off', async () => {
+  let app = appRuntime({ logBox: {} });
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+  app = appRuntime({ logBox: { fault: 'no-module' } });
+  await tick(ticks);
+  app = appRuntime({ logBox: {} });
+  await tick(ticks);
+  assert.deepEqual(logBoxOf(await session.settle()), { bar: 'unavailable' });
+});
+
+test('after a restart that left no rule to set again, a session keeps the last LogBox reading beside the restart', async () => {
+  let app = appRuntime({ logBox: {} });
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, failNext);
+  assert.equal(await saveStatus(app, { method: 'POST' }), 503);
+  app.logBox.store('error', 'save failed');
+  await tick(ticks);
+  app = appRuntime({ logBox: {} });
+  await tick(ticks);
+  const summary = await session.settle();
+  assert.equal(summary?.cleanup, 'reloaded');
+  assert.deepEqual(logBoxOf(summary), { bar: 'hidden', hiddenLogs: 1, unhandledRejections: 0 });
+});
+
+test('a LogBox reading QaReN does not know is dropped without losing the rules’ counts, and a flood is capped', async () => {
+  const settled = async (bar: unknown) => {
+    const app = appRuntime({ logBox: {} });
+    const session = new RequestFaultSession(
+      async (e) => {
+        const { value } = await app.evaluate(e);
+        const reply = value as { bar?: unknown };
+        return { value: reply.bar === undefined ? reply : { ...reply, bar } };
+      },
+      'run-1',
+      manualTimers().timers,
+    );
+    await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+    const summary = await session.settle();
+    assert.equal(summary?.cleanup, 'cleared');
+    assert.equal(summary?.rules[0].matched, 0);
+    return logBoxOf(summary);
+  };
+  for (const bar of [
+    'hidden',
+    { state: 'shown' },
+    { state: 'hidden', logs: 1 },
+    { state: 'hidden', logs: -1, rejections: 0 },
+    { state: 'hidden', logs: 1.5, rejections: 0 },
+    { state: 'hidden', logs: 1, rejections: 2 },
+  ])
+    assert.equal(await settled(bar), undefined, JSON.stringify(bar));
+  assert.deepEqual(await settled({ state: 'hidden', logs: 20_000, rejections: 10_000 }), {
+    bar: 'hidden',
+    hiddenLogs: 9_999,
+    unhandledRejections: 9_999,
+  });
 });

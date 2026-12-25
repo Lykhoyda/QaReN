@@ -182,18 +182,97 @@ const INSTALL = `function (owner, needs) {
   function forget(rule) {
     if (rule.action.kind === 'fixture') rule.action = { kind: 'fixture', status: rule.action.status };
   }
-  // Drops every fixture's text once the lease ends, in case the run never reaches the app again. The timer checks
-  // the owner, so one left by an earlier run cannot touch a later run's rules.
-  function forgetAtExpiry() {
+  // React Native's LogBox bar lies over the bottom of the app, so a failure this run forces would hide the app's own
+  // error view. The bar stays off while this run's rules are set. Full-screen errors do not read this setting.
+  // S.bar: the module and what was counted behind the bar, only while this run holds the bar off.
+  // S.held: what every answer reports until finish or a new owner, also once the bar is back.
+  function logBoxData() {
+    var modules = G.__r && typeof G.__r.getModules === 'function' ? G.__r.getModules() : null;
+    if (!modules || typeof modules.values !== 'function') return null;
+    var entries = modules.values();
+    var match = null;
+    for (var i = 0; i <= 20000; i++) {
+      var entry = entries.next();
+      if (entry.done) {
+        var data = match && match.publicModule && match.publicModule.exports;
+        return data && typeof data.setDisabled === 'function' && typeof data.isDisabled === 'function' &&
+          typeof data.observe === 'function' ? data : null;
+      }
+      var mod = entry.value;
+      if (mod && mod.isInitialized === true && typeof mod.verboseName === 'string' &&
+          mod.verboseName.endsWith('/react-native/Libraries/LogBox/Data/LogBoxData.js')) {
+        if (match !== null) return null;
+        match = mod;
+      }
+    }
+    return null;
+  }
+  // Numbers only: a message may hold the app's private text, so nothing but React Native's own fixed first words
+  // is compared, and no message is kept or returned.
+  function storedLogs(data) {
+    var total = { logs: 0, rejections: 0 };
+    data.observe(function (now) {
+      now.logs.forEach(function (log) {
+        if (log.level !== 'error' && log.level !== 'warn') return;
+        total.logs += log.count;
+        var text = log.message && log.message.content;
+        if (typeof text === 'string' && text.indexOf('Uncaught (in promise') === 0) total.rejections += log.count;
+      });
+    }).unsubscribe();
+    return total;
+  }
+  // Keeps the highest count, so an app that clears its logs does not lower it.
+  function readBar() {
+    if (!S.bar) return;
+    try {
+      var now = storedLogs(S.bar.data);
+      S.bar.logs = Math.max(S.bar.logs, now.logs - S.bar.base.logs);
+      S.bar.rejections = Math.max(S.bar.rejections, now.rejections - S.bar.base.rejections);
+    } catch (e) {}
+  }
+  function hideBar() {
+    if (typeof __DEV__ === 'undefined' || !__DEV__) return;
+    if (S.held && S.held.state === 'unavailable') return;
+    try {
+      var data = S.logBox || (S.logBox = logBoxData());
+      if (!data) throw new Error('no LogBox');
+      if (!S.bar) {
+        // The app's own choice, which must outlive the run. The next renewal asks again.
+        if (data.isDisabled() === true) return;
+        S.bar = { data: data, base: storedLogs(data), logs: 0, rejections: 0 };
+        if (!S.held) S.held = { state: 'hidden', logs: 0, rejections: 0 };
+      }
+      if (data.isDisabled() !== true) data.setDisabled(true);
+      if (data.isDisabled() !== true) throw new Error('still on');
+    } catch (e) {
+      showBar();
+      S.held = { state: 'unavailable' };
+    }
+  }
+  function showBar() {
+    if (!S.bar) return;
+    readBar();
+    var bar = S.bar;
+    S.bar = null;
+    if (S.held && S.held.state === 'hidden') {
+      S.held.logs += bar.logs;
+      S.held.rejections += bar.rejections;
+    }
+    try { bar.data.setDisabled(false); } catch (e) {}
+  }
+  // Drops every fixture's text and puts the LogBox bar back once the lease ends, in case the run never reaches the
+  // app again. The timer checks the owner, so one left by an earlier run cannot touch a later run's rules.
+  function cleanUpAtExpiry() {
     var owner = S.owner;
     clearTimeout(S.expiry);
     S.expiry = null;
-    if (!S.rules.some(function (rule) { return rule.action.text !== undefined; })) return;
+    if (!S.bar && !S.rules.some(function (rule) { return rule.action.text !== undefined; })) return;
     S.expiry = setTimeout(function () {
       if (S.owner !== owner) return;
-      if (Date.now() < S.leaseUntil) return forgetAtExpiry();
+      if (Date.now() < S.leaseUntil) return cleanUpAtExpiry();
       lapsed();
       S.rules.forEach(forget);
+      showBar();
     }, Math.max(0, S.leaseUntil - Date.now()));
   }
   function through(self, fn, args) {
@@ -898,6 +977,8 @@ const INSTALL = `function (owner, needs) {
     S.caps.send = { hook: sendWrapper, lateFailure: true, requestFixture: true };
   }
   if (S.owner !== owner) {
+    showBar();
+    S.held = null;
     S.rules = [];
     S.lapsed = false;
     S.unknownFetch = null;
@@ -937,6 +1018,10 @@ const INSTALL = `function (owner, needs) {
     if (S.unknownFetch && S.unknownWhy === 'options') out.unknownWhy = 'options';
     if (S.unavailable) out.unavailable = S.unavailable;
     else if (waiting()) out.waiting = waiting().key;
+    readBar();
+    if (S.held) out.bar = S.held.state === 'hidden'
+      ? { state: 'hidden', logs: S.held.logs + (S.bar ? S.bar.logs : 0), rejections: S.held.rejections + (S.bar ? S.bar.rejections : 0) }
+      : { state: 'unavailable' };
     return out;
   }
   function appRule(rule) {
@@ -965,7 +1050,8 @@ const INSTALL = `function (owner, needs) {
     kept.push(appRule(rule));
     S.rules = kept;
     S.leaseUntil = Date.now() + leaseMs;
-    forgetAtExpiry();
+    hideBar();
+    cleanUpAtExpiry();
     return answer({ state: 'ok', counts: counts() });
   };
   // Sets the given rules in the given order in one step, so no request sees them half restored. A rule the
@@ -994,13 +1080,16 @@ const INSTALL = `function (owner, needs) {
     }
     S.rules = next;
     S.leaseUntil = Date.now() + leaseMs;
-    forgetAtExpiry();
+    hideBar();
+    cleanUpAtExpiry();
     return answer({ state: 'ok', added: added, counts: counts() });
   };
   S.renew = function (who, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     if (lapsed()) return lapse();
     S.leaseUntil = Date.now() + leaseMs;
+    hideBar();
+    cleanUpAtExpiry();
     return answer({ state: 'ok', counts: counts() });
   };
   // Ends shaping once and keeps its answer, which finishExpression returns to a read again without cleaning
@@ -1011,6 +1100,7 @@ const INSTALL = `function (owner, needs) {
     var expired = lapsed();
     var unfinished = waiting();
     if (unfinished) unavailable(unfinished.key, 'pending-at-finish');
+    showBar();
     var out = expired ? lapse() : answer({ state: 'ok', counts: counts() });
     S.rules = [];
     S.lapsed = false;
@@ -1018,6 +1108,8 @@ const INSTALL = `function (owner, needs) {
     S.unknownWhy = null;
     S.unavailable = null;
     S.leaseUntil = 0;
+    S.held = null;
+    S.logBox = null;
     clearTimeout(S.expiry);
     releaseAll();
     if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
