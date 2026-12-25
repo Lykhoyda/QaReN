@@ -6526,16 +6526,22 @@ them. This works the same with and without Expo's layer, so also in an
 [installed release build](#test-an-installed-release-build). A screen without such a view
 costs no picture.
 
-- Scroll until sends no drag onto such a cover. While the cover leaves no room, the step
-  reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the cover
-  is gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways
+- Scroll until sends no drag onto such a cover, apart from the exception below and the
+  cover's own header named in the limits. While the cover leaves no room, the step reads
+  again every 0.5 seconds, for up to 15 seconds in all, and goes on once the cover is
+  gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways
   step with `is covered`, and `a view over the list hides its words`.
-- A picker or sheet with a long list of its own is the exception. Android can name the
-  page's list last there, and the drag on that list then scrolls the picker's, which is
-  the only way to an option that is not on the screen yet. So Scroll until keeps that drag
-  while the page's list does not name its target. Its price: when the target is a row of
-  the page that Android does not name yet, up to six drags scroll the picker before the
-  step fails.
+- The exception is a cover with a vertical list of its own whose content reaches that
+  list's lower edge, such as a picker or sheet with many options. Android can name the
+  page's list last there. A drag on the page's list that starts on the cover's list then
+  scrolls that one, which is the only way to an option that is not on the screen yet. So
+  Scroll until keeps that drag while the page's list does not name its target. A short
+  list stretched to fill its frame, for example with `flexGrow: 1`, gets the same
+  treatment, because QaReN cannot tell it from a long one.
+- The exception has a price when the target is a row of the page that Android does not
+  name yet. The step then does not wait for the cover to leave. Up to six drags scroll the
+  cover's list or land on the cover without moving anything, and the step fails without
+  naming the cover.
 - A quoted Wait or check for a row under such a cover reads again until its own time is
   over, then fails with `is under a view that hides it`. A row whose own word shows is
   never hidden.
