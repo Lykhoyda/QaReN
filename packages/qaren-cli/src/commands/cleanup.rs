@@ -328,7 +328,7 @@ fn name_unclear_processes(
         .collect::<Vec<_>>()
         .join(",");
     let advice = format!(
-        "QaReN 2.6.0 or older recorded this run without its time zone, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `qaren cleanup {run_id}` in the time zone the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
+        "QaReN 2.6.0 or older recorded this run without its time zone and system language, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `qaren cleanup {run_id}` in the time zone and system language the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
     );
     let with_advice = |next: &str| format!("{}. {advice}", next.trim_end_matches('.'));
     receipt.next_action = with_advice(&receipt.next_action);
@@ -3909,7 +3909,7 @@ mod integrity_tests {
     #[test]
     fn only_a_proven_gone_leader_opens_the_wait() {
         // A foreign birth or an unreadable probe at the KILL step withholds the KILL exactly as before.
-        for changed in [CmdOutput::success("foreign birth"), CmdOutput::failed(1, "unknown")] {
+        for changed in [CmdOutput::success("Wed Aug 12 16:02:00 2026"), CmdOutput::failed(1, "unknown")] {
             let mut runner = MockRunner::new();
             runner.expect_run("lstart=", CmdOutput::success(BIRTH));
             runner.expect_run("stat=", CmdOutput::success("S"));
@@ -4194,7 +4194,7 @@ mod integrity_tests {
         for port in [None, Some(8081)] {
             for change_at in ["TERM", "KILL"] {
                 for changed in [
-                    CmdOutput::success("foreign birth"),
+                    CmdOutput::success("Wed Aug 12 16:02:00 2026"),
                     CmdOutput::failed(1, "unknown"),
                 ] {
                     let identity = PidIdentity {

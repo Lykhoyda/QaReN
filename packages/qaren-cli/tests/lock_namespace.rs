@@ -407,7 +407,7 @@ fn a_proven_dead_holder_without_run_records_is_reclaimed() {
     fs::write(kept.join(".qaren/runs/old-run/run.json"), "{}").unwrap();
     let recordless = fixture.child_dir("recordless-home");
     fs::create_dir_all(recordless.join(".qaren/runs/old-run/ios-build")).unwrap();
-    let rebooted = "Fri Oct 23 07:00:00 2026";
+    let rebooted = "Fri Oct 23 07:00:07 2026";
     for (case, home, lstart, reclaimed) in [
         ("deleted-home", Some(&deleted), "", true),
         ("rebooted", Some(&deleted), rebooted, true),

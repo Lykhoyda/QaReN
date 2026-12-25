@@ -1433,13 +1433,19 @@ pub(crate) fn same_start(recorded: &PidIdentity, printed: &str) -> Option<bool> 
     if printed == recorded.started_at {
         return Some(true);
     }
-    // An older record does not name its zone. Two zones are at most 26 hours apart, in steps of 15 minutes, so
-    // such a distance is also what the same process looks like from another zone.
-    let zones_apart = start_epoch_ms(printed)
-        .zip(start_epoch_ms(&recorded.started_at))
-        .map(|(a, b)| a.abs_diff(b))
-        .is_some_and(|ms| ms <= 26 * 3_600_000 && ms % (15 * 60_000) == 0);
-    (!zones_apart).then_some(false)
+    // An older record names neither its zone nor its language. Zones differ by whole quarter hours, so only this part
+    // of the clock tells another process apart; the same process shows it in every zone and language.
+    let (now, then) = quarter_clock(printed).zip(quarter_clock(&recorded.started_at))?;
+    (now != then).then_some(false)
+}
+
+// The minute within its quarter hour and the second of the clock in `printed`, wherever its language puts it.
+fn quarter_clock(printed: &str) -> Option<(u32, u32)> {
+    printed.split_whitespace().find_map(|word| {
+        let mut clock = word.split(':').map(|part| part.parse::<u32>().ok());
+        let (_, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+        clock.next().is_none().then_some((minute % 15, second))
+    })
 }
 
 pub(crate) const START_RECHECK: &str = "ps-lstart-recheck";
@@ -1455,21 +1461,6 @@ pub(crate) fn start_is_unclear(runner: &mut dyn Runner, recorded: &PidIdentity) 
     printed.ok()
         && !printed.stdout.trim().is_empty()
         && same_start(recorded, &printed.stdout).is_none()
-}
-
-// "Fri Dec 25 16:55:05 2026", with its clock read as if it were UTC.
-fn start_epoch_ms(printed: &str) -> Option<u64> {
-    let words: Vec<&str> = printed.split_whitespace().collect();
-    let [_, month, day, time, year] = words[..] else {
-        return None;
-    };
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .iter()
-    .position(|name| *name == month)?
-        + 1;
-    crate::timefmt::parse_iso8601_utc(&format!("{year}-{month:02}-{day:0>2}T{time}Z"))
 }
 
 pub fn capture_pid_identity(runner: &mut dyn Runner, pid: i32) -> Option<PidIdentity> {
@@ -1655,8 +1646,13 @@ mod tests {
             // Kathmandu is 4 h 45 min ahead; Kiritimati is 26 h ahead of Baker Island.
             (&older, "Sat Dec  5 04:15:05 2026\n", None),
             (&older, "Thu Dec  3 21:30:05 2026\n", None),
+            // A Mac prints British English and German with the day first; Japanese has no clock with colons.
+            (&older, "Fri  4 Dec 23:30:05 2026\n", None),
+            (&older, "Sa  5 Dez 04:15:05 2026\n", None),
+            (&older, "金 12月 4日 23時30分05秒 2026\n", None),
+            (&older, "Fri Dec  4 23:31:05 2026\n", Some(false)),
             (&older, "Sat Dec  5 04:15:06 2026\n", Some(false)),
-            (&older, "Sun Dec  6 23:30:05 2026\n", Some(false)),
+            (&older, "Sa  5 Dez 04:15:06 2026\n", Some(false)),
         ] {
             assert_eq!(same_start(identity, printed), same, "{identity:?} {printed}");
         }

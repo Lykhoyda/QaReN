@@ -3,6 +3,8 @@ use crate::exec::{CmdOutput, MockRunner, PipedChild, RealRunner, Spawned};
 use crate::runrecord::{Phase, RunRecord};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const BIRTH: &str = "Wed Aug 12 16:01:00 2026";
+
 fn key(
     repo: &Path,
     app_rel: &Path,
@@ -40,7 +42,7 @@ impl Fixture {
             "scenario":{"schema":"qaren/1","name":"deps","platform":"ios","candidate":{"project_root":"app","app_id":"test","revision":"HEAD"}},
             "scenario_path":self.0.join("config.yaml"),"scenario_sha256":"0".repeat(64),
             "candidate":{"repo_root":self.0.join("repo"),"project_root":self.0.join("repo/app"),"app_id":"test","git_sha":"a".repeat(40),"git_dirty":false,"lockfile_sha256":sha256_hex(&std::fs::read(self.0.join("repo/app/pnpm-lock.yaml")).unwrap())},
-            "phase":"created", "prepare":{"pid":999,"started_at":"start","command":"qaren"}
+            "phase":"created", "prepare":{"pid":999,"started_at":BIRTH,"command":"qaren"}
         })).unwrap();
         Ctx {
             runner,
@@ -994,7 +996,7 @@ fn marker(path: &Path, owner: Option<PidIdentity>) {
 fn owner() -> PidIdentity {
     PidIdentity {
         pid: 999,
-        started_at: "start".into(),
+        started_at: BIRTH.into(),
         started_utc: None,
         command: crate::redact::OutputText::from_output("qaren"),
     }
@@ -1012,11 +1014,11 @@ fn pruning_and_explicit_cleanup_retain_live_and_unknown_readers_regardless_of_ag
         let mut runner = MockRunner::new();
         match state {
             "live" => {
-                runner.expect_run("lstart=", CmdOutput::success("start"));
+                runner.expect_run("lstart=", CmdOutput::success(BIRTH));
                 runner.expect_run("stat=", CmdOutput::success("S"));
             }
             "unknown" => runner.expect_run("lstart=", CmdOutput::failed(1, "unreadable")),
-            "foreign" => runner.expect_run("lstart=", CmdOutput::success("different")),
+            "foreign" => runner.expect_run("lstart=", CmdOutput::success("Wed Aug 12 16:02:00 2026")),
             _ => runner.expect_run("lstart=", CmdOutput::failed(1, "")),
         };
         prune(&mut runner, &old, false).unwrap();
@@ -1041,7 +1043,7 @@ fn reader_admission_and_pruning_cannot_interleave_under_the_cache_lock() {
     let mut first = MockRunner::new();
     let mut second = MockRunner::new();
     let guard = lock(&mut first, &f.0.join("runs"), "reader", Some(&owner())).unwrap();
-    second.expect_run("lstart=", CmdOutput::success("start"));
+    second.expect_run("lstart=", CmdOutput::success(BIRTH));
     second.expect_run("stat=", CmdOutput::success("S"));
     assert!(lock(&mut second, &f.0.join("runs"), "pruner", Some(&owner())).is_err());
     drop(guard);
@@ -1067,7 +1069,7 @@ fn concurrent_publishers_keep_one_entry_and_remove_the_losing_stage() {
     // The other publisher remains alive while this one publishes.
     runner2
         .mock
-        .expect_run("lstart=", CmdOutput::success("start"));
+        .expect_run("lstart=", CmdOutput::success(BIRTH));
     runner2.mock.expect_run("stat=", CmdOutput::success("S"));
     let mut second = f.context(&mut runner2, "second");
     restore(&mut second, &f.0.join("repo"), true).unwrap();
@@ -1370,7 +1372,7 @@ fn run_cleanup_drops_only_its_markers_and_stage_and_refuses_live_or_unknown_owne
         ctx.save().unwrap();
         drop(ctx);
         if state == "live" {
-            runner.expect_run("lstart=", CmdOutput::success("start"));
+            runner.expect_run("lstart=", CmdOutput::success(BIRTH));
             runner.expect_run("stat=", CmdOutput::success("S"));
         } else if state == "unknown" {
             runner.expect_run("lstart=", CmdOutput::failed(1, "unreadable"));

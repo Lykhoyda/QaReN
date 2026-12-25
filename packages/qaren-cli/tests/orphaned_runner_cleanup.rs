@@ -111,7 +111,7 @@ impl FakeRunner {
         match spec.label.as_str() {
             "ps-lstart-utc" => CmdOutput::success(if self.alive { BIRTH_UTC } else { "" }),
             "ps-lstart" => {
-                if spec.args.iter().any(|s| s == "7002") { return CmdOutput::success("foreign birth"); }
+                if spec.args.iter().any(|s| s == "7002") { return CmdOutput::success("Wed Aug 12 16:02:00 2026"); }
                 if spec.args.iter().any(|s| s == "999") {
                     return if self.fault == "owner_unknown" {
                         CmdOutput::failed(1, "denied")

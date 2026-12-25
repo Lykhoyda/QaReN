@@ -514,7 +514,7 @@ fn original_schema_core_never_adopts_reused_or_unknown_process_ownership() {
     for (inventory, birth, stat) in [
         (
             CmdOutput::success("1 1 S\n9000 9000 S\n"),
-            Some(CmdOutput::success("Thu Aug 13 16:01:00 2026")),
+            Some(CmdOutput::success("Thu Aug 13 16:01:07 2026")),
             None,
         ),
         (
@@ -1278,7 +1278,8 @@ impl RealRun {
             .args(["cleanup", "core-run", "--json"])
             .env("QAREN_HOME", &*self.repo)
             .env("QAREN_LOCK_ROOT", self.repo.join("locks"))
-            .env("LC_ALL", "C");
+            // A Mac has German and prints its dates in another order. Where it is missing, ps answers as in C.
+            .env("LC_ALL", "de_DE.UTF-8");
         if let Some(zone) = zone {
             command.env("TZ", zone);
         }
@@ -1380,7 +1381,7 @@ fn an_older_runs_unclear_processes_get_no_signal_and_cleanup_says_what_frees_its
     let listed = pids.map(|pid| pid.to_string()).join(",");
     let next = receipt["next_action"].as_str().unwrap();
     assert!(next.contains(&format!("`ps -p {listed} -o pid=,lstart=,command=`")), "{next}");
-    assert!(next.contains("`qaren cleanup core-run` in the time zone the run started in"), "{next}");
+    assert!(next.contains("`qaren cleanup core-run` in the time zone and system language the run started in"), "{next}");
     assert!(next.contains("once that program has ended"), "{next}");
     assert_eq!(receipt["failure"]["next_action"], receipt["next_action"]);
 
