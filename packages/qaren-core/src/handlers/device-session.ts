@@ -393,7 +393,6 @@ interface DeviceSnapshotDependencies {
   ) => Promise<AndroidOpenAdmission>;
   readAndroidOpeningFront?: typeof readAndroidOpeningFront;
   pauseAndroidOpening?: (ms: number) => Promise<void>;
-  androidRunnerAnswers?: (withinMs: number) => Promise<boolean>;
   bindRunner?: (
     platform: 'ios' | 'android',
     deviceId: string,
@@ -451,16 +450,16 @@ export function createDeviceSnapshotHandler(
   const admitOpen = deps.admitAndroidOpen ?? admitAndroidOpen;
   const readOpeningFront = deps.readAndroidOpeningFront ?? readAndroidOpeningFront;
   const pauseOpening = deps.pauseAndroidOpening ?? sleep;
-  const runnerAnswers =
-    deps.androidRunnerAnswers ??
-    (async (withinMs: number): Promise<boolean> => {
-      const runner = getAndroidRunnerState();
-      return (
-        runner !== null &&
-        (await waitForAndroidRunnerHealth(runner.hostPort, { timeoutMs: withinMs }))
-      );
-    });
-  // Tries again only while the runner answers that it cannot read the app; any other refusal is the caller's.
+  const runnerAnswers = async (): Promise<boolean> => {
+    const runner = getAndroidRunnerState();
+    return (
+      runner !== null &&
+      (await waitForAndroidRunnerHealth(runner.hostPort, {
+        timeoutMs: ANDROID_OPENING_HEALTH_MS,
+      }))
+    );
+  };
+  // Tries again only while the runner answers but cannot read the app; any other refusal is the caller's.
   const readOpenedApp = async (
     deviceId: string,
     appId: string,
@@ -474,13 +473,35 @@ export function createDeviceSnapshotHandler(
       lastRead - ANDROID_OPENING_LAST_READ_MS,
     );
     const cut = new Error('Android opening wait ended');
-    let refusal = androidReadRefusal(
-      await interruptible(() => probeAndroidUi(deviceId, appId, false)),
-      appId,
-    );
-    for (let tries = 1; ; tries++) {
-      const note = (line: string): void =>
-        openNote(`open-wait ${line} tries=${tries} ms=${Math.round(elapsed())}`);
+    let tries = 1;
+    const note = (line: string): void =>
+      openNote(`open-wait ${line} tries=${tries} ms=${Math.round(elapsed())}`);
+    const readApp = async (
+      read: () => Promise<ToolResult>,
+      before?: AndroidReadRefusal,
+    ): Promise<AndroidReadRefusal | undefined> => {
+      try {
+        return androidReadRefusal(await read(), appId);
+      } catch (error) {
+        const unread =
+          error === cut ||
+          (error instanceof QaDispatchError && error.code === 'ACTION_CONTEXT_CHANGED') ||
+          (error instanceof Error && error.message.startsWith('RUNNER_TIMEOUT'));
+        if (!unread) throw error;
+        // An app too busy to be read and a runner that is gone end a read in the same ways, so only the
+        // runner's own answer tells them apart.
+        if (await interruptible(runnerAnswers))
+          return before ?? { message: (error as Error).message, unread: true };
+        note('runner=not-answering next=stop');
+        return {
+          message:
+            "RN_ANDROID_RUNNER_DOWN: QaReN's Android runner stopped answering while the app was coming up",
+          unread: false,
+        };
+      }
+    };
+    let refusal = await readApp(() => interruptible(() => probeAndroidUi(deviceId, appId, false)));
+    for (; ; tries++) {
       if (!refusal) {
         if (tries > 1) note('result=ready');
         return undefined;
@@ -495,29 +516,11 @@ export function createDeviceSnapshotHandler(
       note(`front=${seen.front} app=${app} next=${step}`);
       if (step === 'stop' || step === 'limit') throw androidOpeningError(seen, elapsed());
       await interruptible(() => pauseOpening(ANDROID_OPENING_PAUSE_MS));
-      try {
-        refusal = androidReadRefusal(
-          await withDeadline(limit, cut, () =>
-            probeAndroidUi(deviceId, appId, step !== 'bring-forward'),
-          ),
-          appId,
-        );
-      } catch (error) {
-        const unread =
-          error === cut ||
-          (error instanceof QaDispatchError && error.code === 'ACTION_CONTEXT_CHANGED');
-        if (!unread) throw error;
-        // The client raises the same code for a runner that is gone. While the runner answers, the app is
-        // still unread, so the refusal before this try stands.
-        if (!(await interruptible(() => runnerAnswers(ANDROID_OPENING_HEALTH_MS)))) {
-          note('runner=not-answering next=stop');
-          return {
-            message:
-              "RN_ANDROID_RUNNER_DOWN: QaReN's Android runner stopped answering while the app was coming up",
-            unread: false,
-          };
-        }
-      }
+      refusal = await readApp(
+        () =>
+          withDeadline(limit, cut, () => probeAndroidUi(deviceId, appId, step !== 'bring-forward')),
+        refusal,
+      );
     }
   };
   const ensureIosRunner = deps.ensureIosRunner ?? ensureRunnerForCommand;

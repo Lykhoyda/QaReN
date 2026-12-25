@@ -3566,6 +3566,9 @@ the read, and decides:
 | The launcher, with the app's process gone | Stops at once with `launcher` |
 | The app itself, or a window it cannot tell | Waits a second and reads again; the app is not started again |
 
+This also holds when the app is too busy to answer and one read ends after 35 seconds
+without a result, as long as QaReN's runner itself still answers.
+
 The tries end 60 seconds after the first one, and never later than 15 seconds before
 the attach budget (`deadlines.attach_seconds`) runs out, so that the cause is still
 named and the runner stopped in time. A check with less time left than that after its

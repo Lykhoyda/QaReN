@@ -1,5 +1,6 @@
 // Source: checks on just booted Android 16 emulators ended as RN_ANDROID_RUNNER_DOWN after the runner's fixed
-// 10 seconds, either because the app was still coming up or because Android's own dialog covered it.
+// 10 seconds, either because the app was still coming up or because Android's own dialog covered it. A check on
+// an app that was paused in front ended the same way after the client's 35 seconds for one read.
 import '../helpers/no-adb.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -62,6 +63,8 @@ interface Device {
   process?: () => Promise<boolean>;
   /** What is wrong with the runner; nothing unless it says so. */
   runner?: (ms: number) => 'gone' | 'drops-commands' | 'no-accessibility' | undefined;
+  /** The app is paused in front until then, so a read of its screen gets no answer. */
+  pausedUntil?: number;
   reap?: () => Promise<void>;
 }
 
@@ -90,6 +93,7 @@ async function open(device: Device, openWithinMs: number) {
     return true;
   };
   const readable = () => clock - start >= (device.readableAt ?? Infinity);
+  const paused = () => clock - start < (device.pausedUntil ?? 0);
   let snapshotGeneration = 0;
   _setAndroidRunnerStateForTest({
     ...RUNNER,
@@ -100,7 +104,8 @@ async function open(device: Device, openWithinMs: number) {
     startedAt: '',
     bundleId: APP,
   });
-  _setFetchForTest(async (url) => {
+  let over = false;
+  _setFetchForTest(async (url, init) => {
     const health = String(url).endsWith('/health');
     const fault = device.runner?.(clock - start);
     if (fault === 'gone' || (fault === 'drops-commands' && !health)) {
@@ -109,6 +114,8 @@ async function open(device: Device, openWithinMs: number) {
       throw new TypeError('fetch failed');
     }
     if (health) return Response.json(HEALTH);
+    await work(Infinity, () => over || !paused() || init!.signal!.aborted);
+    init!.signal!.throwIfAborted();
     const error =
       fault === 'no-accessibility'
         ? { code: 'ACCESSIBILITY_UNAVAILABLE', message: 'UiAutomation is not connected' }
@@ -131,7 +138,7 @@ async function open(device: Device, openWithinMs: number) {
     // The runner's own waits: 10 s after starting the app, 2 s when it may only read.
     probeAndroidUi: async (deviceId, appId, readOnly) => {
       calls.push(readOnly ? 'read' : 'start');
-      if (readOnly)
+      if (readOnly || paused())
         return runAndroid({
           command: 'snapshot',
           deviceId,
@@ -178,6 +185,7 @@ async function open(device: Device, openWithinMs: number) {
     };
     return { body, calls, tookMs: clock - start };
   } finally {
+    over = true;
     clearActiveSession();
     _setAndroidRunnerStateForTest(null);
     _setFetchForTest(globalThis.fetch);
@@ -214,6 +222,25 @@ test("Android's own dialog ends the opening with its name, also when adb needs s
   assert.equal(body.code, 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT');
   assert.equal(body.error, 'front: system-dialog; reason: not-responding; process: system-ui');
   assert.deepEqual(calls, ['launch', 'start', 'reap']);
+});
+
+test('an app paused in front for longer than one read may take is read once it goes on', async () => {
+  const { body, calls } = await open(
+    { readableAt: 45_000, pausedUntil: 45_000, focus: () => APP_WINDOW },
+    5 * MINUTES,
+  );
+  assert.equal(body.ok, true, JSON.stringify(body));
+  assert.deepEqual(new Set(calls.slice(2)), new Set(['read']));
+});
+
+test('an app that stays paused in front ends the wait at its limit, and the runner is not the cause', async () => {
+  const { body, tookMs } = await open(
+    { pausedUntil: Infinity, focus: () => APP_WINDOW },
+    5 * MINUTES,
+  );
+  assert.equal(body.code, 'ANDROID_APP_NOT_READY');
+  assert.match(body.error!, /front: app; waited 6\d s$/);
+  assert.ok(tookMs >= 58_000 && tookMs <= 65_000, `took ${tookMs} ms`);
 });
 
 test('a dialog that comes up during the wait is named too', async () => {
