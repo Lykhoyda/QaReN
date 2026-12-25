@@ -330,10 +330,10 @@ mod tests {
             p.row(&row(5, "pass", ""), now);
         });
         assert!(
-            output.contains("    4  (exact); the first touch would only have closed the keyboard, so QaReN closed it first\n"),
+            output.contains("  ✓   4  (exact); the first touch would only have closed the keyboard, so QaReN closed it first\n"),
             "{output}"
         );
-        assert!(output.contains("    5  (exact)\n"), "{output}");
+        assert!(output.contains("  ✓   5  (exact)\n"), "{output}");
     }
 
     #[test]

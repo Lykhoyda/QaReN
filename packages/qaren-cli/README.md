@@ -2991,10 +2991,10 @@ keyboard closing is no such change where a scroll view takes the first touch: if
 else changed, the Tap fails with `press-retry-keyboard-closed` after the observation
 window, without another press. This happens when the clearance above is off or the keyboard
 did not close. If something else changed too, or QaReN cannot tell what takes the first touch
-and only the keyboard closed, the Tap passes with `UNVERIFIED_PRESS`. That comparison includes each
-control's selected state (the iOS selected trait or Android accessibility
-selection), so a selected state appearing or disappearing proves a press. With
-an unchanged comparison, a successful tap on a control that was already selected
+and only the keyboard closed, the Tap passes with `UNVERIFIED_PRESS`. The screen
+comparison includes each control's selected state (the iOS selected trait or Android
+accessibility selection), so a selected state appearing or disappearing proves a press,
+except in the two `UNVERIFIED_PRESS` cases above. With an unchanged comparison, a successful tap on a control that was already selected
 and is still selected under the same element reference afterwards passes with
 the evidence `already selected, no change`; the tap is still sent, and a refused or errored
 tap gets no such pass.
