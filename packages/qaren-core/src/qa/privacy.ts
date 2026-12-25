@@ -1209,9 +1209,10 @@ export class ObservedPrivacy {
   // One without is explained only at the place where the run typed, so typing into one never explains its neighbour, and
   // only while every app screen shows it there: a field that emptied, moved or scrolled away is withheld. From the first
   // app screen with fewer secure fields than the run typed into, none of them is explained any more, because the field
-  // now at such a place may be another one. That covers a typed password the app shows, unless another secure field is
-  // on that screen. With as many fields as before, one that takes the place of a typed one between two reads, with
-  // bullets that fit and no label of another field, is still taken for it: without a testID nothing tells them apart.
+  // now at such a place may be another one. That covers a typed password the app shows, unless that screen has as many
+  // other secure fields as the run typed into. With as many fields as before, one that takes the place of a typed one
+  // between two reads, with bullets that fit and no label of another field, is still taken for it: without a testID
+  // nothing tells them apart.
   private holdsUnreadSecure(screen: Screen): boolean {
     // A part keeps the places its whole screen gave: the walk observes that one first.
     const inputs = screen.part

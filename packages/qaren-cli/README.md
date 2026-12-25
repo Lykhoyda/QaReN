@@ -5470,8 +5470,10 @@ each of them:
   that drops the rows it scrolls past;
 - a screen shows fewer secure fields than the run typed into. That is so when the app shows
   a typed password as text and hides it again, since it could have changed the value in the
-  tap that hides it. Only while another secure field stays on that screen does the run keep
-  trusting a password shown this way. It is also so when one of two typed fields leaves the
+  tap that hides it. The run keeps trusting a password shown this way only while that screen
+  has as many other secure fields as the run typed into. On a sign-up form this holds when
+  the run types the second password after the app hid the first again, but not when it typed
+  both before the app shows one of them. It is also so when one of two typed fields leaves the
   screen, or when the run types the second while the app still shows the first;
 - the run types into a field with one label, and then into a field with another label at the
   same place, for example on two pages with one password field each;

@@ -547,7 +547,8 @@ test('a typed field without a testID that moved or scrolled away explains nothin
 });
 
 // Source: the decision that a typed password is not trusted once the app has shown it, because the app may put in another
-// one in the tap that hides it. While the form still shows another secure field, the ask to keep the run's steps holds.
+// one in the tap that hides it. While the form shows as many other secure fields as the run typed into, the ask to keep
+// the run's steps holds.
 test('a typed password the app showed is explained again only beside another secure field', async () => {
   const other = 'stored-Other-482';
   assert.equal(other.length, PASSWORD.length);
@@ -577,6 +578,18 @@ test('a typed password the app showed is explained again only beside another sec
       withheldAfter(...shown, first, { type: PASSWORD, into: [first, 1] }, await shows(FULL, FULL)),
       false,
       `${platform}: a sign-up form shows and hides the first before the second is typed`,
+    );
+    assert.equal(
+      withheldAfter(
+        empty,
+        { type: PASSWORD, into: [empty, 0] },
+        first,
+        { type: PASSWORD, into: [first, 1] },
+        await shows(PASSWORD, FULL),
+        await shows(FULL, FULL),
+      ),
+      true,
+      `${platform}: a sign-up form shows and hides the first after both were typed`,
     );
     assert.equal(
       withheldAfter(...shown, await shows(other, undefined), first),
