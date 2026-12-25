@@ -245,7 +245,7 @@ interface LogBoxApp {
   // Whether the app itself turned the bar off before the run.
   off?: boolean;
   // A runtime whose LogBox QaReN cannot turn off, by what is wrong with it.
-  fault?: 'no-module' | 'two-modules' | 'set-throws' | 'set-does-nothing';
+  fault?: 'no-module' | 'two-modules' | 'set-throws' | 'set-does-nothing' | 'logs-unreadable';
 }
 
 // React Native's LogBox store as Metro's development registry holds it, after React Native 0.85.3's
@@ -254,7 +254,7 @@ interface LogBoxApp {
 const LOG_BOX = `(function (setup) {
   var logs = new Set(); var disabled = !!setup.off; var observers = new Set();
   function refuse(name) { return function () { throw new Error('LogBoxData.' + name + ' must not be called'); }; }
-  function state() { return { logs: logs, isDisabled: disabled, selectedLogIndex: -1 }; }
+  function state() { return { logs: setup.fault === 'logs-unreadable' ? [null] : logs, isDisabled: disabled, selectedLogIndex: -1 }; }
   var LogBoxData = {
     isDisabled: function () { return disabled; },
     setDisabled: function (value) {
@@ -6669,30 +6669,35 @@ const add = (app: LogBoxAppRuntime, one: unknown, owner = 'run-1') =>
 const renew = (app: LogBoxAppRuntime, owner = 'run-1') =>
   app.read(renewExpression(owner, REQUEST_FAULT_LEASE_MS)) as { lapsed?: true; bar?: unknown };
 // A shaped request answers from a timer of the app's, which these apps run only when the test lets time pass.
-async function saveStatus(app: LogBoxAppRuntime, init?: Record<string, unknown>) {
+async function saveStatus(app: LogBoxAppRuntime, init?: Record<string, unknown>, after = 0) {
   const response = app.fetch('https://api.example/save', init);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  app.pass(0);
+  app.pass(after);
   return (await response).status;
 }
 const finish = (app: LogBoxAppRuntime, owner = 'run-1') =>
   app.read(finishExpression(owner)) as { state: string; bar?: unknown };
 
-test('a rule turns the LogBox bar off before a request can fail, and the end puts it back', async () => {
-  const app = appRuntime({ logBox: {} });
-  app.logBox.store('error', 'before the rule');
-  app.read(installExpression('run-1'));
-  assert.equal(app.logBox.isOff(), false);
-  assert.equal(add(app, failEvery).state, 'ok');
-  assert.equal(app.logBox.isOff(), true);
-  assert.equal(await saveStatus(app), 503);
-  app.logBox.store('error', 'save failed');
-  assert.equal(finish(app).state, 'ok');
-  assert.equal(app.logBox.isOff(), false);
-  assert.deepEqual([...app.logBox.stored()], ['before the rule x1', 'save failed x1']);
-  assert.equal(app.logBox.observers(), 0);
-  assert.equal(app.timersWaiting(), 0);
-});
+for (const [line, action, status] of [
+  ['Fail', failEvery.action, 503],
+  ['Delay', { kind: 'delay', ms: 250 }, 200],
+  ['Answer', { ...answered(), status: 500 }, 500],
+] as const)
+  test(`under ${line}, the LogBox bar goes off before a request can fail, and the end puts it back`, async () => {
+    const app = appRuntime({ logBox: {} });
+    app.logBox.store('error', 'before the rule');
+    app.read(installExpression('run-1'));
+    assert.equal(app.logBox.isOff(), false);
+    assert.equal(add(app, { ...failEvery, action }).state, 'ok');
+    assert.equal(app.logBox.isOff(), true);
+    assert.equal(await saveStatus(app, undefined, 250), status);
+    app.logBox.store('error', 'save failed');
+    assert.equal(finish(app).state, 'ok');
+    assert.equal(app.logBox.isOff(), false);
+    assert.deepEqual([...app.logBox.stored()], ['before the rule x1', 'save failed x1']);
+    assert.equal(app.logBox.observers(), 0);
+    assert.equal(app.timersWaiting(), 0);
+  });
 
 test('a LogBox bar the app turns on again during the walk is off after the next renewal', () => {
   const app = appRuntime({ logBox: {} });
@@ -6784,7 +6789,13 @@ test('an app that keeps its LogBox bar off itself is left alone, and nothing is 
   assert.equal(app.logBox.isOff(), true);
 });
 
-for (const fault of ['no-module', 'two-modules', 'set-throws', 'set-does-nothing'] as const)
+for (const fault of [
+  'no-module',
+  'two-modules',
+  'set-throws',
+  'set-does-nothing',
+  'logs-unreadable',
+] as const)
   test(`a LogBox bar that cannot be turned off (${fault}) is reported, and the rule still works`, async () => {
     const app = appRuntime({ logBox: { fault } });
     app.read(installExpression('run-1'));
@@ -6793,6 +6804,7 @@ for (const fault of ['no-module', 'two-modules', 'set-throws', 'set-does-nothing
     renew(app);
     assert.deepEqual(finish(app).bar, { state: 'unavailable' });
     assert.equal(app.logBox.isOff(), false);
+    assert.equal(app.logBox.observers(), 0);
   });
 
 test('an app without development mode has no LogBox, so its modules are not searched and nothing is reported', () => {

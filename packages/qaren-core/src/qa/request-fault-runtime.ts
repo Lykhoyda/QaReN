@@ -210,15 +210,17 @@ const INSTALL = `function (owner, needs) {
   // Numbers only: a message may hold the app's private text, so nothing but React Native's own fixed first words
   // is compared, and no message is kept or returned.
   function storedLogs(data) {
+    // Counted only after the unsubscribe: observe subscribes before it calls back, so an observer that throws
+    // would stay in the app and throw there at every later message.
+    var seen = null;
+    data.observe(function (now) { seen = now; }).unsubscribe();
     var total = { logs: 0, rejections: 0 };
-    data.observe(function (now) {
-      now.logs.forEach(function (log) {
-        if (log.level !== 'error' && log.level !== 'warn') return;
-        total.logs += log.count;
-        var text = log.message && log.message.content;
-        if (typeof text === 'string' && text.indexOf('Uncaught (in promise') === 0) total.rejections += log.count;
-      });
-    }).unsubscribe();
+    seen.logs.forEach(function (log) {
+      if (log.level !== 'error' && log.level !== 'warn') return;
+      total.logs += log.count;
+      var text = log.message && log.message.content;
+      if (typeof text === 'string' && text.indexOf('Uncaught (in promise') === 0) total.rejections += log.count;
+    });
     return total;
   }
   // Keeps the highest count, so an app that clears its logs does not lower it.

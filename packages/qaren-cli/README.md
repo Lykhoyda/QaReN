@@ -1158,15 +1158,19 @@ From the first `Fail`, `Delay` or `Answer` line to the end of the walk, QaReN ke
 React Native's LogBox bar off the screen, so it cannot cover the error view the app
 draws for the failure. The plan needs no step for it, and the app no setting or
 change. The app's own setting comes back when the walk ends, or within 8 seconds when
-the run died; an app that turned the bar off itself is left alone. Crashes still stop
-the run with `DEV_REDBOX`. So does an error that an error boundary caught, because
-React Native covers the app with its full-screen error, so an error view drawn by an
-error boundary cannot be checked this way. From React Native 0.82, an unhandled
-promise rejection appears only in the bar, so pictures of such a run no longer show
-it; `unhandledRejections` in the receipt counts it. A rejection React Native has not
-reported when the walk ends is not counted, because it waits up to 2 seconds. A check
-that continues on the kept app (`--continue-from`) meets the bar again, with the
-messages stored meanwhile.
+the run died. An app that had the bar off before the first such line is left alone.
+QaReN does not see an app turn it off later in the walk: the bar is then on again at the
+end, until the app turns it off again or its JavaScript restarts. After the app's
+JavaScript restarts, the bar goes off again as soon as a line is set again. With only
+used-up `next` lines there is none to set, so the bar can show until another such line
+runs. Crashes still stop the run with `DEV_REDBOX`. So does an error that an error
+boundary caught, because React Native covers the app with its full-screen error, so an
+error view drawn by an error boundary cannot be checked this way. From React Native
+0.82, an unhandled promise rejection appears only in the bar, so pictures of such a run
+no longer show it; `unhandledRejections` in the receipt counts it. A rejection React
+Native has not reported when the walk ends is not counted, because it waits up to 2
+seconds. A check that continues on the kept app (`--continue-from`) meets the bar again,
+with the messages stored meanwhile.
 
 Expo's `fetch` and React Native's own `fetch` fail, delay and reuse a request
 differently, so QaReN shapes a `fetch` request only when the app's global
