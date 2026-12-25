@@ -4465,14 +4465,26 @@ async function walkBlockScoped(
       });
     };
   };
-  const focusProven = async (path: 'tap' | 'none', testID: string): Promise<boolean> => {
-    let focused = false;
+  const readFocus = async (testID: string): Promise<boolean> => {
     try {
-      focused = (await deps.reactFocused!(testID)) === true;
+      return (await deps.reactFocused!(testID)) === true;
     } catch (error) {
       if (isAbort(error)) throw error;
-      focused = false;
+      return false;
     }
+  };
+  // Whether a Fill can type into a field only React lists: after a tap on its wrapper, or while it holds focus.
+  const keyboardReaches = async (item: Item, screen: Screen): Promise<boolean> =>
+    item.kind === 'fill' &&
+    deps.typeFocused !== undefined &&
+    (keyboardFallbackTarget(item, screen) !== undefined ||
+      (screen.keyboardVisible === true &&
+        deps.reactFocused !== undefined &&
+        item.target.quoted !== undefined &&
+        item.target.exact !== 'text' &&
+        (await readFocus(item.target.quoted))));
+  const focusProven = async (path: 'tap' | 'none', testID: string): Promise<boolean> => {
+    const focused = await readFocus(testID);
     const at = deps.now();
     observeTiming(deps.timing, {
       stage: 'keyboard',
@@ -5327,8 +5339,9 @@ async function walkBlockScoped(
     const sought = mode === 'stored' ? item : handed?.item;
     const startedAt = deps.now();
     let lastRead = handed?.lastRead;
-    // The last read, while only React lists a Fill's field: the step refuses such a field, so the wait goes on. A
-    // login screen beside that field still ends the wait, so the login starts no later for it.
+    // The last read, while only React lists a Fill's field and the keyboard cannot reach it: the step refuses such
+    // a field, so the wait goes on. A login screen beside that field still ends the wait, so the login starts no
+    // later for it.
     let reactOnly: Observation | undefined;
     const ranOut = (): Observation | undefined => {
       waitEnd = lastRead;
@@ -5367,7 +5380,8 @@ async function walkBlockScoped(
             loginShows(observation.screen) ||
             exactIdentities(observation.screen, (sought ?? item).target, 'fill').some(
               ({ tag }) => tag !== 'react-only',
-            )
+            ) ||
+            (await keyboardReaches(item, observation.screen))
           )
             return await enrichLabelProvenance(observation, item, deadline);
           reactOnly = observation;

@@ -7385,10 +7385,13 @@ do and the step has not dispatched, QaReN polls
 captures every 500 ms for up to 15 s from the step's start and acts from that fresh
 capture. Tap requires a full label or testID match (never a segment of a merged
 label); Fill keeps its ordinary exact identities, including input placeholders.
-A field that only React lists does not end a Fill's wait, because a Fill never types
-into it. If it is still React-only when the wait ends, the Fill fails
-`TARGET_NOT_FOUND`. When the login screen shows beside such a field, the wait ends
-at once and the saved login can start.
+A field that only React lists does not end a Fill's wait, unless the Fill can type
+into it with the keyboard. On iOS it can when one pressable wrapper stands for the
+field, or when React reports the field focused while the keyboard is up; the wait then
+ends at once. If any other such field is still React-only when the wait ends, the Fill
+fails `TARGET_NOT_FOUND`. When the login screen shows beside such a field, the wait ends
+at once and the saved login can start. A Fill whose first look already finds a
+React-only field gets no wait on iOS, and neither does a saved Fill on Android.
 Disabled, ambiguous, off-screen, stored-selector and described targets keep their
 existing resolution and recovery behavior without this wait, apart from the saved
 first Tap and Fill below. Polling is never

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
+import { join as joinScreen } from '../../../dist/qa/screen.js';
 import type { Element, Screen } from '../../../dist/qa/screen.js';
 import type { Ledger } from '../../../dist/qa/ledger.js';
 import {
@@ -462,8 +463,8 @@ test("Android: a saved first Fill keeps its plan line's second look before the w
   assert.match(savedBlock(root), /id: "email-new"/);
 });
 
-// React can list a field before the native screen has it. A Fill never types into such a field, so its launch wait
-// goes on, within the same 15 s (seen in an Android run of a saved first Fill).
+// React can list a field before the native screen has it. A Fill refuses such a field unless the keyboard can reach
+// it, so its launch wait goes on, within the same 15 s (seen in an Android run of a saved first Fill).
 const halfDrawn = view([element('react:1', 'Email', { kind: 'input', testID: 'email' })]);
 for (const [platform, saved] of [
   ['android', true],
@@ -522,6 +523,71 @@ for (const [platform, saved] of [
     );
   });
 }
+
+// On iOS some fields stay React-only for good, and a Fill still types into them with the keyboard: after a tap on the
+// one pressable wrapper around the field, or at once while React reports the field focused. Such a field ends the wait.
+const wrapped = joinScreen(
+  [
+    {
+      ref: '@wrap',
+      identifier: 'email-pressable',
+      type: 'Other',
+      hittable: true,
+      rect: { x: 20, y: 100, width: 360, height: 60 },
+    },
+  ],
+  [{ role: 'textinput', testID: 'email', capabilities: { fill: true } }],
+  'app',
+  { native: 'complete', react: 'complete' },
+);
+const WRAPPED_FILL = '1. Fill "email" with input EMAIL\n2. Tap "Profile"\n✓ "Settings"\n';
+for (const [route, saved, keyboardVisible, field, sent] of [
+  ['tapping its wrapper', false, false, wrapped, ['@wrap', 'type @wrap', '@profile']],
+  ['tapping its wrapper', true, false, wrapped, ['@wrap', 'type @wrap', '@profile']],
+  ['its focus', false, true, halfDrawn, ['type email', '@profile']],
+] as const) {
+  test(`ios: ${saved ? 'a saved' : 'an unsaved'} first Fill reaches a late React-only field through ${route} at once`, async () => {
+    const typing = (platform: Platform, from: number) => {
+      const app = device(platform, (t, app) => {
+        if (app.sent.some(({ what }) => what.startsWith('type '))) return signedIn(app);
+        if (t < from) return blank;
+        const keyboard = keyboardVisible || app.sentAt('@wrap') !== undefined;
+        return { ...field, keyboardVisible: keyboard };
+      });
+      app.deps.reactFocused = async (testID) => keyboardVisible && testID === 'email';
+      app.deps.typeFocused = async (ref, _text, _testID, context) => {
+        context.authorize();
+        app.sent.push({ what: `type ${ref}`, at: app.deps.now() });
+        return { ok: true, proven: true };
+      };
+      return app;
+    };
+    const root = appRoot();
+    if (saved) assert.equal((await run(typing('ios', 0), WRAPPED_FILL, root)).verdict, 'PASS');
+    const app = typing('ios', 4_000);
+    const ledger = await run(app, WRAPPED_FILL, root);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(
+      app.sent.map((s) => s.what),
+      sent,
+    );
+    assert.ok(app.sent[0].at < 6_000, `acted at ${app.sent[0].at}`);
+  });
+}
+
+test('ios: a first Fill keeps waiting while the keyboard is up for another field', async () => {
+  const app = device('ios', (t, app) =>
+    t < 4_000 ? blank : t < 7_000 ? { ...halfDrawn, keyboardVisible: true } : signedIn(app),
+  );
+  app.deps.reactFocused = async () => false;
+  app.deps.typeFocused = async () => assert.fail('the field does not hold the focus');
+  const ledger = await run(app, PLANS.Fill);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(
+    app.sent.map((s) => s.what),
+    ['fill @email', '@profile'],
+  );
+});
 
 for (const kind of ['Tap', 'check'] as const) {
   test(`a first ${kind} dismisses what covers the late login screen once, then logs in once`, async () => {
