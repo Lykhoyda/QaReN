@@ -385,7 +385,9 @@ fn main_copy_actions(runner: &mut dyn Runner, app_root: &Path) -> Option<(PathBu
         .ok()
     }
     let app_root = app_root.canonicalize().ok()?;
-    let worktree = git_path(runner, &app_root, "--show-toplevel")?;
+    // Asked in .qaren, not in the app folder: git_tracks_link must read the index of the repository that holds the
+    // link. A .qaren folder that is a repository of its own fails the path check.
+    let worktree = git_path(runner, &app_root.join(".qaren"), "--show-toplevel")?;
     let common = git_path(runner, &app_root, "--git-common-dir")?;
     let listing = git(
         runner,
@@ -416,8 +418,9 @@ fn main_copy_actions(runner: &mut dyn Runner, app_root: &Path) -> Option<(PathBu
     Some((worktree, actions))
 }
 
-// By file identity, not by name: a name in another letter case is the same link on some file systems. None when Git or
-// the file system gives no answer.
+// By file identity, not by name: a name in another letter case is the same link on some file systems. There one
+// non-ASCII letter also counts as an s, so the query ends in action* and not in actions. None when Git or the file
+// system gives no answer.
 fn git_tracks_link(runner: &mut dyn Runner, worktree: &Path, link: &Path) -> Option<bool> {
     let link = std::fs::symlink_metadata(link).ok()?;
     let entries = git(

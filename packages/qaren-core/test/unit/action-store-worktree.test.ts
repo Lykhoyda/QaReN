@@ -293,6 +293,22 @@ test('a main-copy link is refused when Git cannot read the index', (t) => {
   );
 });
 
+test('a main-copy link is refused in a .qaren folder that is a repository of its own', (t) => {
+  const { mainApp, linkedApp } = repository(t);
+  const folder = join(linkedApp, '.qaren');
+  git(folder, 'init', '-q');
+  symlinkSync(join(mainApp, '.qaren', 'actions'), join(folder, 'actions'));
+  git(folder, 'add', 'actions');
+  git(folder, 'commit', '-qm', 'link');
+  git(linkedApp, 'add', '.qaren');
+  assert.match(git(linkedApp, 'ls-files', '-s'), /^160000 /);
+  assert.throws(
+    () => writeBlock(linkedApp, 'welcome', yaml),
+    /symlink.*Use a real directory.*this repository main copy/,
+  );
+  assert.deepEqual(readdirSync(join(mainApp, '.qaren', 'actions')), []);
+});
+
 for (const scenario of [
   'taken out of the index',
   'beside a link that another app tracks',

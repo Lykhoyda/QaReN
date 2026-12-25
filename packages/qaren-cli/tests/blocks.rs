@@ -113,6 +113,7 @@ fn main_copy_link_fixture_parity() {
         "tracked-other-case",
         "taken-over",
         "unreadable-index",
+        "own-repository",
     ] {
         let root = temp_dir(&format!("main-copy-{scenario}"));
         let main = root.join("main");
@@ -212,6 +213,14 @@ fn main_copy_link_fixture_parity() {
                 }
             }
             "unreadable-index" => std::fs::write(gitdir.join("index"), "not an index").unwrap(),
+            "own-repository" => {
+                let folder = app.join(".qaren");
+                git(&folder, &["init", "-q"]);
+                git(&folder, &["add", "actions"]);
+                let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+                git(&folder, &[&author[..], &["commit", "-qm", "link"]].concat());
+                git(&app, &["add", ".qaren"]);
+            }
             _ => {}
         }
         let accepted = matches!(

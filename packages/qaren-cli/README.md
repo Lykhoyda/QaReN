@@ -7273,7 +7273,8 @@ use a real `.qaren/actions` directory. Except in the worktree `qaren pr` makes, 
 worktree may instead link that directory directly to an existing real
 `.qaren/actions` directory in this repository's main copy, at the same
 app-relative path. Git must prove that both copies share the same repository;
-another clone, another app path, a chained or dangling link, or an ancestor link
+another clone, another app path, a chained or dangling link, a link in a `.qaren` folder
+that is a Git repository of its own, or an ancestor link
 that escapes the expected main-copy path is refused. A directory alias is accepted
 when its canonical target matches that path. `.qaren` itself and individual action files must not be
 symlinks.
@@ -7281,8 +7282,9 @@ symlinks.
 The link counts only while Git does not track it in that worktree. A link that Git
 tracks, committed or only staged, belongs to the checked-out branch and is not used.
 With such a link `qaren check` still walks the whole plan, but it replays no block, saves
-none and reports `SAVED_BLOCKS_NOT_USED` on the receipt; `qaren doctor` names the cause
-before a run. It cannot replay a configured login block either, so a plan for a signed-in
+none and reports `SAVED_BLOCKS_NOT_USED` on the receipt, as it does for any other refused
+link that kept a run from using saved blocks; `qaren doctor` warns about the link before a
+run. It cannot replay a configured login block either, so a plan for a signed-in
 app fails at the sign-in screen when the app is signed out.
 
 Reads, replay and writes use the accepted main-copy corpus, so saved

@@ -177,7 +177,9 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
       }).replace(/\n$/, '');
     const gitPath = (root: string, flag: string) =>
       realpathSync(git(root, ['rev-parse', '--path-format=absolute', flag]));
-    const worktree = gitPath(projectRoot, '--show-toplevel');
+    // Asked in .qaren, not in the app folder: the index read below must be the one of the repository that holds the
+    // link. A .qaren folder that is a repository of its own fails the path check.
+    const worktree = gitPath(dirname(actionsDir), '--show-toplevel');
     const common = gitPath(projectRoot, '--git-common-dir');
     const mainRecord = git(projectRoot, ['worktree', 'list', '--porcelain', '-z']).split('\0\0')[0];
     const mainField = mainRecord.split('\0')[0];
@@ -198,7 +200,8 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
     const stat = lstatIdentityIfPresent(target);
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || canonical(target) !== expected)
       throw new Error();
-    // By file identity, not by name: a name in another letter case is the same link on some file systems.
+    // By file identity, not by name: a name in another letter case is the same link on some file systems. There one
+    // non-ASCII letter also counts as an s, so the query ends in action* and not in actions.
     const link = identityOf(lstatSync(actionsDir, { bigint: true }));
     tracked = git(worktree, ['ls-files', '-s', '-z', '--', ':(top,icase,glob)**/.qaren/action*'])
       .split('\0')
