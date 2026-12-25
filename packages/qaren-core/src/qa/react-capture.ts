@@ -1,4 +1,5 @@
 import { isAbort } from '../domain/cancellation.js';
+import { absentWordsRequest } from './absent-words.js';
 import { isRecord } from './questions.js';
 import type { CDPClient } from '../cdp-client.js';
 import type { ReactObservation } from './capture.js';
@@ -96,7 +97,7 @@ function treeCounters(value: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function publicObservation(tree: unknown): ReactObservation {
+function publicObservation(tree: unknown, absent?: string): ReactObservation {
   if (typeof tree !== 'string') throw new ReactCaptureIncomplete('completion-shape');
   if (tree.length > 999999) throw new ReactCaptureIncomplete('tree-too-large');
   let value: unknown;
@@ -220,6 +221,7 @@ function publicObservation(tree: unknown): ReactObservation {
   return {
     interactive,
     hostEvidence,
+    ...(absent === undefined ? {} : { wordsOf: absent }),
     truncated: false,
     verdict: { state: 'ok', path: 'interactive', complete: true },
   };
@@ -228,6 +230,7 @@ function publicObservation(tree: unknown): ReactObservation {
 export async function captureQaReact(
   client: Pick<CDPClient, 'withPrivateHelperWorld' | 'isConnected'>,
   typography = false,
+  absent?: string,
 ): Promise<ReactObservation> {
   const started = performance.now();
   const deadline = started + 1500;
@@ -252,7 +255,7 @@ export async function captureQaReact(
         try {
           const start = completion(
             await evaluate(
-              `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'})`,
+              `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'}${absent === undefined ? '' : `, ${absentWordsRequest(absent)}`})`,
               remaining(),
               undefined,
               'read',
@@ -276,7 +279,9 @@ export async function captureQaReact(
           }
           // The producer's fixed render-error refusal carries no tree and no input values.
           const observation =
-            current.state === 'refused' ? { renderError: true } : publicObservation(current.tree);
+            current.state === 'refused'
+              ? { renderError: true }
+              : publicObservation(current.tree, absent);
           remaining();
           return observation;
         } catch (error) {
@@ -310,12 +315,12 @@ export function createQaReactCapture(
     CDPClient,
     'withPrivateHelperWorld' | 'isConnected' | 'connectionGeneration' | 'reinjectHelpers'
   >,
-): (typography?: boolean) => Promise<ReactObservation> {
+): (typography?: boolean, absent?: string) => Promise<ReactObservation> {
   let generation = client.connectionGeneration;
-  return async (typography = false) => {
+  return async (typography = false, absent?: string) => {
     const reconnected = () => client.connectionGeneration !== generation;
     try {
-      const observation = await captureQaReact(client, typography);
+      const observation = await captureQaReact(client, typography, absent);
       const result = reconnected() ? { ...observation, reconnected: true as const } : observation;
       generation = client.connectionGeneration;
       return result;
@@ -333,7 +338,7 @@ export function createQaReactCapture(
           return false;
         });
         try {
-          const observation = await captureQaReact(client, typography);
+          const observation = await captureQaReact(client, typography, absent);
           generation = client.connectionGeneration;
           return { ...observation, reconnected: true };
         } catch (retry) {

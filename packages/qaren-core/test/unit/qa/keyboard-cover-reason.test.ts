@@ -409,7 +409,10 @@ test('iOS names the keyboard over words in that strip on an iPhone with a Home b
   namesTheKeyboard(await walked('1. Wait for "Echo" to appear', shown), 'text');
   const gone = await walked('✓ "Alpha"\n✓ "Echo" is not on screen', shown);
   assert.equal(gone.outcome, 'fail');
-  assert.match(gone.seen, /was not proven: a node carrying it is still mounted but not shown/);
+  assert.match(
+    gone.seen,
+    /was not proven: a view carrying it is still mounted, so it is not proven gone/,
+  );
 });
 
 test("iOS passes a check for an app's docked bar and for iOS's own bar on that phone", async () => {
@@ -468,7 +471,10 @@ test('iOS does not take a note in that strip as shown or as gone in an absence c
   assert.match(above.seen, /is still on screen/);
   const hidden = await walked(line, profileWith(inTheStrip));
   assert.equal(hidden.outcome, 'fail');
-  assert.match(hidden.seen, /was not proven: a node carrying it is still mounted but not shown/);
+  assert.match(
+    hidden.seen,
+    /was not proven: a view carrying it is still mounted, so it is not proven gone/,
+  );
 });
 
 test("iOS keeps another reason when the app's own bar covers a note just above the drawn keyboard", async () => {

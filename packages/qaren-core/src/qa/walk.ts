@@ -1562,6 +1562,7 @@ export async function openSession(
                       options?.platformPresence === true ||
                         options?.typography === true ||
                         options?.everyView === true,
+                      options?.absent,
                     ),
             });
           const screen = await (options?.hideGuardRead && platform === 'android'

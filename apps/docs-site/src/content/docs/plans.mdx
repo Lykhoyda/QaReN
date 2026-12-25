@@ -289,8 +289,11 @@ An **absence** check, `✓ "Promo card" is not on screen` (or `is not visible`),
 when complete reads of the app, unchanged for at least 1 s, show that text or testID gone.
 Name the screen first in the same block with a quoted `Wait for`, `starts on:` or `✓` line;
 without one the plan refuses `PLAN_UNPARSEABLE`. If the target is still visible after 15 s
-the check fails. An incomplete read, a dialog in front, a screen that never settles or a
-target still mounted off screen ends `CHECK_UNSURE`: missing evidence never proves absence.
+the check fails. An incomplete read, a dialog in front, a screen that never settles, a
+target still mounted off screen, behind a modal or under another accessibility label, or
+hidden text QaReN cannot read ends `CHECK_UNSURE`: missing evidence never proves absence.
+With nothing hidden on the screen, text behind a modal or under another label can still pass
+as gone when QaReN cannot read it, such as text in a labelled `TouchableOpacity`.
 No step recovery runs for it. See the
 [absence-check contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#absence-checks).
 

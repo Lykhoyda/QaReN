@@ -526,6 +526,8 @@ export interface WalkerDeps {
     platformPresence?: boolean;
     everyView?: boolean;
     typography?: boolean;
+    // An absence check's quoted words, compared with hidden views inside the app.
+    absent?: string;
     timing?: TimingObserver;
     // A wait's remaining time: the capture rejects with CaptureDeadline once it is spent.
     budgetMs?: number;
@@ -1260,9 +1262,17 @@ function absenceUnsure(
     case 'front':
       return `${opening}: ${front === 'app' ? 'something other than the app' : SETTLE_ENDED_BY[front]} was in front of the app on the last read`;
     case 'incomplete':
-      return `${opening}: the last read of the screen was incomplete, including React's text for views hidden from accessibility, or could not resolve where the text is`;
+      return `${opening}: the last read of the screen was incomplete or could not resolve where the text is`;
+    case 'react':
+      return `${opening}: the last read of the screen was incomplete: React's text, which carries views hidden from accessibility, was not read completely`;
+    case 'hidden-unread': {
+      const names = evidence.types.map((type) => /^\w{1,60}/.exec(type)?.[0] ?? 'unnamed');
+      const kinds = names.length > 3 ? [...names.slice(0, 3), 'and others'] : names;
+      const one = evidence.views === 1;
+      return `${opening}: the screen was read completely, but QaReN cannot read all words of ${evidence.views} ${one ? 'view that is hidden, has' : 'views that are hidden, have'} no size or may be missing from the phone's list (${kinds.join(', ')}), so it may be there; check for what replaced it instead`;
+    }
     case 'mounted':
-      return `${opening}: a node carrying it is still mounted but not shown (outside the visible area, under the keyboard or hidden); scroll to it or check after it is removed`;
+      return `${opening}: a view carrying it is still mounted, so it is not proven gone (it may be outside the visible area, under the keyboard, hidden, behind a modal, spoken under another label or otherwise missing from the phone's list); close what covers it, scroll to it, or check after it is removed`;
     case 'anchor': {
       const name = anchor?.kind === 'wait' ? anchor.quoted : anchor?.text;
       return `${opening}: "${name}" from line ${anchor?.line}, the screen it is checked on, was not on the last read; add a Wait for the screen the check is meant for`;
@@ -1582,6 +1592,7 @@ async function walkBlockScoped(
     until?: number,
     startPressGuardRead?: () => void,
     droppedReread = false,
+    absent?: string,
   ): Promise<Observation> => {
     assertActive();
     literalReportRead = undefined;
@@ -1644,6 +1655,7 @@ async function walkBlockScoped(
                 ...(platformPresence ? { platformPresence: true } : {}),
                 ...(purpose === 'modal' || purpose === 'drawn-text' ? { typography: true } : {}),
                 ...(purpose === 'every-view' ? { everyView: true } : {}),
+                ...(absent === undefined ? {} : { absent }),
                 ...(timingObserver ? { timing: timingObserver } : {}),
                 ...(until === undefined ? {} : { budgetMs: Math.max(0, until - readStartedAt) }),
                 ...(droppedReread ? { droppedReread: true } : {}),
@@ -5020,7 +5032,16 @@ async function walkBlockScoped(
         let read: Observation;
         try {
           // React's per-host text comes with the read, so text iOS hides from accessibility still counts.
-          read = await captureOnce(undefined, false, false, 'modal', deadline);
+          read = await captureOnce(
+            undefined,
+            false,
+            false,
+            'modal',
+            deadline,
+            undefined,
+            false,
+            item.text,
+          );
         } catch (error) {
           if (!(error instanceof NativeSnapshotIncomplete)) throw error;
           sequence.captureUnknown = true;
@@ -5036,6 +5057,7 @@ async function walkBlockScoped(
           item.text,
           anchor,
           deps.releaseApp ? 'unavailable' : 'required',
+          deps.platform,
         );
         if (evidence.verdict !== 'absent') {
           settling = undefined;

@@ -53,7 +53,7 @@ export const DECLARED_EDITS: EditList = {
     { name: 'hostKind' },
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 113;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 114;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -149,6 +149,132 @@ export const DECLARED_EDITS: EditList = {
         '          if (touchKnown && touch.draw.zIndex !== null) host.zIndex = touch.draw.zIndex;\n' +
         '          if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;\n' +
         '          if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;\n',
+      count: 1,
+    },
+    // Version 114: a check for absent words compares them inside the app and answers only codes.
+    {
+      from: '  function beginQaCapture(typography) {\n',
+      to: '  function beginQaCapture(typography, absent) {\n',
+      count: 1,
+    },
+    {
+      from: 'inputs, typography === true);\n',
+      to: 'inputs, typography === true, absent);\n',
+      count: 1,
+    },
+    {
+      from: '  function createTypographyCapture(start, privateInputs, measureTypography) {\n',
+      to: '  function createTypographyCapture(start, privateInputs, measureTypography, asked) {\n',
+      count: 1,
+    },
+    {
+      from: '    var textVisits = 0;\n',
+      to: '    var textVisits = 0;\n' + '    var plain;\n',
+      count: 1,
+    },
+    {
+      from: '    function textStyle(props, inherited) {\n',
+      to: '    function textStyle(props, inherited) {\n' + '      if (plain) return inherited;\n',
+      count: 1,
+    },
+    {
+      from:
+        '    function blockText(owner) {\n' +
+        "      if (owner.animated) return { kind: 'unsupported' };\n",
+      to:
+        '    function blockText(owner) {\n' +
+        "      var unread = { kind: 'unsupported' };\n" +
+        '      if (owner.animated && !plain) return unread;\n',
+      count: 1,
+    },
+    {
+      from: "      if (!base) return { kind: 'unsupported' };\n",
+      to: '      if (!base) return unread;\n',
+      count: 1,
+    },
+    {
+      from: "        if (++visits > 256 || ++textVisits > 5000 || Date.now() >= deadline) return { kind: 'unsupported' };\n",
+      to: '        if (++visits > 256 || ++textVisits > 5000 || Date.now() >= deadline) return unread;\n',
+      count: 1,
+    },
+    {
+      from: "        if (!record || record.animated || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return { kind: 'unsupported' };\n",
+      to: '        if (!record || record.animated && !plain || seen.has(entry.fiber) || record.rootIndex !== owner.rootIndex) return unread;\n',
+      count: 1,
+    },
+    {
+      from: "          if (typeof record.props !== 'string' || record.child) return { kind: 'unsupported' };\n",
+      to: "          if (typeof record.props !== 'string' || record.child) return unread;\n",
+      count: 1,
+    },
+    {
+      from: " return { kind: 'unsupported' };\n" + '          if (record.props.length) {\n',
+      to: ' return unread;\n' + '          if (record.props.length) {\n',
+      count: 1,
+    },
+    {
+      from: "              if (runs.length >= 128) return { kind: 'unsupported' };\n",
+      to: '              if (runs.length >= 128) return unread;\n',
+      count: 1,
+    },
+    {
+      from: "            if (record.hostType !== 'RCTVirtualText') return { kind: 'unsupported' };\n",
+      to: "            if (record.hostType !== 'RCTVirtualText') return unread;\n",
+      count: 1,
+    },
+    {
+      from: "            if (!style || style.allowFontScaling !== base.allowFontScaling || style.maxFontSizeMultiplier !== base.maxFontSizeMultiplier) return { kind: 'unsupported' };\n",
+      to: '            if (!style || style.allowFontScaling !== base.allowFontScaling || style.maxFontSizeMultiplier !== base.maxFontSizeMultiplier) return unread;\n',
+      count: 1,
+    },
+    {
+      from: "          } else if (record.tag === 4 || (record.tag === 22 && record.fiber.memoizedState != null)) return { kind: 'unsupported' };\n",
+      to: '          } else if (record.tag === 4 || (record.tag === 22 && record.fiber.memoizedState != null)) return unread;\n',
+      count: 1,
+    },
+    {
+      from: '    function findRendererExport() {\n',
+      to:
+        '    // Only a code leaves.\n' +
+        '    function compare(record, index) {\n' +
+        '      var host = this[index];\n' +
+        '      if (!host.hidden && !record.flat) return;\n' +
+        "      host.words = 'unread';\n" +
+        '      try {\n' +
+        '        var said = record.hostType, fiber = record.fiber, paths = asked.own;\n' +
+        '        do {\n' +
+        '          paths.forEach(function(path) {\n' +
+        '            var v = path.reduce(ownData, fiber.memoizedProps);\n' +
+        "            said += '\\n' + JSON.stringify(Object(v) === v ? [ownData(v, 'length')] : v);\n" +
+        '          });\n' +
+        '          paths = asked.wrap;\n' +
+        "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
+        '        plain = true;\n' +
+        '        totalChars = 0;\n' +
+        "        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';\n" +
+        "        host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
+        "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
+        '      } catch (_) {}\n' +
+        '    }\n' +
+        '\n' +
+        '    function findRendererExport() {\n',
+      count: 1,
+    },
+    {
+      from:
+        '          roots = [];\n' +
+        '          tasks = [];\n' +
+        '          if (privateInputs) capture.accepted',
+      to:
+        '          if (asked) hostRecords.forEach(compare, out.hostEvidence.hosts);\n' +
+        '          roots = [];\n' +
+        '          tasks = [];\n' +
+        '          if (privateInputs) capture.accepted',
+      count: 1,
+    },
+    {
+      from: '(width === 0 || height === 0)) evidence.complete = false;\n',
+      to: "(width === 0 || height === 0) && !(measured.flat = asked && measured.hostType === 'RCTText')) evidence.complete = false;\n",
       count: 1,
     },
   ],
