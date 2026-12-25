@@ -85,7 +85,7 @@ impl CmdSpec {
         self
     }
 
-    // For a server that outlives this process: the caller saves its group, then calls `start_held`.
+    // For a server or recorder that outlives this process: the caller saves its group, then calls `start_held`.
     pub fn held(mut self) -> Self {
         self.held = true;
         self
@@ -962,6 +962,8 @@ impl Runner for RealRunner {
     }
 
     fn try_reap(&mut self, pid: i32) -> bool {
+        // Only a cleanup asks. A held child that nobody let run by then would wait for as long as this process lives.
+        self.held.remove(&pid);
         if !self.settle_exited(pid) {
             return false;
         }
@@ -1605,6 +1607,8 @@ pub struct MockRunner {
     pub spawned_logs: Vec<PathBuf>,
     // Pids of `held` spawns that were not let run yet.
     pub held: Vec<i32>,
+    // Per `start_held`: the pid, and run.json as saved then, which is all that a qaren killed at that moment leaves.
+    pub started_held: Vec<(i32, String)>,
     // Everything written to each piped child's stdin, in spawn order.
     pub piped_stdin: Vec<Arc<Mutex<Vec<u8>>>>,
     pub piped_killed: Vec<Arc<Mutex<bool>>>,
@@ -1659,6 +1663,7 @@ impl MockRunner {
             calls: Vec::new(),
             spawned_logs: Vec::new(),
             held: Vec::new(),
+            started_held: Vec::new(),
             piped_stdin: Vec::new(),
             piped_killed: Vec::new(),
             piped_terminated: Vec::new(),
@@ -2020,6 +2025,9 @@ impl Runner for MockRunner {
             return Err(std::io::Error::other("no such held command"));
         };
         self.held.remove(at);
+        let run_dir = self.spawned_logs.last().and_then(|log| log.ancestors().nth(2));
+        let saved = run_dir.and_then(|dir| std::fs::read_to_string(dir.join("run.json")).ok());
+        self.started_held.push((pid, saved.unwrap_or_default()));
         Ok(())
     }
 

@@ -51,6 +51,17 @@ fn own_recorder(runner: &mut dyn Runner, record: &mut RunRecord, root: &Path, sc
     spawned.pid
 }
 
+fn target<'a>(kind: &str, adb: &'a Path) -> record::RecordTarget<'a> {
+    match kind {
+        "ios" => record::RecordTarget::Ios("fixture-device"),
+        _ => record::RecordTarget::Android {
+            adb,
+            port: 5155,
+            serial: "fixture-device",
+        },
+    }
+}
+
 fn ps_stat(pid: i32) -> String {
     let output = std::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "stat="])
@@ -65,30 +76,40 @@ fn kill_group(pgid: i32) {
         .status();
 }
 
-// The same real runner, except it never reaps: the behaviour before owner reaping.
-struct NeverReaps(RealRunner);
+// The same real runner without one ability: to reap its children, as before owner reaping, or to read when a process
+// started, as when ps fails.
+struct Without(&'static str, RealRunner);
 
-impl Runner for NeverReaps {
+impl Runner for Without {
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
-        self.0.execute(spec, interruptible)
+        if self.0 == spec.label {
+            return CmdOutput::failed(1, "");
+        }
+        self.1.execute(spec, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.1.start_held(pid)
+    }
+    fn try_reap(&mut self, pid: i32) -> bool {
+        self.0 != "reap" && self.1.try_reap(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
-        self.0.spawn_group_unchecked(spec, log)
+        self.1.spawn_group_unchecked(spec, log)
     }
     fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
-        self.0.spawn_piped_unchecked(spec, log)
+        self.1.spawn_piped_unchecked(spec, log)
     }
     fn sleep(&mut self, d: Duration) {
-        self.0.sleep(d)
+        self.1.sleep(d)
     }
     fn now_epoch_ms(&self) -> u64 {
-        self.0.now_epoch_ms()
+        self.1.now_epoch_ms()
     }
     fn monotonic_ms(&self) -> u64 {
-        self.0.monotonic_ms()
+        self.1.monotonic_ms()
     }
     fn commands_executed(&self) -> u64 {
-        self.0.commands_executed()
+        self.1.commands_executed()
     }
 }
 
@@ -108,7 +129,7 @@ fn a_clean_recorder_stop_is_removed_once_its_owner_reaps_the_leader() {
 #[test]
 fn without_owner_reaping_the_same_clean_stop_stays_unresolved() {
     let (root, mut record) = walking_record();
-    let mut runner = NeverReaps(runner());
+    let mut runner = Without("reap", runner());
     let pid = own_recorder(&mut runner, &mut record, &root, CLEAN_RECORDER);
 
     let outcome = record::stop(&mut runner, &mut record, &root);
@@ -166,4 +187,81 @@ fn a_zombie_leader_is_not_a_release_for_a_runner_that_does_not_own_it() {
 
     assert!(matches!(outcome, Outcome::Unresolved(_)), "{outcome:?}");
     assert!(record.resources.recorder.is_some());
+}
+
+// It is alive but not let run, so it waits at its gate. Teardown has to end it there: a wait for as long as this qaren
+// lives would keep the recorder unresolved and the device lease with it.
+#[test]
+fn a_recorder_whose_identity_cannot_be_read_is_ended_and_released() {
+    for kind in ["ios", "android"] {
+        let (root, mut record) = walking_record();
+        let mut runner = Without("ps-lstart", runner());
+        let adb = Path::new("/usr/bin/true");
+
+        let status = record::start(&mut runner, &mut record, &root, target(kind, adb)).unwrap_err();
+
+        let expected = record::VideoStatus::unavailable("recorder identity was not persisted".into());
+        assert_eq!(status, expected, "{kind}");
+        let saved = RunRecord::load(&root, &record.run_id).unwrap();
+        for recorder in [record.resources.recorder, saved.resources.recorder] {
+            assert!(recorder.is_none(), "{kind}: {recorder:?}");
+        }
+    }
+}
+
+// The ask: a qaren killed with SIGKILL right after it starts a recorder leaves none that its run record does not name.
+// The stand-in ps ends the qaren that asks it for the recorder's identity, which comes before the save.
+#[test]
+fn a_killed_qaren_leaves_no_recorder_that_it_did_not_record() {
+    for kind in ["ios", "android"] {
+        let (root, record) = walking_record();
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let ran = root.join("ran");
+        let recorder = format!(
+            "case \"$*\" in *record*) echo >> '{}'; exec sleep 60;; esac",
+            ran.display()
+        );
+        let asked = root.join("asked");
+        let ps = format!("echo \"$2\" > '{}'; kill -KILL $PPID", asked.display());
+        for (name, script) in [("xcrun", &recorder), ("adb", &recorder), ("ps", &ps)] {
+            use std::os::unix::fs::PermissionsExt;
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "caller_that_is_killed"])
+            .env("PATH", path)
+            .env("QAREN_TEST_ROOT", root.as_os_str())
+            .env("QAREN_TEST_RUN", &record.run_id)
+            .env("QAREN_TEST_RECORDER", kind)
+            .status()
+            .unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(ended.signal(), Some(libc::SIGKILL), "{kind}: {ended:?}");
+        let group: i32 = std::fs::read_to_string(&asked)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let ended = common::none_live(group);
+        kill_group(group);
+        assert!(ended, "{kind}: a process of the recorder's group runs on");
+        assert!(!ran.exists(), "{kind}: the recorder ran");
+        let saved = RunRecord::load(&root, &record.run_id).unwrap();
+        assert!(saved.resources.recorder.is_none(), "{kind}");
+    }
+}
+
+#[test]
+#[ignore = "the caller half of a_killed_qaren_leaves_no_recorder_that_it_did_not_record"]
+fn caller_that_is_killed() {
+    let root = PathBuf::from(std::env::var_os("QAREN_TEST_ROOT").unwrap());
+    let mut record = RunRecord::load(&root, &std::env::var("QAREN_TEST_RUN").unwrap()).unwrap();
+    let adb = root.join("bin/adb");
+    let target = target(&std::env::var("QAREN_TEST_RECORDER").unwrap(), &adb);
+    let _ = record::start(&mut runner(), &mut record, &root, target);
+    panic!("the recorder's start ended before the kill");
 }

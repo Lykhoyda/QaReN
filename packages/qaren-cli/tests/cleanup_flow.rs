@@ -4390,6 +4390,8 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
                         CmdOutput::success("")
                     },
                 );
+            } else {
+                mock.expect_run("shell [ -e", CmdOutput::success(""));
             }
         }
         script_borrowed_recorder_release(&mut mock);

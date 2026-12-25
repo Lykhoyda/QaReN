@@ -877,6 +877,10 @@ fn ios_start_retries_once_after_the_recorder_exits_early_and_the_second_start_re
         .all(|s| s.args.last().unwrap().ends_with("media/raw.mov")));
     assert!(run_dir.join("logs/recorder-2.started").is_file());
     assert!(!run_dir.join("logs/recorder-1.started").exists());
+    for pid in [7100, 7101] {
+        let named = common::resources_at_start(&mock, pid).recorder.unwrap();
+        assert_eq!((named.pid, named.birth.unwrap().pid), (Some(pid), pid));
+    }
     let saved = RunRecord::load(&root, &record.run_id).unwrap();
     assert_eq!(saved.resources.recorder.unwrap().pid, Some(7101));
     assert!(
@@ -1531,6 +1535,7 @@ fn android_stop_keeps_device_media_and_resource_when_pull_fails_then_recovers() 
     mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     mock.expect_run("pull", CmdOutput::failed(1, "Permission denied"));
+    mock.expect_run("shell [ -e", CmdOutput::success(""));
     assert_eq!(
         record::stop(&mut mock, &mut record, &root),
         Outcome::Unresolved(format!(
@@ -1637,6 +1642,8 @@ fn android_start_without_a_path_pgrep_hit_is_unavailable_and_stops() {
     mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     mock.expect_run("pull", CmdOutput::failed(1, "no file"));
+    mock.expect_run("shell [ -e", CmdOutput::success("absent\n"));
+    mock.expect_run("shell rm -f", CmdOutput::success(""));
     let status = record::start(
         &mut mock,
         &mut record,
@@ -1649,10 +1656,79 @@ fn android_start_without_a_path_pgrep_hit_is_unavailable_and_stops() {
     )
     .unwrap_err();
     assert!(
-        matches!(status,VideoStatus::Unavailable { detail: reason, .. } if reason.contains("recorder did not start"))
+        matches!(status,VideoStatus::Unavailable { detail: reason, .. } if reason == "recorder did not start (stop: removed)")
     );
+    assert!(record.resources.recorder.is_none());
+    let named = common::resources_at_start(&mock, 7100).recorder.unwrap();
+    assert_eq!((named.pid, named.birth.unwrap().pid), (Some(7100), 7100));
     assert_eq!(mock.calls[1].timeout_seconds, 0);
     assert_eq!(mock.remaining(), 0);
+}
+
+// It never ran, so nothing on the device is asked, stopped or pulled for it.
+#[test]
+fn an_android_recorder_without_a_proven_identity_is_never_let_run() {
+    let (root, mut record) = android_walking_record();
+    let mut mock = MockRunner::new();
+    mock.expect_run("shell rm -f", CmdOutput::success(""));
+    let spawned = Spawned {
+        pid: 7100,
+        pgid: 7100,
+    };
+    mock.expect_spawn("screenrecord", spawned);
+    mock.expect_run("ps", CmdOutput::failed(1, ""));
+    mock.expect_run("ps", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let target = record::RecordTarget::Android {
+        adb: std::path::Path::new("/sdk/platform-tools/adb"),
+        port: 5155,
+        serial: "emulator-5600",
+    };
+    let status = record::start(&mut mock, &mut record, &root, target).unwrap_err();
+    assert_eq!(
+        status,
+        VideoStatus::unavailable("recorder identity was not persisted".into())
+    );
+    assert!(mock.started_held.is_empty());
+    let saved = RunRecord::load(&root, &record.run_id).unwrap();
+    assert!(saved.resources.recorder.is_none());
+    assert_eq!(mock.remaining(), 0);
+}
+
+// The record names a recorder before it runs, so cleanup can meet one that never wrote its file.
+#[test]
+fn a_failed_pull_retires_the_recorder_only_when_the_device_says_there_is_no_file() {
+    let cut_off = CmdOutput {
+        exit_code: Some(1),
+        ..CmdOutput::success("absent\n")
+    };
+    for (answer, retired) in [
+        (CmdOutput::success("absent\n"), true),
+        (CmdOutput::success(""), false),
+        (CmdOutput::failed(1, "adb: device offline"), false),
+        (cut_off, false),
+    ] {
+        let (root, mut record) = android_recording_record();
+        let mut mock = MockRunner::new();
+        mock.adb_servers.push((5155, 41));
+        mock.expect_run(
+            "adb version",
+            CmdOutput::success("Android Debug Bridge version 1.0.41"),
+        );
+        mock.expect_run("shell pkill -INT -f", CmdOutput::failed(1, ""));
+        mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        mock.expect_run("pull", CmdOutput::failed(1, "no file"));
+        mock.expect_run("shell [ -e", answer);
+        if retired {
+            mock.expect_run("shell rm -f", CmdOutput::success(""));
+        }
+        let outcome = record::stop(&mut mock, &mut record, &root);
+        assert_eq!(outcome == Outcome::Removed, retired, "{outcome:?}");
+        let saved = RunRecord::load(&root, &record.run_id).unwrap();
+        assert_eq!(saved.resources.recorder.is_none(), retired);
+        assert_eq!(mock.remaining(), 0);
+    }
 }
 
 #[test]

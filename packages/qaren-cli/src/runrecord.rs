@@ -353,7 +353,7 @@ pub enum RecorderKind {
     AndroidEmulator,
 }
 
-// Persisted before the spawn: a None pid means the spawn outcome is unproven.
+// Saved before the recorder runs. Only an older qaren saved a None pid, before its spawn: the outcome is unproven.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecorderResource {
     #[serde(default, skip_serializing_if = "Option::is_none")]

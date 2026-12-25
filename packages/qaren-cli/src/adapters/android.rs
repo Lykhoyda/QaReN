@@ -1595,6 +1595,23 @@ pub fn pull_spec(adb: &Path, port: u16, serial: &str, path: &Path, local: &Path)
     )
 }
 
+// Prints `absent` only when the device's own shell found no such file. The exit code cannot say that: adb also exits
+// with 1 for its own errors.
+pub fn device_absent_spec(adb: &Path, port: u16, serial: &str, path: &Path) -> CmdSpec {
+    adb_client(
+        "adb-file-absent",
+        adb,
+        port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            &format!("[ -e {} ] || echo absent", path.display()),
+        ],
+        20,
+    )
+}
+
 pub fn rm_spec(adb: &Path, port: u16, serial: &str, path: &Path) -> CmdSpec {
     adb_client(
         "adb-rm",

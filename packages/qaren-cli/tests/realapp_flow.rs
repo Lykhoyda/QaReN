@@ -153,6 +153,10 @@ fn usb_prepare_happy_path_claims_device_and_pins_serial() {
         Some(format!("qaren-{}", receipt.run_id).as_str())
     );
 
+    // The ask: a qaren killed before the server is recorded leaves none running.
+    let recorded = common::resources_at_start(&mock, 7100).adb_server;
+    assert_eq!(recorded.unwrap().identity.unwrap().pid, 7100);
+
     // The exclusive claim is held after ready; only cleanup releases it.
     let lock_dir = repo.join(".locks").join(format!("usb-{USB_SERIAL}"));
     let holder = buildplan::read_holder(&lock_dir).expect("device claim held");
