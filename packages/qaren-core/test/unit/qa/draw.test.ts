@@ -1,6 +1,6 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
@@ -65,6 +65,41 @@ const continueButton = node(
 );
 const signatureScreen = (extra: ProjectedNode[] = [], screen: Partial<Screen> = {}) =>
   capture([pad(), prompt(), continueButton, ...extra], screen);
+
+// What iOS lists for the short read of a line while its keyboard is open, recorded on an iPhone 17 simulator, down to
+// the app's root view: the keyboard is reported from y 583 to 816, with the globe and the microphone drawn below it.
+type RecordedRow = [
+  number | null,
+  string,
+  string | null,
+  string | null,
+  [number, number, number, number],
+  boolean,
+];
+const recordedRead = (file: string, read: string): ProjectedNode[] =>
+  JSON.parse(
+    readFileSync(new URL(`../../fixtures/keyboard-cover/${file}`, import.meta.url), 'utf8'),
+  )[read].map(
+    ([parent, type, identifier, label, [x, y, width, height], hittable]: RecordedRow) => ({
+      ...(parent === null ? {} : { parentIndex: parent }),
+      type,
+      ...(identifier ? { identifier } : {}),
+      ...(label ? { label } : {}),
+      rect: { x, y, width, height },
+      hittable,
+    }),
+  );
+const KEYBOARD_READ = recordedRead('ios-profile.json', 'wait').slice(0, 46);
+const keyboardOver = (rect: Rect): Screen =>
+  Object.assign(
+    join(
+      [...KEYBOARD_READ, { ...pad(rect), parentIndex: KEYBOARD_READ.length - 1 }].map(
+        (node, index) => ({ hittable: true, ...node, index, ref: `@${index}` }),
+      ),
+      [],
+    ),
+    { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
+  );
 
 const target = (text = 'Sign "Sign here"') => {
   const step = parseDrawStep(text);
@@ -866,6 +901,100 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
   assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard');
   assert.equal(f.sent.length, 0);
+});
+
+// Intent (a bug this fixes): iOS draws the globe and the microphone below the keyboard frame it reports, and strokes
+// went onto that row of the keyboard.
+test("no stroke goes to an iOS keyboard's bottom row, and the refusal names the keyboard", async () => {
+  const underKeysAndRow = { x: 20, y: 624, width: 362, height: 250 };
+  const behindMicrophone = { x: 316, y: 780, width: 80, height: 94 };
+  for (const text of ['Sign "Sign here"', 'Draw on "Sign here"'])
+    for (const rect of [underKeysAndRow, behindMicrophone]) {
+      const f = fake([keyboardOver(rect)], { pixels: ink(), text });
+      const result = await runDrawLine(f.port);
+      const which = `${text} at y ${rect.y}: ${JSON.stringify(f.sent)}`;
+      assert.deepEqual(f.sent, [], which);
+      assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
+      assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard', which);
+    }
+});
+
+// Intent (a bug this fixes): in landscape iOS lists its keyboard in the phone's portrait coordinates, and its typing tip,
+// which stands in the keyboard's place, as no keyboard at all; strokes went onto both. Recorded on iPhone 17 simulators:
+// the pad has room above the keyboard, and the parked keyboard belongs to a hardware keyboard and is off the screen.
+const landscape = (
+  read: 'open-right' | 'open-left' | 'tip' | 'parked-right' | 'parked-left',
+  pad?: Rect,
+): Screen =>
+  Object.assign(
+    join(
+      recordedRead('ios-landscape.json', read).map((node, index) => ({
+        ...node,
+        ...(pad && node.identifier === 'lab-pad' ? { rect: pad } : {}),
+        index,
+        ref: `@${index}`,
+      })),
+      [],
+    ),
+    { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
+  );
+
+test('an open iOS keyboard in landscape refuses before the first stroke and is named', async () => {
+  for (const read of ['open-right', 'open-left', 'tip'] as const)
+    for (const text of ['Sign "Lab pad"', 'Draw on "Lab pad"']) {
+      const f = fake([landscape(read)], { pixels: ink(), text });
+      const result = await runDrawLine(f.port);
+      const which = `${text}, ${read}: ${JSON.stringify(result.kind === 'refuse' && result.message)}`;
+      assert.deepEqual(f.sent, [], which);
+      assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
+      assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard-unplaced', which);
+      // A pull request comment finds this refusal by these words (PUBLISHED in packages/qaren-cli/src/report.rs).
+      assert.match(
+        result.kind === 'refuse' ? result.message : '',
+        /^the keyboard is open, but QaReN cannot tell/,
+        which,
+      );
+    }
+});
+
+test('an iOS keyboard that opens in landscape stops the remaining strokes', async () => {
+  const f = fake((read) => landscape(read < 4 ? 'parked-right' : 'open-right'), {
+    text: 'Sign "Lab pad"',
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 3);
+});
+
+test('a parked iOS keyboard in landscape leaves the pad free', async () => {
+  // In landscape left iOS lists the parked keyboard from x 402 on, which leaves too little of this pad.
+  const beside = { x: 368, y: 246, width: 90, height: 62 };
+  for (const screen of [
+    landscape('parked-right'),
+    landscape('parked-left'),
+    landscape('parked-left', beside),
+  ]) {
+    const f = fake([screen], { pixels: ink(), text: 'Draw on "Lab pad"' });
+    assert.equal((await runDrawLine(f.port)).kind, 'pass');
+    assert.equal(f.sent.length, 4);
+  }
+});
+
+test('an iOS keyboard whose bottom row rises over the remaining strokes stops with blocker-on-path', async () => {
+  // Clear of the frame iOS reports for the keyboard, which ends at y 816.
+  const low = { x: 20, y: 812, width: 362, height: 62 };
+  const f = fake((read) => (read < 4 ? capture([pad(low)]) : keyboardOver(low)));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 3);
+});
+
+test('a pad with room above an open iOS keyboard is signed there', async () => {
+  const f = fake([keyboardOver({ x: 20, y: 314, width: 362, height: 560 })], { pixels: ink() });
+  assert.equal((await runDrawLine(f.port)).kind, 'pass');
+  assert.equal(f.sent.length, 8);
+  // The recorded keyboard is drawn from y 566.
+  for (const s of f.sent) assert.ok(Math.max(s.y1, s.y2) < 566, JSON.stringify(s));
 });
 
 test('a pad too small to hold the glyph refuses before sending', async () => {
