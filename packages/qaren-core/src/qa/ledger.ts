@@ -41,6 +41,8 @@ export interface EntryMismatch {
   caseEq: boolean;
 }
 
+export type CoverUnproven = 'suspect' | 'unchecked';
+
 export interface LedgerRow {
   overlayChecks?: OverlayHitReceipt[];
   scrollBand?: ScrollBandReceipt;
@@ -61,6 +63,8 @@ export interface LedgerRow {
   drawnText?: 'whole' | 'cut' | 'unread' | 'not-run';
   // Why the drawn text was not read, or not run.
   drawnCause?: DrawnCause;
+  // Passed iOS Waits only: a view may hide the element (`suspect`), or that could not be checked (`unchecked`).
+  coverUnproven?: CoverUnproven;
   t: number;
   outcome: RowOutcome;
   reason?: string;

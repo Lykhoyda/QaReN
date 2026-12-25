@@ -13,12 +13,13 @@ import type { Check, Step, Target } from './plan.js';
 import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
-import { hostPath, sameFrame } from './host-association.js';
-import { mayLieOver } from './react-hit-test.js';
+import { hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
+import { inside, mayLieOver, paintOrder } from './react-hit-test.js';
 import {
   type Element,
   type Screen,
   type NativeNode,
+  type ReactHostEvidence,
   type AssertionEvidence,
   type VisibilityBlockerDiagnostic,
   actionView,
@@ -1140,6 +1141,7 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const touch = reactTouchAt(screen, x, y);
   // Nothing of the app lies over its alert, and React knows none of the alert's views.
   if (!inAlert && !touch?.onTop(element)) return false;
+  const ownIcons = touch?.ownIcons(element) ?? [];
   const listedAt = screen.elements.indexOf(element);
   return !screen.elements.some((other, i) => {
     // iOS alone proves only a row listed under the element to be its content: it can list a field inside the element and
@@ -1159,6 +1161,9 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     // area over every React Native screen. It lists the views of a list by position, so the card around an element can
     // stand beside it, before it.
     if (holds(rect, open) || (i < listedAt && holds(rect, frame))) return false;
+    // iOS lists the shapes an SVG draws under the SVG's own row, in frames React does not report.
+    const drawnBy = ancestorsOf(other).flatMap((holder) => elementFrame(holder) ?? []);
+    if (drawnBy.some((holder) => ownIcons.some((icon) => nearRect(holder, icon)))) return false;
     // The element is on top, so a view that would take the touch without it lies under it or is its own content.
     return !touch?.takenBy(other) && !inScrollIndicator(other);
   });
@@ -1172,10 +1177,9 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
   if (!app || !evidence?.complete || !typography?.complete) return undefined;
   // On iOS a React frame is its native frame without the window's origin.
   const native = (rect: Rect) => ({ ...rect, x: rect.x + app.x, y: rect.y + app.y });
-  // Asks every view at the point that can be the element's, since a cover can share the element's frame. For an element
-  // React does not list the answer is no.
-  const everyViewOf = (element: Element, holdsFor: (host: number) => boolean): boolean => {
-    const views = typography.nodes.filter(
+  // Every view at the point that can be the element's, since a cover can share the element's frame.
+  const viewsOf = (element: Element) =>
+    typography.nodes.filter(
       ({ hostIndex, rect }) =>
         rect &&
         pointInside(x, y, native(rect)) &&
@@ -1184,6 +1188,9 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
           ? evidence.hosts[hostIndex].testID === element.testID
           : sameFrame(rect, elementFrame(element), { scale: 1, x: app.x, y: app.y, tolerance: 0 })),
     );
+  // For an element React does not list the answer is no.
+  const everyViewOf = (element: Element, holdsFor: (host: number) => boolean): boolean => {
+    const views = viewsOf(element);
     return views.length > 0 && views.every(({ hostIndex }) => holdsFor(hostIndex));
   };
   const pointerEvents = (host: number) => evidence.hosts[host].pointerEvents;
@@ -1205,6 +1212,17 @@ function reactTouchAt(screen: Screen, x: number, y: number) {
       ),
     // The element's own view takes touches, so it would be on top if nothing lay over it.
     takenBy: (element: Element) => everyViewOf(element, takesTouch),
+    // The frames of the SVGs the element's own views hold.
+    ownIcons: (element: Element): Rect[] => {
+      const own = viewsOf(element).map(({ hostIndex }) => hostIndex);
+      return typography.nodes.flatMap(({ hostIndex, hostType, rect }) =>
+        rect &&
+        hostType === 'RNSVGSvgView' &&
+        hostPath(typography, hostIndex)?.some((at) => at !== hostIndex && own.includes(at))
+          ? native(rect)
+          : [],
+      );
+    },
   };
 }
 
@@ -1240,6 +1258,262 @@ function presenceCovered(
       !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)) &&
       !(shown === undefined && seenInKeyboardMargin(element, screen)))
   );
+}
+
+const EDGE_NOISE = 1;
+const nearRect = (a: Rect, b: Rect): boolean =>
+  (['x', 'y', 'width', 'height'] as const).every(
+    (edge) => Math.abs(a[edge] - b[edge]) < EDGE_NOISE,
+  );
+const sameSize = (a: Rect, b: Rect): boolean => nearRect({ ...a, x: b.x, y: b.y }, b);
+
+// Host types that put pixels on the screen by themselves, seen on real screens. A view of any other type over the whole
+// window is as likely an empty container, which React Native apps draw last on every screen.
+const DRAWING_TYPES: ReadonlySet<string> = new Set([
+  'RCTImageView',
+  'ViewManagerAdapter_ExpoImage',
+  'ViewManagerAdapter_ExpoBlur_ExpoBlurView',
+]);
+
+export type PaintCover = 'clear' | 'look' | 'suspect' | 'unchecked';
+
+interface LaterView {
+  host: number;
+  type: string;
+  frame: Rect;
+  // One of the views that hold the element: a negative zIndex can put the element under it.
+  around: boolean;
+  // How many React views of this very frame are not drawn later themselves.
+  beneath: number;
+}
+
+const iosRows = (screen: Screen): Element[] =>
+  screen.elements.filter((row) => !row.ref.startsWith('react:'));
+
+/**
+ * Where iOS shows each modal, each page sheet and each page under a sheet's header bar: its frame, undefined where
+ * nothing tells it. Then which of them holds each React view, and the point that view's laid-out frame counts from.
+ * React lays out what a modal holds from 0, whatever place it gives the modal itself. iOS shows a page sheet lower, and
+ * a page under its bar lower by another measure. Both are measured, since they differ by device: by the row iOS lists
+ * for the sheet or page itself, else by the bar's row and those that React and iOS both list once under one testID.
+ */
+function modalFrames(
+  hosts: ReactHostEvidence['hosts'],
+  typography: NonNullable<ReactHostEvidence['typography']>,
+  screen: Screen,
+  app: Rect,
+  everyView: boolean,
+) {
+  const { nodes } = typography;
+  const isModal = (host: number) =>
+    nodes[host].hostType === 'RNSModalScreen' || MODAL_HOST_TYPES.has(nodes[host].hostType ?? '');
+  const paths = nodes.some(({ hostIndex }) => isModal(hostIndex))
+    ? nodes.map(({ hostIndex }) => hostPath(typography, hostIndex) ?? [])
+    : [];
+  const modalOf = paths.map((path) => path.find(isModal));
+  const sheetAround = (host: number): Rect | undefined => {
+    const rect = nodes[modalOf[host] ?? -1]?.rect;
+    return rect && !sameSize(rect, app) ? rect : undefined;
+  };
+  const underBar = ({ hostIndex, hostType, rect }: (typeof nodes)[number]) =>
+    hostType === 'RNSScreenContentWrapper' &&
+    (rect?.y ?? 0) >= EDGE_NOISE &&
+    !!sheetAround(hostIndex);
+  const placeOf = paths.map((path) => path.find((host) => isModal(host) || underBar(nodes[host])));
+  const rows = iosRows(screen);
+  const listed = rows.flatMap((row) => elementFrame(row) ?? []);
+  // iOS shows a sheet at half height smaller than React lays it out, and all it holds with it.
+  const shrunk = (place: number): boolean => {
+    const sheet = sheetAround(place);
+    if (!sheet || listed.some((frame) => sameSize(frame, sheet))) return false;
+    return listed.some(({ width, height }) => {
+      const share = width / sheet.width;
+      return share > 0.9 && share < 0.99 && Math.abs(height / sheet.height - share) < 0.002;
+    });
+  };
+  const agreed = (frames: Rect[]): Rect | undefined =>
+    frames.every((frame) => nearRect(frame, frames[0])) ? frames[0] : undefined;
+  const laidFrom = (place: number) => (isModal(place) ? { x: 0, y: 0 } : nodes[place].rect!);
+  const shownAt = (place: number): Rect | undefined => {
+    const size = nodes[place].rect;
+    if (!size || shrunk(place)) return undefined;
+    const itself = everyView ? agreed(listed.filter((frame) => sameSize(frame, size))) : undefined;
+    if (itself) return itself;
+    const from = laidFrom(place);
+    const measured = nodes.flatMap(({ hostIndex, hostType, rect }) => {
+      const { testID } = hosts[hostIndex];
+      const bar = hostType === 'RNSScreenStackHeaderConfig';
+      if (!(bar || testID) || !rect || placeOf[hostIndex] !== place || hostIndex === place)
+        return [];
+      const [row, second] = rows.filter((other) =>
+        bar ? nativeTypeOf(other) === 'NavigationBar' : other.testID === testID,
+      );
+      const frame = row && !second ? elementFrame(row) : undefined;
+      const once = bar || hosts.filter((other) => other.testID === testID).length === 1;
+      if (!once || !frame || !sameSize(frame, rect)) return [];
+      return { ...size, x: from.x + frame.x - rect.x, y: from.y + frame.y - rect.y };
+    });
+    if (!measured.length) return sameSize(size, app) ? app : undefined;
+    const sheet = agreed(measured);
+    // A sheet still on its way has left the place its rows tell by the time React's layout is read.
+    const atRest = sheet && nearRect(clip(sheet, app), sheet);
+    return everyView || atRest ? sheet : undefined;
+  };
+  const places = nodes.flatMap((_, host) => (placeOf[host] === host ? [host] : []));
+  const shown = new Map(places.map((place) => [place, shownAt(place)]));
+  const origins = nodes.map((_, host) => {
+    const place = placeOf[host];
+    if (place === undefined) return app;
+    const [at, from] = [shown.get(place), laidFrom(place)];
+    return at && { x: at.x - from.x, y: at.y - from.y };
+  });
+  return { modalOf, placeOf, shown, origins, shrunk };
+}
+
+// The app's React views drawn after an element's own at a point; undefined without a paint order. [own] is false when
+// React lists no view for the element or for what holds it on iOS, so every view there may be the later one.
+function laterViews(
+  element: Element,
+  evidence: ReactHostEvidence | undefined,
+  screen: Screen,
+  everyView: boolean,
+  app: Rect,
+  x: number,
+  y: number,
+):
+  | { own: boolean; later: LaterView[]; unplaced: boolean; shrunk: boolean; aroundFrames: Rect[] }
+  | undefined {
+  const typography = evidence?.typography;
+  const paint = evidence?.complete && typography?.complete ? paintOrder(evidence) : undefined;
+  if (!evidence || !typography || !paint) return undefined;
+  const { modalOf, placeOf, shown, origins, shrunk } = modalFrames(
+    evidence.hosts,
+    typography,
+    screen,
+    app,
+    everyView,
+  );
+  // On iOS a React frame is its native frame without the origin of the window, or of what holds it.
+  const frames = typography.nodes.map(({ rect }, host) => {
+    const from = origins[host];
+    return rect && from && { ...rect, x: rect.x + from.x, y: rect.y + from.y };
+  });
+  const containers = [app, ...[...shown.values()].flatMap((frame) => frame ?? [])];
+  const lost = [...shown.keys()].filter((place) => !shown.get(place));
+  const at = (host: number) => !!frames[host] && inside(frames[host], x, y);
+  const hosts = frames.map((_, host) => host);
+  const framed = (frame: Rect) =>
+    hosts.filter((host) => !!frames[host] && nearRect(frames[host], frame));
+  const ownViews = (): number[] => {
+    const named = element.testID
+      ? hosts.filter((host) => evidence.hosts[host].testID === element.testID)
+      : [];
+    if (named.some(at)) return named.filter(at);
+    const unseen = named.filter((host) => lost.includes(placeOf[host]!));
+    if (unseen.length) return unseen;
+    const frame = elementFrame(element);
+    const same = frame ? framed(frame) : [];
+    if (same.length) return same;
+    // iOS lists rows React does not, such as a native header's title: what holds the row stands for it.
+    for (const holder of ancestorsOf(element)) {
+      const held = elementFrame(holder);
+      if (!held || containers.some((frame) => nearRect(held, frame))) return [];
+      const views = framed(held);
+      if (views.length) return views;
+    }
+    return [];
+  };
+  const own = ownViews();
+  const place = new Map(paint.order.map((host, index) => [host, index]));
+  if (own.some((host) => !place.has(host))) return undefined;
+  const last = Math.max(-1, ...own.map((host) => place.get(host)!));
+  const lineage = (host: number) => hostPath(typography, host) ?? [];
+  const around = new Set(own.flatMap((host) => lineage(host).filter((held) => held !== host)));
+  // iOS cuts what a scroll view holds at the scroll view's frame, and React's layout does not say so.
+  const cut = (host: number) =>
+    lineage(host).some(
+      (holder) =>
+        holder !== host &&
+        !around.has(holder) &&
+        typography.nodes[holder].hostType === 'RCTScrollView' &&
+        !!frames[holder] &&
+        !at(holder),
+    );
+  const later = paint.order.filter(
+    (host) =>
+      place.get(host)! > last &&
+      at(host) &&
+      !lineage(host).some((held) => own.includes(held)) &&
+      !cut(host),
+  );
+  const missing = lost.filter(
+    (held) =>
+      !own.length ||
+      own.some((host) => [placeOf[host], modalOf[host]].includes(held)) ||
+      // Without a place in the order it may be the last one drawn.
+      !(place.get(held)! < last),
+  );
+  return {
+    own: own.length > 0,
+    later: later.map((host) => ({
+      host,
+      type: typography.nodes[host].hostType ?? '',
+      frame: frames[host]!,
+      around: around.has(host),
+      beneath: framed(frames[host]!).filter((same) => !later.includes(same)).length,
+    })),
+    unplaced: paint.unknown.some(at) || missing.length > 0,
+    shrunk: missing.some(shrunk),
+    aroundFrames: own.length ? [...around].flatMap((host) => frames[host] ?? []) : containers,
+  };
+}
+
+/**
+ * Whether another view may be drawn over the middle of an element on iOS. With [layout], a read of React alone, it
+ * answers `clear`, or `look` when only a reading of every view can tell; without it the screen is such a reading.
+ * `suspect` proves no cover: nothing here says what a view paints. `unchecked` means the order could not be told.
+ */
+export function paintCover(
+  element: Element,
+  screen: Screen,
+  layout?: ReactHostEvidence,
+): PaintCover {
+  if (insideAlert(element)) return 'clear';
+  const app = applicationFrame(screen);
+  const long = element.offscreen ? oversizedView(element) : undefined;
+  const frame = long?.inView ? long.shown : elementFrame(element);
+  if (!app || !frame) return 'unchecked';
+  const drawn = laterViews(
+    element,
+    layout ?? screen.reactHostEvidence,
+    screen,
+    !layout,
+    app,
+    frame.x + frame.width / 2,
+    frame.y + frame.height / 2,
+  );
+  if (!drawn) return 'unchecked';
+  const shared = (view: LaterView) =>
+    !view.around && drawn.aroundFrames.some((held) => nearRect(held, view.frame));
+  const left = drawn.later.filter((view) => !shared(view) || DRAWING_TYPES.has(view.type));
+  // Nor could a reading of every view tell where iOS shows what a smaller sheet holds.
+  if (layout && !left.length && drawn.shrunk) return 'unchecked';
+  if (layout) return left.length || drawn.unplaced ? 'look' : 'clear';
+  const rows = iosRows(screen);
+  // React lays out views iOS never shows, such as a folded panel's. So a view counts only when iOS lists its frame more
+  // often than React's views of that frame beneath it account for. iOS lists a button and its full-size background once.
+  const listed = (view: LaterView) =>
+    rows.filter((row) => {
+      const rowFrame = elementFrame(row);
+      return !!rowFrame && nearRect(rowFrame, view.frame);
+    }).length > view.beneath;
+  const answers = left.map((view): PaintCover => {
+    if (shared(view) || view.around) return 'suspect';
+    if (!listed(view)) return 'clear';
+    return drawn.own ? 'suspect' : 'unchecked';
+  });
+  if (answers.includes('suspect')) return 'suspect';
+  return drawn.unplaced || answers.includes('unchecked') ? 'unchecked' : 'clear';
 }
 
 // A native frame longer than its clip along an axis, and the part of it the clip shows. Along such an axis it
@@ -1304,6 +1578,21 @@ function idInView(element: Element, screen: Screen, hits?: OverlayHits): boolean
   if (!element.offscreen) return !presenceCovered(element, screen, hits);
   const view = oversizedView(element);
   return !!view?.inView && !presenceCovered(element, screen, hits, view.shown);
+}
+
+// Whether only a view that list order puts over the element takes it out of view: it is in its clip and clear of an open
+// keyboard and of the margin above it, which cuts the band with no view.
+function onlyOverlaid(element: Element, screen: Screen): boolean {
+  const long = element.offscreen ? oversizedView(element) : undefined;
+  if ((element.offscreen && !long?.inView) || behindAppAlert(element, screen)) return false;
+  let overlaid = false;
+  centreCovered(
+    element,
+    screen,
+    ({ branch, cutter }) => (overlaid = branch === 'overlay' && !!cutter),
+    long?.shown,
+  );
+  return overlaid;
 }
 
 export function overlayProbeCandidates(target: Target, screen: Screen): Element[] {
@@ -2410,6 +2699,17 @@ function textIdentities(quoted: string, screen: Screen): number {
   return Math.min(occurrences, identities || occurrences);
 }
 
+// The single elements whose own text is the quoted text.
+function equalTextCarriers(quoted: string, screen: Screen): Element[] {
+  return literalTextProjection(screen).elements.filter(
+    (e) =>
+      contributesLiteralText(e) &&
+      (e.kind === 'input' && e.value !== undefined
+        ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
+        : e.label) === quoted,
+  );
+}
+
 export function targetEvidence(target: Target, screen: Screen, hits?: OverlayHits): LiteralVerdict {
   if (target.quoted === undefined) return 'fail';
   if (target.exact === 'id') {
@@ -2435,13 +2735,7 @@ export function targetEvidence(target: Target, screen: Screen, hits?: OverlayHit
       });
   }
   if (text === 'pass') {
-    const carriers = literalTextProjection(screen).elements.filter(
-      (e) =>
-        contributesLiteralText(e) &&
-        (e.kind === 'input' && e.value !== undefined
-          ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
-          : e.label) === target.quoted,
-    );
+    const carriers = equalTextCarriers(target.quoted, screen);
     if (carriers.length && carriers.every((e) => presenceCovered(e, screen, hits)))
       return screen.unresolvedText?.some((line) => line === target.quoted) ? 'unsure' : 'fail';
   }
@@ -2641,6 +2935,39 @@ export function wrapperPresence(
 ): Element | undefined {
   const wrapper = wrapperIdentity(target, screen);
   return wrapper && idSeen(wrapper.testID, screen, hits) ? wrapper : undefined;
+}
+
+// What paintCover answers for the element a passed iOS Wait counted, found in the order the Wait counts one. Undefined
+// when no single element carries the target: a text over several rows.
+export function waitCover(
+  target: Target,
+  screen: Screen,
+  layout?: ReactHostEvidence,
+  hits?: OverlayHits,
+): PaintCover | undefined {
+  const quoted = target.quoted;
+  if (quoted === undefined) return undefined;
+  const named = target.exact === 'text' ? [] : idIdentities(quoted, screen);
+  const ids = named.length === 1 ? [named[0].element] : [];
+  const texts = target.exact === 'id' ? [] : equalTextCarriers(quoted, screen);
+  // A reading of every view also lists wide views without a label, and list order takes one at an edge of the list for a
+  // cover. Whether it is one is paintCover's to say.
+  const overlaid = (element: Element) => !layout && onlyOverlaid(element, screen);
+  const carriers = [
+    ids.filter((element) => idInView(element, screen, hits)),
+    texts.filter((element) => !presenceCovered(element, screen, hits)),
+    ids.filter(overlaid),
+    texts.filter(overlaid),
+  ].find((some) => some.length);
+  if (carriers) {
+    // One open carrier is enough for the Wait to be right.
+    const answers = new Set(carriers.map((carrier) => paintCover(carrier, screen, layout)));
+    return (['clear', 'look', 'suspect', 'unchecked'] as const).find((answer) =>
+      answers.has(answer),
+    );
+  }
+  const wrapper = wrapperIdentity(target, screen);
+  return wrapper && paintCover(wrapper, screen, layout);
 }
 
 // Whether a reading of every view could count a Wait's target as seen where this ordinary one does not: right above the

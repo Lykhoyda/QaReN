@@ -4,7 +4,12 @@ import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { centreCovered, scrollUntilEvidence, targetVisible } from '../../../dist/qa/resolve.js';
+import {
+  centreCovered,
+  fieldView,
+  scrollUntilEvidence,
+  targetVisible,
+} from '../../../dist/qa/resolve.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import { noteScreen, RECORDED, type NoteScreen } from './keyboard-edge-fixtures.ts';
@@ -87,9 +92,9 @@ const recorded: [keyof typeof RECORDED, 'PASS' | 'FAIL', ('PASS' | 'FAIL')?][] =
   ['a button of its own', 'PASS', 'PASS'],
   ['a field of its own', 'PASS'],
   ['a field of its own with a testID', 'PASS'],
-  // Known limit: iOS lists the shapes an SVG draws, in frames React does not report, so the note counts as covered.
-  ['an icon of its own with a testID', 'FAIL', 'PASS'],
-  ['an icon of its own', 'FAIL', 'PASS'],
+  // iOS lists the shapes an SVG draws, in frames React does not report.
+  ['an icon of its own with a testID', 'PASS', 'PASS'],
+  ['an icon of its own', 'PASS', 'PASS'],
   ['a view over the whole of it', 'FAIL', 'FAIL'],
 ];
 for (const [state, note, text] of recorded)
@@ -97,6 +102,91 @@ for (const [state, note, text] of recorded)
     assert.equal((await wait('profile-note-0', { state })).verdict, note);
     if (text) assert.equal((await wait('Ready for the demo', { state })).verdict, text);
   });
+
+// The middle of the note's own icon, and the frames of the note and of the list that holds it.
+const IN_ICON = [193.7, 542.7, 15, 13] as const;
+const NOTE = [16, 529.67, 370, 38] as const;
+const NOTE_LIST = [0, 116, 402, 675] as const;
+const BAR = [141, 537.67, 120, 18] as const;
+
+// None of these was recorded: each adds to a recorded state one view that hides the middle of the note.
+const overOwnDrawing: [string, NoteScreen][] = [
+  [
+    'its own icon and a view as large as its list that lets touches through',
+    {
+      state: 'an icon of its own',
+      added: {
+        hosts: [[-1, 'RCTView', null, NOTE_LIST, 'none']],
+        rows: [[0, 'Other', null, null, NOTE_LIST]],
+      },
+    },
+  ],
+  [
+    'its own icon and a view inside the icon that lets touches through',
+    {
+      state: 'an icon of its own',
+      added: {
+        hosts: [[-1, 'RCTView', null, IN_ICON, 'none']],
+        rows: [[0, 'Other', null, null, IN_ICON]],
+      },
+    },
+  ],
+  [
+    'its own icon and a view inside the icon that React does not list',
+    { state: 'an icon of its own', added: { rows: [[0, 'Other', null, null, IN_ICON]] } },
+  ],
+  [
+    'its own icon and a view that an animation moved there from where React lists it',
+    {
+      state: 'an icon of its own',
+      added: {
+        hosts: [[-1, 'RCTView', 'badge', [300, 200, 15, 13]]],
+        rows: [[0, 'Other', 'badge', null, IN_ICON]],
+      },
+    },
+  ],
+  [
+    'its own picture and a view inside the picture that React does not list',
+    { state: 'a picture of its own', added: { rows: [[0, 'Other', null, null, IN_ICON]] } },
+  ],
+];
+for (const [what, shape] of overOwnDrawing)
+  test(`a Wait keeps failing on a note under ${what}`, async () => {
+    assert.equal((await wait('profile-note-0', shape)).verdict, 'FAIL');
+  });
+
+test('a Wait passes on a note its own SVG fills, and fails with a view over that SVG', async () => {
+  const filled = (...over: NonNullable<NonNullable<NoteScreen['added']>['rows']>): NoteScreen => ({
+    added: {
+      hosts: [[0, 'RNSVGSvgView', null, NOTE]],
+      rows: [
+        [0, 'Other', null, null, NOTE],
+        [1, 'Other', null, null, [20, 533, 362, 31]],
+        [2, 'Other', null, null, [20, 533, 362, 31]],
+        ...over,
+      ],
+    },
+  });
+  const open = await wait('profile-note-0', filled());
+  assert.equal(open.verdict, 'PASS', open.seen);
+  const covered = await wait('profile-note-0', filled([0, 'Other', null, null, BAR]));
+  assert.equal(covered.verdict, 'FAIL');
+});
+
+test('an Expect field line counts a cover above the keyboard as a Wait does', async () => {
+  for (const [state, cover] of [
+    ['an icon of its own', 'none'],
+    ['an icon of its own with a testID', 'none'],
+    ['a plain bar over its middle', 'overlay'],
+  ] as const) {
+    const { carriers } = fieldView(await noteScreen(true, { state }), 'profile-note-0', 'ios');
+    assert.deepEqual(
+      carriers.map((carrier) => carrier.cover),
+      [cover],
+      state,
+    );
+  }
+});
 
 test('a Wait passes on what stands in the middle of the note, the views under it included', async () => {
   for (const [quoted, state] of [
@@ -165,7 +255,7 @@ test("a Wait keeps failing on an alert's button behind the drawn top of the keyb
 });
 
 test("a Tap or a scroll still keeps that note clear of the keyboard's edge", async () => {
-  for (const shape of [{}, { unlisted: true }]) {
+  for (const shape of [{}, { unlisted: true }, { state: 'an icon of its own' }] as const) {
     const screen = await noteScreen(true, shape);
     const note = screen.elements.find((e) => e.testID === 'profile-note-0')!;
     assert.equal(centreCovered(note, screen), true);

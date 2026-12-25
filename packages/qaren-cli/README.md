@@ -4730,12 +4730,16 @@ draws a view with `position: 'static'` under its siblings, so any of them that
 takes touches there covers such an element. A view that takes touches there
 covers the element even when it shows nothing: one that is clear, has opacity 0,
 or lies in a view folded to no height. A listed view that takes touches and is
-not over the element lies under it or is its own content, so it is no cover. An
-SVG icon in the element's middle still counts as one, because iOS lists its
-shapes in frames React does not report. A view that lets touches through, or a
-native one that React does not list, can hide the element and the line still
-passes, when that view spans the app's whole area above the keyboard, or when it
-holds the element whole and iOS lists it before the element. iOS lists the
+not over the element lies under it or is its own content, so it is no cover.
+Neither are the shapes the element's own SVG icon draws, which iOS lists under the
+icon in frames React does not report. So a view that only iOS lists and that has
+exactly the frame of that icon is no cover either, nor is what it holds. An own
+SVG icon that lets touches through still counts as a cover there. On a page sheet an
+element in the margin, such as a button or one with its own SVG icon, can stay
+covered with nothing over it. A view that lets
+touches through, or a native one that React does not list, can hide the element and
+the line still passes, when that view spans the app's whole area above the keyboard,
+or when it holds the element whole and iOS lists it before the element. iOS lists the
 see-through views React Native apps lay over every screen, and the card around
 an element, the same way, and neither reading tells whether a view is opaque.
 On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
@@ -4746,6 +4750,78 @@ the whole margin. An uncovered occurrence still satisfies the wait, and missing
 geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
+
+After a quoted Wait passes on iOS in a development build, QaReN reads React's
+layout once (about a tenth of a second). When it shows a view over the middle of
+the element, QaReN also reads every view (about half a second). If a view iOS lists
+lies over the middle, or a picture or blur fills the window over it, the Wait still
+passes and the run says so: the row carries `coverUnproven: suspect`, the line is
+named at the top of `report.md`, and the receipt carries the hint
+`COVER_NOT_PROVEN` and lists the line in `ledger.unproven_covers`, which is omitted
+when empty. When the check itself could not run, the value is `unchecked`.
+A covered Wait does not fail yet. The check looks just after the pass, so a view
+that arrives in that moment is noted too; the step screenshot of a named line is
+from the pass itself. When the reading of every view finds a secure field, an
+element with a value, or a private value shown as text, the rules of
+[video publication](#video-publication) apply to the video and later step screenshots
+as after any other reading, and so does the rule for
+[a secure value the run did not type](#secure-values-the-run-did-not-type), which withholds
+every later screen. A value it finds in a field is masked from then on, as after any other
+reading. The Wait still passes. When the reading fails, the video and later step
+screenshots are withheld too, because a private input may have been on screen. The check
+has these limits:
+
+- A covered Wait passes. The note is the only signal.
+- These covers get no note:
+  - A view over the whole window, or with exactly the frame of a view around the element
+    such as its card: a plain view, an SVG, a gradient, a web view or a video. Only an
+    `RCTImageView`, a `ViewManagerAdapter_ExpoImage` and a
+    `ViewManagerAdapter_ExpoBlur_ExpoBlurView` get one there.
+  - A view with exactly the frame of a quoted text that has no testID.
+  - A view hidden from accessibility, because iOS does not list it. One of those three
+    types in one of those places still gets a note.
+  - A view with exactly the frame of a view beneath it that iOS does not list, such as an
+    empty view under the element, or an inner view that fills the element.
+- React reports the whole frame of content that a parent with `overflow: 'hidden'` cuts
+  off. Only what a scroll view cuts off is left out. So an open element gets a wrong note
+  when iOS lists such content and its hidden part would reach over the middle: a half
+  folded panel below the element, or a small box at its edge with wider content. The
+  content of a panel folded to no height gives no such note, because iOS does not list it.
+  A text in such a panel takes the check away, as told below.
+- A described Wait (no quotes), a text no single element carries, a Wait answered by
+  a system dialog and an installed app are not checked. Their rows carry no field.
+- React also lays out pages iOS does not list, such as a pager's hidden page. Where
+  one lies over the element, most Waits take the second reading and some get a wrong
+  note. Where one lies under it, a real cover with the frame of a view on the hidden
+  page gets none. The same goes for a cover on a page sheet with the frame of a view on
+  the screen behind the sheet.
+- A view moved by a native animation is judged at the frame iOS lists.
+- Page sheets are checked too, a navigator's and those of React Native's own `Modal`.
+  iOS shows one lower than React lays it out, and a page under its header bar lower by
+  another measure. QaReN measures both from the bar and the views that carry a testID,
+  and from the rows of the sheet and the page when it reads every view. Where a sheet, or
+  the page under its bar, holds no testID that iOS and React both list once, every Wait
+  takes the second reading. A view that a native animation moves can mislead the measure.
+- iOS shows a sheet at half height smaller than React lays it out. Every Wait on one gives
+  `unchecked`, usually without the second reading.
+- One view with a testID, or one text, that has no size takes the check away from the
+  whole page: every Wait there gives `unchecked`, covered or not. Seen with:
+  - a view with a testID and no height;
+  - a pull-to-refresh control with a testID; one without a testID leaves the check on;
+  - a text without words in a centred box, such as an empty box of a one-time code field;
+  - a text in a panel folded to no height;
+  - a text in a part of the page React itself hides, such as an `Activity` in hidden mode.
+- Nothing tells whether a view is see-through, so an element seen through one gets a note:
+  an element under a layout view that iOS lists and that has no background, one under a
+  view with `opacity: 0`, one beside the large title of a header bar, or a
+  `react-native-paper` text field with a `label`, which the library draws in a clear layer
+  over the whole field. On such a field the note is harmless.
+- The check looks up to one second after the pass, and then for one reading of every
+  view, which takes longer on a busy computer. A view that arrives in that time gives
+  a note; an element that leaves gives `unchecked`.
+- Each checked Wait delays the next step by about 0.1 s, or by about 0.6 s when every
+  view is read. A later step can therefore miss a view that shows only briefly.
+
 Quoted and phrase target resolution scrolls up when the target's centre lies at
 or above the top of its effective trusted clipping viewport, and down otherwise;
 without a known clip, the boundary remains screen y=0. Quoted scroll-until targets use that
@@ -5129,7 +5205,8 @@ after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
 If a Wait or a [drawn-text confirming read](#drawn-text-on-ios) absorbs an incomplete
 native read, or a confirming read cannot tell whether a private input is on screen,
-subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
+or the reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence)
+fails for any reason, subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
 completes and the Wait or check passes or fails. This applies under every video policy.
 These cases and any refusal before admission report
 `videoPublication: unknown` with no `nonStrictPublication`,
@@ -6692,7 +6769,9 @@ the outcome and, where a plan edit applies, gives a suggestion:
 
 Gap results use `FIELD_PRESENCE_UNSURE`. In `--installed-app` mode only natively typed
 controls can pass, and an absent testID cannot produce `FIELD_ABSENT`. On iOS, `covered`
-uses capture geometry; the assertion does not probe a live hit to override it.
+uses capture geometry; the assertion does not probe a live hit to override it. Just above
+the iOS keyboard it follows the same rule as a quoted Wait, own icons included. Elsewhere
+it does not take the check of a passed Wait, so its row never carries `coverUnproven`.
 An incomplete native snapshot, unavailable capture or development error overlay keeps
 its existing typed refusal. On Android, when the last read failed or no read came back,
 QaReN first asks once [what is in front](#android-failure-front) and refuses with that

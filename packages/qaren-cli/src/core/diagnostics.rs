@@ -217,6 +217,8 @@ const STAGES: &[&str] = &[
     "jev-validation",
     "jev-backoff",
     "screenshot",
+    "cover-layout",
+    "cover-reading",
     "cache-reuse",
     "mutation",
     "authorization",

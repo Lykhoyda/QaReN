@@ -21,7 +21,7 @@ import {
   androidKeyboardHideAdapter,
   planHasKeyboardHide,
 } from './keyboard-hide-session.js';
-import type { Screen } from './screen.js';
+import { validateReactHostEvidence, type Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
 import { androidStartSteps } from './android-start-steps.js';
@@ -141,7 +141,7 @@ import {
   postAdmissionSnapshots,
   type NativeObservation,
 } from './capture.js';
-import { createQaReactCapture } from './react-capture.js';
+import { captureQaReact, createQaReactCapture } from './react-capture.js';
 import { createRunnerRecovery } from './runner-recovery.js';
 import type { LedgerRow, StepStart } from './ledger.js';
 import { parsePlanWithJev, planRequiredApp, planTitle, readPreparedPlan } from './plan.js';
@@ -1339,9 +1339,11 @@ export async function openSession(
     presenceBudgetMs?: number,
     qaTiming?: TimingContext,
     everyView = false,
+    unrecorded = false,
   ) => {
     try {
-      const result = await admittedSnapshots.snapshot({
+      const read = unrecorded ? admittedSnapshots.unrecorded : admittedSnapshots.snapshot;
+      const result = await read({
         action: 'snapshot',
         qaReadOnly: true,
         qaTiming,
@@ -1618,6 +1620,35 @@ export async function openSession(
           return screen;
         }),
       ),
+    // Reads made after a Wait's verdict. They bypass captureReact, which reports a reconnect once, to whoever asks first,
+    // and the snapshot record, which can withhold the run's video.
+    ...(platform === 'ios' && !installed
+      ? {
+          coverReads: {
+            layout: (budgetMs: number) =>
+              stop.track(() =>
+                boundedCapture(budgetMs, async () =>
+                  validateReactHostEvidence((await captureQaReact(cdp, true)).hostEvidence),
+                ),
+              ),
+            everyView: (budgetMs?: number) =>
+              stop.track(() =>
+                boundedCapture(budgetMs, () =>
+                  captureScreen({
+                    appId,
+                    requirePrivateInputs: true,
+                    everyView: true,
+                    budgetMs,
+                    now,
+                    native: (presenceBudgetMs) =>
+                      rawSnapshot(false, presenceBudgetMs, undefined, true, true),
+                    react: () => captureQaReact(cdp, true),
+                  }),
+                ),
+              ),
+          },
+        }
+      : {}),
     ...(platform === 'ios'
       ? {
           hitProbe: (

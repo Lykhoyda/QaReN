@@ -20203,6 +20203,42 @@ fn a_run_whose_text_reader_did_not_work_says_how_many_texts_were_not_checked() {
     }
 }
 
+// Intent: a Wait that passed under a possible cover is named to whoever reads the run, in the receipt
+// and at the top of the report (approved plan for iOS Waits on covered elements, row R1.14).
+#[test]
+fn a_run_with_a_wait_that_may_be_covered_names_its_line() {
+    let (repo, app) = app_repo();
+    let req = request(&repo, &app, 30);
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let stdout = pass_stdout().replace(
+        r#""line":1,"#,
+        r#""line":1,"coverUnproven":"suspect","#,
+    );
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    let notice = "Line 1 passed. Just after it, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshot, taken at the pass.";
+    // main.rs prints each hint's text to stderr as it is.
+    let hints: Vec<_> = receipt
+        .hints
+        .iter()
+        .filter(|hint| hint.code == "COVER_NOT_PROVEN")
+        .map(|hint| hint.text.as_str())
+        .collect();
+    assert_eq!(hints, [format!("▸ covers: {notice}")]);
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    let (top, _) = report.split_once("## What was walked").unwrap();
+    assert!(top.contains(notice), "{report}");
+    assert_eq!(mock.remaining(), 0);
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
 // R4
 #[test]
 fn a_recorded_check_with_a_test_pii_input_follows_the_declared_video_policy() {

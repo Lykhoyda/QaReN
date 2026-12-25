@@ -1,5 +1,5 @@
 use crate::commands::prepare::FailureCodeStr;
-use crate::core::{DrawnCause, DrawnTextSummary, Ledger, Row};
+use crate::core::{CoverUnproven, DrawnCause, DrawnTextSummary, Ledger, Row};
 use crate::failure::{Failure, FailureCode, ScreenNow};
 use crate::interaction::{InteractionPolicy, Resolved};
 use crate::record::{VideoPublication, VideoReason, VideoStatus};
@@ -84,6 +84,9 @@ pub struct LedgerSummary {
     // Passing presses on an in-app alert or sheet button whose closure alone did not prove which button ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_presses: Vec<UnverifiedPress>,
+    // Passing iOS Waits whose element another view may hide, or for which that could not be checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unproven_covers: Vec<UnprovenCover>,
     // Passing Sign or Draw on lines whose ink a privacy-withheld screenshot could not show; a later step proved them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_draws: Vec<UnverifiedDraw>,
@@ -213,6 +216,12 @@ pub struct BlockCounts {
     pub replayed: u64,
     pub patched: u64,
     pub discovered: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnprovenCover {
+    pub line: u64,
+    pub cover: CoverUnproven,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -369,6 +378,7 @@ pub(crate) fn summarize_final(ledger: &Ledger, final_failure: Option<&Failure>) 
                     .unwrap_or_else(|| "press was not verified".into()),
             })
             .collect(),
+        unproven_covers: unproven_covers(ledger),
         unverified_draws: ledger
             .steps
             .iter()
@@ -775,6 +785,9 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
     if let Some(notice) = drawn_text_notice(input.ledger) {
         out.push_str(&format!("{}\n\n", prose(&notice)));
     }
+    if let Some(notice) = cover_notice(input.ledger) {
+        out.push_str(&format!("{}\n\n", prose(&notice)));
+    }
     out.push_str("## What was walked\n\n");
     for row in walked(input) {
         out.push_str(&row_line(row));
@@ -985,6 +998,66 @@ pub fn drawn_text_hint(ledger: &Ledger) -> Option<crate::receipt::Hint> {
     Some(crate::receipt::Hint {
         code: "DRAWN_TEXT_NOT_CHECKED".into(),
         text: format!("▸ drawn text: {}", drawn_text_notice(ledger)?),
+    })
+}
+
+fn unproven_covers(ledger: &Ledger) -> Vec<UnprovenCover> {
+    ledger
+        .steps
+        .iter()
+        .filter(|row| row.outcome == "pass")
+        .filter_map(|row| {
+            row.cover_unproven.map(|cover| UnprovenCover {
+                line: row.line,
+                cover,
+            })
+        })
+        .collect()
+}
+
+fn cover_notice(ledger: &Ledger) -> Option<String> {
+    let covers = unproven_covers(ledger);
+    let lines = |cover: CoverUnproven| -> Vec<String> {
+        covers
+            .iter()
+            .filter(|unproven| unproven.cover == cover)
+            .map(|unproven| unproven.line.to_string())
+            .collect()
+    };
+    let suspect = lines(CoverUnproven::Suspect);
+    let unchecked = lines(CoverUnproven::Unchecked);
+    let notices: Vec<String> = [
+        match suspect.as_slice() {
+            [] => None,
+            [line] => Some(format!(
+                "Line {line} passed. Just after it, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshot, taken at the pass."
+            )),
+            lines => Some(format!(
+                "Lines {} passed. Just after each, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshots, taken at the pass.",
+                lines.join(", ")
+            )),
+        },
+        match unchecked.as_slice() {
+            [] => None,
+            [line] => Some(format!(
+                "Line {line} passed, but QaReN could not check what lay over its element just after it."
+            )),
+            lines => Some(format!(
+                "Lines {} passed, but QaReN could not check what lay over their elements just after them.",
+                lines.join(", ")
+            )),
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!notices.is_empty()).then(|| notices.join(" "))
+}
+
+pub fn cover_hint(ledger: &Ledger) -> Option<crate::receipt::Hint> {
+    Some(crate::receipt::Hint {
+        code: "COVER_NOT_PROVEN".into(),
+        text: format!("▸ covers: {}", cover_notice(ledger)?),
     })
 }
 
@@ -2420,6 +2493,60 @@ mod tests {
         let json = serde_json::to_value(summarize(&clean)).unwrap();
         assert!(json.get("unverified_fills").is_none());
         assert!(json.get("unverified_presses").is_none());
+    }
+
+    // Intent: every passed line whose element another view may hide is named, and only those (approved
+    // plan for iOS Waits on covered elements, row R1.14).
+    #[test]
+    fn a_cover_notice_names_each_passed_line_once() {
+        let row = |line: u64, outcome: &str, cover: Option<&str>| {
+            let mut row = serde_json::json!({
+                "block": "b", "line": line, "attempt": 1, "kind": "step",
+                "resolvedBy": "exact", "t": 0, "outcome": outcome,
+            });
+            if let Some(cover) = cover {
+                row["coverUnproven"] = cover.into();
+            }
+            row
+        };
+        let ledger = |steps: Vec<serde_json::Value>| -> Ledger {
+            serde_json::from_value(serde_json::json!({
+                "verdict": "PASS", "path": "walk", "blocks": [], "steps": steps,
+                "jev": { "calls": 0, "medianMs": 0 },
+                "llmTurns": 0, "escapes": 0, "recoveries": 0,
+            }))
+            .unwrap()
+        };
+        for (steps, notice) in [
+            (vec![row(3, "pass", None)], None),
+            (vec![row(3, "retry", Some("suspect"))], None),
+            (
+                vec![row(12, "pass", Some("unchecked"))],
+                Some("Line 12 passed, but QaReN could not check what lay over its element just after it."),
+            ),
+            (
+                vec![
+                    row(3, "pass", Some("suspect")),
+                    row(4, "pass", Some("unchecked")),
+                    row(9, "pass", Some("suspect")),
+                    row(10, "pass", Some("unchecked")),
+                ],
+                Some("Lines 3, 9 passed. Just after each, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshots, taken at the pass. Lines 4, 10 passed, but QaReN could not check what lay over their elements just after them."),
+            ),
+        ] {
+            assert_eq!(cover_notice(&ledger(steps)).as_deref(), notice);
+        }
+        let covered = ledger(vec![
+            row(3, "pass", Some("suspect")),
+            row(4, "retry", Some("suspect")),
+        ]);
+        let listed = serde_json::to_value(summarize(&covered)).unwrap();
+        assert_eq!(
+            listed["unproven_covers"],
+            serde_json::json!([{ "line": 3, "cover": "suspect" }])
+        );
+        let clean = serde_json::to_value(summarize(&ledger(vec![row(1, "pass", None)]))).unwrap();
+        assert!(clean.get("unproven_covers").is_none());
     }
 
     #[test]

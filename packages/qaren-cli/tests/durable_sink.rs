@@ -603,6 +603,37 @@ fn drawn_text_words_survive_input_collisions_without_exempting_free_text() {
     }
 }
 
+// Intent: the two fixed cover words stay readable in a stored ledger, and nothing else is let through
+// in their place (approved plan for iOS Waits on covered elements, row R1.14).
+#[test]
+fn cover_words_survive_input_collisions_without_exempting_free_text() {
+    use qaren::redact::{with_input_scope, InputValues};
+    use std::ffi::OsString;
+    use std::sync::Arc;
+    for input in ["suspect", "unchecked"] {
+        with_input_scope(
+            Arc::new(InputValues::from_entries([(
+                OsString::from("QAREN_INPUT_PASSWORD"),
+                OsString::from(input),
+            )])),
+            || {
+                let row = |cover: &str| {
+                    serde_json::json!({"block":"qa","line":1,"attempt":1,"kind":"step",
+                        "resolvedBy":"exact","t":1,"outcome":"pass","coverUnproven":cover})
+                };
+                let value = serde_json::json!({"steps":[row(input), row(&format!("saw {input}"))]});
+                let stored: serde_json::Value =
+                    serde_json::from_str(&qaren::redact::durable_json(&value).unwrap()).unwrap();
+                assert_eq!(stored["steps"][0]["coverUnproven"], input);
+                assert_eq!(
+                    stored["steps"][1]["coverUnproven"], "saw [REDACTED_INPUT]",
+                    "{input}"
+                );
+            },
+        );
+    }
+}
+
 #[test]
 fn video_reason_codes_are_preserved_only_after_closed_validation() {
     use qaren::redact::{with_input_scope, InputValues};

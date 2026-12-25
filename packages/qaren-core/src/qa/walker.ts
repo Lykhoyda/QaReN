@@ -151,6 +151,7 @@ import {
   modalCoverDiagnostic,
   ancestorsOf,
   isScrollContainer,
+  type ReactHostEvidence,
 } from './screen.js';
 import { clip } from './native-presence.js';
 import {
@@ -165,6 +166,8 @@ import {
   elementSelector,
   centreCovered,
   everyViewMayShow,
+  waitCover,
+  type PaintCover,
   inKeyboardMarginOnly,
   inferredOverlayCoverage,
   overlayProbeCoverage,
@@ -421,7 +424,7 @@ import {
   buildLedger,
   screenshotName,
 } from './ledger.js';
-import type { InterruptionReceipt } from './ledger.js';
+import type { CoverUnproven, InterruptionReceipt } from './ledger.js';
 import {
   RequestFaultUnavailable,
   ruleSummary,
@@ -536,6 +539,11 @@ export interface WalkerDeps {
     pressGuardRead?: true;
     hideGuardRead?: true;
   }): Promise<Screen>;
+  // iOS development builds only: what a passed Wait is checked with. No later step judges by either read.
+  coverReads?: {
+    layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
+    everyView(budgetMs?: number): Promise<Screen>;
+  };
   // requireLiveHit: the runner taps only when its live hit read proves the target hittable.
   press(
     ref: string,
@@ -704,6 +712,8 @@ interface Observation {
 // The Fill ladder steps to rung 3 only inside this budget from the item's start.
 const FILL_LADDER_BUDGET_MS = 120_000;
 const ITEM_DEADLINE_EXCEEDED = 'VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED';
+// About ten times the 85 to 97 ms the read took on the Test App.
+const COVER_LAYOUT_MS = 1_000;
 const APP_ALERT_SEEN = 'a native alert from the app is in front';
 const APP_ALERT_NEXT =
   'QaReN can retry the Wait once the app closes its alert and the target is visible.';
@@ -3974,6 +3984,78 @@ async function walkBlockScoped(
         sequence.captureUnknown = true;
       return drawnUnread(error instanceof CaptureDeadline ? 'budget' : 'screen-changed');
     }
+  };
+  // A read after the Wait's verdict: whatever goes wrong with it, the verdict stands.
+  const coverRead = async <T>(
+    stage: 'cover-layout' | 'cover-reading',
+    read: () => Promise<T | undefined>,
+  ): Promise<T | undefined> => {
+    const started = deps.now();
+    let value: T | undefined;
+    try {
+      value = await read();
+    } catch (error) {
+      if (isAbort(error) || (error instanceof QaDispatchError && error.code === 'RUN_CANCELLED'))
+        throw error;
+      // The Wait keeps its pass, but nothing proves a private input was not on screen.
+      if (stage === 'cover-reading') sequence.captureUnknown = true;
+    }
+    metric(stage, undefined, {
+      outcome: value === undefined ? 'failed' : 'ok',
+      ms: deps.now() - started,
+    });
+    assertActive();
+    return value;
+  };
+  // The screenshot of a passed Wait, and whether another view may hide the element it counted.
+  const coverNote = async (
+    item: Extract<Item, { kind: 'wait' }>,
+    { screen, overlayHits }: Observation,
+  ): Promise<{ shot?: string; cover?: CoverUnproven }> => {
+    const reads = deps.coverReads;
+    const listed = screen.everyView === 'read' && screen.reactHostEvidence?.typography;
+    // Nothing of the app lies over a system dialog.
+    const due =
+      deps.platform === 'ios' &&
+      screen.front === 'app' &&
+      (listed || reads) &&
+      waitCover(item.target, screen, undefined, overlayHits) !== undefined;
+    if (!due) return { shot: await shoot(item) };
+    const noted = (shot: string | undefined, answer: PaintCover | undefined) => {
+      if (answer === 'clear') return { shot };
+      return { shot, cover: answer === 'suspect' ? answer : ('unchecked' as const) };
+    };
+    if (listed || !reads)
+      return noted(await shoot(item), waitCover(item.target, screen, undefined, overlayHits));
+    const left = () => (deps.walkDeadlineMs ?? Infinity) - deps.now();
+    const [shot, layout] = await Promise.all([
+      shoot(item),
+      coverRead('cover-layout', async () => {
+        const budgetMs = Math.min(COVER_LAYOUT_MS, left());
+        return budgetMs > 0 ? reads.layout(budgetMs) : undefined;
+      }),
+    ]);
+    const first = layout && waitCover(item.target, screen, layout, overlayHits);
+    if (first !== 'look') return noted(shot, first);
+    const every = await coverRead('cover-reading', async () => {
+      const budgetMs = left();
+      if (budgetMs <= 0) return undefined;
+      // No shorter limit: the runner answers one request at a time, so the step after a reading given up early would
+      // find it busy and end as refused.
+      const views = await reads.everyView(Number.isFinite(budgetMs) ? budgetMs : undefined);
+      // All this reading records is what must stay private: the video runs on past the Wait and may show what was read
+      // here, and a later screen may show it as plain text.
+      privacy.observeBetweenSteps(views);
+      recordMediaLatch(privacy, sequence, deps, item.line);
+      return views;
+    });
+    const same =
+      every?.front === 'app' &&
+      !every.renderError &&
+      !every.devError &&
+      every.appProcessIdentifier === screen.appProcessIdentifier &&
+      (every.captureCoverage?.native ?? every.coverage?.native) === 'complete';
+    return noted(shot, same ? waitCover(item.target, every) : undefined);
   };
   const privateLiteral = (screen: Screen, literal: string): boolean =>
     privacy.redact(literal) !== literal || privacy.textWithheld(screen) !== undefined;
@@ -7420,10 +7502,11 @@ async function walkBlockScoped(
             usable(observation, item, deadline);
             throw new EvidenceExpired(true);
           }
-          const shot = await shoot(item);
+          const { shot, cover } = await coverNote(item, observation);
           emit({
             ...base(item, 1),
             ...(shot ? { screenshot: shot } : {}),
+            ...(cover ? { coverUnproven: cover } : {}),
             ...(alreadyThere ? { reason: ALREADY_ON_SCREEN_REASON } : {}),
             // A hidden pass stores the testID it counted, so a saved block replays under the same rule.
             ...(hiddenPresent
@@ -10928,6 +11011,7 @@ function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
     ...(row.screenshotWithheld ? { screenshotWithheld: row.screenshotWithheld } : {}),
     ...(row.drawnText ? { drawnText: row.drawnText } : {}),
     ...(row.drawnCause ? { drawnCause: row.drawnCause } : {}),
+    ...(row.coverUnproven ? { coverUnproven: row.coverUnproven } : {}),
     ...(row.inconclusivePresses ? { inconclusivePresses: row.inconclusivePresses } : {}),
     ...(row.pressOutcomeUnknown ? { pressOutcomeUnknown: row.pressOutcomeUnknown } : {}),
     ...(row.taps ? { taps: row.taps } : {}),

@@ -194,6 +194,16 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
                     ));
                 }
             }
+            if let Some(value) = row.get("coverUnproven") {
+                if let Ok(cover) =
+                    serde_json::from_value::<crate::core::CoverUnproven>(value.clone())
+                {
+                    media.push((
+                        format!("/steps/{index}/coverUnproven"),
+                        serde_json::to_value(cover)?,
+                    ));
+                }
+            }
         }
     }
     if let Some(note) = projected

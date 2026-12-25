@@ -1064,11 +1064,7 @@ export class ObservedPrivacy {
     this.secretLatestLatch = undefined;
     this.shown = screen.elements.filter((element) => !element.offscreen);
     const cause = privateScreens.get(screen)?.cause;
-    if (this.holdsUnreadSecure(screen) && this.withheldFor !== 'continued-private') {
-      // The secure field on this screen stays the first cause named for media.
-      if (cause) this.mark(cause);
-      this.withholdScreens({ cause: 'unread-secure', pictures: true });
-    }
+    this.withholdUnreadSecure(screen, cause);
     if (this.withheldFor) {
       if (this.withholdsPictures) this.mark({ reason: this.withheldFor }, true);
       for (const element of screen.elements) withheldIdentifiers.add(element);
@@ -1082,6 +1078,10 @@ export class ObservedPrivacy {
         [...this.concealedFields].some((field) => field.protectedValue),
       );
     if (cause) this.mark(cause);
+    this.record(screen);
+  }
+
+  private record(screen: Screen): void {
     for (const value of privateScreens.get(screen)?.secrets ?? []) this.secret.add(value);
     for (const value of inputValues(screen)) this.observed.add(value);
     for (const value of inputValues(screen, true)) this.concealed.add(value);
@@ -1169,6 +1169,23 @@ export class ObservedPrivacy {
         matches(value),
     );
     if (secret) this.markSecret({ reason: 'echo', source: secret.provenance });
+  }
+
+  // For a reading no step acts on. What it shows is as private from now on as after any other reading, but `observe` would
+  // count it as a step's, and a concealed field it does not show would no longer hold the media once a login starts the
+  // publishable window anew.
+  observeBetweenSteps(screen: Screen): void {
+    const cause = privateScreens.get(screen)?.cause;
+    if (cause) this.mark(cause);
+    this.withholdUnreadSecure(screen, cause);
+    this.record(screen);
+  }
+
+  private withholdUnreadSecure(screen: Screen, cause: MediaLatch | undefined): void {
+    if (!this.holdsUnreadSecure(screen) || this.withheldFor === 'continued-private') return;
+    // The secure field on this screen stays the first cause named for media.
+    if (cause) this.mark(cause);
+    this.withholdScreens({ cause: 'unread-secure', pictures: true });
   }
 
   didFill(value?: string): void {

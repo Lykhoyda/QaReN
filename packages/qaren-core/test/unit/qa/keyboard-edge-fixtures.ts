@@ -229,6 +229,8 @@ const BACKDROPS = {
 export interface NoteScreen {
   // One of the recorded states of the note.
   state?: keyof typeof RECORDED;
+  // Views added to that state after its own: React's, by depth below the note, and iOS's, by depth below its list.
+  added?: { hosts?: Host[]; rows?: Listed[] };
   // A view the app draws over its whole screen that takes the touches, and what it holds; iOS lists the view itself as it
   // lists the see-through layers.
   backdrop?: keyof typeof BACKDROPS;
@@ -291,6 +293,7 @@ export async function noteScreen(
   everyView: boolean,
   {
     state = 'only its text',
+    added: { hosts: addedHosts = [], rows: addedRows = [] } = {},
     backdrop,
     noReact,
     noteY = 529.67,
@@ -412,12 +415,13 @@ export async function noteScreen(
         noteZIndex,
         notePosition,
       ],
-      ...NOTE_HOSTS[state].map(
-        ([depth, type, testID, frame]): Host => [
+      ...[...NOTE_HOSTS[state], ...addedHosts].map(
+        ([depth, type, testID, frame, ...rest]): Host => [
           at + 1 + depth,
           type,
           testID,
           frame && moved(frame),
+          ...rest,
         ],
       ),
       ...inRow.map((frame, n): Host => [at + 1, 'RCTView', `in-row-${n}`, frame]),
@@ -500,7 +504,7 @@ export async function noteScreen(
   // Its rows beside the note, or under the row before them.
   const addState = (list: number) => {
     const above = [list];
-    const listed: readonly Listed[] = RECORDED[state];
+    const listed: readonly Listed[] = [...RECORDED[state], ...addedRows];
     listed.forEach(([depth, type, testID, label, frame], i) => {
       above.length = depth + 1;
       // The short reading lists an untagged text once.
