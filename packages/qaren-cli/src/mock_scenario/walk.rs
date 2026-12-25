@@ -1,5 +1,5 @@
 use super::{calls, exact, LoginStep, LOST, UNCONFIRMED};
-use crate::core::{BlockResult, CoreRequest, JevCall, JevRollup, Row, RowOrigin};
+use crate::core::{AttachRestart, BlockResult, CoreRequest, JevCall, JevRollup, Row, RowOrigin};
 use crate::failure::{mock_build_refusal, MockEnding, MockRemedy};
 use crate::redact::capture_input_scope;
 use serde::{de::DeserializeOwned, Deserialize};
@@ -19,13 +19,13 @@ const LEDGER_ONLY: [&str; 6] = [
 ];
 
 #[rustfmt::skip]
-const ENDED: [&str; 9] = [
-    "verdict", "code", "message", "lease", "videoPublication", "jev", "admission", "playProtect",
-    "pressEvidence",
+const ENDED: [&str; 10] = [
+    "verdict", "code", "message", "lease", "videoPublication", "jev", "admission", "attachRestart",
+    "playProtect", "pressEvidence",
 ];
 #[rustfmt::skip]
-const WALKED: [&str; 30] = [
-    "verdict", "code", "message", "lease", "videoPublication", "jev", "playProtect",
+const WALKED: [&str; 31] = [
+    "verdict", "code", "message", "lease", "videoPublication", "jev", "attachRestart", "playProtect",
     "pressEvidence", "refusedPlanLine", "refusedLineSent", "videoPolicy", "nonStrictPublication",
     "strictInputs", "privateHistory", "mediaWithheld", "admittedAtMs", "publishFromMs",
     "publicationInterrupted", "continuityEvents", "continuityEventsDropped", "path", "blocks",
@@ -349,6 +349,7 @@ impl Walk {
             .values()
             .map(|operation| operation.asks.as_slice());
         let known: &[&str] = if ledger { &WALKED } else { &ENDED };
+        let restart: Option<Option<AttachRestart>> = fields.get("attachRestart").map(exact);
         let press = match stop {
             None => {
                 let pressed = |step: &Operation| step.failed && step.act.starts_with("press");
@@ -364,6 +365,7 @@ impl Walk {
             || (!ledger && text("videoPublication") != Some("unknown"))
             || (fields.contains_key("pressEvidence") && (self.android || !press))
             || (fields.contains_key("playProtect") && !self.android)
+            || restart.is_some_and(|told| self.android || told.is_none())
             || (fields.contains_key("admission") && stop.is_some())
             || lost.is_some_and(|lost| !lost || !self.admitted || stop.is_none())
             || (stop.is_some() && (ledger || remedy.is_some()))

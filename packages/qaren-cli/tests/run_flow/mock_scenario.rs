@@ -993,12 +993,36 @@ fn a_step_ends_the_run_by_what_it_really_did() {
     });
 }
 
+// Intent: develop's iOS core tells of an app whose process ended while it attached and that runs again,
+// whoever started it, and a mocked run must keep that account. Android has no such restart to tell of.
+#[test]
+fn only_an_ios_run_may_say_that_the_app_was_started_again() {
+    use Platform::{Android, Ios};
+    #[rustfmt::skip]
+    let cases = [
+        (Ios, "match", "relaunch", "pass, confirmed, plan 1 pass", Some("QaReN started the app again")),
+        (Ios, "match", "outside", "pass, confirmed, plan 1 pass", Some("something other than QaReN started the app again")),
+        (Ios, "absent", "session-open", "refused, MOCK_SCENARIO_UNCONFIRMED, requested, absent, attempts=2",
+            Some("opening the session started the app again")),
+        (Android, "match", "relaunch", "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", None),
+    ];
+    common::each(&cases, |(platform, first, by, ended, who)| {
+        let set = json!({ "attachRestart": { "endedAtMs": 1_770_000_002_000_u64, "by": by } });
+        let script = json!({ "first": first, "forge": [{ "type": "result", "set": set }] });
+        let seen = mocked(*platform, "1. Go back", &Walk::Played(script));
+        let note = &seen.receipt["outcomes"]["app_restarted_at_attach"];
+        let told = note.as_str().and_then(|note| note.split("; ").nth(1));
+        assert_eq!((seen.ended().as_str(), told), (*ended, *who));
+    });
+}
+
 #[test]
 fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
     // One fact of the core's own account is changed in transit.
     let lost = app(changed("send", 2, "reloaded"));
     let cancelled = json!({ "first": "match", "change": changed("send", 1, "cancelled") });
     const REFUSED: &str = "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed";
+    const ONE_PASS: &str = "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass";
     const LOST: &str = "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 fail";
     const ASKED: &str =
         "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass, \
@@ -1032,7 +1056,7 @@ fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
             json!({ "steps.0.reason": "NONCE" }), json!({ "lease": "FORGED" }), json!({ "code": null }),
             json!({ "stop": "cancel" }), json!({ "lost": true }), json!({ "code": "REACT_COVERAGE_LOST" }),
             json!({ "unconfirmed": { "reason": "absent", "attempts": 1 } }), json!({ "remedy": "walk-runner-down" }),
-            json!({ "playProtect": unasked }),
+            json!({ "playProtect": unasked }), json!({ "attachRestart": { "endedAtMs": 1, "by": "FORGED" } }), json!({ "attachRestart": { "by": "relaunch" } }),
         ]),
         // The run was stopped while a step was under way.
         ("1. Go back", &cancelled, REFUSED, INSPECT, vec![
@@ -1137,10 +1161,8 @@ fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
         (Ios, BOTH, row(1, "repeat", true.into()), "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
         (Ios, BOTH, row(1, "garble", "json".into()), REFUSED, INSPECT),
         // One byte that is not text, or a last line cut short, although the rest of it reads well.
-        (Ios, HOME, forged(app(Value::Null), json!({ "type": "result", "garble": "byte" })),
-            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
-        (Ios, HOME, forged(app(Value::Null), json!({ "type": "result", "garble": "end" })),
-            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
+        (Ios, HOME, forged(app(Value::Null), json!({ "type": "result", "garble": "byte" })), ONE_PASS, INSPECT),
+        (Ios, HOME, forged(app(Value::Null), json!({ "type": "result", "garble": "end" })), ONE_PASS, INSPECT),
         // What only the finished ledger may add is no contradiction.
         (Ios, BOTH, forged(lost.clone(), json!({ "type": "result", "set": late })),
             "refused, MOCK_SCENARIO_LOST, lost, line 2, sent, plan 1 pass, plan 2 fail", INSPECT),
@@ -1198,10 +1220,8 @@ fn a_child_that_contradicts_its_own_stream_is_refused_whole() {
             "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 pass, support 2 pass, plan 1 retry, plan 1 fail", INSPECT),
         // Declaring an input is no action.
         (Ios, DECLARED, email.clone(), "pass, confirmed, plan 1 pass, plan 2 declared", ""),
-        (Ios, DECLARED, forged(email.clone(), json!({ "type": "row", "nth": 2, "set": { "sent": true } })),
-            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
-        (Ios, DECLARED, forged(email, json!({ "type": "start", "nth": 1, "set": { "asks": ["interruption"] } })),
-            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass", INSPECT),
+        (Ios, DECLARED, forged(email.clone(), json!({ "type": "row", "nth": 2, "set": { "sent": true } })), ONE_PASS, INSPECT),
+        (Ios, DECLARED, forged(email, json!({ "type": "start", "nth": 1, "set": { "asks": ["interruption"] } })), ONE_PASS, INSPECT),
         // Android does not look back at a press.
         (Android, BOTH, forged(lost.clone(), json!({ "type": "result", "set": { "pressEvidence": pressed } })), LOST, INSPECT),
     ]);

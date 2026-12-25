@@ -32,6 +32,7 @@ async function walk(
   t: TestContext,
   // `answers`: the page also takes a debugger connection; otherwise Metro closes each one.
   { kept = false, page }: { kept?: boolean; page?: 'listed' | 'answers' } = {},
+  mockScenario?: WireRequest['mockScenario'],
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'qaren-app-end-'));
   const pidFile = join(dir, 'app.pid');
@@ -135,6 +136,7 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
       },
     },
     ...(kept ? { continued: { pid: app.pid! } } : {}),
+    ...(mockScenario ? { appSource: 'mock' as const, mockScenario } : {}),
   };
   const child = spawn(process.execPath, [join(root, 'packages/qaren-core/dist/qa/walk.js')], {
     cwd: root,
@@ -253,6 +255,18 @@ test(
     assert.equal(result.attachRestart?.by, 'relaunch');
   },
 );
+
+test('an ended mocked app starts again in its scenario', { timeout: 40_000 }, async (t) => {
+  const nonce = '0'.repeat(32);
+  const run = await walk(t, {}, { v: 1, name: 'one', nonce });
+  await run.end();
+  await until(t, () => run.log().includes('ios start: restart sent'));
+  run.cancel();
+  const { result, log } = await run.result();
+  assert.equal(result.attachRestart?.by, 'relaunch');
+  assert.match(run.launches().join(), /^[^,]+ --qaren-mock-scenario one --qaren-mock-nonce 0{32}$/);
+  assert.equal(`${JSON.stringify(result)}${log}`.includes(nonce), false, 'the nonce leaks');
+});
 
 test('the walk never starts a kept app again', { timeout: 40_000 }, async (t) => {
   const run = await walk(t, { kept: true });
