@@ -4380,7 +4380,7 @@ async function walkBlockScoped(
             );
             if (elements.length !== observation.screen.elements.length)
               decision = await decide(
-                { ...observation, screen: { ...observation.screen, elements } },
+                { ...observation, screen: { ...observation.screen, elements, part: true } },
                 undefined,
                 item,
                 deadline,

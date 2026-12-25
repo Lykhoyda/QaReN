@@ -303,13 +303,17 @@ const BULLET = /[•●]/u;
 // text, so its bullets, as the label. A placeholder made of bullets counts only without proof that the field is empty.
 function secureBullets(element: Element): string | undefined {
   if (!element.secure) return undefined;
-  const facts = inputPrivacy.get(element);
-  const read = [
-    facts?.nativeValue || element.value,
-    nativeLabelMayBeValue(element) ? element.label : undefined,
-  ].find((text) => text !== undefined && BULLET.test(text));
-  return facts?.reactEmpty === true && read === element.placeholder?.trim() ? undefined : read;
+  const read = fieldTexts(element).find((text) => BULLET.test(text));
+  return inputPrivacy.get(element)?.reactEmpty === true && read === element.placeholder?.trim()
+    ? undefined
+    : read;
 }
+
+const fieldTexts = (element: Element): string[] =>
+  [
+    inputPrivacy.get(element)?.nativeValue || element.value,
+    nativeLabelMayBeValue(element) ? element.label : undefined,
+  ].filter((text) => text !== undefined);
 
 // Whether a reading is what a secure field shows for `value`, or with `partly` for the start of it. The native runners
 // count a mask in graphemes or in UTF-16 units, and Android shows the last typed character for a moment.
@@ -325,10 +329,13 @@ function masks(reading: string, value: string, partly = false): boolean {
   );
 }
 
-// One field this run typed into. Without a testID only a secure one is kept, and it is known by staying on screen.
+// One field this run typed into. Without a testID only a secure one is kept, and it is known by its place among the
+// screen's inputs without one: Android names no filled field, and two fields may share a label.
 interface TypedField {
   ids: string[];
+  place?: number;
   label?: string;
+  // None once the field no longer showed what was typed: it then explains nothing, but still counts as typed into.
   values: string[];
   // It has read back a whole typed value, so a shorter reading is no longer typing cut short.
   whole: boolean;
@@ -343,6 +350,22 @@ const authoredLabel = (element: Element | undefined): string | undefined => {
   const label = element?.label?.trim();
   return label && !BULLET.test(label) ? label : undefined;
 };
+
+const namesAnother = (field: TypedField, label: string | undefined): boolean =>
+  !!label && !!field.label && label !== field.label;
+
+// Whether the input at the place of a typed field without a testID still holds what this run typed there. Once it was
+// seen empty again, under another name or with any other text, the next bullets in it may be the app's.
+function stillTyped(field: TypedField, element: Element | undefined): boolean {
+  if (!element) return false;
+  const shown =
+    !element.secure &&
+    fieldTexts(element).some((text) => field.values.some((value) => value.trim() === text.trim()));
+  if (shown) return (field.whole = true);
+  if (!element.secure || namesAnother(field, authoredLabel(element))) return false;
+  const reading = secureBullets(element);
+  return reading === undefined ? !field.whole : explains(field, reading);
+}
 
 // An input label equal to its own or a private value is that value, at any length.
 function labelIsValue(element: Element, set: PrivateSet): boolean {
@@ -932,9 +955,7 @@ export class ObservedPrivacy {
   private policyApplied = false;
   private readonly storedIdentities = new Set<string>();
   private typedFields: TypedField[] = [];
-  private readonly explainedBy = new WeakMap<Element, TypedField>();
-  // Typed fields without a testID that explained no bullets on the latest screen.
-  private silentFields = new Set<TypedField>();
+  private readonly places = new WeakMap<Element, number>();
 
   constructor(private readonly typed: readonly string[] = []) {}
 
@@ -1159,58 +1180,75 @@ export class ObservedPrivacy {
   // the app had already put in the field was counted then, and this record never explains it.
   didTypeInto(value: string, element: Element | undefined, ...names: (string | undefined)[]): void {
     const ids = [element?.testID, ...names].filter((id): id is string => !!id);
-    if (!ids.length && !element?.secure) return;
+    const place = element && this.places.get(element);
+    if (!ids.length && (!element?.secure || place === undefined)) return;
     const label = authoredLabel(element);
     const known = ids.length
       ? this.typedFields.find((field) => field.ids.some((id) => ids.includes(id)))
-      : this.unnamedRecord(element, label);
-    if (!known) this.typedFields.push({ ids, label, values: [value], whole: false });
+      : this.unnamedRecord(place, label);
+    if (!known) this.typedFields.push({ ids, place, label, values: [value], whole: false });
     else {
       known.ids.push(...ids);
-      known.values.push(value);
-      known.whole = false;
+      known.place = place;
+      // Without a testID an earlier value would explain one of its length that the app fills in later. One testID can
+      // stand on several fields, so there every value typed counts.
+      known.values = ids.length ? [...known.values, value] : [value];
+      // Without a testID, fewer bullets after a whole reading may be the earlier value and not the start of this one.
+      known.whole = !ids.length && known.whole;
     }
   }
 
   // The record of a field without a testID that was typed into before. A second record for it would outnumber the fields
-  // on screen and end the proof of every one. Bullets can hide its only label, as on Android, so a filled field is known
-  // by the record that explained them; a field that shows no label even when empty, by the record that explains nothing.
-  private unnamedRecord(element?: Element, label?: string): TypedField | undefined {
+  // on screen and end the proof of every one, so a field that moved after it was emptied is found again by its label.
+  private unnamedRecord(place?: number, label?: string): TypedField | undefined {
     const unnamed = this.typedFields.filter((field) => !field.ids.length);
     return (
-      unnamed.find((field) => element && field === this.explainedBy.get(element)) ??
-      unnamed.find((field) => field.label === label && (label || this.silentFields.has(field)))
+      unnamed.find((field) => field.place === place && !namesAnother(field, label)) ??
+      unnamed.find((field) => !field.values.length && field.label === label)
     );
   }
 
   // A secure field shows a value this run did not type. A field with a testID is explained by typing into that testID.
-  // One without is explained by staying: from the first app screen that shows fewer such fields than the run typed
-  // into, none of them is proven any more, and one typed field explains at most one field on a screen.
+  // One without is explained only at the place where the run typed, so typing into one never explains its neighbour, and
+  // only while every app screen shows it there: a field that emptied, moved or scrolled away is withheld. From the first
+  // app screen with fewer secure fields than the run typed into, none of them is explained any more, because the field
+  // now at such a place may be another one. That covers a typed password the app shows, unless that screen has as many
+  // other secure fields as the run typed into. With as many fields as before, one that takes the place of a typed one
+  // between two reads, with bullets that fit and no label of another field, is still taken for it: without a testID
+  // nothing tells them apart.
   private holdsUnreadSecure(screen: Screen): boolean {
-    const secure = screen.elements.filter((element) => element.secure);
-    const unnamed = this.typedFields.filter((field) => !field.ids.length);
+    // A part keeps the places its whole screen gave: the walk observes that one first.
+    const inputs = screen.part
+      ? []
+      : screen.elements.filter(
+          (element) =>
+            !element.testID && (element.secure || (element.nativeKind ?? element.kind) === 'input'),
+        );
+    inputs.forEach((element, place) => this.places.set(element, place));
+    const wholeApp = screen.front === 'app' && !screen.part;
     if (
-      screen.front === 'app' &&
-      secure.filter((element) => !element.testID).length < unnamed.length
+      wholeApp &&
+      inputs.filter((element) => element.secure).length <
+        this.typedFields.filter((field) => !field.ids.length).length
     )
       this.typedFields = this.typedFields.filter((field) => field.ids.length);
-    const open = new Set(this.typedFields.filter((field) => !field.ids.length));
-    this.silentFields = open;
-    let unread = false;
-    for (const element of secure) {
+    const unread = screen.elements.some((element) => {
       const reading = secureBullets(element);
-      if (reading === undefined) continue;
       const id = element.testID;
-      const label = authoredLabel(element);
-      const candidates = id
-        ? this.typedFields.filter((field) => field.ids.includes(id))
-        : [...open].filter((field) => !label || !field.label || field.label === label);
-      const typed = candidates.find((field) => explains(field, reading));
-      if (typed) {
-        open.delete(typed);
-        this.explainedBy.set(element, typed);
-      } else unread = true;
-    }
+      return (
+        reading !== undefined &&
+        !this.typedFields.some((field) =>
+          id
+            ? field.ids.includes(id) && explains(field, reading)
+            : !field.ids.length &&
+              field.place === this.places.get(element) &&
+              stillTyped(field, element),
+        )
+      );
+    });
+    if (wholeApp)
+      for (const field of this.typedFields)
+        if (!field.ids.length && !stillTyped(field, inputs[field.place!])) field.values = [];
     return unread;
   }
 
