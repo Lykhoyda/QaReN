@@ -1553,7 +1553,7 @@ fn external_cleanup_requires_build_slot_owner_death_before_touching_resources() 
                         match owner {
                             "alive" => CmdOutput::success(BIRTH),
                             "unknown" => CmdOutput::failed(1, "ps denied"),
-                            "reused" => CmdOutput::success("another birth"),
+                            "reused" => CmdOutput::success("Wed Aug 12 10:01:00 2026"),
                             _ => CmdOutput::success(""),
                         },
                     );
