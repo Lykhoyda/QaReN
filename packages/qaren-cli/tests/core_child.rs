@@ -3549,7 +3549,9 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
             "node",
             &["--input-type=module", "-e", script, entry.to_str().unwrap()],
             5,
-        );
+        )
+        // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+        .env("QAREN_HOME", repo.join("home").to_str().unwrap());
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let child =
@@ -4136,7 +4138,8 @@ fn media_diagnostics_reach_the_private_sink_with_unused_or_absent_inputs() {
                     if unused { "unused" } else { "absent" },
                 ],
                 5,
-            );
+            )
+            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
             let log_path = repo.join("core.log");
             let child =
                 core::spawn_private(&mut runner, &fixture, &log_path, &request(), None, None, None)
@@ -5393,7 +5396,8 @@ fn a_late_failure_crosses_the_real_core_pipe_and_ends_as_a_pass_only_once_the_ap
     for (wait, passes) in [("400", true), ("0", false)] {
         let repo = common::temp_repo();
         let args = ["--input-type=module", "-e", script, core.to_str().unwrap(), wait];
-        let spec = CmdSpec::new("core fixture", "node", &args, 20);
+        let spec = CmdSpec::new("core fixture", "node", &args, 20)
+            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let child =
@@ -5494,7 +5498,8 @@ fn a_fixture_crosses_the_real_core_pipe_and_the_app_gets_its_text() {
             change,
         ];
         let spec = CmdSpec::new("core fixture", "node", &args, 20)
-            .env("QAREN_DEVICE_LEASE", &request().lease);
+            .env("QAREN_DEVICE_LEASE", &request().lease)
+            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let mut request = prepared_request(ANSWER_PLAN);

@@ -3279,10 +3279,12 @@ fn only_a_final_uncancelled_verified_owned_terminal_result_admits_publication() 
 
 #[test]
 fn publication_uses_only_the_projected_ledger_and_structured_verdict() {
-    let (_repo, runs, dir) = run_dir(false);
+    let (repo, runs, dir) = run_dir(false);
     edit_pr(&dir, |pr| pr["blocks"] = serde_json::json!([]));
     let output = std::process::Command::new("node")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core"))
+        // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+        .env("QAREN_HOME", repo.join("home"))
         .args(["--input-type=module", "--eval", r#"
 import assert from 'node:assert/strict';
 import { parsePlan } from './dist/qa/plan.js';
@@ -3594,9 +3596,10 @@ fn screenshots_follow_the_persisted_video_mode_from_walk_to_pr_comment() {
     // "absent" is a record from a version before the dev-mode default; "default" is a current run without a video key.
     for policy in ["absent", "strict", "non-strict", "default"] {
         for carrier in ["artwork", "test-pii", "secret", "secure"] {
-            let (_repo, runs, dir) = run_dir(false);
+            let (repo, runs, dir) = run_dir(false);
             let output = std::process::Command::new("node")
                 .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core"))
+                .env("QAREN_HOME", repo.join("home"))
                 .env("SCREENSHOT_POLICY", policy)
                 .env("SCREENSHOT_CARRIER", carrier)
                 .args(["--input-type=module", "--eval", r#"

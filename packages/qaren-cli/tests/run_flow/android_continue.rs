@@ -199,6 +199,8 @@ fn the_core_admits_the_continued_android_request_this_cli_sends() {
     "#;
     let mut child = std::process::Command::new("node")
         .args(["--input-type=module", "-e", script, wire.to_str().unwrap()])
+        // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+        .env("QAREN_HOME", continued.repo.join("home"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -605,14 +607,18 @@ fn a_continued_phone_check_whose_kept_app_reloaded_during_the_walk_removes_the_r
 // The built core's preflight, given the bytes and environment this CLI sent: the key reaches it unless the spec
 // removes it. Every fetch is answered by a stub that names itself on stderr, so no request leaves the test and a
 // model call shows as a line there.
-fn real_core_preflight(spec: &CmdSpec, bytes: &[u8]) -> (Option<i32>, serde_json::Value, String) {
+fn real_core_preflight(
+    home: &Path,
+    spec: &CmdSpec,
+    bytes: &[u8],
+) -> (Option<i32>, serde_json::Value, String) {
     let walk = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .join("qaren-core/dist/qa/walk.js");
     let stub = "data:text/javascript,globalThis.fetch=async()=>{process.stderr.write('FETCH\\n');throw new Error('offline')}";
     let mut command = std::process::Command::new("node");
-    command.args([
+    command.env("QAREN_HOME", home).args([
         "--import",
         stub,
         walk.to_str().unwrap(),
@@ -684,7 +690,8 @@ fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
             spec.unset.iter().any(|name| name == "TYPESAFE_API_KEY"),
             "{case}: {spec:?}"
         );
-        let (exit, reply, stderr) = real_core_preflight(&spec, &sent);
+        let home = continued.repo.join("home");
+        let (exit, reply, stderr) = real_core_preflight(&home, &spec, &sent);
         assert!(!stderr.contains("FETCH"), "{case}: {stderr}");
         assert_eq!(reply["jev"]["calls"], 0, "{case}: {reply}");
         // An older core ignores privateHistory; started the same way, it still has no key to reach Jev with.
@@ -693,7 +700,7 @@ fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
         let mut older_bytes = serde_json::to_vec(&older).unwrap();
         older_bytes.push(b'\n');
         older_bytes.extend(sent.splitn(2, |b| *b == b'\n').nth(1).unwrap());
-        let (_, older_reply, older_stderr) = real_core_preflight(&spec, &older_bytes);
+        let (_, older_reply, older_stderr) = real_core_preflight(&home, &spec, &older_bytes);
         assert!(!older_stderr.contains("FETCH"), "{case}: {older_stderr}");
 
         let mut output = CmdOutput::success(&reply.to_string());

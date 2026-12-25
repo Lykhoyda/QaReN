@@ -275,8 +275,8 @@ fn confirmed_removal_uninstalls_exact_package_before_disconnect_and_lease_releas
 #[test]
 fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
     let repo = common::temp_repo();
-    // The binary resolves run records under $HOME/.qaren/runs; point HOME at
-    // the temp tree so the record it reads is the one this test wrote.
+    // The binary resolves run records under $QAREN_HOME/runs, else $HOME/.qaren/runs. Point HOME
+    // at the temp tree and clear QAREN_HOME so the record it reads is the one this test wrote.
     let home = repo.join("home");
     let runs_root = home.join(".qaren").join("runs");
     owned_record(&repo).save(&runs_root).unwrap();
@@ -293,6 +293,7 @@ fn cli_typo_then_confirmed_removal_and_repeat_preserve_the_removal_proof() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"))
         .current_dir(&repo)
         .env("HOME", &home)
+        .env_remove("QAREN_HOME")
         .args(args)
         .output()
         .unwrap();

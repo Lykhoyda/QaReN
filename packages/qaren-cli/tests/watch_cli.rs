@@ -4,6 +4,13 @@ use std::process::{Command, Output};
 
 mod common;
 
+// An exported QAREN_HOME outranks HOME, so the viewer would look there and find no run.
+fn qaren(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+    command.env("HOME", home).env_remove("QAREN_HOME");
+    command
+}
+
 #[cfg(unix)]
 #[test]
 fn tty_long_plan_fits_current_size_and_resizes() {
@@ -46,8 +53,7 @@ fn tty_long_plan_fits_current_size_and_resizes() {
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
         -1
     );
-    let child = Command::new(env!("CARGO_BIN_EXE_qaren"))
-        .env("HOME", &home)
+    let child = qaren(&home)
         .env("COLUMNS", "200")
         .env("LINES", "100")
         .env_remove("CI")
@@ -122,8 +128,7 @@ fn tty_long_plan_fits_current_size_and_resizes() {
 }
 
 fn watch(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_qaren"))
-        .env("HOME", home)
+    qaren(home)
         .env_remove("QAREN_PROGRESS")
         .args(["watch"])
         .args(args)
@@ -165,9 +170,8 @@ fn tty_tiny_plain_ci_no_color_and_json_keep_their_output_contracts() {
             unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
             -1
         );
-        let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+        let mut command = qaren(&home);
         command
-            .env("HOME", &home)
             .env_remove("CI")
             .env_remove("NO_COLOR")
             .args(["watch", "check-watch"])
@@ -394,8 +398,7 @@ fn plain_follows_live_append_and_exits_when_the_partial_end_line_completes() {
     let home = common::temp_repo();
     let dir = stream(&home, false);
     let output_path = home.join("watch-output");
-    let mut viewer = Command::new(env!("CARGO_BIN_EXE_qaren"))
-        .env("HOME", &home)
+    let mut viewer = qaren(&home)
         .args(["watch", "check-watch", "--plain"])
         .stdout(std::fs::File::create(&output_path).unwrap())
         .spawn()

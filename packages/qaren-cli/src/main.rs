@@ -1274,6 +1274,8 @@ mod tests {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "tests::native_cache_root_child", "--nocapture"])
                     .env("HOME", case.join(role))
+                    // An exported QAREN_HOME outranks HOME, where the child expects its runs.
+                    .env_remove("QAREN_HOME")
                     .env("QAREN_NATIVE_CACHE_ROOT", case.join("store"))
                     .env(
                         "QAREN_TEST_WORKTREE",
