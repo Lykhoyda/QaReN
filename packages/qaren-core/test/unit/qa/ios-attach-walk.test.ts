@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -38,7 +38,8 @@ case "$*" in
   "simctl launch "*)
     echo "$*" >> "${launches}"
     sleep 60 >/dev/null 2>&1 &
-    echo $! > "${pidFile}" ;;
+    echo $! > "${pidFile}.partial"
+    mv "${pidFile}.partial" "${pidFile}" ;;
   *) exit 1 ;;
 esac
 `,
@@ -138,7 +139,11 @@ esac
     },
     log: () => log,
     connections: () => connections,
-    registered: (count: number) => writeFile(counted, `${count}\n`),
+    // Renamed into place, as the CLI does: the core gives up the hold on a count it cannot read.
+    async registered(count: number): Promise<void> {
+      await writeFile(`${counted}.partial`, `${count}\n`);
+      await rename(`${counted}.partial`, counted);
+    },
     launched: () => existsSync(launches),
     launches: () => (existsSync(launches) ? readFileSync(launches, 'utf8').trim().split('\n') : []),
     async result() {
