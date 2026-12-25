@@ -3948,6 +3948,8 @@ async function walkBlockScoped(
     } catch (error) {
       if (isAbort(error) || (error instanceof QaDispatchError && error.code === 'RUN_CANCELLED'))
         throw error;
+      // The Wait keeps its pass, but nothing proves a private input was not on screen.
+      if (stage === 'cover-reading') sequence.captureUnknown = true;
     }
     metric(stage, undefined, {
       outcome: value === undefined ? 'failed' : 'ok',

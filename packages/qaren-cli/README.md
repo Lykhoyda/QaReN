@@ -4732,7 +4732,8 @@ video and later step screenshots as after any other reading, and so does the rul
 [a secure value the run did not type](#secure-values-the-run-did-not-type), which withholds
 every later screen. The Wait still passes. A value it finds in an ordinary field is not
 remembered: when a later screen shows that value as text, the report can hold it unmasked.
-When the reading fails, nothing is withheld for it. The check has these limits:
+When the reading fails, the video and later step screenshots are withheld too, because a
+private input may have been on screen. The check has these limits:
 
 - A covered Wait passes. The note is the only signal.
 - These covers get no note:
@@ -5170,13 +5171,12 @@ after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
 If a Wait or a [drawn-text confirming read](#drawn-text-on-ios) absorbs an incomplete
 native read, or a confirming read cannot tell whether a private input is on screen,
-subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
+or the reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence)
+fails for any reason, subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
 completes and the Wait or check passes or fails. This applies under every video policy.
 These cases and any refusal before admission report
 `videoPublication: unknown` with no `nonStrictPublication`,
 which withholds video in either mode.
-The reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence) is
-not one of these reads: when it fails, no screenshot or video is withheld for it.
 When a privacy cause is recorded, the receipt includes one
 `media_withheld=<code>[/<kind|source>]@line <N>` note,
 preferring the video cause in non-strict mode (also when the config has no video key) and the screenshot cause otherwise.

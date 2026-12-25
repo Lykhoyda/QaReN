@@ -1,5 +1,6 @@
 // On iOS a Wait passed on an element that another view hid, and the run did not say so. The pass now carries a note, and
-// what the note takes to make ends or changes no run, but for what must stay private once it has seen a password field.
+// what the note takes to make ends or changes no run, but for what must stay private once it has seen a password field or
+// could not read the screen.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -150,15 +151,38 @@ const faults: [string, Setup][] = [
   ['a layout that cannot be read', { layout: throws(new Error('helpers are gone')) }],
   ['a layout read that is late', { layout: throws(new CaptureDeadline()) }],
   ['a layout React did not finish', { layout: async () => undefined }],
-  ['an incomplete list of views', { everyView: throws(new NativeSnapshotIncomplete(3, [])) }],
-  ['a list of views with an unproven field', { everyView: throws(new PrivateInputCaptureError()) }],
-  ['a list of views without React', { everyView: throws(new ReactCaptureIncomplete('deadline')) }],
   ['a system dialog in front', { everyView: seenAfter({ front: 'dialog' }) }],
   ['an app that failed to render', { everyView: seenAfter({ renderError: true }) }],
   ['an error overlay', { everyView: seenAfter({ devError: { variant: 'logbox' } }) }],
   ['another process of the app', { everyView: seenAfter({ appProcessIdentifier: 77 }) }],
   ['a screen the element left', { everyView: async () => screen([]) }],
 ];
+// Asked for in the security review of the same pull request: a private field may have been on screen while the list of
+// every view could not be read, and the video would show it.
+const unread: [string, Error][] = [
+  ['an incomplete list of views', new NativeSnapshotIncomplete(3, [])],
+  ['a list of views with an unproven field', new PrivateInputCaptureError()],
+  ['a list of views without React', new ReactCaptureIncomplete('deadline')],
+  ['a list of views the runner did not give', new NativeCaptureError()],
+];
+for (const [what, error] of unread)
+  test(`${what} keeps the video and later pictures private, and changes no verdict`, async () => {
+    const { result, rows, actions, readings } = await run([WAIT, TAP], {
+      everyView: throws(error),
+    });
+    const without = await run([WAIT, TAP]);
+    assert.deepEqual(
+      [result.videoPublication, result.nonStrictPublication, rows.map((row) => row.screenshot)],
+      ['unknown', undefined, ['screenshots/01-line1.png', undefined]],
+    );
+    assert.equal(rows[0].coverUnproven, 'unchecked');
+    const { screenshot, ...tapped } = without.rows[1];
+    assert.equal(screenshot, 'screenshots/02-line2.png');
+    assert.deepEqual(
+      [result.verdict, rows[0].outcome, rows[1], actions, readings],
+      ['PASS', 'pass', tapped, without.actions, without.readings],
+    );
+  });
 for (const [what, fault] of faults)
   test(`${what} leaves the Wait passed and unchecked, and the next step as it was`, async () => {
     const { result, rows, actions, readings, reads } = await run([WAIT, TAP], fault);
