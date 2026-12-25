@@ -142,6 +142,12 @@ function ownCheckoutRefusal(path: string): Error {
   );
 }
 
+function trackedLinkRefusal(path: string): Error {
+  return new Error(
+    `Refusing the saved blocks at ${path}: Git tracks this link, so it belongs to the checked-out branch. Use a real .qaren/actions directory; to share blocks with the main copy, see Saved blocks in the QaReN CLI README.`,
+  );
+}
+
 function linkedCorpusTarget(projectRoot: string, actionsDir: string, scope: CorpusScope): string {
   if (scope === 'own-checkout') throw ownCheckoutRefusal(actionsDir);
   return mainCopyActionsTarget(projectRoot, actionsDir);
@@ -149,9 +155,18 @@ function linkedCorpusTarget(projectRoot: string, actionsDir: string, scope: Corp
 
 function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string {
   let expected: string | undefined;
+  let tracked = false;
   try {
     const env = { ...process.env };
-    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[key];
+    for (const key of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_COMMON_DIR',
+      'GIT_INDEX_FILE',
+      'GIT_LITERAL_PATHSPECS',
+      'GIT_NOGLOB_PATHSPECS',
+    ])
+      delete env[key];
     const git = (root: string, args: string[]) =>
       execFileSync('git', ['-C', root, ...args], {
         encoding: 'utf8',
@@ -183,8 +198,27 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
     const stat = lstatIdentityIfPresent(target);
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || canonical(target) !== expected)
       throw new Error();
+    // By file identity, not by name: a name in another letter case is the same link on some file systems.
+    const link = identityOf(lstatSync(actionsDir, { bigint: true }));
+    tracked = git(worktree, ['ls-files', '-s', '-z', '--', ':(top,icase,glob)**/.qaren/action*'])
+      .split('\0')
+      .some((entry) => {
+        if (!entry.startsWith('120000 ')) return false;
+        try {
+          const found = lstatSync(join(worktree, entry.slice(entry.indexOf('\t') + 1)), {
+            bigint: true,
+          });
+          return String(found.dev) === link.dev && String(found.ino) === link.ino;
+        } catch (error) {
+          if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))
+            return false;
+          throw error;
+        }
+      });
+    if (tracked) throw new Error();
     return expected;
   } catch {
+    if (tracked) throw trackedLinkRefusal(actionsDir);
     let missingMain = false;
     try {
       const target = resolve(dirname(actionsDir), readlinkSync(actionsDir));

@@ -267,8 +267,8 @@ jobs:
           RUSTC="$RELOCATED" CARGO_TARGET_DIR="$RUNNER_TEMP/fresh-target" \
             node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --local-android-runner --out-dir "$RUNNER_TEMP/second"
           cmp "$RUNNER_TEMP/first/qaren-$V-darwin-arm64.tar.gz" "$RUNNER_TEMP/second/qaren-$V-darwin-arm64.tar.gz"
-      - name: Darwin text reader, process identity and Android build stop tests
-        run: node scripts/test-tmp-guard.mts -- node --test packages/qaren-core/test/unit/qa/text-reader.test.ts packages/qaren-core/test/unit/session/process-birth.test.ts packages/qaren-core/test/unit/runners/android-provisioning-stop.test.ts
+      - name: Darwin text reader, process identity, saved-block link and Android build stop tests
+        run: node scripts/test-tmp-guard.mts -- node --test packages/qaren-core/test/unit/qa/text-reader.test.ts packages/qaren-core/test/unit/session/process-birth.test.ts packages/qaren-core/test/unit/action-store-worktree.test.ts packages/qaren-core/test/unit/runners/android-provisioning-stop.test.ts
       - name: SessionStart hook, verified install, then qaren --version (no device)
         run: |
           TARBALL="$RUNNER_TEMP/first/qaren-$V-darwin-arm64.tar.gz"

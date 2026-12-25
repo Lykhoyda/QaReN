@@ -18309,6 +18309,114 @@ fn saved_login_hints_use_names_and_the_first_screen_without_publishing_them() {
     }
 }
 
+// Intent: the hint is never false. Git is asked about the link again after the walk, and that answer can fail although
+// the run did use its saved blocks.
+#[test]
+fn a_run_says_its_saved_blocks_were_not_used_only_when_it_used_none() {
+    for case in [
+        "not used",
+        "replayed",
+        "patched",
+        "signed in",
+        "saved",
+        "no result",
+        "cancelled",
+    ] {
+        let (repo, app) = app_repo();
+        let config = app.join(".qaren/config.yaml");
+        let login = "loginBlock: sign-in\nloginMarker:\n  id: login-email\n";
+        std::fs::write(&config, std::fs::read_to_string(&config).unwrap() + login).unwrap();
+        let main_actions = repo.join("main-copy/.qaren/actions");
+        std::fs::create_dir_all(&main_actions).unwrap();
+        std::os::unix::fs::symlink(&main_actions, app.join(".qaren/actions")).unwrap();
+
+        let source = match case {
+            "replayed" | "patched" => case,
+            _ => "discovered",
+        };
+        let blocks = serde_json::json!([{"key":"plan","outcome":"fail","source":source}]);
+        let mut ledger = serde_json::json!({
+            "verdict":"FAIL","path":"walk","blocks":blocks,
+            "steps":[
+                {"origin":"plan","block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":100,"outcome":"pass","text":"Tap Tasks"},
+                {"origin":"plan","block":"plan","line":2,"attempt":1,"kind":"check","resolvedBy":"exact","t":200,"outcome":"fail","text":"Tasks"}
+            ],
+            "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+            "failure":{"step":2,"seen":"no Tasks","kind":"step"}
+        });
+        match case {
+            // The login block has no entry of its own in `blocks`.
+            "signed in" => ledger["steps"].as_array_mut().unwrap().insert(
+                0,
+                serde_json::json!({"origin":"support","block":"sign-in","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":50,"outcome":"pass","text":"Fill email"}),
+            ),
+            "saved" => ledger["blocksWritten"] = serde_json::json!(["plan"]),
+            "no result" => {
+                ledger = serde_json::json!({"verdict":"REFUSED","code":"CDP_NOT_CONNECTED","message":"no app answered"});
+            }
+            "cancelled" => {
+                ledger = serde_json::json!({"verdict":"REFUSED","code":"RUN_CANCELLED","blocks":blocks});
+            }
+            _ => {}
+        }
+
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let exit = match case {
+            "cancelled" => None,
+            "no result" => Some(4),
+            _ => Some(1),
+        };
+        mock.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &format!("{}\n", envelope(2, "result", &ledger.to_string())),
+            exit,
+        );
+        script_core_identity(&mut mock);
+        let inventory = CmdOutput::success("1 1 S\n6000 6000 S\n");
+        let hosts = Some(hosts_absent());
+        if case == "cancelled" {
+            mock.cancel_after = Some(("-p 9000".into(), "received SIGTERM".into()));
+            script_teardown_resources_unrecorded(&mut mock, inventory, false, UDID, hosts);
+        } else {
+            script_drift_status(&mut mock);
+            script_final_verification(&mut mock);
+            mock.expect_run("--show-toplevel", CmdOutput::failed(128, "timed out"));
+            if case == "saved" {
+                mock.expect_run(
+                    "--git-common-dir",
+                    CmdOutput::success("/repo/.git\n/repo/.git\n"),
+                );
+            }
+            script_teardown_resources(&mut mock, inventory, false, UDID, hosts);
+        }
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+        assert_eq!(mock.remaining(), 0, "{case}");
+        let hints: Vec<_> = receipt
+            .hints
+            .iter()
+            .map(|hint| hint.code.as_str())
+            .collect();
+        if case == "not used" {
+            assert_eq!(receipt.result, ReceiptResult::Fail);
+            assert_eq!(hints, ["SAVED_BLOCKS_NOT_USED"]);
+            let text = &receipt.hints[0].text;
+            assert!(
+                text.starts_with("▸ saved blocks: this run replayed none and saved none; refusing"),
+                "{text}"
+            );
+        } else {
+            assert!(hints.is_empty(), "{case}: {hints:?}");
+        }
+    }
+}
+
 #[test]
 fn video_declaration_reaches_the_child_and_durable_run_outputs() {
     for policy in [None, Some("strict"), Some("non-strict")] {

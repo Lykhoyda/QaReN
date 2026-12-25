@@ -651,7 +651,7 @@ fn run_inner(
                     "the pull request's login block names runtime inputs the owner's plan and login block do not declare: {}",
                     crate::redact::redact_inputs(&undeclared.join(", "))
                 ),
-                "declare these inputs in the plan or the checked-out login block, or remove them from the pull request's login block",
+                "declare these inputs in the plan or the checked-out login block, or remove them from the pull request's login block; if the checkout's saved blocks are not used, `qaren doctor` says why",
             ));
         }
         let candidate_non_secret = non_secret_names(&inventory, &names)?;
@@ -2266,6 +2266,7 @@ fn run_inner(
         let mut hints = Vec::new();
         let written = outcome.ledger.blocks_written.as_deref().unwrap_or_default();
         let mut blocks = Vec::new();
+        let mut corpus_refusal = None;
         let actions = if pr_state.is_some() {
             let refused;
             (blocks, refused) = worktree::copy_blocks(&app_root, written, &run_dir.join("blocks"));
@@ -2275,9 +2276,15 @@ fn run_inner(
                     format!("could not preserve {}", refused.join(", ")),
                 ));
             }
-            crate::actions::own_actions_dir(&app_root)
+            crate::actions::own_actions_dir(&app_root).ok()
         } else {
-            crate::actions::actions_dir(ctx.runner, &app_root)
+            match crate::actions::actions_dir(ctx.runner, &app_root) {
+                Ok(actions) => Some(actions),
+                Err(refusal) => {
+                    corpus_refusal = Some(refusal);
+                    None
+                }
+            }
         };
         let slugs: std::collections::BTreeSet<_> = written
             .iter()
@@ -2296,7 +2303,7 @@ fn run_inner(
             if run_only && !blocks.contains(slug) {
                 continue;
             }
-            let Ok(actions) = &actions else { break };
+            let Some(actions) = &actions else { break };
             if let Some(hint) = crate::actions::login_hint(
                 actions,
                 slug,
@@ -2313,6 +2320,26 @@ fn run_inner(
                 == (crate::actions::CorpusLocation::Linked { local: true })
         {
             hints.push(crate::actions::corpus_hint(written.len()));
+        }
+        // Git answers here a second time, after the walk, and a cancelled or slow call refuses a corpus that the walk did
+        // use. So the hint needs a run that shows no use of it. A run without a result names no block: there only Git's
+        // own word that it tracks the link shows it.
+        if let Some(refusal) = &corpus_refusal {
+            let ledger = &outcome.ledger;
+            let used = !written.is_empty()
+                || ledger
+                    .blocks
+                    .iter()
+                    .any(|block| block.source != "discovered")
+                || ledger.steps.iter().any(|row| {
+                    row.origin == Some(core::RowOrigin::Support)
+                        && Some(&row.block) == config.login_block.as_ref()
+                });
+            let known = !ledger.blocks.is_empty()
+                || matches!(refusal, crate::actions::CorpusRefusal::TrackedLink(_));
+            if known && !used && ctx.runner.cancellation().is_none() {
+                hints.push(crate::actions::corpus_refused_hint(refusal));
+            }
         }
         let mut early_cleanup = Vec::new();
         if ctx.record.resources.recorder.is_some() {

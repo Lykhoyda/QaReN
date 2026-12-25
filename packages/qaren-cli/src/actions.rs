@@ -2,7 +2,7 @@ use crate::exec::{CmdSpec, Runner};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -293,7 +293,7 @@ pub fn corpus_location(runner: &mut dyn crate::exec::Runner, app_root: &Path) ->
 pub fn corpus_hint(written: usize) -> crate::receipt::Hint {
     crate::receipt::Hint {
         code: "CORPUS_NOT_SHARED".into(),
-        text: format!("▸ saved blocks: {written} written to this linked worktree's .qaren/actions; they leave with this\n  worktree and other checkouts walk them again. Commit them, or share saved blocks with\n  the main copy: move them to <main>/<app>/.qaren/actions, remove this worktree's\n  .qaren/actions, then: ln -s <main>/<app>/.qaren/actions .qaren/actions"),
+        text: format!("▸ saved blocks: {written} written to this linked worktree's .qaren/actions; they leave with this\n  worktree and other checkouts walk them again. Commit them, or share saved blocks with\n  the main copy: move them to <main>/<app>/.qaren/actions, remove this worktree's\n  .qaren/actions, then: ln -s <main>/<app>/.qaren/actions .qaren/actions\n  Keep that link out of commits: a link that Git tracks is not used."),
     }
 }
 
@@ -354,23 +354,28 @@ pub fn header(text: &str, fallback_id: &str) -> Option<BTreeMap<String, String>>
     Some(fields)
 }
 
-// Mirrors the action-store.ts mainCopyActionsTarget rule; fixture parity pins both readers.
-pub(crate) fn main_copy_actions(runner: &mut dyn Runner, app_root: &Path) -> Option<PathBuf> {
-    fn git(runner: &mut dyn Runner, root: &Path, args: &[&str]) -> Option<String> {
-        let spec = CmdSpec::new("git actions main copy", "git", args, 2)
-            .cwd(root)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_COMMON_DIR");
-        let output = runner.run(&spec);
-        output.ok().then(|| {
-            output
-                .stdout
-                .strip_suffix('\n')
-                .unwrap_or(&output.stdout)
-                .to_string()
-        })
-    }
+fn git(runner: &mut dyn Runner, root: &Path, args: &[&str]) -> Option<String> {
+    let spec = CmdSpec::new("git actions main copy", "git", args, 2)
+        .cwd(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_LITERAL_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS");
+    let output = runner.run(&spec);
+    output.ok().then(|| {
+        output
+            .stdout
+            .strip_suffix('\n')
+            .unwrap_or(&output.stdout)
+            .to_string()
+    })
+}
+
+// This and git_tracks_link mirror the action-store.ts mainCopyActionsTarget rule; fixture parity pins both readers.
+// Answers the worktree's top directory and the main copy's actions directory.
+fn main_copy_actions(runner: &mut dyn Runner, app_root: &Path) -> Option<(PathBuf, PathBuf)> {
     fn git_path(runner: &mut dyn Runner, root: &Path, flag: &str) -> Option<PathBuf> {
         std::fs::canonicalize(git(
             runner,
@@ -407,22 +412,88 @@ pub(crate) fn main_copy_actions(runner: &mut dyn Runner, app_root: &Path) -> Opt
     {
         return None;
     }
-    Some(main.join(relative).join(".qaren/actions"))
+    let actions = main.join(relative).join(".qaren/actions");
+    Some((worktree, actions))
 }
 
-pub(crate) fn actions_dir(runner: &mut dyn Runner, app_root: &Path) -> Result<PathBuf, String> {
+// By file identity, not by name: a name in another letter case is the same link on some file systems. None when Git or
+// the file system gives no answer.
+fn git_tracks_link(runner: &mut dyn Runner, worktree: &Path, link: &Path) -> Option<bool> {
+    let link = std::fs::symlink_metadata(link).ok()?;
+    let entries = git(
+        runner,
+        worktree,
+        &[
+            "ls-files",
+            "-s",
+            "-z",
+            "--",
+            ":(top,icase,glob)**/.qaren/action*",
+        ],
+    )?;
+    for entry in entries.split('\0') {
+        let Some((_, name)) = entry
+            .strip_prefix("120000 ")
+            .and_then(|entry| entry.split_once('\t'))
+        else {
+            continue;
+        };
+        match std::fs::symlink_metadata(worktree.join(name)) {
+            Ok(found) if found.dev() == link.dev() && found.ino() == link.ino() => {
+                return Some(true)
+            }
+            Ok(_) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CorpusRefusal {
+    Link(PathBuf),
+    TrackedLink(PathBuf),
+}
+
+impl std::fmt::Display for CorpusRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Link(path) => {
+                write!(f, "refusing the symlinked action corpus at {}", path.display())
+            }
+            Self::TrackedLink(path) => write!(
+                f,
+                "refusing the saved blocks at {}: Git tracks this link, so it belongs to the checked-out branch. Use a real .qaren/actions directory; to share blocks with the main copy, see Saved blocks in the QaReN CLI README.",
+                path.display()
+            ),
+        }
+    }
+}
+
+pub(crate) fn corpus_refused_hint(refusal: &CorpusRefusal) -> crate::receipt::Hint {
+    crate::receipt::Hint {
+        code: "SAVED_BLOCKS_NOT_USED".into(),
+        text: format!("▸ saved blocks: this run replayed none and saved none; {refusal}"),
+    }
+}
+
+pub(crate) fn actions_dir(
+    runner: &mut dyn Runner,
+    app_root: &Path,
+) -> Result<PathBuf, CorpusRefusal> {
     let app_root = app_root
         .canonicalize()
         .unwrap_or_else(|_| app_root.to_path_buf());
     let qaren = app_root.join(".qaren");
     let dir = qaren.join("actions");
-    let refuse =
-        |path: &Path| format!("refusing the symlinked action corpus at {}", path.display());
+    let refuse = |path: &Path| CorpusRefusal::Link(path.to_path_buf());
     if std::fs::symlink_metadata(&qaren).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(refuse(&qaren));
     }
     if std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        let expected = main_copy_actions(runner, &app_root).ok_or_else(|| refuse(&dir))?;
+        let (worktree, expected) =
+            main_copy_actions(runner, &app_root).ok_or_else(|| refuse(&dir))?;
         let target = qaren.join(std::fs::read_link(&dir).map_err(|_| refuse(&dir))?);
         let real_dir = |path: &Path| {
             std::fs::symlink_metadata(path)
@@ -434,7 +505,11 @@ pub(crate) fn actions_dir(runner: &mut dyn Runner, app_root: &Path) -> Result<Pa
         {
             return Err(refuse(&dir));
         }
-        return Ok(expected);
+        return match git_tracks_link(runner, &worktree, &dir) {
+            Some(false) => Ok(expected),
+            Some(true) => Err(CorpusRefusal::TrackedLink(dir)),
+            None => Err(refuse(&dir)),
+        };
     }
     Ok(dir)
 }
@@ -490,7 +565,7 @@ pub(crate) fn action_path(dir: &Path, slug: &str) -> Result<Option<PathBuf>, Str
 }
 
 pub fn list(runner: &mut dyn Runner, app_root: &Path) -> Result<Vec<ActionEntry>, String> {
-    let dir = actions_dir(runner, app_root)?;
+    let dir = actions_dir(runner, app_root).map_err(|refusal| refusal.to_string())?;
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -528,7 +603,8 @@ pub fn list(runner: &mut dyn Runner, app_root: &Path) -> Result<Vec<ActionEntry>
 }
 
 pub fn show(runner: &mut dyn Runner, app_root: &Path, slug: &str) -> Result<String, String> {
-    show_in(&actions_dir(runner, app_root)?, slug)
+    let dir = actions_dir(runner, app_root).map_err(|refusal| refusal.to_string())?;
+    show_in(&dir, slug)
 }
 
 fn show_in(actions: &Path, slug: &str) -> Result<String, String> {

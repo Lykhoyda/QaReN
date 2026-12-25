@@ -56,7 +56,7 @@ The package cut, literal `qaren check`, Jev seam, Phase 4 blocks, and PR run/pub
   because Gradle reads init scripts only in Groovy or Kotlin.
 - In `packages/qaren-core` the names are final and have no alias: `QAREN_*`
   for every new environment variable, `.qaren/` in the app repository (`.qaren/actions` is
-  the action corpus, a real directory or a Git-proven direct link to the same
+  the action corpus, a real directory or a Git-proven direct link that Git does not track, to the same
   app-relative corpus in this repository's main copy, which a `qaren pr` run never follows
   in its own worktree; other corpus symlinks and per-file symlinks are refused by `src/domain/action-store.ts`), the [QaReN home contract](packages/qaren-cli/README.md#release-and-source-builds-side-by-side) for the
   installed runtime and per-user state, `__QAREN` for the

@@ -614,6 +614,10 @@ fn a_pr_head_login_block_cannot_request_inputs_the_owner_never_declared() {
                 head_names.contains("EXFIL")
             );
             assert!(!failure.detail.contains("PASSWORD"));
+            assert_eq!(
+                failure.next_action.as_str().contains("`qaren doctor`"),
+                head_names.contains("EXFIL")
+            );
             assert!(runner
                 .private_inputs
                 .iter()
