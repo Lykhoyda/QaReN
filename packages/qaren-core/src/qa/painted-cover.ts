@@ -138,11 +138,12 @@ function judge(list: Element, screen: Screen): Judged {
     const shows = held(view, words).length > under.length;
     // One missing word can be a row that is still empty.
     if (!shows && places(under) < 2) continue;
-    // A page background holds what a smaller cover hides, and is not blamed for it.
+    // A page background holds what a smaller cover hides, and is not blamed for it. A list is, for what its own rows
+    // hide: a finger between two of them is still on that list.
     const smaller = views.filter(
       (other) =>
         area(elementFrame(other)!) < area(elementFrame(view)!) &&
-        (covers.includes(other) || !inside(other, view)),
+        (!inside(other, view) || (covers.includes(other) && !isScrollContainer(view))),
     );
     const hides =
       !shows &&

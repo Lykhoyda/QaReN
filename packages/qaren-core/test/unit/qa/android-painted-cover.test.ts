@@ -295,6 +295,7 @@ async function walked(page: Page, plan: string, options: Walk = {}) {
   );
   const { costs = [100], later = [], missed } = options;
   const draggedAt: number[] = [];
+  const bands: { y: number; height: number }[] = [];
   let asked = 0;
   const notes: string[] = [];
   f.deps.platform = 'android';
@@ -325,6 +326,7 @@ async function walked(page: Page, plan: string, options: Walk = {}) {
       } as never;
     context!.authorize();
     draggedAt.push(f.deps.now());
+    bands.push({ y: within.y, height: within.height });
     return { ok: true, proven: true };
   };
   const run = () => walkBlock(parsePlan(plan).blocks![0], f.deps);
@@ -333,6 +335,7 @@ async function walked(page: Page, plan: string, options: Walk = {}) {
     outcome: block.outcome,
     failure: JSON.stringify(failure ?? ''),
     drags: draggedAt.length,
+    bands,
     draggedAt,
     asked,
     elapsed: f.deps.now(),
@@ -358,6 +361,110 @@ test('a Scroll until neither drags on a hidden list nor passes on a row under th
       assert.match(failure, /SCROLL_BAND_TOO_SMALL: the 0px band/, `${name}, ${id}`);
       assert.equal(drags, 0, `${name}, ${id}`);
     }
+});
+
+// Android names the page's list last on these screens, and of the sheet's long list only the options on screen. The drag
+// on the page's list lands on the sheet's own and scrolls it, which is the only way to a later option.
+const SHEETS: [name: string, top: number][] = [
+  ['picker', 440],
+  ['sheet at 90 %', 234],
+  ['sheet at 55 %', 1287],
+];
+const PAGE_LIST = { y: 330, height: 1320 };
+
+test('a long list in a sheet over the page keeps the drag that scrolls it', async () => {
+  for (const [name] of SHEETS) {
+    const scrolled = saved.screens[name].map(
+      (node) =>
+        node.map((part) =>
+          typeof part === 'string' ? part.replace(/^(lab-opt-|Option )(?=\d$)/, '$11') : part,
+        ) as Saved,
+    );
+    // An option beside the frame of the page's list, where a Scroll until ends.
+    const [, , , , , , option] = scrolled.find(
+      ([, , , [, y], , , text]) => text?.startsWith('Option 1') && y > 1650 && y < 2200,
+    )!;
+    const { outcome, failure, bands, hidden } = await walked(
+      name,
+      `1. Scroll down until "${option}"\n`,
+      { later: [[1_100, scrolled]] },
+    );
+    assert.equal(outcome, 'pass', `${name}, ${option}: ${failure}`);
+    assert.deepEqual(bands, [PAGE_LIST, PAGE_LIST], name);
+    assert.deepEqual(hidden, [], name);
+  }
+  const sheet = saved.screens['sheet at 90 %'];
+  const listed = (nodes: Saved[], rect: Rect) =>
+    nodes.map((node) => Object.assign([...node], node[2] === 'lab-over' && { 3: rect }) as Saved);
+  // A button of the sheet over the last rows of its list. The drag starts above it.
+  const page = sheet.findIndex(([, , , , , , text]) => text === 'Header') - 1;
+  const footer: Rect = [0, 1600, 1080, 740];
+  const footed = sheet.map(([parent, type, id, rect, order, flags, text]): Saved => {
+    const hidden = text?.startsWith('Option') && holds(footer, rect);
+    return [parent + (parent >= page ? 1 : 0), type, id, rect, order, hidden ? 'tm' : flags, text];
+  });
+  const host = sheet[sheet.findIndex(([, , id]) => id === 'lab-over')][0];
+  footed.splice(page, 0, [host, 'view.ViewGroup', '', footer, 2, '']);
+  const others: [what: string, on: Saved[]][] = [
+    ['its list hides one word, the view around it the others', listed(sheet, [0, 1500, 1080, 840])],
+    [
+      'only an upward drag starts on its list, above a button',
+      listed(saved.screens.picker, [0, 440, 1080, 900]),
+    ],
+    ['a button lies over the last rows of its list', footed],
+  ];
+  for (const [what, on] of others) {
+    const { y, height } = band(screen(on), 'lab-opt-30');
+    assert.deepEqual({ y, height }, PAGE_LIST, what);
+  }
+});
+
+test('a row of the page is still under a sheet with a long list', async () => {
+  for (const [name, top] of SHEETS) {
+    const { outcome, bands } = await walked(name, '1. Scroll down until "Row 4"\n');
+    assert.equal(outcome, 'fail', name);
+    for (const { y, height } of bands) assert.ok(y + height <= top, `${name}: ${y}+${height}`);
+    const wait = await walked(name, '1. Wait for "Row 4" to appear\n');
+    assert.match(wait.failure, /is under a view that hides it/, name);
+  }
+});
+
+// Android names the page's list last on these screens too.
+test('a cover keeps its room when the drag on the page would scroll no list of its own', () => {
+  const picker = (change: (node: Saved) => Partial<Record<1 | 3 | 5, unknown>> | false) =>
+    saved.screens.picker.map((node) => Object.assign([...node], change(node)) as Saved);
+  const options = (part: Partial<Record<1 | 3, unknown>>) =>
+    picker(([, , id]) => id === 'lab-over' && part);
+  const beside = release({
+    before: [
+      { rect: UPPER },
+      { rect: [0, 1900, 1080, 440], type: 'widget.ScrollView' },
+      { rect: [0, 1900, 1080, 440], parent: 1 },
+    ],
+    hidden: [UPPER],
+  });
+  const pages: [what: string, page: Page, free: [top: number, bottom: number]][] = [
+    ['three rows', 'cover with a header', [330, 440]],
+    ['three rows under a tall header', 'cover with a tall header', [330, 330]],
+    ['two options in a sheet', 'sheet with two options', [330, 1287]],
+    ['a button where the drag starts', 'sheet over a high button', [330, 1287]],
+    ['a sideways list', options({ 1: 'widget.HorizontalScrollView' }), [330, 440]],
+    ['a list beside the drag', options({ 3: [0, 440, 400, 1900] }), [330, 440]],
+    ['a list that is not on the cover', beside, [1123, HEIGHT]],
+    [
+      'a view over the list of the cover too',
+      picker(([, , , [, y, , height], , , text]) =>
+        text?.startsWith('Option') ? { 5: 'tm' } : y === 0 && height === 440 && { 3: WHOLE },
+      ),
+      [330, 440],
+    ],
+  ];
+  for (const [what, page, [top, bottom]] of pages) {
+    const { y, height } = band(screen(page), 'lab-opt-30');
+    assert.ok(y >= top && y + height <= bottom, `${what}: ${y}+${height}`);
+    const bare = band(screen(page, 'none'), 'lab-opt-30');
+    assert.ok(bare.y <= 330 && bare.height >= PAGE_LIST.height, `${what}, no picture`);
+  }
 });
 
 // A sideways drag moves a list of its own inside the page's list.

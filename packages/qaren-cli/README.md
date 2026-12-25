@@ -6521,14 +6521,21 @@ list holds two or more of its words, the step's next read also takes one picture
 stays in the runner's memory, and tells for each word whether the screen shows it. The
 view covers the list when the picture shows none of the words it holds and at least two
 are missing. Words that a smaller view hides, or a sticky header of the list itself, are
-not charged to the page behind them. This works the same with and without Expo's layer,
-so also in an [installed release build](#test-an-installed-release-build). A screen
-without such a view costs no picture.
+not charged to the page behind them. A picker's list counts whole when its rows hide
+them. This works the same with and without Expo's layer, so also in an
+[installed release build](#test-an-installed-release-build). A screen without such a view
+costs no picture.
 
 - Scroll until sends no drag onto such a cover. While the cover leaves no room, the step
   reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the cover
   is gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways
   step with `is covered`, and `a view over the list hides its words`.
+- A picker or sheet with a long list of its own is the exception. Android can name the
+  page's list last there, and the drag on that list then scrolls the picker's, which is
+  the only way to an option that is not on the screen yet. So Scroll until keeps that drag
+  while the page's list does not name its target. Its price: when the target is a row of
+  the page that Android does not name yet, up to six drags scroll the picker before the
+  step fails.
 - A quoted Wait or check for a row under such a cover reads again until its own time is
   over, then fails with `is under a view that hides it`. A row whose own word shows is
   never hidden.

@@ -2322,7 +2322,8 @@ function aboveKeyboard(rect: NativeNode['rect'], screen: Screen): NativeNode['re
   return rect.width > 0 && height > 0 ? { ...rect, height } : undefined;
 }
 
-export function scrollUntilContainer(target: Target, screen: Screen): Element | undefined {
+export function scrollUntilContainer(target: Target, read: Screen): Element | undefined {
+  const screen = withoutSheetPaint(target, read);
   const matches = exactIdentities(screen, target, 'scroll');
   if (matches.length === 1) {
     const element = matches[0].element;
@@ -2346,6 +2347,47 @@ export function scrollUntilContainer(target: Target, screen: Screen): Element | 
   return holding && !coveredWithin(last, holding, screen) ? holding : last;
 }
 
+// The read that decides a scroll-until drag. A sheet or picker can have a long list of its own over a page whose list
+// Android names last. The drag on the page's list then lands on the sheet's and scrolls it, and only that brings an
+// option Android does not name yet. So the picture takes no room from such a drag, unless the page's list names the
+// target: a drag cannot reach a row under the sheet. The target tells no direction, so the start of either drag counts.
+function withoutSheetPaint(target: Target, screen: Screen): Screen {
+  if (!screen.wordPaint && !screen.keptCovers) return screen;
+  const bare = withoutPaint(screen);
+  const page = scrollUntilContainer(target, bare);
+  const covers = page ? coversByPicture(page, screen) : [];
+  if (!page || !covers.length) return screen;
+  const inPage = ({ element }: { element: Element }) => ancestorsOf(element).includes(page);
+  if (exactIdentities(screen, target, 'scroll').some(inPage)) return screen;
+  const { band } = containerBand(page, bare);
+  const starts = (['down', 'up'] as const).flatMap((direction) => {
+    const drag = untilDrag(band, bare, direction);
+    return drag ? { x: drag.x1, y: drag.y1, width: 0, height: 0 } : [];
+  });
+  const scrolls = screen.elements.some((list) => {
+    const shown = isScrollContainer(list) && listClip(list, screen);
+    return (
+      shown &&
+      !horizontalOnlyContainer(scrollContainerType(list)) &&
+      covers.some((view) => view === list || ancestorsOf(list).includes(view)) &&
+      fillsToEdge(list, shown, screen) &&
+      starts.some(
+        (start) =>
+          holds(shown, start) &&
+          !coversByPicture(list, screen).some((over) => holds(elementFrame(over), start)),
+      )
+    );
+  });
+  return scrolls ? bare : screen;
+}
+
+// React Native calls every list scrollable, also one whose rows all fit and end above its lower edge.
+const fillsToEdge = (list: Element, band: Rect, screen: Screen): boolean =>
+  screen.elements.some((element) => {
+    const rect = ancestorsOf(element).includes(list) && elementFrame(element);
+    return rect && rect.y + rect.height >= band.y + band.height - HOLDS_SLACK;
+  });
+
 // Whether a view beside a nested list, in the list that holds both, lies over it: any view in front of it under Expo's
 // empty layer, and one a picture shows there on every read. The holding list's own drag would land on that view.
 function coveredWithin(nested: Element, holding: Element, screen: Screen): boolean {
@@ -2366,13 +2408,18 @@ function underEmptyDevMenuLayer(container: Element, screen: Screen): boolean {
 
 // Whether a list's visible part, cut by the views in front of it, can take a scroll-until drag.
 function hostsUntilDrag(container: Element, screen: Screen): boolean {
-  return takesUntilDrag(containerBand(container, screen).band, screen);
+  return !!untilDrag(containerBand(container, screen).band, screen);
 }
 
-function takesUntilDrag(band: NativeNode['rect'], screen: Screen): boolean {
+// The drag a band gives a scroll-until, none when the band is too small for one.
+function untilDrag(
+  band: NativeNode['rect'],
+  screen: Screen,
+  direction: 'down' | 'up' = 'down',
+): ReturnType<typeof computeScrollFromDirection> {
   const root =
     applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
-  if (!band || !root) return false;
+  if (!band || !root) return undefined;
   const keyboardTop = screen.keyboardVisible !== false ? (screen.keyboardFrame?.y ?? null) : null;
   // Only Android captures carry a point scale; the drag keeps those edges clear, not the iOS ones.
   const insets =
@@ -2380,7 +2427,9 @@ function takesUntilDrag(band: NativeNode['rect'], screen: Screen): boolean {
       ? undefined
       : androidVerticalInsets(screen.pointScale, screen.statusBarBottom);
   const gesture = trimScrollBand(band, root, keyboardTop, insets);
-  return !scrollBandTooSmall(gesture) && !!computeScrollFromDirection('down', 0.5, gesture);
+  return scrollBandTooSmall(gesture)
+    ? undefined
+    : computeScrollFromDirection(direction, 0.5, gesture);
 }
 
 // The visible part of a list's frame above the keyboard.
@@ -2891,7 +2940,8 @@ export function scrollUntilBand(
     return undefined;
   }
   const { container, band, inferredCut } = start;
-  const receipt = containerBand(container, screen, band, false, leaveOut);
+  const drawn = withoutSheetPaint(target, screen);
+  const receipt = containerBand(container, drawn, band, false, leaveOut);
   observe?.({ ...receipt, status: inferredCut ? 'overlay-cut' : receipt.status });
   return receipt.band;
 }
@@ -3821,7 +3871,7 @@ export function scrollPictureRule(target: Target, sideways: boolean): PictureRul
     return typeof owner === 'string' ? undefined : owner;
   };
   const takesDrag = (list: Element, screen: Screen): boolean => {
-    if (!sideways) return takesUntilDrag(scrollUntilBand(target, screen), screen);
+    if (!sideways) return !!untilDrag(scrollUntilBand(target, screen), screen);
     return !!sidewaysDragBand(horizontalScrollBand(list, screen));
   };
   const reached = (screen: Screen) => settles(() => scrollUntilEvidence(target, screen) === 'pass');
