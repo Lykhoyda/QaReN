@@ -9508,7 +9508,7 @@ Declare the video policy in the selected app config (`--config <path>` selects a
 video: non-strict
 ```
 
-- `strict`: privacy mode; today's privacy checks apply; clean walks can publish.
+- `strict`: privacy mode; today's privacy checks apply; clean walks can publish. It does not check ordinary on-screen text, such as a greeting with a name, so a publishable video can still show it. A person must watch the clip before sharing it.
 - `non-strict`: use only when the app shows test data. Non-SECRET observations, literal fills and TEST-PII inputs can publish video and screenshots. Detected SECRET causes still withhold them: secure fields (including empty fields), SECRET or literal fills into unreadable fields, concealed fills of protected values, code rows and echoes attributable to protected values. A TEST-PII Fill that cannot be read back is not protected unless its field is secure or its value collides with a SECRET value. A readable, non-secure field whose native label may contain its value does not alone veto a PUBLIC or TEST-PII fill. A run holding SECRET runtime inputs also withholds video and screenshots, even if they are unused.
 - Absent: dev mode, the default: non-strict rules apply, recorded as default-non-strict in the receipt, ledger.json and pr.json; doctor warns so the choice is visible. Runs recorded by earlier versions without a declaration keep their recorded undeclared policy and strict rules when published later. Any other value, including null, refuses SCENARIO_INVALID.
 

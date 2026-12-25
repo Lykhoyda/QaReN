@@ -62,7 +62,7 @@ appId: <bundle identifier>
 devClientScheme: "<selected scheme>"
 ```
 
-Read the linked [screenshot and video privacy policy](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#video-publication) and explain its limits. Ask which media policy applies to this checkout. Dev mode uses non-strict rules and is the default when video is absent. Choose `video: strict` when the app can show real private data. Write a declaration only after an explicit answer. With no answer, preserve the existing configuration. If the key is absent, say 'No video policy is declared. Dev-mode media rules apply. Set video: strict for strict media withholding.'
+Read the linked [screenshot and video privacy policy](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#video-publication) and explain its limits. Ask which media policy applies to this checkout. Dev mode uses non-strict rules and is the default when video is absent. Choose `video: strict` when the app can show real private data. Say that strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it. Write a declaration only after an explicit answer. With no answer, preserve the existing configuration. If the key is absent, say 'No video policy is declared. Dev-mode media rules apply. Set video: strict for strict media withholding.'
 
 The keys and their validation are owned by the CLI's [`config.rs`](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/src/config.rs). Keep `.qaren/config.yaml` minimal and never read local credential stores or write secrets into the file.
 
