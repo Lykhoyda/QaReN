@@ -421,6 +421,7 @@ fn a_proven_dead_holder_without_run_records_is_reclaimed() {
         old.identity = Some(qaren::runrecord::PidIdentity {
             pid: 4242,
             started_at: BIRTH.to_string(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("qaren check"),
         });
         old.home = home.cloned();
@@ -465,6 +466,7 @@ fn a_proven_dead_holder_without_run_records_is_reclaimed() {
     old.identity = Some(qaren::runrecord::PidIdentity {
         pid: 4343,
         started_at: BIRTH.to_string(),
+        started_utc: None,
         command: qaren::redact::OutputText::from_output("qaren prepare"),
     });
     old.home = Some(deleted.clone());
@@ -534,6 +536,7 @@ fn the_ios_build_lock_reclaims_a_recordless_dead_holder_only_after_its_recorded_
         old.identity = Some(qaren::runrecord::PidIdentity {
             pid: 4343,
             started_at: BIRTH.to_string(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("qaren prepare"),
         });
         old.home = Some(home);

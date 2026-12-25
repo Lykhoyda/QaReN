@@ -218,6 +218,7 @@ fn fixture(name: &str, platform: Platform) -> Fixture {
         identity: Some(crate::runrecord::PidIdentity {
             pid: std::process::id() as i32,
             started_at: BIRTH.into(),
+            started_utc: None,
             command: crate::redact::OutputText::from_output("qaren prepare"),
         }),
         at: record.created_at.clone(),
@@ -680,6 +681,7 @@ impl Fixture {
             identity: Some(crate::runrecord::PidIdentity {
                 pid: 4242,
                 started_at: BIRTH.into(),
+                started_utc: None,
                 command: crate::redact::OutputText::from_output("qaren check"),
             }),
             at: timefmt::iso8601_utc(self.runner.now_epoch_ms() - 540_000),

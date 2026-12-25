@@ -1881,6 +1881,10 @@ impl Runner for MockRunner {
             .unwrap_or_else(|| Err(format!("no scripted {prop} for {serial} on port {port}")))
     }
     fn execute(&mut self, spec: &CmdSpec, _interruptible: bool) -> CmdOutput {
+        // Scripts answer one start-time read per identity, as 2.6.0 and older record it.
+        if spec.label == crate::runrecord::UTC_START {
+            return CmdOutput::failed(1, "start time in UTC not scripted");
+        }
         // Unscripted diagnostics stay unavailable in fixtures for unrelated run behavior.
         if matches!(
             spec.label.as_str(),
@@ -1889,6 +1893,7 @@ impl Runner for MockRunner {
                 | "driver-preflight"
                 | "driver-attach-check"
                 | "adb-tcp-tables"
+                | crate::runrecord::START_RECHECK
                 | crate::host_capacity::BUILD_PROBE
         ) && !self
             .script

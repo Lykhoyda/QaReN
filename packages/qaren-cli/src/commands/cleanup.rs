@@ -284,10 +284,58 @@ pub fn cleanup_with_orphan_locks_policy(
     // This entry belongs to command-line cleanup; cleanup invoked by a run stays unchanged.
     let os = runner.host_os();
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+    name_unclear_processes(&mut cleanup_runner, &mut receipt, runs_root, lock_root, run_id);
     let helpers = crate::device_helpers::stop_orphans(&mut cleanup_runner, os, true);
     super::attach_device_helpers(&mut receipt, &helpers);
     receipt.commands_executed = cleanup_runner.commands_executed();
     receipt
+}
+
+// A record of 2.6.0 or older cannot always tell its process from another program that got the same number. Such a
+// process keeps the run's locks, so the caller has to learn which one it is and what frees them.
+fn name_unclear_processes(
+    runner: &mut dyn Runner,
+    receipt: &mut Receipt,
+    runs_root: &Path,
+    lock_root: Option<&Path>,
+    run_id: &str,
+) {
+    if receipt.result == ReceiptResult::Cleaned {
+        return;
+    }
+    let recorded = match RunRecord::load(runs_root, run_id) {
+        Ok(record) => crate::runrecord::recorded_processes(&record),
+        Err(_) => lock_root
+            .map(|root| held_by(root, run_id))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, held)| held.identity)
+            .collect(),
+    };
+    let mut unclear: Vec<i32> = recorded
+        .iter()
+        .filter(|identity| crate::runrecord::start_is_unclear(runner, identity))
+        .map(|identity| identity.pid)
+        .collect();
+    unclear.sort_unstable();
+    unclear.dedup();
+    if unclear.is_empty() {
+        return;
+    }
+    let pids = unclear
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let advice = format!(
+        "QaReN 2.6.0 or older recorded this run without its time zone, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `qaren cleanup {run_id}` in the time zone the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
+    );
+    let with_advice = |next: &str| format!("{}. {advice}", next.trim_end_matches('.'));
+    receipt.next_action = with_advice(&receipt.next_action);
+    if let Some(failure) = &mut receipt.failure {
+        failure.next_action =
+            crate::redact::OutputText::from_output(&with_advice(failure.next_action.as_str()));
+    }
 }
 
 fn cleanup_with_orphan_locks_inner(
@@ -335,23 +383,31 @@ fn cleanup_with_orphan_locks_inner(
     receipt
 }
 
-fn release_orphan_locks(
-    runner: &mut dyn Runner,
+fn held_by(
     lock_root: &Path,
     run_id: &str,
-) -> Vec<(String, Outcome)> {
+) -> Vec<(std::path::PathBuf, crate::buildplan::LockHolder)> {
     let Ok(entries) = std::fs::read_dir(lock_root) else {
         return Vec::new();
     };
     // Probe in name order so the receipt and the probe sequence never depend on readdir order.
     let mut dirs: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
     dirs.sort();
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let held = crate::buildplan::read_holder(&dir).filter(|held| held.run_id == run_id)?;
+            Some((dir, held))
+        })
+        .collect()
+}
+
+fn release_orphan_locks(
+    runner: &mut dyn Runner,
+    lock_root: &Path,
+    run_id: &str,
+) -> Vec<(String, Outcome)> {
     let mut outcomes = Vec::new();
-    for dir in dirs {
-        let Some(held) = crate::buildplan::read_holder(&dir).filter(|held| held.run_id == run_id)
-        else {
-            continue;
-        };
+    for (dir, held) in held_by(lock_root, run_id) {
         let liveness = held
             .identity
             .as_ref()
@@ -3748,6 +3804,7 @@ mod integrity_tests {
             identity: Some(PidIdentity {
                 pid: 5000,
                 started_at: BIRTH.into(),
+                started_utc: None,
                 command: crate::redact::OutputText::from_output("node pnpm"),
             }),
             log: "/tmp/metro.log".into(),
@@ -4050,6 +4107,7 @@ mod integrity_tests {
         let identity = PidIdentity {
             pid: 9000,
             started_at: BIRTH.into(),
+            started_utc: None,
             command: crate::redact::OutputText::from_output("xcodebuild"),
         };
         runner.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
@@ -4065,6 +4123,7 @@ mod integrity_tests {
         let identity = crate::runrecord::PidIdentity {
             pid: 9000,
             started_at: "Wed Aug 12 16:02:00 2026".into(),
+            started_utc: None,
             command: crate::redact::OutputText::from_output(""),
         };
         let present = CmdOutput::success("1 1 S\n9000 9000 S\n9001 9000 S\n");
@@ -4141,6 +4200,7 @@ mod integrity_tests {
                     let identity = PidIdentity {
                         pid: 5000,
                         started_at: BIRTH.into(),
+                        started_utc: None,
                         command: crate::redact::OutputText::from_output("node"),
                     };
                     let mut runner = MockRunner::new();

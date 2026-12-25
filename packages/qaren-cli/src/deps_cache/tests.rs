@@ -995,6 +995,7 @@ fn owner() -> PidIdentity {
     PidIdentity {
         pid: 999,
         started_at: "start".into(),
+        started_utc: None,
         command: crate::redact::OutputText::from_output("qaren"),
     }
 }

@@ -966,6 +966,7 @@ fn stop_sends_sigint_and_waits_for_exit() {
         birth: Some(PidIdentity {
             pid: 7100,
             started_at: LSTART.into(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("xcrun"),
         }),
         pulled_sha256: None,
@@ -1067,6 +1068,7 @@ fn pr_run_record() -> (common::TempRepo, RunRecord, PathBuf) {
         birth: Some(PidIdentity {
             pid: 7100,
             started_at: LSTART.into(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("xcrun"),
         }),
         pulled_sha256: None,
