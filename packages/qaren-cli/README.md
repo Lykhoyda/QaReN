@@ -4729,7 +4729,9 @@ that arrives in that moment is noted too; the step screenshot of a named line is
 from the pass itself. When the reading of every view finds a secure field, or an
 element with a value, the rules of [video publication](#video-publication) apply to the
 video and later step screenshots as after any other reading, and the Wait still passes.
-The check has these limits:
+A value it finds in an ordinary field is not remembered: when a later screen shows that
+value as text, the report can hold it unmasked. When the reading fails, nothing is
+withheld for it. The check has these limits:
 
 - A covered Wait passes. The note is the only signal.
 - Three kinds of cover get no note: a plain view over the whole window, or with
@@ -4756,7 +4758,7 @@ The check has these limits:
 - Nothing tells whether a view is see-through, so an element seen through one gets a note,
   such as one beside the large title of a header bar.
 - The reading of every view does not look for a private value shown as plain text.
-  The next step's reading does.
+  The next step's reading does, so after a Wait on the last line none does.
 - The check looks up to one second after the pass, and then for one reading of every
   view, which takes longer on a busy computer. A view that arrives in that time gives
   a note; an element that leaves gives `unchecked`.
@@ -5151,6 +5153,8 @@ completes and the Wait or check passes or fails. This applies under every video 
 These cases and any refusal before admission report
 `videoPublication: unknown` with no `nonStrictPublication`,
 which withholds video in either mode.
+The reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence) is
+not one of these reads: when it fails, no screenshot or video is withheld for it.
 When a privacy cause is recorded, the receipt includes one
 `media_withheld=<code>[/<kind|source>]@line <N>` note,
 preferring the video cause in non-strict mode (also when the config has no video key) and the screenshot cause otherwise.
