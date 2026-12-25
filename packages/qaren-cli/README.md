@@ -3067,11 +3067,14 @@ accessibility, or in a window that blocks screenshots.
 Once a run [withholds screenshots](#why-were-my-screenshots-withheld), a check that
 continues a private one included, the runner takes no such picture, not even in
 memory. Some covers then go unnoticed: a Tap or Fill may land on a control that a
-sheet hides, and the step may pass. Under strict rules an Android Fill makes the run
-withhold screenshots before its text goes out, so that Fill can miss a cover too.
-The accessibility checks above still run, and without a picture they refuse a
-sheet's own button over a raised control such as a tab bar. In such a plan, close
-the sheet before the next Tap.
+sheet hides, and the step may pass. In an
+[installed release build](#test-an-installed-release-build), one screen with a text
+field that shows any text, even only its hint, is enough to start the withholding,
+which lasts until the run ends, so a run that types nothing can miss a cover too.
+Under strict rules an Android Fill makes the run withhold screenshots before its
+text goes out, so that Fill can miss a cover too. The accessibility checks above
+still run, and without a picture they refuse a sheet's own button over a raised
+control such as a tab bar. In such a plan, close the sheet before the next Tap.
 
 The core marks each Tap and Fill that may take the picture with `coverScreenshot`,
 and the runner takes none without that mark. Core requires
