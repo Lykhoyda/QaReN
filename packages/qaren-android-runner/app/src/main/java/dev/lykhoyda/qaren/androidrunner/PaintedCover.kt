@@ -6,17 +6,19 @@ package dev.lykhoyda.qaren.androidrunner
 
 import dev.lykhoyda.qaren.androidrunner.QaHierarchy.Bounds
 import kotlin.math.abs
+import kotlin.math.ceil
 
 /**
- * Whether the screen shows a control that accessibility lists as visible, judged from pixels.
+ * Whether the screen shows a control or a word that accessibility lists as visible, judged from pixels.
  *
  * AccessibilityNodeInfo.drawingOrder cannot answer this. Android sorts siblings by elevation for it, while
  * React Native paints and hit-tests them in child order, so a sheet painted over an elevated tab bar is
  * reported below it. A plain view that takes the touch is not clickable either, and looks like a
  * see-through container in the tree.
  *
- * Every rule here errs toward "not hidden": a refusal needs the target's own text missing from a
- * screenshot that does show other text of the same window.
+ * Every rule here errs toward "not hidden". A refused tap needs the target's own text missing from a
+ * screenshot that does show other text of the same window. A word is called missing only where nothing else
+ * can explain its flat area.
  */
 object PaintedCover {
     enum class Content { NONE, IMAGE, INK }
@@ -28,7 +30,18 @@ object PaintedCover {
         val visible: Boolean,
         val content: Content,
         val whole: Boolean = true,
+        val password: Boolean = false,
     )
+
+    /** Why words are without an answer although the screen may show them: another look can tell. */
+    enum class Missed(val wire: String) {
+        PICTURE_FAILED("picture-failed"),
+        MOVED("moved"),
+        BAR_PLACE_UNKNOWN("bar-place-unknown"),
+    }
+
+    /** By node index, true for a word the screen shows and false for one it does not. A word in doubt has no entry. */
+    data class Words(val painted: Map<Int, Boolean> = emptyMap(), val missed: Missed? = null)
 
     class Pixels(val width: Int, val height: Int, private val argb: IntArray) {
         init {
@@ -40,6 +53,10 @@ object PaintedCover {
             val b = argb[otherY * width + otherX]
             return CHANNEL_SHIFTS.any { abs((a shr it and 0xFF) - (b shr it and 0xFF)) > EDGE }
         }
+
+        internal fun black(area: Bounds): Boolean = (area.top until area.bottom).all { y ->
+            (area.left until area.right).all { x -> argb[y * width + x] == BLACK }
+        }
     }
 
     // Antialiasing spreads a glyph's edge over about two pixels; a gradient or shadow stays under the step.
@@ -50,6 +67,13 @@ object PaintedCover {
     // A one-dp border on a dense screen, with its antialiasing.
     private const val OUTLINE = 4
     private val CHANNEL_SHIFTS = intArrayOf(16, 8, 0)
+    private const val BLACK = 0xFF000000.toInt()
+
+    // Android lists no window for the navigation handle, nor for a tablet's launcher bar that is put away. Both are
+    // painted over the app inside the last 32 dp. The strip that can never prove a word missing is the wider one no
+    // Scroll until drag enters, so the core and the runner cut at the same line.
+    private const val HANDLE_DP = 32
+    private const val EDGE_DP = 48
 
     fun contentOf(className: String?, text: String?): Content = when {
         !text.isNullOrBlank() -> Content.INK
@@ -109,6 +133,73 @@ object PaintedCover {
         // A buried background holds the target too, but only the view on top shows its own border.
         return holders.filter { bordered(nodes[it].rect, pixels) }.minByOrNull { nodes[it].rect.area }
             ?: borderless(nodes, holders, lineage)
+    }
+
+    /**
+     * Which of the words the tree reports the screen shows. Android lists a childless full-screen view before a
+     * full-screen list, over it or under it, so only the list's own words tell a cover from an empty container.
+     *
+     * [inFront] gives the frames of the listed windows in front of a node's own window: what they paint is not that
+     * window's. [statusBar] gives the height of the shown status bar, 0 for none and null when it cannot be read. It is
+     * not taken from the window list, because Android leaves the bar out while System UI stands still and shows its
+     * clock all the same. It is asked before and after [capture], and [frameAfter] reads a word's frame again, since
+     * the bar or the list may move meanwhile. [capture] never runs without [allowed] or with a password field in the
+     * tree.
+     */
+    fun wordsShown(
+        nodes: List<Node>,
+        display: Bounds,
+        density: Float,
+        allowed: Boolean,
+        inFront: (Int) -> List<Bounds>,
+        statusBar: () -> Int?,
+        frameAfter: (Int) -> Bounds?,
+        capture: () -> Pixels?,
+    ): Words {
+        if (!allowed || nodes.any { it.password }) return Words()
+        val words = nodes.indices.filter { index ->
+            nodes[index].visible && nodes[index].judgeable && inFront(index).none { it.intersects(nodes[index].rect) } &&
+                !crossed(nodes, index)
+        }
+        if (words.isEmpty()) return Words()
+        val before = statusBar() ?: return Words(missed = Missed.BAR_PLACE_UNKNOWN)
+        // A picture of another size shows the screen in another rotation than the frames.
+        val pixels = capture()?.takeIf { it.width == display.right && it.height == display.bottom }
+            ?: return Words(missed = Missed.PICTURE_FAILED)
+        val after = statusBar() ?: return Words(missed = Missed.BAR_PLACE_UNKNOWN)
+        val bar = display.copy(bottom = display.top + maxOf(before, after))
+        val handle = display.bottom - ceil(HANDLE_DP * density).toInt()
+        val edge = display.bottom - ceil(EDGE_DP * density).toInt()
+
+        val paints = words.filter { !nodes[it].rect.intersects(bar) }.associateWith { index ->
+            val rect = nodes[index].rect
+            val area = rect.copy(bottom = minOf(rect.bottom, handle))
+            if (area.height < MIN_SIDE || !display.holds(area)) Paint.UNJUDGED else paint(area, emptyList(), pixels)
+        }
+        val shown = paints.filterValues { it == Paint.EDGES }.keys
+        // A secure window captures as pure black, so there another word of that window has to show.
+        val readable = shown.map { window(nodes, it) }.toSet()
+        val missing = paints.filterValues { it == Paint.FLAT }.keys.filter { index ->
+            val rect = nodes[index].rect
+            rect.bottom <= edge && (window(nodes, index) in readable || !pixels.black(rect))
+        }
+        val (still, moved) = missing.partition { frameAfter(it) == nodes[it].rect }
+        return Words(shown.associateWith { true } + still.associateWith { false }, Missed.MOVED.takeIf { moved.isNotEmpty() })
+    }
+
+    private fun lineage(nodes: List<Node>, index: Int) = generateSequence(index) { nodes[it].parent }
+    private fun window(nodes: List<Node>, index: Int) = lineage(nodes, index).last()
+
+    // A view beside the word's own branch cuts it or has content. What the picture has there may be that view's, and
+    // a word such a view hides must not be charged to a larger one behind both.
+    private fun crossed(nodes: List<Node>, word: Int): Boolean {
+        val rect = nodes[word].rect
+        val own = lineage(nodes, word).toSet()
+        return nodes.indices.any { index ->
+            val node = nodes[index]
+            node.visible && node.rect.intersects(rect) && (node.content != Content.NONE || !node.rect.holds(rect)) &&
+                index !in own && lineage(nodes, index).let { word !in it && it.last() == own.last() }
+        }
     }
 
     // A view that blends into what surrounds it: part of the screen first, since a see-through wrapper is

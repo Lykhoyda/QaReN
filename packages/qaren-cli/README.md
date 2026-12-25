@@ -2473,7 +2473,9 @@ What the rule changes besides the text:
 - With `hide-all`, a Tap has no before-and-after picture comparison, and a
   drawing passes only as `UNVERIFIED_DRAW`, which the next step must prove. On
   Android a Tap or Fill can also miss
-  [a sheet that hides its control](#android-covers-without-a-screenshot).
+  [a sheet that hides its control](#android-covers-without-a-screenshot), and Scroll
+  until, a quoted Wait or a quoted check
+  [a view over a list](#views-over-an-android-list).
 - A message from QaReN's device runner that could quote the screen is replaced
   by a fixed sentence. Failure codes and QaReN's own explanations stay.
 - An installed-app run saves no plan blocks under any value, because it reads no
@@ -3985,7 +3987,9 @@ which lasts until the run ends, so a run that types nothing can miss a cover too
 Under strict rules an Android Fill makes the run withhold screenshots before its
 text goes out, so that Fill can miss a cover too. The accessibility checks above
 still run, and without a picture they refuse a sheet's own button over a raised
-control such as a tab bar. In such a plan, close the sheet before the next Tap.
+control such as a tab bar. In such a plan, close the sheet before the next Tap. The
+same holds for [a view over a list](#views-over-an-android-list), which Scroll until,
+a quoted Wait and a quoted check can then miss.
 
 The core marks each Tap and Fill that may take the picture with `coverScreenshot`,
 and the runner takes none without that mark. Core requires
@@ -5752,7 +5756,15 @@ among the children of one parent, with no screen text. The application, window a
 keyboard nodes that the runner adds carry none. The required `DRAWING_ORDER_V1`
 capability makes an older runner stale in the same way. Like `scrollable`, the number
 stays out of presence evidence, screen comparisons, run evidence and receipts. Only
-scroll-until uses it, as the [clearance contract](#occluded-taps-and-focus) describes.
+scroll-until and the rule for [views over an Android list](#views-over-an-android-list)
+use it, as the [clearance contract](#occluded-taps-and-focus) describes.
+
+A QA snapshot that asks for `textPaint` also carries `textPainted` on the app's text
+nodes: whether the screen shows the node's own text, judged from one picture that never
+leaves the runner's memory. A text without a clear answer carries nothing, and
+`paintMissed` names why another read may do better. Only the rule for
+[views over an Android list](#views-over-an-android-list) asks for it. The required
+`QA_TEXT_PAINT_V1` capability makes an older runner stale in the same way.
 
 An Android QA snapshot node carries `textHandle` only when its full resource id
 is `android:id/insertion_handle`, `android:id/selection_start_handle` or
@@ -6161,7 +6173,9 @@ title before the step that opens the keyboard, or close the keyboard first with 
 control in the app.
 
 On iOS, a check can pass for words hidden behind the status bar clock.
-Literal checks do not treat other overlays as occlusion evidence. Quoted waits additionally
+Literal checks do not treat other overlays as occlusion evidence, except
+[a view that a picture shows to hide the text](#views-over-an-android-list) of an
+Android list. Quoted waits additionally
 reject text when every matching literal contributor has its centre covered by
 the detected overlay clearance band, unless the scoped iOS live probe above
 proves that carrier has a hit point; matching unresolved text keeps the verdict
@@ -6480,29 +6494,103 @@ that holds one bare `View` and nothing else, both of the layer's size, with no t
 identifier and no click handler. When a view that counts covers a nested list,
 scroll-until does not drag the list around both instead.
 
-Six limits remain on Android:
+Five limits remain there:
 
-- A list, or a view around it, raised with `elevation` under a cover that has less
-  `elevation` or none: Android's number says that the list is drawn last, while React
-  Native paints the two in the order the app wrote them. When Android lists such a cover
-  before the list and Expo's layer is ignored, QaReN misses the cover, can drag over it
-  and can find a target under it. The other way round, a full-size background written
-  before the list and raised with more `elevation` counts as a cover, so scroll-until
-  refuses there although nothing covers the list.
+- A full-size background written before the list and raised with more `elevation` than
+  the list counts as a cover, so scroll-until refuses although nothing covers the list.
 - A see-through full-screen view drawn over the list that lets every touch through,
   such as an empty container for toasts, counts as a cover, because the snapshot does not
   say that touches pass. Scroll until refuses there.
 - React Native's old renderer, which Expo SDK 54 can still use: a `zIndex` that
-  reorders three or more siblings can make the number wrong, for a cover or for a
-  background. The new renderer reorders the views themselves, so its number is right.
+  reorders three or more siblings can make the number wrong, so a background can count as
+  a cover. The new renderer reorders the views themselves, so its number is right.
 - A view that Android reports as not visible, such as one at `opacity: 0`, never counts.
-- Where Expo's layer is not ignored, a cover listed before the list is not counted.
-  That is so when Android lists the layer before the app, and in every app without the
-  layer: an installed release build, or an app without Expo's dev menu.
 - On a screen without a React surface beside Expo's layer, such as in a debug build
   without its dev menu or on a native screen, an app's full-screen overlay of exactly
   the layer's shape, beside a frame in the container that is the activity's content,
   looks the same as the layer, and QaReN ignores it.
+
+<a id="views-over-an-android-list"></a>
+
+**Views over an Android list.** Neither a view's place in the snapshot nor `drawingOrder`
+always tells whether the view lies over a list or under it. Android lists a full-screen
+view without children before a full-screen list either way, and gives a list raised with
+`elevation` a number after a cover that React Native paints over it. So Scroll until, a
+quoted Wait and a quoted check let the list's own words decide. When a view outside the
+list holds two or more of its words, the step's next read also takes one picture, which
+stays in the runner's memory, and tells for each word whether the screen shows it. The
+view covers the list when the picture shows none of the words it holds and at least two
+are missing. Words that a smaller view hides, or a sticky header of the list itself, are
+not charged to the page behind them. This works the same with and without Expo's layer,
+so also in an [installed release build](#test-an-installed-release-build). A screen
+without such a view costs no picture.
+
+- Scroll until sends no drag onto such a cover. While the cover leaves no room, the step
+  reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the cover
+  is gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL` and
+  `a view over the list hides its words`.
+- A quoted Wait or check for a row under such a cover reads again until its own time is
+  over, then fails with `is under a view that hides it`. A row whose own word shows is
+  never hidden.
+- Both messages name the view by its testID or frame. A step fails on a cover only when
+  two pictures at least 0.5 seconds apart agree. The second can end up to 3 seconds
+  after the step's own time.
+- `"Row 4" is not on screen` still fails for a row under a cover, because the row is
+  there. Taps, a plain Scroll and a described Wait or check do not use this rule.
+
+`logs/core.log` gets at most one line of each kind per step, without any screen text.
+`cover-hidden {"line":6,"reads":3,"ms":2100}` says how many reads found a view in the
+way, and for how long. `cover-unjudged {"line":6,"reason":"runtime-input"}` says that no
+picture gave an answer. The snapshot alone then decides, as before. It misses a cover
+listed before the list in every app without Expo's layer, and beside that layer one that
+is raised less than the list:
+
+| Reason | Meaning |
+| --- | --- |
+| `runtime-input` | The run holds [runtime inputs](#runtime-inputs) under strict media rules, as every installed-app run that logs in does. QaReN then takes no picture, not even in memory. |
+| `screenshots-withheld` | A secure field, an input value or a setting [withholds screenshots](#why-were-my-screenshots-withheld). |
+| `incomplete-read` | A screen read was not complete. |
+| `no-word` | The picture shows no whole word that could settle it. |
+| `time` | Two pictures, or the second look at a cover, did not finish in time. |
+| `picture-failed` | Android gave no usable picture. |
+| `moved` | The words moved while the picture was taken. |
+| `bar-place-unknown` | Android did not say where its status bar lies. |
+
+A cover the picture cannot settle is judged from the snapshot too. That is so for:
+
+- a cover made of cards whose edges cross every word of the list, or a half-width drawer
+  over long rows, because only a word that lies wholly under a view counts;
+- a cover with a header of its own that lies over no whole word of the list. Its body
+  counts, but Scroll until takes the header for free room, may drag on it up to six
+  times, and then fails;
+- a cover over fewer than two whole words, such as a banner over one row, and a list with
+  fewer than two, such as one long paragraph, a row of chips or a list of icons;
+- a photo, video, map or pattern over the list, and an all-black view over the whole
+  window, which looks like a window that blocks pictures;
+- a list whose every card has a see-through layer of its own over its text.
+
+Other limits:
+
+- A see-through view that takes the touch does not count, because the words show. In an
+  app without Expo's layer, Scroll until then makes up to six drags and fails. A dim
+  layer of up to about 94 percent still shows the words.
+- Text that differs from its background by 12 or less in every colour channel reads as
+  missing. If every word of a list is that pale under a full-screen view, the step fails.
+- Android's navigation handle has no window in the snapshot. So a word in the last 48 dp
+  of the display is never reported as missing, and a cover that hides only such words is
+  missed. A row there still fails when other words show that the view over it is a cover.
+- A word in the status bar's place, under a button bar, or with too little above the last
+  32 dp has no answer. When it is the only word of the list a person can read and two or
+  more others are missing, the view counts as a cover and the step fails.
+- On Android 10 and earlier, the status bar's place comes from a system size that does
+  not tell whether the app hides the bar, so words there never have an answer. This is
+  known from Android's source and not measured.
+- Something else that Android paints over the app without a window in the snapshot, such
+  as a toast, can make a covered word look shown, and the cover is then missed.
+- While the process of the open keyboard or of a button bar stands still, Android lists no
+  window for it. A key or button over a covered word can then make that word look shown. A
+  flat key over a word makes it count as missing. If no other word of the list shows, a
+  view that covers nothing then counts, and a row above the keyboard can fail.
 
 Quoted scroll-until uses the current ordinary capture for target visibility and
 geometry, with the [iOS inferred-overlay probe](#covered-target-recovery) governing

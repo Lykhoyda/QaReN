@@ -71,6 +71,8 @@ export const REQUIRED_ANDROID_FEATURES = [
   'IDENTIFIER_IS_LABEL_V1',
   // A runner without it loses the field after a refusal, so a refused Fill cannot name its cause.
   'FILL_CAUSE_V1',
+  // A runner without it takes no picture of a list's words, so a cover listed before the list is dragged and passed.
+  'QA_TEXT_PAINT_V1',
 ] as const;
 
 export const REQUIRED_ANDROID_COMMANDS = [

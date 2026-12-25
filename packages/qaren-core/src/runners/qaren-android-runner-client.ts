@@ -15,6 +15,7 @@ import {
   unavailableProvenance,
   type ProvenanceReporter,
 } from '../qa/label-provenance.js';
+import { isPaintMissed } from '../qa/screen.js';
 import { runnerMessage, runnerStartOutput } from './runner-text.js';
 /*
  * Copyright (c) 2026 Anton Lykhoyda
@@ -247,6 +248,8 @@ export interface RunAndroidArgs {
   platformPresence?: boolean;
   labelProvenance?: number[];
   presenceBudgetMs?: number;
+  /** A QA snapshot that also tells which words the screen shows, from one picture that never leaves the runner. */
+  textPaint?: boolean;
   outPath?: string;
   /** GH #581: exact input identity + declared focus point for type/verifyInput. */
   snapshotGeneration?: number;
@@ -292,6 +295,7 @@ interface RunnerSnapshotNode {
   textHandle?: boolean;
   identifierIsLabel?: boolean;
   drawingOrder?: number;
+  textPainted?: boolean;
   secure?: boolean;
   focused?: boolean;
 }
@@ -3160,6 +3164,7 @@ function mapRunnerNodesToFlat(nodes: RunnerSnapshotNode[], qa = false): FlatNode
     if (qa && n.textHandle === true) flat.textHandle = true;
     if (qa && n.identifierIsLabel === true) flat.identifierIsLabel = true;
     if (qa && isNonNegativeSafeInteger(n.drawingOrder)) flat.drawingOrder = n.drawingOrder;
+    if (qa && typeof n.textPainted === 'boolean') flat.textPainted = n.textPainted;
     if (n.label !== undefined) flat.label = n.label;
     if (n.identifier !== undefined) flat.identifier = n.identifier;
     if (n.packageName !== undefined) flat.packageName = n.packageName;
@@ -3334,6 +3339,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   if (qaReadOnly) {
     body.qaReadOnly = true;
     if (args.includeToast === true) body.includeToast = true;
+    if (args.command === 'snapshot' && args.textPaint) body.textPaint = true;
   }
   if (edgeScoped && edgeCapable) body.qaFrontEdge = true;
   if (presenceRequested) {
@@ -3569,6 +3575,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       presenceCapture?: unknown;
       pointScale?: unknown;
       statusBarBottom?: unknown;
+      paintMissed?: unknown;
       requiresFreshGeneration?: unknown;
       toast?: unknown;
     };
@@ -3620,6 +3627,9 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
             ? { pointScale: data.pointScale }
             : {}),
           ...statusBar,
+          ...(qaReadOnly && isPaintMissed(data.paintMissed)
+            ? { paintMissed: data.paintMissed }
+            : {}),
           ...(typeof data.truncated === 'boolean' ? { truncated: data.truncated } : {}),
           ...(Number.isSafeInteger(dropped) ? { normalizationDroppedNodes: dropped } : {}),
           ...freshness,

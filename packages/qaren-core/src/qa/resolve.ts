@@ -98,7 +98,16 @@ import {
   literalTextProjection,
   type LiteralVerdict,
 } from './evidence.js';
-import { clip } from './native-presence.js';
+import { clip, holds, HOLDS_SLACK, sameRect } from './native-presence.js';
+import {
+  coversByPicture,
+  hiddenBy,
+  nearestList,
+  viewHolds,
+  viewsInDoubt,
+  withoutPaint,
+} from './painted-cover.js';
+import { literalCarriers } from './rendered-text.js';
 
 export { ACT, CHECK } from './questions.js';
 export const MAX_CANDIDATES = 30;
@@ -1354,6 +1363,7 @@ function presenceCovered(
 ): boolean {
   return (
     behindAppAlert(element, screen) ||
+    hiddenBy(element, screen, shown) !== undefined ||
     (centreCovered(element, screen, undefined, shown) &&
       !(hits?.get(element, screen) === 'hittable' && overlayProbeCoverage(element, screen)) &&
       !(shown === undefined && seenInKeyboardMargin(element, screen)))
@@ -1962,9 +1972,6 @@ export function keyboardClearance(element: Element, screen: Screen): number | un
   return distance > 0 && (centre < band.y || centre >= band.y + band.height) ? distance : undefined;
 }
 
-export const sameRect = (a: NativeNode['rect'], b: NativeNode['rect']): boolean =>
-  !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-
 // shortcut: 48 clears the ~17 pt measured on iOS between the keyboard's visible top and its reported frame, so a drag never starts on the keyboard; read the keyboard window frame from the runner if a cut band still misses.
 export const KEYBOARD_EDGE_INSET = 48;
 
@@ -2118,10 +2125,12 @@ function frontOverlayFrames(
   // Where Expo's empty layer is ignored, nothing else stops a drag over a view this read passes over elsewhere: one
   // listed before the list, a disabled one, or a text over the whole list. Such a view counts here.
   const layerIgnored = !touch && underEmptyDevMenuLayer(container, screen);
+  const pictured = touch ? [] : coversByPicture(container, screen);
   for (const [i, other] of screen.elements.entries()) {
     if (
       i === behind ||
-      ((i < behind || other.kind === 'text' || !other.hittable) &&
+      (!pictured.includes(other) &&
+        (i < behind || other.kind === 'text' || !other.hittable) &&
         (!layerIgnored || drawnBelow(other, container))) ||
       leaveOut?.has(other) ||
       isWindow(other) ||
@@ -2336,18 +2345,18 @@ export function scrollUntilContainer(target: Target, screen: Screen): Element | 
   return holding && !coveredWithin(last, holding, screen) ? holding : last;
 }
 
-// Whether a view beside a nested list, in the list that holds both, lies over it under Expo's empty layer. The holding
-// list's own drag would land on that view.
+// Whether a view beside a nested list, in the list that holds both, lies over it: any view in front of it under Expo's
+// empty layer, and one a picture shows there on every read. The holding list's own drag would land on that view.
 function coveredWithin(nested: Element, holding: Element, screen: Screen): boolean {
   const band = listClip(nested, screen);
-  return (
-    !!band &&
-    underEmptyDevMenuLayer(nested, screen) &&
-    frontOverlayFrames(nested, band, screen).some(({ element, rect }) => {
-      const over = clip(rect, band);
-      return over.width > 0 && over.height > 0 && ancestorsOf(element).includes(holding);
-    })
-  );
+  if (!band) return false;
+  const over = underEmptyDevMenuLayer(nested, screen)
+    ? frontOverlayFrames(nested, band, screen).map(({ element }) => element)
+    : coversByPicture(nested, screen);
+  return over.some((element) => {
+    const shared = clip(elementFrame(element)!, band);
+    return shared.width > 0 && shared.height > 0 && ancestorsOf(element).includes(holding);
+  });
 }
 
 function underEmptyDevMenuLayer(container: Element, screen: Screen): boolean {
@@ -2356,7 +2365,10 @@ function underEmptyDevMenuLayer(container: Element, screen: Screen): boolean {
 
 // Whether a list's visible part, cut by the views in front of it, can take a scroll-until drag.
 function hostsUntilDrag(container: Element, screen: Screen): boolean {
-  const band = containerBand(container, screen).band;
+  return takesUntilDrag(containerBand(container, screen).band, screen);
+}
+
+function takesUntilDrag(band: NativeNode['rect'], screen: Screen): boolean {
   const root =
     applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
   if (!band || !root) return false;
@@ -2876,15 +2888,6 @@ export function scrollUntilBand(
   return receipt.band;
 }
 
-// Number noise allowed when one frame must hold another whole.
-const HOLDS_SLACK = 0.01;
-const holds = (outer: NativeNode['rect'], inner: Rect): boolean =>
-  !!outer &&
-  outer.x <= inner.x + HOLDS_SLACK &&
-  outer.y <= inner.y + HOLDS_SLACK &&
-  outer.x + outer.width >= inner.x + inner.width - HOLDS_SLACK &&
-  outer.y + outer.height >= inner.y + inner.height - HOLDS_SLACK;
-
 // Plain layers on a list's band, by native facts only: views outside the list's lineage, not windows,
 // of native type Other or Toolbar, holding the whole band, under which every view anywhere is again
 // such a view. iOS 27.2 lists an empty full-screen Toolbar over each screen of a native stack.
@@ -3117,13 +3120,7 @@ function textIdentities(quoted: string, screen: Screen): number {
 
 // The single elements whose own text is the quoted text.
 function equalTextCarriers(quoted: string, screen: Screen): Element[] {
-  const carriers = literalTextProjection(screen).elements.filter(
-    (e) =>
-      contributesLiteralText(e) &&
-      (e.kind === 'input' && e.value !== undefined
-        ? `${e.label ?? e.placeholder ?? e.testID ?? 'input'}: ${e.value}`
-        : e.label) === quoted,
-  );
+  const carriers = literalCarriers(screen, quoted, 'equals');
   return [...new Set(carriers.flatMap((carrier) => wordsOnBar(carrier, screen)))];
 }
 
@@ -3723,9 +3720,141 @@ export function judgeCheck(
   // One read cannot pass an absence check: its pass needs the walker's settled reads of the intended screen.
   if (check.absent)
     return absenceEvidence(screen, check.text).verdict === 'present' ? 'fail' : 'unsure';
-  return check.literal
-    ? literalEvidence(screen, check.text, 'contains').verdict
-    : checkVerdict(checkQuestion(check), answer);
+  if (!check.literal) return checkVerdict(checkQuestion(check), answer);
+  const { verdict } = literalEvidence(screen, check.text, 'contains');
+  if (verdict !== 'pass' || !checkHiddenBy(check.text, screen)) return verdict;
+  return screen.unresolvedText?.some((line) => line.includes(check.text)) ? 'unsure' : 'fail';
+}
+
+// A text under a view is still on the screen, so an absence check never asks this.
+function checkHiddenBy(text: string, screen: Screen): Element | undefined {
+  const carriers = literalCarriers(screen, text);
+  const covers = carriers.map((e) => hiddenBy(e, screen));
+  return covers.every(Boolean) ? covers[0] : undefined;
+}
+
+// What Android's picture of the list's words adds to a quoted Wait, a literal check or a Scroll until.
+export interface PictureRule {
+  // Each view only a picture can judge whose answer the line needs, with its list.
+  doubts(screen: Screen): (readonly [list: Element, view: Element])[];
+  // The view a picture shows in the line's way; undefined when the line's answer is the same without the picture.
+  hidden(screen: Screen): Element | undefined;
+  // Scroll until: such a view that leaves no room for a drag on its list.
+  blocks?(screen: Screen): Element | undefined;
+}
+
+// The part idInView reads of an element longer than its visible area; undefined for any other element.
+const partInView = (element: Element): Rect | undefined =>
+  element.offscreen ? oversizedView(element)?.shown : undefined;
+
+const doubtsOver = (carriers: readonly Element[], screen: Screen): [Element, Element][] =>
+  carriers.flatMap((carrier) => {
+    const list = nearestList(carrier);
+    return list
+      ? viewsInDoubt(list, screen)
+          .filter((view) => viewHolds(view, carrier, partInView(carrier)))
+          .map((view): [Element, Element] => [list, view])
+      : [];
+  });
+
+// The one place that says when a picture can change a line's answer: today's rule passes it and the picture does not.
+function presenceRule(
+  passes: (screen: Screen) => boolean,
+  carriersOn: (screen: Screen) => Element[],
+): PictureRule {
+  return {
+    doubts: (screen) =>
+      passes(withoutPaint(screen)) ? doubtsOver(carriersOn(screen), screen) : [],
+    hidden: (screen) =>
+      passes(screen) || !passes(withoutPaint(screen))
+        ? undefined
+        : carriersOn(screen)
+            .map((carrier) => hiddenBy(carrier, screen, partInView(carrier)))
+            .find(Boolean),
+  };
+}
+
+export const checkPictureRule = (check: Check): PictureRule =>
+  presenceRule(
+    (screen) => judgeCheck(check, screen) === 'pass',
+    (screen) => literalCarriers(screen, check.text),
+  );
+
+// A target that is refused, such as one several views carry, is no pass, and no picture changes that.
+function settles(passes: () => boolean): boolean {
+  try {
+    return passes();
+  } catch (error) {
+    if (error instanceof ResolutionError) return false;
+    throw error;
+  }
+}
+
+export function waitPictureRule(target: Target): PictureRule {
+  const quoted = target.quoted!;
+  return presenceRule(
+    (screen) =>
+      settles(
+        () => targetEvidence(target, screen) === 'pass' || hiddenInputPresence(target, screen),
+      ),
+    (screen) => [
+      ...(target.exact === 'text'
+        ? []
+        : idIdentities(quoted, screen).map(({ element }) => element)),
+      ...(target.exact === 'id' ? [] : literalCarriers(screen, quoted, 'equals')),
+    ],
+  );
+}
+
+export function scrollPictureRule(target: Target, sideways: boolean): PictureRule {
+  const listOn = (screen: Screen): Element | undefined => {
+    if (!sideways) return scrollUntilContainer(target, screen);
+    const owner = horizontalScrollOwner(target, screen);
+    return typeof owner === 'string' ? undefined : owner;
+  };
+  const takesDrag = (list: Element, screen: Screen): boolean => {
+    if (!sideways) return takesUntilDrag(scrollUntilBand(target, screen), screen);
+    const { status } = horizontalScrollBand(list, screen);
+    return status === 'clear' || status === 'overlay-cut';
+  };
+  const reached = (screen: Screen) => settles(() => scrollUntilEvidence(target, screen) === 'pass');
+  const blocks = (screen: Screen) => {
+    const bare = withoutPaint(screen);
+    const list = listOn(bare);
+    return list && !takesDrag(list, screen) && takesDrag(list, bare)
+      ? coversByPicture(list, screen)[0]
+      : undefined;
+  };
+  return {
+    blocks,
+    doubts: (screen) => {
+      const bare = withoutPaint(screen);
+      const matches = exactIdentities(screen, target, 'scroll');
+      const lists = [listOn(bare), ...matches.map(({ element }) => nearestList(element))];
+      return [...new Set(lists)].flatMap((list) => {
+        const frame = list && elementFrame(list);
+        if (!list || !frame) return [];
+        const counted = frontOverlayFrames(list, frame, bare).map(({ element }) => element);
+        return viewsInDoubt(list, screen)
+          .filter((view) => !counted.includes(view))
+          .map((view): [Element, Element] => [list, view]);
+      });
+    },
+    hidden: (screen) => {
+      const over = blocks(screen);
+      if (over || !reached(withoutPaint(screen)) || reached(screen)) return over;
+      return exactIdentities(screen, target, 'wait')
+        .map(({ element }) => hiddenBy(element, screen))
+        .find(Boolean);
+    },
+  };
+}
+
+// A view over a list in a failure's words, by testID or frame, never by label.
+export function coverWords(view: Element): string {
+  const id = shownIdentifier(view);
+  const { x, y, width, height } = elementFrame(view)!;
+  return id ? `testID ${id}` : `at ${[x, y, width, height].map(Math.round).join(',')}`;
 }
 
 export interface ScreenDecision {

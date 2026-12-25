@@ -204,11 +204,71 @@ class QaHierarchyInstrumentedTest {
         return pictures
     }
 
-    private fun launchPaintOrderFixture() {
+    // What the runner leaves out of its answers where Android lists no window for the bar.
+    @Test
+    fun theStatusBarsPlaceIsTheFrameOfItsListedWindow() =
+        assertEquals(qaSnapshot().getInt("statusBarBottom"), dispatcher.statusBarPlace())
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.R)
+    fun anAppThatHidesTheStatusBarHasNoPlaceForIt() {
+        launchPaintOrderFixture(QaHierarchyFixtureActivity.FULL_SCREEN)
+        awaitState("the status bar to leave the window list") { !qaSnapshot().has("statusBarBottom") }
+        assertEquals(0, dispatcher.statusBarPlace())
+    }
+
+    // "Under the sheet" shares its place with a picture, which could have painted what is there. Android's button style
+    // paints and lists a button's text in capitals.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aReadThatAsksTellsTheWordsUnderASheetFromThoseOnScreen() {
+        launchPaintOrderFixture()
+        assertEquals(
+            mapOf(
+                "Under the button" to false,
+                QaHierarchyFixtureActivity.COVERED_INPUT_TEXT to false,
+                "Spring campaign" to true,
+                "SEE THE OFFER" to true,
+                "UNDER THE LAYER" to true,
+            ),
+            painted(paintSnapshot()),
+        )
+    }
+
+    // A window marked secure is black in the picture: none of its words is there, and none of them is hidden.
+    @Test
+    fun theWordsOfASecureWindowHaveNoAnswer() {
+        launchPaintOrderFixture(QaHierarchyFixtureActivity.SECURE)
+        assertEquals(emptyMap<String, Boolean>(), painted(paintSnapshot()))
+    }
+
+    @Test
+    fun aReadThatDoesNotAskOrShowsAPasswordFieldTakesNoPicture() {
+        launchPaintOrderFixture()
+        assertEquals(0, countingPictures { assertEquals(emptyMap<String, Boolean>(), painted(qaSnapshot())) })
+        assertEquals(1, countingPictures { paintSnapshot() })
+        launchPaintOrderFixture(QaHierarchyFixtureActivity.PASSWORD)
+        val pictures = countingPictures {
+            val read = paintSnapshot()
+            assertTrue(node(read, QaHierarchyFixtureActivity.SHEET_INPUT_IDENTIFIER).getBoolean("secure"))
+            assertEquals(emptyMap<String, Boolean>(), painted(read))
+        }
+        assertEquals(0, pictures)
+    }
+
+    private fun paintSnapshot(): JSONObject =
+        dispatcher.dispatch(snapshotCommand(presence = false).put("textPaint", true)).getJSONObject("data")
+
+    private fun painted(snapshot: JSONObject): Map<String, Boolean> =
+        snapshotNodes(snapshot).filter { it.has("textPainted") }
+            .associate { it.getString("label") to it.getBoolean("textPainted") }
+
+    private fun launchPaintOrderFixture(option: String? = null) {
         val intent = Intent()
             .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra(QaHierarchyFixtureActivity.PAINT_ORDER, true)
+            .apply { option?.let { putExtra(it, true) } }
         instrumentation.targetContext.startActivity(intent)
         val shown = Until.hasObject(By.desc(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER))
         assertTrue(UiDevice.getInstance(instrumentation).wait(shown, 10_000))

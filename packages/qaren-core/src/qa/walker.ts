@@ -187,7 +187,9 @@ import {
   isScrollContainer,
   type ReactHostEvidence,
 } from './screen.js';
-import { clip } from './native-presence.js';
+import { clip, sameRect } from './native-presence.js';
+import { CoverLook, type UnjudgedReason } from './cover-look.js';
+import { dropPaint } from './painted-cover.js';
 import {
   type Resolution,
   type CentreCoverageDiagnostic,
@@ -197,8 +199,13 @@ import {
   quotedTapDiagnostic,
   HEADING_REQUEST,
   QUOTED_TAP_UNIQUE_ID,
+  checkPictureRule,
+  coverWords,
   decideScreen,
   questionIds,
+  scrollPictureRule,
+  waitPictureRule,
+  type PictureRule,
   elementSelector,
   centreCovered,
   tapOnDockedBar,
@@ -267,7 +274,6 @@ import {
   contend,
   prepareTarget,
   coverOwner,
-  sameRect,
   stillCovers,
   tapCoverOf,
   type TapCover,
@@ -588,6 +594,8 @@ export interface WalkerDeps {
     typography?: boolean;
     // An absence check's quoted words, compared with hidden views inside the app.
     absent?: string;
+    // Android: also tell which words the screen shows, from one picture that never leaves the runner.
+    textPaint?: true;
     timing?: TimingObserver;
     // A wait's remaining time: the capture rejects with CaptureDeadline once it is spent.
     budgetMs?: number;
@@ -1930,6 +1938,8 @@ async function walkBlockScoped(
   let lineRead: Observation | undefined;
   // The admitted read a terminal literal miss may explain. Cleared before each acquisition.
   let literalReportRead: Screen | undefined;
+  // The current item's reads of an Android list that a view may lie over.
+  let coverLook: CoverLook<Observation> | undefined;
   // A quoted iOS Tap whose text is hidden from accessibility may press its proven button once per
   // line: `element` authorizes presses until the runner executes one, then it is gone for good.
   // Without a test id (`id`) the button is unnamed: it is proven afresh on a presence read before each
@@ -2052,7 +2062,13 @@ async function walkBlockScoped(
     step?: Exclude<Item, { kind: 'check' }>,
     assertion = false,
     recovery = false,
-    purpose: 'resolve' | 'provenance' | 'modal' | 'every-view' | 'drawn-text' = 'resolve',
+    purpose:
+      | 'resolve'
+      | 'provenance'
+      | 'modal'
+      | 'every-view'
+      | 'drawn-text'
+      | 'text-paint' = 'resolve',
     until?: number,
     startPressGuardRead?: () => void,
     droppedReread = false,
@@ -2097,7 +2113,8 @@ async function walkBlockScoped(
     lineRead = undefined;
     try {
       try {
-        const deadline = step?.kind === 'wait' ? itemDeadline : undefined;
+        const deadline =
+          step?.kind === 'wait' && purpose !== 'text-paint' ? itemDeadline : undefined;
         let incomplete: NativeSnapshotIncomplete | undefined;
         let reads = 0;
         while (true) {
@@ -2120,6 +2137,7 @@ async function walkBlockScoped(
                 ...(purpose === 'modal' || purpose === 'drawn-text' ? { typography: true } : {}),
                 ...(purpose === 'every-view' ? { everyView: true } : {}),
                 ...(absent === undefined ? {} : { absent }),
+                ...(purpose === 'text-paint' ? { textPaint: true } : {}),
                 ...(timingObserver ? { timing: timingObserver } : {}),
                 ...(until === undefined ? {} : { budgetMs: Math.max(0, until - readStartedAt) }),
                 ...(droppedReread ? { droppedReread: true } : {}),
@@ -2165,6 +2183,8 @@ async function walkBlockScoped(
       const privacyStarted = deps.timing ? deps.now() : 0;
       privacy.observe(latest);
       recordMediaLatch(privacy, sequence, deps, line);
+      // The read itself can bring the secure field or typed value that forbids its picture.
+      if (pictureWithheld()) dropPaint(latest);
       // The read beside the capture is not the screen's age: a slow one must not expire a good screen.
       const capturedAt = deps.processGuard ? deps.now() : undefined;
       if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') throw processChanged();
@@ -2529,12 +2549,74 @@ async function walkBlockScoped(
     if (insideAlert(matches[0]) || centreCovered(matches[0], screen)) return 'covered';
     return matches[0].hittable ? 'unproven' : 'not-hittable';
   };
-  const picturesWithheld = (): boolean =>
-    sequence.captureUnknown === true ||
-    screenshotLatch(privacy, deps) !== undefined ||
-    (deps.videoPolicy === 'non-strict'
-      ? currentInputs()?.hasStrictInputs
-      : currentInputs()?.hasInputs) === true;
+  const pictureBar = ():
+    | 'incomplete-read'
+    | 'runtime-input'
+    | 'screenshots-withheld'
+    | undefined => {
+    const inputs = currentInputs();
+    if (sequence.captureUnknown === true) return 'incomplete-read';
+    if (deps.videoPolicy === 'non-strict' ? inputs?.hasStrictInputs : inputs?.hasInputs)
+      return 'runtime-input';
+    return screenshotLatch(privacy, deps) ? 'screenshots-withheld' : undefined;
+  };
+  const picturesWithheld = (): boolean => pictureBar() !== undefined;
+  // Why the words of the app may not be judged from a picture now, not even one that never leaves the runner.
+  const pictureWithheld = (): UnjudgedReason | undefined =>
+    metadataOnly || concealsScreen(latest) ? 'screenshots-withheld' : pictureBar();
+  // Only a quoted target has one place on the screen that a picture can judge.
+  const pictureRuleOf = (item: Item): PictureRule | undefined => {
+    if (item.kind === 'check')
+      return item.literal && !item.absent ? checkPictureRule(item) : undefined;
+    if (item.kind === 'wait')
+      return item.target.quoted === undefined ? undefined : waitPictureRule(item.target);
+    return item.kind === 'scroll' && item.until
+      ? scrollPictureRule(item.until, item.direction === 'left' || item.direction === 'right')
+      : undefined;
+  };
+  const coverLookFor = (item: Item): CoverLook<Observation> | undefined => {
+    const rule = deps.platform === 'android' ? pictureRuleOf(item) : undefined;
+    const step = item.kind === 'check' ? undefined : item;
+    return (
+      rule &&
+      new CoverLook<Observation>(item.line, rule, {
+        plain: (until) => captureOnce(step, false, false, 'resolve', until),
+        pictured: async (until) => {
+          try {
+            return await captureOnce(step, false, false, 'text-paint', until);
+          } catch (error) {
+            if (error instanceof CaptureDeadline) return 'time';
+            if (error instanceof NativeSnapshotIncomplete) sequence.captureUnknown = true;
+            else if (
+              !(error instanceof ResolutionError && error.code === 'SCREEN_EVIDENCE_INCOMPLETE')
+            )
+              throw error;
+            return 'incomplete-read';
+          }
+        },
+        withheld: pictureWithheld,
+        now: deps.now,
+        pause,
+      })
+    );
+  };
+  // The next read of a step that may have such a view over its list; `first` is one it already holds.
+  const lookAgain = async (
+    look: CoverLook<Observation>,
+    until: number,
+    first?: Observation,
+  ): Promise<Observation> => {
+    const read = await look.look(until, first);
+    if (!read) throw new CaptureDeadline();
+    speakFor(read);
+    return read;
+  };
+  // A read with a picture that brought no answer leaves the read before it to speak for the line.
+  const speakFor = (read: Observation): void => {
+    latest = read.screen;
+    lineRead = read;
+    literalReportRead = read.screen;
+  };
   // opened: the caller found the target on the read it holds, so that read opens the bracket around the
   // screenshot and only the closing read is taken here.
   const pixelShot = async (
@@ -4253,6 +4335,10 @@ async function walkBlockScoped(
   const interruptions = new Map<number, InterruptionReceipt>();
   const emit = (row: WalkRow): void => {
     row = proveDraw(row);
+    if (coverLook && row.line === coverLook.line && row.outcome !== 'retry') {
+      for (const note of coverLook.notes()) deps.note?.(note);
+      coverLook = undefined;
+    }
     if (opts.origin) row = { ...row, origin: opts.origin };
     if (row.line === activeItem?.line && postActionDevError)
       row = {
@@ -7971,6 +8057,9 @@ async function walkBlockScoped(
     let pixelMoved: QaDispatchError | undefined;
     // This Tap's latest occlusion refusal: it sent nothing, and what stops the step after it never replaces it.
     let tapOcclusion: TapOcclusion | undefined;
+    // Kept over recovery retries: its two looks and its waiting time are the step's, not an attempt's.
+    const look = (coverLook = coverLookFor(item));
+    let coverWaitMs = 0;
     attempts: for (;;) {
       interruptionWithheld = undefined;
       overlayRows.delete(item.line);
@@ -8251,6 +8340,7 @@ async function walkBlockScoped(
           const checkStartedAt = deps.now();
           const nextStep = lookahead(item);
           let before = await capture(nextStep, !item.literal);
+          if (look) before = await lookAgain(look, checkStartedAt + WAIT_BUDGET_MS, before);
           resolvedBy = item.literal ? 'exact' : 'jev';
           let decision: ScreenDecision;
           let freshness = 1;
@@ -8330,6 +8420,7 @@ async function walkBlockScoped(
           let failShot = shot;
           // The failure's text and screenshot describe the newest read the wait admitted.
           let failScreen = before.screen;
+          let failedOn: Observation | undefined;
           // The wait's last admitted read could not decide the check either.
           let undecided = false;
           let unsureNext: string = item.literal
@@ -8370,7 +8461,9 @@ async function walkBlockScoped(
                 reads += 1;
                 let read: Observation;
                 try {
-                  read = await captureOnce(undefined, false, false, 'resolve', until);
+                  read = look
+                    ? await lookAgain(look, until)
+                    : await captureOnce(undefined, false, false, 'resolve', until);
                 } catch (error) {
                   if (!(error instanceof NativeSnapshotIncomplete)) throw error;
                   sequence.captureUnknown = true;
@@ -8407,6 +8500,7 @@ async function walkBlockScoped(
             // and that is too old to fail the app on.
             if (admitted === 0 && recoveryRead.unread) throw recoveryRead.unread;
             if (lastRead) failScreen = lastRead.screen;
+            failedOn = lastRead;
             // No read follows a cut one here, so the read the failure shows is also the one that explains it.
             if (cut) literalReportRead = lastRead?.screen;
             // As above when recovery's slow read finished and used up the allowance: only the old read is left.
@@ -8436,6 +8530,23 @@ async function walkBlockScoped(
             if (late) return late;
             // The failure's screenshot shows the newest read, as its screen does, when that read was the last.
             if (admitted > 0 && !cut) failShot = await shoot(item);
+          }
+          if (look && decision.check === 'fail' && !undecided) {
+            const stands = failedOn ?? before;
+            const again = await look.confirm(stands);
+            if (again) {
+              speakFor(again);
+              const late = await decide(again, item);
+              if (late.check === 'pass') {
+                const lateShot = await shoot(item);
+                const lateCut = await settlePassedCheck(item, again.screen, lateShot);
+                if (lateCut) return lateCut;
+                continue items;
+              }
+            }
+            failScreen = (again ?? stands).screen;
+            const cover = look.rule.hidden(failScreen);
+            if (cover) reason += `; the text is under a view that hides it (${coverWords(cover)})`;
           }
           const definite = decision.check === 'fail' && !undecided;
           if (definite && item.literal) reason += loginNeverBegan(item, failScreen);
@@ -8491,7 +8602,12 @@ async function walkBlockScoped(
             return timedOut();
           }
           cached = undefined;
+          const heldRead = observation;
+          if (look) observation = await lookAgain(look, deadline, observation);
+          const heldDecision = observation === heldRead ? held?.decision : undefined;
           const probe = visibilityProbe(item, deadline);
+          // A read that finished in time is decided after the deadline when a later look for a cover used that up.
+          const lateProbe = look && visibilityProbe(item);
           let replayMiss: ResolutionError | undefined;
           let unsure = false;
           // The observation that passed counted a text input hidden in place (hiddenInputPresence).
@@ -8510,7 +8626,7 @@ async function walkBlockScoped(
           const visible = async (s: Observation, initial?: ScreenDecision): Promise<boolean> => {
             let observed;
             try {
-              observed = await probe(s, initial);
+              observed = await (deps.now() >= deadline ? (lateProbe ?? probe) : probe)(s, initial);
             } catch (error) {
               if (
                 error instanceof ResolutionError &&
@@ -8561,7 +8677,7 @@ async function walkBlockScoped(
             | undefined;
           let found = false;
           try {
-            found = await visible(observation, held?.decision);
+            found = await visible(observation, heldDecision);
           } catch (error) {
             // The first check's evidence refresh is bounded like every poll; judge what was observed.
             if (!(error instanceof CaptureDeadline)) throw error;
@@ -8668,13 +8784,17 @@ async function walkBlockScoped(
                 ),
               };
             try {
-              const next = await captureOnce(
-                item,
-                false,
-                false,
-                enrich ? 'provenance' : 'resolve',
-                deadline,
-              );
+              const read =
+                look && !enrich
+                  ? undefined
+                  : await captureOnce(
+                      item,
+                      false,
+                      false,
+                      enrich ? 'provenance' : 'resolve',
+                      deadline,
+                    );
+              const next = look ? await lookAgain(look, deadline, read) : read!;
               const navigation =
                 scrolled &&
                 scrollNavigationChange(scrolled.before, next.screen, scrolled.container);
@@ -8715,7 +8835,15 @@ async function walkBlockScoped(
               );
             scrolled = undefined;
           }
+          if (look && !found) {
+            const again = await look.confirm(observation);
+            if (again) {
+              speakFor(again);
+              found = await visible(again);
+            }
+          }
           if (!found) {
+            const cover = look?.rule.hidden(observation.screen);
             if (unsure) throw unresolvedText(item.target.quoted!);
             if (item.precondition) {
               // The read that failure.screen reports, so the words and the controls describe one screen.
@@ -8754,7 +8882,7 @@ async function walkBlockScoped(
             }
             if (replayMiss) throw replayMiss;
             // Repeated literal absence on one unchanged screen is an observed result, not uncertainty.
-            const unchanged = absent >= 2 && absentScreens.size === 1;
+            const unchanged = cover !== undefined || (absent >= 2 && absentScreens.size === 1);
             const reactOnly =
               unchanged && facts && reactOnlyMiss(item.target, facts.screen, absent, waitAttempt);
             // Seen React-only but never classified: report what was observed, with no further capture or media.
@@ -8795,9 +8923,11 @@ async function walkBlockScoped(
               );
             const reason =
               reactOnly ||
-              (unchanged
-                ? `"${item.target.quoted}" did not appear within ${budget / 1000}s; the screen did not change across ${absent} observations`
-                : ITEM_DEADLINE_EXCEEDED + lineLimitNote(item, 'the target could be decided'));
+              (cover
+                ? `"${item.target.quoted}" did not appear within ${budget / 1000}s; it is under a view that hides it (${coverWords(cover)})`
+                : unchanged
+                  ? `"${item.target.quoted}" did not appear within ${budget / 1000}s; the screen did not change across ${absent} observations`
+                  : ITEM_DEADLINE_EXCEEDED + lineLimitNote(item, 'the target could be decided'));
             // The wait's deadline has passed; a React-only miss still gets one bounded recovery capture.
             const recovering = await recovery(
               item,
@@ -8810,9 +8940,10 @@ async function walkBlockScoped(
             if (recovering === 'retry') continue attempts;
             if (recovering) return recovering;
             if (unchanged) {
-              const miss = reactOnly
-                ? undefined
-                : presenceMiss(item.target, observation.screen, observation.overlayHits);
+              const miss =
+                reactOnly || cover
+                  ? undefined
+                  : presenceMiss(item.target, observation.screen, observation.overlayHits);
               return judged(
                 failed(
                   item,
@@ -8877,6 +9008,10 @@ async function walkBlockScoped(
           let observation =
             held?.observation ?? (await captureOnce(item, false, false, 'resolve', deadline));
           cached = undefined;
+          const heldRead = observation;
+          if (look) observation = await lookAgain(look, deadline, observation);
+          const nextRead = () =>
+            look ? lookAgain(look, deadline) : captureOnce(item, false, false, 'resolve', deadline);
           const sideways =
             item.direction === 'left' || item.direction === 'right' ? item.direction : undefined;
           // The sideways list this step drags, bound on the first drag; each later drag proves it again.
@@ -8980,7 +9115,10 @@ async function walkBlockScoped(
             }
             return observed.found;
           };
-          let found = await visible(observation, held?.decision);
+          let found = await visible(
+            observation,
+            observation === heldRead ? held?.decision : undefined,
+          );
           let attempts = 0;
           // The last vertical drag, and whether any so far turned back over the target. A short list can glide
           // further than it shows, so once a target was passed no later drag may glide over it again.
@@ -9033,8 +9171,10 @@ async function walkBlockScoped(
             by: waited,
             since: -Infinity,
           };
+          const overList = (cover: Element | undefined): string =>
+            cover ? `; a view over the list hides its words (${coverWords(cover)})` : '';
           // The drag this step sends next, or the reason why it has none.
-          const nextDrag = async (): Promise<UntilDrag | string> => {
+          const nextDrag = async (cover?: Element): Promise<UntilDrag | string> => {
             const target = item.until!;
             if (!sideways) {
               const { screen } = observation;
@@ -9076,7 +9216,7 @@ async function walkBlockScoped(
               band.status === 'too-small' ||
               scrollBandTooSmall(band.band, 'horizontal')
             )
-              return `TARGET_NOT_FOUND: the list holding "${target.phrase}" ${behindAlert ? "is behind the app's alert" : band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}; ${sentSoFar(attempts, motion)}`;
+              return `TARGET_NOT_FOUND: the list holding "${target.phrase}" ${behindAlert ? "is behind the app's alert" : band.status === 'overlay-cut' ? 'is covered' : 'has no room for a sideways drag'}${overList(cover)}; ${sentSoFar(attempts, motion)}`;
             const placement = horizontalPlacement(target, observation.screen, current, sideways);
             return {
               list: current,
@@ -9087,11 +9227,29 @@ async function walkBlockScoped(
           };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
+            const cover = look?.rule.blocks?.(observation.screen);
+            if (look && cover) {
+              if (coverWaitMs < WAIT_BUDGET_MS) {
+                const from = deps.now();
+                await pause(Math.min(WAIT_POLL_MS, Math.max(0, deadline - from)));
+                if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
+                observation = await nextRead();
+                coverWaitMs += deps.now() - from;
+                found = await visible(observation);
+                continue;
+              }
+              const again = await look.confirm(observation);
+              if (again) {
+                speakFor(again);
+                found = await visible(again);
+                continue;
+              }
+            }
             // A drag that expires before dispatch was never sent: the retry starts from this state.
             const unsent = { owner, beforeScroll, lastDrag };
             const listed = observation.screen.elements.some(isScrollContainer);
             const known = namedCovers.get(operationFor(item.line));
-            let next = (listed || known) && !waited ? await nextDrag() : undefined;
+            let next = (listed || known) && !waited ? await nextDrag(cover) : undefined;
             const over = waited
               ? undefined
               : await listCovered(
@@ -9122,7 +9280,7 @@ async function walkBlockScoped(
               found = await visible(observation);
               continue;
             }
-            next ??= await nextDrag();
+            next ??= await nextDrag(cover);
             if (typeof next === 'string') return unreached(next);
             const { direction, distance, within } = next;
             const row = sideways && next.list;
@@ -9152,14 +9310,14 @@ async function walkBlockScoped(
               if (sideways) ({ owner, beforeScroll } = unsent);
               await pause(Math.min(WAIT_POLL_MS, Math.max(0, deadline - deps.now())));
               if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
-              observation = await captureOnce(item, false, false, 'resolve', deadline);
+              observation = await nextRead();
               found = await visible(observation);
               continue;
             }
             attempts += 1;
             await pause(Math.min(WAIT_POLL_MS, Math.max(0, deadline - deps.now())));
             if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
-            observation = await captureOnce(item, false, false, 'resolve', deadline);
+            observation = await nextRead();
             if (row) {
               const rebound = sameScrollOwnerIn(row, observation.screen);
               motion[
@@ -9172,13 +9330,21 @@ async function walkBlockScoped(
               return failed(
                 item,
                 attempts,
-                act.error ?? 'scroll was not dispatched',
+                (act.error ?? 'scroll was not dispatched') +
+                  overList(look?.rule.blocks?.(observation.screen)),
                 observation.screen,
                 await shoot(item),
                 undefined,
                 false,
                 false,
               );
+          }
+          if (look && !found && deps.now() < deadline) {
+            const again = await look.confirm(observation);
+            if (again) {
+              speakFor(again);
+              found = await visible(again);
+            }
           }
           if (!found && replayMiss) throw replayMiss;
           if (!found && unsure) throw unresolvedText(item.until.quoted!);
@@ -9193,10 +9359,12 @@ async function walkBlockScoped(
             });
             continue items;
           }
+          const cover = look?.rule.hidden(observation.screen);
           return unreached(
-            sideways
+            (sideways
               ? `TARGET_NOT_FOUND: "${item.until.phrase}" did not come into view after ${attempts} sideways scrolls; ${sentSoFar(attempts, motion)}`
-              : `"${item.until.phrase}" did not come into view after ${SCROLL_ATTEMPTS} scrolls`,
+              : `"${item.until.phrase}" did not come into view after ${SCROLL_ATTEMPTS} scrolls`) +
+              (cover ? `; it is under a view that hides it (${coverWords(cover)})` : ''),
           );
         }
 

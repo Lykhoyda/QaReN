@@ -130,6 +130,8 @@ interface SnapshotArgs {
   everyView?: boolean;
   /** Android: read NotificationManagerService's active toast queue for an absence check. */
   includeToast?: boolean;
+  /** Android: also tell which words the screen shows. */
+  textPaint?: boolean;
 }
 
 /**
@@ -1133,6 +1135,7 @@ export function createDeviceSnapshotHandler(
       args.qaTiming,
       args.everyView,
       args.includeToast,
+      args.textPaint,
     );
     const nodes = parseSnapshotNodes(result);
 
@@ -1192,6 +1195,7 @@ export function createDeviceSnapshotHandler(
               args.qaTiming,
               args.everyView,
               args.includeToast,
+              args.textPaint,
             ),
           parseNodes: parseSnapshotNodes,
           reacquire:
@@ -1325,6 +1329,7 @@ async function rawSnapshot(
   qaTiming?: TimingContext,
   everyView?: boolean,
   includeToast?: boolean,
+  textPaint?: boolean,
 ): Promise<ToolResult> {
   const platform = getActiveSession()?.platform;
   return runNative(
@@ -1339,6 +1344,7 @@ async function rawSnapshot(
       presenceBudgetMs,
       qaTiming,
       ...(includeToast ? { includeToast: true } : {}),
+      textPaint,
     },
   );
 }

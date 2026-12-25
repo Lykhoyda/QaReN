@@ -297,6 +297,7 @@ export function nativeObservation(result: ToolResult, appId?: string) {
     appProcessIdentifier: data.appProcessIdentifier,
     pointScale: data.pointScale,
     statusBarBottom: data.statusBarBottom,
+    paintMissed: data.paintMissed,
     keyboardVisible: data.keyboardVisible,
     nodes: data.nodes,
     presenceCapture: data.presenceCapture,
@@ -1110,6 +1111,7 @@ export async function openSession(
     presenceBudgetMs?: number;
     everyView?: boolean;
     includeToast?: boolean;
+    textPaint?: boolean;
     qaReadOnly?: boolean;
     leakRecovery?: false;
     qaTiming?: TimingContext;
@@ -1546,6 +1548,7 @@ export async function openSession(
     everyView = false,
     unrecorded = false,
     includeToast = false,
+    textPaint = false,
   ) => {
     try {
       const read = unrecorded ? admittedSnapshots.unrecorded : admittedSnapshots.snapshot;
@@ -1556,6 +1559,7 @@ export async function openSession(
         ...(platformPresence ? { platformPresence: true, presenceBudgetMs } : {}),
         ...(everyView ? { everyView: true } : {}),
         ...(includeToast ? { includeToast: true } : {}),
+        ...(textPaint ? { textPaint: true } : {}),
       });
       return nativeObservation(result);
     } catch (error) {
@@ -1862,6 +1866,7 @@ export async function openSession(
                   options?.everyView,
                   false,
                   platform === 'android' && options?.absent !== undefined,
+                  options?.textPaint,
                 ),
               react: installed
                 ? async () => ({})

@@ -19,7 +19,7 @@ export const HORIZONTAL_EDGE_INSET = 24;
 
 // Points kept clear of the top and bottom screen edges by an Android drag inside a caller's band.
 // Multiplied by the dispatch unit scale (pixels per point).
-const ANDROID_EDGE_INSET = 48;
+export const ANDROID_EDGE_INSET = 48;
 
 export type VerticalInsets = { top: number; bottom: number };
 

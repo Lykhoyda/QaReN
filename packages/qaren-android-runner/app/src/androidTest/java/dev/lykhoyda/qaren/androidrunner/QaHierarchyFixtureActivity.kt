@@ -6,13 +6,17 @@ package dev.lykhoyda.qaren.androidrunner
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -144,14 +148,21 @@ class QaHierarchyFixtureActivity : Activity() {
         root.addView(inputSheet, rowParams(4, 1))
         // The input never starts focused, so every fill needs its focus tap.
         root.isFocusableInTouchMode = true
+        if (intent.hasExtra(SECURE)) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContentView(root)
         root.requestFocus()
+        if (intent.hasExtra(FULL_SCREEN) && Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.hide(WindowInsets.Type.statusBars())
+        }
     }
 
     private fun sheetInput(): EditText {
         val input = EditText(this)
         input.contentDescription = SHEET_INPUT_IDENTIFIER
         input.showSoftInputOnFocus = false
+        if (intent.hasExtra(PASSWORD)) {
+            input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
         input.setText(COVERED_INPUT_TEXT)
         return input
     }
@@ -277,6 +288,9 @@ class QaHierarchyFixtureActivity : Activity() {
         const val SCROLLED_OUT_IDENTIFIER = "qa-scrolled-out"
         const val COVERED_INPUT_TEXT = "before"
         const val PAINT_ORDER = "paint-order"
+        const val PASSWORD = "password"
+        const val SECURE = "secure"
+        const val FULL_SCREEN = "full-screen"
         const val SHEET_TAB_IDENTIFIER = "qa-sheet-tab"
         const val SHEET_PICTURE_IDENTIFIER = "qa-sheet-picture"
         const val LAYER_TAB_IDENTIFIER = "qa-layer-tab"

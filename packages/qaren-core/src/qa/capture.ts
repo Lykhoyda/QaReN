@@ -27,7 +27,7 @@ import {
   validateAndroidToast,
   validateReactHostEvidence,
 } from './screen.js';
-import type { DigestEntry, NativeNode, Screen } from './screen.js';
+import type { DigestEntry, NativeNode, PaintMissed, Screen } from './screen.js';
 import {
   clippingViewport,
   outsideViewport,
@@ -82,6 +82,7 @@ export interface NativeObservation {
   appProcessIdentifier?: unknown;
   pointScale?: unknown;
   statusBarBottom?: number;
+  paintMissed?: PaintMissed;
   keyboardVisible?: unknown;
   presenceCapture?: unknown;
   snapshotGeneration?: unknown;
@@ -1418,6 +1419,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
           ? { statusBarBottom: native.statusBarBottom }
           : {}),
         ...(Object.hasOwn(native, 'toast') ? { toast: validateAndroidToast(native.toast) } : {}),
+        ...(native.paintMissed !== undefined ? { paintMissed: native.paintMissed } : {}),
         captureCoverage,
         ...(deps.everyView === true ? { everyView: 'read' as const } : {}),
         ...(devError ? { devError } : {}),
