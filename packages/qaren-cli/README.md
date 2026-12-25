@@ -2882,10 +2882,10 @@ took effect. The `press-retry` diagnostic contains closed outcomes, counts,
 and evidence flags; `confirmingRead` records whether the capture after the
 window started. Network idle is recorded as unknown.
 
-An ordinary Tap is judged by comparing the screen before and after it. Android removes
-its own text cursor or selection handle a few seconds after a touch, so a handle
-that went away is no sign that the Tap worked, in the first readback and in the
-window above. A handle that appears counts, as it can be all that a Tap on a
+An ordinary Tap is judged by comparing the screen before and after it. Android's own
+text cursor handle goes by itself a few seconds after a touch, and a selection handle
+goes with its selection, so a handle that went away is no sign that the Tap worked, in
+the first readback and in the window above. A handle that appears counts, as it can be all that a Tap on a
 focused field shows, and so does any change of the app's own screen.
 
 For an iOS native-backed button outside an alert, not reported selected, inside
@@ -2999,6 +2999,9 @@ selected takes two after-shots, 200 ms apart. After both shots, QaReN reads the
 tree again and re-finds the target;
 a missing or ineligible target, or any change to its scale, x, y, width or height,
 withholds pixel proof, including a delayed reflow after the post-tap tree capture.
+The area of an Android text cursor or selection handle seen in either read around the
+baseline screenshot is left out of all three crops, because the handle can leave
+whatever the Tap did.
 The two control crops must agree and differ sufficiently from the
 original baseline; an unchanged selected chip or an unstable animation supplies
 no pixel proof. The [pixel comparator](../qaren-core/src/qa/tap-pixels.ts) owns

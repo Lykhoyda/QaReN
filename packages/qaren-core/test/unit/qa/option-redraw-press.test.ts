@@ -19,7 +19,7 @@ const fixture = (name: string) =>
   readFileSync(new URL(`../../fixtures/tap-pixels/${name}.png`, import.meta.url));
 const tap = parsePlan('1. Tap "option"\n').blocks![0];
 
-function option(bytes: Uint8Array, moved = 0): Screen {
+function option(bytes: Uint8Array, moved = 0, handle?: NativeNode['rect']): Screen {
   const image = decodePng(bytes)!;
   const nodes: NativeNode[] = [
     {
@@ -32,6 +32,16 @@ function option(bytes: Uint8Array, moved = 0): Screen {
       rect: { x: 0, y: moved, width: image.width / 3, height: image.height / 3 },
     },
   ];
+  if (handle)
+    nodes.push({
+      ref: '@handle',
+      index: 1,
+      type: 'android.view.View',
+      identifier: 'insertion_handle',
+      textHandle: true,
+      hittable: true,
+      rect: handle,
+    });
   return {
     ...join(nodes, []),
     front: 'app',
@@ -172,6 +182,29 @@ for (const policy of [undefined, 'strict', 'non-strict'] as const) {
       assert.equal(f.calls.filter((call) => call === 'pixel shot').length, allowed ? 3 : 0);
     });
   }
+}
+
+// Android's text handle is in the baseline picture and leaves while the tap settles. All that differs between the
+// two pictures lies inside `whole`; `corner` takes in only part of it.
+const whole = { x: 5, y: 6, width: 23, height: 21 };
+const corner = { x: 0, y: 0, width: 12, height: 12 };
+for (const [name, handle, reads, outcome] of [
+  ['covers all that changed, in both reads', whole, [1, 2], 'fail'],
+  ['covers all that changed, only in the read before the picture', whole, [1], 'fail'],
+  ['covers all that changed, only in the read after the picture', whole, [2], 'fail'],
+  ['covers part of what changed', corner, [1, 2], 'pass'],
+] as const) {
+  test(`a tapped control whose text handle ${name}: ${outcome}`, async () => {
+    const before = fixture('toggle1-before'),
+      after = fixture('toggle1-after');
+    const f = fake([option(before)], [before, after, after]);
+    let captures = 0;
+    f.deps.captureScreen = async () =>
+      option(before, 0, (reads as readonly number[]).includes(++captures) ? handle : undefined);
+    if (outcome === 'fail') await expectFailure(f);
+    else assert.equal((await walkBlock(tap, f.deps)).block.outcome, outcome);
+    assert.equal(f.calls.filter((call) => call === 'pixel shot').length, 3);
+  });
 }
 
 test('an unchanged chip fails after one press and a read-only window', async () => {
