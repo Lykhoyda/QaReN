@@ -1543,7 +1543,7 @@ fn video_policy_check(policy: crate::record::VideoPolicy, file: &Path) -> Check 
         VideoPolicy::Undeclared => Check::warn("video", format!("not declared in {source} (strict rules apply)"),
             "add video: non-strict when this app shows test data only, or video: strict"),
         VideoPolicy::DefaultNonStrict => Check::warn("video", format!("not declared in {source} (dev mode: non-strict rules apply)"),
-            "add video: strict when this app can show real private data, or video: non-strict to keep dev mode"),
+            "add video: strict when this app can show real private data, or video: non-strict to keep dev mode; strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it"),
         VideoPolicy::Strict => Check::pass("video", format!("strict declared in {source} (today's privacy checks apply)")),
         VideoPolicy::NonStrict => Check::pass("video", format!("non-strict declared in {source} (videos may be published; secret inputs stay withheld)")),
     }
@@ -4880,7 +4880,7 @@ mod tests {
         );
         assert_eq!(
             video.fix.as_deref(),
-            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode")
+            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode; strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it")
         );
         let git = runner
             .calls
@@ -5554,7 +5554,7 @@ mod video_tests {
         );
         assert_eq!(
             row.fix.as_deref(),
-            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode")
+            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode; strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it")
         );
     }
 }
