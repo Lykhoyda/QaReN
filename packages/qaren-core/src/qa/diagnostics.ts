@@ -273,7 +273,9 @@ export function cleanDiagnostic(value: unknown): Record<string, unknown> | undef
       (cause.kind !== undefined &&
         (cause.reason !== 'generic-value' || !MEDIA_KINDS.includes(cause.kind as never))) ||
       (cause.source !== undefined &&
-        (cause.reason !== 'echo' || !MEDIA_SOURCES.includes(cause.source as never)))
+        ((cause.source === 'listed-text') !== (cause.reason === 'listed-private') ||
+          !['echo', 'listed-private'].includes(cause.reason as string) ||
+          !MEDIA_SOURCES.includes(cause.source as never)))
     )
       return undefined;
     return {

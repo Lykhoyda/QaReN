@@ -152,6 +152,9 @@ export class RunInputs {
   get hasInputs(): boolean {
     return this.#values.size + this.#inherited.size > 0;
   }
+  get hasListed(): boolean {
+    return this.#privacy.hasListed;
+  }
   get hasStrictInputs(): boolean {
     return this.#strict.size > 0;
   }
@@ -211,7 +214,8 @@ export class RunInputs {
       [...this.#strict].every(
         ([name, value]) => declared?.has(name) || this.#privacy.assertInputHashSafe(label, [value]),
       );
-    const masked = allowed ? INPUT_ECHO_MARKER : this.#privacy.redact(label);
+    // The label feeds a screen hash, which decides whether a Tap changed something: a listed text stays in it.
+    const masked = allowed ? INPUT_ECHO_MARKER : this.#privacy.redact(label, false);
     return this.#privacy.assertInputHashSafe(masked, [...this.#strict.values()])
       ? { ...node, label: masked }
       : node;

@@ -5,7 +5,7 @@
 // disagree with the loader: one without `!`, the mark of a YAML tag.
 use super::{
     AndroidConfig, BuildConfig, CheckConfig, InstalledAppConfig, IosConfig, IosDeviceConfig,
-    LoginMarker, Named,
+    LoginMarker, Named, PrivateOnScreen,
 };
 use crate::scenario::{Deadlines, IosWorkspaceBuild};
 use serde::de::IgnoredAny;
@@ -48,7 +48,7 @@ fn fields_of<'de, T: Deserialize<'de>>() -> &'static [&'static str] {
 }
 
 // Every block of the file by its path; "" is the top level. Each denies unknown keys.
-fn blocks() -> [Block; 9] {
+fn blocks() -> [Block; 10] {
     [
         ("", fields_of::<CheckConfig>()),
         ("ios", fields_of::<IosConfig>()),
@@ -57,6 +57,7 @@ fn blocks() -> [Block; 9] {
         ("android", fields_of::<AndroidConfig>()),
         ("installedApp", fields_of::<InstalledAppConfig>()),
         ("loginMarker", fields_of::<LoginMarker>()),
+        ("privateOnScreen", fields_of::<PrivateOnScreen>()),
         ("build", fields_of::<BuildConfig>()),
         ("deadlines", fields_of::<Deadlines>()),
     ]
@@ -316,7 +317,7 @@ mod tests {
             assert!(parent.contains(&key), "{path}");
         }
         assert_eq!(
-            blocks[8].1,
+            blocks[9].1,
             [
                 "install_deps_seconds",
                 "build_seconds",
@@ -327,7 +328,7 @@ mod tests {
         );
         assert_eq!(
             key_map(&blocks),
-            "at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds"
+            "at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, privateOnScreen, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `privateOnScreen:`: texts; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds"
         );
     }
 

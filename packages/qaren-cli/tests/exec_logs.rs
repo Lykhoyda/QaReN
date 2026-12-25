@@ -1612,3 +1612,37 @@ fn a_start_whose_earlier_word_cannot_be_removed_is_not_made() {
     assert!(runner.spawn_piped(&spec, &log).is_err());
     assert!(!log.exists(), "nothing ran");
 }
+
+// Source: AI-799. A listed name is hidden in QaReN's logs while the rest of the log stays, and a short name leaves
+// ordinary words and the run's JSON keys whole.
+#[test]
+fn a_listed_text_is_masked_in_a_kept_log_and_short_names_leave_other_words_readable() {
+    let scope = std::sync::Arc::new(
+        qaren::redact::InputValues::from_entries([])
+            .with_listed(vec!["Robin".into(), "Tim".into(), "Pat".into()]),
+    );
+    let stored = qaren::redact::with_input_scope(scope.clone(), || {
+        spawned_log(
+            "printf 'greeting ROBIN and Tim\\n'\nprintf 'time on path 4\\n' >&2\nprintf 'tail line\\n'",
+        )
+    });
+    assert!(
+        stored.contains("greeting [REDACTED_INPUT] and [REDACTED_INPUT]\n"),
+        "{stored}"
+    );
+    assert!(stored.contains("time on path 4\n"), "{stored}");
+    assert!(!stored.to_lowercase().contains("robin"), "{stored}");
+
+    let mut ledger = qaren::core::synthesized_ledger(&[], "FAIL", "time ran out");
+    ledger.path = "walk".into();
+    ledger.listed = Some(
+        serde_json::from_value(serde_json::json!({
+            "texts": 3, "seen": {"source": "listed-text", "line": 2}
+        }))
+        .unwrap(),
+    );
+    let saved = qaren::redact::with_input_scope(scope, || qaren::redact::durable_json(&ledger)).unwrap();
+    let read: qaren::core::Ledger = serde_json::from_str(&saved).unwrap();
+    assert_eq!(read.path, "walk");
+    assert_eq!(read.listed, ledger.listed);
+}

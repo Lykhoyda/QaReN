@@ -117,7 +117,7 @@ test('serialization withholds protected semantic values before YAML escaping', (
     assert.equal(check.kind, 'check');
     if (check.kind === 'check') check.text = value;
     assert.deepEqual(serializeBlock(block, passRows(block, {}), ios, secrets(value)), {
-      unsavable: 'contains a protected plan-typed value',
+      unsavable: 'contains a protected value',
     });
     assert.ok('yaml' in serializeBlock(block, passRows(block, {}), ios));
   }
@@ -157,7 +157,7 @@ test('serialization admission checks the final emitted YAML', () => {
   const block = blockOf('## QA\n\n### Confirm\n1. Wait for "Saved" to appear\n');
   const rows = passRows(block, { [block.items[0].line]: { text: 'Saved' } });
   assert.deepEqual(serializeBlock(block, rows, ios, secrets('15000')), {
-    unsavable: 'contains a protected plan-typed value',
+    unsavable: 'contains a protected value',
   });
   assert.ok('yaml' in serializeBlock(block, rows, ios));
 });
@@ -209,7 +209,7 @@ test('serialization withholds filled-secret fragments in every saved content fie
         if (field === 'slug') rows.forEach((row) => (row.block = block.slug));
         assert.deepEqual(
           serializeBlock(block, rows, meta, privacy.privateSet()),
-          { unsavable: 'contains a protected plan-typed value' },
+          { unsavable: 'contains a protected value' },
           `${field}: ${fragment}`,
         );
         assert.ok('yaml' in serializeBlock(block, rows, meta), `${field}: ${fragment}`);
@@ -254,7 +254,7 @@ test('a derived planHash sharing digits with a filled code does not withhold an 
     if (field === 'slug') copyRows.forEach((row) => (row.block = copy.slug));
     assert.deepEqual(
       serializeBlock(copy, copyRows, meta, privacy.privateSet()),
-      { unsavable: 'contains a protected plan-typed value' },
+      { unsavable: 'contains a protected value' },
       field,
     );
   }
@@ -884,7 +884,7 @@ test('explicit keyboard key and submit serialize as exactly two canonical presse
     ],
   );
   assert.deepEqual(serializeBlock(block, rows, ios, secrets('Return')), {
-    unsavable: 'contains a protected plan-typed value',
+    unsavable: 'contains a protected value',
   });
 });
 
@@ -1015,7 +1015,7 @@ test('a recipe re-parses to the same blocks, slugs and plan hashes', () => {
 });
 
 test('a recipe with a protected value anywhere is withheld', () => {
-  const withheld = { unsavable: 'contains a protected plan-typed value' };
+  const withheld = { unsavable: 'contains a protected value' };
   for (const value of ['Add a task', 'Open tasks', 'Milk', 'Tasks']) {
     assert.deepEqual(recipeOf(recipeSource, secrets(value)), withheld, value);
   }

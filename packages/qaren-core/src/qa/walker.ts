@@ -1800,8 +1800,20 @@ async function walkBlockScoped(
   let metadataOnly = false;
   // The capture stage last started, which a capture cut off at a wait deadline was in.
   let captureStage: string | undefined;
+  // Every reading of the screen goes through here: one that does not could show a listed text and leave the clip public.
+  const watched = async (read: () => Promise<Screen>): Promise<Screen> => {
+    let screen: Screen;
+    try {
+      screen = await read();
+    } catch (error) {
+      privacy.watchFailedRead(line);
+      throw error;
+    }
+    privacy.watchRead(screen, line);
+    return screen;
+  };
   const captureScreen: WalkerDeps['captureScreen'] = async (options) => {
-    const screen = await scoped(() => deps.captureScreen(options));
+    const screen = await watched(() => scoped(() => deps.captureScreen(options)));
     const react = screen.reactConnection ?? screen.captureCoverage?.react;
     if ((react === 'lost' || react === 'reconnected') && reactConnections.at(-1) !== react)
       reactConnections.push(react);
@@ -4830,7 +4842,9 @@ async function walkBlockScoped(
       if (budgetMs <= 0) return undefined;
       // No shorter limit: the runner answers one request at a time, so the step after a reading given up early would
       // find it busy and end as refused.
-      const views = await reads.everyView(Number.isFinite(budgetMs) ? budgetMs : undefined);
+      const views = await watched(() =>
+        reads.everyView(Number.isFinite(budgetMs) ? budgetMs : undefined),
+      );
       // All this reading records is what must stay private: the video runs on past the Wait and may show what was read
       // here, and a later screen may show it as plain text.
       privacy.observeBetweenSteps(views);
@@ -4845,14 +4859,15 @@ async function walkBlockScoped(
       (every.captureCoverage?.native ?? every.coverage?.native) === 'complete';
     return noted(shot, same ? waitCover(item.target, every) : undefined);
   };
+  // A listed text is masked in output only: its check still reads what is drawn, or the list would change a verdict.
   const privateLiteral = (screen: Screen, literal: string): boolean =>
-    privacy.redact(literal) !== literal || privacy.textWithheld(screen) !== undefined;
+    privacy.redact(literal, false) !== literal || privacy.textWithheld(screen) !== undefined;
   const readableCarriers = (screen: Screen, literal: string): Element[] =>
     literalCarriers(screen, literal).filter(
       (carrier) =>
         carrier.kind !== 'input' &&
         !carrier.secure &&
-        privacy.redactElementLabel(carrier) === carrier.label,
+        privacy.redactElementLabel(carrier, false) === carrier.label,
     );
   type RectRead = CountedLine[] | 'not-read' | 'reader-timeout' | 'reader-failed' | 'budget';
   // Reads rectangles of one step screenshot, decoded once; equal rectangles are read once.
@@ -5007,7 +5022,12 @@ async function walkBlockScoped(
   ): Promise<WalkOutcome | undefined> => {
     const drawn = item.literal ? await drawnCheck(item, screen, shot) : undefined;
     if (drawn?.drawnText === 'cut') {
-      const { reason, suggestion } = cutWords(item.text, drawn.cut);
+      // The drawn beginning can hold half of a private text, which masking by value cannot find.
+      const { reason, suggestion } = cutWords(
+        item.text,
+        drawn.cut,
+        privacy.redact(item.text) === item.text,
+      );
       const outcome = failed(
         item,
         1,
@@ -6304,7 +6324,7 @@ async function walkBlockScoped(
           : {}),
       };
     if (!sequence.planPassed) {
-      privacy.startWindow();
+      privacy.startWindow(line);
       if (deps.videoPolicy === 'non-strict') {
         const cause = screenshotLatch(privacy, deps);
         sequence.screenshots = cause ? { cause, line, count: 0 } : undefined;
@@ -12550,13 +12570,14 @@ export async function runPlan(
     if (deps.login?.block) privacy.maskStoredIdentities(storedIdentities(deps.login.block));
     let recoveries = 0;
     const privateFills: number[] = [];
+    const listedCause = () => privacy.listedCause(sequence.window ? 'window' : 'run');
     // A login replay before any plan pass opens the publishable window.
     const videoPublication = (): NonNullable<WalkResult['videoPublication']> =>
       currentInputs()?.hasInputs ||
       blocks.some((block) => block.items.some((item) => item.kind === 'fill')) ||
       typed.length > (sequence.window?.typed ?? planTyped)
         ? 'withheld-fill'
-        : (sequence.window ? privacy.windowClean() : privacy.canScreenshot())
+        : (sequence.window ? privacy.windowClean() : privacy.canScreenshot()) && !listedCause()
           ? 'eligible'
           : 'withheld-privacy';
     const videoPolicy = deps.videoPolicy ?? 'undeclared';
@@ -12570,6 +12591,7 @@ export async function runPlan(
       );
     const nonStrictPublication = (): 'eligible' | 'withheld-secret' =>
       secretGate() || privacy.secretWindowLatched() ? 'withheld-secret' : 'eligible';
+    const strictLatch = () => (sequence.window ? privacy.windowLatched() : privacy.latched());
     const videoCause = () =>
       videoPolicy === 'non-strict'
         ? privacy.secretWindowLatched()
@@ -12578,12 +12600,14 @@ export async function runPlan(
             ? { reason: 'runtime-input' as const, line: 0 }
             : undefined
         : videoPublication() === 'withheld-privacy'
-          ? {
-              ...(sequence.window ? privacy.windowLatched()! : privacy.latched()!),
-              line: sequence.window
-                ? (sequence.latch?.windowLine ?? sequence.latch?.line ?? 0)
-                : (sequence.latch?.line ?? 0),
-            }
+          ? strictLatch()
+            ? {
+                ...strictLatch()!,
+                line: sequence.window
+                  ? (sequence.latch?.windowLine ?? sequence.latch?.line ?? 0)
+                  : (sequence.latch?.line ?? 0),
+              }
+            : listedCause()
           : undefined;
     const calls = (): JevCall[] => [...preflightCalls, ...(deps.judge?.calls ?? [])];
     const sequence: WalkSequence = {
@@ -12757,6 +12781,7 @@ export async function runPlan(
         nonStrictPublication: nonStrictPublication(),
         ...(currentInputs()?.hasStrictInputs ? { strictInputs: true as const } : {}),
         ...(privacy.learnedPrivate ? { privateHistory: true as const } : {}),
+        ...(privacy.hasListed ? { listed: privacy.listedSummary()! } : {}),
         ...(sequence.screenshots || videoCause()
           ? {
               mediaWithheld: {
@@ -12807,9 +12832,11 @@ export async function runPlan(
             code: refusal.code,
             // The CLI prints the code before this message, and a JevError's message starts with it. The cut waits until
             // here because a step that a refused login interrupts reports the whole message as its reason.
-            message: refusal.code.startsWith('JEV_')
-              ? refusal.message.replace(`${refusal.code}: `, '')
-              : refusal.message,
+            message: privacy.redactListed(
+              refusal.code.startsWith('JEV_')
+                ? refusal.message.replace(`${refusal.code}: `, '')
+                : refusal.message,
+            ),
             ...(refusal.remedy ? { remedy: refusal.remedy } : {}),
             ...(outcome?.pressEvidence ? { pressEvidence: outcome.pressEvidence } : {}),
             ...(refusal.refusedPlanLine === publication.failure?.step &&

@@ -792,6 +792,7 @@ refuses a file that carries one with the general refusal of that release:
 | `build` (`jobs`, `priority`, `arch`) | 2.2.1 |
 | `installedApp` (`screenContent`, `interaction`, `navigationTargets`) | 2.7.0 |
 | `keepBlocksLocal` | 2.7.0 |
+| `privateOnScreen` (`texts`) | 2.7.0 |
 
 For optional preparation budgets, see the
 [deadline defaults and validation](src/scenario.rs).
@@ -1462,7 +1463,7 @@ hyphens, such as `4821`, raw and percent-decoded. It has these limits:
 - A check that [continues](#continue-a-check-on-the-kept-app) from such a run withholds screen
   text and pictures as `continued-private`, as after a typed literal.
 - A later block that holds one of the values in its title, a line, a check or a stored testID is
-  not saved (`contains a protected plan-typed value`), so it is walked each time.
+  not saved (`contains a protected value`), so it is walked each time.
 
 The plan file and the app's own Metro output can still hold the whole link. A plan with an
 Open link line is not saved, and neither is a block that contains one.
@@ -6270,6 +6271,8 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
 | `unread-secure` | A secure field held a value this run did not type, so QaReN cannot mask it on a later screen. | Start on a form whose secure fields are empty and let the plan type them; see [Secure values the run did not type](#secure-values-the-run-did-not-type). |
 | `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
+| `listed-private` | A text from the project's `privateOnScreen` list was on a screen of the clip. Pictures of steps are still taken. | Publish without a clip, or show test data on that screen; see [Private texts on screen](#private-texts-on-screen). |
+| `listed-unread` | The project has a `privateOnScreen` list and a screen read of the clip did not finish, so a listed text may have been missed. | Run the check again; see [Private texts on screen](#private-texts-on-screen). |
 | `run-policy` | The config says `installedApp.screenContent: hide-all`. | Expected for that setting; see [Screen text of an installed app](#screen-text-of-an-installed-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
@@ -8461,7 +8464,7 @@ output masking still covers fragments. Structural plan numbering is
 excluded from matching. The final serialized YAML check matches complete
 protected values; generated command syntax does not enable fragment withholding.
 The value-free reason is
-`contains a protected plan-typed value` in `blocks_not_saved`, including when the
+`contains a protected value` in `blocks_not_saved`, including when the
 value was observed rather than typed. Existing saved actions are not removed.
 
 For quoted waits and scroll-until steps, a testID is stored only when exactly one
@@ -10689,7 +10692,7 @@ Declare the video policy in the selected app config (`--config <path>` selects a
 video: non-strict
 ```
 
-- `strict`: privacy mode; today's privacy checks apply; clean walks can publish. It does not check ordinary on-screen text, such as a greeting with a name, so a publishable video can still show it. A person must watch the clip before sharing it.
+- `strict`: privacy mode; today's privacy checks apply; clean walks can publish. It does not check ordinary on-screen text, such as a greeting with a name, unless it is listed under [`privateOnScreen`](#private-texts-on-screen), so a publishable video can still show it. A person must watch the clip before sharing it.
 - `non-strict`: use only when the app shows test data. Non-SECRET observations, literal fills and TEST-PII inputs can publish video and screenshots. Detected SECRET causes still withhold them: secure fields (including empty fields), SECRET or literal fills into unreadable fields, concealed fills of protected values, code rows and echoes attributable to protected values. A TEST-PII Fill that cannot be read back is not protected unless its field is secure or its value collides with a SECRET value. A readable, non-secure field whose native label may contain its value does not alone veto a PUBLIC or TEST-PII fill. A run holding SECRET runtime inputs also withholds video and screenshots, even if they are unused.
 - Absent: dev mode, the default: non-strict rules apply, recorded as default-non-strict in the receipt, ledger.json and pr.json; doctor warns so the choice is visible. Runs recorded by earlier versions without a declaration keep their recorded undeclared policy and strict rules when published later. Any other value, including null, refuses SCENARIO_INVALID.
 
@@ -10824,7 +10827,8 @@ video. Android's process events are the exception: their offset marks the first
 capture or action after which the app's process was no longer proven.
 
 For `withheld-privacy`, the pull request comment adds only the closed cause code,
-for example `(generic-value)`; it omits line numbers, qualifiers and counts.
+for example `(generic-value)`; it omits line numbers, qualifiers and counts. For
+`listed-private` and `listed-unread` it also names the plan line.
 
 Missing, unknown or unreadable eligibility also withholds the video; the comment
 explains why, without changing the run verdict.
@@ -10832,6 +10836,73 @@ explains why, without changing the run verdict.
 Local recordings contain raw pixels. Transient prefilled
 values between captures remain a limitation for 2.1; there is no continuous privacy
 monitoring or pixel redaction.
+
+### Private texts on screen
+
+An app that shows a real person's name can keep that name out of a pull request. List
+the exact texts in the selected config, next to `video: strict`:
+
+```yaml
+video: strict
+privateOnScreen:
+  texts:
+    - Robin
+    - Müller
+```
+
+The list holds 1 to 50 different texts of at most 256 bytes each, without control
+characters. An invalid list, or a list without `video: strict`, refuses with
+`SCENARIO_INVALID` before any device work and never repeats an entry.
+`check --installed-app` always uses strict rules, so a list works there without the key.
+
+What a listed text does in a run:
+
+- Seen on a screen QaReN reads during the clip, it keeps the clip out of the pull
+  request (`listed-private`). A screen read that does not finish during the clip does
+  the same (`listed-unread`).
+- Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
+  failing step out of the pull request too.
+- It is masked in the report, the comment, the plan's public title, QaReN's logs and
+  the questions sent to Jev.
+- The verdict, the pictures of steps in the run folder, the proof of a Tap and what a
+  check finds stay the same. `✓ "Welcome, Robin"` still passes on that screen.
+- `ledger.json` keeps the number of listed texts and the plan lines where one was first
+  seen or a read first failed, never a text.
+
+A text matches in any letter case, and any run of spaces counts as one space. A text of
+up to four letters matches only as a whole word, with an optional final `s`: `Tim` matches
+"Tim's" but not "Time". A longer text matches anywhere, also inside another word. A short
+text in a script without letter case, such as a two-character Chinese name, also matches
+anywhere. A text counts as seen when any part of its view can be on the screen.
+
+What stays unprotected:
+
+- A name that nobody listed.
+- A name that shows only between two screen reads, between the last read and the end of
+  the clip, or between the failing read and its picture. In measured runs half of the gaps
+  between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
+  than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s.
+- A name that is drawn but missing from the phone's accessibility information: a Text with
+  a different accessibility label, inside a parent with its own label, or hidden from
+  accessibility.
+- A name inside a picture.
+- A name split over several views, such as one view per letter.
+- System banners, other apps, keyboard suggestions, and web pages whose text the phone does
+  not report. On Android also a text that shows dimmed behind the app's own open modal.
+- Recordings and pictures in the run folder on your computer: the list stops publishing,
+  not recording.
+- The config file, the plan file and the app's own logs.
+
+What the list costs:
+
+- It can hold back too much. `Robin` also matches "Robinson".
+- A text on a screen that stays mounted under another one can count as seen, even when the
+  clip never shows it.
+- One screen read that does not finish keeps the clip back, even when no listed text was
+  on screen.
+- When the clip is kept back, the blocks saved in that run also stay out of the pull
+  request. They stay in the run folder.
+- A plan or block that contains a listed text is not saved for replay.
 
 ## Preparation verbs
 

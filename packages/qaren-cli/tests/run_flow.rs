@@ -15261,6 +15261,7 @@ fn pr_run_comment(run_dir: &Path) -> String {
             video: &pr.video,
             video_continuity: &[],
             screenshot: None,
+            failing_picture_held: false,
             plan_sha256: &pr.plan_sha256,
             plan_title: None,
             video_publication: &pr.video_publication,
@@ -18926,6 +18927,7 @@ fn video_declaration_reaches_the_child_and_durable_run_outputs() {
                     video: &qaren::record::VideoStatus::Available,
                     video_continuity: &[],
                     screenshot: None,
+                    failing_picture_held: false,
                     plan_sha256: "0",
                     plan_title: None,
                     video_publication: &qaren::record::VideoPublication::WithheldPrivacy,
@@ -20895,6 +20897,7 @@ fn publish_runner_refusal(
         machine: None,
         plan_sha256: "e".repeat(64),
         plan_title: None,
+        failing_picture_held: false,
         video: qaren::record::VideoStatus::Available,
         video_reason: None,
         video_interruption: None,
@@ -23697,4 +23700,100 @@ fn a_pnpm_pr_worktree_missing_a_package_file_its_head_commits_refuses_as_unavail
         assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{left_out}: {:?}", receipt.cleanup);
         assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("pnpm")), "{left_out}");
     }
+}
+
+// Source: AI-799. Without strict video rules a listed text would keep nothing back, so such a config stops the run
+// before the first command, and the refusal names the keys, never a text.
+#[test]
+fn a_private_list_without_strict_video_refuses_before_any_command() {
+    for policy in ["", "video: non-strict\n"] {
+        for pr in [false, true] {
+            let (repo, app) = app_repo();
+            let mut req = if pr { pr_request(&repo, &app) } else { request(&repo, &app, 30) };
+            req.device = None;
+            let yaml = std::fs::read_to_string(&req.config_path).unwrap();
+            std::fs::write(
+                &req.config_path,
+                format!("{yaml}{policy}privateOnScreen:\n  texts: [Canary]\n"),
+            )
+            .unwrap();
+            let mut mock = MockRunner::new();
+            let receipt = run(&mut mock, &req);
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.code, FailureCode::ScenarioInvalid);
+            assert!(
+                failure.detail.contains("`privateOnScreen` is set and `video` is not strict"),
+                "{failure:?}"
+            );
+            assert!(mock.calls.is_empty(), "{:?}", labels(&mock));
+            assert!(!receipt.to_json().contains("Canary"));
+        }
+    }
+}
+
+// Source: AI-799. A pull request run with a list: the core gets it on stdin alone, the plan's public title is masked,
+// and the run remembers that its failing picture must stay out.
+#[test]
+fn a_pr_run_masks_a_listed_text_in_its_title_and_holds_the_failing_picture() {
+    let (repo, app) = app_repo();
+    std::fs::write(
+        app.join("plan.md"),
+        "# Greet Robin\n\n1. Tap \"Tasks\"\n\u{2713} \"Tasks\"\n",
+    )
+    .unwrap();
+    let mut req = pr_request(&repo, &app);
+    let yaml = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(
+        &req.config_path,
+        format!("{yaml}video: strict\nprivateOnScreen:\n  texts: [Robin]\n"),
+    )
+    .unwrap();
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = PrRunner {
+        inner: MockRunner::new(),
+        app: app.clone(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    script_pr_preflight_requiring(mock, &repo, &wt, &[], &[]);
+    script_pr_provision(mock);
+    script_pr_provenance_recheck(mock);
+    script_drift_status(mock);
+    mock.expect_spawn_failure("recordVideo", "recorder spawn failure");
+    script_host_probe(mock, UDID, hosts_absent());
+    let stdout = pr_pass_stdout().replace(
+        r#""recoveries":0,"#,
+        r#""recoveries":0,"videoPublication":"eligible","nonStrictPublication":"eligible","listed":{"texts":1,"unread":{"line":1}},"#,
+    );
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    script_core_identity(mock);
+    script_drift_status(mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
+    mock.expect_run("git", CmdOutput::success(""));
+    script_pr_teardown_after_drift(mock);
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+    mock.expect_run("gh pr view https://github.com/o/r/pull/12", pr_view_json(PR_HEAD));
+    let receipt = run(&mut runner, &req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+
+    assert_eq!(
+        core_request_payload(&runner.inner)["privateOnScreen"],
+        serde_json::json!({"texts": ["Robin"]})
+    );
+    for call in &runner.inner.calls {
+        assert!(!format!("{:?}", call).contains("Robin"), "{}", call.label);
+    }
+    let pr: qaren::publish::PrRunRecord = serde_json::from_slice(
+        &std::fs::read(req.runs_root.join(run_id()).join("pr.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pr.plan_title.as_deref(), Some("Greet [REDACTED_INPUT]"));
+    assert!(pr.failing_picture_held);
+    assert_eq!(pr.video_publication, qaren::record::VideoPublication::Eligible);
 }

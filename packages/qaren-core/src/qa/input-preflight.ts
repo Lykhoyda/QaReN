@@ -17,6 +17,7 @@ import {
   type RefusedLine,
 } from './plan.js';
 import { InputPrivacyRefusal, RunInputs, withInputs } from './inputs.js';
+import { parsePrivateOnScreen } from './listed-private.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isScreenContent } from './screen-content.js';
 import { isRecord, type Judge } from './questions.js';
@@ -306,6 +307,10 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     throw invalid();
   const targets = navigationTargets(value.navigationOnly, value.quotedOnly === true);
   if (targets === 'invalid') throw invalid();
+  const listed = parsePrivateOnScreen(value.privateOnScreen);
+  if (!listed) throw invalid();
+  // A phrase line goes to Jev from here, before any screen is read.
+  privacy.listTexts(listed);
   if (targets && platform === 'android')
     return { ok: false, code: 'CORE_REFUSED', message: NAVIGATION_ONLY_ANDROID };
   return withInputs(inputs, async () => {

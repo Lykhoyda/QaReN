@@ -206,6 +206,7 @@ import {
   lostMockResult,
   missingResult,
   parsePrivateRequest,
+  PrivateListInvalid,
   RequestFixturesInvalid,
   parsePublicRequest,
   readPrivateLine,
@@ -244,7 +245,7 @@ export const makeRequestFaultSession = (
 
 // withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
 export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
-  if (!inputs.hasInputs && !withholdAll) return;
+  if (!inputs.hasInputs && !inputs.hasListed && !withholdAll) return;
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
     if (inputs.hasStrictInputs || withholdAll) {
@@ -2129,7 +2130,9 @@ export async function runWalkStdin(
         verdict: 'REFUSED',
         code: 'CORE_REFUSED',
         message:
-          error instanceof RequestFixturesInvalid ? error.message : 'runtime inputs are invalid',
+          error instanceof RequestFixturesInvalid || error instanceof PrivateListInvalid
+            ? error.message
+            : 'runtime inputs are invalid',
         lease: publicRequest.lease,
         videoPublication: 'unknown',
       }),
@@ -2308,7 +2311,7 @@ async function walkRequest(
         ...mocked,
         verdict: 'REFUSED',
         code,
-        message,
+        message: privacy.redactListed(message),
         lease: request.lease,
         videoPublication: 'unknown',
         ...(admission === undefined ? {} : { admission: cleanAdmissionFacts(admission) }),

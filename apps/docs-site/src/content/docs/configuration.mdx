@@ -25,6 +25,7 @@ loginMarker:
 | `appId`           | string           | —       | Required. The app's bundle ID on iOS or package name on Android.                              |
 | `devClientScheme` | string           | —       | Required for `check` and `pr`. The app's registered dev-client URI scheme, 1–128 bytes matching `[A-Za-z][A-Za-z0-9+.-]*`. |
 | `video` | `strict` or `non-strict` | dev mode (non-strict rules) | Screenshot and video privacy policy; see [video](#video). |
+| `privateOnScreen` | object | — | Texts such as a person's name that must not reach a pull request. Needs `video: strict`; see [privateOnScreen](#privateonscreen). |
 | `packageManager`  | `pnpm` or `npm` | read from the app | The app's package manager. Unset, QaReN picks it from the app's lockfile and `package.json`; see [package managers](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#package-managers). |
 | `metroPort`       | integer          | `8791`  | The port of the Metro server the run starts. At least `1024`.                                 |
 | `nodePath`        | string           | `node` on `PATH` | An absolute path to the Node binary to use. It must be Node 24 or newer.             |
@@ -50,6 +51,24 @@ without `..`.
 For mode selection, defaults, validation, compatibility, privacy limits and persisted
 config-source reporting, follow the authoritative
 [video publication contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#video-publication).
+
+## `privateOnScreen`
+
+`texts` lists 1 to 50 texts, such as a person's name, that your app may show. When one is on a
+screen QaReN reads during the clip, `qaren publish` posts the report without the clip. The texts are
+masked in the report, the comment, QaReN's logs and the questions sent to Jev. The verdict does not
+change.
+
+```yaml
+video: strict
+privateOnScreen:
+  texts:
+    - Robin
+```
+
+A name that shows only between two screen reads can still be in the clip. Read
+[what stays unprotected and what the list costs](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#private-texts-on-screen)
+before you rely on it.
 
 ## `ios`
 

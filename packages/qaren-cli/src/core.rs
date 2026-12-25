@@ -199,6 +199,8 @@ pub enum WithholdCause {
     RunPolicy,
     PhysicalDevice,
     RequestFixture,
+    ListedPrivate,
+    ListedUnread,
 }
 
 impl WithholdCause {
@@ -216,6 +218,8 @@ impl WithholdCause {
             Self::RunPolicy => "run-policy",
             Self::PhysicalDevice => "physical-device",
             Self::RequestFixture => "request-fixture",
+            Self::ListedPrivate => "listed-private",
+            Self::ListedUnread => "listed-unread",
         }
     }
 
@@ -233,6 +237,10 @@ impl WithholdCause {
             Self::RunPolicy => "this run's setting keeps no pictures of the app",
             Self::PhysicalDevice => "this build takes no screenshots on a physical iPhone",
             Self::RequestFixture => "the run answers app requests from fixture files",
+            Self::ListedPrivate => "a text from this project's private list was on screen",
+            Self::ListedUnread => {
+                "a screen read did not finish, so QaReN cannot rule out a listed text"
+            }
         }
     }
 }
@@ -251,7 +259,7 @@ pub enum MediaKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum MediaSource {
     Typed,
     Observed,
@@ -259,6 +267,7 @@ pub enum MediaSource {
     Secret,
     Code,
     Input,
+    ListedText,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -293,7 +302,9 @@ impl MediaLatch {
                 WithholdCause::GenericValue => {
                     entry.kind = Some(serde_json::from_value(value).ok()?)
                 }
-                WithholdCause::Echo => entry.source = Some(serde_json::from_value(value).ok()?),
+                WithholdCause::Echo | WithholdCause::ListedPrivate => {
+                    entry.source = Some(serde_json::from_value(value).ok()?)
+                }
                 _ => return None,
             }
         }
@@ -323,6 +334,30 @@ pub struct MediaWithheld {
     pub screenshots: Option<MediaLatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<MediaLatch>,
+}
+
+// What the core's reads found for a project's private list: counts, a source word and plan lines, never a text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ListedReads {
+    pub texts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<ListedSeen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<ListedUnread>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ListedSeen {
+    pub source: MediaSource,
+    pub line: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ListedUnread {
+    pub line: u64,
 }
 
 // The ledger the child returns as its result line; the wire is a contract, so it is read strictly.
@@ -405,6 +440,12 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub media_withheld: Option<MediaWithheld>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub listed: Option<ListedReads>,
     // Epoch ms at which the walk proved the app's bundle and cleared its dev overlays; the published copy starts no earlier, and shows an earlier frame only when record::hold_last_frame holds the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_at_ms: Option<u64>,
@@ -2017,6 +2058,29 @@ fn steps(count: u64) -> String {
 }
 
 impl Ledger {
+    fn applied_list(&self, texts: usize) -> Option<&ListedReads> {
+        self.listed.as_ref().filter(|listed| listed.texts == texts)
+    }
+
+    // A core that did not count the project's whole list proves nothing about what its screens showed.
+    pub fn keep_back_an_unapplied_list(&mut self, texts: usize) {
+        if texts > 0
+            && self.applied_list(texts).is_none()
+            && self.video_publication == Some(crate::record::VideoPublication::Eligible)
+        {
+            self.video_publication = Some(crate::record::VideoPublication::Unknown);
+        }
+    }
+
+    // The failing step's picture is taken after its last read, so one sighting or one unfinished read anywhere in the
+    // run keeps it out of the pull request.
+    pub fn holds_failing_picture(&self, texts: usize) -> bool {
+        texts > 0
+            && self
+                .applied_list(texts)
+                .is_none_or(|listed| listed.seen.is_some() || listed.unread.is_some())
+    }
+
     pub fn refused_step(&self) -> Option<u64> {
         let line = self.refused_plan_line.filter(|&line| line > 0)?;
         if self
@@ -2598,9 +2662,10 @@ pub fn spawn(
     stderr_log: &Path,
     request: &CoreRequest,
 ) -> Result<CoreChild, Failure> {
-    spawn_private(runner, spec, stderr_log, request, None, None, None)
+    spawn_private(runner, spec, stderr_log, request, None, None, None, &[])
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_private(
     runner: &mut dyn Runner,
     spec: &CmdSpec,
@@ -2609,6 +2674,7 @@ pub fn spawn_private(
     inputs: Option<&crate::redact::ResolvedInputs<'_>>,
     login_snapshot: Option<&Value>,
     request_fixtures: Option<&crate::request_fixtures::Fixtures>,
+    private_texts: &[String],
 ) -> Result<CoreChild, Failure> {
     crate::cancel::ensure_running(runner, "core")?;
     let mut core_spec = spec.clone();
@@ -2628,6 +2694,7 @@ pub fn spawn_private(
         return Err(failure);
     }
     let written = (|| {
+        let private_list = serde_json::json!({ "texts": private_texts });
         if let Some(inputs) = inputs {
             let mut public = serde_json::to_value(request)
                 .map_err(|_| std::io::Error::other("private request failed"))?;
@@ -2637,9 +2704,15 @@ pub fn spawn_private(
             if let Some(fixtures) = request_fixtures {
                 public["requestFixtures"] = serde_json::json!(fixtures);
             }
+            if !private_texts.is_empty() {
+                public["privateOnScreen"] = private_list;
+            }
             inputs.write_private(&mut child.stdin, &public, Some(&request.run_id))?;
         } else {
-            let envelope = json!({ "v": WIRE_VERSION, "runId": request.run_id, "seq": 1, "type": "request", "payload": request });
+            let mut envelope = json!({ "v": WIRE_VERSION, "runId": request.run_id, "seq": 1, "type": "request", "payload": request });
+            if !private_texts.is_empty() {
+                envelope["payload"]["privateOnScreen"] = private_list;
+            }
             child.stdin.write_all(format!("{envelope}\n").as_bytes())?;
         }
         child.stdin.flush()
@@ -3659,6 +3732,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         strict_inputs: false,
         private_history: false,
         media_withheld: None,
+        listed: None,
         admitted_at_ms: None,
         publish_from_ms: None,
         publication_interrupted: false,

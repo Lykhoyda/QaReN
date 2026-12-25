@@ -878,3 +878,41 @@ fn package_manager_loads_pnpm_and_npm_and_stays_unset_when_absent() {
         );
     }
 }
+
+// Source: AI-799. A project lists private texts under privateOnScreen. A list that cannot apply as written is refused
+// by key and rule, and no refusal repeats an entry, since the terminal, the receipt and the logs would keep it.
+#[test]
+fn a_private_list_holds_1_to_50_texts_and_its_refusals_never_repeat_one() {
+    let list = |texts: serde_json::Value| {
+        format!("appId: a\nvideo: strict\nprivateOnScreen: {{\"texts\": {texts}}}\n")
+    };
+    let names = |count: usize| (0..count).map(|i| format!("Canary {i}")).collect::<Vec<_>>();
+    assert!(load("appId: a\n").unwrap().private_texts().is_empty());
+    assert_eq!(
+        load(&list(serde_json::json!(["Robin", "M\u{fc}ller"]))).unwrap().private_texts(),
+        ["Robin", "M\u{fc}ller"]
+    );
+    assert_eq!(load(&list(serde_json::json!(names(50)))).unwrap().private_texts().len(), 50);
+    assert!(load(&list(serde_json::json!(["\u{e9}".repeat(128)]))).is_ok());
+    for texts in [
+        serde_json::json!([]),
+        serde_json::json!(names(51)),
+        serde_json::json!(["Canary", "Canary"]),
+        serde_json::json!(["Canary", "\u{a0} "]),
+        serde_json::json!(["Canary\nname"]),
+        serde_json::json!([format!("Canary{}", "\u{e9}".repeat(126))]),
+        serde_json::json!("Canary"),
+        serde_json::json!([["Canary"]]),
+    ] {
+        let failure = load(&list(texts.clone())).unwrap_err();
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid, "{texts}");
+        assert!(!serde_json::to_string(&failure).unwrap().contains("Canary"), "{failure:?}");
+    }
+    for block in ["", " null", " [Canary]", "\n  text: [Canary]", "\n  texts: [Canary]\n  Canary: [a]"] {
+        let failure = load(&format!("appId: a\nvideo: strict\nprivateOnScreen:{block}\n")).unwrap_err();
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid, "{block}");
+        assert!(!serde_json::to_string(&failure).unwrap().contains("Canary"), "{failure:?}");
+    }
+    let config = load(&list(serde_json::json!(["Canary"]))).unwrap();
+    assert!(!format!("{config:?}").contains("Canary"));
+}

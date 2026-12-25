@@ -965,3 +965,61 @@ test('secure captures withhold all screen text, including offscreen and empty fi
     ]);
   }
 });
+
+// Intent: AI-799. A listed text counts as shown when any part of its view can be on screen, and when its frame proves
+// nothing because a view inside it lies elsewhere; a view fully outside the screen shows nothing.
+for (const [where, nodes, seen] of [
+  [
+    'scrolled half out at the top',
+    [
+      {
+        ref: '@name',
+        type: 'StaticText',
+        label: 'Hi, Robin',
+        rect: { x: 0, y: -30, width: 200, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'in a frame its own child contradicts',
+    [
+      {
+        ref: '@name',
+        type: 'Other',
+        label: 'Hi, Robin',
+        rect: { x: 0, y: -90, width: 200, height: 40 },
+      },
+      {
+        ref: '@child',
+        type: 'StaticText',
+        label: 'Policy',
+        parentIndex: 2,
+        rect: { x: 0, y: 200, width: 200, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'fully outside the screen',
+    [
+      {
+        ref: '@name',
+        type: 'StaticText',
+        label: 'Hi, Robin',
+        rect: { x: 0, y: -90, width: 200, height: 40 },
+      },
+    ],
+    false,
+  ],
+] as const)
+  test(`a listed text ${where} ${seen ? 'holds' : 'leaves'} the clip`, async () => {
+    const { f } = deps([{ nodes: nodes as unknown as Extra[] }]);
+    f.deps.privacy = new ObservedPrivacy();
+    f.deps.privacy.listTexts(['Robin']);
+    f.deps.videoPolicy = 'strict';
+    const result = await runPlan(parsePlan('✓ "Save"').blocks!, f.deps);
+    assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+    assert.equal(result.videoPublication, seen ? 'withheld-privacy' : 'eligible');
+    assert.equal(result.mediaWithheld?.video?.reason, seen ? 'listed-private' : undefined);
+  });

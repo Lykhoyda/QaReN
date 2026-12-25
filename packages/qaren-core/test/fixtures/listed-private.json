@@ -1,0 +1,171 @@
+[
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Time left: 3 min",
+    "masked": "Time left: 3 min"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Hi, Tim",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Tim's card",
+    "masked": "•••'s card"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "The Tims called",
+    "masked": "The ••• called"
+  },
+  {
+    "listed": [
+      "Tim"
+    ],
+    "text": "Timsy and Tim_2",
+    "masked": "Timsy and Tim_2"
+  },
+  {
+    "listed": [
+      "Ann"
+    ],
+    "text": "Cannot connect. Ann is offline",
+    "masked": "Cannot connect. ••• is offline"
+  },
+  {
+    "listed": [
+      "Pat"
+    ],
+    "text": "path /tmp/Pat/log",
+    "masked": "path /tmp/•••/log"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Welcome",
+    "masked": "Welcome"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Robin's card",
+    "masked": "•••'s card"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Mr Robinson",
+    "masked": "Mr •••son"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "hello ROBIN",
+    "masked": "hello •••"
+  },
+  {
+    "listed": [
+      "robin"
+    ],
+    "text": "Robin",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Robin Berg"
+    ],
+    "text": "Robin  Berg, Berlin",
+    "masked": "•••, Berlin"
+  },
+  {
+    "listed": [
+      "Robin Berg"
+    ],
+    "text": "Robin\nBerg",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "José"
+    ],
+    "text": "Hola, José",
+    "masked": "Hola, •••"
+  },
+  {
+    "listed": [
+      "José"
+    ],
+    "text": "Hola, José",
+    "masked": "Hola, •••"
+  },
+  {
+    "listed": [
+      "José"
+    ],
+    "text": "Hola, Jose",
+    "masked": "Hola, Jose"
+  },
+  {
+    "listed": [
+      "Strauß"
+    ],
+    "text": "STRAUSS",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "王芳"
+    ],
+    "text": "欢迎王芳回来",
+    "masked": "欢迎•••回来"
+  },
+  {
+    "listed": [
+      "김민"
+    ],
+    "text": "김민님",
+    "masked": "•••님"
+  },
+  {
+    "listed": [
+      "A1"
+    ],
+    "text": "A12 A1",
+    "masked": "A12 •••"
+  },
+  {
+    "listed": [
+      "Robin",
+      "Robin Berg"
+    ],
+    "text": "Robin Berg",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Robin"
+    ],
+    "text": "Robin, Robin",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "O."
+    ],
+    "text": "O.K. for O.",
+    "masked": "•••K. for •••"
+  }
+]

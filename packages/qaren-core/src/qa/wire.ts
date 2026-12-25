@@ -20,6 +20,7 @@ import {
 } from './mock-scenario.js';
 import { planRequestFixtures, type PreparedPlan } from './plan.js';
 import { parseRequestFixtures } from './request-faults.js';
+import { parsePrivateOnScreen } from './listed-private.js';
 import { type JevCall, isRecord } from './questions.js';
 import type { LoginMarker } from './recover.js';
 import { isMockWalk } from '../domain/mock-world.js';
@@ -201,6 +202,12 @@ export class WireError extends Error {}
 export class RequestFixturesInvalid extends WireError {
   constructor() {
     super('request fixtures are invalid');
+  }
+}
+
+export class PrivateListInvalid extends WireError {
+  constructor() {
+    super('the list of private texts is invalid');
   }
 }
 
@@ -483,6 +490,8 @@ export function parsePrivateRequest(line: string): {
     request.platform === 'ios' && !request.appSource ? planRequestFixtures(request.plan) : [],
   );
   if (!fixtures) throw new RequestFixturesInvalid();
+  const listed = parsePrivateOnScreen(payload.privateOnScreen);
+  if (!listed) throw new PrivateListInvalid();
   if (request.loginSnapshot !== undefined) {
     const snap = request.loginSnapshot;
     if (
@@ -529,6 +538,7 @@ export function parsePrivateRequest(line: string): {
     for (const text of [request.runId, request.appId, request.lease, request.loginBlock ?? ''])
       inputs.assertHashSafe(text);
   });
+  privacy.listTexts(listed);
   if (fixtures.size === 0) return { request, inputs, privacy };
   privacy.withholdScreens({ cause: 'request-fixture', pictures: true });
   return { request: { ...request, requestFixtures: fixtures }, inputs, privacy };

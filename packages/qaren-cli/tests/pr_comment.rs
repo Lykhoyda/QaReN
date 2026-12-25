@@ -60,6 +60,7 @@ fn render(
             video,
             video_continuity: &[],
             screenshot: qaren::report::failing_screenshot(ledger).as_deref(),
+            failing_picture_held: false,
             plan_sha256: &"e".repeat(64),
             plan_title: None,
             video_publication,
@@ -173,6 +174,7 @@ fn the_verdict_is_structured() {
             video: &VideoStatus::TooLarge,
             video_continuity: &[],
             screenshot: None,
+            failing_picture_held: false,
             plan_sha256: "0",
             plan_title: None,
             video_publication: &VideoPublication::Eligible,
@@ -342,6 +344,7 @@ fn a_suspected_video_stall_is_noted_only_beside_an_available_eligible_video() {
             video: &video,
             video_continuity: &stalls,
             screenshot: None,
+            failing_picture_held: false,
             plan_sha256: "0",
             plan_title: None,
             video_publication: &eligibility,
@@ -390,6 +393,7 @@ fn the_comment_says_a_single_video_frame_can_be_half_drawn_only_beside_an_attach
             tested_sha: "a1b2c3d",
             tested_on: None,
             tested_older_commit: false,
+            failing_picture_held: false,
             video: &video,
             video_continuity: &[],
             screenshot: None,
@@ -458,6 +462,7 @@ fn comment(ledger: &Ledger, refusal: Option<&Failure>) -> String {
             video: &VideoStatus::Available,
             video_continuity: &[],
             screenshot: None,
+            failing_picture_held: false,
             plan_sha256: &"e".repeat(64),
             plan_title: None,
             video_publication: &VideoPublication::Eligible,
@@ -753,6 +758,7 @@ fn the_comment_names_the_plan_and_cleans_its_title() {
                 video: &VideoStatus::Available,
                 video_continuity: &[],
                 screenshot: None,
+                failing_picture_held: false,
                 plan_sha256: "0",
                 plan_title,
                 video_publication: &VideoPublication::Eligible,
@@ -811,6 +817,7 @@ fn the_pull_request_says_when_the_text_reader_did_not_check_every_text() {
             video: &VideoStatus::Available,
             video_continuity: &[],
             screenshot: None,
+            failing_picture_held: false,
             plan_sha256: "0",
             plan_title: None,
             video_publication: &VideoPublication::Eligible,
@@ -913,4 +920,54 @@ fn a_restart_the_plan_asked_for_is_named_without_blaming_the_app_or_qaren() {
         line.contains("QaReN could not read the app's process at 0:02 after admission (line 2)"),
         "{line}"
     );
+}
+
+// Source: AI-799. The comment says why the clip and the failing step's picture are missing, by cause and line.
+#[test]
+fn a_held_clip_and_picture_say_why_by_cause_and_line() {
+    use qaren::record::VideoPolicy;
+    for (cause, found) in [
+        (
+            serde_json::json!({"reason": "listed-private", "source": "listed-text", "line": 2}),
+            "a text from this project's private list was on screen at line 2 (listed-private)",
+        ),
+        (
+            serde_json::json!({"reason": "listed-unread", "line": 2}),
+            "a screen read did not finish at line 2, so QaReN cannot rule out a listed text (listed-unread)",
+        ),
+    ] {
+        let mut ledger = failing_ledger();
+        ledger.video_policy = VideoPolicy::Strict;
+        ledger.video_publication = Some(VideoPublication::WithheldPrivacy);
+        ledger.media_withheld =
+            Some(serde_json::from_value(serde_json::json!({ "video": cause })).unwrap());
+        let body = render_pr_comment(
+            &input(&ledger),
+            None,
+            &PrRun {
+                tested_sha: "a1b2c3d",
+                tested_on: None,
+                tested_older_commit: false,
+                video: &VideoStatus::Available,
+                video_continuity: &[],
+                screenshot: None,
+                failing_picture_held: true,
+                plan_sha256: "0",
+                plan_title: None,
+                video_publication: &VideoPublication::WithheldPrivacy,
+            },
+            &machine(),
+        );
+        assert!(
+            body.contains(&format!(
+                "Video kept back: {found}. Publish without a clip, or show test data on this screen."
+            )),
+            "{body}"
+        );
+        assert!(
+            body.contains("Picture of the failing step kept back: this project lists private texts"),
+            "{body}"
+        );
+        assert!(!body.contains("Video of the walk is attached"), "{body}");
+    }
 }

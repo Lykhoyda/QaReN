@@ -2351,6 +2351,7 @@ fn a_real_slot_child_keeps_raw_logs_withheld_while_retaining_structured_diagnost
             Some(&resolved),
             None,
             None,
+            &[],
         )
         .unwrap();
         let result = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
@@ -3646,7 +3647,7 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let child =
-            core::spawn_private(&mut runner, &spec, &log, &request(), Some(&resolved), None, None)
+            core::spawn_private(&mut runner, &spec, &log, &request(), Some(&resolved), None, None, &[])
                 .unwrap();
         let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
         assert_eq!(outcome.verdict, Verdict::Pass);
@@ -4233,7 +4234,7 @@ fn media_diagnostics_reach_the_private_sink_with_unused_or_absent_inputs() {
             .env("QAREN_HOME", repo.join("home").to_str().unwrap());
             let log_path = repo.join("core.log");
             let child =
-                core::spawn_private(&mut runner, &fixture, &log_path, &request(), None, None, None)
+                core::spawn_private(&mut runner, &fixture, &log_path, &request(), None, None, None, &[])
                     .unwrap();
             let result = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
             assert_eq!(result.verdict, Verdict::Pass);
@@ -5632,7 +5633,7 @@ fn a_late_failure_crosses_the_real_core_pipe_and_ends_as_a_pass_only_once_the_ap
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let child =
-            core::spawn_private(&mut runner, &spec, &log, &late_request(), None, None, None).unwrap();
+            core::spawn_private(&mut runner, &spec, &log, &late_request(), None, None, None, &[]).unwrap();
         let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
         match &outcome.verdict {
             Verdict::Pass => assert!(passes),
@@ -5761,6 +5762,7 @@ fn a_fixture_crosses_the_real_core_pipe_and_the_app_gets_its_text() {
                 Some(&resolved),
                 snapshot.as_ref(),
                 table,
+                &[],
             )
             .unwrap();
             core::wait(&mut runner, child, budgets(), &mut |_, _| {})
@@ -5841,4 +5843,65 @@ fn a_late_failure_whose_row_or_total_differs_in_one_field_is_never_accepted() {
         assert_eq!(run(&rule, &other, Some(&other_total)), Verdict::Fail, "both {field}");
     }
     assert_eq!(run(&total, &rule, Some(&total)), Verdict::Fail, "a count on the arm row");
+}
+
+// Source: AI-799. The list reaches the core on its private line, with or without runtime inputs, and never the log;
+// a core that does not say it applied the whole list cannot clear a clip or the failing step's picture.
+#[test]
+fn a_private_list_travels_on_stdin_and_an_unconfirmed_list_holds_clip_and_picture() {
+    use qaren::exec::RealRunner;
+    let script = r#"
+      require('node:readline').createInterface({input: process.stdin}).once('line', input => {
+        const { payload, runId } = JSON.parse(input);
+        const texts = payload.privateOnScreen?.texts;
+        if (JSON.stringify(texts) !== '["Robin","Tim"]') process.exit(3);
+        const listed = JSON.parse(process.argv[1]);
+        process.stdout.write(JSON.stringify({v: 1, runId, seq: 2, type: 'result', payload: {
+          verdict: 'PASS', path: 'walk', blocks: [], steps: [], jev: {calls: 0, medianMs: 0}, llmTurns: 0,
+          escapes: 0, recoveries: 0, videoPublication: 'eligible', ...(listed ? { listed } : {})}}) + '\n');
+        process.exit(0);
+      });
+    "#;
+    let texts = ["Robin".to_string(), "Tim".to_string()];
+    // (what the core reports, the clip may be published, the failing picture is held)
+    for (listed, eligible, held) in [
+        (r#"{"texts":2}"#, true, false),
+        (r#"{"texts":2,"seen":{"source":"listed-text","line":3}}"#, true, true),
+        (r#"{"texts":2,"unread":{"line":0}}"#, true, true),
+        ("null", false, true),
+        (r#"{"texts":1}"#, false, true),
+        (r#"{"texts":2,"value":"Robin"}"#, false, true),
+    ] {
+        let repo = common::temp_repo();
+        let log = repo.join("core.log");
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let spec = CmdSpec::new("core fixture", "node", &["-e", script, listed], 20);
+        let child =
+            core::spawn_private(&mut runner, &spec, &log, &request(), None, None, None, &texts).unwrap();
+        let mut outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
+        assert_eq!(outcome.verdict, Verdict::Pass, "{listed} {:?}", outcome.failure);
+        assert!(!format!("{:?}", outcome.ledger).contains("Robin"), "{listed}");
+        outcome.ledger.keep_back_an_unapplied_list(texts.len());
+        assert_eq!(
+            outcome.ledger.video_publication,
+            Some(if eligible {
+                qaren::record::VideoPublication::Eligible
+            } else {
+                qaren::record::VideoPublication::Unknown
+            }),
+            "{listed}"
+        );
+        assert_eq!(outcome.ledger.holds_failing_picture(texts.len()), held, "{listed}");
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+// Source: AI-799. A project without a list must notice nothing.
+#[test]
+fn without_a_private_list_an_eligible_clip_and_the_picture_stay_as_they_were() {
+    let mut ledger = core::synthesized_ledger(&[], "PASS", "");
+    ledger.video_publication = Some(qaren::record::VideoPublication::Eligible);
+    ledger.keep_back_an_unapplied_list(0);
+    assert_eq!(ledger.video_publication, Some(qaren::record::VideoPublication::Eligible));
+    assert!(!ledger.holds_failing_picture(0));
 }

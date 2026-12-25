@@ -343,7 +343,11 @@ export function judgeDrawn(input: {
   };
 }
 
-export function cutWords(literal: string, cut: DrawnCut): { reason: string; suggestion: string } {
+export function cutWords(
+  literal: string,
+  cut: DrawnCut,
+  quoteDrawn = true,
+): { reason: string; suggestion: string } {
   const ending = cut.shape === 'ellipsis-end' ? ', ending in an ellipsis' : '';
   let left = cut.drawn;
   let beginning = '';
@@ -355,7 +359,7 @@ export function cutWords(literal: string, cut: DrawnCut): { reason: string; sugg
   return {
     reason: `TEXT_CUT: "${literal}" is on screen but drawn cut off: ${cut.drawn} of its ${cut.of} characters are drawn${ending}`,
     suggestion:
-      cut.shape === 'ellipsis-end' && cut.drawn >= 2
+      quoteDrawn && cut.shape === 'ellipsis-end' && cut.drawn >= 2
         ? `If the app cuts this text on purpose, check the part it draws: ✓ "${beginning.trim()}"`
         : 'If the app cuts this text on purpose, check a part the screen draws in full.',
   };

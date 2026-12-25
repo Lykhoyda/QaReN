@@ -136,6 +136,7 @@ fn run_dir(cross_repository: bool) -> (common::TempRepo, PathBuf, PathBuf) {
         machine: None,
         plan_sha256: "e".repeat(64),
         plan_title: None,
+        failing_picture_held: false,
         video: VideoStatus::Available,
         video_reason: None,
         video_interruption: None,
@@ -4328,5 +4329,43 @@ fn a_simulator_name_stays_private_while_its_model_is_shown() {
         );
         assert_eq!(body.matches("iPhone 17 Pro").count(), 1, "{body}");
         assert!(!body.contains("qa-mac"), "{body}");
+    }
+}
+
+// Source: AI-799. (clip may be published, files the comment carries): a listed text in the clip keeps both files out;
+// one seen only while QaReN signed in, before the clip starts, keeps out only the failing step's picture.
+#[test]
+fn a_listed_text_keeps_its_clip_and_the_failing_picture_out_of_the_comment() {
+    for (publication, held, attached) in [
+        (VideoPublication::WithheldPrivacy, true, &[][..]),
+        (VideoPublication::Eligible, true, &["./media/video-published.mp4"][..]),
+        (
+            VideoPublication::Eligible,
+            false,
+            &["./screenshots/01.png#Failing step", "./media/video-published.mp4"][..],
+        ),
+    ] {
+        let (_repo, runs, dir) = run_dir(false);
+        let path = dir.join("pr.json");
+        let mut pr: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        pr["videoPolicy"] = "strict".into();
+        pr["videoPublication"] = serde_json::to_value(&publication).unwrap();
+        pr["failingPictureHeld"] = held.into();
+        pr["keepBlocksLocal"] = true.into();
+        std::fs::write(&path, pr.to_string()).unwrap();
+        let mut runner = Git(MockRunner::new());
+        script_comment_and_label(&mut runner.0);
+
+        publish(&mut runner, &runs, RUN, &machine());
+
+        let comment = runner.0.calls.iter().find(|c| c.label == "gh-pr-comment").unwrap();
+        for file in ["./screenshots/01.png#Failing step", "./media/video-published.mp4"] {
+            assert_eq!(
+                comment.args.contains(&file.to_string()),
+                attached.contains(&file),
+                "{publication:?} {held} {file}"
+            );
+        }
     }
 }

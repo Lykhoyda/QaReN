@@ -201,6 +201,11 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             media.push(("/mediaWithheld".to_string(), serde_json::to_value(value)?));
         }
     }
+    if let Some(value) = projected.get("listed") {
+        if let Ok(value) = serde_json::from_value::<crate::core::ListedReads>(value.clone()) {
+            media.push(("/listed".to_string(), serde_json::to_value(value)?));
+        }
+    }
     if let Some(value) = projected.get("drawnText") {
         if let Ok(value) = serde_json::from_value::<crate::core::DrawnTextSummary>(value.clone()) {
             media.push(("/drawnText".to_string(), serde_json::to_value(value)?));
@@ -1279,6 +1284,9 @@ pub struct InputValues {
     // This run, or one it continues from, answered app requests from fixture files, whose text no redaction value
     // covers once the app shows it.
     request_fixtures: std::sync::atomic::AtomicBool,
+    // Kept apart from the values: those are also cut out of JSON keys, where a short name such as "Pat" would break
+    // the ledger key "path".
+    listed: std::sync::RwLock<Vec<String>>,
 }
 
 pub struct ResolvedInputs<'a> {
@@ -1306,7 +1314,22 @@ impl InputValues {
                 .collect(),
             test_pii_only: Default::default(),
             request_fixtures: Default::default(),
+            listed: Default::default(),
         }
+    }
+
+    pub fn with_listed(self, texts: Vec<String>) -> Self {
+        Self {
+            listed: texts.into(),
+            ..self
+        }
+    }
+
+    fn listed(&self) -> Vec<String> {
+        self.listed
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     // A log helper's redaction scope: values only, never consulted for withholding.
@@ -1705,6 +1728,24 @@ pub fn log_redaction_values() -> Vec<String> {
         return Vec::new();
     }
     capture_input_scope().map_or_else(Vec::new, |scope| scope.values())
+}
+
+// The project's private texts, hidden from here on in every log line and in the public plan title.
+pub fn hide_listed_texts(texts: &[String]) {
+    if let Some(scope) = capture_input_scope() {
+        *scope
+            .listed
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = texts.to_vec();
+    }
+}
+
+pub fn listed_texts() -> Vec<String> {
+    capture_input_scope().map_or_else(Vec::new, |scope| scope.listed())
+}
+
+pub fn redact_listed(line: &str) -> String {
+    crate::listed::mask(line, &listed_texts())
 }
 
 // Apps show a declared e-mail in parts or encoded, so each derived form is redacted with it.

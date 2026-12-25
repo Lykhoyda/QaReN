@@ -760,6 +760,24 @@ fn video_policy_text(ledger: &Ledger, source: Option<&str>) -> String {
     }
 }
 
+fn listed_withholding(cause: &crate::core::MediaLatch) -> Option<String> {
+    let found = match cause.reason {
+        crate::core::WithholdCause::ListedPrivate => format!(
+            "a text from this project's private list was on screen at line {}",
+            cause.line
+        ),
+        crate::core::WithholdCause::ListedUnread => format!(
+            "a screen read did not finish at line {}, so QaReN cannot rule out a listed text",
+            cause.line
+        ),
+        _ => return None,
+    };
+    Some(format!(
+        "{found} ({}). Publish without a clip, or show test data on this screen.",
+        cause.reason.as_str()
+    ))
+}
+
 pub(crate) fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {
     let publication = ledger
         .video_policy
@@ -769,6 +787,12 @@ pub(crate) fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> O
         .media_withheld
         .as_ref()
         .and_then(|media| media.video.as_ref());
+    if let Some(listed) = cause
+        .filter(|_| publication == VideoPublication::WithheldPrivacy)
+        .and_then(listed_withholding)
+    {
+        return Some(listed);
+    }
     let code = cause
         .map(|entry| format!(" ({})", entry.reason.as_str()))
         .unwrap_or_default();
@@ -815,6 +839,21 @@ const APP_RESTARTED: &str =
 // Not after a second end: "once" would be false, and the refusal already names both.
 fn app_restarted_notice(ledger: &Ledger) -> Option<&'static str> {
     (ledger.attach_restart.is_some() && !ledger.refused_for_ended_app()).then_some(APP_RESTARTED)
+}
+
+fn video_withheld_line(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {
+    let reason = video_withholding(ledger, strict)?;
+    let listed = ledger
+        .media_withheld
+        .as_ref()
+        .and_then(|media| media.video.as_ref())
+        .and_then(listed_withholding);
+    let kept = if listed.as_ref() == Some(&reason) {
+        "kept back"
+    } else {
+        "withheld"
+    };
+    Some(format!("Video {kept}: {reason}"))
 }
 
 pub fn render(input: &ReportInput<'_>) -> String {
@@ -1392,6 +1431,7 @@ pub struct PrRun<'a> {
     pub video: &'a VideoStatus,
     pub video_continuity: &'a [crate::record::VideoStall],
     pub screenshot: Option<&'a str>,
+    pub failing_picture_held: bool,
     pub plan_sha256: &'a str,
     pub plan_title: Option<&'a str>,
     pub video_publication: &'a VideoPublication,
@@ -1638,11 +1678,9 @@ pub fn public_video_outcome_line(
     strict: &VideoPublication,
     video: &VideoStatus,
 ) -> Option<String> {
-    video_withholding(ledger, strict)
-        .map(|reason| format!("Video withheld: {reason}"))
-        .or_else(|| {
-            public_video_unavailable_line(video, ledger).or_else(|| runner_recovery_line(ledger))
-        })
+    video_withheld_line(ledger, strict).or_else(|| {
+        public_video_unavailable_line(video, ledger).or_else(|| runner_recovery_line(ledger))
+    })
 }
 
 pub fn video_outcome_line(
@@ -1650,11 +1688,9 @@ pub fn video_outcome_line(
     strict: &VideoPublication,
     video: &VideoStatus,
 ) -> Option<String> {
-    video_withholding(ledger, strict)
-        .map(|reason| format!("Video withheld: {reason}"))
-        .or_else(|| {
-            video_unavailable_line(video, Some(ledger)).or_else(|| runner_recovery_line(ledger))
-        })
+    video_withheld_line(ledger, strict).or_else(|| {
+        video_unavailable_line(video, Some(ledger)).or_else(|| runner_recovery_line(ledger))
+    })
 }
 
 fn admission_offset_ms(ledger: &Ledger, event: &crate::core::ContinuityEvent) -> Option<u64> {
@@ -1684,8 +1720,8 @@ fn runner_recovery_line(ledger: &Ledger) -> Option<String> {
 // The comment's video paragraphs; the description reuses them so the two cannot disagree.
 fn video_lines(input: &ReportInput<'_>, pr: &PrRun<'_>, clean: &dyn Fn(&str) -> String) -> String {
     let mut out = String::new();
-    if let Some(reason) = video_withholding(input.ledger, pr.video_publication) {
-        out.push_str(&format!("Video withheld: {}\n\n", clean(&reason)));
+    if let Some(line) = video_withheld_line(input.ledger, pr.video_publication) {
+        out.push_str(&format!("{}\n\n", clean(&line)));
         if input.ledger.video_policy == crate::record::VideoPolicy::Undeclared {
             out.push_str(&format!(
                 "If this app shows test data only, declare video: non-strict in {PUBLIC_CONFIG}.\n\n"
@@ -1718,6 +1754,7 @@ fn continuity_lines(pr: &PrRun<'_>) -> String {
 }
 
 const VIDEO_ATTACHED: &str = "Video of the walk is attached below. A single frame can show a screen half-drawn while the app moves to the next one; play the video to see whether it stays that way.\n\n";
+const PICTURE_HELD: &str = "\nPicture of the failing step kept back: this project lists private texts, and QaReN cannot rule out that one is in it. The picture stays in the run folder.\n";
 pub const PROOF_START: &str = "<!-- qaren-proof:start -->";
 pub const PROOF_END: &str = "<!-- qaren-proof:end -->";
 
@@ -1846,6 +1883,14 @@ pub fn render_pr_comment(
         ));
         if let Some(shot) = pr.screenshot {
             out.push_str(&format!("\n![Failing step](./{shot})\n"));
+        } else if pr.failing_picture_held
+            && failure
+                .screenshot
+                .as_deref()
+                .and_then(screenshot_link)
+                .is_some()
+        {
+            out.push_str(PICTURE_HELD);
         }
     } else if let Some(refusal) = refusal.filter(|failure| failure.code.is_refusal()) {
         out.push_str(&format!(
@@ -2001,6 +2046,7 @@ mod tests {
                     video: &VideoStatus::Available,
                     video_continuity: &[],
                     screenshot: None,
+                    failing_picture_held: false,
                     plan_sha256: "plan-hash",
                     plan_title: None,
                     video_publication: &VideoPublication::Eligible,
@@ -2052,6 +2098,7 @@ mod tests {
                     video: &video,
                     video_continuity: &[],
                     screenshot: None,
+                    failing_picture_held: false,
                     plan_sha256: "plan-hash",
                     plan_title: None,
                     video_publication: &strict,
@@ -2382,6 +2429,7 @@ mod tests {
             video: &VideoStatus::Available,
             video_continuity: &[],
             screenshot: None,
+            failing_picture_held: false,
             plan_sha256: "plan-hash",
             plan_title: None,
             video_publication: &VideoPublication::Eligible,
@@ -2475,6 +2523,7 @@ mod tests {
                     video: &VideoStatus::Available,
                     video_continuity: &[],
                     screenshot: None,
+                    failing_picture_held: false,
                     plan_sha256: "plan-hash",
                     plan_title: None,
                     video_publication: &VideoPublication::Eligible,
@@ -2959,6 +3008,7 @@ mod tests {
                 video: &VideoStatus::Available,
                 video_continuity: &[],
                 screenshot: None,
+                failing_picture_held: false,
                 plan_sha256: "plan-hash",
                 plan_title: None,
                 video_publication: &VideoPublication::Eligible,
@@ -3510,6 +3560,7 @@ mod tests {
                     video,
                     video_continuity: &[],
                     screenshot: None,
+                    failing_picture_held: false,
                     plan_sha256: "plan-hash",
                     plan_title: None,
                     video_publication: publication,
@@ -3721,6 +3772,7 @@ mod tests {
                 video: &VideoStatus::Available,
                 video_continuity: &[],
                 screenshot: None,
+                failing_picture_held: false,
                 plan_sha256: "plan-hash",
                 plan_title: None,
                 video_publication: &VideoPublication::Eligible,

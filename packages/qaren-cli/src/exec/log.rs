@@ -149,6 +149,9 @@ impl LogDrain {
         redaction_values.extend(github_values);
         let values = serde_json::to_vec(&redaction_values).map_err(io::Error::other)?;
         let values_len = u32::try_from(values.len()).map_err(io::Error::other)?;
+        let listed =
+            serde_json::to_vec(&crate::redact::listed_texts()).map_err(io::Error::other)?;
+        let listed_len = u32::try_from(listed.len()).map_err(io::Error::other)?;
         let mut command = Command::new(executable);
         command
             .arg(HELPER_ARG)
@@ -221,6 +224,8 @@ impl LogDrain {
             .and_then(|_| drain.control.write_all(&key))
             .and_then(|_| drain.control.write_all(&values_len.to_be_bytes()))
             .and_then(|_| drain.control.write_all(&values))
+            .and_then(|_| drain.control.write_all(&listed_len.to_be_bytes()))
+            .and_then(|_| drain.control.write_all(&listed))
             .and_then(|_| drain.flush());
         if let Err(failure) = initialized {
             drop(output);
@@ -544,8 +549,9 @@ impl Sink {
         if self.withheld {
             return Ok(());
         }
+        let line = crate::redact::redact_plain(&String::from_utf8_lossy(bytes));
         self.file
-            .write_all(crate::redact::redact_plain(&String::from_utf8_lossy(bytes)).as_bytes())
+            .write_all(crate::redact::redact_listed(&line).as_bytes())
     }
 }
 
@@ -662,16 +668,23 @@ fn read_framed(control: &mut UnixStream) -> io::Result<Vec<u8>> {
 
 pub fn run_helper(paired: bool) -> io::Result<()> {
     let mut control = UnixStream::from(std::io::stdout().as_fd().try_clone_to_owned()?);
-    let (key, values) = if std::env::args().any(|arg| arg == KEY_CONTROL_ARG) {
+    let (key, values, listed) = if std::env::args().any(|arg| arg == KEY_CONTROL_ARG) {
         let key = serde_json::from_slice::<Option<String>>(&read_framed(&mut control)?)
             .map_err(io::Error::other)?;
         let values = serde_json::from_slice::<Vec<String>>(&read_framed(&mut control)?)
             .map_err(io::Error::other)?;
-        (key, values)
+        let listed = serde_json::from_slice::<Vec<String>>(&read_framed(&mut control)?)
+            .map_err(io::Error::other)?;
+        (key, values, listed)
     } else {
-        (std::env::var("TYPESAFE_API_KEY").ok(), Vec::new())
+        (
+            std::env::var("TYPESAFE_API_KEY").ok(),
+            Vec::new(),
+            Vec::new(),
+        )
     };
-    let scope = std::sync::Arc::new(crate::redact::InputValues::from_values(values));
+    let scope = crate::redact::InputValues::from_values(values);
+    let scope = std::sync::Arc::new(scope.with_listed(listed));
     crate::redact::with_input_scope(scope, || drain(paired, control, key))
 }
 

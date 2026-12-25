@@ -588,6 +588,10 @@ fn run_inner(
             login_block_dropped = true;
         }
     }
+    config
+        .refuse_private_list_without_strict(&req.config_path)
+        .map_err(|refusal| refusal.failure)?;
+    crate::redact::hide_listed_texts(config.private_texts());
     let physical_team = match physical_udid {
         Some(_) => Some(iphone::resolve_team(req.team.as_deref(), &config)?),
         None => None,
@@ -2050,6 +2054,7 @@ fn run_inner(
                 .then_some(&resolved_inputs),
             login_snapshot.as_ref(),
             fixtures.as_ref(),
+            config.private_texts(),
         ) {
             Ok(child) => child,
             Err(f) => {
@@ -2115,6 +2120,9 @@ fn run_inner(
                 }
             })
         };
+        outcome
+            .ledger
+            .keep_back_an_unapplied_list(config.private_texts().len());
         if navigation_only
             && outcome.failure.is_none()
             && !matches!(outcome.verdict, Verdict::Refused { .. })
@@ -3064,7 +3072,11 @@ fn run_inner(
                 tested_device: tested_device(&device),
                 machine: ctx.record.machine.clone(),
                 plan_sha256: sha256_hex(plan.as_bytes()),
-                plan_title: recipes::title(&plan),
+                // The one public text here the core did not mask.
+                plan_title: recipes::title(&plan).map(|title| crate::redact::redact_listed(&title)),
+                failing_picture_held: outcome
+                    .ledger
+                    .holds_failing_picture(config.private_texts().len()),
                 video_reason: video.reason(),
                 video_interruption: crate::publish::VideoInterruption::from_ledger(
                     video,
@@ -6538,6 +6550,10 @@ fn preflight_inputs(
     // The core refuses the restart line here: a kept app has no new process to wait for.
     if continued {
         request["continued"] = Value::Bool(true);
+    }
+    // The core masks these in the lines it sends to Jev.
+    if !config.private_texts().is_empty() {
+        request["privateOnScreen"] = serde_json::json!({ "texts": config.private_texts() });
     }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {

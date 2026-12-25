@@ -6401,7 +6401,7 @@ test('a passed plan gives no recipe when a step answers from a fixture, and stil
   const answer = 'Answer the next request to "/a" with fixture "a.json"';
   assert.deepEqual(recipe(answer), { unsavable: 'contains an Answer step' });
   assert.deepEqual(recipe(answer, [{ text: 'Plan', provenance: 'input' }]), {
-    unsavable: 'contains a protected plan-typed value',
+    unsavable: 'contains a protected value',
   });
 });
 
