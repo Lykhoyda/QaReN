@@ -2349,16 +2349,21 @@ export function scrollUntilContainer(target: Target, read: Screen): Element | un
 
 // The read that decides a scroll-until drag. A sheet or picker can have a long list of its own over a page whose list
 // Android names last. The drag on the page's list then lands on the sheet's and scrolls it, and only that brings an
-// option Android does not name yet. So the picture takes no room from such a drag, unless the page's list names the
-// target: a drag cannot reach a row under the sheet. The target tells no direction, so the start of either drag counts.
+// option Android does not name yet. So the picture takes no room from such a drag, except in two cases where the page's
+// list names the target. It shows the row: no drag brings that out from under the sheet. Or it has room for a drag beside
+// the sheet, which can bring the row. Any other row may only share its words with an option of the sheet. The target tells
+// no direction, so the start of either drag counts.
 function withoutSheetPaint(target: Target, screen: Screen): Screen {
   if (!screen.wordPaint && !screen.keptCovers) return screen;
   const bare = withoutPaint(screen);
   const page = scrollUntilContainer(target, bare);
   const covers = page ? coversByPicture(page, screen) : [];
   if (!page || !covers.length) return screen;
-  const inPage = ({ element }: { element: Element }) => ancestorsOf(element).includes(page);
-  if (exactIdentities(screen, target, 'scroll').some(inPage)) return screen;
+  const named = exactIdentities(screen, target, 'scroll').filter(({ element }) =>
+    ancestorsOf(element).includes(page),
+  );
+  if (named.some(({ element }) => !element.offscreen || hostsUntilDrag(page, screen)))
+    return screen;
   const { band } = containerBand(page, bare);
   const starts = (['down', 'up'] as const).flatMap((direction) => {
     const drag = untilDrag(band, bare, direction);

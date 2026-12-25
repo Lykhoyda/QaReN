@@ -8627,7 +8627,10 @@ async function walkBlockScoped(
           const visible = async (s: Observation, initial?: ScreenDecision): Promise<boolean> => {
             let observed;
             try {
-              observed = await (deps.now() >= deadline ? (lateProbe ?? probe) : probe)(s, initial);
+              observed = await (lateProbe && deps.now() >= deadline ? lateProbe : probe)(
+                s,
+                initial,
+              );
             } catch (error) {
               if (
                 error instanceof ResolutionError &&

@@ -372,22 +372,26 @@ const SHEETS: [name: string, top: number][] = [
 ];
 const PAGE_LIST = { y: 330, height: 1320 };
 
+// A sheet once its list has moved ten options on.
+const scrolled = (name: string) =>
+  saved.screens[name].map(
+    (node) =>
+      node.map((part) =>
+        typeof part === 'string' ? part.replace(/^(lab-opt-|Option )(?=\d$)/, '$11') : part,
+      ) as Saved,
+  );
+// An option beside the frame of the page's list, where a Scroll until ends.
+const optionBeside = (page: Saved[]) =>
+  page.find(([, , , [, y], , , text]) => text?.startsWith('Option 1') && y > 1650 && y < 2200)![6]!;
+
 test('a long list in a sheet over the page keeps the drag that scrolls it', async () => {
   for (const [name] of SHEETS) {
-    const scrolled = saved.screens[name].map(
-      (node) =>
-        node.map((part) =>
-          typeof part === 'string' ? part.replace(/^(lab-opt-|Option )(?=\d$)/, '$11') : part,
-        ) as Saved,
-    );
-    // An option beside the frame of the page's list, where a Scroll until ends.
-    const [, , , , , , option] = scrolled.find(
-      ([, , , [, y], , , text]) => text?.startsWith('Option 1') && y > 1650 && y < 2200,
-    )!;
+    const later = scrolled(name);
+    const option = optionBeside(later);
     const { outcome, failure, bands, hidden } = await walked(
       name,
       `1. Scroll down until "${option}"\n`,
-      { later: [[1_100, scrolled]] },
+      { later: [[1_100, later]] },
     );
     assert.equal(outcome, 'pass', `${name}, ${option}: ${failure}`);
     assert.deepEqual(bands, [PAGE_LIST, PAGE_LIST], name);
@@ -417,6 +421,33 @@ test('a long list in a sheet over the page keeps the drag that scrolls it', asyn
     const { y, height } = band(screen(on), 'lab-opt-30');
     assert.deepEqual({ y, height }, PAGE_LIST, what);
   }
+});
+
+// Android also names rows below the lower edge of the page's list. Where the sheet leaves that list no room for a drag,
+// such a row cannot be what the step looks for: only an option of the sheet with the same words can still come up.
+test('a page row out of view does not keep the drag from an option with the same words', async () => {
+  const name = 'sheet at 90 %';
+  const later = scrolled(name);
+  const word = optionBeside(later);
+  const named = (page: Saved[], row: string) =>
+    page.map((node) => (node[6] === row ? ([...node.slice(0, 6), word] as Saved) : node));
+  const plan = `1. Scroll down until "${word}"\n`;
+  const { outcome, failure, bands } = await walked(named(saved.screens[name], 'Row 7'), plan, {
+    later: [[1_100, named(later, 'Row 7')]],
+  });
+  assert.equal(outcome, 'pass', failure);
+  assert.deepEqual(bands, [PAGE_LIST, PAGE_LIST]);
+  // The page's list shows this row, under the sheet.
+  const under = await walked(named(saved.screens[name], 'Row 4'), plan);
+  assert.equal(under.outcome, 'fail');
+  assert.match(under.failure, /a view over the list hides its words/);
+  assert.equal(under.drags, 0);
+});
+
+test('a page row out of view is still brought by drags beside a half-open sheet', async () => {
+  const { bands } = await walked('sheet at 55 %', '1. Scroll down until "Row 7"\n');
+  assert.equal(bands.length, 6);
+  for (const { y, height } of bands) assert.ok(y + height <= 1287, `${y}+${height}`);
 });
 
 test('a row of the page is still under a sheet with a long list', async () => {

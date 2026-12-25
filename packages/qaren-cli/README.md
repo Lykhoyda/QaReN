@@ -6535,13 +6535,17 @@ costs no picture.
   list's lower edge, such as a picker or sheet with many options. Android can name the
   page's list last there. A drag on the page's list that starts on the cover's list then
   scrolls that one, which is the only way to an option that is not on the screen yet. So
-  Scroll until keeps that drag while the page's list does not name its target. A short
-  list stretched to fill its frame, for example with `flexGrow: 1`, gets the same
-  treatment, because QaReN cannot tell it from a long one.
+  Scroll until keeps that drag, unless the page's list names the target and either shows
+  it or still has room for a drag beside the cover. A short list stretched to fill its
+  frame, for example with `flexGrow: 1`, gets the same treatment, because QaReN cannot
+  tell it from a long one.
+- An option still cannot be reached when the page shows the same text in view, or has it
+  out of view while the cover's own header leaves a strip of the page's list free. Give
+  the option a `testID` and name that in the plan.
 - The exception has a price when the target is a row of the page that Android does not
-  name yet. The step then does not wait for the cover to leave. Up to six drags scroll the
-  cover's list or land on the cover without moving anything, and the step fails without
-  naming the cover.
+  name yet, or one out of view while the cover leaves the page's list no room. The step
+  then does not wait for the cover to leave. Up to six drags scroll the cover's list or
+  land on the cover without moving anything, and the step fails without naming the cover.
 - A quoted Wait or check for a row under such a cover reads again until its own time is
   over, then fails with `is under a view that hides it`. A row whose own word shows is
   never hidden.
