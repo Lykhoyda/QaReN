@@ -620,6 +620,35 @@ fn drawn_text_facts_round_trip_and_a_malformed_one_is_dropped() {
     );
 }
 
+// Intent: a passed Wait whose element another view may hide says so in one of two fixed words
+// (approved plan for iOS Waits on covered elements, row R1.14).
+#[test]
+fn a_cover_word_round_trips_and_a_malformed_one_is_dropped() {
+    let row = |line: u64| json!({"block":"qa","line":line,"attempt":1,"kind":"step","resolvedBy":"exact","t":1,"outcome":"pass"});
+    let with = |line: u64, cover: serde_json::Value| {
+        let mut row = row(line);
+        row["coverUnproven"] = cover;
+        row
+    };
+    let speed = json!({"walkMs":4,"steps":2,"passed":2,"failed":0});
+    let raw = ledger(
+        json!([with(1, json!("suspect")), with(2, json!("unchecked"))]),
+        speed.clone(),
+    );
+    let parsed: Ledger = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), raw);
+
+    let broken = ledger(
+        json!([with(1, json!("covered by Alice")), with(2, json!({"by":"Alice"}))]),
+        speed.clone(),
+    );
+    let parsed: Ledger = serde_json::from_value(broken).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap(),
+        ledger(json!([row(1), row(2)]), speed)
+    );
+}
+
 // Intent: the report counts what the drawn-text check read, cut and could not read, with the causes
 // (approved drawn-text check plan, row G2.10).
 #[test]

@@ -4711,6 +4711,36 @@ the whole margin. An uncovered occurrence still satisfies the wait, and missing
 geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
+
+After a quoted Wait passes on iOS in a development build, QaReN reads React's
+layout once (about a tenth of a second). When it shows a view over the middle of
+the element, QaReN also reads every view (about half a second). If a view iOS lists
+lies over the middle, or a picture or blur fills the window over it, the Wait still
+passes and the run says so: the row carries `coverUnproven: suspect`, the line is
+named at the top of `report.md`, and the receipt carries the hint
+`COVER_NOT_PROVEN`. When the check itself could not run, the value is `unchecked`.
+A covered Wait does not fail yet. The check looks just after the pass, so a view
+that arrives in that moment is noted too; the step screenshot of a named line is
+from the pass itself. The check has these limits:
+
+- A covered Wait passes. The note is the only signal.
+- Three kinds of cover get no note: a plain view over the whole window, or with
+  exactly the frame of a view around the element; any other view over the whole
+  window that is not an `RCTImageView`, a `ViewManagerAdapter_ExpoImage` or a
+  `ViewManagerAdapter_ExpoBlur_ExpoBlurView`, such as an SVG, a gradient, a web view
+  or a video; and a view with exactly the frame of a quoted text that has no testID.
+- A described Wait (no quotes), a text no single element carries, a Wait answered by
+  a system dialog and an installed app are not checked. Their rows carry no field.
+- React also lays out pages iOS does not list, such as a pager's hidden page. Where
+  one lies over the element, most Waits take the second reading, some get a wrong
+  note, and a real cover with the frame of a view on the hidden page gets none.
+- A view moved by a native animation is judged at the frame iOS lists.
+- The check looks up to one second after the pass, and then for one reading of every
+  view, which takes longer on a busy computer. A view that arrives in that time gives
+  a note; an element that leaves gives `unchecked`.
+- Each checked Wait delays the next step by about 0.1 s, or by about 0.6 s when every
+  view is read. A later step can therefore miss a view that shows only briefly.
+
 Quoted and phrase target resolution scrolls up when the target's centre lies at
 or above the top of its effective trusted clipping viewport, and down otherwise;
 without a known clip, the boundary remains screen y=0. Quoted scroll-until targets use that

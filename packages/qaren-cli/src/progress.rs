@@ -282,6 +282,7 @@ mod tests {
             screenshot_withheld: None,
             drawn_text: None,
             drawn_cause: None,
+            cover_unproven: None,
             t: 0,
             outcome: outcome.into(),
             text: Some(text.into()),

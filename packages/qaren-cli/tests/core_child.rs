@@ -2210,6 +2210,46 @@ fn slot_failure_path_diagnostics_keep_only_ruled_fields() {
     });
 }
 
+// Intent: the time and outcome of the cover check's two reads can be counted from a run's own log, also
+// when the run has private inputs and keeps no raw output (approved plan for iOS Waits on covered
+// elements, rows R1.14 and D1.2).
+#[test]
+fn the_cover_checks_reads_reach_private_diagnostics() {
+    use qaren::redact::{with_input_scope, InputValues};
+    use std::ffi::OsString;
+    use std::sync::Arc;
+    let repo = common::temp_repo();
+    let inputs = Arc::new(InputValues::from_entries([(
+        OsString::from("QAREN_INPUT_PASSWORD"),
+        OsString::from("private-synthetic-value"),
+    )]));
+    let point = |stage: &str, outcome: &str, ms: u64| {
+        serde_json::json!({"kind":"metric","stage":stage,"edge":"point","outcome":outcome,"at":300,"line":7,"ms":ms})
+    };
+    let sent = [
+        point("cover-layout", "ok", 91),
+        point("cover-reading", "failed", 550),
+        point("cover-guess", "ok", 1),
+    ];
+    let mut stdout = String::new();
+    for (i, event) in sent.iter().enumerate() {
+        stdout.push_str(&envelope(i as u64 + 2, "diagnostic", &event.to_string()));
+        stdout.push('\n');
+    }
+    stdout.push_str(&envelope(5, "result", &pass_ledger(&[])));
+    stdout.push('\n');
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    let outcome = with_input_scope(inputs, || run_child(&mut mock, &repo.join("core.log")));
+    assert_eq!(outcome.verdict, Verdict::Pass);
+    let stored = std::fs::read_to_string(repo.join("core-diagnostics.jsonl")).unwrap();
+    let got: Vec<serde_json::Value> = stored
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(got, sent[..2]);
+}
+
 #[test]
 fn t6_dispatch_trace_reaches_private_diagnostics_with_closed_words() {
     use qaren::redact::{with_input_scope, InputValues};

@@ -110,6 +110,25 @@ test('walker names counted overlay, changed-process and recovery-exit signals', 
   }
 });
 
+// Intent: the read made after a Wait's verdict can neither withhold the run's video nor add to its continuity record
+// (approved plan for iOS Waits on covered elements, row R1.16).
+test('an unrecorded read leaves no trace in the continuity record', async () => {
+  const observations = [
+    appSnapshot(),
+    failResult('Runner answered late', { code: 'RUNNER_TIMEOUT' }),
+    appSnapshot(77),
+    appSnapshot(),
+  ];
+  const snapshots = postAdmissionSnapshots(async () => observations.shift()!, 'com.test');
+  await snapshots.snapshot({});
+  snapshots.admit();
+  await snapshots.unrecorded({});
+  await snapshots.unrecorded({});
+  await snapshots.snapshot({});
+  assert.equal(snapshots.interrupted(), false);
+  assert.deepEqual(snapshots.events(), []);
+});
+
 test('sixteen pre-admission events cannot crowd out a later app restart', async () => {
   const observations = [
     appSnapshot(),

@@ -1,0 +1,287 @@
+// On iOS a Wait passed on an element that another view hid, and the run did not say so. The pass now carries a note, and
+// what the note takes to make can end or change no run.
+import '../../helpers/private-tmp.ts';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import {
+  NativeSnapshotIncomplete,
+  PrivateInputCaptureError,
+  ReactCaptureIncomplete,
+} from '../../../dist/qa/private-input.js';
+import type { Screen } from '../../../dist/qa/screen.js';
+import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { noteScreen } from './keyboard-edge-fixtures.ts';
+import { keyboardClosed, layout, reading } from './paint-cover-fixtures.ts';
+
+const plain = keyboardClosed('plain-cover');
+const open = keyboardClosed('milk-and-bread');
+const covered = await reading(plain, false);
+const coveredEvery = await reading(plain, true);
+const clear = await reading(open, false);
+
+const WAIT = 'Wait for "profile-note-0" to appear';
+const TAP = 'Tap "profile-avatar-picker"';
+
+type Reads = NonNullable<WalkerDeps['coverReads']>;
+interface Setup {
+  seen?: (now: number) => Screen;
+  layout?: Reads['layout'];
+  everyView?: Reads['everyView'];
+  change?: (deps: WalkerDeps, seen: { readings: string[]; actions: string[] }) => void;
+}
+
+// Runs plan lines on a screen, counting its readings, and the two reads a passed Wait may take.
+async function run(lines: string[], setup: Setup = {}) {
+  const { deps, rows, actions } = walker(
+    [],
+    scriptedJudge(() => assert.fail('a quoted line is model-free')),
+  );
+  const readings: string[] = [];
+  const reads = { layout: [] as number[], everyView: [] as (number | undefined)[] };
+  const seen = setup.seen ?? (() => covered);
+  deps.platform = 'ios';
+  deps.captureScreen = async (options) => {
+    readings.push(options?.everyView ? 'every view' : 'short');
+    await deps.sleep(100);
+    return seen(deps.now());
+  };
+  deps.coverReads = {
+    async layout(budgetMs) {
+      reads.layout.push(budgetMs);
+      return setup.layout ? setup.layout(budgetMs) : layout(plain);
+    },
+    async everyView(budgetMs) {
+      reads.everyView.push(budgetMs);
+      return setup.everyView ? setup.everyView(budgetMs) : coveredEvery;
+    },
+  };
+  setup.change?.(deps, { readings, actions });
+  const plan = parsePlan(lines.map((line, i) => `${i + 1}. ${line}`).join('\n'));
+  const result = await runPlan(plan.blocks!, deps);
+  return { result, rows, actions, readings, reads, now: deps.now() };
+}
+
+test('a Wait under a plain view passes with a note, after one read of the layout and one of every view', async () => {
+  const { result, rows, readings, reads } = await run([WAIT]);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  assert.deepEqual(readings, ['short']);
+  assert.deepEqual([reads.layout.length, reads.everyView.length], [1, 1]);
+  assert.equal(rows[0].coverUnproven, 'suspect');
+  // The same Wait without the view over its note.
+  const bare = await run([WAIT], { seen: () => clear, layout: async () => layout(open) });
+  assert.equal(rows[0].screenshot, 'screenshots/01-line1.png');
+  assert.deepEqual(
+    { ...rows[0], coverUnproven: undefined },
+    { ...bare.rows[0], coverUnproven: undefined },
+  );
+});
+
+test('a clear Wait costs one read of the layout, taken beside its screenshot', async () => {
+  const order: string[] = [];
+  const { result, rows, readings, reads } = await run([WAIT], {
+    seen: () => clear,
+    layout: async () => {
+      order.push('layout read');
+      return layout(open);
+    },
+    change: (deps) => {
+      deps.screenshot = async (name) => {
+        order.push('screenshot begins');
+        await new Promise((resolve) => setImmediate(resolve));
+        order.push('screenshot ends');
+        return name;
+      };
+    },
+  });
+  assert.equal(result.verdict, 'PASS');
+  assert.deepEqual(readings, ['short']);
+  assert.deepEqual([reads.layout, reads.everyView], [[1_000], []]);
+  assert.equal(rows[0].coverUnproven, undefined);
+  assert.deepEqual(order, ['screenshot begins', 'layout read', 'screenshot ends']);
+});
+
+test('a Wait that passes at the end of its limit is still checked', async () => {
+  const { result, rows, now } = await run([`${WAIT} within 2 s`], {
+    seen: (at) =>
+      at >= 1_900 ? covered : screen([element('@title', 'Loading', { kind: 'text' })]),
+    everyView: async () => coveredEvery,
+  });
+  assert.equal(result.verdict, 'PASS');
+  assert.ok(now >= 1_900, `passed at ${now}`);
+  assert.equal(rows[0].coverUnproven, 'suspect');
+});
+
+const throws = (error: unknown) => async () => {
+  throw error;
+};
+const seenAfter = (change: Partial<Screen>) => async () => ({ ...coveredEvery, ...change });
+const faults: [string, Setup][] = [
+  ['a layout that cannot be read', { layout: throws(new Error('helpers are gone')) }],
+  ['a layout read that is late', { layout: throws(new CaptureDeadline()) }],
+  ['a layout React did not finish', { layout: async () => undefined }],
+  ['an incomplete list of views', { everyView: throws(new NativeSnapshotIncomplete(3, [])) }],
+  ['a list of views with an unproven field', { everyView: throws(new PrivateInputCaptureError()) }],
+  ['a list of views without React', { everyView: throws(new ReactCaptureIncomplete('deadline')) }],
+  ['a system dialog in front', { everyView: seenAfter({ front: 'dialog' }) }],
+  ['an app that failed to render', { everyView: seenAfter({ renderError: true }) }],
+  ['an error overlay', { everyView: seenAfter({ devError: { variant: 'logbox' } }) }],
+  ['another process of the app', { everyView: seenAfter({ appProcessIdentifier: 77 }) }],
+  ['a screen the element left', { everyView: async () => screen([]) }],
+];
+for (const [what, fault] of faults)
+  test(`${what} leaves the Wait passed and unchecked, and the next step as it was`, async () => {
+    const { result, rows, actions, readings, reads } = await run([WAIT, TAP], fault);
+    const without = await run([WAIT, TAP]);
+    assert.equal(rows[0].outcome, 'pass');
+    assert.equal(rows[0].coverUnproven, 'unchecked');
+    assert.deepEqual([reads.layout.length, reads.everyView.length], [1, fault.layout ? 0 : 1]);
+    assert.deepEqual(actions, ['press @42']);
+    assert.deepEqual(
+      [result.verdict, result.code, result.videoPublication, rows[1], actions, readings],
+      [
+        without.result.verdict,
+        without.result.code,
+        without.result.videoPublication,
+        without.rows[1],
+        without.actions,
+        without.readings,
+      ],
+    );
+  });
+
+test("the list of every view is given the walk's time left, and is unchecked past it", async () => {
+  let deps: WalkerDeps;
+  const { rows, reads } = await run([WAIT], {
+    everyView: async (budgetMs) => {
+      await deps.sleep(budgetMs!);
+      throw new CaptureDeadline();
+    },
+    change: (its) => {
+      deps = its;
+      its.walkDeadlineMs = 30_000;
+    },
+  });
+  assert.deepEqual(reads.everyView, [29_900]);
+  assert.equal(rows[0].outcome, 'pass');
+  assert.equal(rows[0].coverUnproven, 'unchecked');
+});
+
+test('a run stopped while every view is read ends as a stopped run, with no pass for the Wait', async () => {
+  const abort = Object.assign(new Error('stopped'), { name: 'AbortError' });
+  const byScreenshot = await run([WAIT], {
+    change: (deps) => (deps.screenshot = throws(abort)),
+  }).catch((error) => error);
+  const byRead = await run([WAIT], { everyView: throws(abort) }).catch((error) => error);
+  assert.equal(byRead, byScreenshot);
+  assert.equal(byRead, abort);
+
+  let cancelled = false;
+  const stopped = await run([WAIT], {
+    everyView: async () => {
+      cancelled = true;
+      return coveredEvery;
+    },
+    change: (deps) => (deps.cancelled = () => cancelled),
+  });
+  assert.match(stopped.result.failure?.seen ?? '', /^RUN_CANCELLED/);
+  assert.deepEqual(
+    stopped.rows.map((row) => row.outcome),
+    ['fail'],
+  );
+});
+
+test('a lost React connection met after the last Wait passed does not refuse the run', async () => {
+  const { result, rows } = await run([WAIT], { everyView: seenAfter({ reactConnection: 'lost' }) });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(rows, (await run([WAIT])).rows);
+});
+
+test('a sheet that arrives after a Wait passed is met by the next step', async () => {
+  const sheet = () => screen([element('@close', 'Close')]);
+  // The recording lacks the roles React gives, without which no recovery trusts a screen.
+  const known: Screen = { ...covered, coverage: { native: 'complete', react: 'complete' } };
+  let current = screen([element('@open', 'Open')]);
+  const { result, rows, actions } = await run(['Tap "Open"', WAIT, 'Wait for "Ready" to appear'], {
+    seen: () => current,
+    everyView: async () => (current = sheet()),
+    change: (deps, { actions }) => {
+      deps.press = async (ref) => {
+        actions.push(`press ${ref}`);
+        current = ref === '@open' ? known : screen([element('@ready', 'Ready', { kind: 'text' })]);
+        return { ok: true, proven: true, executed: true };
+      };
+      // Without this dependency the step loop turns all recovery off.
+      deps.hideDevMenu = throws(new Error('no developer menu here'));
+    },
+  });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  assert.equal(rows[1].coverUnproven, 'unchecked');
+  assert.deepEqual(actions, ['press @open', 'press @close']);
+});
+
+test('the step after a Wait never finds the runner still listing every view', async () => {
+  let deps: WalkerDeps;
+  let busyUntil = 0;
+  let recoveries = 0;
+  const { result, rows } = await run([WAIT, TAP], {
+    // The runner answers one request at a time, and goes on with a reading its caller gave up.
+    seen: (now) => {
+      if (now < busyUntil) throw new NativeCaptureError();
+      return covered;
+    },
+    everyView: async (budgetMs = Infinity) => {
+      busyUntil = deps.now() + 5_000;
+      await deps.sleep(Math.min(budgetMs, 5_000));
+      if (budgetMs < 5_000) throw new CaptureDeadline();
+      return coveredEvery;
+    },
+    change: (its) => {
+      deps = its;
+      its.recoverRunner = async () => {
+        recoveries += 1;
+        return { ok: false } as never;
+      };
+    },
+  });
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result.failure));
+  assert.equal(rows[0].coverUnproven, 'suspect');
+  assert.equal(recoveries, 0);
+});
+
+test('a Wait that already read every view is judged on that reading', async () => {
+  const { rows, readings, reads } = await run([WAIT], {
+    change: (deps, { readings }) => {
+      deps.captureScreen = async (options) => {
+        readings.push(options?.everyView ? 'every view' : 'short');
+        await deps.sleep(100);
+        return noteScreen(options?.everyView === true);
+      };
+    },
+  });
+  assert.equal(rows[0].outcome, 'pass');
+  assert.equal(rows[0].coverUnproven, undefined);
+  assert.deepEqual(readings, ['short', 'every view']);
+  assert.deepEqual([reads.layout, reads.everyView], [[], []]);
+});
+
+test('no other line, platform or app takes the reads or carries the note', async () => {
+  // iOS joins the texts a view holds into its label. Here no element carries one of them alone.
+  const joined = await reading(open, false, { 52: 'Milk, 2 pints' });
+  for (const [line, setup] of [
+    [WAIT, { change: (deps: WalkerDeps) => (deps.platform = 'android') }],
+    [WAIT, { change: (deps: WalkerDeps) => delete deps.coverReads }],
+    ['Wait for "Milk" to appear', { seen: () => joined }],
+    ['Scroll down until "profile-note-0"', {}],
+  ] as const) {
+    const { result, rows, reads } = await run([line], setup);
+    assert.equal(result.verdict, 'PASS', `${line}: ${JSON.stringify(result.failure)}`);
+    assert.deepEqual([reads.layout, reads.everyView], [[], []], line);
+    assert.ok(
+      rows.every((row) => row.coverUnproven === undefined),
+      line,
+    );
+  }
+});

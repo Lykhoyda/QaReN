@@ -188,6 +188,8 @@ export function postAdmissionSnapshots<A>(
         if (pending.recoveries.length < 16) pending.recoveries.push(event);
       }
     },
+    // For a read that no step or publication may depend on: what it sees is not counted as the app's continuity.
+    unrecorded: (args: A): Promise<ToolResult> => snapshot(args),
     async snapshot(args: A): Promise<ToolResult> {
       const result = await snapshot(args);
       const atMs = Date.now();

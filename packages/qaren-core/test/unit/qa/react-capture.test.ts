@@ -1060,6 +1060,28 @@ test('the real producer refusal reaches the warning as a value-free cause with c
   }
 });
 
+// Intent: a read made beside the walk, after a Wait's verdict, must not take the walk's one report of a reconnect
+// (approved plan for iOS Waits on covered elements, row R1.13).
+test('a reconnect met by a one-off read is still reported to the next capture', async () => {
+  let generation = 1;
+  const client: Pick<
+    CDPClient,
+    'withPrivateHelperWorld' | 'isConnected' | 'connectionGeneration' | 'reinjectHelpers'
+  > = {
+    isConnected: true,
+    get connectionGeneration() {
+      return generation;
+    },
+    reinjectHelpers: async () => true,
+    withPrivateHelperWorld: async (operation) => operation(async () => ready()),
+  };
+  const capture = createQaReactCapture(client);
+  assert.equal((await capture()).reconnected, undefined);
+  generation = 2;
+  await captureQaReact(client, true);
+  assert.equal((await capture()).reconnected, true);
+});
+
 test('a reconnect is marked once, and a helper world still missing after re-injection is lost', async () => {
   const state = { generation: 1, helpers: true, revive: true, reinjected: 0, tree: ready() };
   const client: Pick<

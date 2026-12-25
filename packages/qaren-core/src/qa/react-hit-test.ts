@@ -6,7 +6,7 @@ type Rect = NonNullable<NativeNode['rect']>;
 // The host a touch at a point reaches, nothing, or unresolved when the evidence cannot order the hosts.
 export type ReactHit = number | 'none' | 'unresolved';
 
-function inside(rect: Rect, x: number, y: number): boolean {
+export function inside(rect: Rect, x: number, y: number): boolean {
   return (
     rect.width > 0 &&
     rect.height > 0 &&
@@ -34,21 +34,16 @@ function keepsLayer(evidence: ReactHostEvidence, at: number): boolean {
   );
 }
 
-/**
- * React Native's own hit test over one capture's hosts, at a point in [frame]'s space: the views of one layer from the
- * last drawn to the first, the views inside a view before that view, `none` and hidden subtrees skipped, `box-none`
- * passing to its children and `box-only` keeping them out. A `Modal` comes before all of them. A host without a known
- * paint position (a missing or repeated order) leaves the hit unresolved only when its subtree holds a frame over the
- * point; elsewhere it cannot take the touch. Hidden subtrees are skipped unless hiddenIntercepts is set.
- */
-export function reactHitTest(
-  evidence: ReactHostEvidence,
-  frame: (rect: Rect) => Rect,
-  // Hosts hidden from accessibility still take touches; only the iOS frame-only press opts in.
-  hiddenIntercepts = false,
-  // A non-text host with no measured frame may lie over the point: unresolved. Frame-only press only.
-  unmeasuredIntercepts = false,
-): (x: number, y: number) => ReactHit {
+interface Layers {
+  children: ReadonlyMap<number | null, readonly number[]>;
+  // Presented over the whole app, wherever they stand in the tree; the last one is on top.
+  modals: readonly number[];
+  // The views drawn in a host's own layer, the first drawn first, and those whose place there is not known.
+  layerOf(top: number): { drawn: readonly number[]; unknown: readonly number[] };
+}
+
+// How React Native sorts one capture's hosts, without those [skipped] names.
+function layersOf(evidence: ReactHostEvidence, skipped: (host: number) => boolean): Layers {
   const nodes = evidence.typography?.nodes ?? [];
   const children = new Map<number | null, number[]>();
   for (const node of nodes) {
@@ -56,14 +51,7 @@ export function reactHitTest(
     siblings.push(node.hostIndex);
     children.set(node.parentHostIndex, siblings);
   }
-  // Presented over the whole app, wherever it stands in the tree; the last one is on top.
   const modal = (i: number) => MODAL_HOST_TYPES.has(nodes[i].hostType ?? '') && children.has(i);
-  const modals = nodes
-    .map((node) => node.hostIndex)
-    .filter(modal)
-    .reverse();
-  const skipped = (i: number) => evidence.hosts[i].hidden === true && !hiddenIntercepts;
-  // The views drawn in a host's own layer, the first drawn first, and those whose place there is not known.
   const layers = new Map<number, { drawn: number[]; unknown: number[] }>();
   const layerOf = (top: number) => {
     const cached = layers.get(top);
@@ -99,6 +87,27 @@ export function reactHitTest(
     layers.set(top, layer);
     return layer;
   };
+  return { children, modals: nodes.map((node) => node.hostIndex).filter(modal), layerOf };
+}
+
+/**
+ * React Native's own hit test over one capture's hosts, at a point in [frame]'s space: the views of one layer from the
+ * last drawn to the first, the views inside a view before that view, `none` and hidden subtrees skipped, `box-none`
+ * passing to its children and `box-only` keeping them out. A `Modal` comes before all of them. A host without a known
+ * paint position (a missing or repeated order) leaves the hit unresolved only when its subtree holds a frame over the
+ * point; elsewhere it cannot take the touch. Hidden subtrees are skipped unless hiddenIntercepts is set.
+ */
+export function reactHitTest(
+  evidence: ReactHostEvidence,
+  frame: (rect: Rect) => Rect,
+  // Hosts hidden from accessibility still take touches; only the iOS frame-only press opts in.
+  hiddenIntercepts = false,
+  // A non-text host with no measured frame may lie over the point: unresolved. Frame-only press only.
+  unmeasuredIntercepts = false,
+): (x: number, y: number) => ReactHit {
+  const nodes = evidence.typography?.nodes ?? [];
+  const skipped = (i: number) => evidence.hosts[i].hidden === true && !hiddenIntercepts;
+  const { children, modals, layerOf } = layersOf(evidence, skipped);
   const unmeasured = (i: number) =>
     unmeasuredIntercepts && !nodes[i].rect && nodes[i].text.kind === 'none';
   return (x, y) => {
@@ -137,12 +146,42 @@ export function reactHitTest(
     // Separate roots carry no paint order between them.
     const roots = children.get(null) ?? [];
     if (roots.length !== 1) return 'unresolved';
-    for (const top of [...modals, roots[0]]) {
+    for (const top of [...[...modals].reverse(), roots[0]]) {
       const hit = visit(top);
       if (hit !== 'none') return hit;
     }
     return 'none';
   };
+}
+
+/**
+ * The hosts of one root in the order React Native draws them, the first drawn first, views hidden from accessibility
+ * included. `unknown` holds the hosts whose place the evidence does not tell, with all they hold. Undefined without
+ * exactly one root, since separate roots carry no paint order between them.
+ */
+export function paintOrder(
+  evidence: ReactHostEvidence,
+): { order: number[]; unknown: number[] } | undefined {
+  const { children, modals, layerOf } = layersOf(evidence, () => false);
+  const roots = children.get(null) ?? [];
+  if (roots.length !== 1) return undefined;
+  const order: number[] = [];
+  const unknown: number[] = [];
+  const lose = (i: number): void => {
+    if (modals.includes(i)) return;
+    unknown.push(i);
+    (children.get(i) ?? []).forEach(lose);
+  };
+  const draw = (top: number): void => {
+    order.push(top);
+    const layer = layerOf(top);
+    layer.unknown.forEach(lose);
+    for (const view of layer.drawn)
+      if (keepsLayer(evidence, view)) draw(view);
+      else order.push(view);
+  };
+  for (const top of [roots[0], ...modals]) draw(top);
+  return { order, unknown };
 }
 
 // The touch reaches a host when it lands on the host itself, one of its descendants or an ancestor.

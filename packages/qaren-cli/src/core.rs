@@ -884,6 +884,12 @@ pub struct Row {
         deserialize_with = "passive"
     )]
     pub drawn_cause: Option<DrawnCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub cover_unproven: Option<CoverUnproven>,
     pub t: u64,
     pub outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1990,6 +1996,14 @@ pub enum DrawnText {
     Cut,
     Unread,
     NotRun,
+}
+
+// A passed iOS Wait whose element another view may hide, or for which that could not be checked.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoverUnproven {
+    Suspect,
+    Unchecked,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
