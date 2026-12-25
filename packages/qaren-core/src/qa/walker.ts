@@ -5327,8 +5327,12 @@ async function walkBlockScoped(
     const sought = mode === 'stored' ? item : handed?.item;
     const startedAt = deps.now();
     let lastRead = handed?.lastRead;
-    const ranOut = (): undefined => {
+    // The last read, while only React lists a Fill's field: the step refuses such a field, so the wait goes on. A
+    // login screen beside that field still ends the wait, so the login starts no later for it.
+    let reactOnly: Observation | undefined;
+    const ranOut = (): Observation | undefined => {
       waitEnd = lastRead;
+      return reactOnly;
     };
     try {
       // The poll count bounds the wait too, so a clock that does not advance cannot hold it open.
@@ -5347,6 +5351,7 @@ async function walkBlockScoped(
         lastRead = observation.screen;
         // Kept as it arrives: a runner restart may leave the wait no time for another read.
         if (handed) handed.lastRead = lastRead;
+        reactOnly = undefined;
         if (
           sought
             ? storedMatch(observation.screen, sought)
@@ -5356,8 +5361,17 @@ async function walkBlockScoped(
                   (item.target.exact !== 'text' && element.testID === item.target.quoted) ||
                   (item.target.exact !== 'id' && element.label === item.target.quoted),
               )
-        )
-          return await enrichLabelProvenance(observation, item, deadline);
+        ) {
+          if (
+            item.kind !== 'fill' ||
+            loginShows(observation.screen) ||
+            exactIdentities(observation.screen, (sought ?? item).target, 'fill').some(
+              ({ tag }) => tag !== 'react-only',
+            )
+          )
+            return await enrichLabelProvenance(observation, item, deadline);
+          reactOnly = observation;
+        }
         const left = deadline - deps.now();
         if (left <= 0) return ranOut();
         await pause(Math.min(WAIT_POLL_MS, left));

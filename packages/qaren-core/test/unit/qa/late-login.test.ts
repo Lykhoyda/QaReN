@@ -462,6 +462,67 @@ test("Android: a saved first Fill keeps its plan line's second look before the w
   assert.match(savedBlock(root), /id: "email-new"/);
 });
 
+// React can list a field before the native screen has it. A Fill never types into such a field, so its launch wait
+// goes on, within the same 15 s (seen in an Android run of a saved first Fill).
+const halfDrawn = view([element('react:1', 'Email', { kind: 'input', testID: 'email' })]);
+for (const [platform, saved] of [
+  ['android', true],
+  ['ios', true],
+  ['ios', false],
+] as const) {
+  const name = `${platform}: ${saved ? 'a saved' : 'an unsaved'} first Fill`;
+  const root = () => (saved ? savedRoot(platform, PLANS.Fill) : appRoot());
+
+  test(`${name} waits for a field that only React lists at first`, async () => {
+    const app = device(platform, (t, app) =>
+      t < 4_000 ? blank : t < 7_000 ? halfDrawn : signedIn(app),
+    );
+    const ledger = await run(app, PLANS.Fill, await root());
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(
+      app.sent.map((s) => s.what),
+      ['fill @email', '@profile'],
+    );
+  });
+
+  test(`${name} sends nothing to a field that only React lists until the wait ends`, async () => {
+    const app = device(platform, (t) => (t < 4_000 ? blank : halfDrawn));
+    const ledger = await run(app, PLANS.Fill, await root());
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.match(ledger.failure!.seen!, /^TARGET_NOT_FOUND: no eligible element/);
+    assert.deepEqual(app.sent, []);
+    const end = app.deps.now();
+    assert.ok(end >= WAIT_BUDGET_MS - 1_000 && end <= WAIT_BUDGET_MS + 2_000, `ended at ${end}`);
+  });
+
+  test(`${name} logs in at once when only React lists its field on the login screen`, async () => {
+    const both = view([...wall.elements, ...halfDrawn.elements]);
+    const app = device(platform, (t, app) => {
+      const screen = lateWall(4_000)(t, app);
+      return screen === wall ? both : screen;
+    });
+    const ledger = await run(app, PLANS.Fill, await root());
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(
+      app.sent.map((s) => s.what),
+      ['@signin', 'fill @email', '@profile'],
+    );
+    assert.ok(app.sentAt('@signin')! < 6_000, `signed in at ${app.sentAt('@signin')}`);
+  });
+
+  test(`${name} logs in once when the login screen replaces a field that only React listed`, async () => {
+    const app = device(platform, (t, app) =>
+      t >= 4_000 && t < 5_000 ? halfDrawn : lateWall(5_000)(t, app),
+    );
+    const ledger = await run(app, PLANS.Fill, await root());
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(
+      app.sent.map((s) => s.what),
+      ['@signin', 'fill @email', '@profile'],
+    );
+  });
+}
+
 for (const kind of ['Tap', 'check'] as const) {
   test(`a first ${kind} dismisses what covers the late login screen once, then logs in once`, async () => {
     const app = device('android', (t, app) => {
