@@ -1,12 +1,12 @@
 // On iOS a Wait passed on an element that another view hid, and the run did not say so. The pass now carries a note, and
-// what the note takes to make can end or change no run.
+// what the note takes to make ends or changes no run, but for what must stay private once it has seen a password field.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { ObservedPrivacy, UNREAD_SECURE_SCREEN_TEXT_WITHHELD } from '../../../dist/qa/privacy.js';
 import {
   NativeSnapshotIncomplete,
   PrivateInputCaptureError,
@@ -16,7 +16,14 @@ import type { Screen } from '../../../dist/qa/screen.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 import { noteScreen } from './keyboard-edge-fixtures.ts';
-import { keyboardClosed, layout, reading, recorded, type RowFact } from './paint-cover-fixtures.ts';
+import {
+  keyboardClosed,
+  layout,
+  reading,
+  recorded,
+  type Recorded,
+  type RowFact,
+} from './paint-cover-fixtures.ts';
 
 const plain = keyboardClosed('plain-cover');
 const open = keyboardClosed('milk-and-bread');
@@ -173,20 +180,26 @@ for (const [what, fault] of faults)
     );
   });
 
+// A recorded screen with a password field open on it, and that field over the covered screen, empty or with dots.
+const passwordForm: RowFact[] = JSON.parse(
+  readFileSync(new URL('../../fixtures/keyboard-cover/iphone-se.json', import.meta.url), 'utf8'),
+).password.map(([parent, type, testID, , frame]: unknown[]) => [parent, type, testID, frame]);
+const [, fieldType, fieldID, fieldFrame] = passwordForm.find(
+  (row) => row[1] === 'SecureTextField',
+)!;
+const withField = (dots?: string, testID = fieldID): Recorded => ({
+  ...plain,
+  rows: [...plain.rows, [2, fieldType, testID, fieldFrame, dots]],
+});
+
 // Asked for in the review of the pull request that added the note. The video runs on past the last Wait, so it may show a
 // password form that only the list of every view saw; the README keeps a video private once a capture holds such a field.
 test('a password field that only the list of every view shows keeps the video private', async () => {
-  // A recorded screen with a password field open on it.
-  const recording: RowFact[] = JSON.parse(
-    readFileSync(new URL('../../fixtures/keyboard-cover/iphone-se.json', import.meta.url), 'utf8'),
-  ).password.map(([parent, type, testID, , frame]: unknown[]) => [parent, type, testID, frame]);
-  const [, type, testID, frame] = recording.find((row) => row[1] === 'SecureTextField')!;
-  const withField = { ...plain, rows: [...plain.rows, [2, type, testID, frame] as RowFact] };
-  const beside = await reading(withField, true);
+  const beside = await reading(withField(), true);
   // Seen, and then no answer for the note.
   const dropped = async (change: Partial<Screen>) =>
-    Object.assign(await reading(withField, true), change);
-  const instead = await reading({ ...plain, rows: recording }, true);
+    Object.assign(await reading(withField(), true), change);
+  const instead = await reading({ ...plain, rows: passwordForm }, true);
   for (const [what, every, note] of [
     ['no field', coveredEvery, 'suspect'],
     ['a field beside the note', beside, 'suspect'],
@@ -224,6 +237,57 @@ test('a password field that only the list of every view shows keeps the video pr
           name,
         );
       }
+});
+
+// The README withholds every later screen once a secure field holds a value the run did not type, since that screen may
+// show it as plain text. A field that only the list of every view saw counts the same. A password the run typed is known
+// and masked, so the report keeps its text; without a testID the field is recognised only while every reading shows it.
+test('a password only the list of every view saw keeps later screens out of the report, unless the run typed it', async () => {
+  const PASSWORD = 'maple-Otter-4821';
+  const dots = '•'.repeat(PASSWORD.length);
+  const account = screen([
+    element('@title', 'Your account', { kind: 'text' }),
+    element('@word', `Recovery word ${PASSWORD}`, { kind: 'text' }),
+  ]);
+  for (const [name, target, testID] of [
+    ['filled by the app', undefined, fieldID],
+    ['typed by testID', fieldID, fieldID],
+    ['typed by label', 'Password', null],
+  ] as const) {
+    const label = testID ? {} : { [plain.rows.length]: 'Password' };
+    const shown = (every: boolean, value?: string) =>
+      reading(withField(value, testID), every, label);
+    const [empty, typed, listed] = [
+      await shown(false),
+      await shown(false, dots),
+      await shown(true, dots),
+    ];
+    let current = target ? empty : covered;
+    let read = 0;
+    const lines = [WAIT, WAIT, 'Wait for "Order shipped" within 1 s'];
+    const { result, rows } = await run(
+      target ? [`Type "${PASSWORD}" into "${target}"`, ...lines] : lines,
+      {
+        seen: () => current,
+        everyView: async () => {
+          if (++read === 2) current = account;
+          return listed;
+        },
+        change: (deps) => {
+          deps.fill = async () => {
+            current = typed;
+            return { ok: true, proven: true };
+          };
+        },
+      },
+    );
+    assert.equal(result.verdict, 'FAIL', `${name}: ${JSON.stringify(result)}`);
+    assert.equal(read, 2, name);
+    assert.ok(!JSON.stringify([result, rows]).includes(PASSWORD), name);
+    const text = result.failure!.seen;
+    assert.equal(text.includes('Your account'), target !== undefined, `${name}: ${text}`);
+    assert.equal(text.includes(UNREAD_SECURE_SCREEN_TEXT_WITHHELD), !target, `${name}: ${text}`);
+  }
 });
 
 // Why this list stays out of the rest of the run's privacy record. A filled field whose text could not be read

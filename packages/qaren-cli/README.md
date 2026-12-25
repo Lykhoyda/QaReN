@@ -4728,10 +4728,11 @@ A covered Wait does not fail yet. The check looks just after the pass, so a view
 that arrives in that moment is noted too; the step screenshot of a named line is
 from the pass itself. When the reading of every view finds a secure field, or an
 element with a value, the rules of [video publication](#video-publication) apply to the
-video and later step screenshots as after any other reading, and the Wait still passes.
-A value it finds in an ordinary field is not remembered: when a later screen shows that
-value as text, the report can hold it unmasked. When the reading fails, nothing is
-withheld for it. The check has these limits:
+video and later step screenshots as after any other reading, and so does the rule for
+[a secure value the run did not type](#secure-values-the-run-did-not-type), which withholds
+every later screen. The Wait still passes. A value it finds in an ordinary field is not
+remembered: when a later screen shows that value as text, the report can hold it unmasked.
+When the reading fails, nothing is withheld for it. The check has these limits:
 
 - A covered Wait passes. The note is the only signal.
 - Three kinds of cover get no note: a plain view over the whole window, or with

@@ -3992,8 +3992,9 @@ async function walkBlockScoped(
       // No shorter limit: the runner answers one request at a time, so the step after a reading given up early would
       // find it busy and end as refused.
       const views = await reads.everyView(Number.isFinite(budgetMs) ? budgetMs : undefined);
-      // The one thing this reading records: the video runs on past the Wait, so it may show what was read here.
-      privacy.observeMedia(views);
+      // All this reading records is what must stay private: the video runs on past the Wait and may show what was read
+      // here, and a later screen may show as plain text a password this run did not type.
+      privacy.observeBetweenSteps(views);
       recordMediaLatch(privacy, sequence, deps, item.line);
       return views;
     });

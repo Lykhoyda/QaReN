@@ -1043,11 +1043,7 @@ export class ObservedPrivacy {
     this.secretLatestLatch = undefined;
     this.shown = screen.elements.filter((element) => !element.offscreen);
     const cause = privateScreens.get(screen)?.cause;
-    if (this.holdsUnreadSecure(screen) && this.withheldFor !== 'continued-private') {
-      // The secure field on this screen stays the first cause named for media.
-      if (cause) this.mark(cause);
-      this.withholdScreens({ cause: 'unread-secure', pictures: true });
-    }
+    this.withholdUnreadSecure(screen, cause);
     if (this.withheldFor) {
       if (this.withholdsPictures) this.mark({ reason: this.withheldFor }, true);
       for (const element of screen.elements) withheldIdentifiers.add(element);
@@ -1150,11 +1146,20 @@ export class ObservedPrivacy {
     if (secret) this.markSecret({ reason: 'echo', source: secret.provenance });
   }
 
-  // For a reading no step acts on. `observe` would count it as a step's, and a concealed field it does not show would
-  // no longer hold the media once a login starts the publishable window anew.
-  observeMedia(screen: Screen): void {
+  // For a reading no step acts on: it only withholds what may show a private value from now on. `observe` would count it
+  // as a step's, and a concealed field it does not show would no longer hold the media once a login starts the
+  // publishable window anew.
+  observeBetweenSteps(screen: Screen): void {
     const cause = privateScreens.get(screen)?.cause;
     if (cause) this.mark(cause);
+    this.withholdUnreadSecure(screen, cause);
+  }
+
+  private withholdUnreadSecure(screen: Screen, cause: MediaLatch | undefined): void {
+    if (!this.holdsUnreadSecure(screen) || this.withheldFor === 'continued-private') return;
+    // The secure field on this screen stays the first cause named for media.
+    if (cause) this.mark(cause);
+    this.withholdScreens({ cause: 'unread-secure', pictures: true });
   }
 
   didFill(value?: string): void {

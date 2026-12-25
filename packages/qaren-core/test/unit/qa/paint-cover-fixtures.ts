@@ -14,7 +14,13 @@ interface Facts {
   order?: number;
   hidden?: true;
 }
-export type RowFact = [parent: number | null, type: string, testID: string | null, frame: Frame];
+export type RowFact = [
+  parent: number | null,
+  type: string,
+  testID: string | null,
+  frame: Frame,
+  value?: string,
+];
 export type HostFact = [
   parent: number | null,
   type: string,
@@ -90,7 +96,7 @@ export async function reading(
   const kept = new Map<number, number>();
   const keeper = (row: number | null): number | undefined =>
     row === null ? undefined : (kept.get(row) ?? keeper(state.rows[row][0]));
-  const nodes = state.rows.flatMap(([parent, type, testID, frame], row) => {
+  const nodes = state.rows.flatMap(([parent, type, testID, frame, value], row) => {
     // The runner keeps an Other with no label or testID out of its ordinary reading.
     if (!everyView && type === 'Other' && !testID && !labels[row]) return [];
     const parentIndex = keeper(parent);
@@ -103,6 +109,7 @@ export async function reading(
       type,
       ...(testID ? { identifier: testID } : {}),
       ...(labels[row] ? { label: labels[row] } : {}),
+      ...(value ? { value } : {}),
       hittable: frame[2] > 0 && frame[3] > 0,
       rect: rect(frame),
     };
