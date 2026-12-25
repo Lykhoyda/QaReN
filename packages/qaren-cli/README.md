@@ -4735,11 +4735,20 @@ remembered: when a later screen shows that value as text, the report can hold it
 When the reading fails, nothing is withheld for it. The check has these limits:
 
 - A covered Wait passes. The note is the only signal.
-- Three kinds of cover get no note: a plain view over the whole window, or with
-  exactly the frame of a view around the element; any other view over the whole
-  window that is not an `RCTImageView`, a `ViewManagerAdapter_ExpoImage` or a
-  `ViewManagerAdapter_ExpoBlur_ExpoBlurView`, such as an SVG, a gradient, a web view
-  or a video; and a view with exactly the frame of a quoted text that has no testID.
+- These covers get no note:
+  - A view over the whole window, or with exactly the frame of a view around the element
+    such as its card: a plain view, an SVG, a gradient, a web view or a video. Only an
+    `RCTImageView`, a `ViewManagerAdapter_ExpoImage` and a
+    `ViewManagerAdapter_ExpoBlur_ExpoBlurView` get one there.
+  - A view with exactly the frame of a quoted text that has no testID.
+  - A view hidden from accessibility, because iOS does not list it.
+  - A view with exactly the frame of a view beneath it that iOS does not list, such as an
+    empty view under the element, or an inner view that fills the element.
+- React reports the whole frame of content that a parent with `overflow: 'hidden'` cuts
+  off. Only what a scroll view cuts off is left out. So an open element gets a wrong note
+  when iOS lists such content and its hidden part would reach over the middle: a half
+  folded panel below the element, or a small box at its edge with wider content. A panel
+  folded to no height gives no note, because iOS does not list its content.
 - A described Wait (no quotes), a text no single element carries, a Wait answered by
   a system dialog and an installed app are not checked. Their rows carry no field.
 - React also lays out pages iOS does not list, such as a pager's hidden page. Where
@@ -4757,7 +4766,8 @@ When the reading fails, nothing is withheld for it. The check has these limits:
 - iOS shows a sheet at half height smaller than React lays it out. Every Wait on one gives
   `unchecked`, usually without the second reading.
 - Nothing tells whether a view is see-through, so an element seen through one gets a note,
-  such as one beside the large title of a header bar.
+  such as one under a layout view that has no background, or one beside the large title of
+  a header bar.
 - The reading of every view does not look for a private value shown as plain text.
   The next step's reading does, so after a Wait on the last line none does.
 - The check looks up to one second after the pass, and then for one reading of every
