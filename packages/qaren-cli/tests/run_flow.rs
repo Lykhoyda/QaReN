@@ -17752,7 +17752,7 @@ fn android_pr_video_flow(api: u16, encodes: bool) {
         )
         .unwrap();
         assert_eq!(pr.video, qaren::record::VideoStatus::Available);
-        assert_eq!(pr.tested_device.api_level, Some(api));
+        assert_eq!(pr.tested_device.api_level, Some(u32::from(api)));
         assert!(pr.tested_device.emulator);
         assert!(req
             .runs_root

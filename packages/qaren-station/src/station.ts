@@ -196,9 +196,7 @@ export class Station {
     const host = hostname();
     // Asked before every job, because a computer's name can change while the station runs.
     if (
-      [host, host.split('.')[0], userInfo().username].some(
-        (own) => own?.toLowerCase() === machine,
-      )
+      [host, host.split('.')[0], userInfo().username].some((own) => own?.toLowerCase() === machine)
     ) {
       return "machine in the station config must not be this computer's host name or user name";
     }

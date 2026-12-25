@@ -9424,25 +9424,6 @@ a recorded port number also masks the same number elsewhere in the text. It then
 removes the `needs-qa` label only if the current head is the tested head; otherwise
 `publication.json` and the receipt record `retained-head-changed`.
 
-### Name the machine in the report
-
-The comment's tested line says what the run read about its device, for example
-``Tested: commit `abc1234` on iOS, iPhone 17 Pro, iOS 27.1`` or
-``Tested: commit `abc1234` on Android, API 35 emulator``. The model comes from the simulator's
-device type, not from its name. A physical iPhone's model and iOS version are not named. A fact
-the run could not read, or that does not have its usual form, is left out.
-
-When several machines run your checks, set `QAREN_MACHINE_NAME` to a name you choose for each,
-such as `mac-1`. The line then ends with `by mac-1`; the local report, the receipt, `run.json`
-and `pr.json` carry the name as `machine`. The name has 1 to 32 lowercase letters, digits or
-hyphens and starts with a letter or digit. `qaren check` and `qaren pr` refuse any other value,
-and this computer's own host name (with or without its domain) or user name, with
-`MACHINE_NAME_INVALID` (exit 4) before a device or GitHub is touched. Unset or empty, no machine
-is named. The name is public in the comment, so choose one that says nothing private.
-Reports of runs from an earlier version still publish, with the platform alone.
-
-### Proof in the pull request description
-
 With `proofInDescription: true` in the app config when `qaren pr` runs (the choice is
 persisted in `pr.json`; publish never re-reads the config), `qaren publish` also writes one
 section between `<!-- qaren-proof:start -->` and `<!-- qaren-proof:end -->` lines into the
@@ -9518,6 +9499,23 @@ posting a second one. If the upload is still running after that, the retry fails
 and asks you to stop that `gh pr comment` process. Both files remain after
 release; their existence does not mean publication is active. Do not delete
 either to bypass contention.
+
+### Name the machine in the report
+
+The comment's tested line says what the run read about its device, for example
+``Tested: commit `abc1234` on iOS, iPhone 17 Pro, iOS 27.1`` or
+``Tested: commit `abc1234` on Android, API 35 emulator``. The model comes from the simulator's
+device type, not from its name. A fact the run could not read, or that does not have its usual
+form, is left out.
+
+When several machines run your checks, set `QAREN_MACHINE_NAME` to a name you choose for each,
+such as `mac-1`. The line then ends with `by mac-1`; the local report, the receipt, `run.json`
+and `pr.json` carry the name as `machine`. The name has 1 to 32 lowercase letters, digits or
+hyphens and starts with a letter or digit. `qaren check` and `qaren pr` refuse any other value,
+and this computer's own host name (with or without its domain) or user name, with
+`MACHINE_NAME_INVALID` (exit 4) before a device or GitHub is touched. Unset or empty, no machine
+is named. The name is public in the comment, so choose one that says nothing private.
+Reports of runs from an earlier version still publish, with the platform alone.
 
 ### Video publication
 

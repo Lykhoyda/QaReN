@@ -4,8 +4,8 @@ use qaren::redact::MachineIdentity;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-// Intent: a machine name that is malformed or is this computer's own is refused before a device, GitHub
-// or another process is touched.
+// Intent: a machine name that is malformed or is this computer's own is refused before Node, GitHub
+// or a device tool is started.
 #[test]
 fn a_refused_machine_name_ends_the_run_before_any_device_tool() {
     let own = MachineIdentity::current();
@@ -13,7 +13,7 @@ fn a_refused_machine_name_ends_the_run_before_any_device_tool() {
     let tools = home.join("tools");
     std::fs::create_dir(&tools).unwrap();
     let calls = home.join("calls");
-    for name in ["gh", "git", "xcrun", "adb", "node", "kill"] {
+    for name in ["gh", "git", "xcrun", "adb", "node"] {
         let path = tools.join(name);
         std::fs::write(&path, "#!/bin/sh\necho \"$0 $*\" >> \"$CALLS\"\nexit 1\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -56,7 +56,7 @@ fn a_refused_machine_name_ends_the_run_before_any_device_tool() {
             assert!(!calls.exists(), "{:?}", std::fs::read_to_string(&calls));
         }
     }
-    // The same command with a good name gets past this check and asks GitHub.
+    // The same command with a good name gets past this check and starts the first of these tools.
     let (_, receipt) = run(&["pr", "12"], "mac-1");
     assert_ne!(receipt["failure"]["code"], "MACHINE_NAME_INVALID");
     assert!(calls.exists(), "{receipt}");

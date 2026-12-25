@@ -64,7 +64,9 @@ original result; re-run `qaren pr` to get publishable evidence.
 Publish posts one comment with:
 
 - the PASS, FAIL or REFUSED verdict and the refusal code;
-- the tested commit;
+- the tested commit and what it ran on, such as
+  ``Tested: commit `abc1234` on iOS, iPhone 17 Pro, iOS 27.1``. With
+  [`QAREN_MACHINE_NAME`](../configuration/#environment) set, the line also names the machine;
 - the video, when it is eligible, with a note that a single frame can show the app between two
   screens;
 - the plan's title, read from the first `# ` heading of the plan file. It is cleaned like the
