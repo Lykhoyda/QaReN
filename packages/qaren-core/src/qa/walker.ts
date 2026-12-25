@@ -3995,7 +3995,7 @@ async function walkBlockScoped(
       // find it busy and end as refused.
       const views = await reads.everyView(Number.isFinite(budgetMs) ? budgetMs : undefined);
       // All this reading records is what must stay private: the video runs on past the Wait and may show what was read
-      // here, and a later screen may show as plain text a password this run did not type.
+      // here, and a later screen may show it as plain text.
       privacy.observeBetweenSteps(views);
       recordMediaLatch(privacy, sequence, deps, item.line);
       return views;

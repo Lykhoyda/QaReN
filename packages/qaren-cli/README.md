@@ -4726,14 +4726,15 @@ named at the top of `report.md`, and the receipt carries the hint
 when empty. When the check itself could not run, the value is `unchecked`.
 A covered Wait does not fail yet. The check looks just after the pass, so a view
 that arrives in that moment is noted too; the step screenshot of a named line is
-from the pass itself. When the reading of every view finds a secure field, or an
-element with a value, the rules of [video publication](#video-publication) apply to the
-video and later step screenshots as after any other reading, and so does the rule for
+from the pass itself. When the reading of every view finds a secure field, an
+element with a value, or a private value shown as text, the rules of
+[video publication](#video-publication) apply to the video and later step screenshots
+as after any other reading, and so does the rule for
 [a secure value the run did not type](#secure-values-the-run-did-not-type), which withholds
-every later screen. The Wait still passes. A value it finds in an ordinary field is not
-remembered: when a later screen shows that value as text, the report can hold it unmasked.
-When the reading fails, the video and later step screenshots are withheld too, because a
-private input may have been on screen. The check has these limits:
+every later screen. A value it finds in a field is masked from then on, as after any other
+reading. The Wait still passes. When the reading fails, the video and later step
+screenshots are withheld too, because a private input may have been on screen. The check
+has these limits:
 
 - A covered Wait passes. The note is the only signal.
 - These covers get no note:
@@ -4780,8 +4781,6 @@ private input may have been on screen. The check has these limits:
   view with `opacity: 0`, one beside the large title of a header bar, or a
   `react-native-paper` text field with a `label`, which the library draws in a clear layer
   over the whole field. On such a field the note is harmless.
-- The reading of every view does not look for a private value shown as plain text.
-  The next step's reading does, so after a Wait on the last line none does.
 - The check looks up to one second after the pass, and then for one reading of every
   view, which takes longer on a busy computer. A view that arrives in that time gives
   a note; an element that leaves gives `unchecked`.

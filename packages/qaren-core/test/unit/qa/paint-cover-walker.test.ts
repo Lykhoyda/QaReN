@@ -1,5 +1,5 @@
 // On iOS a Wait passed on an element that another view hid, and the run did not say so. The pass now carries a note, and
-// what the note takes to make ends or changes no run, but for what must stay private once it has seen a password field or
+// what the note takes to make ends or changes no run, but for what must stay private once it has seen a private value or
 // could not read the screen.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
@@ -14,6 +14,7 @@ import {
   ReactCaptureIncomplete,
 } from '../../../dist/qa/private-input.js';
 import type { Screen } from '../../../dist/qa/screen.js';
+import type { Judge } from '../../../dist/qa/questions.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 import { noteScreen } from './keyboard-edge-fixtures.ts';
@@ -40,6 +41,7 @@ interface Setup {
   seen?: (now: number) => Screen;
   layout?: Reads['layout'];
   everyView?: Reads['everyView'];
+  judge?: Judge;
   change?: (deps: WalkerDeps, seen: { readings: string[]; actions: string[] }) => void;
 }
 
@@ -47,7 +49,7 @@ interface Setup {
 async function run(lines: string[], setup: Setup = {}) {
   const { deps, rows, actions } = walker(
     [],
-    scriptedJudge(() => assert.fail('a quoted line is model-free')),
+    setup.judge ?? scriptedJudge(() => assert.fail('a quoted line is model-free')),
   );
   const readings: string[] = [];
   const reads = { layout: [] as number[], everyView: [] as (number | undefined)[] };
@@ -69,7 +71,9 @@ async function run(lines: string[], setup: Setup = {}) {
     },
   };
   setup.change?.(deps, { readings, actions });
-  const plan = parsePlan(lines.map((line, i) => `${i + 1}. ${line}`).join('\n'));
+  const plan = parsePlan(
+    lines.map((line, i) => (line.startsWith('✓') ? line : `${i + 1}. ${line}`)).join('\n'),
+  );
   const result = await runPlan(plan.blocks!, deps);
   return { result, rows, actions, readings, reads, now: deps.now() };
 }
@@ -314,7 +318,78 @@ test('a password only the list of every view saw keeps later screens out of the 
   }
 });
 
-// Why this list stays out of the rest of the run's privacy record. A filled field whose text could not be read
+// Asked for in the review of the pull request that added the note. A field may be on screen only while every view is
+// listed; the README masks what a reading finds in a field wherever a later screen shows it as text.
+test('a value only the list of every view saw in a field is masked in the report and in what the model is asked', async () => {
+  const ACCOUNT = 'private-account-4821';
+  const listed = await reading(
+    { ...plain, rows: [...plain.rows, [2, 'TextField', 'account-number', fieldFrame, ACCOUNT]] },
+    true,
+  );
+  const page = screen([
+    element('@title', 'Your account', { kind: 'text' }),
+    element('@number', `Signed in as ${ACCOUNT}`, { kind: 'text' }),
+  ]);
+  for (const [line, verdict] of [
+    ['✓ The account page is shown', 'PASS'],
+    ['Wait for "Order shipped" within 1 s', 'FAIL'],
+  ] as const) {
+    let current = covered;
+    const judge = scriptedJudge((questions) => {
+      assert.deepEqual(Object.keys(questions), ['check_2']);
+      return { check_2: { type: 'noul', noul: 0.99 } };
+    });
+    const { result, rows } = await run([WAIT, line], {
+      judge,
+      seen: () => current,
+      everyView: async () => {
+        current = page;
+        return listed;
+      },
+    });
+    assert.equal(result.verdict, verdict, JSON.stringify(result.failure));
+    assert.equal(rows[0].coverUnproven, 'suspect', line);
+    assert.equal(judge.requests.length, verdict === 'PASS' ? 1 : 0, line);
+    const out = JSON.stringify([result, rows, judge.requests]);
+    assert.ok(out.includes('Signed in as '), `${line}: the later screen's text left the run`);
+    assert.ok(!out.includes(ACCOUNT), line);
+  }
+});
+
+// The README keeps a video private once a capture shows a known private value as plain text. After a Wait on the last
+// line, only the list of every view can see the page that came after it.
+test('a login value that only the list of every view shows as text keeps the video private', async () => {
+  const ACCOUNT = 'private-account-4821';
+  const page = await reading(
+    { ...plain, rows: [...plain.rows, [2, 'StaticText', 'account-line', fieldFrame]] },
+    true,
+    { [plain.rows.length]: `Signed in as ${ACCOUNT}` },
+  );
+  for (const [name, values, publication, cause] of [
+    [
+      'the value of a login block',
+      [ACCOUNT],
+      'withheld-privacy',
+      { reason: 'echo', source: 'typed', line: 1 },
+    ],
+    ['a text the run knows nothing about', [], 'eligible', undefined],
+  ] as const) {
+    const privacy = new ObservedPrivacy();
+    privacy.classify(values);
+    const { result } = await run([WAIT], {
+      everyView: async () => page,
+      change: (deps) => (deps.privacy = privacy),
+    });
+    assert.equal(result.verdict, 'PASS', `${name}: ${JSON.stringify(result.failure)}`);
+    assert.deepEqual(
+      [result.videoPublication, result.mediaWithheld?.video],
+      [publication, cause],
+      name,
+    );
+  }
+});
+
+// Why this list is not a step's reading in the run's privacy record. A filled field whose text could not be read
 // back still holds the media after a login, which starts the publishable part anew, until a step no longer sees it.
 test('a filled field keeps its hold on the media when only the list of every view lacks it', async () => {
   const privacy = new ObservedPrivacy();

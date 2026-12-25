@@ -1057,6 +1057,10 @@ export class ObservedPrivacy {
         [...this.concealedFields].some((field) => field.protectedValue),
       );
     if (cause) this.mark(cause);
+    this.record(screen);
+  }
+
+  private record(screen: Screen): void {
     for (const value of privateScreens.get(screen)?.secrets ?? []) this.secret.add(value);
     for (const value of inputValues(screen)) this.observed.add(value);
     for (const value of inputValues(screen, true)) this.concealed.add(value);
@@ -1146,13 +1150,14 @@ export class ObservedPrivacy {
     if (secret) this.markSecret({ reason: 'echo', source: secret.provenance });
   }
 
-  // For a reading no step acts on: it only withholds what may show a private value from now on. `observe` would count it
-  // as a step's, and a concealed field it does not show would no longer hold the media once a login starts the
+  // For a reading no step acts on. What it shows is as private from now on as after any other reading, but `observe` would
+  // count it as a step's, and a concealed field it does not show would no longer hold the media once a login starts the
   // publishable window anew.
   observeBetweenSteps(screen: Screen): void {
     const cause = privateScreens.get(screen)?.cause;
     if (cause) this.mark(cause);
     this.withholdUnreadSecure(screen, cause);
+    this.record(screen);
   }
 
   private withholdUnreadSecure(screen: Screen, cause: MediaLatch | undefined): void {
