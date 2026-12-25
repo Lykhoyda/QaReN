@@ -273,6 +273,7 @@ import {
   type Judge,
   type JevCall,
   JevError,
+  guardedJudge,
   unavailableJudge,
   INTERRUPTION_QUESTION,
   checkVerdict,
@@ -1410,7 +1411,8 @@ async function walkBlockScoped(
   };
   for (const item of block.items)
     if (item.kind === 'fill' && !typed.includes(fillText(item))) typed.push(fillText(item));
-  const judge = deps.judge ?? unavailableJudge;
+  const unreadSecure = (): boolean => privacy.screenWithholdCause === 'unread-secure';
+  const judge = guardedJudge(deps.judge ?? unavailableJudge, unreadSecure);
   let resolvedBy: LedgerRow['resolvedBy'] = 'exact';
   let cached:
     | {
@@ -2302,6 +2304,8 @@ async function walkBlockScoped(
     send: (context: QaDispatchContext) => Promise<ActResult>,
     deadline = Infinity,
     owner: 'step' | 'recovery' = 'step',
+    // Called once the input may have reached the app, also when the send then failed.
+    onSent?: () => void,
   ): Promise<ActResult> => {
     // Every device input passes here, so this is the mode's one enforcement point.
     if (!admitDispatch(policy, item, kind, owner, deps.platform))
@@ -2387,7 +2391,10 @@ async function walkBlockScoped(
       const unsent =
         context.refusedBeforeMutation ||
         (!result.ok && (result.executed === false || result.mutation === 'none'));
-      if (!unsent) countSends(context.authorizations);
+      if (!unsent) {
+        countSends(context.authorizations);
+        onSent?.();
+      }
       sendsCounted = true;
       // A front stop reported while this action was still bound goes to the item's recovery.
       if (frontOp?.frontStopped) context.invalidate(context.authorizations === 0);
@@ -2435,7 +2442,10 @@ async function walkBlockScoped(
       completed = true;
       return result;
     } catch (error) {
-      if (!sendsCounted && !context.refusedBeforeMutation) countSends(context.authorizations);
+      if (!sendsCounted && !context.refusedBeforeMutation) {
+        countSends(context.authorizations);
+        if (context.authorizations > 0) onSent?.();
+      }
       if (plannedPress && context.authorizations > 0 && !context.refusedBeforeMutation)
         pressMayHaveActed = true;
       if (isAbort(error)) throw error;
@@ -3338,15 +3348,13 @@ async function walkBlockScoped(
   };
   const redact = (text: string): string => privacy.redact(text);
   // A stored selector is written to the action file, so it must not carry a protected value.
-  const literals = privacy.screensWithheld
-    ? new Set([...planLiterals([block]), ...storedIdentities(block)])
-    : undefined;
+  const literals = new Set([...planLiterals([block]), ...storedIdentities(block)]);
   const stored = (selector: Selector | undefined): { selector?: Selector } => {
     const value = selector?.id ?? selector?.text;
     return selector &&
       value !== undefined &&
       !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
-      (!literals || literals.has(value))
+      (!privacy.screensWithheld || literals.has(value))
       ? { selector }
       : {};
   };
@@ -4495,6 +4503,8 @@ async function walkBlockScoped(
           );
         },
         deadline,
+        'step',
+        () => privacy.didTypeInto(fillText(item), undefined, testID),
       );
       deps.note?.(
         `fill-ladder ${JSON.stringify({ v: 1, line: item.line, from: failure.method ?? 'keyboard', to: 'set-handler', ok: result.ok, mutation: result.mutation ?? null })}`,
@@ -4821,17 +4831,24 @@ async function walkBlockScoped(
     let entry: ActResult;
     currentInputs()?.expectEcho(again.element.testID ?? again.oracleTestID, item.input);
     try {
-      entry = await mutate(item, after, 'type', (context) =>
-        deps.typeFocused!(
-          again.element.ref,
-          fillText(item),
-          again.oracleTestID,
-          context,
-          proofMode,
-          secretFill(item, again.element),
-          () => promoteFill(item, again.element.testID ?? again.oracleTestID),
-          item.alwaysRetype,
-        ),
+      entry = await mutate(
+        item,
+        after,
+        'type',
+        (context) =>
+          deps.typeFocused!(
+            again.element.ref,
+            fillText(item),
+            again.oracleTestID,
+            context,
+            proofMode,
+            secretFill(item, again.element),
+            () => promoteFill(item, again.element.testID ?? again.oracleTestID),
+            item.alwaysRetype,
+          ),
+        Infinity,
+        'step',
+        () => privacy.didTypeInto(fillText(item), again.element, again.oracleTestID),
       );
     } catch (error) {
       if (isAbort(error)) throw error;
@@ -4900,17 +4917,24 @@ async function walkBlockScoped(
     let entry: ActResult;
     currentInputs()?.expectEcho(quoted, item.input);
     try {
-      entry = await mutate(item, before, 'type', (context) =>
-        deps.typeFocused!(
-          quoted,
-          fillText(item),
-          quoted,
-          context,
-          true,
-          secretFill(item),
-          () => promoteFill(item, quoted),
-          item.alwaysRetype,
-        ),
+      entry = await mutate(
+        item,
+        before,
+        'type',
+        (context) =>
+          deps.typeFocused!(
+            quoted,
+            fillText(item),
+            quoted,
+            context,
+            true,
+            secretFill(item),
+            () => promoteFill(item, quoted),
+            item.alwaysRetype,
+          ),
+        Infinity,
+        'step',
+        () => privacy.didTypeInto(fillText(item), focused, quoted),
       );
     } catch (error) {
       if (isAbort(error)) throw error;
@@ -5571,7 +5595,7 @@ async function walkBlockScoped(
           : {}),
         dismiss: async (label, optIn) => {
           optInDecided = optIn;
-          if (deps.interruptionVeto) {
+          if (deps.interruptionVeto && !unreadSecure()) {
             const mask = privacy.maskForModel(privacy.modelValues(), [
               item.raw,
               ...fresh.screen.visibleText,
@@ -8933,6 +8957,16 @@ async function walkBlockScoped(
                         ? deps.back(context)
                         : deps.dialog(item.action, context);
                 },
+                Infinity,
+                'step',
+                item.kind === 'fill'
+                  ? () =>
+                      privacy.didTypeInto(
+                        fillText(item),
+                        element,
+                        element && focusIdentityOf(before.screen, element),
+                      )
+                  : undefined,
               );
               if (item.kind === 'press') {
                 pressAct = act;

@@ -1690,11 +1690,13 @@ function rnInput(props: Record<string, unknown>): FieldSpec {
 
 type Rect = { x: number; y: number; width: number; height: number };
 // `parentRect` places the field inside a container with that frame; one wholly off screen contradicts the field's frame.
+// `typed` is what the run typed there: bullets nobody typed are private history whatever the label or placeholder says.
 type NativeField = {
   identifier?: string;
   label: string;
   value: string;
   secure?: boolean;
+  typed?: string;
   rect?: Rect;
   visibleToUser?: boolean;
   parentRect?: Rect;
@@ -1781,6 +1783,10 @@ async function placeholderHistory(fields: FieldSpec[], natives: NativeField[], o
     react,
   });
   const privacy = new ObservedPrivacy();
+  natives.forEach(({ typed }, i) => {
+    const element = shown.elements.find(({ ref }) => ref === `@field${i}`);
+    if (typed) privacy.didTypeInto(typed, element);
+  });
   privacy.observe(shown);
   return { learned: privacy.learnedPrivate, digest, shown, api: fixture.api };
 }
@@ -1934,7 +1940,7 @@ test('an emptiness fact needs the native input host bound to the same field and 
 test('native text other than the placeholder contradicts a React emptiness fact', async () => {
   const result = await placeholderHistory(
     [rnInput({ testID: 'pw', placeholder: 'Password', value: '', secureTextEntry: true })],
-    [{ identifier: 'pw', label: 'Password', value: '••••••', secure: true }],
+    [{ identifier: 'pw', label: 'Password', value: '••••••', secure: true, typed: 'plum-7' }],
   );
   assert.match(result.digest, /"empty":true/u);
   assert.equal(result.learned, true);
@@ -1943,7 +1949,9 @@ test('native text other than the placeholder contradicts a React emptiness fact'
 // iOS reports a secure field's accessibilityLabel as its label, or an unlabelled one's placeholder, beside bullets for
 // typed text. Only the field's own TextInput and native input host, bound by one testID, show the label is authored.
 test('a secure label names the field only when its TextInput and input host author it and hold other text', async () => {
-  const pw = { identifier: 'pw', label: 'Password', value: '••••••••', secure: true };
+  const typed = 'synthetic-secret-41';
+  const value = '•'.repeat(typed.length);
+  const pw = { identifier: 'pw', label: 'Password', value, secure: true, typed };
   const chain = (
     own: Record<string, unknown>,
     host: Record<string, unknown> = {},
@@ -1955,7 +1963,7 @@ test('a secure label names the field only when its TextInput and input host auth
       accessibilityLabel: 'Password',
       placeholder: 'Password',
       secureTextEntry: true,
-      value: 'synthetic-secret-41',
+      value: typed,
       onChangeText() {},
       ...own,
     };

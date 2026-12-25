@@ -2056,9 +2056,10 @@ deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 The second check cannot mask other private text the source run learned, such as
 a typed literal, a secure field's value or a value an editable field showed,
 because it never saw those values. Runtime input values, the bullets iOS or
-Android reports for a secure field, and text a field reads equal to its own placeholder
-while the field is shown to be empty do not count; the first check still masks
-them. iOS reads an empty field's placeholder as its value, or as a secure
+Android reports for a secure field the run typed into, and text a field reads
+equal to its own placeholder while the field is shown to be empty do not count;
+the first check still masks them. Bullets of [a secure value the run did not type](#secure-values-the-run-did-not-type)
+do count. iOS reads an empty field's placeholder as its value, or as a secure
 field's label, exactly as it reads typed text equal to the placeholder, so the
 field counts as empty only when the field's own React `TextInput` holds its
 controlled value as empty and the visible native input host it renders, bound to the
@@ -3898,7 +3899,8 @@ Secure fields retain direct typing: they are never cleared, their
 values are never read, and the result stays unverified. **Known limit:** a prefilled
 secure field is not replaced. Use the app's own reset or recovery path to reach an
 empty secure field before filling it; automatic secure clearing needs a future
-value-free content-state source. A runner
+value-free content-state source. A prefilled secure field also
+[withholds every later screen of the run](#secure-values-the-run-did-not-type). A runner
 must advertise `FILL_EVIDENCE_V1` on both iOS and Android, and `FOCUSED_REPLACE_V2`
 on iOS. Session startup routes a missing capability through the bounded
 source-rebuild path instead of
@@ -5073,6 +5075,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `concealed-fill` | A filled field could not be read back. | For a clean media window, the field must be seen and then leave the screen before login completes; strict screenshots require a new run. |
 | `code-row` | One-character boxes showed a typed value. | Expected for code-entry screens. |
 | `continued-private` | The check this run continues saw private text this run cannot mask. | Expected for `--continue-from` after a run that typed or saw private text; see [Continue a check on the kept app](#continue-a-check-on-the-kept-app). |
+| `unread-secure` | A secure field held a value this run did not type, so QaReN cannot mask it on a later screen. | Start on a form whose secure fields are empty and let the plan type them; see [Secure values the run did not type](#secure-values-the-run-did-not-type). |
 | `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
 | `run-policy` | The config says `installedApp.screenContent: hide-all`. | Expected for that setting; see [Screen text of an installed app](#screen-text-of-an-installed-app). |
 
@@ -5414,12 +5417,57 @@ overlay is in front, in which case QaReN reports the number of lines withheld.
 The failure reason remains available, but its appended
 screen-text context is withheld. This presence-based rule does not apply to a
 later capture without a secure field; known private values still follow the
-shared masking rules below, but an unknown secret's ordinary-text echo remains
-readable there. Model-facing evidence uses known-value masking rather than this
-screen-wide withholding, so an unknown pre-filled secret echoed as ordinary text
-can still reach the judge. Literal checks still evaluate the raw screen against
+shared masking rules below. Model-facing evidence uses known-value masking rather than this
+screen-wide withholding. Literal checks still evaluate the raw screen against
 the author-provided plan text. Values held only in app state, never placed in a
 secure field, are outside this presence-based rule.
+
+<a id="secure-values-the-run-did-not-type"></a>
+
+**Secure values the run did not type.** iOS and Android report a filled secure field
+as bullets. When the app fills the field itself, for example with a remembered
+password, QaReN never learns the value, so it cannot mask that value on a later
+screen that shows it as ordinary text. From the first screen on which a secure
+field shows bullets the run cannot explain, until the end of the run:
+
+- no screen is sent to Jev. A step that needs a judgment refuses with `CORE_REFUSED`
+  naming `JEV_WITHHELD`, and literal steps still run;
+- failure and report text becomes
+  `[screen text withheld: a secure field held a value this run did not type]`, and
+  app identifiers are masked as in a [continued check](#continue-a-check-on-the-kept-app);
+- screenshots and video are withheld under every video policy, also when a
+  pre-plan sign-in opens a new window;
+- `run.json` records `app_process.private_history`, so a check continuing from this
+  one withholds the same.
+
+Bullets are explained when the run typed into that field and they stand for the typed
+value: as many as its characters, or fewer until the field has once read back whole.
+A field with a `testID` is recognised by it. A field without one is recognised
+only while it stays on screen, and never when its label names another field.
+Bullets that are the field's own placeholder are explained when the field is shown
+to be empty. Anything else counts as a value the run did not type, so these cases
+withhold as well:
+
+- a check that continues on a form an earlier check filled;
+- an app that adds characters to the typed value, or removes some after the field read back whole;
+- one code typed into several one-character secure boxes;
+- an empty field whose placeholder is itself made of dots, since a password of that
+  length reads the same. To let the run see that it is empty, give the field a `testID`
+  no other field uses and a controlled `value`, or write the placeholder in words.
+
+**Known limits.** QaReN cannot detect a value shown before its secure field was first
+seen, a field missing from the native tree, or dots an app draws itself without a
+secure field. It also cannot tell when an app swaps the typed value in the same field
+for another one of the same length, or for a shorter one before the typed value read
+back whole. The same goes for a value in another secure field that QaReN takes for the
+typed one: a field with the same `testID`, or, when neither has one, a field that
+replaces the typed one between two screen reads and whose label does not name another
+field. A `testID` of its own on each secure field keeps them apart.
+Nor can it see a value the app fills in when the form closes before the next screen
+read. The time between two reads depends on the computer and the device, so no delay is
+safe to rely on. If a later screen shows such a value as ordinary text, QaReN treats it
+like any other text: it can reach a request to Jev, the printed result, the report and
+the run's JSON files, as well as screenshots and video.
 
 **Runs with SECRET runtime inputs.** Undeclared personal data shown beside a runtime
 input cannot be masked by value, so while the run holds a SECRET input, failure screen-text

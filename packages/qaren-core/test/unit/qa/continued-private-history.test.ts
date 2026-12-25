@@ -83,21 +83,35 @@ test('the walk reports private history for text it saw or typed, never for runti
   );
   assert.equal(literal.privateHistory, true, 'a literal the plan typed');
 
-  const emailField = screen([
-    element('@email', 'Email', { kind: 'input', value: EMAIL }),
-    element('@password', 'Password', { kind: 'input', secure: true, value: '••••••••' }),
-    element('@done', 'Done', { kind: 'text' }),
-  ]);
+  const signIn = (values: Record<string, string>) =>
+    screen([
+      element('@email', 'Email', { kind: 'input', value: values['@email'] }),
+      element('@password', 'Password', {
+        kind: 'input',
+        secure: true,
+        value: values['@password']?.replace(/./gu, '•'),
+      }),
+      element('@done', 'Done', { kind: 'text' }),
+    ]);
+  const PASSWORD = 'Synthetic-Pass-7781';
   const privacy = new ObservedPrivacy();
-  const inputs = new RunInputs({ EMAIL }, ['EMAIL'], privacy, ['EMAIL']);
+  const inputs = new RunInputs({ EMAIL, PASSWORD }, ['EMAIL', 'PASSWORD'], privacy, ['EMAIL']);
   const own = walker(
-    [emailField],
+    [],
     scriptedJudge(() => assert.fail('model-free')),
   );
+  const values: Record<string, string> = {};
+  own.deps.captureScreen = async () => signIn(values);
+  own.deps.fill = async (ref, text) => {
+    values[ref] = text;
+    return { ok: true, proven: true };
+  };
   own.deps.privacy = privacy;
   const inputOnly = await withInputs(inputs, () =>
     runPlan(
-      parsePlan('1. Fill "Email" with input EMAIL (test-pii)\n2. Wait for "Done"').blocks!,
+      parsePlan(
+        '1. Fill "Email" with input EMAIL (test-pii)\n2. Fill "Password" with input PASSWORD\n3. Wait for "Done"',
+      ).blocks!,
       own.deps,
     ),
   );
@@ -105,7 +119,7 @@ test('the walk reports private history for text it saw or typed, never for runti
   assert.equal(
     inputOnly.privateHistory,
     undefined,
-    'the CLI carries runtime input values itself, and a secure field reports only bullets',
+    'the CLI carries runtime input values itself, and the password field shows only their bullets',
   );
 
   const shownSecret = screen([
@@ -120,20 +134,62 @@ test('the walk reports private history for text it saw or typed, never for runti
   assert.equal(exposed.privateHistory, true, 'a secure field that reports its real value');
 });
 
-// An Android password field reads back as bullets once typed into; those are not text the app showed, so the walk
-// records no private history for them, and the typed value never reaches its result.
-test('an Android password field that shows only bullets leaves no private history and no value', async () => {
+// An Android password field reads back as bullets, in its label, once typed into; those are not text the app showed, so
+// the walk records no private history for them, and the typed value never reaches its result.
+test('an Android password field that shows only the bullets of a typed input leaves no private history and no value', async () => {
   const PASSWORD = 'Synthetic-Pass-7781';
-  const form = screen([
-    element('@password', 'Password', { kind: 'input', secure: true, value: '•••••••••••••••••••' }),
-    element('@done', 'Done', { kind: 'text' }),
-  ]);
+  const form = (label: string) => {
+    const shared = { hittable: true, enabled: true, visibleToUser: true };
+    const nodes = [
+      {
+        ...shared,
+        ref: '@password',
+        type: 'android.widget.EditText',
+        label,
+        identifier: 'login_password',
+        secure: true,
+        rect: { x: 20, y: 100, width: 300, height: 44 },
+      },
+      {
+        ...shared,
+        ref: '@done',
+        type: 'android.widget.TextView',
+        label: 'Done',
+        rect: { x: 20, y: 200, width: 300, height: 44 },
+      },
+    ];
+    const digest = [
+      {
+        role: 'textinput',
+        testID: 'login_password',
+        placeholder: 'Password',
+        capabilities: { press: false, fill: true },
+        inputHostIndices: [0],
+      },
+    ];
+    const hosts = {
+      hosts: [
+        { role: null, roleSource: 'none', capabilities: { fill: true }, testID: 'login_password' },
+      ],
+      complete: true,
+    };
+    return applyNativePrivateInputs(
+      join(nodes, digest, 'app', { native: 'complete', react: 'complete' }, hosts),
+      nodes,
+    );
+  };
   const privacy = new ObservedPrivacy();
   const inputs = new RunInputs({ PASSWORD }, ['PASSWORD'], privacy, ['PASSWORD']);
   const android = walker(
-    [form],
+    [],
     scriptedJudge(() => assert.fail('model-free')),
   );
+  let shown = form('Password');
+  android.deps.captureScreen = async () => shown;
+  android.deps.fill = async (_ref, text) => {
+    shown = form('•'.repeat(text.length));
+    return { ok: true, proven: true };
+  };
   android.deps.platform = 'android';
   android.deps.privacy = privacy;
   const result = await withInputs(inputs, () =>

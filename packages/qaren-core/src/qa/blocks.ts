@@ -231,7 +231,7 @@ export function serializeBlock(
   rows: readonly Pick<LedgerRow, 'block' | 'line' | 'outcome' | 'selector' | 'reactCoverage'>[],
   meta: { appId: string; platform: BlockPlatform },
   privateSet: PrivateSet = { values: [] },
-  // The run's setting withholds testIDs and labels, so a step without a selector may have had one.
+  // The run withholds testIDs and labels, so a step without a selector may have had one.
   screenWithheld = false,
 ): { yaml: string } | { unsavable: string } {
   const gap = rows.find((row) => row.reactCoverage !== undefined);
