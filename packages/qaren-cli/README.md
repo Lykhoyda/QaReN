@@ -6535,7 +6535,9 @@ costs no picture.
 - A row that comes to rest under the cover does not pass. The step drags on when short
   drags that way bring the row into the open. Otherwise it goes toward the larger free
   part of the list, which can mean turning back. All its later drags stay short. Turning
-  back counts in the six drags. A sideways step does not turn back.
+  back counts in the six drags. A sideways step does not turn back. At the very start or
+  end of the list, a row under the cover can stay out of reach, because the list moves no
+  further. After its six drags the step fails and names the cover.
 - While the cover leaves no room for a drag, or no vertical drag can bring the named row
   out, such as from under a panel along one side that holds the row's whole text, the
   step reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the
@@ -6569,8 +6571,9 @@ costs no picture.
 `cover-hidden {"line":6,"reads":3,"ms":2100}` says how many reads found a view in the
 way, and for how long. `cover-unjudged {"line":6,"reason":"moved"}` says that no
 picture gave an answer. The snapshot alone then decides, as before. It misses a cover
-listed before the list in every app without Expo's layer, and beside that layer one that
-is raised less than the list:
+listed before the list in every app without Expo's layer, and on a screen where Android
+lists that layer before the list too. Where the layer comes after the list, it misses a
+cover that is raised less than the list:
 
 | Reason | Meaning |
 | --- | --- |
@@ -6595,6 +6598,16 @@ A cover the picture cannot settle is judged from the snapshot too. That is so fo
   Native makes a text in a column that wide unless a style such as
   `alignSelf: 'flex-start'` keeps it short, and Android tells the text's frame, not where
   its letters end. A step can then pass for a row whose letters lie under the panel;
+- a cover over rows whose texts all share their frames with something else, such as a
+  price or a badge laid over each row with `position: 'absolute'`. The picture cannot
+  tell whose letters it shows there, so none of those words gets an answer. A price at
+  the right edge of a row lies over every text that is as wide as the row. When every row
+  is like that, no word of the list counts and the log says `no-word`. A Wait, a check or
+  a Scroll until for a row under a full-width panel or a full-screen cover can then pass
+  although the row is hidden. Scroll until for a row further down makes up to six drags
+  on a full-screen cover and fails without naming it. Both can happen in release and in
+  development builds. Short text frames avoid it, for example with
+  `alignSelf: 'flex-start'` on the texts;
 - a cover with a header of its own that lies over no whole word of the list. Its body
   counts, but Scroll until takes the header for free room, may drag on it up to six
   times, and then fails;
