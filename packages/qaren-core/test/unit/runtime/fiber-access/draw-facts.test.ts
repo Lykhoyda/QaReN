@@ -114,6 +114,18 @@ test('a number style that is no number is the default, as in React Native', () =
     assert.equal(layered({ style: { opacity: value, elevation: value } }, 'android'), false);
 });
 
+// The bug: a cover at 1.2 listed after a target at 1.9 was not seen. React Native keeps zIndex as a C++ int.
+test('a zIndex loses its fraction toward zero, and one below 1 is still a zIndex', () => {
+  for (const [written, drawn] of [
+    [1.2, 1],
+    [1.9, 1],
+    [-1.2, -1],
+    [-1.9, -1],
+    [0.5, 0],
+  ])
+    assert.equal(qaDrawFacts(fabric({ style: { zIndex: written } }))?.zIndex, drawn);
+});
+
 test('a parent that keeps its children gives each of them a layer, through the components between them', () => {
   const list = { tag: 5, type: 'RCTView', memoizedProps: { collapsableChildren: false } };
   assert.equal(qaDrawFacts(fabric({}, 'ios', list))?.ownLayer, true);

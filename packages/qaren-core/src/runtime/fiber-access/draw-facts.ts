@@ -56,6 +56,7 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
   const zIndex = style('zIndex');
   if (zIndex != null && (typeof zIndex !== 'number' || !isFinite(zIndex))) return null;
   const raised = zIndex == null ? null : (zIndex as number);
+  // Before Fabric, iOS drops a zIndex's fraction and Android rounds it, so it is passed on as written.
   if (beforeFabric(fiber)) return { zIndex: raised, positionStatic: false, ownLayer: true };
   const positionStatic = style('position') === 'static';
   // Never drawn as a view, so neither its zIndex nor anything else makes it a layer.
@@ -95,5 +96,6 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
       (key) => VIEW_EVENT.test(key) && prop(key) != null && prop(key) !== false,
     ) ||
     parentKeepsChildren(fiber);
-  return { zIndex: raised, positionStatic, ownLayer };
+  // The renderer keeps zIndex as a C++ int, which drops the fraction toward zero: 1.9 is 1 and -1.9 is -1.
+  return { zIndex: raised === null ? null : Math.trunc(raised), positionStatic, ownLayer };
 }

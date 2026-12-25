@@ -134,7 +134,7 @@ export const INJECTED_HELPERS = `
       const ownLayer = prop("collapsable") === false || prop("accessible") === true || typeof nativeID === "string" && nativeID !== "" || opacity < 1 || opacity > 1 || hasFunctionOrEntry(style("transform")) || style("display") === "none" || overflow === "hidden" || overflow === "scroll" || shadow != null && !(typeof shadow === "string" && CLEAR_COLOR.test(shadow.trim())) || prop("accessibilityElementsHidden") === true || prop("accessibilityViewIsModal") === true || other(prop("importantForAccessibility"), "auto") || prop("removeClippedSubviews") === true || other(style("cursor"), "auto") || hasFunctionOrEntry(style("filter")) || other(style("mixBlendMode"), "normal") || style("isolation") === "isolate" || hasFunctionOrEntry(prop("experimental_accessibilityOrder")) || !!numberStyle("elevation", 0) && listed("elevation") || Object.keys(props != null ? props : {}).some(
         (key) => VIEW_EVENT.test(key) && prop(key) != null && prop(key) !== false
       ) || parentKeepsChildren(fiber);
-      return { zIndex: raised, positionStatic, ownLayer };
+      return { zIndex: raised === null ? null : Math.trunc(raised), positionStatic, ownLayer };
     }
 
     // packages/qaren-core/src/qa/input-host-types.ts
