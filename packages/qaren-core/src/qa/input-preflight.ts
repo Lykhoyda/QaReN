@@ -257,12 +257,16 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         loginSnapshot = eligibleLogin(value.login.slug, source.content, value.appId, platform);
       else throw invalid();
     }
+    const listed = parsePrivateOnScreen(value.privateOnScreen);
+    if (!listed) throw invalid();
     return {
       ok: true,
       inputProtocol: 1,
       ...mockProtocol,
       ...inputInventory(value.plan, loginSnapshot, scanned),
       ...(loginSnapshot ? { loginSnapshot } : {}),
+      // The CLI sends no plan line towards Jev until this core has shown it knows the list.
+      ...(listed.length ? { privateOnScreen: listed.length } : {}),
       ...(mocked
         ? { pendingLines: scanned.pendingLines, ...loginStepKinds(loginSnapshot?.content) }
         : {}),

@@ -1,4 +1,5 @@
 import { readerFetch, recordDecoded } from './reader-fetch.js';
+import { noteSnapshotReply } from './snapshot-observer.js';
 import { prepareReader } from '../qa/fixture/keys.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
@@ -2324,6 +2325,7 @@ async function sendCommandOnce(
     clearTimeout(timer);
   }
   recordDecoded(body, parsed);
+  noteSnapshotReply(parsed);
   // GH #383: mirror the iOS /command v-stamp check — a runner hot-swapped to an
   // incompatible wire protocol mid-session is caught here (the reuse gate only
   // runs at start). runAndroid's catch maps this BEFORE isAndroidConnectionFailure.
@@ -2410,7 +2412,7 @@ async function postCommandWithRecovery(
     );
     if (decision.action === 'return-recovered') {
       return {
-        resp: decision.response as RunnerResponse,
+        resp: noteSnapshotReply(decision.response as RunnerResponse),
         recovery: { commandId, outcome: decision.outcome },
       };
     }

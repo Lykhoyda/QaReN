@@ -1,4 +1,10 @@
-import { type Element, reachesNoVisiblePart, type Screen } from './screen.js';
+import {
+  type Element,
+  join,
+  type NativeNode,
+  reachesNoVisiblePart,
+  type Screen,
+} from './screen.js';
 
 // Texts a project lists as private when its screens show them (`privateOnScreen` in .qaren/config.yaml). Seeing one
 // decides only what may be published: it never stops a picture, a Tap proof or a check, so no verdict changes.
@@ -134,6 +140,35 @@ function textsOnScreen(screen: Screen): string[] {
   ];
 }
 
+function snapshotTexts(nodes: readonly unknown[]): string[] {
+  const reported = nodes.filter(
+    (node): node is NativeNode => typeof node === 'object' && node !== null,
+  );
+  // The runner numbers its views before any is dropped, and join reads a parent as a place in this list.
+  const places = new Map(reported.map((node, i) => [node.index, i]));
+  try {
+    return textsOnScreen(
+      join(
+        reported.map((node, i) => {
+          const parent = node.parentIndex === undefined ? undefined : places.get(node.parentIndex);
+          return {
+            ...node,
+            ref: `@e${i}`,
+            index: i,
+            parentIndex: parent !== undefined && parent < i ? parent : undefined,
+          };
+        }),
+        [],
+      ),
+    );
+  } catch {
+    // A reply too broken to place its views: any text in it may have been on the screen.
+    return reported
+      .flatMap((node) => [node.label, node.value])
+      .filter((text) => typeof text === 'string');
+  }
+}
+
 export type ListedCause =
   | { reason: 'listed-private'; source: 'listed-text'; line: number }
   | { reason: 'listed-unread'; line: number };
@@ -171,6 +206,14 @@ export class ListedTexts {
   failedRead(line: number): void {
     this.latest = { unread: line };
     this.keep();
+  }
+
+  // The read around a snapshot may throw it away and take another, so it adds a sighting and nothing else: a broken
+  // one is no failed read.
+  snapshot(nodes: readonly unknown[], line: number): void {
+    if (!snapshotTexts(nodes).some((text) => listedSpans(text, this.texts).length)) return;
+    this.run = { seen: line, ...this.run };
+    this.window = { seen: line, ...this.window };
   }
 
   private keep(): void {

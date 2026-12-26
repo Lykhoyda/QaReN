@@ -114,6 +114,15 @@ test('private values that a listed text joins leave no part of any of them reada
     matchPrivate('Saved pin-Robin Hood-4711 today', { values }, 'durable').text,
     'Saved ••• today',
   );
+  const earlier = [
+    { text: 'Anna Robin', provenance: 'input' as const },
+    { text: 'Robin Hood', provenance: 'input' as const },
+    { text: 'Robin', provenance: 'listed-text' as const },
+  ];
+  assert.equal(
+    matchPrivate('Saved Anna Robin Hood today', { values: earlier }, 'durable').text,
+    'Saved ••• today',
+  );
 });
 
 test('a list is one to fifty different texts of at most 256 bytes without control characters', () => {
@@ -567,6 +576,25 @@ test('the check of a plan before any device refuses a bad list without quoting i
   assert.equal(((await preflight({ texts: ['Robin'] })) as { ok: boolean }).ok, true);
   await assert.rejects(
     preflight({ texts: ['Robin', 'Robin'] }),
+    (error: Error) => !/robin/i.test(`${error.message} ${error.stack}`),
+  );
+});
+
+test('the first call before any device confirms the list by its size and quotes no text', async () => {
+  const inventory = (privateOnScreen?: unknown) =>
+    parseInputPreflight(
+      { ...preflightRequest('1. Tap "Next"', privateOnScreen), phase: 'input-inventory' },
+      noJev(),
+    );
+  assert.deepEqual(await inventory({ texts: ['Robin', 'Müller'] }), {
+    ok: true,
+    inputProtocol: 1,
+    requiredInputs: [],
+    privateOnScreen: 2,
+  });
+  assert.deepEqual(await inventory(), { ok: true, inputProtocol: 1, requiredInputs: [] });
+  await assert.rejects(
+    inventory({ texts: ['Robin', 'Robin'] }),
     (error: Error) => !/robin/i.test(`${error.message} ${error.stack}`),
   );
 });

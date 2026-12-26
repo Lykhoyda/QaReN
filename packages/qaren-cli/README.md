@@ -10854,12 +10854,15 @@ The list holds 1 to 50 different texts of at most 256 bytes each, without contro
 characters. An invalid list, or a list without `video: strict`, refuses with
 `SCENARIO_INVALID` before any device work and never repeats an entry.
 `check --installed-app` always uses strict rules, so a list works there without the key.
+A QaReN core that does not confirm the list, such as one from an older version, refuses with
+`CORE_REFUSED` before anything is sent to Jev or the device.
 
 What a listed text does in a run:
 
 - Seen on a screen QaReN reads during the clip, it keeps the clip out of the pull
   request (`listed-private`). A screen read that does not finish during the clip does
-  the same (`listed-unread`).
+  the same (`listed-unread`). A snapshot that QaReN takes again, or takes while it hides the
+  dev menu or closes a keyboard, counts when it shows a listed text.
 - Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
@@ -10885,6 +10888,7 @@ What stays unprotected:
 - A name that is drawn but missing from the phone's accessibility information: a Text with
   a different accessibility label, inside a parent with its own label, or hidden from
   accessibility.
+- A name in the missing part of a snapshot that came back unfinished and was taken again.
 - A name inside a picture.
 - A name split over several views, such as one view per letter.
 - System banners, other apps, keyboard suggestions, and web pages whose text the phone does

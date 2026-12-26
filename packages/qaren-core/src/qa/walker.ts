@@ -1801,8 +1801,7 @@ async function walkBlockScoped(
   // The capture stage last started, which a capture cut off at a wait deadline was in.
   let captureStage: string | undefined;
   // Every screen the walk itself reads goes through here: one that does not could show a listed text and leave the clip
-  // public. Not checked are walk.ts's own reads: the first screen before row 1, and the snapshots that clear the
-  // development menu.
+  // public. Snapshots outside such a read, or thrown away inside one, are checked where the runner's reply arrives.
   const watched = async (read: () => Promise<Screen>): Promise<Screen> => {
     let screen: Screen;
     try {

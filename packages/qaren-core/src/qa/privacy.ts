@@ -588,21 +588,28 @@ export function matchPrivate(
           Number(b.exact) - Number(a.exact) ||
           b.rule.length - a.rule.length,
       );
-    let overListed = false;
-    for (const { start, end, rule, exact, listed: isListed } of matches) {
-      if (start < offset) {
-        // Two private texts that overlap leave no part of either readable once one of them is listed.
-        overListed ||= isListed;
-        if (overListed) offset = Math.max(offset, end);
-        continue;
-      }
-      overListed = isListed;
+    // Private texts that overlap leave no part of any of them readable once one of them is listed.
+    const stretches: { end: number; listed: boolean }[] = [];
+    for (const match of matches) {
+      const last = stretches.at(-1);
+      stretches.push(
+        last && match.start < last.end
+          ? Object.assign(last, {
+              end: Math.max(last.end, match.end),
+              listed: last.listed || match.listed,
+            })
+          : { end: match.end, listed: match.listed },
+      );
+    }
+    for (const [index, { start, end, rule, exact }] of matches.entries()) {
+      if (start < offset) continue;
       parts.push({ text: text.slice(offset, start), masked: false });
       parts.push({
         text: policy === 'model' && (!rule.input || exact) ? (token?.(rule.value) ?? MASK) : MASK,
         masked: true,
       });
-      offset = end;
+      const stretch = stretches[index];
+      offset = stretch.listed ? stretch.end : end;
       hit = true;
     }
   }
@@ -1124,6 +1131,11 @@ export class ObservedPrivacy {
 
   watchFailedRead(line: number): void {
     this.listed?.failedRead(line);
+  }
+
+  // Every snapshot the runner answered, also one that no read keeps.
+  watchSnapshot(nodes: readonly unknown[], line: number): void {
+    this.listed?.snapshot(nodes, line);
   }
 
   listedCause(scope: 'run' | 'window'): ListedCause | undefined {

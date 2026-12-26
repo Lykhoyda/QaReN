@@ -181,6 +181,9 @@ fn script_plan_replies(
     if !non_secret.is_empty() {
         inventory["nonSecretInputs"] = serde_json::json!(non_secret);
     }
+    if let Some(texts) = config.lines().find_map(|line| line.strip_prefix("  texts: [")) {
+        inventory["privateOnScreen"] = texts.split(',').count().into();
+    }
     let inventory = inventory.to_string();
     mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(&inventory));
     let mut output = private_preflight(output);
@@ -23727,6 +23730,48 @@ fn a_private_list_without_strict_video_refuses_before_any_command() {
             );
             assert!(mock.calls.is_empty(), "{:?}", labels(&mock));
             assert!(!receipt.to_json().contains("Canary"));
+        }
+    }
+}
+
+// Source: AI-799. An older core ignores the list without a word, so a core that does not confirm all of it stops the run
+// on the first call: before plan lines can reach Jev and before the device. No listed text is repeated.
+#[test]
+fn a_core_that_does_not_confirm_the_private_list_is_refused_on_the_first_call() {
+    for confirmed in [None, Some(serde_json::json!(1)), Some(serde_json::json!(true))] {
+        let (repo, app) = app_repo();
+        let req = request(&repo, &app, 30);
+        let yaml = std::fs::read_to_string(&req.config_path).unwrap();
+        std::fs::write(
+            &req.config_path,
+            format!("{yaml}video: strict\nprivateOnScreen:\n  texts: [Canary, Sparrow]\n"),
+        )
+        .unwrap();
+        let mut mock = MockRunner::new();
+        mock.environment
+            .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        let mut reply = serde_json::json!({"ok":true,"inputProtocol":1,"requiredInputs":[]});
+        if let Some(confirmed) = confirmed {
+            reply["privateOnScreen"] = confirmed;
+        }
+        mock.expect_run(
+            "walk.js --preflight-stdin",
+            CmdOutput::success(&reply.to_string()),
+        );
+        let receipt = run(&mut mock, &req);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{reply}");
+        assert!(
+            failure.detail.contains("did not confirm the private texts in `privateOnScreen`"),
+            "{failure:?}"
+        );
+        assert!(failure.next_action.contains("reinstall this QaReN release"), "{failure:?}");
+        assert_eq!(mock.remaining(), 0);
+        assert_eq!(mock.calls.len(), 2, "{:?}", labels(&mock));
+        for text in ["Canary", "Sparrow"] {
+            assert!(!receipt.to_json().contains(text));
+            assert!(!format!("{:?}", mock.calls).contains(text));
         }
     }
 }

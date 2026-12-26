@@ -42,6 +42,7 @@ import { establishRunner, repairRunner, withMockWorld } from '../domain/mock-wor
 import { QaDispatchError } from '../domain/qa-dispatch.js';
 import type { EndAtRest, ScrollDirection } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
+import { observeSnapshots } from '../runners/snapshot-observer.js';
 import {
   prepareAndroidRunnerBuild,
   readAndroidLabelProvenance,
@@ -1032,6 +1033,7 @@ export async function openSession(
   const close = (): Promise<void> =>
     (closing ??= withCancellation(undefined, async () => {
       textReader?.stop();
+      observeSnapshots(undefined);
       observeRunnerRelaunches(undefined);
       observeDispatchPhases(undefined);
       observeAppProcess(undefined);
@@ -1040,6 +1042,8 @@ export async function openSession(
       await cdp.disconnect().catch(() => undefined);
     }));
   onClose(close);
+  if (privacy.hasListed)
+    observeSnapshots((nodes) => privacy.watchSnapshot(nodes, currentLine ?? 0));
   const devicePin = metroDevicePin(platform, target.deviceName);
   const walkDeadlineMs = request.walkBudgetMs - 1000;
   const remainingMs = () => Math.max(0, walkDeadlineMs - now());

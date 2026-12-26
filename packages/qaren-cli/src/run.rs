@@ -6308,6 +6308,10 @@ fn input_inventory(
     if let Some(slug) = &config.login_block {
         request["login"] = serde_json::json!({ "slug": slug, "source": source });
     }
+    let listed = config.private_texts().len();
+    if listed > 0 {
+        request["privateOnScreen"] = serde_json::json!({ "texts": config.private_texts() });
+    }
     if let Some(name) = mock {
         request["mockScenario"] = name.preflight();
     }
@@ -6333,6 +6337,16 @@ fn input_inventory(
         return Err(input_refused());
     }
     inventory_names(&value)?;
+    // A core that does not know the list ignores it. Checked on this first call, because the next one may already
+    // send plan lines to Jev.
+    if listed > 0 && value.get("privateOnScreen").and_then(Value::as_u64) != Some(listed as u64) {
+        return Err(Failure::new(
+            "preflight",
+            FailureCode::CoreRefused,
+            "the QaReN core this command runs did not confirm the private texts in `privateOnScreen`, so it may be older than the command; nothing was sent to Jev or the device",
+            "reinstall this QaReN release so the command and its core match, or unset QAREN_RUNTIME if it points elsewhere, then re-run",
+        ));
+    }
     let fields = value.as_object().ok_or_else(input_refused)?;
     if fields.keys().any(|key| {
         ![
@@ -6343,6 +6357,7 @@ fn input_inventory(
             "loginSnapshot",
         ]
         .contains(&key.as_str())
+            && !(listed > 0 && key.as_str() == "privateOnScreen")
     }) {
         return Err(input_refused());
     }
