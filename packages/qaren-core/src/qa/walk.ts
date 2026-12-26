@@ -113,7 +113,10 @@ import {
   createDeviceDismissSystemDialogHandler,
   createDeviceTapSystemDialogButtonHandler,
 } from '../handlers/device-system-dialog.js';
-import { foregroundSurfaceFromSnapshot } from '../handlers/expo-dev-menu.js';
+import {
+  classifyForegroundSurface,
+  foregroundSurfaceFromSnapshot,
+} from '../handlers/expo-dev-menu.js';
 import { compileFlow, FlowCompileError } from '../flow/compile.js';
 import { type ForeignCheckResult, foreignFlowGate } from '../lifecycle/foreign-flow-gate.js';
 import { ANDROID_RUNNER_PACKAGES } from '../domain/android-runner-identity.js';
@@ -294,7 +297,11 @@ export function nativeObservation(result: ToolResult, appId?: string) {
       typeof meta?.foregroundSurface === 'string'
         ? meta.foregroundSurface
         : appId
-          ? foregroundSurfaceFromSnapshot(result, appId)
+          ? classifyForegroundSurface(
+              // Android lists the open keyboard under the keyboard's own package, which would read as another app.
+              (data.nodes ?? []).filter((n) => n.type !== 'Keyboard'),
+              appId,
+            )
           : undefined,
   };
 }

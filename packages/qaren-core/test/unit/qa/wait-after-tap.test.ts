@@ -191,13 +191,16 @@ test("G4: a dev error in the Wait's own reading does not count as gone", async (
   failedAt(await walkAfterTap({ after: then(screens.devError) }), 2);
 });
 
-for (const [name, plan, line] of [
-  ['a step between', `1. Tap "save"\n2. Wait for "Reminders"\n3. Wait for "${WORDS}" to appear`, 3],
-  ['a check on the next line', `1. Tap "save"\n✓ "${WORDS}"`, 2],
-] as const)
-  test(`G5: ${name} gets no early reading`, async () => {
-    failedAt(await walkAfterTap({ after: during(0, 2_000), plan }), line);
-  });
+test('G5: a step between gets no early reading', async () => {
+  const plan = `1. Tap "save"\n2. Wait for "Reminders"\n3. Wait for "${WORDS}" to appear`;
+  failedAt(await walkAfterTap({ after: during(0, 2_000), plan }), 3);
+});
+
+// The message is the Tap's only effect, so an early reading taken for the check would pass the Tap.
+test('G5: a check on the next line gets no early reading', async () => {
+  const plan = `1. Tap "save"\n✓ "${WORDS}"`;
+  failedAt(await walkAfterTap({ after: during(0, 2_000, ...ONLY_EFFECT), plan }), 1);
+});
 
 test('G7: a dead Tap still fails at the Tap', async () => {
   failedAt(await walkAfterTap({ after: () => phone([save]) }), 1);

@@ -146,6 +146,30 @@ test('AD1: a settle read with the developer menu open is not the app', async () 
   assert.equal((await heard('ios', { ...reply, nodes }))?.front, 'dev-menu');
 });
 
+test('AD1: a settle read with the Android keyboard open still shows new words', async () => {
+  const reply = golden('android');
+  // The keyboard node as test/fixtures/android-hidden-input/default-join-input.json records it, below the words.
+  const keyboard = {
+    ...reply.nodes[0],
+    index: reply.nodes.length,
+    type: 'Keyboard',
+    depth: 1,
+    parentIndex: 0,
+    rect: { x: 0, y: 1933, width: 1280, height: 883 },
+    hittable: false,
+    packageName: 'com.google.android.inputmethod.latin',
+  };
+  const open = { ...reply, keyboardVisible: true, nodes: [...reply.nodes, keyboard] };
+  const seen = (await heard('android', open))!;
+  assert.equal(seen?.front, 'app');
+  const before = (await heard('android', {
+    ...open,
+    nodes: open.nodes.map((n) => (n.label === 'count: 0' ? { ...n, label: 'Old text' } : n)),
+  }))!;
+  const next = parsePlan('1. Wait for "count: 0" to appear').blocks![0].items[0];
+  assert.equal(wordsAppeared(next, before, seen), true);
+});
+
 test('AD1: a settle read with another app over this one is no screen', async () => {
   const reply = golden('android');
   const nodes = reply.nodes.map((n) =>
