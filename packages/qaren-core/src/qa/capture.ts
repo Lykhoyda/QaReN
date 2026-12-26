@@ -36,6 +36,7 @@ import { sensitivePixelsReasons } from './privacy.js';
 import {
   CAPTURE_BUDGET_MS,
   NATIVE_PRESENCE_BUDGET_MS,
+  RESTART_WAIT_MS,
   measureTiming,
   observeTiming,
   type TimingObserver,
@@ -133,6 +134,7 @@ const ADMISSION_READ_MS = 5_000;
 const WALK_READ_MS = 1_000;
 // A last-read try may take two calls and the pause between them, so the last one starts early enough to end near 6 s.
 const LAST_READ_START_MS = 3_000;
+const RESTART_POLL_MS = 500;
 
 export async function admitAndroidApp(
   reads: AndroidProcessReads,
@@ -172,7 +174,17 @@ export interface ProcessStanding {
   state: ProcessAnswer;
   line?: number;
   through?: number;
+  // The first line still unproven from before a planned restart, when a later change ended the walk.
+  since?: number;
+  // The restart line itself found the change and names it in its own failure.
+  reported?: true;
+  // The change came while the restart line ran, so advice to add that line would be wrong.
+  atRestart?: true;
 }
+
+// What the restart line learned: a new process, the old one still there, the old one gone without exactly one new
+// one, or nothing.
+export type RestartAnswer = 'restarted' | 'kept' | 'ended' | 'unproven';
 
 export interface AndroidProcessGuard {
   // Asks once after a capture, within the time the step has left.
@@ -182,6 +194,10 @@ export interface AndroidProcessGuard {
   lost(): boolean;
   // The walk's last read, for a gap that is still open.
   settle(): Promise<ProcessStanding>;
+  // The restart line: waits for one new process of the app and makes it the one the walk is judged by.
+  restart(deadline?: number): Promise<RestartAnswer>;
+  // Follows the processes the walk is judged by with their numbers, named or not; undefined when the read failed.
+  running(): Promise<boolean | undefined>;
 }
 
 export function androidProcessGuard(
@@ -191,14 +207,24 @@ export function androidProcessGuard(
     lost(): boolean;
     standing(): ProcessStanding;
     asks(): boolean;
+    open(): boolean;
+    restart: PlannedRestart;
   },
-  ids: AndroidProcessReads['ids'],
+  reads: AndroidProcessReads,
   now: () => number,
   pause: (ms: number) => Promise<void> = sleep,
 ): AndroidProcessGuard {
   const read = async (timeoutMs: number): Promise<number[] | undefined> => {
     try {
-      return await ids(timeoutMs);
+      return await reads.ids(timeoutMs);
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      return undefined;
+    }
+  };
+  const parentsOf = async (ids: readonly number[]): Promise<Map<number, number> | undefined> => {
+    try {
+      return await reads.parents(ids, WALK_READ_MS);
     } catch (error) {
       if (isAbort(error)) throw error;
       return undefined;
@@ -227,7 +253,7 @@ export function androidProcessGuard(
         let attempt = 1;
         attempt <= PROCESS_TRIES &&
         continuity.asks() &&
-        continuity.standing().state === 'unproven' &&
+        continuity.open() &&
         now() - startedAt < LAST_READ_START_MS;
         attempt++
       ) {
@@ -239,7 +265,91 @@ export function androidProcessGuard(
       }
       return continuity.standing();
     },
+    async restart(deadline = Infinity) {
+      const starting = continuity.restart.begin();
+      if (!starting.length) {
+        continuity.restart.unproven();
+        return 'unproven';
+      }
+      const limit = Math.min(now() + RESTART_WAIT_MS, deadline);
+      let until = limit;
+      // By id: when it first showed, and the answer that showed it, whose ids may be its parent.
+      const seen = new Map<number, { at: number; beside: readonly number[] }>();
+      let old: 'kept' | 'gone' | undefined;
+      for (;;) {
+        const askedAt = now();
+        const answer = await read(WALK_READ_MS);
+        // An ended process stays ended; that it still ran says nothing about later.
+        if (old === 'kept') old = undefined;
+        if (answer) {
+          const shownAt = now();
+          const fresh = answer.filter((id) => !starting.includes(id));
+          for (const id of fresh)
+            if (!seen.has(id)) {
+              seen.set(id, { at: shownAt, beside: answer });
+              if (shownAt <= limit) until = Math.max(until, shownAt + PROCESS_LOOK_MS);
+            }
+          if (starting.every((id) => answer.includes(id))) old ??= 'kept';
+          else {
+            // Asked in one call, so the new process and the end of the old one are true at the same moment.
+            const parents = await parentsOf([...fresh, ...starting]);
+            if (parents) {
+              const alive = starting.filter((id) => parents.has(id));
+              if (alive.length < starting.length) old = 'gone';
+              else old ??= 'kept';
+              const counted = fresh.filter((id) =>
+                appProcessIds(seen.get(id)!.beside, parents, starting).includes(id),
+              );
+              const [id] = counted;
+              if (
+                alive.length < starting.length &&
+                counted.length === 1 &&
+                seen.get(id)!.at <= limit &&
+                askedAt - seen.get(id)!.at >= PROCESS_LOOK_MS
+              ) {
+                continuity.restart.taken(id, alive);
+                return 'restarted';
+              }
+            }
+          }
+        }
+        const left = Math.min(until, deadline) - now();
+        if (left <= 0) break;
+        await pause(Math.min(RESTART_POLL_MS, left));
+      }
+      if (old === 'gone') {
+        continuity.restart.ended();
+        return 'ended';
+      }
+      if (old === 'kept') {
+        continuity.processes(starting);
+        return 'kept';
+      }
+      continuity.restart.unproven();
+      return 'unproven';
+    },
+    async running() {
+      const ids = continuity.restart.current();
+      const parents = ids.length ? await parentsOf(ids) : undefined;
+      if (!parents) return undefined;
+      if (ids.every((id) => parents.has(id))) {
+        continuity.processes(ids);
+        return true;
+      }
+      continuity.restart.ended();
+      return false;
+    },
   };
+}
+
+// The restart line's part of the walk's process record.
+export interface PlannedRestart {
+  // The processes the walk is judged by until now. A gap older than the step in front of the line stays open.
+  begin(): readonly number[];
+  current(): readonly number[];
+  taken(id: number, kept: readonly number[]): void;
+  ended(): void;
+  unproven(): void;
 }
 
 export function postAdmissionSnapshots<A>(
@@ -268,7 +378,14 @@ export function postAdmissionSnapshots<A>(
   let android: { starting: readonly number[] } | undefined;
   let firstLine: number | undefined;
   let gap: { atMs: number; line?: number } | undefined;
-  let change: { event: ContinuityEvent; through?: number } | undefined;
+  let change:
+    | { event: ContinuityEvent; through?: number; reported?: true; atRestart?: true }
+    | undefined;
+  // A gap the restart line found open: the old process is gone on purpose, so no later answer can settle it.
+  let sealed: { atMs: number; line?: number } | undefined;
+  let previousLine: number | undefined;
+  let restartLine: number | undefined;
+  const shownAtRestart = new Set<ContinuityEvent['signal']>();
   const record = (event: ContinuityEvent) => {
     if (!admitted) {
       event.counted = false;
@@ -323,17 +440,63 @@ export function postAdmissionSnapshots<A>(
         ...(toPid === undefined ? {} : { toPid }),
       },
     });
-    change = { event, through: activeLine };
+    change = {
+      event,
+      through: activeLine,
+      ...(line !== undefined && line === restartLine ? { atRestart: true as const } : {}),
+    };
+  };
+  const seal = () => {
+    sealed ??= gap;
+    gap = undefined;
+  };
+  const restart: PlannedRestart = {
+    begin: () => {
+      restartLine = activeLine;
+      if (
+        gap &&
+        (gap.line === undefined || (previousLine !== undefined && gap.line < previousLine))
+      )
+        seal();
+      return android?.starting ?? [];
+    },
+    current: () => (change ? [] : (android?.starting ?? [])),
+    taken: (id, kept) => {
+      const ended = android!.starting.filter((old) => !kept.includes(old));
+      record({
+        signal: 'app-process-changed',
+        atMs: Date.now(),
+        counted: true,
+        detail: { ...(ended.length === 1 ? { fromPid: ended[0] } : {}), toPid: id, planned: true },
+      });
+      android = { starting: [...kept, id] };
+      gap = undefined;
+    },
+    ended: () => {
+      // The line reports this end as its own failure, so the event names that line too.
+      if (gap) gap = { ...gap, line: activeLine };
+      processLost();
+      if (change) change.reported = true;
+    },
+    unproven: seal,
+  };
+  // The line reads the screen many times over: one event per surface, or they would crowd out a later change.
+  const repeatedAtRestart = (signal: ContinuityEvent['signal']): boolean => {
+    if (restartLine === undefined || activeLine !== restartLine) return false;
+    if (shownAtRestart.has(signal)) return true;
+    shownAtRestart.add(signal);
+    return false;
   };
   let unprovenRecorded = false;
   const finish = () => {
     resolvePending(true, { unresolved: true });
-    if (!gap || unprovenRecorded) return;
+    const open = sealed ?? gap;
+    if (!open || unprovenRecorded) return;
     unprovenRecorded = true;
-    const line = lineOf(gap);
+    const line = lineOf(open);
     record({
       signal: 'app-process-unproven',
-      atMs: gap.atMs,
+      atMs: open.atMs,
       counted: true,
       ...(line === undefined ? {} : { line }),
       detail: { unresolved: true },
@@ -351,6 +514,9 @@ export function postAdmissionSnapshots<A>(
       if (admission === 'changed') processLost();
     },
     asks: () => !!android?.starting.length && !change,
+    // Whether a last read could still settle anything.
+    open: () => !!gap && !change,
+    restart,
     // Undefined ids: the read failed or ran out of time. An empty list: two empty answers one second apart.
     processes: (ids: readonly number[] | undefined): ProcessAnswer => {
       if (change) return 'changed';
@@ -371,12 +537,21 @@ export function postAdmissionSnapshots<A>(
       processLost();
       return true;
     },
-    standing: (): ProcessStanding =>
-      change
-        ? { state: 'changed', line: change.event.line, through: change.through }
-        : gap
-          ? { state: 'unproven', line: lineOf(gap), through: activeLine }
-          : { state: 'same' },
+    standing: (): ProcessStanding => {
+      const open = sealed ?? gap;
+      if (change)
+        return {
+          state: 'changed',
+          line: change.event.line,
+          through: change.through,
+          ...(sealed ? { since: lineOf(sealed) } : {}),
+          ...(change.reported ? { reported: true as const } : {}),
+          ...(change.atRestart ? { atRestart: true as const } : {}),
+        };
+      return open
+        ? { state: 'unproven', line: lineOf(open), through: activeLine }
+        : { state: 'same' };
+    },
     finish,
     interrupted: () => {
       finish();
@@ -384,6 +559,7 @@ export function postAdmissionSnapshots<A>(
     },
     events: () => events.slice().sort((a, b) => a.atMs - b.atMs),
     line: (line: number | undefined) => {
+      if (line !== activeLine) previousLine = activeLine;
       activeLine = line;
       firstLine ??= line;
       // A change that admission itself proved belongs to the first line that runs.
@@ -448,13 +624,9 @@ export function postAdmissionSnapshots<A>(
       const read = meta?.foregroundSurface ?? foregroundSurfaceFromSnapshot(result, appId);
       const surface = options.releaseApp && RELEASE_APP_SURFACES.includes(read) ? 'app' : read;
       const launcher = surface === 'dev_client_picker' || surface === 'first_run_tutorial';
-      if (launcher)
-        record({
-          signal: surface === 'dev_client_picker' ? 'dev-client-picker' : 'first-run-tutorial',
-          atMs,
-          counted: true,
-        });
-      if (meta?.reason === 'app-not-running')
+      const shown = surface === 'dev_client_picker' ? 'dev-client-picker' : 'first-run-tutorial';
+      if (launcher && !repeatedAtRestart(shown)) record({ signal: shown, atMs, counted: true });
+      if (meta?.reason === 'app-not-running' && !repeatedAtRestart('app-not-running'))
         record({ signal: 'app-not-running', atMs, counted: true });
       const value = data?.appProcessIdentifier;
       const observed =

@@ -1517,13 +1517,9 @@ export async function openSession(
   }
   const processReads: AndroidProcessReads = {
     ids: (timeoutMs) =>
-      stop.track(() =>
-        androidAppProcessIds(appId, target.deviceId, performance.now() + timeoutMs),
-      ),
+      stop.track(() => androidAppProcessIds(appId, target.deviceId, performance.now() + timeoutMs)),
     parents: (ids, timeoutMs) =>
-      stop.track(() =>
-        androidProcessParents(ids, target.deviceId, performance.now() + timeoutMs),
-      ),
+      stop.track(() => androidProcessParents(ids, target.deviceId, performance.now() + timeoutMs)),
   };
   const processes = await admitWalkProcess(
     { platform, continued: continued !== undefined, launched },
@@ -1897,8 +1893,12 @@ export async function openSession(
           },
         }
       : {}),
+    appRestart: {
+      readyMs: request.attachBudgetMs,
+      ...(installed ? {} : { metroPort: target.metroPort }),
+    },
     ...(processes
-      ? { processGuard: androidProcessGuard(admittedSnapshots, processReads.ids, now) }
+      ? { processGuard: androidProcessGuard(admittedSnapshots, processReads, now) }
       : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
       ? {
@@ -2473,7 +2473,7 @@ async function walkRequest(
       !(error instanceof InputPrivacyRefusal)
     ) {
       const standing = await opened.deps.processGuard?.settle();
-      if (standing?.state === 'changed')
+      if (standing?.state === 'changed' && !standing.reported)
         ledger.failure = androidProcessFailure(standing, ledger.failure?.step ?? 0);
     }
     ledger.publicationInterrupted = opened.deps.publicationInterrupted?.() === true;

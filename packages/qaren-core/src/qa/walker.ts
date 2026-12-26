@@ -411,6 +411,7 @@ import {
   NATIVE_PRESENCE_BUDGET_MS,
   PERSON_WAIT_MAX_MS,
   PHRASE_WAIT_BUDGET_MS,
+  RESTART_WAIT_MS,
   WAIT_BUDGET_MS,
   type ObservationTiming,
   observeTiming,
@@ -436,6 +437,7 @@ import {
   REACT_GAPS,
   buildLedger,
   screenshotName,
+  REACT_COVERAGE_LOST_MESSAGE,
 } from './ledger.js';
 import type { CoverUnproven, InterruptionReceipt } from './ledger.js';
 import {
@@ -677,6 +679,9 @@ export interface WalkerDeps {
   appProcess?: { expected?: number; read?(): Promise<number | undefined> };
   // Android, except a continued walk: whether the app still runs as the processes the walk was admitted with.
   processGuard?: AndroidProcessGuard;
+  // Wait for the app to restart: how long the new process may take to show its screen, and the Metro a development
+  // build must connect to again. Without metroPort the app is a release build, which has no debugger connection.
+  appRestart?: { readyMs: number; metroPort?: number };
   hideDevMenu?(): Promise<ActResult>;
   // A configured login wall; an absent block means it was missing or unreadable.
   login?: { marker: LoginMarker; block?: Block };
@@ -1555,6 +1560,8 @@ async function walkBlockScoped(
   // The iOS system prompt whose button this item first chose, and the first reply that tapped nothing. From then on
   // the item presses that button through the runner's proof or fails: no later read may send an ordinary press.
   let promptPress: { title?: string; label: string; refusal?: string } | undefined;
+  // The item's own Tap or dialog answer may have reached the app; a scroll that only cleared its target has not.
+  let actionSent = false;
   let pressReadbackStarted = false;
   let pressOutcomeRead = false;
   let pressSelector: Selector | undefined;
@@ -1878,9 +1885,8 @@ async function walkBlockScoped(
           ms: deps.now() - privacyStarted,
         });
       assertActive();
-      const completedAt = capturedAt ?? deps.now();
-      if (until !== undefined && completedAt >= until) throw new CaptureDeadline();
-      const timing = admitObservation(readStartedAt, completedAt);
+      if (until !== undefined && (capturedAt ?? deps.now()) >= until) throw new CaptureDeadline();
+      const timing = admitObservation(readStartedAt, capturedAt ?? deps.now());
       if (timing) captured.set(latest, { at: timing.completedAt, id });
       if (!timing)
         throw new ResolutionError({
@@ -2840,6 +2846,131 @@ async function walkBlockScoped(
     };
     const outcome = ended(refusal.message, { refusal: refuseItem(item, refusal) });
     return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
+  };
+  // Wait for the app to restart: judged by the app's processes first, then by its screen. It sends nothing, and no
+  // recovery or login runs in it: they could start the app themselves and then pass it.
+  const awaitRestart = async (
+    item: Item & { kind: 'app-restart' },
+  ): Promise<WalkOutcome | undefined> => {
+    const ended = (
+      seen: string,
+      screenshot?: string,
+      refusal?: { code: string; message: string },
+    ): WalkOutcome => {
+      emit({
+        ...base(item, 1),
+        ...(screenshot ? { screenshot } : {}),
+        outcome: 'fail',
+        reason: seen,
+      });
+      return {
+        block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+        rows,
+        ...(privateFills.length ? { privateFills } : {}),
+        ...(recoveries ? { recoveries } : {}),
+        failure: { step: item.line, seen, ...(screenshot ? { screenshot } : {}) },
+        ...(refusal ? { refusal: refuseItem(item, refusal) } : {}),
+      };
+    };
+    // What the plan's earlier steps left for the next one belonged to the old process.
+    sequence.plannedPress = undefined;
+    sequence.tapWait = undefined;
+    const guard = deps.processGuard;
+    const answer = (await guard?.restart(deps.walkDeadlineMs)) ?? 'unproven';
+    assertActive();
+    if (answer === 'kept') return ended(RESTART_KEPT);
+    if (answer === 'unproven') return ended(RESTART_UNPROVEN);
+    if (answer === 'ended')
+      return ended(
+        `the app's process ended, and QaReN could not prove a new one within ${RESTART_LIMIT}. ${ANDROID_PROCESS_ADVICE}`,
+      );
+    const readyBy = Math.min(
+      deps.now() + (deps.appRestart?.readyMs ?? 0),
+      deps.walkDeadlineMs ?? Infinity,
+    );
+    const metroPort = deps.appRestart?.metroPort;
+    let shown: Screen | undefined;
+    let unread: unknown;
+    for (;;) {
+      const id = ++sequence.observation;
+      latestObservation = id;
+      const startedAt = deps.now();
+      try {
+        // Not the wrapper that records React gaps: the connection is expected to be lost here, and only what this
+        // line ends on counts.
+        const screen = await scoped(() =>
+          deps.captureScreen({ observation: id, budgetMs: Math.max(0, readyBy - startedAt) }),
+        );
+        unread = undefined;
+        shown = latest = newest = screen;
+        captured.set(screen, { at: startedAt, id });
+        privacy.observe(screen);
+        recordMediaLatch(privacy, sequence, deps, line);
+      } catch (error) {
+        if (isAbort(error)) throw error;
+        if (!(error instanceof CaptureDeadline)) unread = error;
+      }
+      assertActive();
+      if ((await guard!.running()) === false) {
+        return ended(
+          `APP_PROCESS_CHANGED: the app's new process ended before the app was ready again. ${ANDROID_PROCESS_ADVICE}`,
+        );
+      }
+      const connected = metroPort === undefined || shown?.captureCoverage?.react === 'complete';
+      if (!unread && shown && showsContent(shown) && connected) {
+        sequence.launchWait = true;
+        const shot = await shoot(item);
+        emit({
+          ...base(item, 1),
+          ...(shot ? { screenshot: shot } : {}),
+          reason: 'The app restarted and shows its screen again',
+          outcome: 'pass',
+        });
+        return undefined;
+      }
+      const left = readyBy - deps.now();
+      if (left <= 0) break;
+      await pause(Math.min(WAIT_POLL_MS, left));
+    }
+    if (unread) {
+      const covering = await coveringFront();
+      if (covering) return ended(`${RESTART_NO_CONTENT}; ${covering.message}`);
+      if (
+        unread instanceof NativeCaptureError ||
+        unread instanceof NativeSnapshotIncomplete ||
+        unread instanceof PrivateInputCaptureError
+      ) {
+        sequence.captureUnknown = true;
+        return captureRefusal(item, 1, unread);
+      }
+      throw unread;
+    }
+    const shot = shown && (await shoot(item));
+    if (shown?.front === 'picker') return ended(RESTART_LAUNCHER, shot);
+    if (shown && shown.front !== 'app')
+      return ended(
+        `${RESTART_NO_CONTENT}; ${SETTLE_ENDED_BY[shown.front]} is in front of it`,
+        shot,
+      );
+    if (shown?.renderError) return ended(new RenderError().message, shot);
+    if (!shown || !showsContent(shown)) return ended(RESTART_NO_CONTENT, shot);
+    const message = `${REACT_COVERAGE_LOST_MESSAGE} After its restart the app must load from this run's Metro at http://127.0.0.1:${metroPort}.`;
+    return ended(message, shot, { code: 'REACT_COVERAGE_LOST', message });
+  };
+  // Whether the plan's next line expects this step to restart the app; that line alone then judges it.
+  const leftToRestart = (item: Item): boolean =>
+    deps.platform === 'android' &&
+    (item.kind === 'press' || item.kind === 'dialog') &&
+    !opts.login &&
+    (block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.())?.kind === 'app-restart';
+  const passToRestart = (item: Item, attempt: number): void => {
+    emit({
+      ...base(item, attempt),
+      ...(item.kind === 'press' ? stored(pressSelector) : {}),
+      outcome: 'pass',
+      unverifiedPress: true,
+      reason: LEFT_TO_RESTART,
+    });
   };
   // Authored Sign or Draw on: its own line outcome. Strokes go out once; no recovery, retry or
   // replay ladder sends them again.
@@ -6798,6 +6929,7 @@ async function walkBlockScoped(
     pressDispatch = undefined;
     pressMayHaveActed = false;
     promptPress = undefined;
+    actionSent = false;
     pressReadbackStarted = false;
     mutationStarted = false;
     itemAuthorizations = sequence.authorizations ?? 0;
@@ -6917,6 +7049,11 @@ async function walkBlockScoped(
       }
       if (item.kind === 'keyboard-hide') {
         const outcome = await hideKeyboard(item);
+        if (outcome) return outcome;
+        continue items;
+      }
+      if (item.kind === 'app-restart') {
+        const outcome = await awaitRestart(item);
         if (outcome) return outcome;
         continue items;
       }
@@ -9475,7 +9612,9 @@ async function walkBlockScoped(
                         element,
                         element && focusIdentityOf(before.screen, element),
                       )
-                  : undefined,
+                  : () => {
+                      actionSent = true;
+                    },
               );
               // Only the runner's whole proof passes a Tap on a system prompt. It ends here otherwise, so neither a
               // changed screen nor the next line's marker can pass it later.
@@ -9917,6 +10056,10 @@ async function walkBlockScoped(
             }
           }
           if (outcome || typedUnverified || again) break;
+          if (leftToRestart(item) && pressDisposition(act!) !== 'none') {
+            passToRestart(item, attempt);
+            break;
+          }
           if (item.kind === 'press') pressReadbackStarted = true;
           const readback = () =>
             captureOnce(item, false, false, before.platformPresence ? 'provenance' : 'resolve');
@@ -10472,6 +10615,17 @@ async function walkBlockScoped(
         continue items;
       } catch (caught) {
         if (isAbort(caught) || mockWorldLost()) throw caught;
+        // The restart can cut off the answer to the very step that caused it.
+        if (
+          caught instanceof QaDispatchError &&
+          caught.code === 'ACTION_OUTCOME_UNCERTAIN' &&
+          actionSent &&
+          leftToRestart(item) &&
+          !deps.cancelled?.()
+        ) {
+          passToRestart(item, currentAttempt);
+          continue items;
+        }
         if (consumed) {
           // A stop ends a consumed item through cancellation, never through its runner, front or movement handling.
           assertActive();
@@ -11333,6 +11487,32 @@ const processChanged = (): ResolutionError =>
     reason: 'the app restarted or crashed during the run',
   });
 
+// For a Tap or dialog step directly in front of the restart line, whose own effect is never read.
+const LEFT_TO_RESTART =
+  'UNVERIFIED_PRESS: the step was sent; the next line, Wait for the app to restart, judges what it did';
+const RESTART_LIMIT = `the ${RESTART_WAIT_MS / 1000} s this line allows`;
+const RESTART_KEPT = `the app's process did not change within ${RESTART_LIMIT}, so the app did not restart; a reload of its JavaScript alone needs no restart line`;
+const RESTART_UNPROVEN =
+  "the restart is not proven: QaReN could not read the app's process, so it cannot tell whether the app restarted";
+const RESTART_LAUNCHER =
+  'The app restarted, but the Expo dev launcher is in front instead of the app. QaReN does not open the app again itself. On Expo SDK 56 the Android dev launcher does not reopen the last app after a restart. Run this plan on an installed release build with `--installed-app`, or use Expo SDK 57 or later.';
+const RESTART_NO_CONTENT = 'the app restarted but showed no content';
+const RESTART_MOVE_SUGGESTION =
+  'The app restarted before the plan reached `Wait for the app to restart`. Put that line directly after the step that restarts the app.';
+
+// A blank splash screen has views but nothing a user could read or use.
+const showsContent = (screen: Screen): boolean =>
+  screen.front === 'app' &&
+  !screen.renderError &&
+  (screen.captureCoverage?.native ?? screen.coverage?.native) === 'complete' &&
+  (screen.visibleText.some((text) => text.trim() !== '') ||
+    screen.elements.some(
+      (element) =>
+        !element.offscreen &&
+        !element.hiddenInView &&
+        ['button', 'input', 'switch', 'link', 'cell'].includes(element.kind),
+    ));
+
 const ANDROID_PROCESS_ADVICE =
   "Check the app's crash log. Android can also end an app itself, for example after a permission is revoked or while another app is in front.";
 const RESTART_LINE_SUGGESTION =
@@ -11340,8 +11520,9 @@ const RESTART_LINE_SUGGESTION =
 
 // Android's process change, at the first line the process was not proven at; later lines ran in that gap too.
 export function androidProcessFailure(
-  { line, through }: ProcessStanding,
+  { line, through, atRestart }: ProcessStanding,
   fallbackLine: number,
+  suggestion = RESTART_LINE_SUGGESTION,
 ): LedgerFailure {
   const step = line ?? fallbackLine;
   const when =
@@ -11351,7 +11532,7 @@ export function androidProcessFailure(
   return {
     step,
     seen: `APP_PROCESS_CHANGED: the app restarted or crashed ${when}. ${ANDROID_PROCESS_ADVICE}`,
-    suggestion: RESTART_LINE_SUGGESTION,
+    ...(atRestart ? {} : { suggestion }),
   };
 }
 
@@ -11741,7 +11922,8 @@ export async function runPlan(
       if (!deps.processGuard) return outcome;
       const standing = await deps.processGuard.settle();
       if (standing.state === 'same') return outcome;
-      const from = standing.line ?? blocks[0]?.items[0]?.line ?? 0;
+      const changedAt = standing.line ?? blocks[0]?.items[0]?.line ?? 0;
+      const from = Math.min(changedAt, standing.since ?? changedAt);
       for (let at = pending.length - 1; at >= 0; at--) {
         const { index, block } = pending[at];
         if (block.items.every((item) => item.line < from)) continue;
@@ -11754,11 +11936,20 @@ export async function runPlan(
       }
       if (
         standing.state !== 'changed' ||
+        standing.reported ||
         outcome?.refusal?.code === 'PRIVATE_INPUT_CAPTURE_UNKNOWN'
       )
         return outcome;
-      const failure = androidProcessFailure(standing, from);
-      const index = blocks.filter((block) => (block.items[0]?.line ?? Infinity) <= from).length - 1;
+      const next = blocks
+        .flatMap((block) => block.items)
+        .find((item) => item.line > changedAt && item.kind !== 'wait' && item.kind !== 'check');
+      const failure = androidProcessFailure(
+        standing,
+        changedAt,
+        next?.kind === 'app-restart' ? RESTART_MOVE_SUGGESTION : undefined,
+      );
+      const index =
+        blocks.filter((block) => (block.items[0]?.line ?? Infinity) <= changedAt).length - 1;
       const { key, source } = results[index] ?? { key: 'app-process', source: 'discovered' };
       const block: BlockResult = { key, outcome: 'fail', source };
       if (results[index]) results[index] = block;
@@ -11899,6 +12090,17 @@ export async function runPlan(
     ): BlockResult => {
       const result = withPrivateFills({ key: block.slug, outcome: 'pass', source }, privateFills);
       if (result.saved === false) return result;
+      const sent = block.items.at(-1);
+      const following = blocks.slice(blocks.indexOf(block) + 1).find(({ items }) => items.length);
+      if (
+        (sent?.kind === 'press' || sent?.kind === 'dialog') &&
+        following?.items[0].kind === 'app-restart'
+      )
+        return {
+          ...result,
+          saved: false,
+          unsavable: `line ${sent.line}: only the restart line after this block judges this step`,
+        };
       if (steps.some((row) => row.reactCoverage === 'lost'))
         return { ...result, saved: false, unsavable: 'React coverage was lost during the walk' };
       const serialized = serializeBlock(

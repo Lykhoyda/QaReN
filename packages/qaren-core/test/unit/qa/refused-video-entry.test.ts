@@ -96,9 +96,9 @@ function entry(kind: string, root: string) {
         const snapshots = postAdmissionSnapshots(async () => okResult({ nodes: [] }, { meta: { foregroundSurface: 'app' } }), request.appId);
         snapshots.admit();
         snapshots.trackAndroid([3139]);
-        f.deps.processGuard = androidProcessGuard(snapshots, async () => {
-          if (!moved) return [3139];
-          return [4813];
+        f.deps.processGuard = androidProcessGuard(snapshots, {
+          ids: async () => (moved ? [4813] : [3139]),
+          parents: async () => { throw new Error('nothing asks for a parent'); },
         }, f.deps.now, f.deps.sleep);
         f.deps.publicationInterrupted = snapshots.interrupted;
         f.deps.continuityEvents = snapshots.events;

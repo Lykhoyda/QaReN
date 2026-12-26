@@ -12,6 +12,7 @@ import {
   planDiagnostics,
   planHash,
   planInstalledHideLines,
+  planRestartLines,
   planRequiredApp,
   type RefusedLine,
 } from './plan.js';
@@ -327,6 +328,17 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         message: HIDE_MESSAGES[KEYBOARD_PLATFORM_UNSUPPORTED],
         jev: result.jev,
       };
+    if (result.ok && platform === 'ios') {
+      const restart = planRestartLines(value.plan as string);
+      if (restart.length > 0)
+        return {
+          ok: false,
+          code: 'PLAN_UNPARSEABLE',
+          message: 'the plan has lines only an Android check can run',
+          refused: planDiagnostics(restart),
+          jev: result.jev,
+        };
+    }
     if (result.ok && platform === 'android' && value.quotedOnly === true) {
       const hide = planInstalledHideLines(value.plan as string);
       if (hide.length > 0)

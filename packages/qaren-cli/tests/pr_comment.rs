@@ -852,3 +852,58 @@ fn a_process_change_that_failed_an_earlier_line_stays_consistent() {
     let failing = line_starting(&body, "**Failing step**");
     assert!(failing.starts_with("**Failing step** 6: "), "{failing}");
 }
+
+// Plan 4.2 of the Android restart guard, rows S12, S15 and S17: the video line after the plan's own restart.
+// Ids are from the release build's own restart on an emulator.
+fn restarted_ledger(verdict: &str, events: serde_json::Value) -> Ledger {
+    ledger(serde_json::json!({
+        "verdict": verdict, "path": "walk", "publicationInterrupted": true, "admittedAtMs": 100_000,
+        "blocks": [], "steps": [],
+        "jev": {"calls": 0, "medianMs": 0, "inputTokens": 0, "callDetails": []},
+        "llmTurns": 0, "escapes": 0, "recoveries": 0, "continuityEvents": events
+    }))
+}
+
+fn video_line(events: serde_json::Value) -> String {
+    let video = VideoStatus::Unavailable {
+        code: qaren::record::VideoReason::Interrupted,
+        detail: "the app restarted".into(),
+    };
+    qaren::report::video_unavailable_line(&video, Some(&restarted_ledger("FAIL", events))).unwrap()
+}
+
+#[test]
+fn a_restart_the_plan_asked_for_is_named_without_blaming_the_app_or_qaren() {
+    let planned = serde_json::json!({"signal": "app-process-changed", "atMs": 109_000, "line": 3, "counted": true,
+        "detail": {"fromPid": 3139, "toPid": 4813, "planned": true}});
+    let launcher = serde_json::json!({"signal": "dev-client-picker", "atMs": 109_600, "line": 3, "counted": true});
+    let crash = serde_json::json!({"signal": "app-process-changed", "atMs": 131_000, "line": 6, "counted": true,
+        "detail": {"fromPid": 4813, "toPid": 5077}});
+    let unread = serde_json::json!({"signal": "app-process-unproven", "atMs": 102_000, "line": 2, "counted": true,
+        "detail": {"unresolved": true}});
+
+    for events in [
+        serde_json::json!([planned]),
+        serde_json::json!([planned, launcher]),
+    ] {
+        let line = video_line(events);
+        assert!(line.contains("the plan restarted the app at line 3 "), "{line}");
+        for wrong in ["crash log", "QaReN gap", "launcher", "picker"] {
+            assert!(!line.contains(wrong), "{line}");
+        }
+    }
+
+    let line = video_line(serde_json::json!([planned, launcher, crash]));
+    assert!(
+        line.contains("the app's process changed or stopped at 0:31 after admission (line 6)"),
+        "{line}"
+    );
+    assert!(line.contains("crash log"), "{line}");
+
+    // The older unread process is what the plan's restart cannot explain.
+    let line = video_line(serde_json::json!([unread, planned, launcher]));
+    assert!(
+        line.contains("QaReN could not read the app's process at 0:02 after admission (line 2)"),
+        "{line}"
+    );
+}

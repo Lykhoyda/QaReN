@@ -94,6 +94,7 @@ function walkOf(options: Options) {
     }
     return [...answer];
   };
+  const parents = () => assert.fail('only a planned restart reads the parents of a process');
   fake.deps.captureScreen = async () => {
     scene.captures++;
     await continuity.snapshot({});
@@ -113,7 +114,12 @@ function walkOf(options: Options) {
   continuity.admit();
   continuity.trackAndroid(options.admission ?? [3139]);
   fake.deps.platform = 'android';
-  fake.deps.processGuard = androidProcessGuard(continuity, ids, fake.deps.now, fake.deps.sleep);
+  fake.deps.processGuard = androidProcessGuard(
+    continuity,
+    { ids, parents },
+    fake.deps.now,
+    fake.deps.sleep,
+  );
   fake.deps.publicationInterrupted = continuity.interrupted;
   fake.deps.continuityEvents = continuity.events;
   fake.deps.continuityEventsDropped = continuity.dropped;

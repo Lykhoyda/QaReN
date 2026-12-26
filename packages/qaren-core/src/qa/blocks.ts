@@ -39,8 +39,8 @@ export type BlockPlatform = 'ios' | 'android';
 
 export interface StoredStep {
   raw: string;
-  // A request fault step is never stored (serializeBlock refuses it).
-  kind: Exclude<Item['kind'], 'request-fault'>;
+  // A request fault step and a restart line are never stored (serializeBlock refuses them).
+  kind: Exclude<Item['kind'], 'request-fault' | 'app-restart'>;
   selector?: Selector;
   double?: true;
   text?: string;
@@ -142,6 +142,8 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       ];
     case 'request-fault':
       throw new Error('a request fault step is refused before serialization');
+    case 'app-restart':
+      throw new Error('a restart line is refused before serialization');
     case 'field':
       return ['# qaren: field'];
     case 'check':
@@ -261,6 +263,9 @@ export function serializeBlock(
     // A fault rule shapes the app's requests for the rest of a walk, which a stored block cannot replay.
     if (item.kind === 'request-fault')
       return { unsavable: `line ${item.line}: a request fault step is not saved in a block` };
+    // A replay sends the step in front of the line without knowing that a restart follows it.
+    if (item.kind === 'app-restart')
+      return { unsavable: `line ${item.line}: a restart of the app is not saved in a block` };
     let selector: Selector | undefined;
     if (needsSelector(item)) {
       const passed = rows.filter(
@@ -361,7 +366,12 @@ function storedStep(
       first === keyboardHideComment
       ? { raw, kind: 'keyboard-hide' }
       : undefined;
-  if (declared && !('refuse' in declared) && declared.kind === 'request-fault') return undefined;
+  if (
+    declared &&
+    !('refuse' in declared) &&
+    (declared.kind === 'request-fault' || declared.kind === 'app-restart')
+  )
+    return undefined;
   const echo =
     declared && !('refuse' in declared) && declared.kind === 'echo' ? declared : undefined;
   const field = declared && !('refuse' in declared) && declared.kind === 'field';

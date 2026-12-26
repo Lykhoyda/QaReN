@@ -241,8 +241,13 @@ export interface ContinuityEvent {
     fromPid?: number;
     toPid?: number;
     unresolved?: boolean;
+    // The plan's own restart line expected this change.
+    planned?: true;
   };
 }
+
+export const REACT_COVERAGE_LOST_MESSAGE =
+  'React coverage was lost during the walk; native evidence alone cannot verify the run.';
 
 export function appendContinuityEvent(events: ContinuityEvent[], event: ContinuityEvent): number {
   if (events.length < 16) {
@@ -354,8 +359,7 @@ export function buildLedger(
     )
     .at(-1);
   if (!failure && gap && connection !== 'reconnected') {
-    const message =
-      'React coverage was lost during the walk; native evidence alone cannot verify the run.';
+    const message = REACT_COVERAGE_LOST_MESSAGE;
     return {
       ...ledger,
       verdict: 'REFUSED',

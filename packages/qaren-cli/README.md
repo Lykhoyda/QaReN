@@ -1393,6 +1393,69 @@ them. A cancelled run still ends as `RUN_CANCELLED`. A saved block stores the li
 the comment `# qaren: keyboard-hide` and replays it only on Android. A
 [login block](#saved-blocks) never holds it.
 
+### Restart the app on Android
+
+An Android check fails when the app crashes or restarts partway (see the
+[process check](#android-process-check)). When the plan restarts the app on
+purpose, for example with a button that applies a new language, put the exact line
+`Wait for the app to restart` directly after the step that does it:
+
+```markdown
+1. Tap "Restart now"
+2. Wait for the app to restart
+3. Wait for "Home"
+```
+
+The line works on Android only, with and without `--installed-app`. It takes no time
+limit and no other wording. It may follow a Tap, `Accept the dialog`, `Dismiss the
+dialog`, a Wait (a [person step](#ask-a-person-to-act) included) or a `✓` check, in the
+same block or as the first line of the next one. Any other wording or place, and an iOS
+plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work.
+
+**What it proves.** The old process ended, exactly one new process runs the app, and the
+app shows a screen of its own again. On a development build React must also be connected to
+this run's Metro. The new process must appear within 30 seconds; its screen may take as
+long as the app may take to attach, 120 seconds by default.
+
+**What it does not do.** QaReN never opens the app at this line; it only reads the screen
+until the app is back. It cannot tell a crash at that moment from a restart that was meant.
+The video of such a check is never published, and the report says that the plan restarted
+the app. A Tap or dialog step directly before the line passes once it was sent, and its
+row is marked as not verified, because only the restart line judges it. A block that holds
+the line, or whose last step is such a Tap or dialog step, is not saved. If the app
+restarts during a Wait or check that stands before the line, that step fails: move the line
+directly after the step that restarts the app.
+
+| The line ends because | Result |
+|---|---|
+| the old process is still there after 30 seconds, as after a reload of the JavaScript alone | the check fails: the process did not change; such a reload needs no restart line |
+| the old process ended, and no single new one was proven in 30 seconds | the check fails and says so |
+| the processes could not be read, now or when the walk was admitted | the check fails: the restart is not proven |
+| the new process ended before its screen showed | the check fails with `APP_PROCESS_CHANGED` |
+| no text or control of the app showed in time | the check fails: the app restarted but showed no content |
+| the Expo dev launcher is in front at the limit | the check fails and names the launcher |
+| the app shows, but React is not connected to this run's Metro | refuses `REACT_COVERAGE_LOST` with the Metro address the app must load from |
+
+**Where the app comes back.** That is up to the app and its build:
+
+| Build | After the app's own restart | The line |
+|---|---|---|
+| installed release build (`--installed-app`) | Android starts the app again | passes |
+| development build, Expo SDK 51 to 55, or 57 and later | the dev launcher reopens the last address, which is this run's Metro | passes |
+| development build, Expo SDK 56, no default address | the dev launcher stays in front | fails and names the launcher |
+| development build, Expo SDK 56, default address equal to this run's Metro | the dev launcher loads that address | passes |
+| development build with the default address of another Metro (on SDK 56; later SDKs use it only when the last address does not answer) | the dev launcher, or the app from the other Metro | fails and names the launcher, or refuses `REACT_COVERAGE_LOST` |
+| development build with `launchMode: "launcher"`, or with the launcher's own switch for reopening the last app turned off | the dev launcher stays in front | fails and names the launcher |
+
+On Expo SDK 56 the Android dev launcher does not reopen the last app after a restart. Expo
+repaired this for SDK 57. On SDK 56, in this order:
+
+1. Run the plan on an installed release build with `--installed-app`.
+2. Use Expo SDK 57 or later.
+3. Set `defaultLaunchURL` in the `expo-dev-client` plugin to
+   `http://127.0.0.1:<metroPort>` and build again. QaReN's default `metroPort` is 8791, not
+   Expo's 8081. The address then also applies when the app is started outside QaReN.
+
 ### Draw and sign
 
 `Sign "area"` and `Sign on "area"` draw the letters QA; `Draw "area"` and
@@ -7782,7 +7845,11 @@ an app open in two profiles keeps both. From then on:
   `app-process-unproven` event names the first unproven line, and the video is not
   published.
 
-In the last two cases no block that reaches that line or a later one is saved.
+A plan that restarts the app on purpose says so with
+[`Wait for the app to restart`](#restart-the-app-on-android); from that line on the new
+process is the one noted.
+
+When the process changed or stays unproven, no block that reaches that line or a later one is saved.
 Android can also end an app itself, for example after a permission is revoked or
 while another app is in front; the check fails then too. If the processes cannot be
 read when the walk is admitted, the whole walk stays unproven in the same way. A
