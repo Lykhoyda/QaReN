@@ -6229,8 +6229,8 @@ async function walkBlockScoped(
     return 'pass' as const;
   };
   // The first Tap or Fill after launch may outrun the first screen: poll for its exact target, before any dispatch.
-  // tap (the allowance a Tap armed): the poll reads the app alone. A read with any other front ends it with
-  // 'left-app', and so does the overlay error of a step that started no mutation while no overlay was accepted
+  // tap (the allowance a Tap or Open link armed): the poll reads the app alone. A read with any other front ends it
+  // with 'left-app', and so does the overlay error of a step that started no mutation while no overlay was accepted
   // before. stored (a saved first Tap's own selector): the poll reads the app alone and ends on the first read with
   // another front; only the whole stored test id or label matches, and an overlay keeps its own refusal. handed (the
   // launch allowance of a saved step's re-walk): a launch wait that ends on that step's stored selector alone.
@@ -7494,7 +7494,8 @@ async function walkBlockScoped(
       deps.continuityLine?.(lossLine());
       // Support blocks walk without recovery and never spend it; a login replay re-arms it for this retry.
       if (!consumed && opts.recover !== false && (item.kind === 'press' || item.kind === 'fill')) {
-        // One allowance per step: launch first; else, for a Tap, the last passed Tap's. A Fill leaves that one.
+        // One allowance per step: launch first; else, for a Tap, the one the last passed Tap or Open link armed. A
+        // Fill leaves that one.
         if (sequence.launchWait)
           launchWait =
             typeof sequence.launchWait === 'object'
@@ -11506,7 +11507,8 @@ async function walkBlockScoped(
           allowance &&
           // A saved Fill's wait looks for its stored selector alone, so the plan line's second look comes first.
           !(allowance.stored && decidesAgain()) &&
-          // The allowance a Tap armed observes the app only: a refusal decided on another surface keeps its result.
+          // The allowance a Tap or Open link armed observes the app only: a refusal decided on another surface keeps
+          // its result.
           (allowance.afterTap === undefined || (refusedOnApp && recoveryLeavesWait)) &&
           !pressTerminal &&
           !stepDispatched &&

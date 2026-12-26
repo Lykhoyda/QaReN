@@ -5990,8 +5990,8 @@ Re-reads on both ordinary and platform-presence routes, including readiness prob
 and snapshot transport, stop waiting at that deadline.
 A required private ordinary capture with no caller budget also re-reads a nonempty,
 untruncated snapshot whose only incomplete cause is `dropped=<n>`, within that shared
-deadline. A Tap or Fill's target poll (the launch wait and the after-Tap wait) also
-re-reads this cause, inside the same retry window, ending no later than 500 ms before
+deadline. A Tap or Fill's target poll (the launch wait and the wait after a Tap or
+Open link line) also re-reads this cause, inside the same retry window, ending no later than 500 ms before
 that read's share of the wait runs out, so drops that outlast it refuse with these
 counts before the wait ends. Wait polls and platform-presence captures keep one
 native read for this cause. Each dropped-snapshot re-read emits a
