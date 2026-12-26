@@ -3629,7 +3629,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         normalized["refusedPlanLine"] = line.clone();
     }
     // Passive: copied as-is, and a malformed or null value is dropped on decode.
-    for key in ["speed", "drawnText", "attachRestart"] {
+    for key in ["speed", "drawnText", "attachRestart", "listed"] {
         if let Some(value) = result.get(key) {
             normalized[key] = value.clone();
         }

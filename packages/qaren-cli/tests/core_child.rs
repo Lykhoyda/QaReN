@@ -5846,7 +5846,8 @@ fn a_late_failure_whose_row_or_total_differs_in_one_field_is_never_accepted() {
 }
 
 // Source: AI-799. The list reaches the core on its private line, with or without runtime inputs, and never the log;
-// a core that does not say it applied the whole list cannot clear a clip or the failing step's picture.
+// a core that does not say it applied the whole list cannot clear a clip or the failing step's picture. A refused walk
+// is judged by the same facts as a finished one, and its ledger keeps them.
 #[test]
 fn a_private_list_travels_on_stdin_and_an_unconfirmed_list_holds_clip_and_picture() {
     use qaren::exec::RealRunner;
@@ -5856,31 +5857,39 @@ fn a_private_list_travels_on_stdin_and_an_unconfirmed_list_holds_clip_and_pictur
         const texts = payload.privateOnScreen?.texts;
         if (JSON.stringify(texts) !== '["Robin","Tim"]') process.exit(3);
         const listed = JSON.parse(process.argv[1]);
+        const refused = process.argv[2] === 'refused';
         process.stdout.write(JSON.stringify({v: 1, runId, seq: 2, type: 'result', payload: {
-          verdict: 'PASS', path: 'walk', blocks: [], steps: [], jev: {calls: 0, medianMs: 0}, llmTurns: 0,
+          ...(refused ? {verdict: 'REFUSED', code: 'DEVICE_UNAVAILABLE', message: 'launcher'} : {verdict: 'PASS'}),
+          path: 'walk', blocks: [], steps: [], jev: {calls: 0, medianMs: 0}, llmTurns: 0,
           escapes: 0, recoveries: 0, videoPublication: 'eligible', ...(listed ? { listed } : {})}}) + '\n');
-        process.exit(0);
+        process.exit(refused ? 4 : 0);
       });
     "#;
     let texts = ["Robin".to_string(), "Tim".to_string()];
     // (what the core reports, the clip may be published, the failing picture is held)
-    for (listed, eligible, held) in [
+    let cases = [
         (r#"{"texts":2}"#, true, false),
         (r#"{"texts":2,"seen":{"source":"listed-text","line":3}}"#, true, true),
         (r#"{"texts":2,"unread":{"line":0}}"#, true, true),
         ("null", false, true),
         (r#"{"texts":1}"#, false, true),
         (r#"{"texts":2,"value":"Robin"}"#, false, true),
-    ] {
+    ];
+    for (listed, eligible, held, end) in cases
+        .iter()
+        .flat_map(|&(listed, eligible, held)| ["passed", "refused"].map(|end| (listed, eligible, held, end)))
+    {
+        let case = format!("{end} {listed}");
         let repo = common::temp_repo();
         let log = repo.join("core.log");
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
-        let spec = CmdSpec::new("core fixture", "node", &["-e", script, listed], 20);
+        let spec = CmdSpec::new("core fixture", "node", &["-e", script, listed, end], 20);
         let child =
             core::spawn_private(&mut runner, &spec, &log, &request(), None, None, None, &texts).unwrap();
         let mut outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
-        assert_eq!(outcome.verdict, Verdict::Pass, "{listed} {:?}", outcome.failure);
-        assert!(!format!("{:?}", outcome.ledger).contains("Robin"), "{listed}");
+        assert_eq!(outcome.exit, Some(if end == "refused" { 4 } else { 0 }), "{case} {:?}", outcome.failure);
+        assert_eq!(matches!(outcome.verdict, Verdict::Refused { .. }), end == "refused", "{case}");
+        assert!(!format!("{:?}", outcome.ledger).contains("Robin"), "{case}");
         outcome.ledger.keep_back_an_unapplied_list(texts.len());
         assert_eq!(
             outcome.ledger.video_publication,
@@ -5889,9 +5898,9 @@ fn a_private_list_travels_on_stdin_and_an_unconfirmed_list_holds_clip_and_pictur
             } else {
                 qaren::record::VideoPublication::Unknown
             }),
-            "{listed}"
+            "{case}"
         );
-        assert_eq!(outcome.ledger.holds_failing_picture(texts.len()), held, "{listed}");
+        assert_eq!(outcome.ledger.holds_failing_picture(texts.len()), held, "{case}");
         std::fs::remove_dir_all(repo).unwrap();
     }
 }
