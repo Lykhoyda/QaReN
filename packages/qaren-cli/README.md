@@ -916,11 +916,13 @@ ignores the lockfile.
 
 Registry credentials for npm: the `npm-install`, `npm-config` and
 `expo-prebuild-app` children receive only the names listed in `registryAuthEnv`,
-with none added automatically. The one exception is the `npm-config` read of
-`dry-run` and `package-lock-only` made while QaReN validates the app, which
-`qaren doctor`, `qaren prewarm` and `qaren prepare --dry-run` also make: it needs no
-registry token and receives none. Their output is withheld while a listed variable
-is present in their environment, so after a failed `npm ci` QaReN cannot tell a registry
+with none added automatically. Two `npm-config` reads need no registry token and
+receive none: the one of `dry-run` and `package-lock-only` made while QaReN validates
+the app, which `qaren doctor`, `qaren prewarm` and `qaren prepare --dry-run` also make,
+and the one of `node-options`, because Metro starts with npm's answer. A `${NAME}` of a
+listed variable in the app's `node-options` therefore reaches Metro unfilled. The output
+of those children is withheld while a listed variable is present in their environment,
+so after a failed `npm ci` QaReN cannot tell a registry
 fault from any other: check the listed names and the app's registry setup, or run
 `npm ci` in the app folder to see npm's own error. When the app's `.npmrc` reads registry
 auth from `${NAME}` and `registryAuthEnv` does not list `NAME`, the run refuses with

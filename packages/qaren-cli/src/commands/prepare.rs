@@ -4431,11 +4431,9 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
     }
     let inherited = ctx.runner.env_var("NODE_OPTIONS");
     let manager = ctx.record.candidate.manager();
+    // Metro starts with this answer and runs the app's own code, so the read is given no registry variable: npm would
+    // write its value into the answer.
     let options = crate::package_manager::node_options_spec(manager, &project_root);
-    let options = match manager {
-        Manager::Pnpm => options,
-        Manager::Npm => options.registry_auth_env(&ctx.record.scenario.deps.registry_auth_env),
-    };
     let output = ctx.runner.run_private(&options, &[]);
     let read = (output.exit_code() == Some(0)
         && !output.timed_out()

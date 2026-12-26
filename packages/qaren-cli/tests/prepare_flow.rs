@@ -3233,18 +3233,27 @@ fn script_ios_prepare_reading_artifact_with_options(
     mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
     mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
     common::script_ios_deps(mock);
+    script_ios_build_until_metro(mock, "expo run:ios", read_artifact);
+    common::script_ios_metro_spawn_with_options(mock, options);
+}
+
+// From the build plan through the runtime-version read, after which Metro starts.
+fn script_ios_build_until_metro(
+    mock: &mut MockRunner,
+    command: &str,
+    read_artifact: impl FnOnce(&mut MockRunner),
+) {
     mock.expect_run("ls-files", CmdOutput::success(""));
     common::script_xcode(mock);
     mock.expect_run("simctl create", CmdOutput::success(&format!("{UDID}\n")));
     mock.expect_run("simctl bootstatus", CmdOutput::success("finished"));
-    common::script_finite_ios_build_only(mock, "expo run:ios");
+    common::script_finite_ios_build_only(mock, command);
     script_ios_prepublish(mock, "", |m| {
         m.expect_run("ls-files", CmdOutput::success(""));
         common::script_xcode(m);
     });
     common::script_ios_app_verification(mock);
     read_artifact(mock);
-    common::script_ios_metro_spawn_with_options(mock, options);
 }
 
 // The provenance and fingerprint checks that run under the build lock before cache publication.
@@ -10740,6 +10749,61 @@ fn registry_evidence_worker() {
             assert!(written.contains("synthetic-registry-error"), "{written}");
         }
     }
+}
+
+// Intent: a listed registry variable reaches npm's install and the Expo prebuild, never Metro, which runs the app's own
+// code. This app names the variable in its node-options setting, and Metro starts with whatever npm answers for that
+// setting, so a real npm that could read the variable here would put its value into Metro's NODE_OPTIONS.
+#[test]
+fn a_listed_registry_value_named_in_npms_node_options_never_reaches_metro() {
+    const TEST: &str = "a_listed_registry_value_named_in_npms_node_options_never_reaches_metro";
+    if std::env::var_os("QAREN_REGISTRY_METRO_WORKER").is_some() {
+        registry_metro_worker();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"])
+        .env("QAREN_REGISTRY_METRO_WORKER", "1")
+        .env("PRIVATE_REGISTRY_TOKEN", "synthetic-registry-value")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+fn registry_metro_worker() {
+    let Some(repo) = local_npm_repo() else { return };
+    let app = repo.join("test-app");
+    std::fs::write(app.join(".npmrc"), "node-options=--title=${PRIVATE_REGISTRY_TOKEN}\n").unwrap();
+    std::fs::create_dir_all(app.join("node_modules/expo/bin")).unwrap();
+    std::fs::write(app.join("node_modules/expo/bin/cli"), "").unwrap();
+    let scenario = write_scenario(
+        &repo,
+        &format!("{}deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN]\n", ios_scenario_yaml(8791)),
+    );
+    let mut mock = MockRunner::new();
+    mock.environment.insert("PRIVATE_REGISTRY_TOKEN".into(), "synthetic-registry-value".into());
+    mock.real_private = Some("npm-config".into());
+    script_npm_until_install(&mut mock, &repo);
+    mock.expect_run("process.platform", CmdOutput::success(&common::node_platform()));
+    mock.expect_spawn_piped_logging("npm ci", 5000, "", 0);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("run:ios --help", CmdOutput::success(common::IOS_BUILD_HELP));
+    script_ios_build_until_metro(&mut mock, "run:ios", |_| {});
+    mock.expect_spawn_failure("expo/bin/cli start", "scripted Metro spawn failure");
+
+    let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+
+    assert_eq!(receipt.failure.as_ref().map(|f| f.code), Some(FailureCode::BuildFailed), "{}", receipt.to_json());
+    assert_eq!(mock.remaining(), 0);
+    let install = mock.calls.iter().find(|c| c.label == "npm-install").unwrap();
+    assert_eq!(install.registry_auth_env, ["PRIVATE_REGISTRY_TOKEN"]);
+    let metro = mock.calls.iter().find(|c| c.label == "expo-start").unwrap();
+    let options = &metro.env.iter().find(|(key, _)| key == "NODE_OPTIONS").unwrap().1;
+    assert!(options.starts_with("--title=${PRIVATE_REGISTRY_TOKEN} "), "npm's answer reached Metro: {options}");
+    assert!(!format!("{metro:?}").contains("synthetic-registry-value"), "{metro:?}");
 }
 
 // A real npm app whose one dependency is a packed local folder, locked by real npm, so `npm ci` needs no registry.
