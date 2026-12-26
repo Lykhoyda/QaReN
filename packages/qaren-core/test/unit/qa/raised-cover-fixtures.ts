@@ -112,7 +112,9 @@ export async function bannerReads(edit?: (shown: Shown) => void): Promise<Reads>
       while (parent !== undefined && !kept.has(parent)) parent = shown.nodes[parent].parentIndex;
       const index = kept.size;
       kept.set(i, index);
-      return [{ ...node, index, parentIndex: parent === undefined ? undefined : kept.get(parent) }];
+      // The runner numbers each reading by itself, so a view has another ref in a reading of every view.
+      const parentIndex = parent === undefined ? undefined : kept.get(parent);
+      return [{ ...node, ref: `@e${index}`, index, parentIndex }];
     });
     return captureScreen({
       everyView,

@@ -35,6 +35,7 @@ async function run(
     scriptedJudge(() => assert.fail('a quoted line is model-free')),
   );
   const taken: string[] = [];
+  let newest: Screen | undefined;
   const looks = () => taken.filter((kind) => kind === 'everyView').length;
   const now = () => (typeof reads === 'function' ? reads(actions.length, looks()) : reads);
   deps.platform = 'ios';
@@ -49,7 +50,7 @@ async function run(
     taken.push(kind);
     assert.ok(taken.length < 60, 'the step ends');
     await deps.sleep(100);
-    return shown[kind];
+    return (newest = shown[kind]);
   };
   deps.coverReads = {
     layout: async () => {
@@ -58,12 +59,20 @@ async function run(
     },
     everyView: async () => assert.fail('a Tap or a Fill reads the screen itself'),
   };
-  // As the Fill handler does when its tap is withheld: it looks at the value and sends nothing.
+  // As the Fill handler does: it finds its field by the ref the newest reading gave it, passes a value that is there
+  // already, and sends nothing when its tap is withheld.
   const fill = deps.fill;
   deps.fill = async (...args) => {
-    const withheld = args[6]?.withheldTap;
-    return withheld
-      ? { ok: false, proven: false, mutation: 'none', error: `FOCUS_TARGET_OCCLUDED: ${withheld}` }
+    const [to, text, , , , , options] = args;
+    const field = newest?.elements.find(({ ref }) => ref === to);
+    const refused = (error: string) =>
+      ({ ok: false, proven: false, mutation: 'none', error }) as const;
+    if (field?.nativeKind !== 'input')
+      return refused(`NO_TEXT_INPUT_TARGET: ${to} is ${field?.label ?? 'no view'}`);
+    if (field.value === text)
+      return { ok: true, proven: true, method: 'already-set', mutation: 'none' };
+    return options?.withheldTap
+      ? refused(`FOCUS_TARGET_OCCLUDED: ${options.withheldTap}`)
       : fill(...args);
   };
   deps.typeFocused = async () => {
@@ -126,22 +135,6 @@ test('a Tap by testID sends no press while a raised view covers the middle of it
   assert.deepEqual(cover?.frame, { x: 16, y: 529, width: 220, height: 40 });
 });
 
-test('a Fill sends no tap and types nothing while a raised view covers the middle of its field', async () => {
-  const { outcome, reason, actions } = await run(FILL, await bannerReads(overField));
-  assert.deepEqual(actions, []);
-  assert.equal(outcome, 'fail');
-  assert.match(reason, /; covered by other at 82,157,240,40$/);
-});
-
-// The bug: a covered field that held the text already was scrolled or refused, although such a Fill touches nothing.
-test('a Fill passes without a scroll under a raised view when its field holds the text already', async () => {
-  const { outcome, reason, actions } = await run(FILL, await bannerReads(overField), () => ({
-    fill: async () => ({ ok: true, proven: true, method: 'already-set', mutation: 'none' }),
-  }));
-  assert.equal(outcome, 'pass', reason);
-  assert.deepEqual(actions, []);
-});
-
 // A recorded card whose words are hidden from accessibility and whose button has a testID, under a raised banner.
 function coveredCard(name: HiddenCardRead): Screen {
   return hiddenCard(name, ({ nodes, nativePresence, reactHostEvidence: { hosts, typography } }) => {
@@ -197,6 +190,68 @@ const unnamed = (shown: Shown) => {
   delete shown.nodes.find(({ identifier }) => identifier === 'offer-cover')!.identifier;
 };
 
+const faded = (shown: Shown) => {
+  unlist(shown, 'offer-cover');
+  delete shown.hosts[hostOf(shown, 'offer-cover')].testID;
+};
+
+const FIELD_COVERS = [
+  overField,
+  (shown: Shown) => {
+    overField(shown);
+    unnamed(shown);
+  },
+];
+
+test('a Fill sends no tap and types nothing while a raised view covers the middle of its field', async () => {
+  for (const cover of FIELD_COVERS) {
+    const { outcome, reason, actions } = await run(FILL, await bannerReads(cover));
+    assert.deepEqual(actions, []);
+    assert.equal(outcome, 'fail');
+    assert.match(reason, /; covered by other at 82,157,240,40$/);
+  }
+});
+
+// The bug: a covered field that held the text already was scrolled or refused, although such a Fill touches nothing.
+test('a Fill passes without a scroll under a raised view when its field holds the text already', async () => {
+  for (const cover of FIELD_COVERS) {
+    const { outcome, reason, actions } = await run(
+      '1. Fill "lab-field" with "quiet"',
+      await bannerReads(cover),
+    );
+    assert.equal(outcome, 'pass', reason);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test('a raised view that one reading found over a field stops the tap when the next check fails', async () => {
+  const covered = await bannerReads(FIELD_COVERS[1]);
+  let checks = 0;
+  const { reason, actions } = await run(FILL, {
+    ...covered,
+    get layout() {
+      checks += 1;
+      return checks === 2 ? undefined : covered.layout;
+    },
+  });
+  assert.deepEqual(actions, []);
+  assert.match(reason, /; covered by other at 82,157,240,40$/);
+});
+
+test('a Fill goes out once when the raised view over its field has faded before the refusal', async () => {
+  const [covered, clear] = await Promise.all(
+    [FIELD_COVERS[1], faded].map((cover) =>
+      bannerReads((shown) => {
+        overField(shown);
+        cover(shown);
+      }),
+    ),
+  );
+  const { actions, outcome, reason } = await run(FILL, (_, taken) => (taken ? clear : covered));
+  assert.deepEqual(actions, [`fill ${ref(clear, 'lab-field')} Milk`]);
+  assert.equal(outcome, 'pass', reason);
+});
+
 test('a raised view without a testID stops the press too, and the refusal names it', async () => {
   const { outcome, reason, actions, taken } = await run(TAP, await bannerReads(unnamed));
   assert.deepEqual(actions, []);
@@ -204,11 +259,6 @@ test('a raised view without a testID stops the press too, and the refusal names 
   assert.match(reason, /; covered by other at 16,529,220,40$/);
   assert.deepEqual(taken.slice(0, 3), ['ordinary', 'layout', 'everyView']);
 });
-
-const faded = (shown: Shown) => {
-  unlist(shown, 'offer-cover');
-  delete shown.hosts[hostOf(shown, 'offer-cover')].testID;
-};
 
 test('a press goes out once on a new read when iOS draws no raised view over the target', async () => {
   const { actions, taken } = await run(TAP, await bannerReads(faded));
