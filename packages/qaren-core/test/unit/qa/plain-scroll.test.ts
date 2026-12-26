@@ -28,6 +28,7 @@ const LIST = { x: 20, y: 200, width: 360, height: 400 };
 type Rect = NonNullable<NativeNode['rect']>;
 
 type ScreenOptions = {
+  window?: Rect;
   list?: Rect;
   childY?: number;
   extra?: NativeNode[];
@@ -124,6 +125,7 @@ function presenceScreen(
 }
 
 function nodesOf({
+  window = WINDOW,
   list = LIST,
   childY = 300,
   extra = [],
@@ -132,8 +134,8 @@ function nodesOf({
   scrollable = {},
 }: ScreenOptions = {}): NativeNode[] {
   const nodes: NativeNode[] = [
-    { index: 0, ref: '@app', type: 'Application', rect: WINDOW },
-    { index: 1, parentIndex: 0, ref: '@window', type: 'Window', rect: WINDOW },
+    { index: 0, ref: '@app', type: 'Application', rect: window },
+    { index: 1, parentIndex: 0, ref: '@window', type: 'Window', rect: window },
     ...(includeList
       ? [
           { index: 2, parentIndex: 1, ref: '@list', type, label: 'List', rect: list },
@@ -168,13 +170,9 @@ function overlay(rect: Rect): NativeNode {
   };
 }
 
-const refusedRead = (elapsedMs: number, cause: string) =>
-  new NativeSnapshotIncomplete(
-    64,
-    ['read=presence', 'verdict=degraded', `presence-incomplete=${cause}`],
-    2,
-    elapsedMs,
-  );
+const CHANGED = 'presence-incomplete=revalidation:enumeration-changed';
+const refusedRead = (elapsedMs: number, cause = CHANGED) =>
+  new NativeSnapshotIncomplete(64, ['read=presence', 'verdict=degraded', cause], 2, elapsedMs);
 
 async function run(
   screens: Screen[],
@@ -182,12 +180,14 @@ async function run(
     act,
     singleAttempt,
     direction = 'down',
+    platform = 'ios',
     presence,
     presenceDelayMs = 0,
   }: {
     act?: ActResult;
     singleAttempt?: boolean;
     direction?: 'up' | 'down';
+    platform?: 'ios' | 'android';
     // What a platform-presence capture returns; ordinary captures keep the scripted screens.
     presence?: Screen | (() => Promise<Screen>);
     presenceDelayMs?: number;
@@ -211,7 +211,7 @@ async function run(
   const bands: (Rect | undefined)[] = [];
   const distances: (number | undefined)[] = [];
   const endAtRest: boolean[] = [];
-  f.deps.platform = 'ios';
+  f.deps.platform = platform;
   const dispatch = f.deps.scroll;
   f.deps.scroll = async (dir, context, clearance, band, atRest) => {
     context!.authorize();
@@ -660,15 +660,23 @@ test('an incomplete presence recapture never adds a refusal and falls through to
   assert.deepEqual(f.bands, [LIST, LIST]);
 });
 
-// README, plain Scroll: a cover that stays unproven, also when its capture is incomplete, never refuses. Elapsed
-// times and causes are readings from iOS simulator runs; the first read is usable for 10 s after it completes.
-for (const [name, elapsedMs, cause, refreshes] of [
-  ['while the first read is usable', 4_400, 'revalidation:enumeration-changed', 0],
-  ['after the first read expired', 11_022, 'revalidation:enumeration-changed', 1],
-  ['at the end of its 20 s allowance', 20_000, 'final-eligibility:deadline', 1],
+// README, plain Scroll: a cover that stays unproven, also when its capture is incomplete, never refuses, and the
+// drag goes out on one more ordinary read. The iOS elapsed times and causes are readings from simulator runs; the
+// first read is usable for 10 s after it completes.
+for (const [name, platform, elapsedMs, cause] of [
+  ['on iOS while the first read is usable', 'ios', 4_400, CHANGED],
+  ['on iOS after the first read expired', 'ios', 11_022, CHANGED],
+  [
+    'on iOS at the end of its 20 s allowance',
+    'ios',
+    20_000,
+    'presence-incomplete=final-eligibility:deadline',
+  ],
+  ['on Android', 'android', 20_000, 'presence-failure=observation:deadline'],
 ] as const) {
   test(`a second read refused as incomplete ${name} leaves the cover unproven and scrolls`, async () => {
     const f = await run([screen({ extra: [overlay(WINDOW)] })], {
+      platform,
       presenceDelayMs: elapsedMs,
       presence: () => Promise.reject(refusedRead(elapsedMs, cause)),
     });
@@ -677,8 +685,59 @@ for (const [name, elapsedMs, cause, refreshes] of [
     // The screen stands still, so the line takes its two attempts, each with one second read and one drag.
     assert.deepEqual(f.bands, [LIST, LIST]);
     assert.equal(f.presenceCaptures, 2);
-    assert.equal(f.captures(), 2 * (2 + refreshes));
+    // Per attempt: the first read, the read after the refused one, and the read after the drag.
+    assert.equal(f.captures(), 6);
     assert.equal(f.rows.at(-1)?.scrollBand?.status, 'overlay-cut');
+  });
+}
+
+// The drag takes the window size from the runner client. An incomplete iOS presence reply clears it
+// (platform-presence-adapter.test.ts owns that), and the drag then assumes a 402x874 window. `lowest` is the
+// window height less the 34 pt kept clear above its bottom edge.
+for (const [width, height, top, lowest] of [
+  [440, 956, 800, 922],
+  [390, 844, 700, 810],
+] as const) {
+  test(`after a refused second read the drag stays inside the list of a ${width}x${height} window`, async () => {
+    const window = { x: 0, y: 0, width, height };
+    const options = {
+      window,
+      list: { x: 0, y: top, width, height: height - top },
+      childY: top + 40,
+      extra: [overlay(window)],
+    };
+    const f = walker(
+      [screen(options)],
+      scriptedJudge(() => {
+        throw new Error('unexpected model call');
+      }),
+    );
+    f.deps.platform = 'ios';
+    const ordinary = f.deps.captureScreen;
+    f.deps.captureScreen = async (request) => {
+      if (request?.platformPresence) {
+        clearRefMap();
+        throw refusedRead(4_400);
+      }
+      updateRefMapFromFlat(nodesOf(options) as never, { keyboardVisible: false });
+      return ordinary(request);
+    };
+    const drags: { from: number; to: number }[] = [];
+    f.deps.scroll = async (direction, context, distance, band) => {
+      context!.authorize();
+      const args = buildDirectionalScrollCliArgs(direction, 0.6, undefined, distance, band);
+      drags.push({ from: Number(args[2]), to: Number(args[4]) });
+      return { ok: true, proven: true };
+    };
+    try {
+      const result = await walkBlock(parsePlan('1. Scroll down\n').blocks![0], f.deps);
+      assert.equal(result.block.outcome, 'pass');
+    } finally {
+      clearRefMap();
+    }
+    assert.equal(drags.length, 2);
+    for (const { from, to } of drags)
+      assert.ok(from <= lowest && to >= top && from > to, `dragged from ${from} to ${to}`);
   });
 }
 
@@ -702,7 +761,7 @@ test('a second read refused as incomplete withholds the video and every later sc
       screenshots: f.rows.filter((row) => row.screenshot).map((row) => row.line),
     };
   };
-  const refused = () => Promise.reject(refusedRead(4_400, 'revalidation:enumeration-changed'));
+  const refused = () => Promise.reject(refusedRead(4_400));
   assert.deepEqual(await media(refused), {
     verdict: 'PASS',
     video: 'unknown',
@@ -718,18 +777,20 @@ test('a second read refused as incomplete withholds the video and every later sc
 test('a system dialog appearing during presence recapture blocks either scroll direction', async () => {
   const options = { extra: [overlay(WINDOW)] };
   const dialog: Screen = { ...screen(options), front: 'dialog' };
-  for (const direction of ['up', 'down'] as const) {
-    const f = await run([screen(options), dialog], { presence: dialog, direction });
-    assert.equal(f.presenceCaptures, 1);
-    assert.deepEqual(f.bands, []);
-    assert.deepEqual(f.actions, []);
-    assert.equal(f.result.block.outcome, 'fail');
-    assert.match(
-      renderReason(f.result.failure?.seen ?? '', (text) => text),
-      /system dialog/,
-    );
-    assert.ok(f.rows.every((row) => row.scrollDetail === undefined));
-  }
+  // The recapture sees the dialog itself, or is refused and leaves it to the read that follows.
+  for (const presence of [dialog, () => Promise.reject(refusedRead(4_400))])
+    for (const direction of ['up', 'down'] as const) {
+      const f = await run([screen(options), dialog], { presence, direction });
+      assert.equal(f.presenceCaptures, 1);
+      assert.deepEqual(f.bands, []);
+      assert.deepEqual(f.actions, []);
+      assert.equal(f.result.block.outcome, 'fail');
+      assert.match(
+        renderReason(f.result.failure?.seen ?? '', (text) => text),
+        /system dialog/,
+      );
+      assert.ok(f.rows.every((row) => row.scrollDetail === undefined));
+    }
 });
 
 test('an explicitly hidden container cannot outrank the visible list', () => {

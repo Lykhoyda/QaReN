@@ -420,6 +420,26 @@ for (const [name, presence] of [
   });
 }
 
+// README, plan checks: the presence capture before a scroll is optional. Elsewhere than on iOS a React-only target
+// keeps its one blind drag when that capture fails.
+test('K6: on android a presence read refused as incomplete still lets the one drag go out', async () => {
+  const r = await tap([{ targetY: 900, decline: true }, { nativeTarget: true }], {
+    platform: 'android',
+    presence: async () => {
+      throw new NativeSnapshotIncomplete(
+        64,
+        ['read=presence', 'verdict=degraded', 'presence-failure=observation:deadline'],
+        2,
+        20_000,
+      );
+    },
+  });
+  assert.equal(r.result.verdict, 'PASS', seen(r));
+  assert.deepEqual(r.actions, ['scroll down', 'press @far']);
+  assert.deepEqual(r.modes.slice(0, 2), [false, true]);
+  assert.equal(r.modes.filter(Boolean).length, 1);
+});
+
 test('K5: a target still React-only after its one drag gets no second read and no second drag', async () => {
   const r = await tap([{ targetY: 900 }]);
   assert.equal(r.result.verdict, 'FAIL');

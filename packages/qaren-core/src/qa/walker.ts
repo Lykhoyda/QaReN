@@ -9042,10 +9042,11 @@ async function walkBlockScoped(
                     before = proven;
                     if (before.screen.front === 'dialog') throw dialogInFront();
                   } else {
-                    // The failed read can outlast the evidence this attempt holds. One refresh is
-                    // allowed for it, and the refreshed read does not try the failed one again.
+                    // An incomplete iOS reply also clears the window size and keyboard edge the
+                    // drag is built from. Only another read restores them.
                     scrollPresenceRead = true;
-                    freshness = Math.max(freshness, 1);
+                    before = await captureBeforeDispatch();
+                    continue;
                   }
                 }
                 const {
