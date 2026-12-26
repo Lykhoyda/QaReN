@@ -7834,10 +7834,11 @@ refuses `APP_PROCESS_UNKNOWN`; a runner built from an older checkout needs a reb
 <a id="android-process-check"></a>
 On Android a capture names no process, so QaReN asks for it beside each capture
 with `adb shell pidof <app id>` on the run's device. A call may take one second at
-most and never longer than the step has left, and its time does not count against
-the step. When the walk is admitted, QaReN notes the process or processes that run
-the app; a short-lived child process that carries the app's name is left out, and
-an app open in two profiles keeps both. From then on:
+most and never longer than the step has left. Its time does not make the captured
+screen older, but it is part of the step's time: slow calls can leave a Wait fewer
+looks at the screen. When the walk is admitted, QaReN notes the process or processes
+that run the app; a short-lived child process that carries the app's name is left
+out, and an app open in two profiles keeps both. From then on:
 
 - While every noted process is still there, nothing happens.
 - When none is there any more, or two readings one second apart find nothing, the
