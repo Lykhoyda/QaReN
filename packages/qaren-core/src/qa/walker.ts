@@ -171,6 +171,8 @@ import {
   everyViewMayShow,
   waitCover,
   type PaintCover,
+  raisedCover,
+  type RaisedCover,
   inKeyboardMarginOnly,
   inferredOverlayCoverage,
   overlayProbeCoverage,
@@ -239,6 +241,7 @@ import {
   MAX_HIT_PROBES,
   type CandidateExclusion,
 } from './resolve.js';
+import { isRaised } from './react-hit-test.js';
 import {
   absenceEvidence,
   literalEvidence,
@@ -543,7 +546,7 @@ export interface WalkerDeps {
     pressGuardRead?: true;
     hideGuardRead?: true;
   }): Promise<Screen>;
-  // iOS development builds only: what a passed Wait is checked with. No later step judges by either read.
+  // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with. No other step judges by either read.
   coverReads?: {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
@@ -718,6 +721,16 @@ const FILL_LADDER_BUDGET_MS = 120_000;
 const ITEM_DEADLINE_EXCEEDED = 'VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED';
 // About ten times the 85 to 97 ms the read took on the Test App.
 const COVER_LAYOUT_MS = 1_000;
+// The answer to a tap that a raised view would take in place of its target: the runner cannot refuse it, since iOS calls
+// the target hittable while any part of it shows.
+const RAISED_OVER: ActResult = {
+  ok: false,
+  proven: false,
+  executed: false,
+  mutation: 'none',
+  error:
+    'FOCUS_TARGET_OCCLUDED: a raised view lies over the middle of the target and takes its touch, so nothing was sent',
+};
 const APP_ALERT_SEEN = 'a native alert from the app is in front';
 const APP_ALERT_NEXT =
   'QaReN can retry the Wait once the app closes its alert and the target is visible.';
@@ -1878,10 +1891,13 @@ async function walkBlockScoped(
     until: number,
   ): Promise<Observation | undefined> => {
     if (screen.everyView || !everyViewMayShow(target, screen, overlayHits)) return undefined;
+    const listed = await listEveryView(until);
+    return listed && everyViewMayShow(target, listed.screen) ? listed : undefined;
+  };
+  const listEveryView = async (until?: number): Promise<Observation | undefined> => {
     try {
       // No item: a wait's own capture would read an incomplete list again and again until its deadline.
-      const listed = await captureOnce(undefined, false, false, 'every-view', until);
-      return everyViewMayShow(target, listed.screen) ? listed : undefined;
+      return await captureOnce(undefined, false, false, 'every-view', until);
     } catch (error) {
       if (
         error instanceof CaptureDeadline ||
@@ -2967,6 +2983,8 @@ async function walkBlockScoped(
   const coverGaps = new Map<number, WalkerCoverGap>();
   // The target whose cover the ordinary capture could not prove; one presence recapture may prove it.
   const coverTargets = new Map<number, Element>();
+  // The raised view for which a line's tap was not sent; it names the cover when a presence read cannot.
+  const raisedCovers = new Map<number, RaisedCover>();
   const recordCover = (
     line: number,
     cover: ReturnType<typeof coverOwner> | { gap: WalkerCoverGap } | undefined,
@@ -2992,6 +3010,16 @@ async function walkBlockScoped(
   // A covered iOS refusal whose ordinary capture could not tie React hosts to native nodes takes the
   // one presence recapture; whatever it fails to prove stays unproven and never adds a refusal.
   const proveCover = async (
+    item: Exclude<Item, { kind: 'check' }>,
+    until?: number,
+  ): Promise<Observation | undefined> => {
+    const proven = await presenceCover(item, until);
+    const raised = raisedCovers.get(item.line);
+    const gap = coverGaps.get(item.line);
+    if (raised && gap && gap !== 'none' && gap !== 'reaches-target') recordCover(item.line, raised);
+    return proven;
+  };
+  const presenceCover = async (
     item: Exclude<Item, { kind: 'check' }>,
     until?: number,
   ): Promise<Observation | undefined> => {
@@ -3294,13 +3322,14 @@ async function walkBlockScoped(
       coverGap: coverGaps.get(item.line) ?? null,
     });
   };
+  const coveredText = (kind: string, { x, y, width, height }: RaisedCover['frame']): string =>
+    `; covered by ${kind} at ${[x, y, width, height].join(',')}`;
   // The proven cover for a refusal, as kind and frame, or the evidence gap that withheld it.
   const coverText = async (item: Exclude<Item, { kind: 'check' }>): Promise<string> => {
     await proveCover(item);
     const line = item.line;
     const cover = targetRows.get(line)?.coveredBy;
-    if (cover)
-      return `; covered by ${cover.kind} at ${[cover.frame.x, cover.frame.y, cover.frame.width, cover.frame.height].join(',')}`;
+    if (cover) return coveredText(cover.kind, cover.frame);
     const gap = coverGaps.get(line);
     return gap ? `; no cover named (${gap})` : '';
   };
@@ -3736,7 +3765,9 @@ async function walkBlockScoped(
               ? `; its ${button} was double-tapped once through that text and the double tap showed no change`
               : `; its ${button} was tapped once through that text and the tap showed no change`
             : ''
-          : `; its ${button} was not tapped: the runner refused the press: ${hiddenAct.error ?? 'no reason given'}`;
+          : hiddenAct === RAISED_OVER
+            ? `; its ${button} was not tapped`
+            : `; its ${button} was not tapped: the runner refused the press: ${hiddenAct.error ?? 'no reason given'}`;
       if (detail)
         reason = typeof reason === 'string' ? reason + detail : [...segments(reason), detail];
     }
@@ -3991,7 +4022,7 @@ async function walkBlockScoped(
       return drawnUnread(error instanceof CaptureDeadline ? 'budget' : 'screen-changed');
     }
   };
-  // A read after the Wait's verdict: whatever goes wrong with it, the verdict stands.
+  // A read beside what is already decided: whatever goes wrong with it, the Wait's verdict or the tap stands.
   const coverRead = async <T>(
     stage: 'cover-layout' | 'cover-reading',
     read: () => Promise<T | undefined>,
@@ -4012,6 +4043,26 @@ async function walkBlockScoped(
     });
     assertActive();
     return value;
+  };
+  const layoutRead = (reads: NonNullable<WalkerDeps['coverReads']>) =>
+    coverRead('cover-layout', async () => {
+      const left = (deps.walkDeadlineMs ?? Infinity) - deps.now();
+      const budgetMs = Math.min(COVER_LAYOUT_MS, left);
+      return budgetMs > 0 ? reads.layout(budgetMs) : undefined;
+    });
+  // The raised view that would take an iOS tap in place of its target, by a read of React alone.
+  const raisedOver = async (
+    { screen }: Observation,
+    element: Element,
+  ): Promise<ReturnType<typeof raisedCover>> => {
+    const reads = deps.coverReads;
+    const evidence = screen.reactHostEvidence;
+    const raises = evidence?.hosts.some(
+      ({ pointerEvents }, host) => pointerEvents !== 'none' && isRaised(evidence, host),
+    );
+    if (deps.platform !== 'ios' || !reads || !raises || screen.front !== 'app') return undefined;
+    const layout = await layoutRead(reads);
+    return layout && raisedCover(element, screen, layout);
   };
   // The screenshot of a passed Wait, and whether another view may hide the element it counted.
   const coverNote = async (
@@ -4034,13 +4085,7 @@ async function walkBlockScoped(
     if (listed || !reads)
       return noted(await shoot(item), waitCover(item.target, screen, undefined, overlayHits));
     const left = () => (deps.walkDeadlineMs ?? Infinity) - deps.now();
-    const [shot, layout] = await Promise.all([
-      shoot(item),
-      coverRead('cover-layout', async () => {
-        const budgetMs = Math.min(COVER_LAYOUT_MS, left());
-        return budgetMs > 0 ? reads.layout(budgetMs) : undefined;
-      }),
-    ]);
+    const [shot, layout] = await Promise.all([shoot(item), layoutRead(reads)]);
     const first = layout && waitCover(item.target, screen, layout, overlayHits);
     if (first !== 'look') return noted(shot, first);
     const every = await coverRead('cover-reading', async () => {
@@ -4736,6 +4781,23 @@ async function walkBlockScoped(
         targetCode,
       );
     };
+    const tapField = async (
+      observation: Observation,
+      element: Element,
+      liveHit: boolean,
+    ): Promise<ActResult> => {
+      const over = await raisedOver(observation, element);
+      if (over && over !== 'look')
+        return {
+          ...RAISED_OVER,
+          error: `${RAISED_OVER.error}${coveredText(over.owner.kind, over.frame)}`,
+        };
+      return mutate(item, observation, 'press', (context) =>
+        liveHit
+          ? deps.press(element.ref, context, { requireLiveHit: true })
+          : deps.press(element.ref, context),
+      );
+    };
     const proofMode = before.screen.keyboardVisible === true && deps.reactFocused !== undefined;
     if (before.screen.keyboardVisible !== false && !proofMode)
       return refuse(
@@ -4803,11 +4865,7 @@ async function walkBlockScoped(
             return 'typed';
           }
         }
-        tap = await mutate(item, before, 'press', (context) =>
-          overlay
-            ? deps.press(target.element.ref, context, { requireLiveHit: true })
-            : deps.press(target.element.ref, context),
-        );
+        tap = await tapField(before, target.element, !!overlay);
         if (tap.ok) tapped = true;
       } catch (error) {
         if (isAbort(error)) throw error;
@@ -4948,11 +5006,7 @@ async function walkBlockScoped(
               after.screen,
               'TARGET_NOT_FOUND',
             );
-          const retap = await mutate(item, after, 'press', (context) =>
-            retryOverlay
-              ? deps.press(rebound.ref, context, { requireLiveHit: true })
-              : deps.press(rebound.ref, context),
-          );
+          const retap = await tapField(after, rebound.element, !!retryOverlay);
           if (retap.ok) tapped = true;
           if (!retap.ok)
             return refuse(
@@ -7875,6 +7929,9 @@ async function walkBlockScoped(
           targetRows.set(item.line, selectionFacts);
           coverGaps.delete(item.line);
           coverTargets.delete(item.line);
+          raisedCovers.delete(item.line);
+          // Where the target was when a reading of every view showed no raised view over it.
+          let clearAt: string | undefined;
           let selectionTarget: Element | undefined;
           let selectionDeadline = Infinity;
           let selectionStartedAt = 0;
@@ -7986,6 +8043,31 @@ async function walkBlockScoped(
             if ('frame' in settled) keyboardBound = { target, frame: settled.frame, scrolled };
             initial = undefined;
             return true;
+          };
+          // The raised view that would take the tap on this read. `read-again` once a reading of every view showed none: its
+          // references replaced the ones in hand, so the press needs a new read.
+          const raisedNow = async (
+            target: Element,
+          ): Promise<RaisedCover | 'read-again' | undefined> => {
+            raisedCovers.delete(item.line);
+            let over = await raisedOver(before, target);
+            const at = frameKey(target);
+            const mayLook = over === 'look' && at !== clearAt;
+            if (mayLook) {
+              const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
+              const every = await listEveryView(Number.isFinite(until) ? until : undefined);
+              const same = every?.screen.elements.filter((e) => sameIdentity(e, target)) ?? [];
+              if (every?.screen.front === 'app' && same.length === 1)
+                over = raisedCover(same[0], every.screen);
+            }
+            if (over && over !== 'look') {
+              raisedCovers.set(item.line, over);
+              return over;
+            }
+            if (!mayLook) return undefined;
+            clearAt = at;
+            before = await captureBeforeDispatch();
+            return 'read-again';
           };
           let act: ActResult;
           for (;;) {
@@ -8281,6 +8363,22 @@ async function walkBlockScoped(
                       }
                     }
                     throw error;
+                  }
+                  const over = await raisedNow(fallback.element);
+                  if (over === 'read-again') continue;
+                  if (over) {
+                    recordCover(item.line, over);
+                    outcome = failed(
+                      item,
+                      attempt,
+                      `${RAISED_OVER.error}${coveredText(over.owner.kind, over.frame)}; nothing was typed`,
+                      before.screen,
+                      await shoot(item),
+                      fallback.element.ref,
+                      false,
+                      'TARGET_NOT_FOUND',
+                    );
+                    break;
                   }
                   fellBack = true;
                   fillIdentity = fallback.oracleTestID;
@@ -8988,6 +9086,11 @@ async function walkBlockScoped(
                 within = clearanceBand(element, before.screen);
                 continue;
               }
+              const over =
+                (item.kind === 'press' || item.kind === 'fill') && element && !unnamedArmed()
+                  ? await raisedNow(element)
+                  : undefined;
+              if (over === 'read-again') continue;
               const privateValue = item.kind === 'fill' && secretFill(item, element);
               if (item.kind === 'fill' && element && isPrivateInput(element)) {
                 privacy.concealFallback(
@@ -9012,7 +9115,7 @@ async function walkBlockScoped(
                 before.screen.front === 'dialog'
               )
                 throw dialogInFront();
-              if (item.kind === 'press' && !pixelBaselineTaken) {
+              if (item.kind === 'press' && !pixelBaselineTaken && !over) {
                 // Its read would follow the proof, and identity cannot tell unnamed buttons apart.
                 const target = element && !unnamedArmed() && pixelTarget(before.screen, element);
                 if (target) {
@@ -9153,7 +9256,8 @@ async function walkBlockScoped(
                 );
                 break;
               }
-              act = await mutate(
+              const send: typeof mutate = over ? async () => RAISED_OVER : mutate;
+              act = await send(
                 item,
                 before,
                 backControl ? 'press' : item.kind,
@@ -9190,7 +9294,10 @@ async function walkBlockScoped(
                       : item.target.quoted !== undefined &&
                           deps.platform === 'ios' &&
                           deps.dismissKeyboard
-                        ? deps.press(ref!, context, { deferKeyboardDismissal: true, ...gesture })
+                        ? deps.press(ref!, context, {
+                            deferKeyboardDismissal: true,
+                            ...gesture,
+                          })
                         : item.double
                           ? deps.press(ref!, context, gesture)
                           : deps.press(ref!, context);
@@ -9315,7 +9422,7 @@ async function walkBlockScoped(
                 break;
               }
               // Not hittable, unavailable, ambiguous, expired or moved: the inferred overlay refuses.
-              if (liveHit && item.kind === 'press' && !act.ok && act.mutation === 'none') {
+              if (liveHit && !over && item.kind === 'press' && !act.ok && act.mutation === 'none') {
                 outcome = failed(
                   item,
                   attempt,
@@ -9531,7 +9638,7 @@ async function walkBlockScoped(
                 }
                 refusedIdentity = element;
                 let clearing: Awaited<ReturnType<typeof clearanceAfterProof>> | undefined;
-                if (deps.platform === 'ios' && before.screen.keyboardVisible === false) {
+                if (deps.platform === 'ios' && (over || before.screen.keyboardVisible === false)) {
                   const proven = await proveCover(
                     item,
                     Math.min(itemDeadline ?? Infinity, deps.now() + NATIVE_PRESENCE_BUDGET_MS),

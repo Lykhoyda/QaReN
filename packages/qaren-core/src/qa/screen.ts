@@ -593,6 +593,8 @@ export interface ReactHostObservation {
   positionStatic?: true;
   // A View that keeps the zIndex of what it holds inside it, for a reason other than a zIndex or pointerEvents of its own.
   ownLayer?: true;
+  // What it holds neither shows nor takes a touch outside its frame.
+  clips?: true;
   // Rank among the parent host's host children in fiber (paint) order; host indices are breadth-first.
   order?: number;
 }
@@ -640,7 +642,7 @@ export function validateReactHostEvidence(
       ['testID', 'nativeID'].some(
         (key) => host[key] !== undefined && typeof host[key] !== 'string',
       ) ||
-      ['disabled', 'readOnly', 'hidden', 'positionStatic', 'ownLayer'].some(
+      ['disabled', 'readOnly', 'hidden', 'positionStatic', 'ownLayer', 'clips'].some(
         (key) => host[key] !== undefined && host[key] !== true,
       ) ||
       (host.words !== undefined &&
@@ -669,6 +671,7 @@ export function validateReactHostEvidence(
       ...(host.zIndex !== undefined ? { zIndex: host.zIndex as number } : {}),
       ...(host.positionStatic === true ? { positionStatic: true as const } : {}),
       ...(host.ownLayer === true ? { ownLayer: true as const } : {}),
+      ...(host.clips === true ? { clips: true as const } : {}),
       ...(host.order !== undefined ? { order: host.order as number } : {}),
     });
   }

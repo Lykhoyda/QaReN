@@ -3604,6 +3604,28 @@ list, nothing listed before its window counts, such as the app screen behind a m
 or below that band's centre scrolls down; one above it scrolls up. Sticky overlays
 can narrow the band even without a keyboard or when the clip is entirely above it.
 
+<a id="ios-raised-covers"></a>
+
+The iOS runner calls a target hittable while any part of it shows, but its tap lands on
+the middle. In a development build, when the screen has a view raised with a `zIndex`,
+QaReN therefore reads React's layout just before it sends a Tap, or the tap a Fill makes on
+its field (about a tenth of a second). A view over the middle takes the tap when a `zIndex`
+of its own, or of a plain view that holds it, [draws it over the
+target](#react-native-drawing-order), its `pointerEvents` take touches, no parent cuts it
+off there and iOS lists it. QaReN then sends nothing and goes on as after the runner's own
+`FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
+the cover. A field reached through the button around it gets no scroll. An ordinary reading
+leaves out a view that has neither a testID nor words, so for one of those QaReN reads every
+view once (about half a second) for each place the target has. A view that only repeats the
+target's own press, such as a label floating inside a field's button, is no cover.
+
+These still get the tap: a cover that no `zIndex` raises, one that is hidden from
+accessibility, an SVG or a navigator's own view that is itself the raised one, and every
+cover in an installed release build, where React reports nothing. A tap goes out as before
+when the layout cannot be read within a second. The
+[raised-view regressions](../qaren-core/test/unit/qa/raised-cover-walker.test.ts) pin these
+cases.
+
 After an iOS Tap or Fill returns `FOCUS_TARGET_OCCLUDED` with mutation `none`
 and the keyboard is proven hidden, the walker checks the cover before sending
 that recovery drag. If native presence is missing, it takes one bounded presence
@@ -4820,12 +4842,9 @@ has these limits:
     types in one of those places still gets a note.
   - A view with exactly the frame of a view beneath it that iOS does not list, such as an
     empty view under the element, or an inner view that fills the element.
-- React reports the whole frame of content that a parent with `overflow: 'hidden'` cuts
-  off. Only what a scroll view cuts off is left out. So an open element gets a wrong note
-  when iOS lists such content and its hidden part would reach over the middle: a half
-  folded panel below the element, or a small box at its edge with wider content. The
-  content of a panel folded to no height gives no such note, because iOS does not list it.
-  A text in such a panel takes the check away, as told below.
+- React reports the whole frame of content that its parent cuts off. What a scroll view or
+  a parent with `overflow: 'hidden'` cuts off is left out. A text in a panel folded to no
+  height takes the check away, as told below.
 - A described Wait (no quotes), a text no single element carries, a Wait answered by
   a system dialog and an installed app are not checked. Their rows carry no field.
 - React also lays out pages iOS does not list, such as a pager's hidden page. Where
@@ -8590,7 +8609,8 @@ gives the touch to another view with its own native node, in the order
 [React Native draws them](#react-native-drawing-order): `pointerEvents` none
 views are skipped and box-none views pass the touch to their children. The step
 row's `coveredBy` then records that view's ref, kind and frame, with a label only from
-QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>".
+QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>". When that
+read names no view, a tap withheld for a [raised view](#ios-raised-covers) names that one.
 The cover remains through clearance until a new target observation replaces it.
 When the evidence cannot prove a cover, or the touch reaches the target's own
 lineage, covered-target refusals add "no cover named (<gap>)", including native

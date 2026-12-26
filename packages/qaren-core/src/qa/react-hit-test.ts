@@ -22,6 +22,10 @@ function zIndexOf({ hosts }: ReactHostEvidence, at: number): number | undefined 
   return hosts[at].positionStatic ? undefined : hosts[at].zIndex;
 }
 
+/** Whether a host's own zIndex lifts it, with all it holds, over the views around it that have none. */
+export const isRaised = (evidence: ReactHostEvidence, host: number): boolean =>
+  (zIndexOf(evidence, host) ?? 0) > 0;
+
 /** Whether React Native sorts the views inside a host among themselves only. It flattens any other View. */
 function keepsLayer(evidence: ReactHostEvidence, at: number): boolean {
   const { ownLayer, pointerEvents } = evidence.hosts[at];
