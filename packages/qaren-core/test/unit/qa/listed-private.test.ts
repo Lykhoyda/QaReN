@@ -104,6 +104,18 @@ test('the shared table: which texts a listed text covers, and what is left reada
   }
 });
 
+test('private values that a listed text joins leave no part of any of them readable', () => {
+  const values = [
+    { text: 'pin-Robin', provenance: 'input' as const },
+    { text: 'Robin Hood', provenance: 'listed-text' as const },
+    { text: 'Hood-4711', provenance: 'input' as const },
+  ];
+  assert.equal(
+    matchPrivate('Saved pin-Robin Hood-4711 today', { values }, 'durable').text,
+    'Saved ••• today',
+  );
+});
+
 test('a list is one to fifty different texts of at most 256 bytes without control characters', () => {
   assert.deepEqual(parsePrivateOnScreen(undefined), []);
   assert.deepEqual(parsePrivateOnScreen({ texts: ['Robin'] }), ['Robin']);

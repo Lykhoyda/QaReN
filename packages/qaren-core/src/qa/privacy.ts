@@ -592,7 +592,8 @@ export function matchPrivate(
     for (const { start, end, rule, exact, listed: isListed } of matches) {
       if (start < offset) {
         // Two private texts that overlap leave no part of either readable once one of them is listed.
-        if (isListed || overListed) offset = Math.max(offset, end);
+        overListed ||= isListed;
+        if (overListed) offset = Math.max(offset, end);
         continue;
       }
       overListed = isListed;

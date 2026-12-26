@@ -1800,7 +1800,9 @@ async function walkBlockScoped(
   let metadataOnly = false;
   // The capture stage last started, which a capture cut off at a wait deadline was in.
   let captureStage: string | undefined;
-  // Every reading of the screen goes through here: one that does not could show a listed text and leave the clip public.
+  // Every screen the walk itself reads goes through here: one that does not could show a listed text and leave the clip
+  // public. Not checked are walk.ts's own reads: the first screen before row 1, and the snapshots that clear the
+  // development menu.
   const watched = async (read: () => Promise<Screen>): Promise<Screen> => {
     let screen: Screen;
     try {
