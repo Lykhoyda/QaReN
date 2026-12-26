@@ -157,9 +157,14 @@ export async function bannerReads(edit?: (shown: Shown) => void): Promise<Reads>
 
 /**
  * The Test App's recorded list, longer than its scroll view, after a scroll [up] by that many points. Its raised round
- * button is widened here to a bar along the bottom of the list, over the middle of the sixth note until the list moves.
+ * button is made a [bar] over the whole width here: by default at the bottom of the list, over the middle of the sixth
+ * note until the list moves. An [unnamed] bar has no testID. Two layers over the whole app get no size: only a presence
+ * answer tells that they are empty, and the recording kept none.
  */
-export async function listReads(up: number): Promise<Reads> {
+export async function listReads(
+  up: number,
+  { bar = [0, 750, 402, 41], unnamed = false }: { bar?: Frame; unnamed?: boolean } = {},
+): Promise<Reads> {
   const state = listRecording('list');
   const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
   const scroller = state.hosts.findIndex(([, type]) => type === 'RCTScrollView');
@@ -175,13 +180,22 @@ export async function listReads(up: number): Promise<Reads> {
   state.hosts.forEach(
     (host, i) => within(state.hosts, i, scroller) && host[3] && (host[3][1] -= up),
   );
-  const wide: Frame = [0, 742, 402, 49];
   const button = state.rows.findIndex(([, , testID]) => testID === 'quick-add-fab');
   const raised = state.hosts.findIndex(([, , testID]) => testID === 'quick-add-fab');
-  state.rows[button][3] = wide;
-  state.hosts[raised][3] = wide;
-  state.hosts[state.hosts[raised][0]!][3] = wide;
+  state.rows[button][3] = bar;
+  state.rows.forEach((row, i) => {
+    const [, type, , [x, y, width, height]] = row;
+    const whole = [x, y, width, height].every((side, at) => side === state.app[at]);
+    if (type === 'Other' && whole && !within(state.rows, list, i)) row[3] = [0, 0, 0, 0];
+  });
+  state.hosts[raised][3] = bar;
+  state.hosts[state.hosts[raised][0]!][3] = bar;
   state.rows.find(([, , testID]) => testID === 'profile-note-5')![1] = 'Button';
+  if (unnamed) {
+    state.rows[button][1] = 'Other';
+    state.rows[button][2] = null;
+    state.hosts[raised][2] = null;
+  }
   const layout = layoutOf(state);
   const [ordinary, everyView] = [await reading(state, false), await reading(state, true)];
   // An ordinary reading carries React's views without their layout.

@@ -3,10 +3,11 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import type { NativeNode, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
-import { walkBlock } from '../../../dist/qa/walker.js';
+import { walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { hiddenCard, type HiddenCardRead } from './ios-hidden-card-captures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import {
@@ -24,13 +25,18 @@ type Screens = Pick<Reads, 'ordinary' | 'everyView' | 'presence'> & {
 };
 
 // Runs one line on an iPhone that shows [reads], and lists what it read and what it sent to the app.
-async function run(line: string, reads: Screens | ((sent: number) => Screens)) {
+async function run(
+  line: string,
+  reads: Screens | ((sent: number, looks: number) => Screens),
+  phone?: (actions: string[]) => Partial<WalkerDeps>,
+) {
   const { deps, rows, actions } = walker(
     [],
     scriptedJudge(() => assert.fail('a quoted line is model-free')),
   );
   const taken: string[] = [];
-  const now = () => (typeof reads === 'function' ? reads(actions.length) : reads);
+  const looks = () => taken.filter((kind) => kind === 'everyView').length;
+  const now = () => (typeof reads === 'function' ? reads(actions.length, looks()) : reads);
   deps.platform = 'ios';
   deps.hideDevMenu = async () => ({ ok: true, proven: true });
   deps.captureScreen = async (options) => {
@@ -39,9 +45,11 @@ async function run(line: string, reads: Screens | ((sent: number) => Screens)) {
       : options?.platformPresence
         ? 'presence'
         : 'ordinary';
+    const shown = now();
     taken.push(kind);
+    assert.ok(taken.length < 60, 'the step ends');
     await deps.sleep(100);
-    return now()[kind];
+    return shown[kind];
   };
   deps.coverReads = {
     layout: async () => {
@@ -56,6 +64,7 @@ async function run(line: string, reads: Screens | ((sent: number) => Screens)) {
   };
   deps.reactFocused = async () => true;
   deps.blurFocusedInput = async () => true;
+  Object.assign(deps, phone?.(actions));
   // A line deep in a walk: walkBlock gives it no first-step launch allowance.
   const result = await walkBlock(parsePlan(line).blocks![0], deps);
   const seen = result.failure?.seen;
@@ -68,8 +77,31 @@ async function run(line: string, reads: Screens | ((sent: number) => Screens)) {
     cover: rows.at(-1)?.coveredBy,
     actions,
     taken,
+    looks: looks(),
   };
 }
+
+const unreadable = ({ ordinary, presence, layout }: Reads): Screens => ({
+  ordinary,
+  presence,
+  layout,
+  get everyView(): never {
+    throw new CaptureDeadline();
+  },
+});
+
+// The runner's own answer when no part of the target takes a touch: it sends nothing.
+const occluded = (sent: string[]): Partial<WalkerDeps> => ({
+  press: async (to) => {
+    sent.push(`press ${to}`);
+    return {
+      ok: false,
+      proven: false,
+      mutation: 'none',
+      error: 'FOCUS_TARGET_OCCLUDED: the element is not hittable',
+    };
+  },
+});
 
 const ref = ({ ordinary }: Reads, testID: string) =>
   ordinary.elements.find((element) => element.testID === testID)!.ref;
@@ -156,14 +188,30 @@ test('a raised view without a testID stops the press too, and the refusal names 
   assert.deepEqual(taken.slice(0, 3), ['ordinary', 'layout', 'everyView']);
 });
 
+const faded = (shown: Shown) => {
+  unlist(shown, 'offer-cover');
+  delete shown.hosts[hostOf(shown, 'offer-cover')].testID;
+};
+
 test('a press goes out once on a new read when iOS draws no raised view over the target', async () => {
-  const faded = await bannerReads((shown) => {
-    unlist(shown, 'offer-cover');
-    delete shown.hosts[hostOf(shown, 'offer-cover')].testID;
-  });
-  const { actions, taken } = await run(TAP, faded);
+  const { actions, taken } = await run(TAP, await bannerReads(faded));
   assert.equal(actions.length, 1);
   assert.deepEqual(taken.slice(0, 5), ['ordinary', 'layout', 'everyView', 'ordinary', 'layout']);
+});
+
+// QaReN's reliability rule, recovery within bounds: a target that never rests must not be looked at until the walk ends.
+test('a target that keeps moving gets one reading of every view, then its press', async () => {
+  const moving = await Promise.all(
+    [0, 1, 2, 3].map((by) =>
+      bannerReads((shown) => {
+        faded(shown);
+        place(shown, 'pay-now', [16, 529 + by, 220, 40]);
+      }),
+    ),
+  );
+  const { actions, looks } = await run(TAP, (_, taken) => moving[Math.min(taken, 3)]);
+  assert.equal(looks, 1);
+  assert.deepEqual(actions, [`press ${ref(moving[1], 'pay-now')}`]);
 });
 
 test('a press or a fill goes out once when the raised view lies beside the target', async () => {
@@ -171,17 +219,37 @@ test('a press or a fill goes out once when the raised view lies beside the targe
   for (const line of [TAP, FILL]) assert.equal((await run(line, beside)).actions.length, 1, line);
 });
 
-test('a press goes out once when React cannot tell its layout, as before the check', async () => {
-  const { actions } = await run(TAP, { ...(await bannerReads()), layout: undefined });
+test('a press goes out once when a read of the check fails, as before the check', async () => {
+  const noLayout = { ...(await bannerReads()), layout: undefined };
+  assert.equal((await run(TAP, noLayout)).actions.length, 1);
+  const { actions, looks } = await run(TAP, unreadable(await bannerReads(unnamed)));
+  assert.equal(looks, 1);
   assert.equal(actions.length, 1);
 });
 
-test('a target in a list is scrolled out from under the raised view, then pressed once', async () => {
-  const [covered, clear] = [await listReads(0), await listReads(200)];
+test('a target in a list is scrolled out from under an unnamed raised view, then pressed once', async () => {
+  const [covered, clear] = [
+    await listReads(0, { unnamed: true }),
+    await listReads(200, { unnamed: true }),
+  ];
   const { actions, reason } = await run('1. Tap "profile-note-5"', (sent) =>
     sent ? clear : covered,
   );
   assert.deepEqual(actions, ['scroll down', `press ${ref(clear, 'profile-note-5')}`], reason);
+});
+
+test('a scrolled target is looked at again, so an unnamed raised view over its new place gets no press', async () => {
+  const unread = unreadable(await listReads(0, { unnamed: true }));
+  const [covered, after] = [
+    await listReads(0),
+    await listReads(200, { bar: [0, 542, 402, 49], unnamed: true }),
+  ];
+  const { actions, looks, reason } = await run('1. Tap "profile-note-5"', (sent, taken) =>
+    sent ? after : taken ? covered : unread,
+  );
+  assert.deepEqual(actions, ['scroll down'], reason);
+  assert.equal(looks, 2);
+  assert.match(reason, /; covered by other at 0,542,402,49/);
 });
 
 // A field that only React lists is focused by a tap on the button around it, so that tap has the same check.
@@ -190,8 +258,9 @@ const wrapped = (shown: Shown) => {
   const button = hostOf(shown, 'pay-now');
   shown.hosts[button].testID = 'note-pressable';
   shown.nodes.find(({ identifier }) => identifier === 'pay-now')!.identifier = 'note-pressable';
-  shown.digest.find(({ testID }) => testID === 'pay-now')!.testID = 'note-pressable';
   const field = shown.layout.findIndex(({ parentHostIndex }) => parentHostIndex === button);
+  const entry = shown.digest.find(({ testID }) => testID === 'pay-now')!;
+  Object.assign(entry, { testID: 'note-pressable', inputHostIndices: [field] });
   shown.hosts[field] = { ...shown.hosts[field], testID: 'note', capabilities: { fill: true } };
 };
 const wrappedBeside = (shown: Shown) => {
@@ -199,17 +268,73 @@ const wrappedBeside = (shown: Shown) => {
   place(shown, 'offer-cover', [16, 480, 220, 40]);
 };
 
+const wrappedUnnamed = (shown: Shown) => {
+  wrapped(shown);
+  unnamed(shown);
+};
+const wrappedFaded = (shown: Shown) => {
+  wrapped(shown);
+  faded(shown);
+};
+// iOS shows the keyboard once the field has its tap.
+const typing = (open: Reads) => (sent: number) =>
+  sent ? { ...open, ordinary: { ...open.ordinary, keyboardVisible: true } } : open;
+
 test('a Fill that reaches its field through the button around it sends no tap under a raised view', async () => {
-  const { outcome, reason, actions } = await run(NOTE, await bannerReads(wrapped));
-  assert.deepEqual(actions, []);
-  assert.equal(outcome, 'fail');
-  assert.match(reason, /; covered by button at 16,529,220,40; nothing was typed$/);
+  for (const cover of [wrapped, wrappedUnnamed]) {
+    const { outcome, reason, actions } = await run(NOTE, await bannerReads(cover));
+    assert.deepEqual(actions, [], cover.name);
+    assert.equal(outcome, 'fail');
+    assert.match(reason, /; covered by (button|other) at 16,529,220,40; nothing was typed$/);
+  }
 });
 
 test('that Fill sends no second tap once a raised view has come up over the button', async () => {
-  const [open, covered] = [await bannerReads(wrappedBeside), await bannerReads(wrapped)];
-  const { outcome, reason, actions } = await run(NOTE, (sent) => (sent ? covered : open));
-  assert.deepEqual(actions, [`press ${ref(open, 'note-pressable')}`]);
-  assert.equal(outcome, 'fail');
-  assert.match(reason, /; covered by button at 16,529,220,40; tapping "note" failed/);
+  const open = await bannerReads(wrappedBeside);
+  for (const cover of [wrapped, wrappedUnnamed]) {
+    const covered = await bannerReads(cover);
+    const { outcome, reason, actions } = await run(NOTE, (sent) => (sent ? covered : open));
+    assert.deepEqual(actions, [`press ${ref(open, 'note-pressable')}`], cover.name);
+    assert.equal(outcome, 'fail');
+    assert.match(reason, /; covered by (button|other) at 16,529,220,40; nothing was typed$/);
+  }
+});
+
+test('that Fill sends no tap after its scroll when a raised view then lies over the button', async () => {
+  const open = await bannerReads(wrappedBeside);
+  for (const cover of [wrapped, wrappedUnnamed]) {
+    const covered = await bannerReads(cover);
+    const { outcome, reason, actions } = await run(
+      NOTE,
+      (sent) => (sent ? covered : open),
+      occluded,
+    );
+    assert.deepEqual(actions, [`press ${ref(open, 'note-pressable')}`, 'scroll down'], cover.name);
+    assert.equal(outcome, 'fail');
+    assert.match(
+      reason,
+      /; covered by (button|other) at 16,529,220,40; "note" stayed off screen after one scroll; nothing was typed$/,
+    );
+  }
+});
+
+test('that Fill taps an open button once, on one check of the read it taps from', async () => {
+  for (const [free, taken] of [
+    [wrappedBeside, ['ordinary', 'layout']],
+    [wrappedFaded, ['ordinary', 'layout', 'everyView', 'ordinary', 'ordinary', 'layout']],
+  ] as const) {
+    const open = await bannerReads(free);
+    const result = await run(NOTE, typing(open));
+    assert.deepEqual(result.actions, [`press ${ref(open, 'note-pressable')}`, 'type'], free.name);
+    assert.equal(result.outcome, 'pass');
+    assert.deepEqual(result.taken.slice(0, taken.length + 1), [...taken, 'ordinary'], free.name);
+  }
+});
+
+test('that Fill passes without a tap under a raised view when the field holds the text already', async () => {
+  const { outcome, reason, actions } = await run(NOTE, await bannerReads(wrapped), () => ({
+    fillAlreadySet: async () => true,
+  }));
+  assert.equal(outcome, 'pass', reason);
+  assert.deepEqual(actions, []);
 });

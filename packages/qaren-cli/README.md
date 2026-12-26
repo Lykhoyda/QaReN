@@ -3616,15 +3616,24 @@ off there and iOS lists it. QaReN then sends nothing and goes on as after the ru
 `FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
 the cover. A field reached through the button around it gets no scroll. An ordinary reading
 leaves out a view that has neither a testID nor words, so for one of those QaReN reads every
-view once (about half a second) for each place the target has. A view that only repeats the
-target's own press, such as a label floating inside a field's button, is no cover.
+view (about half a second): once before each tap, once more after a scroll, and once more
+before it refuses without a scroll. A target that moves by itself gets no further reading. A
+view that only repeats the target's own press, such as a label floating inside a field's
+button, is no cover.
 
 These still get the tap: a cover that no `zIndex` raises, one that is hidden from
 accessibility, an SVG or a navigator's own view that is itself the raised one, and every
 cover in an installed release build, where React reports nothing. A tap goes out as before
-when the layout cannot be read within a second. The
-[raised-view regressions](../qaren-core/test/unit/qa/raised-cover-walker.test.ts) pin these
-cases.
+when the layout cannot be read within a second, or when the reading of every view fails.
+
+The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
+screen, covered or not, and the run does not say so. One view with a testID, or one text, that
+has no size is enough, and so is a second React root. A cover on a sheet also takes the tap when
+the sheet is at half height, or holds no testID that iOS and React both list once. The [limits
+of a passed Wait's check](#ios-wait-cover-check) say where such views were seen.
+
+The [raised-view regressions](../qaren-core/test/unit/qa/raised-cover-walker.test.ts) pin the
+cases above but not every limit.
 
 After an iOS Tap or Fill returns `FOCUS_TARGET_OCCLUDED` with mutation `none`
 and the keyboard is proven hidden, the walker checks the cover before sending
@@ -4810,6 +4819,8 @@ the whole margin. An uncovered occurrence still satisfies the wait, and missing
 geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
+
+<a id="ios-wait-cover-check"></a>
 
 After a quoted Wait passes on iOS in a development build, QaReN reads React's
 layout once (about a tenth of a second). When it shows a view over the middle of
