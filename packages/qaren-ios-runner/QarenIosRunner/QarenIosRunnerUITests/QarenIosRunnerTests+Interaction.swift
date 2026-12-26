@@ -707,7 +707,7 @@ extension QarenIosRunnerTests {
 
   private func lookAtClaimedPrompt(_ claimed: XCUIElement) -> SystemAlertInterruption.Look {
     var usable = false
-    _ = RunnerObjCExceptionCatcher.catchException({ usable = self.blockingSystemAlertSnapshot() != nil })
+    _ = RunnerObjCExceptionCatcher.catchException({ usable = self.systemPromptShowsUsableButton() })
     if usable { return .usable }
     // Existence comes first: reading the type or frame of an element that is gone costs XCTest about two seconds.
     var exists: Bool?

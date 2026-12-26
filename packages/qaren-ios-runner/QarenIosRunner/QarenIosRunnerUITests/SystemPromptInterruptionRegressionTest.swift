@@ -11,8 +11,9 @@ import XCTest
 // the permission then shows a touch that hit the prompt, and the counter shows one that hit the app.
 final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   private static let bundleId = "dev.lykhoyda.rndevagent.fastrunner"
-  // The client gives up on a tap, drag or back after 10 s.
+  // The client gives up on a tap, drag or back after 10 s, and on a snapshot after 35 s.
   private static let replyLimit: TimeInterval = 8
+  private static let snapshotReplyLimit: TimeInterval = 30
   // A prompt ignores touches just after it opens, while its button already reads as hittable. The control row, not
   // this number, shows that a prompt takes touches after it; every row shares it.
   private static let settleTime: TimeInterval = 1.0
@@ -29,6 +30,8 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   private var failedCheck: String?
   // Names the control's pass in front of a failed check.
   private var passName = ""
+  // Counts the failures of the late-reply row, which are expected there; nil in every other row.
+  private var lateReplies: Int?
 
   // The fixture was not in the state the row needs, so the row says nothing about the runner.
   private struct NoResult: Error, CustomStringConvertible {
@@ -53,6 +56,10 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   }
 
   override func testCommand() throws {}
+
+  override func record(_ issue: XCTIssue) {
+    if let count = lateReplies, !servingCommands { lateReplies = count + 1 } else { super.record(issue) }
+  }
 
   override func tearDown() {
     beforeNextGesture = nil
@@ -186,17 +193,18 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   }
 
   // Assertions run with servingCommands off so their own failures are never contained.
-  private func serve(_ fields: [String: Any]) throws -> Response {
+  private func serve(_ fields: [String: Any], limit: TimeInterval = replyLimit) throws -> Response {
     let command = try JSONDecoder().decode(Command.self, from: JSONSerialization.data(withJSONObject: fields))
     note("start command=\(command.command.rawValue)")
     waitStartedAt = ProcessInfo.processInfo.systemUptime
     servingCommands = true
-    defer { servingCommands = false }
-    let response = try execute(command: command)
+    let served = Result { try execute(command: command) }
+    servingCommands = false
+    let response = try served.get()
     let waited = ProcessInfo.processInfo.systemUptime - waitStartedAt
     note("command=\(command.command.rawValue) ok=\(response.ok) code=\(response.error?.code ?? "-") "
       + "mutation=\(response.error?.mutation ?? "-") seconds=\(String(format: "%.2f", waited))")
-    XCTAssertLessThan(waited, Self.replyLimit, "the client would have given up on this reply")
+    XCTAssertLessThan(waited, limit, "the client would have given up on this reply")
     return response
   }
 
@@ -269,7 +277,7 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   }
 
   private func countNode() throws -> (generation: Int, node: SnapshotNode) {
-    let snapshot = try serve(["command": "snapshot", "appBundleId": Self.bundleId])
+    let snapshot = try serve(["command": "snapshot", "appBundleId": Self.bundleId], limit: Self.snapshotReplyLimit)
     let generation = try XCTUnwrap(snapshot.data?.snapshotGeneration)
     let node = try XCTUnwrap(
       snapshot.data?.nodes?.first { $0.identifier == "prompt-fixture-count" },
@@ -429,7 +437,9 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   }
 
   private func declineLabelInRecoverysRead() throws -> String? {
-    let snapshot = try serve(["command": "snapshot", "qaReadOnly": true, "appBundleId": Self.bundleId])
+    let snapshot = try serve(
+      ["command": "snapshot", "qaReadOnly": true, "appBundleId": Self.bundleId], limit: Self.snapshotReplyLimit
+    )
     return snapshot.data?.nodes?.compactMap(\.label).first { Self.declineLabels.contains($0) }
   }
 
@@ -478,6 +488,24 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
     XCTAssertEqual(response?.ok, true, "error=\(String(describing: response?.error?.message))")
     XCTAssertTrue(waitUntil(5) { declineButton.exists }, "the tap should open the prompt")
     XCTAssertEqual(factsAfterReply(), .withheld)
+  }
+
+  // The reply limit of every other row is worth nothing if its failure is contained like a served command's issue.
+  @MainActor
+  func testAReplyPastItsLimitFailsTheRow() throws {
+    try launchFixture(at: CGPoint(x: 200, y: 600))
+    var counted = 0
+    do {
+      lateReplies = 0
+      // An error thrown by the command must reach XCTest, so the counting ends before it leaves this scope.
+      defer {
+        counted = lateReplies ?? 0
+        lateReplies = nil
+      }
+      _ = try serve(["command": "uptime", "appBundleId": Self.bundleId], limit: 0)
+    }
+    note("late replies counted: \(counted)")
+    XCTAssertEqual(counted, 1)
   }
 }
 #endif

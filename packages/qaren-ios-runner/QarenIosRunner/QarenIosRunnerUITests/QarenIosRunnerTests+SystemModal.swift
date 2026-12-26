@@ -40,6 +40,21 @@ extension QarenIosRunnerTests {
 
   // MARK: - Blocking System Modal Snapshot
 
+  // Only asks whether a button can be pressed, so it stops at the first one. The snapshot reads every element.
+  func systemPromptShowsUsableButton() -> Bool {
+    #if os(macOS)
+      return false
+    #else
+    guard let modal = firstBlockingSystemModal(in: springboard) else { return false }
+    var seen = Set<String>()
+    for type in [XCUIElement.ElementType.button] + actionableTypes.subtracting([.button]) {
+      let candidates = safeElementsQuery { modal.descendants(matching: type).allElementsBoundByIndex }
+      if candidates.contains(where: { safeIsActionableCandidate($0, seen: &seen) }) { return true }
+    }
+    return false
+    #endif
+  }
+
   func blockingSystemAlertSnapshot() -> DataPayload? {
     #if os(macOS)
       return nil

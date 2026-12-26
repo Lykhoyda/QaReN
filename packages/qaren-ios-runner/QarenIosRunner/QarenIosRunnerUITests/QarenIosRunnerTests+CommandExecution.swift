@@ -229,6 +229,7 @@ extension QarenIosRunnerTests {
       appAlertInterruptions = 0
       gestureIssueRaised = false
       claimedPrompt = nil
+      allowGestures()
       ledger = GestureLedger()
       let exceptionMessage = RunnerObjCExceptionCatcher.catchException({
         do {
@@ -238,7 +239,8 @@ extension QarenIosRunnerTests {
         }
       })
       // An exception skips the end of monitorGesture and leaves its gesture open.
-      if inGesture { ledger.end(issue: true) }
+      allowGestures()
+      if inGesture { ledger.end(at: ProcessInfo.processInfo.systemUptime) }
       inGesture = false
 
       // XCTest aborts a call when the owner-prompt monitor claims a system prompt; report the prompt,

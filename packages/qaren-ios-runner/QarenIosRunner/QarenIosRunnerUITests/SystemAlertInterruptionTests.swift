@@ -88,41 +88,63 @@ final class SystemAlertInterruptionTests: XCTestCase {
     return ledger.mutation
   }
 
+  // One claimed gesture whose issues come at the given times.
+  private func claimed(touch: Bool = true, issuesAt: [TimeInterval], endsAt: TimeInterval) -> String {
+    mutation {
+      $0.begin(touch: touch)
+      $0.claim()
+      for time in issuesAt { $0.issue(at: time) }
+      $0.end(at: endsAt)
+    }
+  }
+
   private func withhold(_ ledger: inout GestureLedger) {
     ledger.begin(touch: true)
     ledger.claim()
-    ledger.end(issue: true)
+    ledger.issue(at: 10)
+    ledger.end(at: 10)
   }
 
   private func finish(_ ledger: inout GestureLedger) {
     ledger.begin(touch: true)
-    ledger.end(issue: false)
+    ledger.end(at: 10)
   }
 
   func testNothingWasSentOnlyWhenEveryGestureWasWithheld() {
     XCTAssertEqual(mutation { _ in }, "none")
     XCTAssertEqual(mutation { withhold(&$0) }, "none")
     XCTAssertEqual(mutation { withhold(&$0); withhold(&$0) }, "none")
+    XCTAssertEqual(claimed(issuesAt: [11, 13, 15], endsAt: 15.125), "none", "three tries, each stopped by the prompt")
+  }
+
+  // XCTest tries a failed gesture again after 1 s; the prompt may be gone by then and the touch goes out.
+  func testAGestureThatEndsLateAfterItsLastIssueMayHaveSentItsTouch() {
+    XCTAssertEqual(claimed(issuesAt: [10], endsAt: 10.25), "possible")
+    XCTAssertEqual(claimed(issuesAt: [10], endsAt: 11.4), "possible")
   }
 
   func testAGestureThatMayHaveRunIsNeverCalledWithheld() {
     XCTAssertEqual(
-      mutation { $0.begin(touch: true); $0.end(issue: true); withhold(&$0) }, "possible",
+      mutation { $0.begin(touch: true); $0.issue(at: 10); $0.end(at: 10); withhold(&$0) }, "possible",
       "an issue without a claim"
     )
     XCTAssertEqual(
-      mutation { $0.begin(touch: true); $0.claim(); $0.end(issue: false) }, "possible",
+      claimed(issuesAt: [], endsAt: 10), "possible",
       "a claimed gesture that finished"
     )
     XCTAssertEqual(mutation { finish(&$0); withhold(&$0) }, "possible", "a finished keyboard hide")
     XCTAssertEqual(
-      mutation { $0.begin(touch: false); $0.claim(); $0.end(issue: true) }, "possible",
+      claimed(touch: false, issuesAt: [10], endsAt: 10), "possible",
       "claimed typing"
     )
     XCTAssertEqual(mutation { finish(&$0); $0.claim() }, "possible", "a claim after a finished gesture")
     XCTAssertEqual(
       mutation { $0.begin(touch: true); $0.claim(); withhold(&$0) }, "possible",
       "a gesture still open when the next one began"
+    )
+    XCTAssertEqual(
+      mutation { $0.begin(touch: true); $0.issue(at: 10); $0.claim(); $0.issue(at: 12); $0.end(at: 12) }, "possible",
+      "a first try that failed before the prompt was claimed"
     )
   }
 }

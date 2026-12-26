@@ -39,19 +39,27 @@ enum SystemAlertInterruption {
 // Which of a command's gestures are proven not sent. XCTest's issue alone proves nothing, because a gesture
 // may raise one halfway; a claim alone proves nothing either, because the gesture may still have finished.
 struct GestureLedger {
+  // XCTest pauses 1.0 s before it tries a failed gesture again, and a touch it sends takes about 0.3 s. A gesture
+  // that returns sooner after its last issue sent nothing after it.
+  static let returnsAtOnce: TimeInterval = 0.25
   private(set) var started = 0
   private(set) var withheld = 0
-  private var open: (touch: Bool, claimed: Bool)?
+  private var open: (touch: Bool, claimed: Bool, issueAt: TimeInterval?)?
 
   mutating func begin(touch: Bool) {
     started += 1
-    open = (touch, false)
+    open = (touch, false, nil)
   }
 
-  mutating func claim() { open?.claimed = true }
+  // An issue before the first claim may stand for a touch that was sent and then counted as failed.
+  mutating func claim() { if open?.issueAt == nil { open?.claimed = true } }
 
-  mutating func end(issue: Bool) {
-    if let open, open.touch, open.claimed, issue { withheld += 1 }
+  mutating func issue(at now: TimeInterval) { open?.issueAt = now }
+
+  mutating func end(at now: TimeInterval) {
+    if let open, open.touch, open.claimed, let issueAt = open.issueAt, now - issueAt < Self.returnsAtOnce {
+      withheld += 1
+    }
     open = nil
   }
 

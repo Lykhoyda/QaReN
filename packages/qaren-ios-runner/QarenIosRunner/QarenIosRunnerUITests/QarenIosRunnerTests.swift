@@ -103,6 +103,7 @@ class QarenIosRunnerTests: XCTestCase {
   // A system prompt this command left untouched; once it is set, the command sends no further gesture.
   var claimedPrompt: XCUIElement?
   var ledger = GestureLedger()
+  private var endedRetries = false
   var lastExactTypeTarget: RecordedExactTypeTarget?
   // System uptime when activateTarget last activated the target app.
   var lastTargetActivatedAt: TimeInterval?
@@ -187,8 +188,31 @@ class QarenIosRunnerTests: XCTestCase {
   override func record(_ issue: XCTIssue) {
     guard servingCommands else { return super.record(issue) }
     containedIssues += 1
-    if inGesture { gestureIssueRaised = true }
+    if inGesture {
+      gestureIssueRaised = true
+      ledger.issue(at: ProcessInfo.processInfo.systemUptime)
+      if claimedPrompt != nil { endGestureRetries() }
+    }
     NSLog("RN_FAST_RUNNER_ISSUE_CONTAINED=%ld", issue.type.rawValue)
+  }
+
+  // XCTest asks for its own property before it tries a failed gesture again, and sets it when it handles an issue
+  // itself. Containing the issue skips that, so a claimed gesture would be tried twice more, and a prompt that
+  // closed in between would let the touch through.
+  private func endGestureRetries() {
+    let supported = responds(to: NSSelectorFromString("setShouldHaltWhenReceivesControl:"))
+    if supported, !endedRetries {
+      setValue(true, forKey: "shouldHaltWhenReceivesControl")
+      endedRetries = true
+    }
+    NSLog("RN_FAST_RUNNER_GESTURE_RETRIES_ENDED=%d", supported ? 1 : 0)
+  }
+
+  // Left on, it makes XCTest refuse every later gesture. Callers use no `defer`: an Objective-C exception skips it.
+  func allowGestures() {
+    guard endedRetries else { return }
+    setValue(false, forKey: "shouldHaltWhenReceivesControl")
+    endedRetries = false
   }
 
   @discardableResult
@@ -221,10 +245,10 @@ class QarenIosRunnerTests: XCTestCase {
     inGesture = true
     ledger.begin(touch: touch)
     body()
-    let issueRaised = containedIssues != before
-    ledger.end(issue: issueRaised)
+    allowGestures()
+    ledger.end(at: ProcessInfo.processInfo.systemUptime)
     inGesture = false
-    return issueRaised
+    return containedIssues != before
   }
 
   private func claimsSystemPrompt(_ element: XCUIElement) -> Bool {

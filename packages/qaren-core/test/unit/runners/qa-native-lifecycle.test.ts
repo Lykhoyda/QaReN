@@ -67,8 +67,9 @@ class XCUIApplication {
 class XCUIElement {}
 enum RunnerObjCExceptionCatcher {
   static var failNext = false
+  static var onFail: (() -> Void)?
   static func catchException(_ body: () -> Void) -> String? {
-    if failNext { failNext = false; return "kAXErrorServerNotFound" }
+    if failNext { failNext = false; onFail?(); return "kAXErrorServerNotFound" }
     body(); return nil
   }
 }
@@ -91,6 +92,8 @@ class Harness {
   var inGesture = false
   var claimedPrompt: XCUIElement?
   var ledger = GestureLedger()
+  var gestureAllowances = 0
+  func allowGestures() { gestureAllowances += 1 }
   func systemAlertInterruptionResponse(claimed: XCUIElement) -> Response { Response(ok: false, error: ErrorPayload(code: "SYSTEM_ALERT_INTERRUPTION", message: "a system prompt is open")) }
   static func appAlertInterruptionResponse(singleGesture: Bool = true) -> Response { Response(ok: false) }
   func sleepFor(_ seconds: Double) { sleeps += 1 }
@@ -201,6 +204,15 @@ precondition(alertResult.ok && alert.alertTaps == 1 && activations == beforeAler
 let gone = Harness(); gone.currentApp!.exists = false; gone.app.exists = false
 _ = try gone.run(command("tap", qa: false))
 precondition(existenceWaits > 0, "a missing app must still be waited for")
+// An Objective-C exception skips the end of monitorGesture. Left on, XCTest's setting would refuse every later gesture.
+let cut = Harness()
+var allowancesAtFailure = 0
+RunnerObjCExceptionCatcher.onFail = { allowancesAtFailure = cut.gestureAllowances }
+RunnerObjCExceptionCatcher.failNext = true
+_ = try cut.run(command("snapshot"))
+RunnerObjCExceptionCatcher.onFail = nil
+precondition(allowancesAtFailure == 1, "a command must allow gestures before it starts")
+precondition(cut.gestureAllowances == 2, "a command must allow gestures again after an exception")
 // On a phone, a prompt latched during the call ends it as the prompt, never as a failed or retried read.
 RunnerEnv.physical = true
 for failure in ["exception", "swift", "response"] {
