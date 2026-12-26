@@ -151,8 +151,8 @@ import { createJev } from './jev.js';
 import { isRecord, withheldJudge } from './questions.js';
 import {
   createTimingObserver,
-  INPUT_FREE_DIAGNOSTIC_STAGES,
   formatTimingEvent,
+  keptWithoutInputs,
   observeDispatchPhases,
   observeTiming,
   type TimingContext,
@@ -964,10 +964,7 @@ export async function openSession(
       ['type-call', 'type-readback', 'relayout-retap', 'settle', 'keyboard'].includes(event.stage)
     )
       event = { ...event, line: currentLine };
-    if (
-      currentInputs()?.hasInputs ||
-      INPUT_FREE_DIAGNOSTIC_STAGES.some((stage) => stage === event.stage)
-    )
+    if (currentInputs()?.hasInputs || keptWithoutInputs(event.stage, mock !== undefined))
       diagnostic({ kind: 'metric', ...event });
     else process.stderr.write(redactApiKey(formatTimingEvent(event)));
   });

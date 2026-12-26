@@ -551,6 +551,45 @@ fn a_saved_broken_plan_passes_mocked_after_the_app_proves_the_scenario() {
     );
 }
 
+// A mocked run withholds its core log, so the diagnostics file alone can say why a passed iOS Wait is marked
+// unchecked: here React refuses to give this app's layout.
+#[test]
+fn a_mocked_ios_run_keeps_which_reading_left_its_wait_unchecked() {
+    const LABEL: &str = "Save order 12";
+    let script = json!({ "first": "match", "screens": [{ "save": LABEL }] });
+    let plan = format!("1. Wait for \"{LABEL}\"");
+    let seen = mocked(Platform::Ios, &plan, &Walk::Played(script));
+    assert_eq!(seen.ended(), "pass, confirmed, plan 1 pass");
+    let steps = seen.ledger["steps"].as_array().unwrap();
+    let wait = steps.iter().find(|row| row["line"] == 1).unwrap();
+    assert_eq!(wait["coverUnproven"], "unchecked");
+
+    let mut readings = seen.diagnostics.clone();
+    readings.retain(|row| row["kind"] == "metric");
+    for reading in &mut readings {
+        for measured in ["at", "ms", "observation"] {
+            let value = reading.as_object_mut().unwrap().remove(measured);
+            assert!(value.is_some_and(|value| value.is_u64()), "{measured}");
+        }
+    }
+    assert_eq!(
+        readings,
+        [
+            json!({ "kind": "metric", "stage": "cover-layout", "edge": "point",
+            "outcome": "failed", "line": 1 })
+        ]
+    );
+    // Both are in the run's other files, so the diagnostics file had them to leak.
+    for private in [NAME, LABEL] {
+        let holding = seen.surfaces(private);
+        assert!(holding.contains("ledger.json"), "{private}: {holding}");
+        assert!(
+            !holding.contains("core-diagnostics"),
+            "{private}: {holding}"
+        );
+    }
+}
+
 #[test]
 fn a_mocked_check_ends_as_its_walk_ended() {
     let popup = json!([{ "offer": "Not now" }, { "home": "Home" }, { "home": "Open" }]);

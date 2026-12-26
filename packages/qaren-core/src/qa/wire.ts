@@ -1,7 +1,7 @@
 import { cleanAdmissionFacts, type AdmissionFacts } from './admission-facts.js';
 import { RunInputs, withInputs, currentInputs, type InheritedInput } from './inputs.js';
 import { cleanDiagnostic } from './diagnostics.js';
-import { INPUT_FREE_DIAGNOSTIC_STAGES } from './timing.js';
+import { keptWithoutInputs } from './timing.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isScreenContent, type ScreenContent } from './screen-content.js';
 import { assertLoginPolicy, inputInventory } from './input-preflight.js';
@@ -22,6 +22,7 @@ import { planRequestFixtures, type PreparedPlan } from './plan.js';
 import { parseRequestFixtures } from './request-faults.js';
 import { type JevCall, isRecord } from './questions.js';
 import type { LoginMarker } from './recover.js';
+import { isMockWalk } from '../domain/mock-world.js';
 import { isValidActionId } from '../domain/path-safety.js';
 import { isAndroidDevClientLaunchUrl } from '../handlers/app-lifecycle.js';
 import { parseIosPhysicalTarget, type IosPhysicalTarget } from '../domain/ios-physical-target.js';
@@ -574,10 +575,7 @@ export function createWriter(write: (line: string) => void, runId: string): Wire
             'press-retry',
             'mock-phase',
           ].includes(String(clean.kind)) &&
-          !(
-            clean.kind === 'metric' &&
-            INPUT_FREE_DIAGNOSTIC_STAGES.some((stage) => stage === clean.stage)
-          )
+          !(clean.kind === 'metric' && keptWithoutInputs(clean.stage, isMockWalk()))
         )
           return;
         if (clean.kind === 'block-outcome' || clean.kind === 'login-outcome') {

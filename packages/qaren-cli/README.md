@@ -2274,6 +2274,10 @@ follows the usual screenshot, video and [runtime input](#runtime-inputs) rules.
 The marker is the app's own statement: it does not prove that the mocks are
 right, or that no request left the app before they started.
 
+The text of `logs/core.log` is withheld. `logs/core-diagnostics.jsonl` keeps facts
+that hold no app text, such as which reading failed when a passed iOS Wait is marked
+[`unchecked`](#absence-checks).
+
 ### Record a check
 
 `qaren check` records no video by default. Once a check reaches the walk, its
@@ -5024,6 +5028,16 @@ has these limits:
   a note; an element that leaves gives `unchecked`.
 - Each checked Wait delays the next step by about 0.1 s, or by about 0.6 s when every
   view is read. A later step can therefore miss a view that shows only briefly.
+
+To see why a Wait came out `unchecked`, read its `metric` rows by `line`. The reading
+of React's layout writes a `cover-layout` row and the reading of every view a
+`cover-reading` row, each with `outcome` `ok` or `failed` and its time in `ms`. A
+`failed` row names the reading that failed. Rows that all say `ok` mean the readings
+worked but could not place the element, as in the limits above; no row means the Wait's
+own reading had already listed every view. An ordinary check writes them to
+`logs/core.log`. A check that uses runtime inputs or runs in a
+[named mock scenario](#launch-in-a-named-mock-scenario) withholds that log and writes
+them to `logs/core-diagnostics.jsonl` instead.
 
 Quoted and phrase target resolution scrolls up when the target's centre lies at
 or above the top of its effective trusted clipping viewport, and down otherwise;
@@ -8717,7 +8731,8 @@ request](#test-a-pull-request).
 
 For runs using runtime inputs, see the [runtime-input diagnostics](#runtime-inputs)
 for the retained event file and field limits. The `core.log` details below apply
-to runs without runtime inputs.
+to runs without runtime inputs and outside a named mock scenario, which
+[withholds that log](#results-saved-plans-and-privacy).
 
 Every walker dispatch timing event records its `action`. A `COMPLETED` event
 means the handler returned, not that it succeeded: `ok` records the returned
