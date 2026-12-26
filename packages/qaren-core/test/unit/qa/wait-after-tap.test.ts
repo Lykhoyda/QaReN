@@ -233,6 +233,26 @@ test("G6: words in the app's own Android dialog, closed before the Wait looks, d
   failedAt(await walkAfterTap({ after: during(0, 1_700, () => dialog), android: true }), 2);
 });
 
+// Only the iOS runner counts open alerts.
+test('G6: words in Android readings, which carry no count of open alerts, pass the Wait', async () => {
+  const uncounted = (screen: Screen): Screen => {
+    delete screen.noAlertOpen;
+    return screen;
+  };
+  passedEarly(
+    await walkAfterTap({
+      before: () => uncounted(phone([save])),
+      after: during(
+        0,
+        1_700,
+        () => uncounted(screens.open()),
+        () => uncounted(screens.gone()),
+      ),
+      android: true,
+    }),
+  );
+});
+
 test('G6: words an Android dialog may have covered before the Tap are not new', async () => {
   const dialog = await androidDialog('Heads up');
   failedAt(

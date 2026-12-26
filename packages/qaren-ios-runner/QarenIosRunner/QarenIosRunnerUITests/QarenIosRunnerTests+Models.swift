@@ -263,6 +263,8 @@ struct DataPayload: Codable {
   var appAlertTwins: Int? = nil
   var appAlertsBeforeDispatch: Int? = nil
   var appAlertsAfterDispatch: Int? = nil
+  // Absent when the read cannot tell, never 0.
+  var openAlerts: Int? = nil
   var systemModal: SystemModalDiagnostic? = nil
   var labelProvenance: [CandidateLabelProvenance]? = nil
   var labelProvenanceDiagnostics: CandidateLabelProvenanceDiagnostics? = nil

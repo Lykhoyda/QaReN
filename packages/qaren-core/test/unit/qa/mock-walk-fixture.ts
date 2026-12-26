@@ -257,6 +257,7 @@ function platformRead(appId: string, appliedBudgetMs?: number, flash?: Script['f
     focusedWindowId: 1,
     truncated: false,
     normalizationDroppedNodes: 0,
+    openAlerts: 0,
     snapshotGeneration: generation,
     snapshotVerdict: { state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: [] },
     ...(appliedBudgetMs === undefined ? {} : { presenceCapture }),

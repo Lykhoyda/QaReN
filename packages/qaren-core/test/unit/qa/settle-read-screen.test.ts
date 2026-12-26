@@ -30,6 +30,7 @@ import {
   REQUIRED_IOS_FEATURES,
 } from '../../../dist/runners/protocol.js';
 import { failResult } from '../../../dist/utils.js';
+import { walkAfterTap, WORDS } from './early-wait-fixtures.ts';
 
 const APP = 'dev.lykhoyda.rndevagent.fixture';
 type Node = Record<string, unknown> & { label?: string };
@@ -181,4 +182,53 @@ test('AD1: a settle read with another app over this one is no screen', async () 
 test('AD1: a failed settle read is no screen', async () => {
   const read = failResult('snapshot unavailable');
   assert.equal(await settleReadScreen(read, { appId: APP, releaseApp: false }), undefined);
+});
+
+// The README: an early reading with an alert in front is not used. An ordinary iOS reply leaves out an alert or
+// sheet without a title, label or identifier and still lists its words; `openAlerts` is what the runner counted.
+const saying = (words: string, extra: Record<string, unknown> = {}) => {
+  const reply = golden('ios');
+  return {
+    ...reply,
+    ...extra,
+    nodes: reply.nodes.map((n) => (n.label === 'count: 0' ? { ...n, label: words } : n)),
+  };
+};
+const waitAfter = async (tap: { nodes: Node[] }, before = saying('old', { openAlerts: 0 })) => {
+  const [old, seen] = [(await heard('ios', before))!, (await heard('ios', tap))!];
+  const gone = (await heard('ios', golden('ios')))!;
+  const walk = await walkAfterTap({
+    before: () => old,
+    after: (age) => (age < 1_700 ? seen : gone),
+    plan: `1. Tap "fixture_button"\n2. Wait for "${WORDS}" to appear`,
+  });
+  assert.equal(walk.sends(), 1);
+  return walk.ledger.verdict;
+};
+
+test('G6: words read while the iOS runner counted no open alert pass the Wait', async () => {
+  assert.equal(await waitAfter(saying(WORDS, { openAlerts: 0 })), 'PASS');
+});
+
+test('G6: words read while the iOS runner counted an alert or sheet it does not list, on it or on the page behind, do not pass the Wait', async () => {
+  assert.equal(await waitAfter(saying(WORDS, { openAlerts: 1 })), 'FAIL');
+});
+
+test('G6: words in an iOS reply without the count do not pass the Wait', async () => {
+  assert.equal(await waitAfter(saying(WORDS)), 'FAIL');
+});
+
+test('G6: words read beside a system prompt the iOS runner did not recognise do not pass the Wait', async () => {
+  const systemModal = {
+    appState: 'runningForeground',
+    alertCount: 1,
+    sheetCount: 0,
+    modals: [],
+  };
+  assert.equal(await waitAfter(saying(WORDS, { openAlerts: 0, systemModal })), 'FAIL');
+});
+
+test('G6: words an unlisted iOS alert may have covered before the Tap are not new', async () => {
+  const seen = saying(WORDS, { openAlerts: 0 });
+  assert.equal(await waitAfter(seen, saying('old', { openAlerts: 1 })), 'FAIL');
 });

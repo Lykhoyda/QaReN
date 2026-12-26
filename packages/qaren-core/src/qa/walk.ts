@@ -288,6 +288,7 @@ export function nativeObservation(result: ToolResult, appId?: string) {
     truncated: data.truncated,
     normalizationDroppedNodes: data.normalizationDroppedNodes,
     appAlertWindowIndex: data.appAlertWindowIndex,
+    openAlerts: data.openAlerts,
     focusedWindowId: data.focusedWindowId,
     ...(Object.hasOwn(data, 'toast') ? { toast: data.toast } : {}),
     snapshotVerdict: meta?.snapshotVerdict,

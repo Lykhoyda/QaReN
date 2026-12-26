@@ -2691,8 +2691,9 @@ async function walkBlockScoped(
     if (next?.kind !== 'wait' || next.target.quoted === undefined) return undefined;
     const { quoted } = next.target;
     const old = [before];
-    // iOS lists the app's own alert on the screen; Android only marks its window.
-    const alertOpen = (s: Screen): boolean => appAlertInFront(s) || appAlertProven(s);
+    // Android marks an alert's window; an iOS reading has to say that no alert was open.
+    const alertOpen = (s: Screen): boolean =>
+      appAlertInFront(s) || appAlertProven(s) || (deps.platform !== 'android' && !s.noAlertOpen);
     let sentAt: number | undefined;
     return {
       sent: (): void => {

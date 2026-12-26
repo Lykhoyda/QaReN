@@ -120,6 +120,7 @@ export function phone(nodes: Node[], digest: DigestEntry[] = []): Screen {
   );
   screen.coverage = { native: 'complete', react: 'complete' };
   screen.appProcessIdentifier = 41;
+  screen.noAlertOpen = true;
   screen.keyboardVisible = nodes.includes(keyboard);
   if (screen.keyboardVisible) screen.keyboardFrame = keyboard.rect;
   return screen;

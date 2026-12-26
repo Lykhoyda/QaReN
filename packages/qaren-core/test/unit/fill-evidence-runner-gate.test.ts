@@ -38,6 +38,7 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
         'SNAPSHOT_FIDELITY_V1',
         'SYSTEM_ALERT_TAP_V1',
         'SYSTEM_ALERT_TITLE_V1',
+        'OPEN_ALERTS_V1',
       ],
     ],
     [

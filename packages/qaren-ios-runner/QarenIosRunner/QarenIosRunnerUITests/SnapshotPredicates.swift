@@ -41,6 +41,18 @@ func shouldIncludeSnapshotNode(
   return true
 }
 
+// The app's own alerts and action sheets in a tree already read. Counted apart from the listed nodes, because
+// an interactive-only listing drops one that has no title, label or identifier and still lists its message.
+func openAlertCount(in root: XCUIElementSnapshot) -> Int {
+  var count = 0
+  var pending = [root]
+  while let snapshot = pending.popLast() {
+    if snapshot.elementType == .alert || snapshot.elementType == .sheet { count += 1 }
+    pending.append(contentsOf: snapshot.children)
+  }
+  return count
+}
+
 struct SnapshotDedupeKey: Hashable {
   let type: XCUIElement.ElementType.RawValue
   let label: String

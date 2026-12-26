@@ -3793,9 +3793,10 @@ existing focus-point check when a focus tap is needed. An input's hit test
 applies only when the focus point lies inside its frame; a wrapper-centre focus
 point outside it leaves that check unavailable. An ordinary negative check refuses with
 `FOCUS_TARGET_OCCLUDED` and mutation `none`. Core requires
-`HIT_TESTED_DISPATCH_V1`, `TARGET_FRAME_GUARD_V1` and `SNAPSHOT_FIDELITY_V1`
-(toolbars named `Toolbar`, nested same-origin containers kept apart); a missing
-capability takes the runner rebuild path.
+`HIT_TESTED_DISPATCH_V1`, `TARGET_FRAME_GUARD_V1`, `SNAPSHOT_FIDELITY_V1`
+(toolbars named `Toolbar`, nested same-origin containers kept apart) and
+`OPEN_ALERTS_V1` (each full reading counts the app's open alerts and action sheets,
+also those it does not list); a missing capability takes the runner rebuild path.
 
 The Android runner's `DISPATCH_OCCLUSION_GUARD_V1` is narrower than the iOS
 accessibility hit test. Before an exact tap, or the focus tap of an exact fill,
@@ -6181,19 +6182,22 @@ are still listed under another view, the keyboard or an alert do not count as go
 and the Wait keeps looking. Words the platform stops listing because the app opened a
 `Modal` or a dialog over them, as Android does, count as no longer seen, although they
 may still be behind it. An early reading that shows the words also counts as the Tap's
-visible effect; one taken with an alert or another app in front is not used, and none is
-when the app's own alert was open before the Tap, since it may have covered the words. A
-later step cannot rely on those words still being there. A message shorter than the gap
+visible effect. One taken with a recognised alert or another app in front is not used, and
+none is when such an alert was open before the Tap, since it may have covered the words.
+On iOS that covers every alert and action sheet of the app, also one without a title. On
+Android an alert without any button is not recognised, and a `Modal` whose page still
+shows through is not an alert: words in one, or on the page behind it, count. A later
+step cannot rely on those words still being there. A message shorter than the gap
 between two readings (about 0.9 s on a busy iOS screen) can still be missed, and so can
 a message the platform does not list, such as an Android system toast. On iOS the early
-readings carry no field values. Words already on screen before the Tap never
-pass this way. Any step between the Tap and the Wait turns it off. The Wait's picture
-is taken after the words have gone and does not show them. QaReN cannot tell whether a
-plain view hid the words during the early reading: on an iOS development build the row
-is marked as an unchecked cover; on Android and in installed apps only the row's
-sentence tells, and the pull request comment hides that sentence. Words that come by
-themselves between QaReN's last reading before the Tap and the Tap count as the Tap's;
-that gap can reach 10 s.
+readings carry no field values. Words already on screen before the Tap never pass this
+way. Any step between the Tap and the Wait turns it off. The Wait's picture is taken
+after the words have gone and does not show them. QaReN cannot tell whether a plain view
+hid the words during the early reading: on an iOS development build the row is marked as
+an unchecked cover; on Android and in installed apps only the row's sentence tells, and
+the pull request comment hides that sentence. Words that come by themselves between
+QaReN's last reading before the Tap and the Tap count as the Tap's; that gap can reach
+10 s.
 
 Waits poll unresolved text as not yet present and end with `VISIBILITY_UNSURE`
 when the final evidence remains unsure. Initial captures, polling captures and

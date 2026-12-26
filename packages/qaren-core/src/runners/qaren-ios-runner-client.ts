@@ -3644,6 +3644,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       presenceCapture?: unknown;
       truncated?: boolean;
       systemModal?: unknown;
+      openAlerts?: unknown;
       snapshotGeneration?: number;
       keyboardVisible?: boolean;
       appProcessIdentifier?: number;
@@ -3732,6 +3733,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
           ...(typeof data.appProcessIdentifier === 'number'
             ? { appProcessIdentifier: data.appProcessIdentifier }
             : {}),
+          ...(isNonNegativeSafeInteger(data.openAlerts) ? { openAlerts: data.openAlerts } : {}),
         },
         {
           meta: {
