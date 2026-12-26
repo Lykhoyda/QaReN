@@ -4,6 +4,7 @@
 //
 
 #if os(iOS)
+import Combine
 import CoreLocation
 import SwiftUI
 import UIKit
