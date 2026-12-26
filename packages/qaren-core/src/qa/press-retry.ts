@@ -3,7 +3,12 @@ import {
   type PressDisposition,
   type PressRetryReason,
 } from '../domain/qa-dispatch.js';
-import { absenceEvidence, literalEvidence, type LiteralVerdict } from './evidence.js';
+import {
+  absenceEvidence,
+  literalEvidence,
+  onlyKeyboardClosed,
+  type LiteralVerdict,
+} from './evidence.js';
 import { exactIdentities, sameIdentity } from './identity.js';
 import type { Item, Step, Target } from './plan.js';
 import { elementSelector, prepareTarget, ResolutionError, targetEvidence } from './resolve.js';
@@ -23,20 +28,32 @@ const DETAILS: Record<PressRetryReason, string> = {
   'press-retry-target-changed':
     'The original target changed without proving the planned transition.',
   'press-retry-no-effect': 'No effect was observed within the window.',
+  'press-retry-keyboard-closed':
+    'Only the keyboard closed: the scroll view around this control takes the first touch while the keyboard is open. Before this line, add a Tap on plain text, such as a heading.',
   'press-retry-evidence-unavailable': 'The observation window did not provide enough evidence.',
 };
 
-export function pressRetryDetail(reason: PressRetryReason, disposition: PressDisposition): string {
+// QaReN closed the keyboard itself, so a line that only wanted that has nothing left to do.
+export const KEYBOARD_CLOSED_FIRST =
+  'QaReN closed the keyboard before this Tap; if the line only closes the keyboard, delete it.';
+
+export function pressRetryDetail(
+  reason: PressRetryReason,
+  disposition: PressDisposition,
+  closedFirst = false,
+): string {
   const sent =
     disposition === 'none'
       ? 'The original action was never sent.'
       : 'The original action may have taken effect.';
-  return `ACTION_OUTCOME_UNCERTAIN: ${DETAILS[reason]} ${sent}`;
+  return `ACTION_OUTCOME_UNCERTAIN: ${DETAILS[reason]} ${sent}${closedFirst ? ` ${KEYBOARD_CLOSED_FIRST}` : ''}`;
 }
 
 const PRESS_DETAILS = PRESS_RETRY_REASONS.flatMap((reason) => [
   pressRetryDetail(reason, 'none'),
   pressRetryDetail(reason, 'possible'),
+  pressRetryDetail(reason, 'none', true),
+  pressRetryDetail(reason, 'possible', true),
 ]);
 
 const FIXED_PRESS_DETAILS = new Set([
@@ -226,6 +243,8 @@ export class PressRetryEvidence {
     private readonly next: Item | undefined,
     private readonly original: Element | undefined,
     disposition: PressDisposition,
+    // The first readback showed nothing but the keyboard gone, and a scroll view takes the first touch here.
+    private keyboardOnly = false,
   ) {
     const beforeApp = appFront(before);
     const firstApp = first !== undefined && appFront(first);
@@ -253,6 +272,7 @@ export class PressRetryEvidence {
   admit(current: Screen): void {
     let vote: string | undefined;
     this.lastReadStill = false;
+    if (this.keyboardOnly) this.keyboardOnly = onlyKeyboardClosed(this.before, current);
     if (appFront(current)) {
       const change = targetChange(this.original, current);
       const signature = screenSignature(current);
@@ -276,6 +296,7 @@ export class PressRetryEvidence {
 
   failure(): PressRetryReason {
     if (this.unexpectedFront) return 'press-retry-screen-changed';
+    if (this.keyboardOnly) return 'press-retry-keyboard-closed';
     if (this.targetChanged) return 'press-retry-target-changed';
     if (this.appSignatureChanged) return 'press-retry-screen-changed';
     return this.lastReadStill && !this.expectedDialog

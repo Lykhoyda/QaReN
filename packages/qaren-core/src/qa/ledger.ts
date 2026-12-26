@@ -87,6 +87,8 @@ export interface LedgerRow {
   method?: FillMethod;
   // The dismissal tier that hid a visible keyboard before this press.
   keyboardCleared?: 'native-control' | 'js';
+  // QaReN closed the keyboard first because the scroll view around the control would have taken the first touch.
+  firstTouchTaken?: true;
   // Why this step was sent again: a swallowed press, or a dismissed development error overlay.
   retryCause?: 'KEYBOARD_SWALLOWED_TAP' | 'DEV_REDBOX';
   // The overlay variant and dismissal attempt number, including failed attempts, never its text.

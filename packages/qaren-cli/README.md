@@ -1345,7 +1345,8 @@ The plan line `Hide the keyboard` is matched exactly; no other wording and no
 plan that holds the line refuses at preflight, before Check selects, boots,
 builds or installs anything on a device, with `CORE_REFUSED` carrying
 `KEYBOARD_PLATFORM_UNSUPPORTED`. No earlier step of the plan runs, and the
-receipt advises a tap on an app control that closes the keyboard. A plan that
+receipt advises a tap on plain text, such as a heading, or on a control that
+closes the keyboard. A plan that
 also holds `Keyboard Enter` or `Keyboard Done` keeps their refusal and advice.
 If the line is reached on iOS any other way, it refuses with the same code
 before anything is read or sent.
@@ -2874,7 +2875,7 @@ Tap passes without another send. In a saved login block replayed by
 the block's last Tap.
 
 If the window ends without that proof, the failure stays on the original Tap
-line with one of the four `press-retry-*` reasons below. In a saved login
+line with one of the five `press-retry-*` reasons below. In a saved login
 block, the retried step reports that detail after
 `the login block did not pass:`. The receipt records whether the first action
 could have taken effect or the runner confirmed it never sent the action. Review the evidence before deciding whether the action
@@ -2938,7 +2939,30 @@ An unsettled-target refusal lists each capture's frame or `absent`, `ambiguous:N
 or `no-frame`, and the keyboard state after dismissal (`hidden`, `visible` or `unknown`).
 `RN_KEYBOARD_GUARD=0` turns this pre-tap clearance off.
 
-When that clearance did not run or did not hold, keyboard closure and an unchanged
+The same clearance runs before an iOS Tap whose first touch a scroll view would take.
+React Native's `ScrollView` uses a touch only to close an open keyboard when its
+`keyboardShouldPersistTaps` is absent, `false` or `never`, and the control inside it gets
+nothing. QaReN reads that setting from React, closes the keyboard and then presses once; it
+never sends a second press. This covers a control with a JavaScript press handler. A text
+field, a key of the keyboard and a control whose scroll view keeps taps (`handled` or
+`always`) are pressed with the keyboard open, as before. When the settled capture shows the
+keyboard hidden, the step's line in `report.md` and the live progress line say
+`the first touch would only have closed the keyboard, so QaReN closed it first`, the
+ledger row carries `firstTouchTaken`, and the receipt's `ledger.first_touch_taken` lists
+each such passing line. A person has to tap twice there. The note also appears on a row
+choice cleared by the rule above when a scroll view would take its first touch.
+
+A line that taps a control in such a scroll view only to close the keyboard now fails,
+because the keyboard is already closed and the press changes nothing. The failure says to
+delete the line. A Tap on plain text, such as a heading, still closes the keyboard and passes.
+
+When QaReN cannot read the setting, it sends nothing extra. That is so for an
+`--installed-app` run, an incomplete React read, a gesture-handler control and a control
+without a press handler of its own. A different React Native version whose scroll view does
+not pass its touch responder to its native view reads as keeping taps. QaReN has checked
+the rule against React Native 0.85.3.
+
+When the row-choice clearance did not run or did not hold, keyboard closure and an unchanged
 capture cannot prove the target did not mutate, even when a peer in the same scroll
 container reports selection. QaReN preserves `PRESS_NOT_REGISTERED` without a second tap
 when the target's selection cannot be verified.
@@ -2962,10 +2986,15 @@ ladder's cleanup-and-fresh-prepare rung.
 Controls outside this heuristic keep the existing press contract;
 unselected controls outside it remain a verification gap.
 
-Outside that candidate, an unproven press passes when the screen changes. That comparison includes each
-control's selected state (the iOS selected trait or Android accessibility
-selection), so a selected state appearing or disappearing proves a press. With
-an unchanged comparison, a successful tap on a control that was already selected
+Outside that candidate, an unproven press passes when the screen changes. On iOS the
+keyboard closing is no such change where a scroll view takes the first touch: if nothing
+else changed, the Tap fails with `press-retry-keyboard-closed` after the observation
+window, without another press. This happens when the clearance above is off or the keyboard
+did not close. If something else changed too, or QaReN cannot tell what takes the first touch
+and only the keyboard closed, the Tap passes with `UNVERIFIED_PRESS`. The screen
+comparison includes each control's selected state (the iOS selected trait or Android
+accessibility selection), so a selected state appearing or disappearing proves a press,
+except in the two `UNVERIFIED_PRESS` cases above. With an unchanged comparison, a successful tap on a control that was already selected
 and is still selected under the same element reference afterwards passes with
 the evidence `already selected, no change`; the tap is still sent, and a refused or errored
 tap gets no such pass.
@@ -3133,7 +3162,9 @@ root, windows and the containers holding an alert or the keyboard are left out
 of both captures, as are Android's own text cursor and selection handles, and
 content that only appears, such as the keyboard and its suggestion rows
 returning to a focused field, never counts; React-only elements are not
-compared. The receipt's `ledger.unverified_presses` lists each such
+compared. An iOS Tap sent with the keyboard open passes with the same reason when a
+scroll view [may have taken its touch](#occluded-taps-and-focus) to close the keyboard.
+The receipt's `ledger.unverified_presses` lists each such
 passing press with its line and reason, and is omitted when empty. The row's
 `unverifiedPress` flag preserves this status even when privacy redacts the
 reason. A later plan check still decides whether the intended screen followed.
@@ -3268,6 +3299,7 @@ one of the fixed reasons below.
 | `press-retry-screen-changed` | the surface changed without forward proof | The screen changed without proving the planned transition |
 | `press-retry-target-changed` | the original target changed without forward proof | The original target changed without proving the planned transition |
 | `press-retry-no-effect` | the window ended with admitted stillness evidence | No effect was observed within the window |
+| `press-retry-keyboard-closed` | iOS only: nothing but the keyboard changed, and a scroll view takes the first touch at the control | Only the keyboard closed, because the scroll view around the control takes the first touch while it is open |
 | `press-retry-evidence-unavailable` | the window ended without enough usable evidence | The observation window did not provide enough evidence |
 | `unknown` | no classified reason; any other value is recorded as `unknown` | QaReN recorded no classified reason for the uncertain outcome |
 

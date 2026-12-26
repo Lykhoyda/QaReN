@@ -47,7 +47,8 @@ export function buildRuntimeFragment(): string {
     format: 'iife',
     platform: 'neutral',
     target: 'es2015',
-    minify: false,
+    // The fragment travels to the app with every injection, so its indentation counts against the size limit.
+    minifyWhitespace: true,
     legalComments: 'none',
     write: false,
     logLevel: 'silent',

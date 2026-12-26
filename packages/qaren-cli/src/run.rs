@@ -8051,6 +8051,7 @@ mod uncertain_ladder_tests {
             "press-retry-screen-changed",
             "press-retry-target-changed",
             "press-retry-no-effect",
+            "press-retry-keyboard-closed",
             "press-retry-evidence-unavailable",
         ] {
             let detail = "ACTION_OUTCOME_UNCERTAIN: No effect was observed within the window. The original action may have taken effect.";

@@ -1,5 +1,7 @@
 import {
   ancestorsOf,
+  appAlertInFront,
+  behindAlertRows,
   behindPresentedModal,
   contributesLiteralText,
   elementFrame,
@@ -162,6 +164,31 @@ function withoutKeyboard(screen: Screen, frame: Frame) {
   );
   const bare: Screen = { ...screen, elements, keyboardVisible: false };
   return { drawn: (dock && elementFrame(dock)) ?? frame, window, bare };
+}
+
+// iOS counts a list's pages by its visible height, so the keyboard leaving can change this label by itself.
+const SCROLL_BAR = /"(?:Vertical|Horizontal) scroll bar, \d+ pages?"/;
+
+// Whether the app's own rows read the same with the keyboard gone. Hittability and position are left out, because the
+// keyboard leaving changes them by itself. An alert that opened or closed is a change of its own.
+export function onlyKeyboardClosed(before: Screen, after: Screen): boolean {
+  if (before.keyboardVisible !== true || after.keyboardVisible !== false) return false;
+  if (before.front !== 'app' || after.front !== 'app') return false;
+  if (appAlertInFront(before) !== appAlertInFront(after)) return false;
+  const was = behindAlertRows(before, true);
+  const now = behindAlertRows(after, true);
+  const bare = before.keyboardFrame
+    ? new Set(behindAlertRows(withoutKeyboard(before, before.keyboardFrame).bare, true).rows)
+    : undefined;
+  // The keyboard's rows are dropped from both sides, since iOS can keep its emptied layer for a moment.
+  const skip = new Set([
+    ...was.overlay,
+    ...now.overlay,
+    ...(bare ? was.rows.filter((r) => !bare.has(r)) : []),
+  ]);
+  const own = (rows: string[]) =>
+    JSON.stringify(rows.filter((r) => !skip.has(r) && !SCROLL_BAR.test(r)).sort());
+  return own(was.rows) === own(now.rows);
 }
 
 const holds = (outer: Frame | undefined, inner: Frame): boolean =>

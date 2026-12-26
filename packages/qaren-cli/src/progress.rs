@@ -115,8 +115,10 @@ impl Progress {
             .unwrap_or_default();
         // Streamed rows are value-free; plan text stays out of live progress.
         self.commit(&format!(
-            "  {glyph} {:>3}  ({}{retry}){warning}",
-            row.line, row.resolved_by
+            "  {glyph} {:>3}  ({}{retry}){}{warning}",
+            row.line,
+            row.resolved_by,
+            row.first_touch_note()
         ));
         self.redraw(now);
     }
@@ -314,7 +316,24 @@ mod tests {
             inconclusive_presses: None,
             press_outcome_unknown: None,
             taps: None,
+            first_touch_taken: false,
         }
+    }
+
+    // A Tap that QaReN closed the keyboard for says so while the run is live.
+    #[test]
+    fn a_first_touch_note_is_visible_in_live_progress() {
+        let mut noted = row(4, "pass", "");
+        noted.first_touch_taken = true;
+        let output = plain(|p, now| {
+            p.row(&noted, now);
+            p.row(&row(5, "pass", ""), now);
+        });
+        assert!(
+            output.contains("  ✓   4  (exact); the first touch would only have closed the keyboard, so QaReN closed it first\n"),
+            "{output}"
+        );
+        assert!(output.contains("  ✓   5  (exact)\n"), "{output}");
     }
 
     #[test]

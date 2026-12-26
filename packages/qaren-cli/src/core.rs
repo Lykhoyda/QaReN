@@ -1087,6 +1087,9 @@ pub struct Row {
         deserialize_with = "double_tap_count"
     )]
     pub taps: Option<u8>,
+    // QaReN closed the keyboard before this Tap, because the scroll view would have used the first touch to close it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_touch_taken: bool,
 }
 
 // Why an iOS tap was sent although its live check gave no answer; `unreported` when the runner named no listed word.
@@ -1711,6 +1714,15 @@ impl EntryMismatch {
 }
 
 impl Row {
+    // Fixed words, so the report line and live progress say the same and masking has nothing to hide.
+    pub fn first_touch_note(&self) -> &'static str {
+        if self.first_touch_taken {
+            "; the first touch would only have closed the keyboard, so QaReN closed it first"
+        } else {
+            ""
+        }
+    }
+
     // The value-free count line for an unverified fill, rendered from numbers the masking never saw.
     pub fn fill_detail(&self) -> Option<String> {
         self.kept

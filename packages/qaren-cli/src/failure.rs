@@ -585,6 +585,7 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
         "press-retry-screen-changed" => "The screen changed without proving the planned transition",
         "press-retry-target-changed" => "The original target changed without proving the planned transition",
         "press-retry-no-effect" => "No effect was observed within the window",
+        "press-retry-keyboard-closed" => "Only the keyboard closed, because the scroll view around the control takes the first touch while it is open",
         "press-retry-evidence-unavailable" => "The observation window did not provide enough evidence",
         "unknown" => "QaReN recorded no classified reason for the uncertain outcome",
         _ => return None,
@@ -1154,7 +1155,7 @@ impl Failure {
     pub fn keyboard_hide_refusal_next_action(code: &str, message: &str) -> &'static str {
         match code {
             "KEYBOARD_PLATFORM_UNSUPPORTED" =>
-                "Hide the keyboard runs on Android only. On iOS, tap a control in the app that closes the keyboard.",
+                "Hide the keyboard runs on Android only. On iOS, tap plain text on the screen, such as a heading, or a control that closes the keyboard.",
             "ACTION_CONTEXT_CHANGED" =>
                 "Nothing was sent. Bring the app under test to the front on the same device, then re-run.",
             _ => Self::core_refusal_next_action_for(code, message),

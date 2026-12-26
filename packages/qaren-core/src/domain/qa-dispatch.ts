@@ -133,6 +133,7 @@ export const PRESS_RETRY_REASONS = [
   'press-retry-screen-changed',
   'press-retry-target-changed',
   'press-retry-no-effect',
+  'press-retry-keyboard-closed',
   'press-retry-evidence-unavailable',
 ] as const;
 export type PressRetryReason = (typeof PRESS_RETRY_REASONS)[number];

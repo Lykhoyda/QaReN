@@ -11,185 +11,7 @@ export const INJECTED_HELPERS = `
 
   // Typed modules from src/runtime, compiled here by scripts/build-injected-helpers.ts.
   var __rt;
-  (() => {
-    // packages/qaren-core/src/runtime/fiber-access/read.ts
-    function descriptorValue(object, descriptor) {
-      if (Object.prototype.hasOwnProperty.call(descriptor, "value")) return descriptor.value;
-      const get = descriptor.get;
-      const set = descriptor.set;
-      const getName = typeof get === "function" && Object.getOwnPropertyDescriptor(get, "name");
-      const setName = typeof set === "function" && Object.getOwnPropertyDescriptor(set, "name");
-      if (!Object.isFrozen(object) || !getName || getName.value !== "bound identity" || !setName || setName.value !== "bound throwOnImmutableMutation")
-        throw new Error("Capture refused");
-      return Reflect.apply(get, object, []);
-    }
-    function qaData(object, key, devFrozen) {
-      if (object == null) return void 0;
-      if (typeof object !== "object" && typeof object !== "function")
-        throw new Error("Capture refused");
-      const descriptor = Object.getOwnPropertyDescriptor(object, key);
-      if (!descriptor && !(key in object)) return void 0;
-      if (!descriptor || devFrozen !== true && !Object.prototype.hasOwnProperty.call(descriptor, "value"))
-        throw new Error("Capture refused");
-      return descriptorValue(object, descriptor);
-    }
-    var QA_POINTER_EVENTS = ["auto", "none", "box-none", "box-only"];
-    function qaStyleFact(style, key, depth) {
-      if (style == null || style === false) return void 0;
-      if (depth > 32) throw new Error("Capture refused");
-      if (Array.isArray(style)) {
-        const length = qaData(style, "length", true);
-        for (let i = length - 1; i >= 0; i--) {
-          const value = qaStyleFact(qaData(style, String(i), true), key, depth + 1);
-          if (value !== void 0) return value;
-        }
-        return void 0;
-      }
-      if (typeof style !== "object") throw new Error("Capture refused");
-      return qaData(style, key, true);
-    }
-    function qaHostType(fiber) {
-      const state = qaData(fiber, "stateNode");
-      const canonical = qaData(state, "canonical");
-      const config = qaData(canonical || state, "viewConfig");
-      const name = qaData(config, "uiViewClassName");
-      if (name != null && (typeof name !== "string" || name.length > 200))
-        throw new Error("Capture refused");
-      const type = qaData(fiber, "type");
-      return name || (typeof type === "string" ? type : null);
-    }
-    function imageSourcePlaceholderFacts(fiber, props) {
-      if (qaHostType(fiber) !== "ViewManagerAdapter_ExpoImage") return null;
-      const state = qaData(fiber, "stateNode");
-      const canonical = qaData(state, "canonical");
-      const config = qaData(canonical || state, "viewConfig");
-      if (qaData(config, "uiViewClassName") !== "ViewManagerAdapter_ExpoImage") return null;
-      const attributes = qaData(config, "validAttributes");
-      const source = qaData(attributes, "source");
-      const placeholder = qaData(attributes, "placeholder");
-      const sourceProcess = source === true ? true : qaData(source, "process");
-      const placeholderProcess = placeholder === true ? true : qaData(placeholder, "process");
-      if (sourceProcess !== true && typeof sourceProcess !== "function") return null;
-      if (placeholderProcess !== true && typeof placeholderProcess !== "function") return null;
-      const roles = ["role", "accessibilityRole"];
-      for (let ri = 0; ri < roles.length; ri++) {
-        const role = qaData(props, roles[ri]);
-        if (role != null && (typeof role !== "string" || ["textinput", "textbox", "search", "searchbox"].indexOf(role.toLowerCase()) !== -1))
-          return null;
-      }
-      const inputProps = [
-        "onChangeText",
-        "onChange",
-        "onEndEditing",
-        "onKeyPress",
-        "onSubmitEditing",
-        "editable",
-        "readOnly",
-        "aria-readonly"
-      ];
-      for (let pi = 0; pi < inputProps.length; pi++)
-        if (qaData(props, inputProps[pi]) != null) return null;
-      return [config, attributes, source, placeholder, sourceProcess, placeholderProcess];
-    }
-
-    // packages/qaren-core/src/runtime/fiber-access/draw-facts.ts
-    var VIEW_EVENT = /^on(?:(?:Click|(?:Move|Start)ShouldSetResponder|Pointer(?:Down|Enter|Leave|Move|Out|Over|Up))(?:Capture)?|Responder(?:End|Grant|Move|Reject|Release|Start|Terminate|TerminationRequest)|ShouldBlockNativeResponder|Touch(?:Cancel|End|Move|Start))$/;
-    var CLEAR_COLOR = /^(?:transparent|#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)|(?:rgb|hsl)a?\\((?:[^,]+,){3}\\s*0(?:\\.0+)?%?\\s*\\)|.*\\/\\s*0(?:\\.0+)?%?\\s*\\))$/i;
-    var hasFunctionOrEntry = (value) => typeof value === "string" ? value.indexOf("(") !== -1 : Array.isArray(value) && qaData(value, "length", true) > 0;
-    function beforeFabric(fiber) {
-      const state = qaData(fiber, "stateNode");
-      return state != null && !qaData(state, "canonical") && qaData(state, "viewConfig") != null;
-    }
-    function listedProps(fiber) {
-      const canonical = qaData(qaData(fiber, "stateNode"), "canonical");
-      const attributes = qaData(qaData(canonical, "viewConfig"), "validAttributes");
-      return (key) => qaData(attributes, key) != null;
-    }
-    function parentKeepsChildren(fiber) {
-      let parent = qaData(fiber, "return");
-      while (parent != null && qaData(parent, "tag") !== 5) parent = qaData(parent, "return");
-      return parent != null && qaData(qaData(parent, "memoizedProps", true), "collapsableChildren", true) === false;
-    }
-    function qaDrawFacts(fiber) {
-      const props = qaData(fiber, "memoizedProps", true);
-      const styles = qaData(props, "style", true);
-      const listed = listedProps(fiber);
-      const prop = (key) => listed(key) ? qaData(props, key, true) : void 0;
-      const style = (key) => qaStyleFact(styles, key, 0);
-      const zIndex = style("zIndex");
-      if (zIndex != null && !Number.isFinite(zIndex)) return null;
-      const raised = zIndex == null ? null : zIndex;
-      if (beforeFabric(fiber)) return { zIndex: raised, positionStatic: false, ownLayer: true };
-      const positionStatic = style("position") === "static";
-      if (style("display") === "contents") return { zIndex: null, positionStatic, ownLayer: false };
-      const numberStyle = (key, usual) => {
-        const value = style(key);
-        return typeof value === "number" ? value : usual;
-      };
-      const opacity = numberStyle("opacity", 1);
-      const overflow = style("overflow");
-      const shadow = style("shadowColor");
-      const other = (value, usual) => value != null && value !== usual;
-      const nativeID = prop("nativeID");
-      const ownLayer = prop("collapsable") === false || prop("accessible") === true || typeof nativeID === "string" && nativeID !== "" || opacity < 1 || opacity > 1 || hasFunctionOrEntry(style("transform")) || style("display") === "none" || overflow === "hidden" || overflow === "scroll" || shadow != null && !(typeof shadow === "string" && CLEAR_COLOR.test(shadow.trim())) || prop("accessibilityElementsHidden") === true || prop("accessibilityViewIsModal") === true || other(prop("importantForAccessibility"), "auto") || prop("removeClippedSubviews") === true || other(style("cursor"), "auto") || hasFunctionOrEntry(style("filter")) || other(style("mixBlendMode"), "normal") || style("isolation") === "isolate" || hasFunctionOrEntry(prop("experimental_accessibilityOrder")) || !!numberStyle("elevation", 0) && listed("elevation") || Object.keys(props != null ? props : {}).some(
-        (key) => VIEW_EVENT.test(key) && prop(key) != null && prop(key) !== false
-      ) || parentKeepsChildren(fiber);
-      return { zIndex: raised && Math.trunc(raised), positionStatic, ownLayer };
-    }
-
-    // packages/qaren-core/src/qa/input-host-types.ts
-    var INPUT_HOST_TYPES = [
-      "TextInput",
-      "RCTTextInput",
-      "RCTSinglelineTextInputView",
-      "RCTMultilineTextInputView",
-      "AndroidTextInput"
-    ];
-
-    // packages/qaren-core/src/runtime/fiber-access/host-kind.ts
-    var HOST_KIND_NAMES = {
-      text: ["Text", "RCTText"],
-      textinput: INPUT_HOST_TYPES,
-      image: ["Image", "RCTImageView", "RCTImage"],
-      switch: ["Switch", "RCTSwitch"],
-      scrollview: ["ScrollView", "RCTScrollView"],
-      modal: ["Modal", "RCTModalHostView"]
-    };
-    var HOST_KIND_LOOKUP = (function() {
-      const map = {};
-      const kinds = Object.keys(HOST_KIND_NAMES);
-      for (let ki = 0; ki < kinds.length; ki++) {
-        const names = HOST_KIND_NAMES[kinds[ki]];
-        for (let ni = 0; ni < names.length; ni++) map[names[ni]] = kinds[ki];
-      }
-      return map;
-    })();
-    function isHostFiber(fiber) {
-      return !!fiber && (fiber.tag === 5 || typeof fiber.type === "string");
-    }
-    function hostKind(fiber) {
-      if (!fiber || !fiber.type) return null;
-      if (fiber.tag === 6) return null;
-      const name = typeof fiber.type === "string" ? fiber.type : fiber.type.displayName || fiber.type.name || null;
-      if (!name) return null;
-      const kind = HOST_KIND_LOOKUP[name];
-      return kind || null;
-    }
-
-    // packages/qaren-core/src/runtime/index.ts
-    __rt = {
-      qaData,
-      descriptorValue,
-      QA_POINTER_EVENTS,
-      qaStyleFact,
-      qaDrawFacts,
-      qaHostType,
-      imageSourcePlaceholderFacts,
-      HOST_KIND_LOOKUP,
-      isHostFiber,
-      hostKind
-    };
-  })();
+  (()=>{function descriptorValue(object,descriptor){if(Object.prototype.hasOwnProperty.call(descriptor,"value"))return descriptor.value;const get=descriptor.get;const set=descriptor.set;const getName=typeof get==="function"&&Object.getOwnPropertyDescriptor(get,"name");const setName=typeof set==="function"&&Object.getOwnPropertyDescriptor(set,"name");if(!Object.isFrozen(object)||!getName||getName.value!=="bound identity"||!setName||setName.value!=="bound throwOnImmutableMutation")throw new Error("Capture refused");return Reflect.apply(get,object,[])}function qaData(object,key,devFrozen){if(object==null)return void 0;if(typeof object!=="object"&&typeof object!=="function")throw new Error("Capture refused");const descriptor=Object.getOwnPropertyDescriptor(object,key);if(!descriptor&&!(key in object))return void 0;if(!descriptor||devFrozen!==true&&!Object.prototype.hasOwnProperty.call(descriptor,"value"))throw new Error("Capture refused");return descriptorValue(object,descriptor)}var QA_POINTER_EVENTS=["auto","none","box-none","box-only"];function qaStyleFact(style,key,depth){if(style==null||style===false)return void 0;if(depth>32)throw new Error("Capture refused");if(Array.isArray(style)){const length=qaData(style,"length",true);for(let i=length-1;i>=0;i--){const value=qaStyleFact(qaData(style,String(i),true),key,depth+1);if(value!==void 0)return value}return void 0}if(typeof style!=="object")throw new Error("Capture refused");return qaData(style,key,true)}function qaHostType(fiber){const state=qaData(fiber,"stateNode");const canonical=qaData(state,"canonical");const config=qaData(canonical||state,"viewConfig");const name=qaData(config,"uiViewClassName");if(name!=null&&(typeof name!=="string"||name.length>200))throw new Error("Capture refused");const type=qaData(fiber,"type");return name||(typeof type==="string"?type:null)}function imageSourcePlaceholderFacts(fiber,props){if(qaHostType(fiber)!=="ViewManagerAdapter_ExpoImage")return null;const state=qaData(fiber,"stateNode");const canonical=qaData(state,"canonical");const config=qaData(canonical||state,"viewConfig");if(qaData(config,"uiViewClassName")!=="ViewManagerAdapter_ExpoImage")return null;const attributes=qaData(config,"validAttributes");const source=qaData(attributes,"source");const placeholder=qaData(attributes,"placeholder");const sourceProcess=source===true?true:qaData(source,"process");const placeholderProcess=placeholder===true?true:qaData(placeholder,"process");if(sourceProcess!==true&&typeof sourceProcess!=="function")return null;if(placeholderProcess!==true&&typeof placeholderProcess!=="function")return null;const roles=["role","accessibilityRole"];for(let ri=0;ri<roles.length;ri++){const role=qaData(props,roles[ri]);if(role!=null&&(typeof role!=="string"||["textinput","textbox","search","searchbox"].indexOf(role.toLowerCase())!==-1))return null}const inputProps=["onChangeText","onChange","onEndEditing","onKeyPress","onSubmitEditing","editable","readOnly","aria-readonly"];for(let pi=0;pi<inputProps.length;pi++)if(qaData(props,inputProps[pi])!=null)return null;return[config,attributes,source,placeholder,sourceProcess,placeholderProcess]}var VIEW_EVENT=/^on(?:(?:Click|(?:Move|Start)ShouldSetResponder|Pointer(?:Down|Enter|Leave|Move|Out|Over|Up))(?:Capture)?|Responder(?:End|Grant|Move|Reject|Release|Start|Terminate|TerminationRequest)|ShouldBlockNativeResponder|Touch(?:Cancel|End|Move|Start))$/;var CLEAR_COLOR=/^(?:transparent|#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)|(?:rgb|hsl)a?\\((?:[^,]+,){3}\\s*0(?:\\.0+)?%?\\s*\\)|.*\\/\\s*0(?:\\.0+)?%?\\s*\\))$/i;var hasFunctionOrEntry=value=>typeof value==="string"?value.indexOf("(")!==-1:Array.isArray(value)&&qaData(value,"length",true)>0;function beforeFabric(fiber){const state=qaData(fiber,"stateNode");return state!=null&&!qaData(state,"canonical")&&qaData(state,"viewConfig")!=null}function listedProps(fiber){const canonical=qaData(qaData(fiber,"stateNode"),"canonical");const attributes=qaData(qaData(canonical,"viewConfig"),"validAttributes");return key=>qaData(attributes,key)!=null}function parentKeepsChildren(fiber){let parent=qaData(fiber,"return");while(parent!=null&&qaData(parent,"tag")!==5)parent=qaData(parent,"return");return parent!=null&&qaData(qaData(parent,"memoizedProps",true),"collapsableChildren",true)===false}function qaDrawFacts(fiber){const props=qaData(fiber,"memoizedProps",true);const styles=qaData(props,"style",true);const listed=listedProps(fiber);const prop=key=>listed(key)?qaData(props,key,true):void 0;const style=key=>qaStyleFact(styles,key,0);const zIndex=style("zIndex");if(zIndex!=null&&!Number.isFinite(zIndex))return null;const raised=zIndex==null?null:zIndex;if(beforeFabric(fiber))return{zIndex:raised,positionStatic:false,ownLayer:true};const positionStatic=style("position")==="static";if(style("display")==="contents")return{zIndex:null,positionStatic,ownLayer:false};const numberStyle=(key,usual)=>{const value=style(key);return typeof value==="number"?value:usual};const opacity=numberStyle("opacity",1);const overflow=style("overflow");const shadow=style("shadowColor");const other=(value,usual)=>value!=null&&value!==usual;const nativeID=prop("nativeID");const ownLayer=prop("collapsable")===false||prop("accessible")===true||typeof nativeID==="string"&&nativeID!==""||opacity<1||opacity>1||hasFunctionOrEntry(style("transform"))||style("display")==="none"||overflow==="hidden"||overflow==="scroll"||shadow!=null&&!(typeof shadow==="string"&&CLEAR_COLOR.test(shadow.trim()))||prop("accessibilityElementsHidden")===true||prop("accessibilityViewIsModal")===true||other(prop("importantForAccessibility"),"auto")||prop("removeClippedSubviews")===true||other(style("cursor"),"auto")||hasFunctionOrEntry(style("filter"))||other(style("mixBlendMode"),"normal")||style("isolation")==="isolate"||hasFunctionOrEntry(prop("experimental_accessibilityOrder"))||!!numberStyle("elevation",0)&&listed("elevation")||Object.keys(props!=null?props:{}).some(key=>VIEW_EVENT.test(key)&&prop(key)!=null&&prop(key)!==false)||parentKeepsChildren(fiber);return{zIndex:raised&&Math.trunc(raised),positionStatic,ownLayer}}var INPUT_HOST_TYPES=["TextInput","RCTTextInput","RCTSinglelineTextInputView","RCTMultilineTextInputView","AndroidTextInput"];var HOST_KIND_NAMES={text:["Text","RCTText"],textinput:INPUT_HOST_TYPES,image:["Image","RCTImageView","RCTImage"],switch:["Switch","RCTSwitch"],scrollview:["ScrollView","RCTScrollView"],modal:["Modal","RCTModalHostView"]};var HOST_KIND_LOOKUP=(function(){const map={};const kinds=Object.keys(HOST_KIND_NAMES);for(let ki=0;ki<kinds.length;ki++){const names=HOST_KIND_NAMES[kinds[ki]];for(let ni=0;ni<names.length;ni++)map[names[ni]]=kinds[ki]}return map})();function isHostFiber(fiber){return!!fiber&&(fiber.tag===5||typeof fiber.type==="string")}function hostKind(fiber){if(!fiber||!fiber.type)return null;if(fiber.tag===6)return null;const name=typeof fiber.type==="string"?fiber.type:fiber.type.displayName||fiber.type.name||null;if(!name)return null;const kind=HOST_KIND_LOOKUP[name];return kind||null}__rt={qaData,descriptorValue,QA_POINTER_EVENTS,qaStyleFact,qaDrawFacts,qaHostType,imageSourcePlaceholderFacts,HOST_KIND_LOOKUP,isHostFiber,hostKind};})();
   var qaData = __rt.qaData;
   var descriptorValue = __rt.descriptorValue;
   var QA_POINTER_EVENTS = __rt.QA_POINTER_EVENTS;
@@ -726,6 +548,25 @@ export const INJECTED_HELPERS = `
     var draw = null;
     try { draw = qaDrawFacts(fiber); } catch (_) {}
     return { pointerEvents: pointerEvents, draw: draw };
+  }
+
+  // React Native's ScrollView takes the first touch while the keyboard is open, for everything it contains,
+  // a Modal's content too, unless keyboardShouldPersistTaps keeps the keyboard.
+  function qaScrollTakesFirstTouch(fiber) {
+    var props = qaData(fiber, 'memoizedProps', true);
+    var mode = qaData(props, 'keyboardShouldPersistTaps', true);
+    return typeof qaData(props, 'onScrollShouldSetResponder', true) === 'function'
+      && qaData(props, 'disableScrollViewPanResponder', true) !== true && (!mode || mode === 'never');
+  }
+
+  // Only a JavaScript press can lose its touch: a gesture-handler button presses natively.
+  function qaFirstTouch(fiber, press) {
+    try {
+      for (var f = fiber, depth = 0; press && f && depth < 32; depth++, f = f.child) {
+        if (isHostFiber(f)) return String(qaHostType(f)).indexOf('RNGestureHandler') === 0 ? 'unknown' : 'scroll-view';
+      }
+    } catch (_) {}
+    return 'unknown';
   }
 
   var qaCaptureSlot = null;
@@ -1805,6 +1646,12 @@ export const INJECTED_HELPERS = `
         // A host view hiding its subtree from accessibility keeps that subtree out of the native tree.
         var hidden = iframe.hidden === true || (isHostFiber(ifiber) && (iprops['aria-hidden'] === true || iprops.accessibilityElementsHidden === true || iprops.importantForAccessibility === 'no-hide-descendants'));
         if (hidden && hostIndex !== null) hostEvidence.hosts[hostIndex].hidden = true;
+        var firstTouch = iframe.firstTouch;
+        var childFirstTouch = firstTouch;
+        if (privateCapture && firstTouch !== 'scroll-view' && isHostFiber(ifiber)) {
+          try { if (qaScrollTakesFirstTouch(ifiber)) childFirstTouch = 'scroll-view'; }
+          catch (_) { childFirstTouch = 'unknown'; }
+        }
         var itid = iprops.testID || iprops.nativeID;
         var forwarded = iframe.forwarded;
         var wrapperCandidate = iframe.wrapperCandidate;
@@ -1832,6 +1679,7 @@ export const INJECTED_HELPERS = `
           }
           if (!handled) entry.handlerless = true;
           if (hidden) entry.hidden = true;
+          if (firstTouch) entry.firstTouch = firstTouch === 'unknown' ? firstTouch : qaFirstTouch(ifiber, entry.capabilities.press);
           if (iprops.testID) entry.testID = iprops.testID;
           else if (iprops.nativeID) entry.nativeID = iprops.nativeID;
           var acc = { s: '' };
@@ -1855,6 +1703,7 @@ export const INJECTED_HELPERS = `
             if (!entry.handlerless) delete forwarded.handlerless;
             if (entry.disabled) forwarded.disabled = true;
             if (entry.hidden) forwarded.hidden = true;
+            if (entry.firstTouch && forwarded.firstTouch !== 'scroll-view') forwarded.firstTouch = entry.firstTouch;
             if (hostIndex !== null && forwarded.hostIndex === undefined && !beyondPortal.has(forwarded)) forwarded.hostIndex = hostIndex;
           } else {
             if (privateCapture && entry.role === 'textinput') noteInputEmptiness(entry, ifiber, iprops);
@@ -1884,7 +1733,7 @@ export const INJECTED_HELPERS = `
         var childOrdinal = 0;
         while (ich) {
           if (typography && (++iEnqueued > iBudget || Date.now() >= typography.deadline)) { iEnqueueTruncated = true; break; }
-          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
+          iQueue.push({ fiber: ich, forwarded: nextForwarded, wrapperCandidate: wrapperCandidate, inputAncestors: inputAncestors, parentFiber: ifiber, parentHostIndex: parentHostIndex, textOwnerHostIndex: textOwnerHostIndex, portalCut: ifiber.tag === 4 ? inputAncestors.length : iframe.portalCut, rootIndex: iframe.rootIndex, animatedTypography: typographyRecord && typographyRecord.animated, hidden: hidden, firstTouch: childFirstTouch, orderPath: childOrderBase ? childOrderBase.concat([childOrdinal++]) : null });
           ich = ich.sibling;
         }
       }
