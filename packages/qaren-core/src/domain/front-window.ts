@@ -32,7 +32,8 @@ export const BACK_LEFT_APP_WORDS =
 export const BACK_LEFT_APP_NEXT =
   "Back on this screen closes the app. Close it with its own control in the plan, or fix the app's Back handling.";
 
-// Android's permission prompts are windows of one of these, with or without Google's services.
+// From Android 10, permission prompts are windows of one of these, with or without Google's services. The
+// package installer that shows them on older versions is not counted.
 const PERMISSION_CONTROLLERS = [
   'com.google.android.permissioncontroller',
   'com.android.permissioncontroller',

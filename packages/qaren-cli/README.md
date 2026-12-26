@@ -2868,10 +2868,11 @@ inside the window, it never passes the Tap on an unplanned system dialog: that
 ends the Tap as described below. The marker can be a newly visible literal Check or
 quoted Wait, an eligible exact native testID for a quoted Tap or Fill, or a
 stable planned system dialog. On iOS the dialog also needs positive app-process
-continuity. On Android it must be a permission prompt: a window that belongs to
-Android's own permission controller. Any other planned Android dialog that
-appears this late leaves the Tap uncertain. The next item takes its own
-observation and runs independently. A proven Tap, or a Tap that could have taken
+continuity. On Android 10 and later it must be a permission prompt: a window that
+belongs to Android's own permission controller. Any other planned Android dialog
+that appears this late, and any on Android 9 or older, leaves the Tap uncertain.
+The next item takes its own observation and runs independently.
+A proven Tap, or a Tap that could have taken
 effect and whose first readback already shows a new system dialog, does not
 enter this window; that dialog reaches the next item's interruption handling.
 A Tap on a button of an iOS system prompt never enters this
