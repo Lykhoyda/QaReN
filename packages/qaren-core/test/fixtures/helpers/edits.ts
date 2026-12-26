@@ -39,6 +39,178 @@ const REANIMATED_LAYOUT_VALUE =
   '    }\n' +
   '\n';
 
+// Version 118: no shipped program reached these declarations, nor getTree's two branches without interactiveOnly.
+const UNREACHED_DECLARATIONS = [
+  'NAV_SHELL_SCAN_MAX',
+  'NAV_SHELL_WRAPPERS',
+  'navIsShellComposite',
+  'navRootWithoutAppContent',
+  'navAllRootsWithoutAppContent',
+  'NAV_MODULE_SCAN_MAX',
+  'navFrameworkFromModuleName',
+  'navDetectBundledFramework',
+  'getNavState',
+  'findNavRef',
+  'textInputDesignationInteractivity',
+  'activeTextInputDesignation',
+  'textInputDesignationSequence',
+  'retainTextInputDesignation',
+  'consumeTextInputDesignation',
+  'designateTextInputPress',
+  'releaseInputDesignation',
+  'isSameDesignatedInput',
+  'resolveTextInputDesignation',
+  'executeTypeTextTransaction',
+  'interact',
+  '__collectAnchors',
+  '__deepestOnly',
+  '__resolveLadderFiber',
+  'resolveLadder',
+  '__ariaLabelledByIds',
+  '__findByNativeID',
+  '__refTextContent',
+  '__ariaLabel',
+  '__joinNameParts',
+  '__accessibleName',
+  '__hidden',
+  'eligibilitySameSelector',
+  'eligibilityEvaluate',
+  'eligibilityDisabled',
+  'eligibilityHiddenVerdict',
+  'eligibilityVerdict',
+  'isTestIdFrontmost',
+  'safeStringify',
+  'sanitizeForSerialization',
+  'walkSubtree',
+];
+
+// isTestIdFrontmost, the eighth key, closes the object, so its replacement also takes the comma before it.
+const UNREACHED_KEYS = [
+  'getNavState',
+  'releaseInputDesignation',
+  'interact',
+  'resolveLadder',
+  '__collectAnchors',
+  '__hidden',
+  '__accessibleName',
+];
+
+const GET_TREE_FILTER_AND_FULL_BRANCHES = `
+    // For filtered queries: BFS to find matches, then build compact subtrees.
+    // B143: seed the BFS queue from EVERY renderer's root — not just the
+    // first one findActiveRenderer picked. Apps with multiple React
+    // renderers (LogBox + main Fabric, or main + Reanimated worklet) have
+    // their user components spread across renderer IDs; walking only the
+    // first found renderer misses the bulk of testIDs.
+    if (filter) {
+      var f = String(filter).toLowerCase();
+      var matchFibers = [];
+      var matchFiberSet = new WeakSet();
+      var allRoots = findAllRootFibers();
+      // Codex review (conf 82): scale the scan budget with the number of
+      // seeded roots so later renderers aren't starved by earlier (typically
+      // LogBox) ones. Hard cap at 5000 to stay under the 3s wall-clock
+      // budget on Hermes.
+      var scanBudget = Math.min(5000, 2000 * Math.max(1, allRoots.length));
+      var queue = [];
+      for (var qi = 0; qi < allRoots.length; qi++) queue.push(allRoots[qi].fiber);
+      var seen = new WeakSet();
+      var scanned = 0;
+      var bfsStart = Date.now();
+      function hasMatchedAncestor(f2) {
+        var cur = f2.return;
+        while (cur) {
+          if (matchFiberSet.has(cur)) return true;
+          cur = cur.return;
+        }
+        return false;
+      }
+      while (queue.length > 0 && scanned < scanBudget && (Date.now() - bfsStart) < 3000) {
+        var fiber = queue.shift();
+        if (!fiber || seen.has(fiber)) continue;
+        seen.add(fiber);
+        scanned++;
+        var fname = getName(fiber);
+        var ftid = fiber.memoizedProps && (fiber.memoizedProps.testID || fiber.memoizedProps.nativeID);
+        var flabel = fiber.memoizedProps && fiber.memoizedProps.accessibilityLabel;
+        var matchesName = fname && fname.toLowerCase().indexOf(f) >= 0;
+        var matchesTestID = ftid && String(ftid).toLowerCase().indexOf(f) >= 0;
+        var matchesLabel = flabel && String(flabel).toLowerCase().indexOf(f) >= 0;
+        if ((matchesName || matchesTestID || matchesLabel) && !hasMatchedAncestor(fiber)) {
+          matchFibers.push(fiber);
+          matchFiberSet.add(fiber);
+        }
+        var ch = fiber.child;
+        while (ch) {
+          queue.push(ch);
+          ch = ch.sibling;
+        }
+      }
+
+      // Codex review (conf 80): field renamed from renderersScanned to
+      // rootsSeeded to match actual semantic (roots pushed into the BFS
+      // queue, not renderers walked 1..5).
+      // A no-match verdict distinguishes "scanned everything, truly absent"
+      // from "budget ran out mid-scan" — the sparse-vs-empty ambiguity #409
+      // exists to kill.
+      var filterBudgetHit = queue.length > 0;
+      if (matchFibers.length === 0) {
+        return JSON.stringify({
+          tree: null,
+          totalNodes: scanned,
+          rootsSeeded: allRoots.length,
+          verdict: buildVerdict('filter', {
+            rootsSeeded: allRoots.length,
+            scannedNodes: scanned,
+            scanBudgetExhausted: filterBudgetHit
+          })
+        });
+      }
+
+      var matches = [];
+      for (var mi = 0; mi < matchFibers.length && mi < 10; mi++) {
+        var subtreeVis = new WeakSet();
+        var subtree = walkSubtree(matchFibers[mi], 0, maxDepth, subtreeVis);
+        if (subtree) matches.push(subtree);
+      }
+      totalNodes = scanned;
+      var filterVerdictOpts = {
+        rootsSeeded: allRoots.length,
+        scannedNodes: scanned,
+        scanBudgetExhausted: filterBudgetHit
+      };
+      var tree = matches.length === 1 ? matches[0] : { matches: matches };
+      var output = safeStringify({ tree: tree, totalNodes: totalNodes, rootsSeeded: allRoots.length, verdict: buildVerdict('filter', filterVerdictOpts) }, 999999);
+      if (output.length > 50000) {
+        filterVerdictOpts.outputTruncated = true;
+        return safeStringify({ tree: matches[0] || null, totalNodes: totalNodes, rootsSeeded: allRoots.length, truncated: true, verdict: buildVerdict('filter', filterVerdictOpts) });
+      }
+      return output;
+    }
+
+    // Unfiltered: walk EVERY renderer's root, not just the first renderer's
+    // first root. findActiveRenderer() typically returns the LogBox shell on
+    // Bridgeless + Reanimated apps, so the prior single-root walk returned the
+    // shell instead of the app tree. Mirror the filtered branch's
+    // findAllRootFibers() seeding (B143/B145); empty roots (e.g. LogBox) walk to
+    // null and drop out, so the usual result is just the app tree.
+    var allRootsU = findAllRootFibers();
+    var trees = [];
+    for (var ri = 0; ri < allRootsU.length; ri++) {
+      var sub = walkSubtree(allRootsU[ri].fiber, 0, maxDepth, visited);
+      if (sub) trees.push(sub);
+    }
+    var fullVerdictOpts = { rootsSeeded: allRootsU.length, scannedNodes: totalNodes };
+    var tree = trees.length === 1 ? trees[0] : (trees.length === 0 ? null : { _wrapper: true, children: trees });
+    var output = safeStringify({ tree: tree, totalNodes: totalNodes, rootsSeeded: allRootsU.length, verdict: buildVerdict('full', fullVerdictOpts) }, 999999);
+    if (output.length > 50000) {
+      fullVerdictOpts.failed = true;
+      fullVerdictOpts.outputTruncated = true;
+      return safeStringify({ error: 'Tree too large (' + output.length + ' chars). Use a filter parameter to scope the query.', verdict: buildVerdict('full', fullVerdictOpts) });
+    }
+    return output;
+`;
+
 export const DECLARED_EDITS: EditList = {
   removals: [
     { name: 'descriptorValue' },
@@ -51,9 +223,10 @@ export const DECLARED_EDITS: EditList = {
     { name: 'HOST_KIND_LOOKUP' },
     { name: 'isHostFiber' },
     { name: 'hostKind' },
+    ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 117;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 118;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -341,6 +514,39 @@ export const DECLARED_EDITS: EditList = {
       to:
         '          if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;\n' +
         '          if (touchKnown && touch.draw.clips) host.clips = true;\n',
+      count: 1,
+    },
+    // Version 118: the code only the unreached entry points ran.
+    { from: GET_TREE_FILTER_AND_FULL_BRANCHES, to: '', count: 1 },
+    {
+      from: '    var filter = opts.filter || opts.testID || opts.type || null;\n',
+      to: '',
+      count: 1,
+    },
+    {
+      from: '    var visited = new WeakSet();\n    var totalNodes = 0;\n\n    // Records the first fixed site',
+      to: '    // Records the first fixed site',
+      count: 1,
+    },
+    {
+      from: 'cap leaves the queue non-empty). Mirrors the filter branch\'s truncated\n      // flag — a clean-looking partial list would mislead the agent into\n      // "nothing more to tap here."\n',
+      to: 'cap leaves the queue non-empty): a clean-looking partial list would\n      // mislead the agent into "nothing more to tap here."\n',
+      count: 1,
+    },
+    {
+      from: '  // NOT here. Kept deliberately separate from norm() (line ~1114) which DOES\n  // lowercase for the legacy interact() label tiers.\n',
+      to: '  // NOT here.\n',
+      count: 1,
+    },
+    {
+      from: '  // Whitespace normalizer that preserves case (distinct from norm() at the\n  // interact() tier matcher which lowercases). Trim + collapse ws runs to one.\n',
+      to: '  // Whitespace normalizer that preserves case. Trim + collapse ws runs to one.\n',
+      count: 1,
+    },
+    ...UNREACHED_KEYS.map((name) => ({ from: `    ${name}: ${name},\n`, to: '', count: 1 })),
+    {
+      from: '    __role: __role,\n    isTestIdFrontmost: isTestIdFrontmost\n',
+      to: '    __role: __role\n',
       count: 1,
     },
   ],

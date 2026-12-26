@@ -798,7 +798,7 @@ test('native aliases and Fabric canonical types use actual host props, never com
   assert.deepEqual(hosts(api), []);
 });
 
-test('public default, semantic and typography trees cannot opt into private input props', async () => {
+test('public interactive, semantic and typography trees cannot opt into private input props', async () => {
   const { api, fiber } = setup({
     value: 'value-secret',
     text: 'text-secret',
@@ -810,7 +810,7 @@ test('public default, semantic and typography trees cannot opt into private inpu
   fiber.return = wrapper;
   const sandbox = createSandbox({ fiberRoot: wrapper });
   for (const opts of [
-    {},
+    { interactiveOnly: true },
     { interactiveOnly: true, semanticEvidence: true },
     { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
   ]) {
@@ -1494,12 +1494,16 @@ test('root object replacement, renderer coverage drift and public host identity 
   }
 });
 
-test('public full tree omits Fabric input props even with an unrelated host display name', () => {
+test('public interactive tree omits Fabric input props even with an unrelated host display name', () => {
   const { api, fiber } = setup({ value: 'fabric-private' });
   fiber.type = { displayName: 'AnonymousNativeHost' };
   fiber.stateNode = { canonical: { viewConfig: { uiViewClassName: 'RCTTextInput' } } };
-  assert.doesNotMatch(api.getTree({ privateInputs: true }), /fabric-private/);
+  const tree = api.getTree({ interactiveOnly: true, semanticEvidence: true, privateInputs: true });
+  assert.match(tree, /"hosts":\[\{/u);
+  assert.doesNotMatch(tree, /fabric-private/);
 });
+
+const PUBLIC_TREES = [{ interactiveOnly: true }, { interactiveOnly: true, semanticEvidence: true }];
 
 function readonlyField(props: Record<string, unknown>) {
   const fixture = setup({ value: 'host-private', readOnly: true, onChange() {} });
@@ -1531,9 +1535,9 @@ function readonlyField(props: Record<string, unknown>) {
   return { ...fixture, field };
 }
 
-test('public full and filtered trees suppress readonly InternalTextInput and Field value props', () => {
+test('public interactive trees suppress readonly InternalTextInput and Field value props', () => {
   const { api } = readonlyField({ value: 'field-private' });
-  for (const opts of [{}, { filter: 'field' }]) {
+  for (const opts of PUBLIC_TREES) {
     const tree = api.getTree(opts);
     assert.doesNotMatch(tree, /(?:host|internal|wrapper|field)-private/);
     assert.match(tree, /Visible ordinary text/);
@@ -1541,9 +1545,9 @@ test('public full and filtered trees suppress readonly InternalTextInput and Fie
   }
 });
 
-test('public full and filtered trees skip suppressed prop accessors before reading them', () => {
+test('public interactive trees skip suppressed prop accessors before reading them', () => {
   for (const key of ['value', 'text', 'defaultValue', 'secureTextEntry']) {
-    for (const opts of [{}, { filter: 'field' }]) {
+    for (const opts of PUBLIC_TREES) {
       let calls = 0;
       const { api, field } = readonlyField({});
       Object.defineProperty(field.memoizedProps, key, {
@@ -1560,7 +1564,7 @@ test('public full and filtered trees skip suppressed prop accessors before readi
   }
 });
 
-test('public full trees retain boolean switch values and ordinary visible text children', () => {
+test('public interactive trees retain boolean switch values and ordinary visible text children', () => {
   const root = buildFiber({
     name: 'Switch',
     props: { value: false },
@@ -1568,9 +1572,9 @@ test('public full trees retain boolean switch values and ordinary visible text c
   });
   root.child.tag = 6;
   const sandbox = createSandbox({ fiberRoot: root });
-  const tree = JSON.parse(sandbox.__QAREN.getTree({}));
-  assert.equal(tree.tree.props.value, false);
-  assert.deepEqual(tree.tree.children, [{ text: 'Visible text' }]);
+  const tree = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
+  assert.equal(tree.interactive[0].value, false);
+  assert.equal(tree.interactive[0].text, 'Visible text');
 });
 
 test('wide fiber enqueue and cyclic siblings terminate with fixed refusal', () => {
@@ -2027,7 +2031,6 @@ test('a secure label names the field only when its TextInput and input host auth
   }
   // The same eligible field, read through every public tree, never carries the private fact or its value.
   for (const opts of [
-    {},
     { interactiveOnly: true },
     { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
   ]) {

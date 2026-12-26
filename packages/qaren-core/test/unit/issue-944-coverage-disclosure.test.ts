@@ -1,269 +1,88 @@
-// GH #944 / #1057 — renderer-coverage refusals keep their sentence and code,
-// and now carry the coverage object that rootScanCoverage already computed.
+// GH #944 / #1057: a scan that missed a renderer says so in the verdict, and
+// an unreadable style or a failing walk never stops the scan.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
+import { buildFiber, createSandbox } from './helpers/inject-harness.js';
 
-import { INJECTED_HELPERS } from '../../dist/injected-helpers.js';
+const app = () =>
+  buildFiber({ name: 'App', children: [{ name: 'Pressable', props: { testID: 'target' } }] });
 
-function createSandbox(opts: { hook?: object; fiberRoot?: object } = {}) {
-  const sandbox: Record<string, unknown> = {
-    globalThis: {},
-    Array,
-    Object,
-    JSON,
-    Map,
-    WeakSet,
-    Error,
-    Date,
-    parseInt,
-    parseFloat,
-    console: { log() {}, error() {}, warn() {}, info() {}, debug() {} },
-    String,
-    Number,
-    Boolean,
-    RegExp,
-    Symbol,
-    Set,
-    Promise,
-    setTimeout,
-    clearTimeout,
-  };
-  sandbox.globalThis = sandbox;
-  if (opts.hook) {
-    sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = opts.hook;
-  } else if (opts.fiberRoot) {
-    sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
-      renderers: new Map([[1, {}]]),
-      getFiberRoots: (id: number) =>
-        id === 1 ? new Set([{ current: opts.fiberRoot }]) : new Set(),
-    };
-  }
-  vm.createContext(sandbox);
-  vm.runInContext(INJECTED_HELPERS, sandbox);
-  return sandbox as typeof sandbox & {
-    __QAREN: { isTestIdFrontmost: (id: string) => string };
-    __QAREN_EXTRA_ROOTS__?: () => unknown;
-    __expo_router_state__?: object;
-  };
+function read(sandbox: ReturnType<typeof createSandbox>) {
+  const tree = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
+  assert.equal(tree.interactive[0].testID, 'target');
+  return tree.verdict;
 }
 
-function userComp(name: string, child: object | null, props: Record<string, unknown> = {}) {
-  return {
-    tag: 1,
-    type: { displayName: name },
-    memoizedProps: props,
-    child,
-    sibling: null,
-    return: null,
-  };
-}
-
-const COVERAGE_REASON = 'frontmost proof cannot cover every mounted renderer';
-
-function frontmost(sandbox: { __QAREN: { isTestIdFrontmost: (id: string) => string } }) {
-  return JSON.parse(sandbox.__QAREN.isTestIdFrontmost('target'));
-}
-
-function visibleFrontmostTree() {
-  const state = { index: 0, routes: [{ key: 'home-key', name: 'home' }] };
-  const neverInvoke = () => assert.fail('scene callbacks must not be invoked');
-  const root: Record<string, unknown> = {
-    type: { displayName: 'Root' },
-    memoizedProps: {},
-    return: null,
-    child: null,
-    sibling: null,
-  };
-  const screen: Record<string, unknown> = {
-    type: { displayName: 'Screen' },
-    memoizedProps: {
-      screen: { name: 'home', component: neverInvoke },
-      route: { key: 'home-key', name: 'home' },
-      getState: neverInvoke,
-      setState: neverInvoke,
-      clearOptions: neverInvoke,
-      navigation: { getState: () => state, isFocused: () => true },
+test('the verdict discloses a throwing renderer that was never registered', () => {
+  const sandbox = createSandbox();
+  const root = app();
+  sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    renderers: new Map([[1, {}]]),
+    getFiberRoots: (id: number) => {
+      if (id === 3) throw new Error('renderer teardown');
+      return id === 1 ? new Set([{ current: root }]) : new Set();
     },
-    return: root,
-    child: null,
-    sibling: null,
   };
-  const target: Record<string, unknown> = {
-    type: { displayName: 'View' },
-    memoizedProps: { testID: 'target' },
-    stateNode: {
-      canonical: {
-        publicInstance: {
-          ownerDocument: {
-            documentElement: {
-              getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 844 }),
-            },
-          },
-          parentElement: null,
-          getBoundingClientRect: () => ({ x: 20, y: 80, width: 120, height: 44 }),
-        },
-      },
-    },
-    return: screen,
-    child: null,
-    sibling: null,
-  };
-  root.child = screen;
-  screen.child = target;
-  return { root, screen, target, state };
-}
+  const verdict = read(sandbox);
+  assert.equal(verdict.state, 'degraded');
+  assert.deepEqual(verdict.reasons, ['renderer-error']);
+  assert.equal(verdict.rendererErrors, 1);
+});
 
-function attachOffPathFiber(
-  screen: Record<string, unknown>,
-  target: Record<string, unknown>,
-  props: Record<string, unknown>,
-) {
-  const exotic: Record<string, unknown> = {
-    type: { displayName: 'View' },
-    memoizedProps: props,
-    return: screen,
-    child: null,
-    sibling: null,
-  };
-  target.sibling = exotic;
-  return exotic;
-}
-
-test('isTestIdFrontmost discloses a throwing renderer id without changing the sentence', () => {
-  const fiber = userComp('App', userComp('Btn', null, { testID: 'target' }));
-  const sandbox = createSandbox({
-    hook: {
-      renderers: new Map([[1, {}]]),
-      getFiberRoots: (id: number) => {
-        if (id === 3) throw new Error('renderer teardown');
-        if (id === 1) return new Set([{ current: fiber }]);
-        return new Set();
-      },
-    },
-  });
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, false);
-  assert.equal(verdict.code, 'ASSERTION_FAILED');
-  assert.equal(verdict.reason, COVERAGE_REASON);
-  assert.deepEqual(verdict.coverage.reasons, ['renderer-error']);
-  assert.ok(verdict.coverage.erroredRendererIds.includes(3));
-  assert.ok(verdict.coverage.rendererErrors >= 1);
-  assert.deepEqual(verdict.coverage.scanErrors, [
-    { rendererId: 3, phase: 'roots', message: 'renderer teardown' },
+test('the verdict discloses a registry with an unreadable renderer id', () => {
+  const sandbox = createSandbox({ fiberRoot: app() });
+  sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__.renderers = new Map<number | string, object>([
+    [1, {}],
+    ['qa', {}],
   ]);
+  const verdict = read(sandbox);
+  assert.equal(verdict.state, 'degraded');
+  assert.deepEqual(verdict.reasons, ['renderer-error']);
+  assert.equal(verdict.rendererErrors, 0);
 });
 
-test('isTestIdFrontmost discloses an unreadable registry as registeredRendererIds null', () => {
-  const fiber = userComp('App', userComp('Btn', null, { testID: 'target' }));
-  const sandbox = createSandbox({
-    hook: {
-      renderers: new Map<number | string, object>([
-        [1, {}],
-        ['qa', {}],
-      ]),
-      getFiberRoots: (id: number) => (id === 1 ? new Set([{ current: fiber }]) : new Set()),
-    },
-  });
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, false);
-  assert.equal(verdict.code, 'ASSERTION_FAILED');
-  assert.equal(verdict.reason, COVERAGE_REASON);
-  assert.equal(verdict.coverage.registeredRendererIds, null);
-  assert.ok(verdict.coverage.reasons.includes('renderer-error'));
-});
-
-test('isTestIdFrontmost discloses a throwing extra-roots resolver', () => {
-  const fiber = userComp('App', userComp('Btn', null, { testID: 'target' }));
-  const sandbox = createSandbox({ fiberRoot: fiber });
+test('the verdict discloses a throwing extra-roots resolver', () => {
+  const sandbox = createSandbox({ fiberRoot: app() });
   sandbox.__QAREN_EXTRA_ROOTS__ = () => {
     throw new Error('qa');
   };
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, false);
-  assert.equal(verdict.code, 'ASSERTION_FAILED');
-  assert.equal(verdict.reason, COVERAGE_REASON);
-  assert.equal(verdict.coverage.extraRootsError, true);
+  const verdict = read(sandbox);
+  assert.equal(verdict.state, 'degraded');
+  assert.deepEqual(verdict.reasons, ['renderer-error']);
 });
 
-test('a clean hook stays visible and omits coverage', () => {
-  const { root, state } = visibleFrontmostTree();
-  const sandbox = createSandbox({ fiberRoot: root });
-  sandbox.__expo_router_state__ = state;
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, true);
-  assert.equal('coverage' in verdict, false);
+test('a walk that throws in one renderer does not stop the next one', () => {
+  const sandbox = createSandbox();
+  const [broken, live] = [app(), app()];
+  sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    renderers: new Map([
+      [1, {}],
+      [2, {}],
+    ]),
+    getFiberRoots: (id: number) =>
+      id <= 2 ? new Set([{ current: id === 1 ? broken : live }]) : new Set(),
+  };
+  const found = sandbox.__QAREN.__forEachRootFiber((fiber: unknown) => {
+    if (fiber === broken) throw new Error('qa-walk');
+    return fiber;
+  });
+  assert.equal(found, live);
 });
 
-test('isTestIdFrontmost stays visible when an off-path style has no Object.prototype', () => {
-  const { root, screen, target, state } = visibleFrontmostTree();
-  const style = Object.create(null) as Record<string, unknown>;
-  style.display = 'flex';
-  attachOffPathFiber(screen, target, { style });
-  const sandbox = createSandbox({ fiberRoot: root });
-  sandbox.__expo_router_state__ = state;
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, true);
-  assert.equal('coverage' in verdict, false);
-});
-
-test('isTestIdFrontmost stays visible when an off-path display getter throws', () => {
-  const { root, screen, target, state } = visibleFrontmostTree();
-  const style = {};
-  Object.defineProperty(style, 'display', {
-    configurable: true,
-    enumerable: true,
-    get() {
+test('a display getter that throws on an ancestor view does not hide the field beneath it', () => {
+  const style = {
+    get display() {
       throw new Error('display getter');
     },
-  });
-  attachOffPathFiber(screen, target, { style });
-  const sandbox = createSandbox({ fiberRoot: root });
-  sandbox.__expo_router_state__ = state;
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, true);
-  assert.equal('coverage' in verdict, false);
-});
-
-test('isTestIdFrontmost still hides a target whose ancestor style array is display none', () => {
-  const { root, screen, state } = visibleFrontmostTree();
-  (screen.memoizedProps as Record<string, unknown>).style = [{ display: 'none' }];
-  const sandbox = createSandbox({ fiberRoot: root });
-  sandbox.__expo_router_state__ = state;
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, false);
-  assert.equal(verdict.reason, 'testID is mounted in a hidden subtree');
-  assert.equal('coverage' in verdict, false);
-});
-
-test('isTestIdFrontmost attributes a throwing walk to scanErrors phase walk', () => {
-  const throwingProps = new Proxy(
-    {},
-    {
-      get(_target, prop) {
-        if (prop === 'testID' || prop === 'nativeID') throw new Error('qa-walk');
-        return undefined;
-      },
-    },
-  );
-  const fiber = {
-    tag: 1,
-    type: { displayName: 'App' },
-    memoizedProps: throwingProps,
-    child: null,
-    sibling: null,
-    return: null,
   };
-  const sandbox = createSandbox({
-    hook: {
-      renderers: new Map([[1, {}]]),
-      getFiberRoots: (id: number) => (id === 1 ? new Set([{ current: fiber }]) : new Set()),
-    },
+  const root = buildFiber({
+    hostType: 'RCTView',
+    props: { style },
+    children: [
+      { hostType: 'RCTTextInput', props: { testID: 'target', value: 'kept', onChangeText() {} } },
+    ],
   });
-  const verdict = frontmost(sandbox);
-  assert.equal(verdict.visible, false);
-  assert.equal(verdict.code, 'ASSERTION_FAILED');
-  assert.equal(verdict.reason, COVERAGE_REASON);
-  assert.equal(verdict.coverage.scanErrors[0].phase, 'walk');
-  assert.equal(verdict.coverage.scanErrors[0].message, 'qa-walk');
+  Object.assign(root, { tag: 5 });
+  const sandbox = createSandbox({ fiberRoot: root });
+  assert.equal(JSON.parse(sandbox.__QAREN.readInputValue('target')).value, 'kept');
 });

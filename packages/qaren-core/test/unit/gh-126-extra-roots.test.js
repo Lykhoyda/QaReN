@@ -77,7 +77,7 @@ function linkFiber(parent, child) {
 /**
  * Minimal fiber stub. Tests extend `memoizedProps` as needed; the stub
  * does NOT include stateNode/tag/flags/lanes — add per-test if a downstream
- * consumer (e.g. interact()) probes them.
+ * consumer probes them.
  */
 function fiber(props) {
   return {
@@ -274,41 +274,26 @@ test('iterateAllRoots: non-function resolver (e.g., array assigned directly) —
   assert.equal(all[0].fiber, rendererRoot);
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// End-to-end: cdp_interact press testID flows through the real interact()
-// entry point in injected-helpers, which uses forEachRootFiber → iterateAllRoots
-// → extra-roots step → extractFiberFromInstance. If the entire chain works,
-// onPress fires on a component that lives ONLY in an extra-root subtree —
-// proving the user-visible bug from GH #126 Gap B is actually fixed.
-// ─────────────────────────────────────────────────────────────────────────────
-
-test('end-to-end: cdp_interact press testID resolves to component inside extra-root subtree, onPress fires', () => {
-  let onPressFired = false;
-  const buttonFiber = fiber({
-    displayName: 'Pressable',
+// The text-entry search enumerates roots on its own, so it must reach extra
+// roots too: a field that lives only in a portal is typed into like any other.
+test('end-to-end: setInputValue types into a field that only an extra root holds', () => {
+  const typed = [];
+  const field = fiber({
+    displayName: 'TextInput',
     memoizedProps: {
-      testID: 'modal-confirm-btn',
-      onPress: () => {
-        onPressFired = true;
-      },
+      testID: 'modal-code-field',
+      value: '',
+      onChangeText: (text) => typed.push(text),
     },
   });
-  // Modal root → Pressable child. The Pressable carries the testID.
   const modalRoot = fiber({ displayName: 'SheetProvider' });
-  linkFiber(modalRoot, buttonFiber);
-
-  // No renderer roots — the modal-rooted Pressable is ONLY reachable via
-  // the extra-roots channel, mimicking the GH #126 reporter's setup.
+  linkFiber(modalRoot, field);
   const sandbox = makeSandbox({
     extraRoots: () => [{ _reactInternals: modalRoot }],
   });
 
-  const result = JSON.parse(
-    vm.runInContext("__QAREN.interact({ action: 'press', testID: 'modal-confirm-btn' })", sandbox),
-  );
+  const result = vm.runInContext("__QAREN.setInputValue('modal-code-field', '1234')", sandbox);
 
-  assert.equal(result.success, true, `expected success, got: ${JSON.stringify(result)}`);
-  assert.equal(result.action, 'press');
-  assert.equal(result.testID, 'modal-confirm-btn');
-  assert.equal(onPressFired, true, 'onPress must fire on the matched component');
+  assert.deepEqual(JSON.parse(result), { set: true });
+  assert.deepEqual(typed, ['1234']);
 });

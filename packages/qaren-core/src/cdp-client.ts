@@ -33,7 +33,6 @@ import {
   type DiscoveryResult,
   type AdvertisedPages,
 } from './cdp/discovery.js';
-import { bridgeWithFallback as bridgeWithFallbackFn, helperCall } from './cdp/helper-expr.js';
 import {
   autoConnect as autoConnectFn,
   ConnectionSetupSupersededError,
@@ -339,10 +338,6 @@ export class CDPClient {
   /** M1b: the multiplexer instance (null when no proxy is active). */
   get proxyMultiplexer(): CDPMultiplexer | null {
     return this._multiplexer;
-  }
-
-  bridgeWithFallback(call: string): string {
-    return bridgeWithFallbackFn(helperCall(call), this._bridgeDetected);
   }
 
   // A continued run starts on the earlier run's app process, so it rebuilds QaReN's helpers there.

@@ -90,13 +90,6 @@ test('interactiveOnly drops props/hookStates — entries are compact', () => {
   }
 });
 
-test('interactiveOnly digest is dramatically smaller than the full tree', () => {
-  const sandbox = createSandbox(buildScreen());
-  const salient = sandbox.__QAREN.getTree({ interactiveOnly: true });
-  const full = sandbox.__QAREN.getTree({});
-  assert.ok(salient.length < full.length, 'salient digest should be smaller than the full tree');
-});
-
 test('interactiveOnly recognizes accessibilityRole=button without an onPress prop', () => {
   const root = el(
     'View',
