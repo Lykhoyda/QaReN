@@ -4226,13 +4226,19 @@ under another accessibility label, is missed when it is inside an animated view
 `textTransform`, `transform` or shrink-to-fit style, has a view or icon inside
 it, is longer than 4,096 characters, is split over two texts, is a field's
 placeholder or typed value, is a native header or tab title, or is drawn by a
-native view such as a web view, a map or SVG text. Beside a view hidden from
-accessibility, or a text without a size, the check stays unsure in most of these
-cases. On Android that includes text behind another window of the app, such as an
-alert, a date picker, a popup menu or a native sheet: the phone then lists only
-that window, and QaReN trusts the list only when it shows, at the same size, a
-testID or a whole text of the screen the words would be on. A screen with
-neither stays unsure too. The check can still pass for split text, for words an
+native view such as a web view, a map or SVG text. With nothing hidden on the
+screen, QaReN compares such text only inside a control, such as a labelled
+`TouchableOpacity`. The check then stays unsure when the first 120 characters of
+the control's text hold the words, on iOS also split over its texts, or hold them
+as whole words that differ only in letter case, accents or spaces. Text nested
+deep in a control, text in a control inside it, and text in a
+`react-native-gesture-handler` button without a button role can still be missed.
+Beside a view hidden from accessibility, or a text without a size, the check
+stays unsure in most of these cases. On Android that includes text behind
+another window of the app, such as an alert, a date picker, a popup menu or a
+native sheet: the phone then lists only that window, and QaReN trusts the list
+only when it shows, at the same size, a testID or a whole text of the screen the
+words would be on. A screen with neither stays unsure too. The check can still pass for split text, for words an
 animation sets natively, behind a view marked as modal, behind a native sheet on
 iOS, and on Android behind a window that repeats a testID or text of the screen
 beneath at the same size, behind a native sheet whose window has the sheet's own

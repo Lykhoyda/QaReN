@@ -22,6 +22,7 @@ import {
   frontFromSurface,
   join,
   joinedSnapshotDiagnostics,
+  markDrawnWords,
   validateReactHostEvidence,
 } from './screen.js';
 import type { DigestEntry, NativeNode, Screen } from './screen.js';
@@ -947,7 +948,10 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         nativeReads,
         Math.round(now() - started),
       );
-    const hostEvidence = validateReactHostEvidence(react.hostEvidence, react.wordsOf);
+    const hostEvidence = markDrawnWords(
+      validateReactHostEvidence(react.hostEvidence, react.wordsOf),
+      digest,
+    );
     const nativePresence =
       captureCoverage.native === 'complete'
         ? validateNativePresence(
