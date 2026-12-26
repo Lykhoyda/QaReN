@@ -209,6 +209,22 @@ test('SECRET echoes cannot hide behind an earlier relaxed echo', () => {
   assert.equal(privacy.redact('hidden-password'), '•••');
 });
 
+// Intent: a whole typed secret holds the video back in any letter case, as output hides it.
+for (const [secret, shown] of [
+  ['großmann', 'GROSSMANN'],
+  ['elif-secret', 'ELİF-SECRET'],
+  ['İBRAHİM', 'ibrahim'],
+])
+  test(`a SECRET ${secret} shown as ${shown} holds the video back`, () => {
+    const privacy = new ObservedPrivacy();
+    privacy.classifyInputs([secret], [secret]);
+    privacy.observe(ready());
+    privacy.startWindow();
+    assert.equal(privacy.secretWindowLatched(), undefined);
+    privacy.observe(screen([], [`Signed in as ${shown}`]));
+    assert.deepEqual(privacy.secretWindowLatched(), { reason: 'echo', source: 'input' });
+  });
+
 test('runtime input fills report readable email and secure password causes separately', async () => {
   for (const secure of [false, true]) {
     const privacy = new ObservedPrivacy();

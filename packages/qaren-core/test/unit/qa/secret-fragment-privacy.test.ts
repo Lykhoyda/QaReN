@@ -206,6 +206,11 @@ test('a typed password part shown in other letter case is hidden from output onl
     ['hunter-canary-77', 'xHUNTERx,'],
     ['SESAME-42', 'sesame'],
     ['maße-2026', 'MASSE'],
+    ['süß-2026', 'SÜẞ'],
+    ['SÜẞ-2026', 'Süß'],
+    ['nil-4471', 'NİL'],
+    ['NİL-4471', 'Nil'],
+    ['nil-4471', 'NI\u0307L'],
   ]) {
     const privacy = new ObservedPrivacy([secret]);
     privacy.concealFallback(secret, true);

@@ -7697,8 +7697,9 @@ an e-mail's local part, plus-less local part, domain and
 percent- or HTML-encoded forms; screenshots and video follow the [effective media policy](#video-publication). Derived e-mail forms
 shorter than 3 characters (for example a 2-letter local part) are not redacted on their own,
 while the full address and every longer derived form always are. Core evidence and CLI
-logs also redact Unicode case variants, including length-changing mappings such as
-`ß` to `SS`. Broader masking does not establish model equality: a derived e-mail form
+logs also redact Unicode case variants, including length-changing mappings: `WEISS` and
+`WEIẞ` for `Weiß`, and `ELİF` for `Elif`, also when the dot is a separate mark. Broader
+masking does not establish model equality: a derived e-mail form
 or case variant gets a plain mask, not the full value's identity token. Only the exact
 value and its trimmed NFC/NFD forms retain that identity; if an exact declared value
 and another input's derived form match the same span, the exact value wins. Declared-value

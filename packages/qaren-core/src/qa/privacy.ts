@@ -1,3 +1,4 @@
+import { foldCase } from './letter-case.js';
 import type { Element, EvidenceStatus, Kind, NativeNode, Screen } from './screen.js';
 import { ancestorsOf, elementFrame } from './screen.js';
 import {
@@ -453,8 +454,6 @@ export const SHORT = 3;
 const escape = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const chars = (text: string): number => [...text].length;
 const whole = (pattern: string): string => `(?<![${WORD}])${pattern}(?![${WORD}])`;
-const foldCase = (text: string): string =>
-  [...text].map((char) => char.toUpperCase().toLowerCase()).join('');
 
 const TOKEN_NAME = 'QAREN_VALUE';
 // The receipt, the pull request comment and the draw proof read these codes back from masked text, so a
@@ -554,7 +553,7 @@ export function matchPrivate(
           value.provenance === 'code' || (value.provenance === 'secret' && length === 1)
             ? whole(escape(form))
             : anyCase
-              ? escape(foldCase(form))
+              ? escape(foldCase(form).text)
               : escape(form),
         length: form.length,
         anyCase,
@@ -572,7 +571,7 @@ export function matchPrivate(
   const partsAnyCase = policy !== 'persisted' && policy !== 'readable';
   const fragments = (set.fragments ?? [])
     .flatMap(forms)
-    .map((part) => (partsAnyCase ? foldCase(part) : part));
+    .map((part) => (partsAnyCase ? foldCase(part).text : part));
   const listed = listedSpans(
     text,
     set.values.flatMap((value) => (value.provenance === 'listed-text' ? [value.text] : [])),
@@ -582,28 +581,14 @@ export function matchPrivate(
   const parts: { text: string; masked: boolean }[] = [];
   let offset = 0;
   if (rules.length || listed.length) {
-    const starts: number[] = [];
-    const ends: number[] = [];
-    let folded = '';
-    let at = 0;
-    if (rules.some((rule) => rule.anyCase)) {
-      for (const char of text) {
-        const form = foldCase(char);
-        for (let i = 0; i < form.length; i++) {
-          starts.push(at);
-          ends.push(at + char.length);
-        }
-        folded += form;
-        at += char.length;
-      }
-    }
+    const folded = foldCase(rules.some((rule) => rule.anyCase) ? text : '');
     const matches = rules
       .flatMap((rule) =>
-        [...(rule.anyCase ? folded : text).matchAll(new RegExp(rule.pattern, 'gu'))].map(
+        [...(rule.anyCase ? folded.text : text).matchAll(new RegExp(rule.pattern, 'gu'))].map(
           (match) => {
-            const start = rule.anyCase ? starts[match.index] : match.index;
+            const start = rule.anyCase ? folded.starts[match.index] : match.index;
             const end = rule.anyCase
-              ? ends[match.index + match[0].length - 1]
+              ? folded.ends[match.index + match[0].length - 1]
               : match.index + match[0].length;
             return { start, end, rule, exact: forms(rule.value).includes(text.slice(start, end)) };
           },
@@ -657,7 +642,7 @@ export function matchPrivate(
       part.masked || !fragments.length
         ? part.text
         : part.text.replace(/\S+/gu, (match) => {
-            const shown = partsAnyCase ? foldCase(match.replace(OWN_WORDS, '\0')) : match;
+            const shown = partsAnyCase ? foldCase(match.replace(OWN_WORDS, '\0')).text : match;
             if (
               !fragments.some((value) => {
                 const digits = value.replace(new RegExp(DIGIT_GAP, 'gu'), '');
@@ -1257,7 +1242,13 @@ export class ObservedPrivacy {
     ];
     // An echo of a typed or read value withholds pictures; a listed text on screen must not.
     const values = this.privateSet('durable', false);
-    const folded = text.map((line) => line.normalize('NFC').toLowerCase());
+    const lines = text.map((line) => foldCase(line.normalize('NFC')).text);
+    const shownWhole = (value: PrivateValue): boolean => {
+      const whole = value.text.trim();
+      if (chars(whole) < SHORT) return false;
+      const folded = foldCase(whole.normalize('NFC')).text;
+      return lines.some((line) => line.includes(folded));
+    };
     const matches = (value: PrivateValue): boolean =>
       text.some(
         (line) =>
@@ -1272,8 +1263,7 @@ export class ObservedPrivacy {
       ) ||
       (chars(value.text.trim()) < SHORT &&
         forms(value.text).some((form) => text.some((line) => line.includes(form)))) ||
-      (chars(value.text.trim()) >= SHORT &&
-        folded.some((line) => line.includes(value.text.trim().normalize('NFC').toLowerCase())));
+      shownWhole(value);
     const match = values.values.find(matches);
     if (
       text.some((line) => matchPrivate(line, values, 'persisted').hit) ||
@@ -1282,11 +1272,7 @@ export class ObservedPrivacy {
           chars(value.text.trim()) < SHORT &&
           forms(value.text).some((form) => text.some((line) => line.includes(form))),
       ) ||
-      values.values.some(
-        (value) =>
-          chars(value.text.trim()) >= SHORT &&
-          folded.some((line) => line.includes(value.text.trim().normalize('NFC').toLowerCase())),
-      )
+      values.values.some(shownWhole)
     )
       this.mark({ reason: 'echo', ...(match ? { source: match.provenance } : {}) });
     const secret = values.values.find(

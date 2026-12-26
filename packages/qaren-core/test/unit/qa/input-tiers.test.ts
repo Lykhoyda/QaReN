@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parsePlan, parseStep } from '../../../dist/qa/plan.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
@@ -481,31 +482,27 @@ test('exact and normalized inputs win over derived forms independent of declarat
   }
 });
 
-test('Unicode input casing redacts original screen and error spans in both directions', () => {
-  for (const [declared, variant] of [
-    ['Hauptstraße 42', 'HAUPTSTRASSE 42'],
-    ['JÖRG', 'jörg'],
-    ['ΟΣΟΣ', 'οσος'],
-    ['İSİM', 'i\u0307si\u0307m'],
-    ['𐐀𐐁𐐂', '𐐨𐐩𐐪'],
-  ]) {
-    for (const [value, echo] of [
-      [declared, variant],
-      [variant, declared],
-    ]) {
-      const { privacy, inputs } = privacyFor({ ADDRESS: value }, ['ADDRESS']);
-      const raw = `🌍 before ${echo}; ${echo} after é`;
-      const redacted = `🌍 before ${MASK}; ${MASK} after é`;
-      assert.equal(privacy.redact(raw), redacted);
-      assert.equal(privacy.redactIdentifier(raw), redacted);
-      assert.deepEqual(privacy.screenText(screen([element('@address', raw, { kind: 'text' })])), [
-        redacted,
-      ]);
-      assert.equal(withInputs(inputs, () => describeError(new Error(raw))).message, redacted);
-      const mask = privacy.maskForModel(privacy.modelValues(), []);
-      assert.equal(mask.apply(raw), redacted);
-      assert.equal(mask.apply(value), mask.tokens[0]);
-    }
+// Intent: a runtime input is hidden in any letter case, over the exact characters the app showed. The CLI's logs hide
+// the same rows (redact.rs).
+test('the shared letter-case table redacts original screen and error spans', () => {
+  const rows = JSON.parse(
+    readFileSync(new URL('../../fixtures/letter-case.json', import.meta.url), 'utf8'),
+  ) as { typed: string; text: string; masked: string }[];
+  assert.ok(rows.length > 0);
+  for (const { typed, text, masked } of rows) {
+    const { privacy, inputs } = privacyFor({ ADDRESS: typed }, ['ADDRESS']);
+    const name = JSON.stringify({ typed, text });
+    assert.equal(privacy.redact(text), masked, name);
+    assert.equal(privacy.redactIdentifier(text), masked, name);
+    assert.deepEqual(
+      privacy.screenText(screen([element('@address', text, { kind: 'text' })])),
+      [masked],
+      name,
+    );
+    assert.equal(withInputs(inputs, () => describeError(new Error(text))).message, masked, name);
+    const mask = privacy.maskForModel(privacy.modelValues(), []);
+    assert.equal(mask.apply(text), masked, name);
+    assert.equal(mask.apply(typed), mask.tokens[0], name);
   }
 });
 
