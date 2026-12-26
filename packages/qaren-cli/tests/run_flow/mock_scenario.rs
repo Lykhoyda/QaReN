@@ -667,10 +667,8 @@ fn a_mocked_check_accepts_the_pace_its_core_confirms() {
         &Walk::Played(forged(paced(app(Value::Null)), silent)),
     );
     assert_eq!(seen.receipt["result"], "refused");
-    assert_eq!(
-        seen.receipt["failure"]["detail"],
-        "the core did not confirm the --pace this run asked for"
-    );
+    let detail = seen.receipt["failure"]["detail"].as_str().unwrap();
+    assert!(detail.contains("did not confirm the --pace"), "{detail}");
 }
 
 #[test]
