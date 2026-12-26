@@ -385,11 +385,10 @@ fn a_held_prepare_without_a_private_terminal_keeps_the_step_that_helps() {
     fx.expect("pnpm install", CmdOutput::success(""));
     // The checkout's install lock is named by the app folder and held under this process's identity.
     std::fs::create_dir_all(fx.root.join("app")).unwrap();
-    fx.record.prepare = Some(crate::runrecord::PidIdentity {
-        pid: 999,
-        started_at: "start".into(),
-        command: crate::redact::OutputText::from_output("qaren"),
-    });
+    fx.record.prepare = serde_json::from_value(
+        serde_json::json!({"pid": 999, "started_at": "start", "command": "qaren"}),
+    )
+    .unwrap();
     let lock_root = fx.root.join("locks");
     let mut ctx = fx.ctx("prepare");
     let failure = install_deps(&mut ctx, &lock_root).unwrap_err();
