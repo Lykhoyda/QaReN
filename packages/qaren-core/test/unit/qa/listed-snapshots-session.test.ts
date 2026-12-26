@@ -17,20 +17,19 @@ import {
 } from '../../../dist/runners/protocol.js';
 import { observeSnapshots } from '../../../dist/runners/snapshot-observer.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { element, screen } from './judgment-fixtures.ts';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.meta.url).href;
 
 type Place = 'reread' | 'dev-menu' | 'keyboard';
 // Where the walk stands when the snapshot comes back.
-type When = 'plan line 7' | 'before the first line' | 'login replay in line 7';
+type When = 'plan line 7' | 'last before line 1' | 'older before line 1' | 'login replay in line 7';
 interface Outcome {
   asked: string[];
   outcome: unknown;
   listed: { texts: number; seen?: unknown; unread?: unknown } | null;
   cause: unknown;
-  // The list after one more read, on line 1, of the same screen.
-  nextRead?: unknown;
 }
 
 // Source: AI-799. The real session, its captures, its dev-menu recovery, its keyboard dismissal and the iOS runner
@@ -110,7 +109,8 @@ function session(
         : okResult({}),
       async () => ({active: false, warning: null, fromCache: false, scanMs: 0}), async () => 41);
     const when = ${JSON.stringify(when)};
-    if (when !== 'before the first line') {
+    const early = when.endsWith('before line 1');
+    if (!early) {
       opened.deps.continuityLine(7);
       opened.deps.start({line: 7});
     }
@@ -122,20 +122,22 @@ function session(
     // The next snapshot alone shows the label. In a read it also misses a frame, so the read takes another one.
     const unfinished = place === 'reread' ? [{index: 2, parentIndex: 0, depth: 1, type: 'Other'}] : [];
     trees.push(tree(${JSON.stringify(label)}, unfinished));
+    // Hiding the menu takes several snapshots; before line 1 all of the first hiding show the label.
+    if (early) trees.push(...Array(8).fill(trees[0]));
     asked.length = 0;
     const outcome = await ({
       reread: async () => (await opened.deps.captureScreen()).elements.flatMap((e) => e.label ?? []),
       'dev-menu': async () => (await opened.deps.hideDevMenu()).ok,
       keyboard: () => opened.deps.dismissKeyboard(new QaDispatchContext(10, () => 1)),
     })[place]();
+    if (early) trees.length = 0;
+    if (when === 'older before line 1') await opened.deps.hideDevMenu();
+    if (early) {
+      opened.deps.continuityLine(1);
+      await opened.deps.captureScreen();
+    }
     const answer = {asked: [...asked], outcome, listed: privacy.listedSummary() ?? null,
       cause: privacy.listedCause('window') ?? null};
-    if (when === 'before the first line') {
-      opened.deps.continuityLine(1);
-      trees.push(tree(${JSON.stringify(label)}));
-      await opened.deps.captureScreen();
-      answer.nextRead = privacy.listedSummary();
-    }
     console.log('ANSWER ' + JSON.stringify(answer));
     process.exit(0);
   `;
@@ -193,13 +195,16 @@ for (const [place, name] of places)
     if (place === 'reread') assert.deepEqual([seen.asked.length, seen.outcome], [2, ['Saved']]);
   });
 
-// Source: AI-799, whose record names the plan line of the first sight, and whose clip starts at the first step.
-test('a snapshot before the first plan line counts for nothing, and the read of line 1 still finds the text', () => {
-  const early = session('dev-menu', 'Welcome, Robin', ['Robin'], 'before the first line');
-  assert.ok(early.asked.includes('snapshot'));
-  assert.deepEqual(early.listed, { texts: 1 });
-  assert.equal(early.cause, null);
-  assert.deepEqual(early.nextRead, { texts: 1, seen: { source: 'listed-text', line: 1 } });
+// Source: AI-799. The clip can start on the screen of the newest snapshot before line 1, which line 1's read may not show.
+test('of the snapshots before the first plan line only the newest counts, at that line', () => {
+  const line = { source: 'listed-text', line: 1 };
+  const last = session('dev-menu', 'Welcome, Robin', ['Robin'], 'last before line 1');
+  assert.deepEqual(last.listed, { texts: 1, seen: line });
+  assert.deepEqual(last.cause, { reason: 'listed-private', ...line });
+  const older = session('dev-menu', 'Welcome, Robin', ['Robin'], 'older before line 1');
+  assert.ok(older.asked.length > last.asked.length);
+  assert.deepEqual(older.listed, { texts: 1 });
+  assert.equal(older.cause, null);
 });
 
 test('a snapshot during a login replay names the plan line it interrupted, not the line of the login', () => {
@@ -258,6 +263,21 @@ test('the Android client shows the list a snapshot it answered and one it recove
     assert.notEqual(result.isError, true, result.content[0]?.text);
     assert.deepEqual(privacy.listedSummary(), { texts: 1, seen: line }, `lost: ${lost}`);
   }
+});
+
+// Source: AI-799. After a saved login the clip starts on the newest look at the screen, also when that was a snapshot.
+test('a snapshot newer than the last read counts for a clip that starts on it, an older one does not', () => {
+  const at = (...looks: ('clean read' | 'listed snapshot')[]) => {
+    const privacy = new ObservedPrivacy();
+    privacy.listTexts(['Robin']);
+    for (const look of looks)
+      if (look === 'clean read') privacy.watchRead(screen([element('@next', 'Next')]), 3);
+      else privacy.watchSnapshot([{ index: 0, type: 'StaticText', label: 'Robin', rect }], 3);
+    privacy.startWindow(3);
+    return privacy.listedCause('window');
+  };
+  assert.deepEqual(at('clean read', 'listed snapshot'), { reason: 'listed-private', ...line });
+  assert.equal(at('listed snapshot', 'clean read'), undefined);
 });
 
 // Source: AI-799. A snapshot follows the rule of a whole read: a text counts when a part of its view can be on screen.

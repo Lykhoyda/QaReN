@@ -996,6 +996,9 @@ export async function openSession(
   let currentLine: number | undefined;
   // Unlike currentLine, never a saved login's own line; undefined before the plan's first line.
   let planLine: number | undefined;
+  // The clip can start on the screen of the newest snapshot before the first line, and that line's read may be too
+  // late to see it. Older ones show what was gone by then.
+  let beforeFirstLine: readonly unknown[] | undefined;
   const timing = createTimingObserver((event) => {
     if (
       currentLine !== undefined &&
@@ -1046,8 +1049,8 @@ export async function openSession(
   onClose(close);
   if (privacy.hasListed)
     observeSnapshots((nodes) => {
-      // The clip starts at the first step, whose own read still sees what stayed on the screen.
-      if (planLine !== undefined) privacy.watchSnapshot(nodes, planLine);
+      if (planLine === undefined) beforeFirstLine = nodes;
+      else privacy.watchSnapshot(nodes, planLine);
     });
   const devicePin = metroDevicePin(platform, target.deviceName);
   const walkDeadlineMs = request.walkBudgetMs - 1000;
@@ -1732,6 +1735,10 @@ export async function openSession(
     continuityEventsDropped: admittedSnapshots.dropped,
     continuityLine: (line) => {
       planLine = line;
+      if (line !== undefined && beforeFirstLine) {
+        privacy.watchSnapshot(beforeFirstLine, line);
+        beforeFirstLine = undefined;
+      }
       admittedSnapshots.line(line);
     },
     readLabelProvenance: async (refs, deadline, report) => {

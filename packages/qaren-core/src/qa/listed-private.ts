@@ -184,7 +184,7 @@ interface Findings {
   unread?: number;
 }
 
-// What the reads of a run found, by plan line: in the whole run, since the published clip starts, and on the newest read.
+// What the reads of a run found, by plan line: in the whole run, since the published clip starts, and on the newest look.
 export class ListedTexts {
   private run: Findings = {};
   private window: Findings = {};
@@ -212,6 +212,7 @@ export class ListedTexts {
   // one is no failed read.
   snapshot(nodes: readonly unknown[], line: number): void {
     if (!snapshotTexts(nodes).some((text) => listedSpans(text, this.texts).length)) return;
+    this.latest = { ...this.latest, seen: line };
     this.run = { seen: line, ...this.run };
     this.window = { seen: line, ...this.window };
   }
@@ -221,7 +222,7 @@ export class ListedTexts {
     this.window = { ...this.latest, ...this.window };
   }
 
-  // The clip starts on the newest read, which still shows.
+  // The clip starts on the newest read, or on a newer snapshot, which still shows.
   startWindow(line: number): void {
     this.window = {
       ...(this.latest.seen === undefined ? {} : { seen: line }),

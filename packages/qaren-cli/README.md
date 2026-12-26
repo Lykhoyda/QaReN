@@ -10862,8 +10862,9 @@ What a listed text does in a run:
 - Seen on a screen QaReN reads during the clip, it keeps the clip out of the pull
   request (`listed-private`). A screen read that does not finish during the clip does
   the same (`listed-unread`). A snapshot that QaReN takes again, or takes while it hides the
-  dev menu or closes a keyboard, counts when it shows a listed text. Snapshots from before
-  the plan's first line do not count.
+  dev menu or closes a keyboard, counts when it shows a listed text. Of the snapshots
+  from before the plan's first line only the newest counts, at that line: the clip can start
+  on that screen.
 - Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
