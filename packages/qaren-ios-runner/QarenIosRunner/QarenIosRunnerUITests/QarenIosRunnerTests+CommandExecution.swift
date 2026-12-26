@@ -57,7 +57,7 @@ extension QarenIosRunnerTests {
       var synthesis: RunnerSynthesizedTextEntryResult?
       let gestureStart = currentUptimeMs()
       withTemporaryScrollIdleTimeoutIfSupported(app) {
-        monitorGesture {
+        monitorGesture(touch: false) {
           if prepareReplacement {
             synthesis = RunnerSynthesizedTextEntry.prepareReplacement(
               withApplication: app, deleteCount: UInt(deleteCount),
@@ -72,7 +72,12 @@ extension QarenIosRunnerTests {
         }
       }
       let gestureEnd = currentUptimeMs()
-      let result = synthesis!
+      // Empty only when a system prompt was claimed before the keys; the prompt's own reply replaces this one.
+      guard let result = synthesis else {
+        return Response(ok: false, error: ErrorPayload(
+          code: "TEXT_SYNTHESIS_FAILED", message: "a system prompt interrupted the command before its typing", mutation: "possible"
+        ))
+      }
       switch TypingRecipe.focusedTypeOutcome(
         succeeded: result.status == .succeeded,
         unavailable: result.status == .unavailable
@@ -223,6 +228,8 @@ extension QarenIosRunnerTests {
       var swiftError: Error?
       appAlertInterruptions = 0
       gestureIssueRaised = false
+      claimedPrompt = nil
+      ledger = GestureLedger()
       let exceptionMessage = RunnerObjCExceptionCatcher.catchException({
         do {
           response = try self.executeOnMain(command: command)
@@ -230,6 +237,8 @@ extension QarenIosRunnerTests {
           swiftError = error
         }
       })
+      // An exception skips the end of monitorGesture and leaves its gesture open.
+      if inGesture { ledger.end(issue: true) }
       inGesture = false
 
       // XCTest aborts a call when the owner-prompt monitor claims a system prompt; report the prompt,
@@ -237,6 +246,12 @@ extension QarenIosRunnerTests {
       if RunnerEnv.isPhysical(), exceptionMessage != nil || swiftError != nil || response?.ok != true,
          let refusal = physicalCommandRefusal(command, attempted: true) {
         return refusal
+      }
+
+      // Decided before the exception and issue branches, which cannot tell whether anything was sent; the
+      // ledger can. A system alert tap reports its own outcome.
+      if let claimedPrompt, appAlertInterruptions == 0, command.command != .systemAlertTap {
+        return systemAlertInterruptionResponse(claimed: claimedPrompt)
       }
 
       if let exceptionMessage {

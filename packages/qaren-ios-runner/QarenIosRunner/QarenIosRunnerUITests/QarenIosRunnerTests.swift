@@ -100,6 +100,9 @@ class QarenIosRunnerTests: XCTestCase {
   var containedIssues = 0
   var gestureIssueRaised = false
   var inGesture = false
+  // Set once per command, by the first system prompt left untouched; the command then sends no further gesture.
+  var claimedPrompt: XCUIElement?
+  var ledger = GestureLedger()
   var lastExactTypeTarget: RecordedExactTypeTarget?
   // System uptime when activateTarget last activated the target app.
   var lastTargetActivatedAt: TimeInterval?
@@ -166,6 +169,11 @@ class QarenIosRunnerTests: XCTestCase {
     addUIInterruptionMonitor(withDescription: "qaren-ios-runner target app alert") { [weak self] element in
       guard let self else { return false }
       guard self.isTargetAppAlert(element) else {
+        if self.claimsSystemPrompt(element) {
+          self.claimedPrompt = element
+          self.ledger.claim()
+          return true
+        }
         // A later XCTest handler may press a button that this reader cannot observe.
         self.gate.decline()
         return false
@@ -194,11 +202,15 @@ class QarenIosRunnerTests: XCTestCase {
 
   @discardableResult
   func gesture(_ kind: ReaderPrimitive, _ body: () -> Void) -> Bool {
-    monitorGesture { _ = nativeAction(kind, body) }
+    monitorGesture(touch: kind != .text) { _ = nativeAction(kind, body) }
   }
 
+  // Typing passes touch false: no test shows that XCTest withholds keys, so typing never counts as withheld.
   @discardableResult
-  func monitorGesture(_ body: () -> Void) -> Bool {
+  func monitorGesture(touch: Bool = true, _ body: () -> Void) -> Bool {
+    // While commands are served XCTest's issues are contained, so the command's code runs on after a claimed
+    // prompt and would send its next gesture to that prompt.
+    if claimedPrompt != nil { return true }
 #if RN_FAST_RUNNER_TEST_FAULTS
     if let fault = beforeNextGesture {
       beforeNextGesture = nil
@@ -207,9 +219,37 @@ class QarenIosRunnerTests: XCTestCase {
 #endif
     let before = containedIssues
     inGesture = true
+    ledger.begin(touch: touch)
     body()
+    let issueRaised = containedIssues != before
+    ledger.end(issue: issueRaised)
     inGesture = false
-    return containedIssues != before
+    return issueRaised
+  }
+
+  private func claimsSystemPrompt(_ element: XCUIElement) -> Bool {
+    var kind = SystemAlertInterruption.Kind.other
+    _ = RunnerObjCExceptionCatcher.catchException({
+      switch element.elementType {
+      case .alert: kind = .alert
+      case .sheet: kind = .sheet
+      default: break
+      }
+    })
+    return SystemAlertInterruption.claims(
+      isPhysical: RunnerEnv.isPhysical(), inGesture: inGesture, inTouchActivation: false,
+      kind: kind, isAppOwned: kind == .sheet && isTargetAppSheet(element)
+    )
+  }
+
+  func isTargetAppSheet(_ element: XCUIElement) -> Bool {
+    var owned = false
+    _ = RunnerObjCExceptionCatcher.catchException({
+      guard element.elementType == .sheet else { return }
+      let frame = element.frame
+      owned = (self.currentApp ?? self.app).sheets.allElementsBoundByIndex.contains { $0.frame == frame }
+    })
+    return owned
   }
 
   func isTargetAppAlert(_ element: XCUIElement) -> Bool {
