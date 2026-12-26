@@ -4803,7 +4803,8 @@ async function walkBlockScoped(
     };
     const refuseUnderRaised = async (screen: Screen): Promise<WalkOutcome> => {
       const named = withheld && !tapped ? '' : await coverText(item);
-      const after = scrolled && !tapped ? `; "${quoted}" stayed off screen after one scroll` : '';
+      const after =
+        scrolled && !withheld && !tapped ? `; "${quoted}" stayed off screen after one scroll` : '';
       return refuse(
         `${RAISED_OVER.error}${named}${after}`,
         screen,
