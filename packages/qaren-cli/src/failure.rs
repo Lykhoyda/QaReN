@@ -285,8 +285,9 @@ impl MockEnding<'_> {
             "ACTION_OUTCOME_UNCERTAIN"
             | "EVIDENCE_EXPIRED"
             | "ITEM_DEADLINE_EXCEEDED"
-            | "SCREEN_EVIDENCE_INCOMPLETE"
             | "TARGET_MOVED_BEFORE_DISPATCH" => read_back,
+            // A Tap in words needs every control's press capability, on either platform.
+            "SCREEN_EVIDENCE_INCOMPLETE" => read_back || on("press"),
             "ACTION_CONTEXT_CHANGED" => read_back || (android && (opening || hide)),
             "SYSTEM_DIALOG_INTERRUPTED" => read_back || (android && opening),
             "PRESS_NOT_REGISTERED" => pressed,

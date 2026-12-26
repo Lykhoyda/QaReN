@@ -746,7 +746,7 @@ test('a saved ID under an unquoted plan line leaves no note', async () => {
   const out = await run(plan, () => ({ nodes: [button('qa-other', 'Other')] }), {
     ids: { 2: 'qa-key-done' },
   });
-  assert.equal(out.result.verdict, 'FAIL');
+  assert.equal(out.result.verdict, 'REFUSED');
   assert.equal(out.result.path, 'replay→walk@2');
   assert.deepEqual(
     out.result.steps.map(({ line, outcome, resolvedBy, reason }) => [

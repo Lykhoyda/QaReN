@@ -289,6 +289,7 @@ import {
   unavailableJudge,
   INTERRUPTION_QUESTION,
   checkVerdict,
+  unreadSecureWithheld,
 } from './questions.js';
 import {
   type InterruptionDiagnostic,
@@ -1258,6 +1259,9 @@ const SENT_NOTHING_REFUSALS: ReadonlySet<string> = new Set([
   NAVIGATION_ONLY_DIALOG.refuse,
   IOS_OWNER_PROMPT_REFUSAL.code,
 ]);
+
+const QUOTE_THE_TARGET =
+  "write the Tap with the control's label or testID in quotes, which needs no judgment";
 
 // Fixed text only: a literal failure repeats the plan's own literal and no app text.
 const NEAR_MISS: Record<LiteralNearMiss, string> = {
@@ -8409,6 +8413,13 @@ async function walkBlockScoped(
                     });
                   }
                   if (!fallback || item.kind !== 'fill') {
+                    // With the gap closed, this Tap would still end at the withheld judgment: name that first.
+                    if (
+                      item.kind === 'press' &&
+                      decided.refuse === 'SCREEN_EVIDENCE_INCOMPLETE' &&
+                      unreadSecure()
+                    )
+                      throw unreadSecureWithheld();
                     // After a withheld drag, a refused rebinding says why nothing was scrolled.
                     const reason = withheldDrag
                       ? decided.reason.replace(
@@ -11072,17 +11083,25 @@ async function walkBlockScoped(
           else if (item.kind === 'press' || item.kind === 'fill')
             sequence.launchWait = launchWait.stored ? launchWait : { startedAt, stored: { item } };
         }
+        // Only a Tap in words is decided on press capabilities. The same code from a capture, such as the
+        // read after a press, is not this decision and keeps ending as a failed step.
+        const undecidedTap =
+          error instanceof ResolutionError &&
+          error.code === 'SCREEN_EVIDENCE_INCOMPLETE' &&
+          error === ordinaryTapRefusal?.error;
         const resolutionRefusal =
           error instanceof ResolutionError &&
-          (error.code === 'APP_PROCESS_UNKNOWN' ||
+          (undecidedTap ||
+            error.code === 'APP_PROCESS_UNKNOWN' ||
             error.code === 'SCROLL_NAVIGATED' ||
             SENT_NOTHING_REFUSALS.has(error.code) ||
             error.code.startsWith('DEV_REDBOX_'))
             ? {
                 code: error.code,
                 // The receipt adds the code itself; an overlay refusal's message must not repeat it.
-                message:
-                  error.code.startsWith('DEV_REDBOX_') || SENT_NOTHING_REFUSALS.has(error.code)
+                message: undecidedTap
+                  ? `${error.message.slice(error.code.length + 2)}; ${QUOTE_THE_TARGET}`
+                  : error.code.startsWith('DEV_REDBOX_') || SENT_NOTHING_REFUSALS.has(error.code)
                     ? error.message.slice(error.code.length + 2)
                     : error.message,
               }
