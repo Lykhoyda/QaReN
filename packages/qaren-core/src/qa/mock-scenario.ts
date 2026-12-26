@@ -86,9 +86,9 @@ const READ_MS = 1_500;
 const REREAD_AFTER_MS = 500;
 const PROOF_MS = 3_500;
 
-// Reads the app's own data property without running app code; only a closed word leaves the runtime.
+// Runs no app code and lets only a closed word out; the patterns above allow no quote in the values.
 const markerExpression = ({ v, name, nonce }: MockWalkScenario): string =>
-  `(function(){try{var d=Object.getOwnPropertyDescriptor(globalThis,'__QAREN_MOCK_READY');if(!d)return 'absent';if(!('value' in d)||d.writable!==false||d.configurable!==false||d.enumerable!==false||typeof d.value!=='string')return 'invalid';return d.value===${JSON.stringify(`v${v}:${name}:${nonce}`)}?'match':'mismatch';}catch(e){return 'invalid';}})()`;
+  `(function(){try{var d=Object.getOwnPropertyDescriptor(globalThis,'__QAREN_MOCK_READY');if(!d)return 'absent';if(!('value' in d)||d.writable!==false||d.configurable!==false||d.enumerable!==false||typeof d.value!=='string')return 'invalid';return d.value==="v${v}:${name}:${nonce}"?'match':'mismatch';}catch(e){return 'invalid';}})()`;
 
 export interface MockRuntime {
   currentHelperToken(): object | undefined;
