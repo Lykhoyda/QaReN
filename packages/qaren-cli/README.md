@@ -4462,10 +4462,12 @@ screen change to pass.
 <a id="ios-prompt-tap"></a>
 On iOS, `Tap "<button>"` on a system prompt takes the same route and needs the same
 proof, so it works with any button the prompt shows, such as `Tap "Allow Once"`, and
-in any language. Quote the button exactly as the prompt shows it. The label is
-compared whole: `Tap "Allow"` never taps `Allow Once`. A target written without
-quotes, such as `Tap the decline button`, does not reach a prompt; the
-[step recovery](#step-recovery) declines the prompt as for any other app step.
+in any language. Quote the button exactly as the prompt shows it; only the
+apostrophe may differ, so `Tap "Don't Allow"` taps the button iOS writes as
+`Don’t Allow`. The label is compared whole: `Tap "Allow"` never taps
+`Allow Once`. A target written without quotes, such as `Tap the decline button`,
+does not reach a prompt; the [step recovery](#step-recovery) declines the prompt
+as for any other app step.
 
 - If the runner tapped nothing because the prompt had changed, QaReN reads the
   screen once more. It sends the tap again only when the same prompt still shows

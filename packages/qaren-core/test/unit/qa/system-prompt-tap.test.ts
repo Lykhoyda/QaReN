@@ -438,3 +438,89 @@ test('a saved Tap whose prompt went away is not walked again on the app', async 
   assert.equal(ledger.path, 'replay');
   assert.deepEqual(f.state.sent, []);
 });
+
+// AI-643: a plan may type the straight apostrophe where iOS shows the curly one.
+const STRAIGHT = `1. Tap "Don't Allow"\n`;
+
+test('a straight apostrophe in the plan taps the button iOS writes with a curly one', async () => {
+  const f = device(until(denied()));
+  const row = passedRow(await walk(f, STRAIGHT));
+  assert.deepEqual(f.state.sent, [`button ${DENY}`]);
+  assert.deepEqual(row.dialog, PROOF);
+  assert.deepEqual(row.selector, { text: DENY });
+});
+
+test('the wait after launch finds a prompt that comes up during it, in either spelling', async () => {
+  let reads = 0;
+  const f = device(({ sent }) => {
+    if (sent.length) return denied();
+    reads += 1;
+    return reads > 3 ? prompt() : screen([element('@home', 'Home', { kind: 'text' })]);
+  });
+  const ledger = (await runPlan(blocks(`### Decline\n\n${STRAIGHT}`), f.deps)) as Ledger;
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.state.sent, [`button ${DENY}`]);
+});
+
+test("a run that keeps no screen words names the button in the prompt's own spelling", async () => {
+  const privacy = keepsNoWords();
+  const f = device(until(denied()), [proven()], { privacy });
+  const row = passedRow(await walk(f, STRAIGHT, privacy));
+  assert.deepEqual(f.state.sent, [`button ${DENY}`]);
+  assert.deepEqual(row.dialog, PROOF);
+  assert.deepEqual(row.selector, { text: DENY });
+});
+
+test('a check continued from a private run keeps the button in its ledger and its saved block', async () => {
+  const kept = store();
+  const privacy = new ObservedPrivacy();
+  privacy.inheritHistory();
+  const f = device(until(denied()), [proven()], { privacy });
+  const plan = SAVED.replace(TAP, STRAIGHT);
+  const ledger = (await runPlan(blocks(plan), f.deps, [], kept)) as Ledger;
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(f.state.sent, [`button ${DENY}`]);
+  const row = ledger.steps.find((step) => step.line === TAP_LINE);
+  assert.deepEqual(row?.dialog, PROOF);
+  assert.deepEqual(row?.selector, { text: DENY });
+  assert.match(
+    readFileSync(actionFile(kept.appRoot), 'utf8'),
+    /- tapOn: \{ text: "Don’t Allow" \}/,
+  );
+});
+
+test('the spelling is not relaxed on an app screen', async () => {
+  const f = device(() => screen([element('@list', 'Today’s list')]));
+  const outcome = await walk(f, `1. Tap "Today's list"\n`);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.match(seen(outcome), /^TARGET_NOT_FOUND/);
+  assert.deepEqual(f.state.sent, []);
+});
+
+test('a prompt that shows both spellings gets the one the plan quotes', async () => {
+  const f = device(
+    (state) => (state.sent.length ? denied() : prompt([DENY, "Don't Allow"])),
+    [proven("Don't Allow")],
+  );
+  passedRow(await walk(f, STRAIGHT));
+  assert.deepEqual(f.state.sent, ["button Don't Allow"]);
+});
+
+test('a saved label is compared exactly: the other apostrophe walks the line again', async () => {
+  const kept = await saved(() => prompt(), /- tapOn: \{ text: "Don’t Allow" \}/);
+  const f = device(
+    (state) => (state.sent.length ? denied() : prompt(["Don't Allow", 'Allow'])),
+    [proven("Don't Allow")],
+  );
+  const ledger = (await runPlan(blocks(SAVED), f.deps, [], kept)) as Ledger;
+  assert.equal(ledger.path, `replay→walk@${TAP_LINE}`);
+  assert.deepEqual(f.state.sent, ["button Don't Allow"]);
+});
+
+test('Android keeps comparing the label exactly: recovery declines the prompt', async () => {
+  const f = device(until(denied()), [proven()], { extra: { platform: 'android' } });
+  const outcome = await walk(f, STRAIGHT);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.match(seen(outcome), /^TARGET_NOT_FOUND/);
+  assert.deepEqual(f.state.sent, ['dismiss']);
+});

@@ -1388,6 +1388,35 @@ const chosenPromptControl = (screen: Screen, resolution: Resolution): Element | 
     ? resolution.element
     : undefined;
 
+// iOS writes its prompt buttons with a curly apostrophe, which a plan may type straight. The step, quoting the one
+// prompt button whose label differs from its quote only in that; the runner then taps the label as shown.
+function asPromptSpells(
+  item: Item & { kind: 'press' | 'fill' },
+  screen: Screen,
+  platform: WalkerDeps['platform'],
+): (Item & { kind: 'press' }) | undefined {
+  const { quoted, exact } = item.target;
+  if (
+    platform !== 'ios' ||
+    item.kind !== 'press' ||
+    quoted === undefined ||
+    exact !== undefined ||
+    screen.front !== 'dialog'
+  )
+    return undefined;
+  const labels = screen.elements.flatMap(({ ref, kind, label }) =>
+    kind === 'button' &&
+    !ref.startsWith('react:') &&
+    label !== undefined &&
+    foldApostrophes(label) === foldApostrophes(quoted)
+      ? [label]
+      : [],
+  );
+  return labels.length === 1
+    ? { ...item, target: { ...item.target, quoted: labels[0] } }
+    : undefined;
+}
+
 // The runner's refusals that tapped nothing and that a fresh read of the same prompt can settle.
 const PROMPT_REREAD =
   /^(?:SYSTEM_ALERT_NOT_FOUND|SYSTEM_ALERT_BUTTON_NOT_FOUND|SYSTEM_ALERT_CHANGED):/;
@@ -5536,7 +5565,8 @@ async function walkBlockScoped(
                   item.kind === 'fill' ||
                   (item.target.exact !== 'text' && element.testID === item.target.quoted) ||
                   (item.target.exact !== 'id' && element.label === item.target.quoted),
-              )
+              ) ||
+              (mode === 'launch' && asPromptSpells(item, observation.screen, deps.platform))
         ) {
           if (
             item.kind !== 'fill' ||
@@ -8156,6 +8186,16 @@ async function walkBlockScoped(
                     initial = undefined;
                     continue;
                   }
+                }
+                if (
+                  'refuse' in decided &&
+                  decided.refuse === 'TARGET_NOT_FOUND' &&
+                  decided.missing
+                ) {
+                  const spelled = asPromptSpells(item, before.screen, deps.platform);
+                  const prepared = spelled && prepareTarget(spelled, before.screen);
+                  if (prepared && !('question' in prepared))
+                    decided = await probeDuplicates(spelled, before, prepared);
                 }
                 if (item.kind === 'press' && deps.platform === 'ios') {
                   // Every read of the step passes here before a press. An outcome ends the step; a throw would
