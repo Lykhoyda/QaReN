@@ -1887,8 +1887,8 @@ async function walkBlockScoped(
       throw error;
     }
   };
-  // The one bounded platform-presence recapture for cover evidence an ordinary capture cannot carry;
-  // a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
+  // The one bounded platform-presence recapture before a scroll, for evidence an ordinary capture cannot
+  // carry; a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
   const presenceRecapture = async (
     item: Exclude<Item, { kind: 'check' }>,
     until?: number,
@@ -1896,6 +1896,11 @@ async function walkBlockScoped(
     try {
       return await captureOnce(item, false, false, 'provenance', until);
     } catch (error) {
+      if (error instanceof NativeSnapshotIncomplete) {
+        // The scroll goes on, but nothing proves a private input was not on screen.
+        sequence.captureUnknown = true;
+        return undefined;
+      }
       if (
         error instanceof CaptureDeadline ||
         (error instanceof ResolutionError && error.code === 'SCREEN_EVIDENCE_INCOMPLETE')
@@ -2985,7 +2990,8 @@ async function walkBlockScoped(
     });
   };
   // A covered iOS refusal whose ordinary capture could not tie React hosts to native nodes takes the
-  // one presence recapture; whatever it fails to prove stays unproven and never adds a refusal.
+  // one presence recapture; whatever it fails to prove stays unproven and never adds a refusal. An
+  // incomplete read here withholds no media, so it does not go through presenceRecapture.
   const proveCover = async (
     item: Exclude<Item, { kind: 'check' }>,
     until?: number,
@@ -2996,7 +3002,7 @@ async function walkBlockScoped(
       return;
     let proven: Observation | undefined;
     try {
-      proven = await presenceRecapture(item, until);
+      proven = await captureOnce(item, false, false, 'provenance', until);
     } catch (error) {
       if (isAbort(error)) throw error;
     }
@@ -9025,7 +9031,7 @@ async function walkBlockScoped(
                   verticalScroll(item.direction),
                   deps.platform,
                 );
-                if (plainBand.unproven) {
+                if (plainBand.unproven && !scrollPresenceRead) {
                   const proven = await presenceRecapture(item);
                   if (proven) {
                     plainBand = plainScrollBand(
@@ -9035,6 +9041,11 @@ async function walkBlockScoped(
                     );
                     before = proven;
                     if (before.screen.front === 'dialog') throw dialogInFront();
+                  } else {
+                    // The failed read can outlast the evidence this attempt holds. One refresh is
+                    // allowed for it, and the refreshed read does not try the failed one again.
+                    scrollPresenceRead = true;
+                    freshness = Math.max(freshness, 1);
                   }
                 }
                 const {

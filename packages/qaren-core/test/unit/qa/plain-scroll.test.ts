@@ -16,7 +16,8 @@ import {
   type Screen,
 } from '../../../dist/qa/screen.js';
 import { captureScreen } from '../../../dist/qa/capture.js';
-import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
+import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
+import { runPlan, walkBlock, type ActResult } from '../../../dist/qa/walker.js';
 import { buildDirectionalScrollCliArgs } from '../../../dist/handlers/device-interact.js';
 import { clearRefMap, updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
@@ -166,6 +167,14 @@ function overlay(rect: Rect): NativeNode {
     rect,
   };
 }
+
+const refusedRead = (elapsedMs: number, cause: string) =>
+  new NativeSnapshotIncomplete(
+    64,
+    ['read=presence', 'verdict=degraded', `presence-incomplete=${cause}`],
+    2,
+    elapsedMs,
+  );
 
 async function run(
   screens: Screen[],
@@ -649,6 +658,61 @@ test('an incomplete presence recapture never adds a refusal and falls through to
   assert.equal(f.result.block.outcome, 'pass');
   assert.doesNotMatch(f.result.failure?.seen ?? '', /SCREEN_EVIDENCE_INCOMPLETE/);
   assert.deepEqual(f.bands, [LIST, LIST]);
+});
+
+// README, plain Scroll: a cover that stays unproven, also when its capture is incomplete, never refuses. Elapsed
+// times and causes are readings from iOS simulator runs; the first read is usable for 10 s after it completes.
+for (const [name, elapsedMs, cause, refreshes] of [
+  ['while the first read is usable', 4_400, 'revalidation:enumeration-changed', 0],
+  ['after the first read expired', 11_022, 'revalidation:enumeration-changed', 1],
+  ['at the end of its 20 s allowance', 20_000, 'final-eligibility:deadline', 1],
+] as const) {
+  test(`a second read refused as incomplete ${name} leaves the cover unproven and scrolls`, async () => {
+    const f = await run([screen({ extra: [overlay(WINDOW)] })], {
+      presenceDelayMs: elapsedMs,
+      presence: () => Promise.reject(refusedRead(elapsedMs, cause)),
+    });
+    assert.equal(f.result.failure?.seen, undefined);
+    assert.equal(f.result.block.outcome, 'pass');
+    // The screen stands still, so the line takes its two attempts, each with one second read and one drag.
+    assert.deepEqual(f.bands, [LIST, LIST]);
+    assert.equal(f.presenceCaptures, 2);
+    assert.equal(f.captures(), 2 * (2 + refreshes));
+    assert.equal(f.rows.at(-1)?.scrollBand?.status, 'overlay-cut');
+  });
+}
+
+test('a second read refused as incomplete withholds the video and every later screenshot', async () => {
+  const covered = { extra: [overlay(WINDOW)] };
+  const media = async (second: () => Promise<Screen>) => {
+    const f = walker(
+      [screen(covered)],
+      scriptedJudge(() => {
+        throw new Error('unexpected model call');
+      }),
+    );
+    f.deps.platform = 'ios';
+    const ordinary = f.deps.captureScreen;
+    f.deps.captureScreen = (options) => (options?.platformPresence ? second() : ordinary(options));
+    const result = await runPlan(parsePlan('1. Scroll down\n2. Scroll up\n').blocks!, f.deps);
+    return {
+      verdict: result.verdict,
+      video: result.videoPublication,
+      nonStrict: result.nonStrictPublication,
+      screenshots: f.rows.filter((row) => row.screenshot).map((row) => row.line),
+    };
+  };
+  const refused = () => Promise.reject(refusedRead(4_400, 'revalidation:enumeration-changed'));
+  assert.deepEqual(await media(refused), {
+    verdict: 'PASS',
+    video: 'unknown',
+    nonStrict: undefined,
+    screenshots: [],
+  });
+  const complete = await media(() => presenceScreen(covered, { fixed: 'none' }));
+  assert.equal(complete.verdict, 'PASS');
+  assert.notEqual(complete.video, 'unknown');
+  assert.deepEqual([...new Set(complete.screenshots)], [1, 2]);
 });
 
 test('a system dialog appearing during presence recapture blocks either scroll direction', async () => {

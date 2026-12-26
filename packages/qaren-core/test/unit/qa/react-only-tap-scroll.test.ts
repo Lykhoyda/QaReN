@@ -12,6 +12,7 @@ import type {
 import { scrollUntilBand } from '../../../dist/qa/resolve.js';
 import { targetBehindInterruption } from '../../../dist/qa/recover.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
+import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { runPlan } from '../../../dist/qa/walker.js';
 import type { WalkerDeps } from '../../../dist/qa/walker.js';
 import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
@@ -379,6 +380,17 @@ for (const [name, presence] of [
       ...list(true),
       coverage: { native: 'incomplete' as const, react: 'complete' as const },
     }),
+  ],
+  [
+    'refused',
+    async () => {
+      throw new NativeSnapshotIncomplete(
+        64,
+        ['read=presence', 'verdict=degraded', 'presence-incomplete=final-eligibility:deadline'],
+        1,
+        20_000,
+      );
+    },
   ],
 ] as const) {
   test(`K4: a ${name} presence read refuses at once, with no drag and no other capture`, async () => {
