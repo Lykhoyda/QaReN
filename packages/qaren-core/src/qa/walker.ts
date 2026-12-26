@@ -142,6 +142,7 @@ import {
   LINK_UNAVAILABLE,
   findsTarget,
   isLinkTarget,
+  linkValues,
   linkFrontMessage,
   linkScreenRefusal,
   planLineText,
@@ -1163,6 +1164,9 @@ interface LaunchWait {
   afterTap?: number;
   // That line is an Open link line.
   afterLink?: true;
+  // A link line passed after launch and before this step, the first to use the launch allowance: its miss is about
+  // the screen the link opened, not the app's first screen.
+  sinceLink?: number;
   // A saved step's own selector, when its re-walk holds the launch allowance. The plan line takes its usual looks
   // first. From `begun` on only this selector ends the wait, and the plan line decides nothing until this selector
   // is found or a login ran.
@@ -1207,7 +1211,8 @@ export interface WalkSequence {
   optInDeclines?: Array<{ line: number; afterPlannedPress: boolean }>;
   // Armed at launch and after a login replay; the next top-level Tap or Fill spends it. An object only when a
   // replay miss hands the unused allowance on to the re-walk of the same line, which keeps its deadline.
-  launchWait?: boolean | LaunchWait;
+  // 'link' when a link line passed while it was armed; tapWait then holds that line.
+  launchWait?: boolean | 'link' | LaunchWait;
   // Armed by each passed top-level Tap or Open link, with its line; the next top-level Tap spends it. startedAt
   // is set only when a replay miss hands the allowance on to the re-walk of the same line, which keeps its
   // deadline.
@@ -3020,6 +3025,7 @@ async function walkBlockScoped(
           });
           // The screen the link opens may still be loading when the next Tap looks for its target.
           sequence.tapWait = { line: item.line, link: true };
+          if (sequence.launchWait === true) sequence.launchWait = 'link';
           return undefined;
         }
       } catch (error) {
@@ -7500,7 +7506,10 @@ async function walkBlockScoped(
           launchWait =
             typeof sequence.launchWait === 'object'
               ? sequence.launchWait
-              : { startedAt: deps.now() };
+              : {
+                  startedAt: deps.now(),
+                  ...(sequence.launchWait === 'link' ? { sinceLink: sequence.tapWait?.line } : {}),
+                };
         else if (item.kind === 'press' && sequence.tapWait)
           launchWait = {
             startedAt: sequence.tapWait.startedAt ?? deps.now(),
@@ -11472,6 +11481,9 @@ async function walkBlockScoped(
         // Set when a Tap's wait ended in its own failure: that failure is a definite step failure only if the
         // read it reports, not just the newest capture, has the app in front.
         let tapWaitEnded = false;
+        // The launch allowance ended after a link line. Its miss carries the code a Fill's second look asks for, but
+        // the wait has already looked for 15 s.
+        let linkWaitEnded = false;
         // What recovery recorded for this step. A Tap's wait opens only when recovery found nothing to
         // dismiss (`no-candidate`) or dismissed something earlier; any other veto, the previous-plan-press
         // veto or a withheld clause keeps the step's immediate result and receipt. The veto of recovery's
@@ -11543,7 +11555,9 @@ async function walkBlockScoped(
               cached = { item, observation };
               continue attempts;
             }
-            if (allowance.afterTap === undefined)
+            const armedAt =
+              allowance.afterTap ?? (allowance.stored ? undefined : allowance.sinceLink);
+            if (armedAt === undefined)
               error = new ResolutionError({
                 refuse: LAUNCH_MISS,
                 reason: allowance.stored
@@ -11552,8 +11566,10 @@ async function walkBlockScoped(
                 missing: true,
               });
             else {
-              tapWaitEnded = true;
-              const armedBy = `the ${allowance.afterLink ? 'link' : 'Tap'} at line ${allowance.afterTap}`;
+              tapWaitEnded = allowance.afterTap !== undefined;
+              linkWaitEnded = !tapWaitEnded;
+              const link = allowance.afterLink || allowance.afterTap === undefined;
+              const armedBy = `the ${link ? 'link' : 'Tap'} at line ${armedAt}`;
               error = new ResolutionError({
                 refuse: 'TARGET_NOT_FOUND',
                 reason: `${error.message.slice(error.code.length + 2)}; ${
@@ -11595,7 +11611,7 @@ async function walkBlockScoped(
             launchWait = allowance;
           }
         }
-        if (decidesAgain() && error instanceof ResolutionError) {
+        if (!linkWaitEnded && decidesAgain() && error instanceof ResolutionError) {
           redecide = error;
           emit({
             ...base(item, currentAttempt),
@@ -12346,6 +12362,10 @@ export async function runPlan(
     const planTyped = typed.length;
     const privacy = deps.privacy ?? new ObservedPrivacy(typed);
     privacy.classify(typed);
+    // Known before the walk like a typed value: the app may show the link's values on any screen after it.
+    privacy.classify(
+      blocks.flatMap((b) => b.items.flatMap((i) => (i.kind === 'link' ? linkValues(i.url) : []))),
+    );
     privacy.classify(
       deps.login?.block?.items.flatMap((i) => (i.kind === 'fill' ? [fillText(i)] : [])) ?? [],
     );
@@ -12717,7 +12737,7 @@ export async function runPlan(
         const k = replayed.miss;
         patchedAt ??= k;
         // A re-walk after a replay miss is not a launch; only the allowance its own line handed on stays.
-        if (sequence.launchWait === true) sequence.launchWait = false;
+        if (typeof sequence.launchWait !== 'object') sequence.launchWait = false;
         const rewalked = await walk(block, { fromLine: k }, operations);
         steps.push(...rewalked.rows);
         if (rewalked.failure) {

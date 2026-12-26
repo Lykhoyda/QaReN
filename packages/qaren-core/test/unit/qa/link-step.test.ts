@@ -21,7 +21,9 @@ import {
 import { sendLink, type LinkCommand } from '../../../dist/handlers/app-lifecycle.js';
 import { tapSystemAlertOnce } from '../../../dist/handlers/device-system-dialog.js';
 import { admitPlannedLinks, createLinkSession } from '../../../dist/qa/link-session.js';
-import { parsePlan } from '../../../dist/qa/plan.js';
+import { linkValues } from '../../../dist/qa/open-link.js';
+import { parsePlan, parsePlanWithJev } from '../../../dist/qa/plan.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { Judge } from '../../../dist/qa/questions.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { okResult, failResult } from '../../../dist/utils.js';
@@ -397,6 +399,82 @@ test('Android reports a start that began nothing with exit code 0', async () => 
   );
 });
 
+// Intent: the owner's decision that a link's values the app shows on screen stay out of reports, run files and
+// model questions, with its limits: short values and plain path words stay readable.
+test('the values of a link are what follows an = sign and the path parts that are more than a word', () => {
+  for (const [url, values] of [
+    ['myapp://orders/4821?token=demo-secret&page=2', ['4821', 'demo-secret']],
+    ['myapp://reset-password/a1b2#access_token=xyz', ['a1b2', 'xyz']],
+    ['myapp://find?q=caf%C3%A9+au', ['caf%C3%A9+au', 'café+au', 'caf%C3%A9 au', 'café au']],
+    [
+      'myapp://go?next=myapp%3A%2F%2Fa%3Ftoken%3Dabc',
+      ['myapp%3A%2F%2Fa%3Ftoken%3Dabc', 'myapp://a?token=abc', 'abc'],
+    ],
+    ['myapp://a?x=%E0%A4', ['%E0%A4']],
+    ['myapp://orders/7', []],
+    ['myapp://', []],
+  ] as const)
+    assert.deepEqual(linkValues(url), values, url);
+});
+
+const shows = 'Order 7 on deeplink | Params: {"id":"7","token":"abc123"}';
+for (const platform of ['ios', 'android'] as const)
+  for (const next of ['2. Tap "Continue"', '2. Wait for "Continue"', '✓ "Continue"'])
+    test(`${platform}: a failed ${next} hides the link's token the app shows, and nothing else`, async () => {
+      const { ledger, world } = await walk(`1. ${line}\n${next}`, {
+        platform,
+        screen: ({ sentAt }) => showing(platform, sentAt.length ? shows : 'Welcome'),
+      });
+      assert.equal(ledger.verdict, 'FAIL');
+      assert.equal(world.sentAt.length, 1);
+      assert.match(
+        ledger.failure?.seen ?? '',
+        /Order 7 on deeplink \| Params: \{"id":"7","token":"•••"\}/,
+      );
+      assert.doesNotMatch(JSON.stringify(ledger), /abc123/);
+    });
+
+test('a model question after a link gets a placeholder for the token the app shows', async () => {
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'noul', noul: 0.99 }])),
+  );
+  const { blocks } = await parsePlanWithJev(`# Links\n1. ${line}\n✓ the order is open\n`, judge);
+  const f = walker([], judge);
+  let sent = false;
+  f.deps.platform = 'android';
+  f.deps.captureScreen = async () =>
+    screen([element('@text', sent ? shows : 'Welcome', { kind: 'text' })]);
+  f.deps.linkSession = createLinkSession(
+    { platform: 'android', appId: APP, deviceId: SERIAL },
+    {
+      appProcess: async () => 4242,
+      track: (run) => run(),
+      openLink: async () => ((sent = true), 'sent'),
+    },
+  );
+  const ledger = await runPlan(blocks, f.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+  const asked = JSON.stringify(judge.requests);
+  assert.match(asked, /Order 7 on deeplink[^}]*\[QAREN_VALUE_\d+\]/);
+  assert.doesNotMatch(asked, /abc123/);
+});
+
+test('strict pictures stop at a screen that shows a hidden value, not at a short one', async () => {
+  for (const [text, held] of [
+    ['Order 7 on deeplink', false],
+    ['Token abc123', true],
+  ] as const) {
+    const privacy = new ObservedPrivacy();
+    const { ledger } = await walk(`1. ${line}\n✓ "${text}"`, {
+      platform: 'android',
+      screen: ({ sentAt }) => showing('android', sentAt.length ? text : 'Welcome'),
+      extra: { privacy, videoPolicy: 'strict' },
+    });
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+    assert.equal(privacy.latched() !== undefined, held, text);
+  }
+});
+
 for (const videoPolicy of ['strict', 'non-strict'] as const)
   for (const sent of ['sent', 'failed'] as const)
     test(`${videoPolicy} video, link ${sent}: nothing the run writes holds more than the scheme`, (t) => {
@@ -664,6 +742,23 @@ test('a Tap that misses after a link names the link line, not a Tap', async () =
     JSON.stringify(ledger),
   );
   assert.equal(world.sentAt.length, 1);
+});
+
+test('the plan’s first Tap or Fill that misses after a link names the link line, not the launch', async () => {
+  for (const step of ['Tap "Continue"', 'Fill "Name" with "Ada"']) {
+    const { ledger, world } = await walk(`1. ${line}\n2. ${step}`, {
+      platform: 'android',
+      screen: () => showing('android', 'Loading'),
+    });
+    assert.equal(world.sentAt.length, 1, step);
+    assert.match(
+      ledger.failure?.seen ?? '',
+      /^TARGET_NOT_FOUND: .*the step did not find it within its 15 s allowance after the link at line 1/,
+      step,
+    );
+    assert.doesNotMatch(JSON.stringify(ledger), /after launch|AFTER_LAUNCH|first screen/, step);
+    assert.ok(world.now >= 15_000 && world.now < 20_000, `${step}: ${world.now}`);
+  }
 });
 
 test('a picture-only screen gets the link after 15 seconds when an earlier line found something', async () => {

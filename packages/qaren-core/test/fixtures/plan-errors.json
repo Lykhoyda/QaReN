@@ -268,6 +268,118 @@
     "notInDiagnostic": "://"
   },
   {
+    "name": "Open link with a closing curly single quote",
+    "plan": "1. Open link \"myapp://a?x=1’&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with an opening curly single quote",
+    "plan": "1. Open link \"myapp://a?x=1‘&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a low quote",
+    "plan": "1. Open link \"myapp://a?x=1„&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with an opening angle quote",
+    "plan": "1. Open link \"myapp://a?x=1«&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a closing angle quote",
+    "plan": "1. Open link \"myapp://a?x=1»&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a full-width quote",
+    "plan": "1. Open link \"myapp://a?x=1＂&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show",
+    "plan": "1. Open link \"myapp://a?x=1\u200b&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link in angle brackets",
+    "plan": "1. Open link \"<myapp://a?token=hidden>\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show before its scheme",
+    "plan": "1. Open link \"\u200bmyapp://a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show inside its scheme",
+    "plan": "1. Open link \"my\u200bapp://a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after its scheme",
+    "plan": "1. Open link \"myapp:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with no slash after its scheme",
+    "plan": "1. Open link \"myapp:a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash and no quotes",
+    "plan": "1. Open link myapp:/a?token=hidden",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show before its slashes",
+    "plan": "1. Open link \"myapp:\u200b//a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "notInDiagnostic": "hidden"
+  },
+  {
     "name": "Close the app and open link",
     "plan": "1. Close the app and open link \"myapp://open?x=1\"",
     "line": 1,

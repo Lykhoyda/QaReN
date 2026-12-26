@@ -18,6 +18,55 @@ export const isLinkTarget = (quoted: string | undefined): boolean =>
 
 export const isWebLink = (quoted: string): boolean => WEB_LINK.test(quoted.trim());
 
+// One- and two-character values, such as a page number, stand in ordinary text everywhere.
+const MIN_VALUE_LENGTH = 3;
+const unescaped = (text: string): string[] =>
+  [text, text.replaceAll('+', ' ')].flatMap((form) => {
+    try {
+      return [form, decodeURIComponent(form)];
+    } catch {
+      return [form];
+    }
+  });
+
+/**
+ * What a link carries beyond the screen it names, so the app may show it and QaReN hides it like typed text: every
+ * value after an = sign, and each other part that is more than letters and hyphens. A part such as `orders` usually
+ * names a screen, and hiding it would hide that word everywhere.
+ */
+export function linkValues(url: string): string[] {
+  const values = new Set<string>();
+  const collect = (text: string): void => {
+    for (const part of text.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').split(/[/?#&;]/)) {
+      const at = part.indexOf('=');
+      const value = part.slice(at + 1);
+      for (const form of unescaped(value)) {
+        if ([...form.trim()].length < MIN_VALUE_LENGTH) continue;
+        if (at >= 0 || !/^[\p{L}\p{M}-]+$/u.test(form)) values.add(form.trim());
+        // A value can be a link or a query of its own, and the app may show one part of it.
+        if (form !== text && /[/?#&;=]/.test(form)) collect(form);
+      }
+    }
+  };
+  collect(url);
+  return [...values];
+}
+
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+
+// An Open link line that holds a link in a spelling Open link does not take. Read as a Tap instead, it would be
+// printed whole. A label such as "Note: open" or "Q:What is this?" is no link: a space follows the colon or stands
+// before the slash or question mark.
+export function misspeltLink(text: string): string | undefined {
+  const words = text.replace(UNSEEN, '').normalize('NFKC');
+  const rest = /^(?:close\s+(?:the\s+)?app\s+and\s+)?open\s+(?:the\s+)?link\b(.*)$/is.exec(
+    words,
+  )?.[1];
+  if (rest === undefined) return undefined;
+  if (rest.includes('://')) return LINK_START;
+  return /^\s*["“]?\s*[A-Za-z]{2,}:[^\s"”/?]*[/?]/.test(rest) ? LINK_SLASHES : undefined;
+}
+
 export const namesUnquotedLink = (text: string): boolean =>
   UNQUOTED_CUSTOM_LINK.test(text.replace(/"[^"]*"|“[^”]*”/g, '""'));
 
@@ -33,6 +82,8 @@ const LINK_DEV_CLIENT = 'Open link does not send links that control the developm
 const LINK_LENGTH = `Open link takes a link of at most ${MAX_LINK_LENGTH} characters`;
 const LINK_CHARACTERS =
   'Open link takes a link without white space, control characters or quotation marks';
+const LINK_SLASHES = 'Open link takes a link with :// after its scheme';
+const LINK_START = 'Open link takes nothing but the link itself between the quotes';
 const LINK_CLOSED = 'this version opens a link only with the app open';
 
 const TAPS_REPAIR =
@@ -50,6 +101,10 @@ export const LINK_REPAIRS: Readonly<Record<string, string>> = {
   [LINK_LENGTH]: 'shorten the link to the parts this case tests',
   [LINK_CHARACTERS]:
     'percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote',
+  [LINK_START]:
+    'type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show',
+  [LINK_SLASHES]:
+    'write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID',
   [LINK_CLOSED]:
     'use Open link "<link>" while the app is open, or test the start from a link by hand',
 };
@@ -74,8 +129,10 @@ export function linkLineRefusal(step: { url: string; closed?: true }): string | 
   if (isWebLink(step.url)) return LINK_WEB;
   if (step.url.length > MAX_LINK_LENGTH) return LINK_LENGTH;
   // The Android send puts the link in single quotes for the device's shell, and cutLink ends at the first double
-  // quote of either style, so a link that holds one would be printed from there on.
-  if (/[\s\p{Cc}'"“”]/u.test(step.url)) return LINK_CHARACTERS;
+  // quote of either style, so a link that holds one would be printed from there on. No valid link holds any other
+  // quotation mark or an unseen character either: those come from an editor or a copy.
+  if (/[\s\p{Cc}\p{Quotation_Mark}]/u.test(step.url) || step.url.search(UNSEEN) >= 0)
+    return LINK_CHARACTERS;
   return controlsDevClient(step.url) ? LINK_DEV_CLIENT : undefined;
 }
 

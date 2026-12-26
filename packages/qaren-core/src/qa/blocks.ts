@@ -192,6 +192,10 @@ export function recipeMarkdown(
   privateSet: PrivateSet,
   requiredApp?: RequiredApp,
 ): { slug: string; markdown: string } | { unsavable: string } {
+  // A link can carry a token, and a recipe holds the author's lines whole. First, because its
+  // hidden values would name a typed value as the reason.
+  if (blocks.some((block) => block.items.some((item) => item.kind === 'link')))
+    return { unsavable: 'contains an Open link step' };
   const withheld = { unsavable: 'contains a protected plan-typed value' };
   const hit = (text: string): boolean => matchPrivate(text, privateSet, 'persisted').hit;
   if (
@@ -212,9 +216,6 @@ export function recipeMarkdown(
     )
   )
     return { unsavable: 'contains an Answer step' };
-  // A link can carry a token, and a recipe holds the author's lines whole.
-  if (blocks.some((block) => block.items.some((item) => item.kind === 'link')))
-    return { unsavable: 'contains an Open link step' };
   let slug: string;
   try {
     slug = slugify(title ?? blocks[0].title);

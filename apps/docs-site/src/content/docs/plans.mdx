@@ -351,11 +351,12 @@ The system does not report whether the app used the link, so a passed line only 
 QaReN sent it and the app stayed in front. Check the screen it opens on the next line.
 
 - It takes only the app's own scheme with `://`. An `http` or `https` link refuses, and
-  `Open link "myapp:orders"` without `//` stays a Tap.
+  `Open link "myapp:/orders"`, without `://`, refuses too.
 - An iOS development build needs Expo SDK 56 or newer. An installed release build works with
   any SDK. A physical iPhone and navigation-only mode refuse the line.
-- QaReN's output shows only the scheme, `myapp://…`. The app's own Metro log and the video can
-  still show more. A plan with this line is not saved, and neither is a block that holds it.
+- QaReN's output shows the link as `myapp://…`. When the app shows one of the link's values,
+  such as an order number or a token, reports read `•••` instead. Pictures, the video and the
+  app's own Metro log can still show it, so never put a live token in a plan. A plan with this line is not saved, and neither is a block that holds it.
 
 See the [Open link contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#open-an-app-link)
 for the refusals.

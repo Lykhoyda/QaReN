@@ -1310,11 +1310,14 @@ line; when that line fails, `next_action` names the link line as a possible caus
 
 These lines refuse with `PLAN_UNPARSEABLE` before a device is leased: an `http` or `https`
 link, a link outside quotes, a link that controls the Expo development build, more than 2,048
-characters, white space, a control character or a quotation mark (`'`, `"`, `“` or `”`) in
-the link, and `Close the app and open link "…"`, which this version does not run. A title,
+characters, white space, a control character, a character that does not show or a
+quotation mark of any style in the link, anything before the link inside the quotes, such
+as `<`, and `Close the app and open link "…"`, which this version does not run. A title,
 heading or other line that repeats the whole link refuses too, because QaReN prints those.
-`Open link "myapp:orders"`, without `//`, stays a Tap. A physical iPhone and
-[navigation-only mode](#navigation-only-mode) refuse the line.
+A link needs `://`: `Open link "myapp:/orders"` and `Open link "myapp:orders?id=42"` refuse
+too, while a label such as `Open link "Note: open"` or `Open link "myapp:orders"`, with a
+space, or with no slash or question mark, after the colon, stays a Tap. A physical iPhone
+and [navigation-only mode](#navigation-only-mode) refuse the line.
 
 The other refusals (exit 4) are:
 
@@ -1326,9 +1329,24 @@ The other refusals (exit 4) are:
 | `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line found something in it | no |
 | `LINK_NOT_DELIVERED` | the command that opens the link failed, or the app was not in front afterwards | once, at most |
 
-A link can carry a token. QaReN's results, reports, run files and Jev questions hold only
-its scheme, `myapp://…`. The plan file, the app's own Metro output and the video can still hold
-more. A plan with an Open link line is not saved, and neither is a block that contains one.
+A link can carry a token, so never put a live one in a plan. QaReN writes the link itself only
+as `myapp://…`. When the app shows a value of the link on screen, results, reports and run
+files show `•••` and Jev questions a placeholder, as for the text of a literal Fill. That
+covers every value after an `=` sign and each path part that holds more than letters and
+hyphens, such as `4821`, raw and percent-decoded. It has these limits:
+
+- A common value is hidden everywhere: with `?from=email`, the word `email` reads `•••`.
+- Values of one or two characters stay readable, and so does a path part made only of letters
+  and hyphens, such as `orders` or a person's name.
+- A value the app changes, such as one it shows in capitals or cuts short, stays readable.
+- Video and screenshots are not masked. Under the default `video: non-strict` they can show
+  the values; under [`strict`](#video-publication) and with `--installed-app` they are
+  withheld once a hidden value is on screen.
+- A check that [continues](#continue-a-check-on-the-kept-app) from such a run withholds screen
+  text and pictures as `continued-private`, as after a typed literal.
+
+The plan file and the app's own Metro output can still hold the whole link. A plan with an
+Open link line is not saved, and neither is a block that contains one.
 
 ### Fail or delay an app request
 
@@ -2438,8 +2456,8 @@ ended without the walk's own PASS or FAIL result, such as a refusal or a walk
 deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 
 The second check cannot mask other private text the source run learned, such as
-a typed literal, a secure field's value or a value an editable field showed,
-because it never saw those values. Runtime input values, the bullets iOS or
+a typed literal, a value of an Open link line, a secure field's value or a value an
+editable field showed, because it never saw those values. Runtime input values, the bullets iOS or
 Android reports for a secure field the run typed into, and text a field reads
 equal to its own placeholder while the field is shown to be empty do not count;
 the first check still masks them. Bullets of [a secure value the run did not type](#secure-values-the-run-did-not-type)
@@ -8432,7 +8450,9 @@ last longer than the retry window end the step with
 `NATIVE_SNAPSHOT_INCOMPLETE` and the node, dropped and read counts.
 A target that never appears fails
 `TARGET_NOT_FOUND_AFTER_LAUNCH`, with the screen-change count from the presence
-read when it saw any, and a suggestion to insert a `Wait for` the target before
+read when it saw any (when an [Open link line](#open-an-app-link) passed before the step,
+`TARGET_NOT_FOUND` with a reason that names "the link at line N" and the ordinary
+not-found suggestion instead), and a suggestion to insert a `Wait for` the target before
 that line, or move an earlier wait to an element that renders with it. A link-shaped
 target, such as a Fill placeholder of `https://`, gets the ordinary not-found suggestion
 instead. See [row timing](#row-timing) for the measured wait duration.

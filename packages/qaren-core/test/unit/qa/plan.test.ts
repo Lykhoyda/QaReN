@@ -960,6 +960,9 @@ test('a control named like a link stays a Tap', () => {
     ['Open link "View terms"', 'View terms'],
     ['Open "Settings"', 'Settings'],
     ['Open link "myapp:path"', 'myapp:path'],
+    ['Open link "Note: open"', 'Note: open'],
+    ['Open link "Note: on/off"', 'Note: on/off'],
+    ['Open link "Q:What is this?"', 'Q:What is this?'],
     ['Tap "https://example.com opens"', 'https://example.com opens'],
   ]) {
     const step = parseStep(line);

@@ -3,7 +3,14 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
-import { MASK, maskValues, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
+import {
+  MASK,
+  maskValues,
+  matchPrivate,
+  modelMask,
+  planLineBody,
+  projectPlanLine,
+} from './privacy.js';
 import { NAVIGATION_ONLY_REPAIRS } from './interaction-policy.js';
 import {
   LINK_REPAIRS,
@@ -16,6 +23,7 @@ import {
   isWebLink,
   linkLineRefusal,
   namesUnquotedLink,
+  misspeltLink,
   repeatsLink,
 } from './open-link.js';
 import {
@@ -661,6 +669,8 @@ export function parseStep(rest: string): Grammar {
   const target =
     step && ('target' in step ? step.target : 'until' in step ? step.until : undefined);
   if (target?.quoted === undefined && namesUnquotedLink(rest)) return { refuse: LINK_UNQUOTED };
+  const misspelt = misspeltLink(rest);
+  if (misspelt) return { refuse: linkTargetRefusal(target?.quoted) ?? misspelt };
   if (!step) return null;
   if (step.kind === 'press' || step.kind === 'wait') {
     const link = linkTargetRefusal(step.target.quoted);
@@ -1086,7 +1096,7 @@ function laterTyping(text: string): { lead: string; typed: string } | undefined 
 
 // A second problem (such as an empty block) can repeat a private link outside a quoted target.
 function refusalSource(text: string): string {
-  if (text.includes('://')) return '';
+  if (text.includes('://') || misspeltLink(planLineBody(text))) return '';
   const later = laterTyping(text);
   return later ? `${later.lead.trimEnd()} ${MASK}`.trimStart() : text;
 }

@@ -2,4 +2,4 @@
 "qaren": minor
 ---
 
-A plan can now open one of the app's own links while the app is open: `Open link "myapp://orders/42"`. QaReN sends the link once the app shows text, answers the iOS question whether to open it, and shows only the scheme in its output. An `http` or `https` link still refuses. On iOS a development build needs Expo SDK 56 or newer.
+A plan can now open one of the app's own links while the app is open: `Open link "myapp://orders/42"`. QaReN sends the link once the app shows text, answers the iOS question whether to open it, shows only the scheme in its output, and hides the link's values where the app shows them. An `http` or `https` link still refuses. On iOS a development build needs Expo SDK 56 or newer.
