@@ -167,6 +167,12 @@ export async function autoConnect(
   return discoverAndConnect(ctx, portHint, effective, discoverFn, intent, targetRetries);
 }
 
+// An interruption can leave the client usable, as when an app that ended is started again: a state left at
+// 'connecting' would refuse every later connect. A connection that has opened since then keeps its state.
+function stopConnecting(ctx: ConnectContext): void {
+  if (ctx.getState() === 'connecting') ctx.setState('disconnected');
+}
+
 // B111 (D643): discoverFn is injectable for unit tests. GH #184 keeps intent
 // after it for compatibility. Exact-session re-registration passes targetRetries=1
 // so a stale inspector cannot consume the outer deadline; other paths retain five.
@@ -203,8 +209,7 @@ export async function discoverAndConnect(
   try {
     result = await interruptible(() => discoverFn(ctx.getPort(), filtersForDiscover));
   } catch (err) {
-    if (isAbort(err)) throw err;
-    ctx.setState('disconnected');
+    stopConnecting(ctx);
     throw err;
   }
 
@@ -288,7 +293,10 @@ export async function discoverAndConnect(
       console.error('CDP: no target with __DEV__=true found, using last available target');
       connectedTarget = candidate;
     } catch (err) {
-      if (isAbort(err)) throw err;
+      if (isAbort(err)) {
+        stopConnecting(ctx);
+        throw err;
+      }
       if (err instanceof ConnectionSetupSupersededError) throw err;
       if (intent === 'qa') {
         if (!(err instanceof DevCandidateUnavailableError || err instanceof CDPTargetClosedError))
