@@ -32,7 +32,7 @@ import {
 } from '../../../dist/qa/mock-scenario.js';
 import { ReactCaptureIncomplete } from '../../../dist/qa/private-input.js';
 import type { NativeNode } from '../../../dist/qa/screen.js';
-import { mainRequest, openSession, stop } from '../../../dist/qa/walk.js';
+import { mainRequest, openSession, settleReadScreen, stop } from '../../../dist/qa/walk.js';
 import type { ActResult } from '../../../dist/qa/walker.js';
 import type { NativeRequest } from '../../../dist/qa/keyboard-hide.js';
 import { readPrivateRequest, type WireRequest } from '../../../dist/qa/wire.js';
@@ -44,7 +44,7 @@ import {
   _setFetchForTest as setIosFetch,
   getFastRunnerState,
 } from '../../../dist/runners/qaren-ios-runner-client.js';
-import { failResult, okResult } from '../../../dist/utils.js';
+import { failResult, okResult, type ToolResult } from '../../../dist/utils.js';
 import { choice, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 // A silent runtime never answers the read of its marker, and a dropped one goes away with it.
@@ -69,6 +69,8 @@ export interface Script {
   // The title of the iOS system prompt in front; its buttons are the screen's nodes. The runner reads a prompt
   // as an Alert with its buttons, and nothing of the app beneath it.
   prompt?: string;
+  // walkApp: what only the reads that settle the first press show, by test ID; every later read shows `screens`.
+  flash?: Record<string, Shown>;
   // walkApp: the software keyboard is up until the app receives an action.
   keyboard?: true;
   // walkApp: the model may be asked whether a window covers the app.
@@ -188,11 +190,11 @@ async function reached(at: keyof typeof count): Promise<void> {
 
 const LINK_QUESTION = 'Open in “Test App”?';
 // What the platform reports of the screen the app shows now.
-function shownNodes(): NativeNode[] {
+function shownNodes(flash?: Script['flash']): NativeNode[] {
   const screens = script.screens ?? [{ save: 'Save' }, { save: 'Saved' }];
   const asked = { cancel: 'Cancel', open: 'Open' };
   const shown = Object.entries(
-    app.linkQuestion ? asked : screens[Math.min(count.send, screens.length - 1)],
+    app.linkQuestion ? asked : (flash ?? screens[Math.min(count.send, screens.length - 1)]),
   );
   const node = { enabled: true, hittable: true };
   const box = (y: number, height: number) => ({ rect: { x: 0, y, width: 400, height } });
@@ -219,10 +221,10 @@ let generation = 0;
 
 // One complete read of that screen. An iOS read of what a person can see is given a budget, and also
 // says how and when each node was seen.
-function platformRead(appId: string, appliedBudgetMs?: number) {
+function platformRead(appId: string, appliedBudgetMs?: number, flash?: Script['flash']) {
   generation += 1;
   const captureId = `capture-${generation}`;
-  const nodes = shownNodes().map((node, nodeIndex) =>
+  const nodes = shownNodes(flash).map((node, nodeIndex) =>
     appliedBudgetMs === undefined
       ? node
       : {
@@ -515,6 +517,12 @@ async function walkApp(
       (context as QaDispatchContext | undefined)?.authorize();
       event(`runner ${action}`);
       await reached('send');
+      if (script.flash && action === 'press' && count.send === 1) {
+        const { snapshotVerdict, ...seen } = platformRead(appId, undefined, script.flash);
+        await (context as QaDispatchContext).onSettleRead(
+          okResult(seen, { meta: { snapshotVerdict } }),
+        );
+      }
       return { ok: true, proven: true, ...reply };
     };
   Object.assign(deps, {
@@ -528,6 +536,7 @@ async function walkApp(
       await sleep(ms);
     },
     interruptionVeto: script.veto,
+    settleScreen: (read: ToolResult) => settleReadScreen(read, { appId, releaseApp: false }),
     captureScreen: async (input?: { hideGuardRead?: true; platformPresence?: boolean }) => {
       const { hideGuardRead, platformPresence } = input ?? {};
       await reached('read');
