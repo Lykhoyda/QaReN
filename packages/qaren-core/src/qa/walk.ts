@@ -92,6 +92,8 @@ import { captureQaScreenshot } from './screenshot.js';
 import {
   createDeviceSnapshotHandler,
   androidAppProcessId,
+  androidAppProcessIds,
+  androidProcessParents,
   androidFirstScreen,
   iosAppProcessId,
   isAppRunning,
@@ -137,6 +139,10 @@ import { HandlerError, adapt, describeError, fillEvidence, unwrap } from './adap
 import {
   AppProcessGoneError,
   NativeCaptureError,
+  admitAndroidApp,
+  androidProcessGuard,
+  type AndroidAdmission,
+  type AndroidProcessReads,
   boundedCapture,
   captureScreen,
   nativeDevOverlayObservation,
@@ -179,7 +185,14 @@ import {
   type AdmissionRefusalFacts,
 } from './admission.js';
 import { type TapCover } from './resolve.js';
-import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
+import {
+  type ActResult,
+  type WalkerDeps,
+  WAIT_BUDGET_MS,
+  androidProcessFailure,
+  loginBlock,
+  runPlan,
+} from './walker.js';
 import type { AppAlertCounts } from './app-alert.js';
 import { loadBlock, readBlock } from './blocks.js';
 import type { CorpusScope } from '../domain/action-store.js';
@@ -455,7 +468,7 @@ async function openInstalled({
     snapshot: Handler<{ action: 'snapshot'; qaReadOnly?: true; leakRecovery?: false }>;
     admit: () => void;
   };
-}): Promise<void> {
+}): Promise<number> {
   const ownRunners = physical
     ? [
         ...QAREN_RUNNER_APP_IDS,
@@ -582,6 +595,7 @@ async function openInstalled({
   };
 
   log(`installed app: start (budget ${budgetSeconds} s)`);
+  let proven = 0;
   try {
     await withDeadline(startDeadline, startTimeout, async () => {
       if (!physical)
@@ -592,7 +606,7 @@ async function openInstalled({
       const launched = physical ? physical.appPid : await runStage('process-read', readProcess);
       await runStage('session-open', () => (opening = open(startDeadline)));
       await runStage('bind', () => proveProcess(launched, false));
-      await runStage('proof-read', () => proveProcess(launched, true));
+      proven = await runStage('proof-read', () => proveProcess(launched, true));
     });
     throwIfCancelled();
     checkDeadline();
@@ -621,6 +635,18 @@ async function openInstalled({
     throw error;
   }
   log(`installed app: start done in ${Math.round(performance.now() - started)} ms`);
+  return proven;
+}
+
+// A continued walk keeps its own guard, and an iOS snapshot names the process itself. An installed app is judged by the
+// id its opening proved; every other Android walk chooses its ids once, here.
+export async function admitWalkProcess(
+  walk: { platform: 'ios' | 'android'; continued: boolean; launched?: number },
+  reads: AndroidProcessReads,
+  pause?: (ms: number) => Promise<void>,
+): Promise<AndroidAdmission | undefined> {
+  if (walk.platform !== 'android' || walk.continued) return undefined;
+  return walk.launched === undefined ? admitAndroidApp(reads, pause) : [walk.launched];
 }
 
 function act(
@@ -1150,8 +1176,9 @@ export async function openSession(
     }
     log(`continued on the kept app process ${pid}; QaReN's in-app helpers were rebuilt`);
   };
+  let launched: number | undefined;
   if (installed) {
-    await openInstalled({
+    launched = await openInstalled({
       appId,
       attachBudgetMs: request.attachBudgetMs,
       walkDeadline,
@@ -1488,8 +1515,27 @@ export async function openSession(
       });
     }
   }
+  const processReads: AndroidProcessReads = {
+    ids: (timeoutMs) =>
+      stop.track(() =>
+        androidAppProcessIds(appId, target.deviceId, performance.now() + timeoutMs),
+      ),
+    parents: (ids, timeoutMs) =>
+      stop.track(() =>
+        androidProcessParents(ids, target.deviceId, performance.now() + timeoutMs),
+      ),
+  };
+  const processes = await admitWalkProcess(
+    { platform, continued: continued !== undefined, launched },
+    processReads,
+  );
   const admittedAtMs = Date.now();
   if (!installed) admittedSnapshots.admit();
+  if (processes) {
+    admittedSnapshots.trackAndroid(processes);
+    if (processes === 'unproven')
+      log("the app's process could not be read at admission; the walk stays unproven");
+  }
   cancellationSignal();
 
   // The app's process is read before every send; its runtime is checked again as the send leaves.
@@ -1850,6 +1896,9 @@ export async function openSession(
             read: () => stop.track(() => androidAppProcessId(appId, target.deviceId)),
           },
         }
+      : {}),
+    ...(processes
+      ? { processGuard: androidProcessGuard(admittedSnapshots, processReads.ids, now) }
       : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
       ? {
@@ -2418,6 +2467,15 @@ async function walkRequest(
       ...(opened.deps.judge?.calls ?? []),
     ]);
     ledger.admittedAtMs = opened.admittedAtMs;
+    if (
+      !stop.stopping &&
+      code !== 'PRIVATE_INPUT_CAPTURE_UNKNOWN' &&
+      !(error instanceof InputPrivacyRefusal)
+    ) {
+      const standing = await opened.deps.processGuard?.settle();
+      if (standing?.state === 'changed')
+        ledger.failure = androidProcessFailure(standing, ledger.failure?.step ?? 0);
+    }
     ledger.publicationInterrupted = opened.deps.publicationInterrupted?.() === true;
     ledger.continuityEvents = opened.deps.continuityEvents?.() ?? [];
     ledger.continuityEventsDropped = opened.deps.continuityEventsDropped?.() ?? 0;

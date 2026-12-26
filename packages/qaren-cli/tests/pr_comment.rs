@@ -817,3 +817,38 @@ fn the_pull_request_says_when_the_text_reader_did_not_check_every_text() {
         }
     }
 }
+
+// An Android restart is proven after the lines it could not be excluded from have passed: the failure names the first
+// of them, so it stands on a line whose own row passed and before the last passed line.
+#[test]
+fn a_process_change_that_failed_an_earlier_line_stays_consistent() {
+    let row = |line: u64| {
+        serde_json::json!({"block": "plan", "line": line, "attempt": 1, "kind": "step",
+            "resolvedBy": "exact", "t": line * 100, "outcome": "pass", "text": "Tap"})
+    };
+    let ledger = ledger(serde_json::json!({
+        "verdict": "FAIL", "path": "walk", "publicationInterrupted": true, "admittedAtMs": 100_000,
+        "blocks": [{"key": "plan", "outcome": "fail", "source": "discovered"}],
+        "steps": [row(5), row(6), row(9)],
+        "jev": {"calls": 0, "medianMs": 0, "inputTokens": 0, "callDetails": []},
+        "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        "continuityEvents": [{"signal": "app-process-changed", "atMs": 106_000, "line": 6, "counted": true,
+            "detail": {"fromPid": 3139, "toPid": 4813}}],
+        "failure": {"step": 6,
+            "seen": "APP_PROCESS_CHANGED: the app restarted or crashed between line 6 and line 9. Check the app's crash log.",
+            "suggestion": "If the plan restarts the app on purpose, add `Wait for the app to restart` right after the step that does it."}
+    }));
+    let local = qaren::report::render(&input(&ledger));
+    assert!(
+        line_starting(&local, "Step 6:").contains("between line 6 and line 9"),
+        "{local}"
+    );
+    let suggestion = line_starting(&local, "Suggested plan edit:");
+    assert!(
+        suggestion.contains("Wait for the app to restart"),
+        "{suggestion}"
+    );
+    let body = comment(&ledger, None);
+    let failing = line_starting(&body, "**Failing step**");
+    assert!(failing.starts_with("**Failing step** 6: "), "{failing}");
+}

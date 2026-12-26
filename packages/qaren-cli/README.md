@@ -2047,9 +2047,9 @@ QaReN waits for it to be ready or at the first screen, refuses with
 `CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running` when nothing
 runs the app any more) and records the continuation as lost. A process
 change later in the walk ends the continuation as lost at the first line where
-the app left the kept process, whatever the verdict. The walk refuses with
-`APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
-failure, or another refusal ends the walk first.
+the app left the kept process, whatever the verdict. The step at that line, a
+Wait or a check included, fails with exit 1 and names `APP_PROCESS_CHANGED`,
+unless another refusal ends the walk first.
 
 On Android, QaReN brings the kept app to the front with the launcher intent,
 never the development client's link, and gives the walk no launch URL, since
@@ -3513,6 +3513,8 @@ app's process running, the outcome is known: the step is a plain
 launcher (<home package>)" (the receipt detail is `line <n>: ` followed by it),
 and its next action is "Back on this screen closes the app. Close it with its
 own control in the plan, or fix the app's Back handling."
+When the app's process is gone, the walk fails `APP_PROCESS_CHANGED` instead (see
+[process check](#android-process-check)).
 This is the app's Back handling, for example a main activity that moves its
 task to the background on Back; a plan step after it cannot run. Such a failure
 is matched as a repeat like other step failures. Any other window in front
@@ -5602,8 +5604,10 @@ same app process on both sides of a restart is recorded as an uncounted
 `runner-recovery` continuity event; a different or missing app process, read
 after a restart or after a failed start, or on iOS read before a restart and
 differing from the last capture, is `APP_PROCESS_CHANGED` rather than
-runner-down, and a failed start records no `runner-recovery` event; on Android,
-a restart whose app process could not be read is counted as an interruption. A
+runner-down, and a failed start records no `runner-recovery` event. On Android
+the walk's next [process reading](#android-process-check) settles a restart whose
+app process could not be read; with `--continue-from` it is counted as an
+interruption. A
 step that has sent anything is never sent again. If the screen read after a
 send fails, the walker does not request another runner restart. Ordinary read
 retries and native timeout handling still apply, including iOS relaunch during
@@ -7758,6 +7762,36 @@ captures (a crash or restart), or a snapshot or platform-presence capture report
 refuses `APP_PROCESS_UNKNOWN`; a runner built from an older checkout needs a rebuild
 (`RN_RUNNER_BUILD=local`).
 
+<a id="android-process-check"></a>
+On Android a capture names no process, so QaReN asks for it beside each capture
+with `adb shell pidof <app id>` on the run's device. A call may take one second at
+most and never longer than the step has left, and its time does not count against
+the step. When the walk is admitted, QaReN notes the process or processes that run
+the app; a short-lived child process that carries the app's name is left out, and
+an app open in two profiles keeps both. From then on:
+
+- While every noted process is still there, nothing happens.
+- When none is there any more, or two readings one second apart find nothing, the
+  app crashed or restarted. The walk fails with exit 1 and `APP_PROCESS_CHANGED`,
+  and the video is not published. The failure stands on the first line the app was
+  not proven to be the same at. If later lines ran before QaReN could tell, it
+  names the range, such as `between line 6 and line 9`.
+- When a reading fails, or only one of two profiles is left, the next reading
+  decides. If the walk ends without one, QaReN reads again for up to about 6
+  seconds. If that settles nothing either, the verdict stands, an
+  `app-process-unproven` event names the first unproven line, and the video is not
+  published.
+
+In the last two cases no block that reaches that line or a later one is saved.
+Android can also end an app itself, for example after a permission is revoked or
+while another app is in front; the check fails then too. If the processes cannot be
+read when the walk is admitted, the whole walk stays unproven in the same way. A
+[`--continue-from`](#continue-a-check-on-the-kept-app) walk keeps its own, stricter process check.
+
+If nothing runs under the app's package name because the app sets
+`android:process`, the video is never published. If only a service runs under that
+name, the service's normal end reads as a crash.
+
 ### iOS runner
 
 The simulator shows `QaReN` (host) and `QaReN-Runner` (test runner); both remain
@@ -9816,7 +9850,8 @@ overlay and the retry passes. A pre-plan login does not reset these interruption
 
 [Runner recovery](#check-a-plan) or a runner leak does not alone interrupt publication when a
 snapshot proves the same app process is still in the foreground, either in that
-observation or a later one. A missing process read can likewise resolve on later
+observation or a later one. On Android the [process check](#android-process-check)
+gives that proof. A missing process read can likewise resolve on later
 same-process proof. If the walk ends without the required proof, the copy is
 withheld and the report names QaReN as the owner rather than claiming an app
 restart. Proven app-stop, process-change and launcher evidence still interrupt
@@ -9839,7 +9874,8 @@ cause when non-strict video is eligible. A kept video's report names the first
 retained runner recovery inside its publication window; the runner frames remain
 in the copy. Displayed offsets are measured after admission and mark observation
 completion, rather than the start of runner frames or a position in the trimmed
-video.
+video. Android's process events are the exception: their offset marks the first
+capture or action after which the app's process was no longer proven.
 
 For `withheld-privacy`, the pull request comment adds only the closed cause code,
 for example `(generic-value)`; it omits line numbers, qualifiers and counts.

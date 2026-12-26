@@ -98,6 +98,150 @@ const RELEASE_APP_SURFACES: readonly unknown[] = [
   'react_native_dev_menu',
 ];
 
+// The ids of a first `pidof` look that are the app itself. A short-lived child carries the app's name too: its
+// parent is the app, another id of that same look, or process 1 once the app that forked it has ended.
+export function appProcessIds(
+  first: readonly number[],
+  parents: ReadonlyMap<number, number>,
+  starting: readonly number[] = [],
+): number[] {
+  return first.filter((id) => {
+    const parent = parents.get(id);
+    return (
+      parent !== undefined &&
+      parent !== 1 &&
+      !starting.includes(parent) &&
+      !(first.includes(parent) && parent !== id)
+    );
+  });
+}
+
+export interface AndroidProcessReads {
+  // Every id carrying the app's name; an empty list when nothing does. Rejects when the read failed.
+  ids(timeoutMs: number): Promise<number[]>;
+  // The parent of each given id that still runs. Rejects when the read failed.
+  parents(ids: readonly number[], timeoutMs: number): Promise<Map<number, number>>;
+}
+
+// The starting ids an Android walk is judged by, that the app was already replaced, or that nothing was proven.
+export type AndroidAdmission = readonly number[] | 'changed' | 'unproven';
+
+const PROCESS_TRIES = 3;
+const PROCESS_RETRY_MS = 300;
+const PROCESS_LOOK_MS = 1_000;
+const ADMISSION_READ_MS = 5_000;
+const WALK_READ_MS = 1_000;
+// A last-read try may take two calls and the pause between them, so the last one starts early enough to end near 6 s.
+const LAST_READ_START_MS = 3_000;
+
+export async function admitAndroidApp(
+  reads: AndroidProcessReads,
+  pause: (ms: number) => Promise<void> = sleep,
+): Promise<AndroidAdmission> {
+  const tries = async <T>(read: () => Promise<T | undefined>): Promise<T | undefined> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const answer = await read();
+        if (answer !== undefined) return answer;
+      } catch (error) {
+        if (isAbort(error)) throw error;
+      }
+      if (attempt === PROCESS_TRIES) return undefined;
+      await pause(PROCESS_RETRY_MS);
+    }
+  };
+  // The app has just shown its screen, so an answer without an id is a failed try, not a gone app.
+  const first = await tries(async () => {
+    const ids = await reads.ids(ADMISSION_READ_MS);
+    return ids.length ? ids : undefined;
+  });
+  if (!first) return 'unproven';
+  // A live app is in every answer, so a single id is the app.
+  if (first.length === 1) return first;
+  await pause(PROCESS_LOOK_MS);
+  const parents = await tries(() => reads.parents(first, ADMISSION_READ_MS));
+  if (!parents) return 'unproven';
+  const chosen = appProcessIds(first, parents);
+  return chosen.length ? chosen : 'changed';
+}
+
+export type ProcessAnswer = 'same' | 'changed' | 'unproven';
+
+// Where an Android walk stands: the first line its process was not proven at, and the last line that ran since.
+export interface ProcessStanding {
+  state: ProcessAnswer;
+  line?: number;
+  through?: number;
+}
+
+export interface AndroidProcessGuard {
+  // Asks once after a capture, within the time the step has left.
+  check(deadline?: number): Promise<ProcessAnswer>;
+  sent(): void;
+  // Another reader proved that the app's process ended. False when this walk has no process to compare with.
+  lost(): boolean;
+  // The walk's last read, for a gap that is still open.
+  settle(): Promise<ProcessStanding>;
+}
+
+export function androidProcessGuard(
+  continuity: {
+    processes(ids: readonly number[] | undefined): ProcessAnswer;
+    sent(): void;
+    lost(): boolean;
+    standing(): ProcessStanding;
+    asks(): boolean;
+  },
+  ids: AndroidProcessReads['ids'],
+  now: () => number,
+  pause: (ms: number) => Promise<void> = sleep,
+): AndroidProcessGuard {
+  const read = async (timeoutMs: number): Promise<number[] | undefined> => {
+    try {
+      return await ids(timeoutMs);
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      return undefined;
+    }
+  };
+  // An app that is really gone answers empty twice, one second apart; undefined when that was not established.
+  const look = async (left: () => number): Promise<number[] | undefined> => {
+    if (left() <= 0) return undefined;
+    const answer = await read(Math.min(WALK_READ_MS, left()));
+    if (!answer || answer.length) return answer;
+    if (left() <= PROCESS_LOOK_MS) return undefined;
+    await pause(PROCESS_LOOK_MS);
+    return left() <= 0 ? undefined : read(Math.min(WALK_READ_MS, left()));
+  };
+  return {
+    sent: continuity.sent,
+    lost: continuity.lost,
+    async check(deadline = Infinity) {
+      return continuity.processes(
+        continuity.asks() ? await look(() => Math.floor(deadline - now())) : undefined,
+      );
+    },
+    async settle() {
+      const startedAt = now();
+      for (
+        let attempt = 1;
+        attempt <= PROCESS_TRIES &&
+        continuity.asks() &&
+        continuity.standing().state === 'unproven' &&
+        now() - startedAt < LAST_READ_START_MS;
+        attempt++
+      ) {
+        if (attempt > 1) await pause(PROCESS_RETRY_MS);
+        const answer = await look(() => Infinity);
+        if (!answer) continue;
+        continuity.processes(answer);
+        break;
+      }
+      return continuity.standing();
+    },
+  };
+}
+
 export function postAdmissionSnapshots<A>(
   snapshot: (args: A) => Promise<ToolResult>,
   appId: string,
@@ -114,9 +258,17 @@ export function postAdmissionSnapshots<A>(
     | {
         baseline?: number;
         atMs: number;
+        // The first line it was not proven at; the event is only written when the walk ends.
+        line?: number;
         recoveries: ContinuityEvent[];
       }
     | undefined;
+  // Android snapshots carry no process, so its ids are asked for beside them. Unset on iOS and on a continued
+  // Android walk, whose own guard would never close a gap.
+  let android: { starting: readonly number[] } | undefined;
+  let firstLine: number | undefined;
+  let gap: { atMs: number; line?: number } | undefined;
+  let change: { event: ContinuityEvent; through?: number } | undefined;
   const record = (event: ContinuityEvent) => {
     if (!admitted) {
       event.counted = false;
@@ -137,16 +289,94 @@ export function postAdmissionSnapshots<A>(
         dropped--;
         record(first);
       } else if (!first && detail?.unresolved) {
-        record({ signal: 'app-process-unproven', atMs: pending.atMs, counted, detail });
+        record({
+          signal: 'app-process-unproven',
+          atMs: pending.atMs,
+          counted,
+          ...(pending.line === undefined ? {} : { line: pending.line }),
+          detail,
+        });
       }
     }
     pending = undefined;
   };
-  const finish = () => resolvePending(true, { unresolved: true });
+  const openGap = (atMs: number) => {
+    if (android && !change) gap ??= { atMs, line: activeLine };
+  };
+  // A gap opened before the first line, such as by a pinned lane's first screen, counts as that line.
+  const lineOf = (open: { line?: number }) => open.line ?? firstLine;
+  // One event for the whole walk, dated where the gap opened so it precedes whatever the change caused.
+  const processLost = (toPid?: number) => {
+    if (!android || change) return;
+    const { starting } = android;
+    openGap(Date.now());
+    const { atMs, ...open } = gap!;
+    const line = lineOf(open);
+    gap = undefined;
+    const event = record({
+      signal: 'app-process-changed',
+      atMs,
+      counted: true,
+      ...(line === undefined ? {} : { line }),
+      detail: {
+        ...(starting.length === 1 ? { fromPid: starting[0] } : {}),
+        ...(toPid === undefined ? {} : { toPid }),
+      },
+    });
+    change = { event, through: activeLine };
+  };
+  let unprovenRecorded = false;
+  const finish = () => {
+    resolvePending(true, { unresolved: true });
+    if (!gap || unprovenRecorded) return;
+    unprovenRecorded = true;
+    const line = lineOf(gap);
+    record({
+      signal: 'app-process-unproven',
+      atMs: gap.atMs,
+      counted: true,
+      ...(line === undefined ? {} : { line }),
+      detail: { unresolved: true },
+    });
+  };
   return {
     admit: () => {
       admitted = true;
     },
+    // Called once an Android walk is admitted, never before admit(); without a starting id the walk stays unproven from its first line.
+    trackAndroid: (admission: AndroidAdmission) => {
+      android = { starting: typeof admission === 'string' ? [] : admission };
+      if (typeof admission !== 'string') return;
+      openGap(Date.now());
+      if (admission === 'changed') processLost();
+    },
+    asks: () => !!android?.starting.length && !change,
+    // Undefined ids: the read failed or ran out of time. An empty list: two empty answers one second apart.
+    processes: (ids: readonly number[] | undefined): ProcessAnswer => {
+      if (change) return 'changed';
+      if (!android?.starting.length || !ids) return 'unproven';
+      const alive = android.starting.filter((id) => ids.includes(id)).length;
+      if (alive === android.starting.length) {
+        gap = undefined;
+        return 'same';
+      }
+      if (alive) return 'unproven';
+      processLost(ids.length === 1 ? ids[0] : undefined);
+      return 'changed';
+    },
+    sent: () => openGap(Date.now()),
+    lost: () => {
+      if (change) return true;
+      if (!android?.starting.length) return false;
+      processLost();
+      return true;
+    },
+    standing: (): ProcessStanding =>
+      change
+        ? { state: 'changed', line: change.event.line, through: change.through }
+        : gap
+          ? { state: 'unproven', line: lineOf(gap), through: activeLine }
+          : { state: 'same' },
     finish,
     interrupted: () => {
       finish();
@@ -155,6 +385,9 @@ export function postAdmissionSnapshots<A>(
     events: () => events.slice().sort((a, b) => a.atMs - b.atMs),
     line: (line: number | undefined) => {
       activeLine = line;
+      firstLine ??= line;
+      // A change that admission itself proved belongs to the first line that runs.
+      if (change) change.event.line ??= line;
     },
     dropped: () => dropped,
     // QaReN restarted its own runner before the step sent anything. The same app
@@ -165,9 +398,17 @@ export function postAdmissionSnapshots<A>(
       const event = record({
         signal: 'runner-recovery',
         atMs,
-        counted: proven && fromPid !== toPid,
+        // With starting ids to compare against, a change is its own event.
+        counted: !android && proven && fromPid !== toPid,
         detail: { recoveryTier: 'runner-relaunch', ...(proven ? { fromPid, toPid } : {}) },
       });
+      if (android) {
+        // The starting ids stay: moved to what recovery read, a replaced app would look like the same one.
+        const { starting } = android;
+        const other = [fromPid, toPid].find((id) => id !== undefined && !starting.includes(id));
+        if (starting.length && other !== undefined) processLost(other);
+        return;
+      }
       if (proven) {
         // Only a platform whose snapshots carry the app's process keeps a baseline (iOS); on Android
         // a baseline the snapshots never confirm would read as an unresolved interruption at finish.
@@ -185,13 +426,15 @@ export function postAdmissionSnapshots<A>(
         return;
       }
       if (admitted) {
-        pending ??= { baseline: appProcess, atMs, recoveries: [] };
+        pending ??= { baseline: appProcess, atMs, line: activeLine, recoveries: [] };
         if (pending.recoveries.length < 16) pending.recoveries.push(event);
       }
     },
     // For a read that no step or publication may depend on: what it sees is not counted as the app's continuity.
     unrecorded: (args: A): Promise<ToolResult> => snapshot(args),
     async snapshot(args: A): Promise<ToolResult> {
+      // Dated before the read is sent, so the gap is older than anything the capture shows.
+      openGap(Date.now());
       const result = await snapshot(args);
       const atMs = Date.now();
       let envelope: unknown;
@@ -237,9 +480,10 @@ export function postAdmissionSnapshots<A>(
         });
         if (
           admitted &&
+          !android &&
           !(appProcess !== undefined && observed === appProcess && surface === 'app')
         ) {
-          pending ??= { baseline: appProcess, atMs, recoveries: [] };
+          pending ??= { baseline: appProcess, atMs, line: activeLine, recoveries: [] };
           if (pending.recoveries.length < 16) pending.recoveries.push(event);
         }
       }
@@ -251,7 +495,8 @@ export function postAdmissionSnapshots<A>(
           else if (surface === 'app' || pending.recoveries.length === 0) resolvePending(false);
         }
         if (appProcess !== undefined) {
-          if (observed === undefined) pending ??= { baseline: appProcess, atMs, recoveries: [] };
+          if (observed === undefined)
+            pending ??= { baseline: appProcess, atMs, line: activeLine, recoveries: [] };
           else if (observed !== appProcess)
             record({
               signal: 'app-process-changed',

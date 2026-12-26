@@ -23,7 +23,7 @@ function entry(kind: string, root: string) {
     import { ObservedPrivacy } from ${JSON.stringify(privacyModule)};
     import { RunInputs, withInputs } from ${JSON.stringify(inputModule)};
     import { NativeSnapshotIncomplete, ReactCaptureIncomplete, applyNativePrivateInputs } from ${JSON.stringify(captureModule)};
-    import { postAdmissionSnapshots } from ${JSON.stringify(continuityModule)};
+    import { androidProcessGuard, postAdmissionSnapshots } from ${JSON.stringify(continuityModule)};
     import { okResult } from ${JSON.stringify(utilsModule)};
     import { join } from ${JSON.stringify(screenModule)};
     import { element, screen, walker, scriptedJudge } from ${JSON.stringify(fixtures)};
@@ -91,6 +91,33 @@ function entry(kind: string, root: string) {
           await snapshots.snapshot({});
           throw new NativeSnapshotIncomplete(0, ['synthetic']);
         };
+      }
+      if (kind === 'android-throws') {
+        const snapshots = postAdmissionSnapshots(async () => okResult({ nodes: [] }, { meta: { foregroundSurface: 'app' } }), request.appId);
+        snapshots.admit();
+        snapshots.trackAndroid([3139]);
+        f.deps.processGuard = androidProcessGuard(snapshots, async () => {
+          if (!moved) return [3139];
+          return [4813];
+        }, f.deps.now, f.deps.sleep);
+        f.deps.publicationInterrupted = snapshots.interrupted;
+        f.deps.continuityEvents = snapshots.events;
+        f.deps.continuityEventsDropped = snapshots.dropped;
+        f.deps.continuityLine = snapshots.line;
+        const capture = f.deps.captureScreen;
+        f.deps.captureScreen = async (options) => {
+          await snapshots.snapshot({});
+          return capture(options);
+        };
+        f.deps.scroll = async (_direction, context) => {
+          context?.authorize();
+          moved = true;
+          return { ok: true, proven: false };
+        };
+        privacy.observe = ((observe) => (screen) => {
+          if (moved) throw new Error('synthetic failure of the walk itself');
+          return observe.call(privacy, screen);
+        })(privacy.observe);
       }
       f.deps.row = row;
       if (kind === 'warm') f.deps.captureScreen = async () => ({ front: 'unknown', elements: [], visibleText: [], coverage: { native: 'complete', react: 'complete' } });
@@ -198,5 +225,39 @@ test('walk entry places a process change on the step whose incomplete capture sa
   assert.deepEqual(
     changed.map((event: { counted: boolean; line?: number }) => [event.counted, event.line]),
     [[true, 1]],
+  );
+});
+
+// R16 of the Android restart guard plan: a walk that throws with a process gap open still gets its last read, and
+// what it proves replaces the error.
+test('walk entry reports the restart behind an error that ended the walk', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'qaren-android-throws-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const child = entry('android-throws', root);
+  assert.equal(child.status, 1, child.stderr + child.stdout);
+  const result = child.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .at(-1).payload;
+  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.failure.step, 1);
+  assert.match(result.failure.seen, /^APP_PROCESS_CHANGED: /);
+  assert.equal(result.publicationInterrupted, true);
+  assert.deepEqual(
+    result.continuityEvents.map(({ signal, line, counted, detail }: Record<string, unknown>) => ({
+      signal,
+      line,
+      counted,
+      detail,
+    })),
+    [
+      {
+        signal: 'app-process-changed',
+        line: 1,
+        counted: true,
+        detail: { fromPid: 3139, toPid: 4813 },
+      },
+    ],
   );
 });

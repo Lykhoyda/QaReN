@@ -379,6 +379,8 @@ import {
   emitCaptureDiagnostics,
   emitQuotedTargetDiagnostic,
   NativeCaptureError,
+  type AndroidProcessGuard,
+  type ProcessStanding,
 } from './capture.js';
 import {
   QaDispatchContext,
@@ -673,6 +675,8 @@ export interface WalkerDeps {
   // The app process every capture must still belong to, set by the first capture unless known. iOS reads it from
   // the capture; Android, whose capture has none, with read beside each capture, never onto the screen.
   appProcess?: { expected?: number; read?(): Promise<number | undefined> };
+  // Android, except a continued walk: whether the app still runs as the processes the walk was admitted with.
+  processGuard?: AndroidProcessGuard;
   hideDevMenu?(): Promise<ActResult>;
   // A configured login wall; an absent block means it was missing or unreadable.
   login?: { marker: LoginMarker; block?: Block };
@@ -724,6 +728,8 @@ interface Observation {
   screen: Screen;
   timing: ObservationTiming;
   platformPresence: boolean;
+  // How long the process read after this capture took; it never counts against the step's time.
+  askedMs?: number;
 }
 
 // The Fill ladder steps to rung 3 only inside this budget from the item's start.
@@ -1707,6 +1713,13 @@ async function walkBlockScoped(
       ...extra,
     });
   };
+  // Where the process guard holds the walk's process, it alone records the change, at the first unproven line.
+  const appProcessLost = (signal: 'app-process-changed' | 'app-process-gone'): void => {
+    if (deps.processGuard?.lost()) return;
+    markContinuity(sequence, { signal, line: lossLine() });
+  };
+  const stepEnd = (until = Infinity): number =>
+    Math.min(until, itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
   const assertActive = (): void => {
     cancellationSignal();
     if (deps.cancelled?.()) throw new QaDispatchError('RUN_CANCELLED');
@@ -1811,6 +1824,7 @@ async function walkBlockScoped(
       } catch (error) {
         if (isAbort(error)) throw error;
         if (error instanceof AppProcessGoneError) throw processChanged();
+        if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') throw processChanged();
         // The runner refuses to read an app that is no longer in front, so a kept app that died fails the capture
         // before the guard below reads its pid; an unchanged or unreadable pid leaves the capture's own error.
         const kept = deps.appProcess;
@@ -1833,6 +1847,10 @@ async function walkBlockScoped(
       const privacyStarted = deps.timing ? deps.now() : 0;
       privacy.observe(latest);
       recordMediaLatch(privacy, sequence, deps, line);
+      // The read beside the capture is not the screen's age: a slow one must not expire a good screen.
+      const capturedAt = deps.processGuard ? deps.now() : undefined;
+      if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') throw processChanged();
+      const askedMs = capturedAt === undefined ? 0 : deps.now() - capturedAt;
       guardAppProcess(
         deps.appProcess,
         deps.appProcess?.read
@@ -1860,8 +1878,9 @@ async function walkBlockScoped(
           ms: deps.now() - privacyStarted,
         });
       assertActive();
-      if (until !== undefined && deps.now() >= until) throw new CaptureDeadline();
-      const timing = admitObservation(readStartedAt, deps.now());
+      const completedAt = capturedAt ?? deps.now();
+      if (until !== undefined && completedAt >= until) throw new CaptureDeadline();
+      const timing = admitObservation(readStartedAt, completedAt);
       if (timing) captured.set(latest, { at: timing.completedAt, id });
       if (!timing)
         throw new ResolutionError({
@@ -1889,7 +1908,13 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
-      const observation = { screen: latest, timing, id, platformPresence };
+      const observation = {
+        screen: latest,
+        timing,
+        id,
+        platformPresence,
+        ...(askedMs ? { askedMs } : {}),
+      };
       if (consumed && step === consumed.item) consumed.lastAdmitted = observation;
       lineRead = observation;
       literalReportRead = latest;
@@ -1913,7 +1938,7 @@ async function walkBlockScoped(
           reason: DEV_ERROR_REFUSALS.ACTION_UNCERTAIN,
         });
       if (error instanceof ResolutionError && error.code === 'APP_PROCESS_CHANGED')
-        markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+        appProcessLost('app-process-changed');
       throw error;
     } finally {
       if (deps.timing) {
@@ -2331,9 +2356,10 @@ async function walkBlockScoped(
     }
     return { frames };
   };
+  const judgedAt = (observation: Observation): number => deps.now() - (observation.askedMs ?? 0);
   const usable = (observation: Observation, item: Item, deadline = Infinity): void => {
     assertActive();
-    const now = deps.now();
+    const now = judgedAt(observation);
     if (!observationUsable(observation.timing, now, deadline)) {
       metric('expiry', observation, { outcome: 'failed' });
       const itemExpired = now >= deadline;
@@ -2482,6 +2508,7 @@ async function walkBlockScoped(
       override authorize(): void {
         if (spent?.pressAuthorized) this.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
         super.authorize();
+        deps.processGuard?.sent();
         if (spent && plannedPress) spent.pressAuthorized = true;
         history?.mark('dispatch', {
           stage: 'accepted',
@@ -2713,8 +2740,13 @@ async function walkBlockScoped(
         markContinuity(sequence, { signal: 'dev-overlay', line, detail: { front: screen.front } });
       privacy.observe(screen);
       recordMediaLatch(privacy, sequence, deps, line);
+      const completedAt = deps.now();
+      if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') {
+        appProcessLost('app-process-changed');
+        throw processChanged();
+      }
       assertActive();
-      const timing = admitObservation(startedAt, deps.now());
+      const timing = admitObservation(startedAt, completedAt);
       if (!timing) throw new CaptureDeadline();
       captured.set(screen, { at: timing.completedAt, id });
       newest = screen;
@@ -2789,8 +2821,7 @@ async function walkBlockScoped(
     };
     if (result.kind === 'uncertain') {
       const processChanged = result.processChanged === true;
-      if (processChanged)
-        markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+      if (processChanged) appProcessLost('app-process-changed');
       const seen = processChanged ? `${HIDE_UNCERTAIN}; APP_PROCESS_CHANGED` : HIDE_UNCERTAIN;
       const outcome = ended(seen, {
         subreason: processChanged ? 'app-process-changed' : result.reason,
@@ -4563,7 +4594,7 @@ async function walkBlockScoped(
       wrapper?: Element;
     }> => {
       let decision = initial;
-      while (deps.now() < deadline) {
+      while (judgedAt(observation) < deadline) {
         checkObservation?.(observation.screen);
         if (overlayRows.get(item.line)?.observation !== observation.id)
           overlayRows.delete(item.line);
@@ -6080,7 +6111,7 @@ async function walkBlockScoped(
       proof,
     ).catch((error: unknown) => {
       if (error instanceof AppProcessGoneError) {
-        markContinuity(sequence, { signal: 'app-process-gone', line: lossLine() });
+        appProcessLost('app-process-gone');
         throw processChanged();
       }
       throw error;
@@ -6590,7 +6621,7 @@ async function walkBlockScoped(
         const observedPid = observation.screen.appProcessIdentifier;
         const beforePid = before.screen.appProcessIdentifier;
         if (beforePid && observedPid && beforePid !== observedPid) {
-          markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+          appProcessLost('app-process-changed');
           throw processChanged();
         }
         readsAdmitted++;
@@ -7001,7 +7032,7 @@ async function walkBlockScoped(
               }
               if (runner === 'down') return refuseRunnerDown(item);
               if (runner === 'app-changed') {
-                markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+                appProcessLost('app-process-changed');
                 return fieldFailed(processChanged().message);
               }
             }
@@ -10930,7 +10961,7 @@ async function walkBlockScoped(
           }
           if (runner === 'down') return refuseRunnerDown(item);
           if (runner === 'app-changed') {
-            markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+            appProcessLost('app-process-changed');
             error = processChanged();
           }
         }
@@ -11302,6 +11333,28 @@ const processChanged = (): ResolutionError =>
     reason: 'the app restarted or crashed during the run',
   });
 
+const ANDROID_PROCESS_ADVICE =
+  "Check the app's crash log. Android can also end an app itself, for example after a permission is revoked or while another app is in front.";
+const RESTART_LINE_SUGGESTION =
+  'If the plan restarts the app on purpose, add `Wait for the app to restart` right after the step that does it.';
+
+// Android's process change, at the first line the process was not proven at; later lines ran in that gap too.
+export function androidProcessFailure(
+  { line, through }: ProcessStanding,
+  fallbackLine: number,
+): LedgerFailure {
+  const step = line ?? fallbackLine;
+  const when =
+    through !== undefined && through > step
+      ? `between line ${step} and line ${through}`
+      : 'during the run';
+  return {
+    step,
+    seen: `APP_PROCESS_CHANGED: the app restarted or crashed ${when}. ${ANDROID_PROCESS_ADVICE}`,
+    suggestion: RESTART_LINE_SUGGESTION,
+  };
+}
+
 const processUnknown = (): ResolutionError =>
   new ResolutionError({
     refuse: 'APP_PROCESS_UNKNOWN',
@@ -11645,7 +11698,7 @@ export async function runPlan(
           ? 'replay'
           : 'walk';
     // Saved after the last block, so an earlier block cannot keep a value a later fill made private.
-    const pending: { index: number; write: () => BlockResult }[] = [];
+    const pending: { index: number; block: Block; write: () => BlockResult }[] = [];
     // The slug stays the operational file name (blocksWritten); a display copy that hits is withheld whole.
     const display = (slug: string): string => {
       const values = privacy.privateSet('persisted');
@@ -11682,8 +11735,38 @@ export async function runPlan(
           (currentInputs()?.hasStrictInputs ? INPUT_SCREEN_TEXT_WITHHELD : undefined),
       );
     };
-    const finish = (outcome?: WalkOutcome): WalkResult => {
+    // Before any block or result is written: an open process gap gets its last read, and what it proves replaces the
+    // walk's own result. A cancelled run and a privacy refusal keep theirs.
+    const settleProcess = async (outcome?: WalkOutcome): Promise<WalkOutcome | undefined> => {
+      if (!deps.processGuard) return outcome;
+      const standing = await deps.processGuard.settle();
+      if (standing.state === 'same') return outcome;
+      const from = standing.line ?? blocks[0]?.items[0]?.line ?? 0;
+      for (let at = pending.length - 1; at >= 0; at--) {
+        const { index, block } = pending[at];
+        if (block.items.every((item) => item.line < from)) continue;
+        pending.splice(at, 1);
+        results[index] = {
+          ...results[index],
+          saved: false,
+          unsavable: `line ${from}: the app's process was not proven to be the same from here on`,
+        };
+      }
+      if (
+        standing.state !== 'changed' ||
+        outcome?.refusal?.code === 'PRIVATE_INPUT_CAPTURE_UNKNOWN'
+      )
+        return outcome;
+      const failure = androidProcessFailure(standing, from);
+      const index = blocks.filter((block) => (block.items[0]?.line ?? Infinity) <= from).length - 1;
+      const { key, source } = results[index] ?? { key: 'app-process', source: 'discovered' };
+      const block: BlockResult = { key, outcome: 'fail', source };
+      if (results[index]) results[index] = block;
+      return { block, rows: [], failure };
+    };
+    const finish = async (walked?: WalkOutcome): Promise<WalkResult> => {
       throwIfInputPrivacyRefused();
+      const outcome = deps.cancelled?.() ? walked : await settleProcess(walked);
       if (!deps.cancelled?.()) {
         cancellationSignal();
         for (const { index, write } of pending.splice(0)) results[index] = write();
@@ -11802,6 +11885,7 @@ export async function runPlan(
     ): BlockResult => {
       pending.push({
         index: results.length,
+        block,
         write: () => write(block, rows, source, store, privateFills),
       });
       return { key: block.slug, outcome: 'pass', source };
