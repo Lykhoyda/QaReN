@@ -2712,6 +2712,10 @@ async function walkBlockScoped(
     };
   };
   let watching: ReturnType<typeof watchNext>;
+  // Assigned only here and in mutate: a clearing assignment in the step loop would make TypeScript take it as unset there.
+  const stopWatching = (): void => {
+    watching = undefined;
+  };
   const dispatchMutation = async (
     item: Item,
     observation: Observation,
@@ -7615,7 +7619,7 @@ async function walkBlockScoped(
   };
 
   items: for (const item of block.items) {
-    watching = undefined;
+    stopWatching();
     if (!seenFor(item)) sequence.seenAfterTap = undefined;
     if (opts.fromLine !== undefined && item.line < opts.fromLine) {
       if (item.kind === 'echo') declareEcho(item.input);
