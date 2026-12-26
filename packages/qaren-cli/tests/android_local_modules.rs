@@ -208,24 +208,46 @@ fn a_native_edit_rebuilds_wherever_expo_looks_for_local_modules() {
 
 #[test]
 fn a_native_edit_rebuilds_behind_a_link() {
-    for (link, target, dir) in [
-        (
-            "app/modules/meter",
-            "../../shared/modules/meter",
-            "./modules",
-        ),
-        ("app/modules/@acme", "../../shared/modules", "./modules"),
-        ("app/modules", "../shared/modules", "./modules"),
-        ("app/shared", "../shared", "./shared/modules"),
+    let module = ("app/modules/meter", "../../shared/modules/meter");
+    let scope = ("app/modules/@acme", "../../shared/modules");
+    let folder = ("app/modules", "../shared/modules");
+    let parent = ("app/shared", "../shared");
+    let folder_of_links = ("app/modules", "../shared/links");
+    let module_in_it = ("shared/links/meter", "../modules/meter");
+    let scope_in_it = ("shared/links/@acme", "../modules");
+    for (links, dir) in [
+        (vec![module], "./modules"),
+        (vec![scope], "./modules"),
+        (vec![folder], "./modules"),
+        (vec![parent], "./shared/modules"),
+        (vec![folder_of_links, module_in_it], "./modules"),
+        (vec![folder_of_links, scope_in_it], "./modules"),
     ] {
         let app = app("app", serde_json::json!({"nativeModulesDir": dir}));
         let modules = app.repo.join("shared/modules");
         write_module(&modules.join("meter"));
-        let link_path = app.repo.join(link);
-        std::fs::create_dir_all(link_path.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(target, link_path).unwrap();
-        app.assert_only_native_edits_rebuild(&modules.join("meter"), link);
+        for (link, target) in &links {
+            let link = app.repo.join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, link).unwrap();
+        }
+        app.assert_only_native_edits_rebuild(&modules.join("meter"), &format!("{links:?}"));
         assert!(!app.rebuilds_after_edit(&modules.join("checkout/index.tsx")));
+    }
+}
+
+#[test]
+fn a_native_edit_rebuilds_in_a_modules_folder_git_ignores() {
+    // Every file under plugins/ that Git lists is an input of the app itself.
+    for dir in ["modules", "plugins/native"] {
+        let app = app("app", serde_json::json!({"nativeModulesDir": dir}));
+        let modules = app.root.join(dir);
+        std::fs::create_dir_all(&modules).unwrap();
+        assert!(app.fingerprint().complete, "{dir}: empty");
+
+        write(&app.root.join(".gitignore"), &format!("/{dir}/"));
+        write_module(&modules.join("meter"));
+        app.assert_only_native_edits_rebuild(&modules.join("meter"), dir);
     }
 }
 
@@ -269,6 +291,19 @@ fn a_native_edit_rebuilds_in_a_module_with_its_own_repository() {
         );
         assert!(!app.rebuilds_after_edit(&app.root.join("modules/checkout/index.tsx")));
     }
+}
+
+// The app's own plugins may lie behind the same link, and they are not hashed.
+#[test]
+fn a_modules_folder_linked_under_plugins_forbids_reuse() {
+    let app = app(
+        "app",
+        serde_json::json!({"nativeModulesDir": "plugins/native"}),
+    );
+    write_module(&app.repo.join("shared/meter"));
+    std::fs::create_dir_all(app.root.join("plugins")).unwrap();
+    std::os::unix::fs::symlink("../../shared", app.root.join("plugins/native")).unwrap();
+    assert!(!app.fingerprint().complete);
 }
 
 #[test]

@@ -10071,11 +10071,11 @@ nothing. Every file of a module counts, except:
 - JavaScript and TypeScript outside `android/`, which Metro serves. Codegen specs
   (`Native*`, `*NativeComponent*`) and `react-native.config.*` still count.
 
-The same rules hold behind a link and in a submodule or nested repository, where
-files that Git ignores count too. A module or modules folder outside the worktree
-makes the fingerprint incomplete. Modules that Expo finds only through
-`expo.autolinking.searchPaths` are not hashed. On iOS, QaReN relies on Expo's own
-fingerprint for local modules.
+The same rules hold behind a link, in a submodule or nested repository and in a
+modules folder that Git ignores; there, files that Git ignores count too. A module
+or modules folder outside the worktree makes the fingerprint incomplete. Modules
+that Expo finds only through `expo.autolinking.searchPaths` are not hashed. On iOS,
+QaReN relies on Expo's own fingerprint for local modules.
 
 The import and ambient `process` scans ignore comments, quoted-string content
 and template text when the scanner can identify them confidently; expressions

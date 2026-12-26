@@ -181,34 +181,47 @@ impl LocalModules {
         if (in_app && self.holds_app) || (entry != self.dir && below(&self.dir, entry).is_none()) {
             return Ok(Vec::new());
         }
-        let path = repo_root.join(entry);
         let mut files = Vec::new();
-        if path.is_dir() {
-            collect_files(&path, &path, &["node_modules", "Pods"], &mut files)?;
-            for file in &mut files {
-                *file = format!("{entry}/{file}");
+        let mut unread = vec![entry.to_string()];
+        while let Some(entry) = unread.pop() {
+            let path = repo_root.join(&entry);
+            if !path.is_dir() {
+                files.push(entry);
+                continue;
             }
-        } else {
-            files.push(entry.to_string());
+            let mut walked = Vec::new();
+            collect_files(&path, &path, &["node_modules", "Pods"], &mut walked)?;
+            for file in walked {
+                let file = format!("{entry}/{file}");
+                // The walk follows no links, but Expo does for a module or a scope.
+                match self.module_and_rest(&file) {
+                    Some((_, None)) => unread.push(file),
+                    _ => files.push(file),
+                }
+            }
         }
         files.retain(|file| self.is_native_input(repo_root, file));
         Ok(files)
     }
 
+    // The module a path lies in and the path inside it, which is absent for the module or scope itself.
+    fn module_and_rest<'b>(&self, path: &'b str) -> Option<(&'b str, Option<&'b str>)> {
+        let inside = below(&self.dir, path)?;
+        if self.is_package {
+            return Some(("", Some(inside)));
+        }
+        let scoped = inside.starts_with('@');
+        Some(match inside.match_indices('/').nth(usize::from(scoped)) {
+            Some((end, _)) => (&inside[..end], Some(&inside[end + 1..])),
+            None => (inside, None),
+        })
+    }
+
     fn is_native_input(&mut self, repo_root: &Path, file: &str) -> bool {
-        let Some(inside) = below(&self.dir, file) else {
+        let Some((name, Some(rest))) = self.module_and_rest(file) else {
             return false;
         };
-        let depth = match (self.is_package, inside.starts_with('@')) {
-            (true, _) => 0,
-            (false, true) => 2,
-            (false, false) => 1,
-        };
-        let mut parts = inside.splitn(depth + 1, '/');
-        let name = parts.by_ref().take(depth).collect::<Vec<_>>().join("/");
-        let Some(rest) = parts.next() else {
-            return false;
-        };
+        let name = name.to_string();
         let root = repo_root.join(&self.dir).join(&name);
         let linked = *self.linked.entry(name).or_insert_with(|| {
             [
@@ -1109,17 +1122,21 @@ pub fn compute(
         .split('\0')
         .filter(|entry| !entry.is_empty())
         .collect();
-    // Git lists nothing below a folder that is itself a link or a repository, lies in one or is ignored.
-    entries.extend(
-        modules_dir
-            .as_deref()
-            .filter(|dir| !entries.iter().any(|entry| below(dir, entry).is_some())),
-    );
+    // Git lists neither a folder that is empty, is ignored or lies behind a link or in another repository, nor
+    // anything in it.
+    let unlisted_modules = modules_dir.as_deref().filter(|dir| {
+        !entries
+            .iter()
+            .any(|entry| entry == dir || below(dir, entry).is_some())
+    });
+    entries.extend(unlisted_modules);
     let mut inputs: BTreeSet<String> = BTreeSet::new();
     let mut dynamic_config = None;
     for entry in entries {
         let in_app = entry.strip_prefix(&prefix);
-        if let Some(rel) = in_app.filter(|rel| is_native_input(rel, platform_dir)) {
+        if let Some(rel) = in_app
+            .filter(|rel| is_native_input(rel, platform_dir) && unlisted_modules != Some(entry))
+        {
             if is_dynamic_config(rel) {
                 dynamic_config = Some(rel.to_string());
             }
