@@ -11182,7 +11182,7 @@ async function walkBlockScoped(
               : 'free';
           const keyboardOnly =
             firstTouch !== 'free' && onlyKeyboardClosed(before.screen, after.screen);
-          const keyboardUnverified = keyboardOnly
+          let keyboardUnverified = keyboardOnly
             ? firstTouch === 'unknown'
             : firstTouch === 'scroll-view';
           if (keyboardOnly && firstTouch === 'scroll-view') {
@@ -11191,8 +11191,11 @@ async function walkBlockScoped(
           }
           if (item.kind === 'press') {
             watching?.offer(after.screen);
-            if (sequence.seenAfterTap && !selectionTarget && pressDisposition(act!) !== 'none')
+            if (sequence.seenAfterTap && !selectionTarget && pressDisposition(act!) !== 'none') {
               changed = true;
+              // The words count as any other change does there: the Tap passes, but unverified.
+              if (firstTouch === 'scroll-view') keyboardUnverified = true;
+            }
           }
           diagnostic(item, after, 'decision', 'ACCEPTED');
           metric('readback', after);

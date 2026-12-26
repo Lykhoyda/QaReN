@@ -85,6 +85,36 @@ test('R2: a message that is the only effect of the Tap also proves the Tap', asy
   assert.equal(w.row(1)!.outcome, 'pass');
 });
 
+// The scroll view around the button takes the first touch while the keyboard is open.
+for (const closesFirst of [true, false])
+  test(`R2: a brief message while the keyboard closes ${closesFirst ? 'before' : 'at'} the Tap still counts, and proves the Tap only ${closesFirst ? 'there' : 'as unverified'}`, async () => {
+    const button = {
+      testID: 'save',
+      text: 'Save reminder',
+      role: 'button',
+      firstTouch: 'scroll-view',
+    } as const;
+    let open = true;
+    const w = await walkAfterTap({
+      before: () => phone(open ? [save, keyboard] : [save], [button]),
+      after: during(0, 2_000, ...ONLY_EFFECT),
+      setup: (deps) => {
+        if (closesFirst)
+          deps.dismissKeyboard = async (context) => {
+            context.authorize();
+            open = false;
+            return 'js';
+          };
+      },
+    });
+    passedEarly(w);
+    const tap = w.row(1)!;
+    assert.deepEqual(
+      [tap.outcome, tap.firstTouchTaken === true, tap.unverifiedPress === true],
+      ['pass', closesFirst, !closesFirst],
+    );
+  });
+
 for (const [name, after, at] of [
   ["R3: a message that only the Tap's own next reading lists", during(1_800, 2_400), 'seen 2.4 s'],
   [
