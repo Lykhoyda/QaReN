@@ -2264,7 +2264,8 @@ failure only with runs of the same scenario, and cannot be continued with
 keeps its mock state until its process ends.
 
 The nonce, the launch command's output and Metro's output are kept out of
-receipts, reports and logs. Mock data the app shows is ordinary screen text and
+receipts, reports and logs. Other accounts on the computer can still read the
+nonce in the process list. Mock data the app shows is ordinary screen text and
 follows the usual screenshot, video and [runtime input](#runtime-inputs) rules.
 The marker is the app's own statement: it does not prove that the mocks are
 right, or that no request left the app before they started.
