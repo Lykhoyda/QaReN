@@ -1,6 +1,7 @@
 // A Tap whose message is gone before the next Wait looks. Screens are native lists put through the real
 // join; the walk runs on one virtual clock on which every capture and settle read takes time.
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
+import { captureScreen } from '../../../dist/qa/capture.js';
 import type { LedgerRow } from '../../../dist/qa/ledger.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import {
@@ -48,6 +49,49 @@ export const appAlert = node('Alert', 'Allow reminders', {
   width: 280,
   height: 160,
 });
+// iOS lists the app's own alert as a node, with the page still listed behind it.
+export const iosDialog = (title: string): Screen =>
+  phone([
+    list,
+    { ...appAlert, label: title },
+    node(
+      'StaticText',
+      title,
+      { x: 70, y: 310, width: 260, height: 30 },
+      { depth: 3, parentIndex: 3 },
+    ),
+  ]);
+
+// Android lists only the dialog's window and marks it; only a real capture turns that mark into proof of an alert.
+export function androidDialog(title: string): Promise<Screen> {
+  const box = { x: 60, y: 300, width: 280, height: 160 };
+  const nodes = [
+    node('Application', undefined, PHONE, { depth: 0, parentIndex: undefined }),
+    node('Window', undefined, box, { depth: 1, parentIndex: 0 }),
+    node('android.widget.TextView', title, { ...box, height: 40 }, { identifier: 'alertTitle' }),
+    node(
+      'android.widget.Button',
+      'OK',
+      { x: 220, y: 400, width: 100, height: 44 },
+      { identifier: 'button1', enabled: true },
+    ),
+  ].map((n, index) => ({ ...n, index, ref: `@${index}`, visibleToUser: true }));
+  return captureScreen({
+    appId: 'com.example.app',
+    native: async () => ({
+      nodes,
+      appAlertWindowIndex: 1,
+      appProcessIdentifier: 41,
+      keyboardVisible: false,
+      truncated: false,
+      normalizationDroppedNodes: 0,
+      surface: 'app',
+      snapshotVerdict: { state: 'ok', refMapUpdated: true, nodeCount: nodes.length, reasons: [] },
+    }),
+    react: async () => ({}),
+  });
+}
+
 const scrollArea = node('ScrollView', undefined, { x: 0, y: 100, width: 402, height: 774 });
 const undoBar = node('Button', 'Undo', { x: 0, y: 680, width: 402, height: 194 });
 // Taller than its scroll area: the centre is above it, the lower part still fills more than half of it.

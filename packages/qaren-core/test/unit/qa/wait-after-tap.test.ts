@@ -10,6 +10,8 @@ import { join as joinPath } from 'node:path';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { Screen } from '../../../dist/qa/screen.js';
 import {
+  androidDialog,
+  iosDialog,
   keyboard,
   list,
   MAIL_LINE,
@@ -189,6 +191,34 @@ test("G3: words still on screen pass by the Wait's own reading, without the sent
 
 test("G4: a dev error in the Wait's own reading does not count as gone", async () => {
   failedAt(await walkAfterTap({ after: then(screens.devError) }), 2);
+});
+
+// The README: an early reading with an alert in front is not used.
+test("G6: words in the app's own iOS alert, closed before the Wait looks, do not pass the Wait", async () => {
+  failedAt(await walkAfterTap({ after: during(1_800, 2_400, () => iosDialog(WORDS)) }), 2);
+});
+
+test("G6: words in the app's own Android dialog, closed before the Wait looks, do not pass the Wait", async () => {
+  const dialog = await androidDialog(WORDS);
+  failedAt(await walkAfterTap({ after: during(0, 1_700, () => dialog), android: true }), 2);
+});
+
+test('G6: words an Android dialog may have covered before the Tap are not new', async () => {
+  const dialog = await androidDialog('Heads up');
+  failedAt(
+    await walkAfterTap({
+      before: () => dialog,
+      after: during(0, 1_700),
+      plan: `1. Tap "button1"\n2. Wait for "${WORDS}" to appear`,
+      android: true,
+    }),
+    2,
+  );
+});
+
+test('G6: a message still counts when an Android dialog with other words follows it', async () => {
+  const dialog = await androidDialog('Heads up');
+  passedEarly(await walkAfterTap({ after: then(() => dialog), android: true }));
 });
 
 test('G5: a step between gets no early reading', async () => {

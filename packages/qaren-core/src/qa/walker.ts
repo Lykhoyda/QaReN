@@ -2691,6 +2691,8 @@ async function walkBlockScoped(
     if (next?.kind !== 'wait' || next.target.quoted === undefined) return undefined;
     const { quoted } = next.target;
     const old = [before];
+    // iOS lists the app's own alert on the screen; Android only marks its window.
+    const alertOpen = (s: Screen): boolean => appAlertInFront(s) || appAlertProven(s);
     let sentAt: number | undefined;
     return {
       sent: (): void => {
@@ -2699,7 +2701,12 @@ async function walkBlockScoped(
       offer: (screen: Screen): void => {
         // Android may read once more before the send: that is the old screen too.
         if (sentAt === undefined) old.push(screen);
-        else if (!sequence.seenAfterTap && old.every((o) => wordsAppeared(next, o, screen))) {
+        // Words in an alert are not the page's message, and one open before the Tap may have covered the words.
+        else if (
+          !sequence.seenAfterTap &&
+          ![...old, screen].some(alertOpen) &&
+          old.every((o) => wordsAppeared(next, o, screen))
+        ) {
           const found = visibleSelector(next.target, screen);
           sequence.seenAfterTap = {
             item: next,
