@@ -3810,6 +3810,12 @@ scroll” or the withheld-drag reason, and the inferred band cutter described
 under [clearance diagnostics](#clearance-diagnostics). Any scroll
 that ran before the refusal remains a performed action. Press behavior is unchanged.
 
+When an iOS app shows the same alert two or more times at once, a `Tap` on its button goes only to the
+front alert's button. Once the runner has found that alert, it allows at least 1 second to find the button
+again. If it cannot, it refuses `LIVE_HIT_UNPROVEN` with no tap and names the reason, such as `deadline`
+when the time ran out. A tap sent with `requireLiveHit`, as for an alert's only button, reports a passed
+deadline as `unavailable`.
+
 On iOS, quoted waits and scroll-until completion can override that inferred cover
 with a read-only `hitProbe`. It runs only for a unique captured native carrier,
 inside its clip, with the keyboard proven hidden and the app in front. A fresh

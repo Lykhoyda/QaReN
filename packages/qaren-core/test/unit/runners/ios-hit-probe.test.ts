@@ -83,7 +83,11 @@ final class XCUIApplication {
   var exists = true
   var nodes: [XCUIElement] = []
   var alerts = FakeQuery(allElementsBoundByIndex: [])
-  func descendants(matching: FakeType) -> FakeQuery { FakeQuery(allElementsBoundByIndex: nodes) }
+  var queryDelays: [Double] = []
+  func descendants(matching: FakeType) -> FakeQuery {
+    if !queryDelays.isEmpty { Thread.sleep(forTimeInterval: queryDelays.removeFirst()) }
+    return FakeQuery(allElementsBoundByIndex: nodes)
+  }
 }
 enum RunnerObjCExceptionCatcher {
   static var fail = false
@@ -169,8 +173,9 @@ ${section(execution, '  private func executeHitProbe(', '  private func executeO
   var lastLiveCheckUnavailable: String?
   var lastAppAlertTwins: Int?
   var lastAppAlertsBeforeDispatch: Int?
-  func liveAppAlertTwins(app: XCUIApplication) -> Int? { nil }
-  func retainedInsideAppAlert(_ index: Int) -> Bool { false }
+  var openTwins: Int?
+  func liveAppAlertTwins(app: XCUIApplication) -> Int? { openTwins }
+  func retainedInsideAppAlert(_ index: Int) -> Bool { openTwins != nil }
   func appAlertsAfterDispatch(app: XCUIApplication, before: Int) -> Int? { nil }
   var lastMovedFrames: (retained: CGRect, live: CGRect, retainedIdentity: DispatchGuard.NodeIdentity?, liveIdentity: DispatchGuard.NodeIdentity?)?
   func elementTypeName(_ type: String) -> String { type }
@@ -280,6 +285,21 @@ precondition(!occluded.ok && occluded.error?.code == "FOCUS_TARGET_OCCLUDED" && 
 reset(); target.frame.origin.y = 25
 let movedTap = ordinaryTap()
 precondition(!movedTap.ok && movedTap.error?.code == "TARGET_MOVED_BEFORE_DISPATCH" && h.coordinateTaps == 0 && target.taps == 0)
+// Intent: a Tap on identical stacked alerts was refused only because its second query outlasted 0.3 s.
+// Hosted simulators took up to 0.48 s for it; past the strict limit the refusal names the reason.
+reset()
+let behind = XCUIElement(); behind.hit = false
+app.nodes = [behind, target]; app.alerts = FakeQuery(allElementsBoundByIndex: [behind, target]); h.openTwins = 2
+app.queryDelays = [0, 0.48]
+let slowStack = ordinaryTap()
+precondition(slowStack.ok, "a stacked tap proven after 0.48 s was refused: \\(String(describing: slowStack.error?.message))")
+precondition(target.taps == 1 && behind.taps == 0 && h.coordinateTaps == 0, "a stacked tap must activate the front alert's button only")
+app.queryDelays = [0, 1.1]
+let lateStack = ordinaryTap()
+precondition(!lateStack.ok && lateStack.error?.code == "LIVE_HIT_UNPROVEN" && lateStack.error?.mutation == "none")
+precondition(lateStack.error!.message.hasPrefix("LIVE_HIT_UNPROVEN: deadline;"), lateStack.error!.message)
+precondition(target.taps == 0 && behind.taps == 0 && h.coordinateTaps == 0, "an unproven stacked tap must send nothing")
+h.openTwins = nil; app.alerts = FakeQuery(allElementsBoundByIndex: [])
 reset()
 h.forbidCoordinates = true
 func typeCommand(focused: Bool = false) -> Command {

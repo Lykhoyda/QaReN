@@ -607,7 +607,7 @@ extension QarenIosRunnerTests {
         guard dispatched else {
           return Response(
             ok: false,
-            error: ErrorPayload(code: "LIVE_HIT_UNPROVEN", message: "LIVE_HIT_UNPROVEN: native target activation unavailable; no tap was performed.", mutation: "none")
+            error: ErrorPayload(code: "LIVE_HIT_UNPROVEN", message: "LIVE_HIT_UNPROVEN: \(lastLiveCheckUnavailable ?? "unavailable"); native target activation unavailable; no tap was performed.", mutation: "none")
           )
         }
         if let response = unsupportedResponse(for: outcome) {
