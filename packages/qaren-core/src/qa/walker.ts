@@ -1725,9 +1725,12 @@ async function walkBlockScoped(
       ...extra,
     });
   };
-  const assertActive = (): void => {
+  const assertNotCancelled = (): void => {
     cancellationSignal();
     if (deps.cancelled?.()) throw new QaDispatchError('RUN_CANCELLED');
+  };
+  const assertActive = (): void => {
+    assertNotCancelled();
     if (mockWorldLost()) throw new QaDispatchError(MOCK_SCENARIO_LOST);
   };
   const pause = async (ms: number): Promise<void> => {
@@ -6752,8 +6755,14 @@ async function walkBlockScoped(
     // The walker's own line is still the previous step's here.
     const observe =
       deps.timing && ((event: TimingEvent) => deps.timing?.({ ...event, line: item.line }));
-    // Timers drop fractions of a millisecond, which would send the step early.
-    await measureTiming(observe, deps.now, 'pace', () => pause(Math.ceil(left)));
+    // A mocked app lost during the wait is left to the step's own first read: until the step's start is
+    // announced, the loss would be told of the step before it, which already passed.
+    await measureTiming(observe, deps.now, 'pace', async () => {
+      assertNotCancelled();
+      // Timers drop fractions of a millisecond, which would send the step early.
+      await deps.sleep(Math.ceil(left));
+      assertNotCancelled();
+    });
     // A check may have decided this step before the wait, on a screen that can have changed since.
     cached = undefined;
   };

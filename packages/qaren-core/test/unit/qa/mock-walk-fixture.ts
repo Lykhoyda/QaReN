@@ -63,8 +63,9 @@ export interface Script {
   // walkApp: the saved login block. Whoever starts this process puts it in the app's corpus and pins it
   // in the request; its screen is the one holding the test ID login-screen.
   login?: string;
-  // What happens, in this order, to an admitted walk at its nth screen read or as the nth action reaches
-  // the app, or to a confirmed app at the read that proves a prepared simulator's first screen.
+  // What happens, in this order, to an admitted walk at its nth screen read, as the nth action reaches
+  // the app or, in walkApp, as its nth timed wait begins; or to a confirmed app at the read that proves a
+  // prepared simulator's first screen.
   change?: At | At[];
   // openApp: QaReN starts its runner for real, up to the process it launches, and these are the ends of
   // those processes in the order they start.
@@ -80,7 +81,7 @@ export interface Script {
 }
 
 interface At {
-  at: 'read' | 'send' | 'warm';
+  at: 'read' | 'send' | 'sleep' | 'warm';
   n: number;
   to: Change | Change[];
 }
@@ -116,7 +117,7 @@ const app = {
   disconnect: async (): Promise<void> => {},
   stopRunner: async (): Promise<void> => {},
 };
-const count = { read: 0, send: 0, warm: 0 };
+const count = { read: 0, send: 0, sleep: 0, warm: 0 };
 
 async function reached(at: keyof typeof count): Promise<void> {
   count[at] += 1;
@@ -429,7 +430,8 @@ async function walkApp(
   await mock.confirm(Infinity);
   diagnostic({ kind: 'mock-phase', phase: 'marker-confirmed' });
   const { deps } = walker([], agreeable());
-  const { platform, appId } = request;
+  const { platform, appId, paceMs } = request;
+  const { sleep } = deps;
   const send =
     (action: string) =>
     async (...args: unknown[]) => {
@@ -446,6 +448,11 @@ async function walkApp(
     start,
     privacy,
     platform,
+    paceMs,
+    sleep: async (ms: number) => {
+      await reached('sleep');
+      await sleep(ms);
+    },
     interruptionVeto: script.veto,
     captureScreen: async (input?: { hideGuardRead?: true; platformPresence?: boolean }) => {
       const { hideGuardRead, platformPresence } = input ?? {};

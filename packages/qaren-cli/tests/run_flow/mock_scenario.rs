@@ -656,6 +656,9 @@ fn a_mocked_check_accepts_the_pace_its_core_confirms() {
         // The app never proved the scenario, so the walk ended before its first step.
         (Ios, BOTH, paced(json!({ "first": "absent" })),
             "refused, MOCK_SCENARIO_UNCONFIRMED, requested, absent, attempts=2", ENABLE_HOOK),
+        // The app reloads while the second step waits for its turn, after the first one passed.
+        (Ios, BOTH, paced(app(changed("sleep", 1, "reloaded"))),
+            "refused, MOCK_SCENARIO_LOST, lost, line 2, plan 1 pass, plan 2 fail", WORLD_CHANGED),
     ];
     common::each(&cases, check);
     let seen = mocked(
