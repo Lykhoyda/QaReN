@@ -9,5 +9,9 @@ export const DOUBLE_TAP_ANDROID_REFUSAL = 'Double tap is available on iOS only; 
 // the alert uncovered, another alert of a stack included. Fixed copy, matched exactly by the CLI.
 export const DOUBLE_TAP_APP_ALERT_REFUSAL =
   "an app alert's buttons take a single press; nothing was sent.";
+// A system prompt closes on the first tap, so a second one would land on the app beneath. Fixed copy, matched
+// exactly by the CLI.
+export const DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL =
+  "a system prompt's buttons take a single press; nothing was sent.";
 export const DOUBLE_TAP_UNCONFIRMED_REASON =
   'the runner did not confirm both taps of the double tap; one tap may have landed';

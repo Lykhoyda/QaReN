@@ -4,6 +4,7 @@ import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import {
   createDeviceAcceptSystemDialogHandler,
   createDeviceDismissSystemDialogHandler,
+  createDeviceTapSystemDialogButtonHandler,
   _setFetchSnapshotNodesForTest,
   _resetFetchSnapshotNodesForTest,
   _setTapSystemAlertForTest,
@@ -190,6 +191,80 @@ test('a runner refusal before tapping keeps its code and probes no other label',
   assert.equal(env.ok, false);
   assert.equal(env.code, 'SYSTEM_ALERT_BUTTON_NOT_FOUND');
   assert.equal(env.meta?.mutation, 'none');
+});
+
+// AI-643: a Tap names a button it read on the prompt, so the label is screen text and no message repeats it.
+async function tapNamed(outcome: ReturnType<typeof okResult>) {
+  _setDialogRunnerForTest('ios');
+  _setFetchSnapshotNodesForTest(async () => assert.fail('the Tap has already read the prompt'));
+  const tapped: string[] = [];
+  _setTapSystemAlertForTest(async (label, context) => {
+    context!.authorize();
+    tapped.push(label);
+    return outcome;
+  });
+  const result = await createDeviceTapSystemDialogButtonHandler()({
+    platform: 'ios',
+    qaContext: new QaDispatchContext(10, () => 1),
+    button: 'Allow Once',
+  });
+  assert.deepEqual(tapped, ['Allow Once']);
+  return JSON.parse(result.content[0].text);
+}
+
+test('a named button is tapped once and proven by its label, frame and the closed alert', async () => {
+  const env = await tapNamed(
+    okResult({ tappedLabel: 'Allow Once', tappedRect: RECT, alertClosed: true }),
+  );
+  assert.equal(env.ok, true, JSON.stringify(env));
+  assert.equal(env.meta?.verify, 'exact');
+  assert.equal(env.data.tappedLabel, 'Allow Once');
+  assert.deepEqual(env.data.tappedRect, RECT);
+});
+
+for (const [name, reply, reason] of [
+  [
+    'another label',
+    { tappedLabel: 'Allow', tappedRect: RECT, alertClosed: true },
+    /did not prove it tapped the named button/,
+  ],
+  [
+    'no frame',
+    { tappedLabel: 'Allow Once', alertClosed: true },
+    /did not prove it tapped the named button/,
+  ],
+  [
+    'a prompt still open',
+    { tappedLabel: 'Allow Once', tappedRect: RECT, alertClosed: false },
+    /the prompt stayed open/,
+  ],
+] as const) {
+  test(`a named button with ${name} refuses as unproven and never repeats the label`, async () => {
+    const env = await tapNamed(okResult(reply));
+    assert.equal(env.ok, false);
+    assert.equal(env.code, 'DIALOG_TAP_UNPROVEN');
+    assert.equal(env.meta?.mutation, 'observed');
+    assert.match(env.error, reason);
+    assert.doesNotMatch(JSON.stringify(env), /Allow/);
+  });
+}
+
+test('a named button is not tapped once another runner owns the device', async () => {
+  _setDialogRunnerForTest(null);
+  let taps = 0;
+  _setTapSystemAlertForTest(async () => {
+    taps++;
+    return okResult({ tappedLabel: 'Allow Once', tappedRect: RECT, alertClosed: true });
+  });
+  await assert.rejects(
+    createDeviceTapSystemDialogButtonHandler()({
+      platform: 'ios',
+      qaContext: new QaDispatchContext(10, () => 1),
+      button: 'Allow Once',
+    }),
+    /ACTION_CONTEXT_CHANGED/,
+  );
+  assert.equal(taps, 0);
 });
 
 test('a button matching a known label only by identifier is never tapped, so recorded labels stay constants', async () => {

@@ -1761,7 +1761,9 @@ impl KeptCounts {
     }
 }
 
-// The system dialog button the runner proved it tapped; labels are system UI text, never input values.
+// The system dialog button the runner proved it tapped. A dialog line's label is one of QaReN's own constants; a
+// Tap's was read from the prompt, and the core sends `•••` where the run keeps no screen text and the plan does not
+// quote it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DialogTap {
     pub label: String,

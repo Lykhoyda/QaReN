@@ -163,6 +163,9 @@ pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 6] = [
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
+// An iOS Double tap aimed at a system prompt's button: the core's fixed reply, matched exactly, and its advice.
+pub const DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL: &str =
+    "a system prompt's buttons take a single press; nothing was sent.";
 // Android's installed-app open-timeout advice: the iOS advice names a runner build or download, which
 // an Android open does not normally run, and the core's message may be withheld, so the run's platform
 // selects it.
@@ -182,6 +185,8 @@ const FAST_REFRESH_LOST_NEXT: &str =
     "No step ran and the app did not reload: before step 1 QaReN asked the running app twice to turn Fast Refresh off, and it answered neither request. Re-run once. If it repeats, report the code with the run id.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
+pub const DOUBLE_TAP_SYSTEM_PROMPT_NEXT: &str =
+    "Nothing was tapped. A system prompt closes on the first tap, so a second tap would land on the app beneath it. Write Tap with the button's label instead, then re-run.";
 
 // A core refusal about the step's target on screen: the app showed something other than the plan expects.
 pub fn target_class_refusal(core_code: &str) -> bool {
@@ -1207,6 +1212,9 @@ impl Failure {
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_APP_ALERT_REFUSAL {
             return DOUBLE_TAP_APP_ALERT_NEXT;
         }
+        if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL {
+            return DOUBLE_TAP_SYSTEM_PROMPT_NEXT;
+        }
         if code == "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"
             && message.contains("process: app-under-test")
         {
@@ -1611,6 +1619,11 @@ mod double_tap_next_action_tests {
             DOUBLE_TAP_APP_ALERT_REFUSAL,
         );
         assert_eq!(alert, DOUBLE_TAP_APP_ALERT_NEXT);
+        let prompt = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
+        );
+        assert_eq!(prompt, DOUBLE_TAP_SYSTEM_PROMPT_NEXT);
         let unconfirmed = Failure::core_refusal_next_action_for(
             "DOUBLE_TAP_UNCONFIRMED",
             DOUBLE_TAP_ANDROID_REFUSAL,
