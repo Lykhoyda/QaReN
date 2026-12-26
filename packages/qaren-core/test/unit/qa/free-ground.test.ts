@@ -2,6 +2,7 @@
 // such views) only when a named element inside the list is natively hittable. These rows pin the pure
 // part on the real reads of the unnamed-cards list: which views are plain, and the band without them.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   containerBand,
@@ -95,6 +96,48 @@ test('G7c: a full-screen wrapper holding an empty view outside the band is solid
   assert.ok(!plain.includes(child));
   assert.deepEqual(refs(plain), [...NINE].sort());
   assert.equal(foreignOnBand(list, CLIP, screen, new Set(plain)), true);
+});
+
+// A real presence read of a list on a native-stack screen, iPhone 17 simulator with iOS 27.2: a raised bar without
+// a testID covers the list's bottom, and iOS lists an empty full-screen Toolbar over the screen. `edit` changes it first.
+function stackList(edit?: (args: JoinArgs) => void) {
+  const args = JSON.parse(
+    readFileSync(
+      new URL('../../fixtures/ios-27-2/stack-list-presence.json', import.meta.url),
+      'utf8',
+    ),
+  ) as JoinArgs;
+  const toolbar = args.nodes.findIndex((node) => node.type === 'Toolbar');
+  edit?.(args);
+  const both = { native: 'complete', react: 'complete' } as const;
+  const presence = args.nativePresence as never;
+  const screen = join(args.nodes, [], 'app', both, undefined, presence, 'complete');
+  const list = screen.elements.find((e) => e.testID === 'lab-list')!;
+  const plain = plainLayersOn(list, ABOVE_BAR, screen);
+  return {
+    toolbar: plain.some((e) => e.ref === `@e${toolbar}`),
+    band: containerBand(list, screen, ABOVE_BAR, false, new Set(plain)).band,
+  };
+}
+// The list from its top to the bar's; a drag keeps 4 points off a cover.
+const ABOVE_BAR: Rect = { x: 0, y: 158, width: 402, height: 610 };
+
+test('G13: the empty Toolbar iOS 27.2 lists over a stack screen is plain, so a list under a raised bar has a free part', () => {
+  assert.deepEqual(stackList(), { toolbar: true, band: { ...ABOVE_BAR, height: 606 } });
+});
+
+test('G13: a full-screen Toolbar holding a button or a text is a cover', () => {
+  for (const type of ['Button', 'StaticText'])
+    assert.deepEqual(
+      stackList((args) => {
+        const toolbar = args.nodes.findIndex((node) => node.type === 'Toolbar');
+        addNode(toolbar, { type, label: 'Edit', rect: { x: 300, y: 820, width: 60, height: 44 } })(
+          args,
+        );
+      }),
+      { toolbar: false, band: { ...ABOVE_BAR, height: 0 } },
+      type,
+    );
 });
 
 // A node named by its parent's ref; join() links parents by array position.

@@ -3664,11 +3664,12 @@ was sent, or a step that runs out of time, keeps that refusal instead of `TARGET
 <a id="free-ground-proof"></a>
 
 A real screen holds empty full-screen views outside the list (screens lower in
-the stack, navigation containers, a second window), and these alone can leave no
+the stack, navigation containers, a second window, the empty `Toolbar` that iOS
+27.2 lists over each screen of a native stack), and these alone can leave no
 free band. On a presence read with the keyboard proven hidden, the walker then
-sets aside *plain layers*: views of native type `Other`, not windows, outside
-the list's ancestry and content, whose frame holds the whole starting band and
-under which every view is again such a view. Anything else stays solid and keeps
+sets aside *plain layers*: views of native type `Other` or `Toolbar`, not windows,
+outside the list's ancestry and content, whose frame holds the whole starting band
+and under which every view is again such a view. Anything else stays solid and keeps
 today's band and refusal with no further read. Without the plain layers, the
 remaining band must host a drag and overlap neither the named cover nor any
 other view outside the list. Then up to four named elements of the list lying

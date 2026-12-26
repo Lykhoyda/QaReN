@@ -2551,13 +2551,16 @@ const holds = (outer: NativeNode['rect'], inner: Rect): boolean =>
   outer.y + outer.height >= inner.y + inner.height - HOLDS_SLACK;
 
 // Plain layers on a list's band, by native facts only: views outside the list's lineage, not windows,
-// of native type Other, holding the whole band, under which every view anywhere is again such a view.
+// of native type Other or Toolbar, holding the whole band, under which every view anywhere is again
+// such a view. iOS 27.2 lists an empty full-screen Toolbar over each screen of a native stack.
 // Anything else is solid: a touch area can reach past a frame, and a wrapper passing touches to its
 // children does not treat a touch the same everywhere.
 export function plainLayersOn(container: Element, band: Rect, screen: Screen): Element[] {
   const lineage = ancestorsOf(container);
   const fullBand = (element: Element) =>
-    nativeTypeOf(element) === 'Other' && !isWindow(element) && holds(elementFrame(element), band);
+    ['Other', 'Toolbar'].includes(nativeTypeOf(element) ?? '') &&
+    !isWindow(element) &&
+    holds(elementFrame(element), band);
   return screen.elements.filter(
     (layer) =>
       layer !== container &&
