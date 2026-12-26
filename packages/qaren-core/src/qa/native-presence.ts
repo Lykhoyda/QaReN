@@ -316,7 +316,7 @@ const exclusions = new WeakMap<Set<number>, Map<number, Exclusion>>();
 
 const viewports = new WeakMap<Set<number>, Map<number, Rect>>();
 
-// The members of an off-screen set with no part inside the screen. The set itself also holds a view whose centre alone
+// The nodes with no part inside the screen. The off-screen set itself also holds a view whose centre alone
 // lies outside, and one outside the frame of its scroll view or window. Both can still draw: a frame does not say
 // whether it cuts its content off.
 const unreachable = new WeakMap<Set<number>, Set<number>>();
@@ -347,6 +347,18 @@ export function isScrollContainerType(type: string | undefined): boolean {
   if (IOS_SCROLL_CONTAINERS.has(type)) return true;
   const leaf = type.slice(type.lastIndexOf('.') + 1);
   return ANDROID_SCROLL_CONTAINER_SUFFIXES.some((suffix) => leaf.endsWith(suffix));
+}
+
+// Android cuts a node's frame to the screen, so a node left of or above it, or starting exactly at its far edge, keeps
+// an empty frame on that edge. Cut by a scroll view alone, the empty frame lies on the scroll view's edge instead, and
+// the app may still draw the node there.
+function collapsedOntoScreenEdge(node: NativeNode, screen: Rect): boolean {
+  const { rect } = node;
+  if (node.visibleToUser !== false || !validRect(rect)) return false;
+  return (
+    (rect.width === 0 && (rect.x === screen.x || rect.x === screen.x + screen.width)) ||
+    (rect.height === 0 && (rect.y === screen.y || rect.y === screen.y + screen.height))
+  );
 }
 
 function outsideTrustedViewport(nodes: NativeNode[], contradicted: Set<number>): Set<number> {
@@ -396,7 +408,12 @@ function outsideTrustedViewport(nodes: NativeNode[], contradicted: Set<number>):
       parent = ancestor?.parentIndex;
     }
     if (visible) bounds.set(i, visible);
-    if (screen && validRect(node.rect) && !within(node.rect, screen)) outside.add(i);
+    if (
+      screen &&
+      validRect(node.rect) &&
+      (!within(node.rect, screen) || collapsedOntoScreenEdge(node, screen))
+    )
+      outside.add(i);
     if (visible && (!within(node.rect, visible) || centreOutside(node.rect, visible))) {
       offscreen.add(i);
       if (decider) decided.set(i, decider);

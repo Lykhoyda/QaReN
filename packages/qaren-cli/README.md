@@ -6272,7 +6272,7 @@ the first screenshot cause and line. Line 0 means privacy latched before the wal
 | `unread-secure` | A secure field held a value this run did not type, so QaReN cannot mask it on a later screen. | Start on a form whose secure fields are empty and let the plan type them; see [Secure values the run did not type](#secure-values-the-run-did-not-type). |
 | `request-fixture` | The plan answers a request from a file. | Expected for a plan with an `Answer` line; for pictures, run a plan without one. See [Answer an app request from a file](#answer-an-app-request-from-a-file). |
 | `listed-private` | A text from the project's `privateOnScreen` list was on a screen of the clip. Pictures of steps are still taken. | Publish without a clip, or show test data on that screen; see [Private texts on screen](#private-texts-on-screen). |
-| `listed-unread` | The project has a `privateOnScreen` list and a screen read of the clip did not finish, so a listed text may have been missed. | Run the check again; see [Private texts on screen](#private-texts-on-screen). |
+| `listed-unread` | The project has a `privateOnScreen` list and a screen read of the clip did not finish, so a listed text may have been missed. | Run the check again. When a Wait or a block's start ran out its time there, that mostly ends the same way: look at what the run folder holds instead. See [Private texts on screen](#private-texts-on-screen). |
 | `run-policy` | The config says `installedApp.screenContent: hide-all`. | Expected for that setting; see [Screen text of an installed app](#screen-text-of-an-installed-app). |
 
 In strict mode, the first screenshot cause remains sticky for the run,
@@ -10897,8 +10897,10 @@ does not match "Anne Marie".
 
 A text counts as seen when any part of its view can be on the screen. That includes a text
 inside the screen but outside the frame of its scroll view, because an app can draw it there.
-Android tells QaReN when such a text is cut off. iOS does not, so a listed name in the row
-just above or below a list can keep the clip back although nobody sees it.
+Neither iOS nor Android tells QaReN whether the scroll view cuts such a text off, so a listed
+name in a row that a list has scrolled out of its frame can keep the clip back although nobody
+sees it. The same goes for a text that another view cuts off, such as a collapsed section. On
+Android it also goes for a text that is fully transparent or inside a fully transparent parent.
 
 What stays unprotected:
 
@@ -10913,9 +10915,11 @@ What stays unprotected:
   the clip, or between the failing read and its picture. In measured runs half of the gaps
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
   than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s.
-- A name that is drawn but missing from the phone's accessibility information: a Text with
-  a different accessibility label, inside a parent with its own label, or hidden from
-  accessibility.
+- A name that is drawn but missing from the phone's accessibility information: on iOS a Text
+  with a different accessibility label, and on both platforms a Text inside a parent with its
+  own label, or hidden from accessibility.
+- A name drawn on the screen by a parent view that itself lies outside the screen. On Android
+  also by a parent view without width or height exactly on the screen's edge.
 - A name in the missing part of a snapshot that came back unfinished and was taken again.
 - A name inside a picture.
 - A name split over several views, such as one view per letter.
@@ -10932,6 +10936,10 @@ What the list costs:
   clip never shows it.
 - One screen read that does not finish keeps the clip back, even when no listed text was
   on screen.
+- A Wait or a block's start that runs out its time mostly ends in a screen read that QaReN
+  cuts off. With a list set, the clip, the saved blocks and the picture of the failing step
+  of such a run mostly stay out of the pull request, even when no listed text was shown. The
+  verdict and the steps stay the same, and what the run recorded stays in the run folder.
 - When the clip is kept back, the blocks saved in that run also stay out of the pull
   request. They stay in the run folder.
 - A plan or block that contains a listed text is not saved for replay.

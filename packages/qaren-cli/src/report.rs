@@ -761,21 +761,24 @@ fn video_policy_text(ledger: &Ledger, source: Option<&str>) -> String {
 }
 
 fn listed_withholding(cause: &crate::core::MediaLatch) -> Option<String> {
-    let found = match cause.reason {
-        crate::core::WithholdCause::ListedPrivate => format!(
-            "a text from this project's private list was on screen at line {}",
-            cause.line
+    let (found, advice) = match cause.reason {
+        crate::core::WithholdCause::ListedPrivate => (
+            format!(
+                "a text from this project's private list was on screen at line {}",
+                cause.line
+            ),
+            "Publish without a clip, or show test data on this screen.",
         ),
-        crate::core::WithholdCause::ListedUnread => format!(
-            "a screen read did not finish at line {}, so QaReN cannot rule out a listed text",
-            cause.line
+        crate::core::WithholdCause::ListedUnread => (
+            format!(
+                "a screen read did not finish at line {}, so QaReN cannot rule out a listed text",
+                cause.line
+            ),
+            "Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead.",
         ),
         _ => return None,
     };
-    Some(format!(
-        "{found} ({}). Publish without a clip, or show test data on this screen.",
-        cause.reason.as_str()
-    ))
+    Some(format!("{found} ({}). {advice}", cause.reason.as_str()))
 }
 
 pub(crate) fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {

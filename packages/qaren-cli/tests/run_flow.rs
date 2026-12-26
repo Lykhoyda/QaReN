@@ -20086,6 +20086,63 @@ fn a_recorded_ios_check_keeps_the_trimmed_copy_local_and_names_it() {
     assert!(!run_dir.join("pr.json").exists());
 }
 
+// Source: AI-799. A private list never stops a step's picture, so the receipt and report.md of a kept back clip name
+// the list or the unfinished read. Any other cause keeps the general sentence.
+#[test]
+fn a_recorded_check_with_a_private_list_names_what_kept_the_clip_back() {
+    let general = "screenshot privacy disallowed capture during the walk (secure-field)";
+    for (cause, why) in [
+        (
+            r#"{"line":1,"reason":"listed-private","source":"listed-text"}"#,
+            "a text from this project's private list was on screen at line 1 (listed-private). Publish without a clip, or show test data on this screen",
+        ),
+        (
+            r#"{"line":1,"reason":"listed-unread"}"#,
+            "a screen read did not finish at line 1, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead",
+        ),
+        (r#"{"line":1,"reason":"secure-field"}"#, general),
+    ] {
+        let (repo, app) = app_repo();
+        let req = record_request(&repo, &app);
+        let yaml = std::fs::read_to_string(&req.config_path).unwrap();
+        std::fs::write(
+            &req.config_path,
+            format!("{yaml}video: strict\nprivateOnScreen:\n  texts: [Robin]\n"),
+        )
+        .unwrap();
+        let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
+        let mock = &mut runner.0;
+        let stdout = recorded_check_stdout(mock.now_epoch_ms() + 4_100).replace(
+            r#""recoveries":0,"#,
+            &format!(r#""recoveries":0,"listed":{{"texts":1}},"mediaWithheld":{{"video":{cause}}},"#),
+        );
+        script_preflight(mock, &repo);
+        script_provision(mock);
+        script_drift_status(mock);
+        script_recorder_start(mock);
+        script_host_probe(mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+        script_core_identity(mock);
+        script_recorded_check_teardown(mock);
+        script_encode(mock, CmdOutput::success(""));
+        mock.expect_run("ffprobe", CmdOutput::failed(1, "no duration"));
+        let receipt = run(&mut runner, &req);
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(
+            receipt.outcomes["video_policy_verdict"],
+            format!("withheld-privacy: {why}; keep this file local")
+        );
+        let report =
+            std::fs::read_to_string(repo.join("runs").join(run_id()).join("report.md")).unwrap();
+        assert!(
+            report.contains(&format!(
+                "- Video available: media/video-published.mp4; keep this file local: {why}.\n"
+            )),
+            "{report}"
+        );
+    }
+}
+
 // R9: the trim fails after a successful encode.
 #[test]
 fn a_recorded_check_whose_trim_fails_names_no_file_and_no_verdict() {

@@ -186,9 +186,10 @@ export function reportedNotVisibleToUser(element: Element): boolean {
   return reportedNotVisible.has(element);
 }
 
-// Elements proven to have no part on screen: their frame lies outside the screen, or Android calls them not visible to
-// the user. `offscreen` also covers a view whose centre alone lies outside, or that lies outside its scroll view. A
-// frame that the view's own descendants contradict proves nothing, and the keyboard hides a view only for now.
+// Elements proven to have no part on screen: their frame lies outside the screen. `offscreen` also covers a view whose
+// centre alone lies outside, or that lies outside its scroll view. A frame that the view's own descendants contradict
+// proves nothing, and neither does Android's visibleToUser alone: it is false for every view outside its scroll view's
+// frame, also when that scroll view lets its content draw there.
 const withoutVisiblePart = new WeakSet<Element>();
 
 export function reachesNoVisiblePart(element: Element): boolean {
@@ -1529,11 +1530,7 @@ export function join(
     if (label) element.label = label;
     if (testID) element.testID = testID;
     if (n.visibleToUser === false) reportedNotVisible.add(element);
-    if (
-      !contradicted.has(nodeIndex) &&
-      (noVisiblePart(viewport, nodeIndex) ||
-        (n.visibleToUser === false && !keyboardHidden(n, nodeIndex)))
-    )
+    if (!contradicted.has(nodeIndex) && noVisiblePart(viewport, nodeIndex))
       withoutVisiblePart.add(element);
     if (uniqueMatch && match?.hostIndex !== undefined && match.inputHostIndices)
       reactEntryHosts.set(element, { host: match.hostIndex, inputs: match.inputHostIndices });

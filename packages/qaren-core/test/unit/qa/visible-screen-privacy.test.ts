@@ -968,7 +968,9 @@ test('secure captures withhold all screen text, including offscreen and empty fi
 
 // Intent: AI-799. A listed text counts as shown when any part of its view can be on screen, and when its frame proves
 // nothing because a view inside it lies elsewhere, or because it lies outside a scroll view that may not cut it off.
-// A view fully outside the screen, or one Android calls not visible, shows nothing.
+// Android calls a view not visible once it leaves its scroll view, whether or not the app still draws it there, and then
+// reports a frame without width or height. Only a view fully outside the screen shows nothing; Android moves the empty
+// frame of such a view onto the edge of the screen.
 for (const [where, nodes, seen] of [
   [
     'scrolled half out at the top',
@@ -1016,17 +1018,88 @@ for (const [where, nodes, seen] of [
     true,
   ],
   [
-    'that Android calls not visible',
+    'that Android calls not visible beside its scroll view',
+    [
+      {
+        ref: '@row',
+        type: 'android.widget.HorizontalScrollView',
+        visibleToUser: true,
+        rect: { x: 0, y: 200, width: 200, height: 40 },
+      },
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        parentIndex: 2,
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 210, y: 200, width: 0, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'that Android calls not visible beyond the edge of the screen',
     [
       {
         ref: '@name',
-        type: 'StaticText',
+        type: 'android.widget.TextView',
         label: 'Hi, Robin',
         visibleToUser: false,
-        rect: { x: 0, y: 200, width: 200, height: 40 },
+        hittable: false,
+        rect: { x: 2160, y: 200, width: 0, height: 40 },
       },
     ],
     false,
+  ],
+  [
+    'on a page to the left that Android moves onto the edge of the screen',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 0, y: 200, width: 0, height: 40 },
+      },
+    ],
+    false,
+  ],
+  [
+    'on a next page that starts exactly at the right edge of the screen',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 400, y: 200, width: 0, height: 40 },
+      },
+    ],
+    false,
+  ],
+  [
+    'in a row above a list that starts below the top of the screen',
+    [
+      {
+        ref: '@list',
+        type: 'android.widget.ScrollView',
+        visibleToUser: true,
+        rect: { x: 0, y: 200, width: 390, height: 400 },
+      },
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        parentIndex: 2,
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 0, y: 200, width: 200, height: 0 },
+      },
+    ],
+    true,
   ],
   [
     'fully outside the screen',

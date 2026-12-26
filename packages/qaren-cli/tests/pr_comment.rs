@@ -926,14 +926,14 @@ fn a_restart_the_plan_asked_for_is_named_without_blaming_the_app_or_qaren() {
 #[test]
 fn a_held_clip_and_picture_say_why_by_cause_and_line() {
     use qaren::record::VideoPolicy;
-    for (cause, found) in [
+    for (cause, said) in [
         (
             serde_json::json!({"reason": "listed-private", "source": "listed-text", "line": 2}),
-            "a text from this project's private list was on screen at line 2 (listed-private)",
+            "a text from this project's private list was on screen at line 2 (listed-private). Publish without a clip, or show test data on this screen.",
         ),
         (
             serde_json::json!({"reason": "listed-unread", "line": 2}),
-            "a screen read did not finish at line 2, so QaReN cannot rule out a listed text (listed-unread)",
+            "a screen read did not finish at line 2, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead.",
         ),
     ] {
         let mut ledger = failing_ledger();
@@ -958,12 +958,7 @@ fn a_held_clip_and_picture_say_why_by_cause_and_line() {
             },
             &machine(),
         );
-        assert!(
-            body.contains(&format!(
-                "Video kept back: {found}. Publish without a clip, or show test data on this screen."
-            )),
-            "{body}"
-        );
+        assert!(body.contains(&format!("Video kept back: {said}")), "{body}");
         assert!(
             body.contains("Picture of the failing step kept back: this project lists private texts"),
             "{body}"
