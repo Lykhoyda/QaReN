@@ -683,33 +683,43 @@ fn a_removed_patches_folder_is_stale_even_with_its_patch_script_removed_too() {
 }
 
 // Bug: an app's `postinstall` helper changed after the install, and the next run tested the tree its old version left.
-// With scripts ignored the helper never ran, so that tree is reused.
+// With scripts ignored the helper never ran, so that tree is reused. The three `dependencies` scripts, which `npm ci`
+// runs too, had the same fault.
 #[test]
 fn a_tree_the_apps_own_install_script_changed_is_stale_unless_scripts_are_ignored() {
     let Some((fixture, app)) = npm_app() else { return };
     let helper = app.join("scripts/patch.js");
     std::fs::create_dir_all(app.join("scripts")).unwrap();
     std::fs::write(&helper, "require('fs').writeFileSync('node_modules/left-pad-local/index.js', 'module.exports = 2;');\n").unwrap();
-    let script = |command: &str| {
+    let patched = || std::fs::read_to_string(app.join("node_modules/left-pad-local/index.js")).unwrap();
+    let script = |name: &str, command: &str| {
         edit_json(&app.join("package.json"), |package| {
-            package["scripts"] = serde_json::json!({ "postinstall": command });
+            package["scripts"] = serde_json::json!({ name: command });
         });
     };
-    script("node scripts/patch.js");
+    script("postinstall", "node scripts/patch.js");
     run_ok(&npm(&fixture, &app, &["ci"]));
     recorded_install(&app);
     std::fs::write(&helper, "require('fs').writeFileSync('node_modules/left-pad-local/index.js', 'module.exports = 3;');\n").unwrap();
-    assert_eq!(std::fs::read_to_string(app.join("node_modules/left-pad-local/index.js")).unwrap(), "module.exports = 2;");
+    assert_eq!(patched(), "module.exports = 2;");
     stale(&app, "package.json's postinstall script may read files QaReN does not record");
     record_npm_inputs(&app, &npm_inputs_digest(&app, &here("true")).unwrap()).unwrap();
     assert_eq!(npm_inventory(&app, &here("true")), NpmInventory::Matches);
 
-    script("patch-package && husky");
+    script("postinstall", "patch-package && husky");
     recorded_install(&app);
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
-    script("patch-package && node scripts/patch.js");
+    script("postinstall", "patch-package && node scripts/patch.js");
     recorded_install(&app);
     stale(&app, "package.json's postinstall script may read files QaReN does not record");
+
+    for name in ["predependencies", "dependencies", "postdependencies"] {
+        script(name, "node scripts/patch.js");
+        run_ok(&npm(&fixture, &app, &["ci"]));
+        assert_eq!(patched(), "module.exports = 3;", "npm ci runs {name}");
+        recorded_install(&app);
+        stale(&app, &format!("package.json's {name} script may read files QaReN does not record"));
+    }
 }
 
 // Bug: with the Expo CLI deleted from an installed `expo` package, each run skipped the install and refused at the

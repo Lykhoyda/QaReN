@@ -857,9 +857,9 @@ other package is on disk, every package the app or another package requires has 
 lockfile entry where npm looks for it, every entry records where it came from (and,
 for a registry download, its integrity), and QaReN's own last `npm ci` recorded the
 same `package.json`, `package-lock.json` and `patches` folder contents. A tree that
-npm installed outside QaReN therefore installs once more. An app whose own install
-script in `package.json`, such as `postinstall` or `prepare`, runs anything but
-`patch-package` or `husky` installs on every run, unless npm's `ignore-scripts` is on:
+npm installed outside QaReN therefore installs once more. An app with a script that
+`npm ci` runs, such as `postinstall`, `prepare` or `dependencies`, installs on every
+run unless that script runs only `patch-package` or `husky`, or npm's `ignore-scripts` is on:
 QaReN cannot tell which files such a script reads. Inside a package QaReN checks only
 its `package.json` and the Expo CLI it starts, `node_modules/expo/bin/cli`, so delete
 `node_modules` after deleting other files there by hand. Anything it cannot prove

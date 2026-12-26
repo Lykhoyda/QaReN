@@ -736,8 +736,12 @@ fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<()
 // The Expo CLI QaReN starts for Metro and the iOS build.
 const EXPO_CLI: &str = "node_modules/expo/bin/cli";
 
-// The app's own scripts `npm ci` runs, in npm's order.
-const INSTALL_SCRIPTS: [&str; 7] = [
+// The app's own scripts `npm ci` runs, in npm's order: the first three as soon as it has written node_modules,
+// although their names do not say install.
+const INSTALL_SCRIPTS: [&str; 10] = [
+    "predependencies",
+    "dependencies",
+    "postdependencies",
     "preinstall",
     "install",
     "postinstall",
