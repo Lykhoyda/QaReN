@@ -40,6 +40,7 @@ export class Qaren {
         ...env,
         PATH: `${dirname(config.qaren)}:${env.PATH}`,
         QAREN_HOME: config.qarenHome,
+        ...(config.machine === null ? {} : { QAREN_MACHINE_NAME: config.machine }),
       };
     };
   }

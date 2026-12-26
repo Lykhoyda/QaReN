@@ -90,6 +90,7 @@ Then write `station.json`. Every path is absolute:
 | `qarenConfig` | required | The app config passed to `qaren`. |
 | `qaren`, `qarenHome` | required | The CLI, and a [`QAREN_HOME`](../qaren-cli/README.md#release-and-source-builds-side-by-side) that only the station uses. Its parent folder must exist. |
 | `device` | required | The UUID of the station's own simulator. |
+| `machine` | `null` | Your own name for this Mac, such as `mac-1`: 1 to 32 lowercase letters, digits or hyphens, starting with a letter or digit. The report then ends its tested line with `by mac-1`. This computer's host name or user name holds the queue. Without it the report names no machine. |
 | `state` | required | Where the station keeps its state, plans and job folders. |
 | `defaultPlan` | required | The plan for pull requests without one of their own. Its title, the first `# ` heading, must say `default`, or the station does not start: the report prints the title, so people see that no plan was prepared. |
 | `signIn` | `{"kind": "gh"}` | The account `gh auth login` stored for this user. |

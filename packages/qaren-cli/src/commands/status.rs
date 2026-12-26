@@ -75,6 +75,7 @@ pub fn status(runner: &mut dyn Runner, runs_root: &Path, run_id: &str) -> Receip
         timefmt::iso8601_utc(runner.now_epoch_ms()),
     );
     receipt.scenario = Some(super::scenario_identity(&record));
+    receipt.machine = record.machine.clone();
     receipt.candidate = Some(record.candidate.clone());
     receipt.device = Some(super::device_identity(&record));
     receipt.metro = super::metro_identity(&record);

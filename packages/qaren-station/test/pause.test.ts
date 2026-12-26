@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -257,6 +258,20 @@ for (const [name, detail, set] of preflights) {
     assert.equal(mac.comments(12).length, 1);
   });
 }
+
+// Intent: this computer's own names stay out of reports, and the station says so before a run would.
+test("the computer's own name as the machine name holds the queue", async (t) => {
+  const own = [hostname().split('.')[0]!, userInfo().username]
+    .map((name) => name.toLowerCase())
+    .find((name) => /^[a-z0-9][a-z0-9-]{0,31}$/.test(name));
+  if (own === undefined) return t.skip('neither name of this computer fits the pattern');
+  const mac = new Mac(t, { machine: own });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.until('the pause', () => mac.state()?.pause?.cause === 'preflight');
+  assert.match(mac.state()!.pause!.detail, /host name or user name/);
+  assert.deepEqual(mac.events('start '), []);
+});
 
 test('a default plan that does not say it is one keeps the station from starting', async (t) => {
   const mac = new Mac(t);

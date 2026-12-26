@@ -505,6 +505,19 @@ impl MachineIdentity {
         machine.values.extend(values.iter().cloned());
         machine
     }
+
+    // Whether a name is this computer's host name, with or without its domain, or its user name.
+    pub fn is_named(&self, name: &str) -> bool {
+        let host = self.hostname.as_deref();
+        [
+            host,
+            host.and_then(|h| h.split('.').next()),
+            self.username.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|own| own.eq_ignore_ascii_case(name))
+    }
 }
 
 fn username() -> Option<String> {

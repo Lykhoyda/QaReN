@@ -445,6 +445,7 @@ fn comment(result: &str, failure: Option<&qaren::failure::Failure>) -> String {
         failure,
         &PrRun {
             tested_sha: PR_HEAD,
+            tested_on: None,
             tested_older_commit: false,
             video: &qaren::record::VideoStatus::Available,
             video_continuity: &[],

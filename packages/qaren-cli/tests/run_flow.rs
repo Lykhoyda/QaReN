@@ -14043,6 +14043,11 @@ fn pr_walk_result(candidate_drift: bool, collision: bool) {
         fail_host_checkpoint: false,
     };
     let mock = &mut runner.inner;
+    let machine = (!collision).then_some("mac-1");
+    if let Some(name) = machine {
+        mock.environment
+            .insert("QAREN_MACHINE_NAME".into(), name.into());
+    }
     script_pr_preflight(mock, &repo, &wt);
     script_pr_provision(mock);
     script_pr_provenance_recheck(mock);
@@ -14182,6 +14187,20 @@ fn pr_walk_result(candidate_drift: bool, collision: bool) {
     assert_eq!(record.phase, Phase::Cleaned);
     assert!(record.resources.recorder.is_none());
     assert!(record.resources.pr_worktree.is_none());
+    // Intent: the run keeps what the report says about its device and machine.
+    assert_eq!(
+        pr.tested_device,
+        qaren::tested_on::TestedDevice {
+            device_type: Some("com.apple.CoreSimulator.SimDeviceType.iPhone-17".into()),
+            runtime: Some("com.apple.CoreSimulator.SimRuntime.iOS-26-5".into()),
+            ..Default::default()
+        }
+    );
+    for kept in [&pr.machine, &record.machine, &receipt.machine] {
+        assert_eq!(kept.as_deref(), machine);
+    }
+    let report = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
+    assert_eq!(report.contains(", machine mac-1\n"), !collision, "{report}");
     if collision {
         assert_eq!(
             std::fs::read_to_string(repo.join("runs").join(run_id()).join("canary")).unwrap(),
@@ -15231,6 +15250,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                 None,
                 &qaren::report::PrRun {
                     tested_sha: &pr.head_ref_oid,
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &pr.video,
                     video_continuity: &[],
@@ -17749,6 +17769,8 @@ fn android_pr_video_flow(api: u16, encodes: bool) {
         )
         .unwrap();
         assert_eq!(pr.video, qaren::record::VideoStatus::Available);
+        assert_eq!(pr.tested_device.api_level, Some(u32::from(api)));
+        assert!(pr.tested_device.emulator);
         assert!(req
             .runs_root
             .join(run_id())
@@ -18548,6 +18570,7 @@ fn video_declaration_reaches_the_child_and_durable_run_outputs() {
                 None,
                 &qaren::report::PrRun {
                     tested_sha: PR_HEAD,
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &qaren::record::VideoStatus::Available,
                     video_continuity: &[],
@@ -20497,6 +20520,8 @@ fn publish_runner_refusal(
         platform: "ios".into(),
         app_id: "com.rndevagent.testapp".into(),
         device: "qaren-check".into(),
+        tested_device: Default::default(),
+        machine: None,
         plan_sha256: "e".repeat(64),
         plan_title: None,
         video: qaren::record::VideoStatus::Available,

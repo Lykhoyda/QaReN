@@ -148,6 +148,7 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         schema: RUN_SCHEMA.to_string(),
         run_id,
         created_at: timefmt::iso8601_utc(now),
+        machine: None,
         scenario,
         scenario_path: root.join("scenario.yaml"),
         scenario_sha256: "0".repeat(64),

@@ -7,6 +7,7 @@ use crate::record::{self, VideoPublication, VideoStatus};
 use crate::redact::{redact_machine, MachineIdentity};
 use crate::report::{self, PrRun, ReportInput};
 use crate::runrecord::{validate_run_id, RunRecord, RunState};
+use crate::tested_on::{self, TestedDevice};
 use crate::timefmt;
 use crate::worktree;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,11 @@ pub struct PrRunRecord {
     pub platform: String,
     pub app_id: String,
     pub device: String,
+    // Records from before these two were kept lack both, and still publish.
+    #[serde(default, skip_serializing_if = "TestedDevice::is_empty")]
+    pub tested_device: TestedDevice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub plan_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_title: Option<String>,
@@ -1027,6 +1033,7 @@ fn describe(
         refusal,
         &PrRun {
             tested_sha: &pr.head_ref_oid,
+            tested_on: None,
             tested_older_commit: pr.tested_older_commit,
             video: &video,
             video_continuity: &pr.video_continuity,
@@ -1150,6 +1157,8 @@ fn publish_inner(
                 screenshot = Some(shot);
             }
         }
+        let tested_on =
+            tested_on::words(&pr.platform, &pr.tested_device, pr.machine.as_deref(), machine);
         let attempted = publication.comment_attempted;
         let url = post_once(
             runner,
@@ -1174,6 +1183,7 @@ fn publish_inner(
                     run.failure.as_ref(),
                     &PrRun {
                         tested_sha: &pr.head_ref_oid,
+                        tested_on: tested_on.as_deref(),
                         tested_older_commit: pr.tested_older_commit,
                         video: &video,
                         video_continuity: &pr.video_continuity,

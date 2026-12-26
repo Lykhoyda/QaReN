@@ -469,7 +469,17 @@ test('tools started by the station see none of its other environment', async (t)
   await mac.untilStage(12, 'done');
   const [line] = mac.events('environment ');
   assert.match(line!, /QAREN_HOME/);
+  assert.doesNotMatch(line!, /QAREN_MACHINE_NAME/);
   assert.doesNotMatch(line!, /UNRELATED_TOKEN/);
+});
+
+// Intent: the report says which of the owner's machines ran the check, by the name the station was given.
+test('a run is told the machine name of the station', async (t) => {
+  const mac = new Mac(t, { machine: 'mac-1' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(mac.events('machine '), ['machine mac-1']);
 });
 
 // Intent: only people who may push to the repository can have code run on the station's Mac, and a

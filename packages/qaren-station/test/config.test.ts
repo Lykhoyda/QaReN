@@ -18,6 +18,7 @@ test('the documented defaults apply', () => {
   const config = parseConfig(valid);
   assert.equal(config.pollSeconds, 25);
   assert.equal(config.lastResortSeconds, 14_400);
+  assert.equal(config.machine, null);
   assert.deepEqual(config.signIn, { kind: 'gh' });
 });
 
@@ -27,6 +28,8 @@ const mistakes: [string, Record<string, unknown>, RegExp][] = [
   ['a relative path', { state: 'state' }, /state must be an absolute path/],
   ['a device name instead of its UUID', { device: 'iPhone 17' }, /UUID/],
   ['a repository address', { repository: 'https://github.com/owner/app' }, /owner\/name/],
+  ['a host name with a domain as the machine', { machine: 'mac.example.com' }, /machine must be/],
+  ['a machine name of 33 characters', { machine: 'a'.repeat(33) }, /machine must be/],
   ['a zero interval', { pollSeconds: 0 }, /pollSeconds must be a positive number/],
   ['an unknown sign-in', { signIn: { kind: 'token' } }, /signIn.kind must be gh/],
   [

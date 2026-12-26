@@ -987,6 +987,9 @@ pub struct RunRecord {
     pub schema: String,
     pub run_id: String,
     pub created_at: String,
+    // The owner's name for this machine, from QAREN_MACHINE_NAME; absent when the run was given none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub scenario: Scenario,
     pub scenario_path: PathBuf,
     pub scenario_sha256: String,

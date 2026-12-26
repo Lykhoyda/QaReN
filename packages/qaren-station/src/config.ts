@@ -10,6 +10,7 @@ export interface Config {
   qaren: string;
   qarenHome: string;
   device: string;
+  machine: string | null;
   state: string;
   defaultPlan: string;
   signIn: { kind: 'gh' };
@@ -27,6 +28,7 @@ export class ConfigError extends Error {}
 
 const PATHS = ['app', 'qarenConfig', 'qaren', 'qarenHome', 'state', 'defaultPlan'] as const;
 const DEFAULTS = {
+  machine: null,
   signIn: { kind: 'gh' },
   webhook: null,
   board: null,
@@ -77,6 +79,13 @@ export function parseConfig(input: unknown): Config {
   }
   if (!/^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(raw.device as string)) {
     fail('device must be the UUID of a simulator that only this station uses');
+  }
+  // The CLI's own rule for QAREN_MACHINE_NAME, which would refuse every run.
+  if (
+    raw.machine !== null &&
+    !(typeof raw.machine === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(raw.machine))
+  ) {
+    fail('machine must be 1 to 32 lowercase letters, digits or hyphens, such as mac-1');
   }
   for (const key of ['pollSeconds', 'lastResortSeconds', 'stopGraceSeconds']) {
     if (!positive(raw[key])) fail(`${key} must be a positive number`);
