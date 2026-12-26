@@ -43,8 +43,32 @@ const OPEN: Record<string, (shown: Shown) => void> = {
 };
 for (const [reason, edit] of Object.entries(OPEN))
   test(`a raised view takes no tap from the target when ${reason}`, async () => {
-    assert.equal(await coverOf(edit), undefined);
+    assert.equal(await coverOf(edit), 'clear');
   });
+
+// A view found just before is forgotten on `clear` alone, so a read that cannot tell must not say it.
+test('a read that is cut short or cannot place the target tells nothing about a raised view', async () => {
+  const { ordinary, layout } = await bannerReads((shown) => (banner(shown).zIndex = 0));
+  const button = ordinary.elements.find(({ testID }) => testID === 'pay-now')!;
+  assert.equal(raisedCover(button, ordinary, layout), 'clear');
+  const typography = layout.typography!;
+  for (const cut of [
+    { ...layout, complete: false },
+    { ...layout, typography: undefined },
+    { ...layout, typography: { ...typography, complete: false } },
+  ])
+    assert.equal(raisedCover(button, ordinary, cut), undefined);
+  for (const [name, testID] of [
+    // A key of iOS's own keyboard, for which React has no view.
+    ['through-cover', 'shift'],
+    // iOS shows a sheet at half height smaller than React lays it out.
+    ['half-sheet', 't-smallbar'],
+  ] as const) {
+    const screen = await reading(recorded(name), true);
+    const target = screen.elements.find((element) => element.testID === testID)!;
+    assert.equal(raisedCover(target, screen), undefined, name);
+  }
+});
 
 test('a label raised over a field takes its tap, unless the button that holds both does the same', async () => {
   const floating = (shown: Shown) => {
@@ -56,7 +80,7 @@ test('a label raised over a field takes its tap, unless the button that holds bo
     floating(shown);
     shown.hosts[holderAt(shown, 'lab-field')].capabilities.press = true;
   };
-  assert.equal(await coverOf(oneButton, 'lab-field'), undefined);
+  assert.equal(await coverOf(oneButton, 'lab-field'), 'clear');
 });
 
 test('a view behind the target is not named for a raised view that iOS does not show', async () => {
@@ -66,7 +90,7 @@ test('a view behind the target is not named for a raised view that iOS does not 
     place(shown, 'lab-title', [16, 529, 220, 40]);
   });
   const button = everyView.elements.find(({ testID }) => testID === 'pay-now')!;
-  assert.equal(raisedCover(button, everyView), undefined);
+  assert.equal(raisedCover(button, everyView), 'clear');
 });
 
 // The targets that lay under a raised view when these screens were recorded. Any other name here is a Tap refused for a
@@ -78,7 +102,7 @@ test('no recorded screen has a raised view over a target that was open', async (
     const name = file.replace('.json', '');
     const screen = await reading(recorded(name), true);
     for (const element of screen.elements)
-      if (element.testID && raisedCover(element, screen))
+      if (element.testID && typeof raisedCover(element, screen) === 'object')
         covered.push(`${name}: ${element.testID}`);
   }
   assert.deepEqual(covered, [

@@ -4059,13 +4059,14 @@ async function walkBlockScoped(
     });
   // The raised view that would take an iOS tap in place of its target, by a read of React alone and, where that cannot
   // tell and [mayLook] allows it, one reading of every view. `looked` when that reading named none or failed: its
-  // references replaced the ones in hand, so the tap needs a new read, and may not look again there.
+  // references replaced the ones in hand, so the tap needs a new read, and may not look again there. [found], the view
+  // named just before over the same place, holds until a read shows it gone.
   const raisedOver = async (
     item: Exclude<Item, { kind: 'check' }>,
     { screen }: Observation,
     element: Element,
-    // What a reading of every view found just before this one; without it that reading may still be made.
-    looked?: { cover?: RaisedCover },
+    mayLook: boolean,
+    found?: RaisedCover,
   ): Promise<RaisedCover | 'looked' | undefined> => {
     raisedCovers.delete(item.line);
     const reads = deps.coverReads;
@@ -4073,20 +4074,22 @@ async function walkBlockScoped(
     const raises = evidence?.hosts.some(
       ({ pointerEvents }, host) => pointerEvents !== 'none' && isRaised(evidence, host),
     );
-    if (deps.platform !== 'ios' || !reads || !raises || screen.front !== 'app') return undefined;
+    if (deps.platform !== 'ios' || !reads || !(raises || found) || screen.front !== 'app')
+      return undefined;
     const layout = await layoutRead(reads);
-    let over = layout ? raisedCover(element, screen, layout) : looked?.cover;
-    const look = over === 'look' && !looked;
+    let over = layout && raisedCover(element, screen, layout);
+    const look = over === 'look' && mayLook;
     if (look) {
       const until = Math.min(itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
       const every = await listEveryView(Number.isFinite(until) ? until : undefined);
       const same = every?.screen.elements.filter((e) => sameIdentity(e, element)) ?? [];
-      if (every?.screen.front === 'app' && same.length === 1)
-        over = raisedCover(same[0], every.screen);
-    } else if (over === 'look') over = looked?.cover;
-    if (over && over !== 'look') {
-      raisedCovers.set(item.line, over);
-      return over;
+      const told = every?.screen.front === 'app' && same.length === 1;
+      over = told ? raisedCover(same[0], every.screen) : undefined;
+    }
+    const cover = over === undefined || over === 'look' ? found : over;
+    if (cover && cover !== 'clear') {
+      raisedCovers.set(item.line, cover);
+      return cover;
     }
     return look ? 'looked' : undefined;
   };
@@ -4827,7 +4830,7 @@ async function walkBlockScoped(
       liveHit: boolean,
       mayLook: boolean,
     ): Promise<ActResult | 'looked'> => {
-      const over = await raisedOver(item, observation, element, mayLook ? undefined : {});
+      const over = await raisedOver(item, observation, element, mayLook);
       if (over === 'looked') return over;
       if (over) {
         recordCover(item.line, over);
@@ -8001,9 +8004,11 @@ async function walkBlockScoped(
           coverGaps.delete(item.line);
           coverTargets.delete(item.line);
           raisedCovers.delete(item.line);
-          // What the last reading of every view found, and the scrolls sent before it. One that named no raised view is
-          // the only one for the place a scroll leaves the target, however it moves by itself.
-          let looked: { after: number; cover?: RaisedCover } | undefined;
+          // The scrolls sent before the last reading of every view: one that named no raised view is the only one for the
+          // place a scroll leaves the target, however it moves by itself.
+          let lookedAfter: number | undefined;
+          // The raised view last named over the target, and the scrolls sent before that.
+          let raised: { after: number; cover: RaisedCover } | undefined;
           let selectionTarget: Element | undefined;
           let selectionDeadline = Infinity;
           let selectionStartedAt = 0;
@@ -9119,19 +9124,21 @@ async function walkBlockScoped(
               }
               // A field may hold the text already, which needs no tap: its Fill looks, and refuses otherwise.
               const looksFirst = item.kind === 'fill' && element && isNativeInput(element);
-              const known = looked?.after === scrolled ? looked : undefined;
+              const mayLook = lookedAfter !== scrolled;
+              const found = raised?.after === scrolled ? raised.cover : undefined;
               const over =
                 (item.kind === 'press' || item.kind === 'fill') && element && !unnamedArmed()
-                  ? await raisedOver(item, before, element, known)
+                  ? await raisedOver(item, before, element, mayLook, found)
                   : undefined;
               // A reading of every view gives the views other refs, so that Fill finds its field again before it looks.
-              const renumbered = over && looksFirst && !known && before.id !== latestObservation;
+              const renumbered = over && looksFirst && mayLook && before.id !== latestObservation;
+              raised = over && over !== 'looked' ? { after: scrolled, cover: over } : undefined;
               if (over === 'looked' || renumbered) {
-                looked = { after: scrolled, ...(over !== 'looked' && { cover: over }) };
+                lookedAfter = scrolled;
                 before = await captureBeforeDispatch();
                 continue;
               }
-              if (known?.cover) looked = undefined;
+              if (over) lookedAfter = undefined;
               const privateValue = item.kind === 'fill' && secretFill(item, element);
               if (item.kind === 'fill' && element && isPrivateInput(element)) {
                 privacy.concealFallback(

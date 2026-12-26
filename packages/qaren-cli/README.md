@@ -3634,6 +3634,10 @@ has no size is enough, and so is a second React root. A cover on a sheet also ta
 the sheet is at half height, or holds no testID that iOS and React both list once. The [limits
 of a passed Wait's check](#ios-wait-cover-check) say where such views were seen.
 
+When a check fails or is incomplete after the step has already found a cover over its target,
+that cover still holds the tap until a complete check shows it gone or a scroll moves the
+target.
+
 The [raised-view regressions](../qaren-core/test/unit/qa/raised-cover-walker.test.ts) pin the
 cases above but not every limit.
 

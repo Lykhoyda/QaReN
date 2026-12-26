@@ -1523,14 +1523,15 @@ export interface RaisedCover {
 
 /**
  * The view that takes a tap at the middle of an element on iOS because a zIndex raises it over the element, as the row
- * iOS lists for it. [layout] as for paintCover: `look` when only a reading of every view can tell. No answer is no proof
- * of a clear target: a cover that iOS lists nowhere, or that no zIndex raises, stays unnamed.
+ * iOS lists for it. [layout] as for paintCover: `look` when only a reading of every view can tell. `clear` when the read
+ * shows no such view, although one that iOS lists nowhere, or that no zIndex raises, may still take the tap. No answer
+ * when the read is incomplete or does not hold the element.
  */
 export function raisedCover(
   element: Element,
   screen: Screen,
   layout?: ReactHostEvidence,
-): RaisedCover | 'look' | undefined {
+): RaisedCover | 'look' | 'clear' | undefined {
   const evidence = layout ?? screen.reactHostEvidence;
   const typography = evidence?.typography;
   const app = applicationFrame(screen);
@@ -1591,7 +1592,8 @@ export function raisedCover(
   }
   // An ordinary reading leaves out the views that have neither a name nor words.
   const unlisted = ({ host }: LaterView) => hosts[host].testID === undefined && !hosts[host].hidden;
-  return layout && covers.some(unlisted) ? 'look' : undefined;
+  if (layout && covers.some(unlisted)) return 'look';
+  return drawn.unplaced ? undefined : 'clear';
 }
 
 // A native frame longer than its clip along an axis, and the part of it the clip shows. Along such an axis it
