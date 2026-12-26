@@ -32,13 +32,22 @@ export const BACK_LEFT_APP_WORDS =
 export const BACK_LEFT_APP_NEXT =
   "Back on this screen closes the app. Close it with its own control in the plan, or fix the app's Back handling.";
 
+// From Android 10, permission prompts are windows of one of these, with or without Google's services. The
+// package installer that shows them on older versions is not counted.
+const PERMISSION_CONTROLLERS = [
+  'com.google.android.permissioncontroller',
+  'com.android.permissioncontroller',
+];
+
+export const isPermissionController = (packageName: string | undefined): boolean =>
+  packageName !== undefined && PERMISSION_CONTROLLERS.includes(packageName);
+
 // Owners whose focused activity is the system's own dialog (Android's own and the permission
 // controllers, as the runner's system dialog owners); the Play Protect prompt is matched by activity.
 const SYSTEM_WINDOW_OWNERS = new Set([
   'android',
   'com.android.systemui',
-  'com.google.android.permissioncontroller',
-  'com.android.permissioncontroller',
+  ...PERMISSION_CONTROLLERS,
 ]);
 
 // `cmd package resolve-activity --brief` for the HOME intent ends with `<package>/<class>`. A device

@@ -2989,15 +2989,23 @@ post-action settle budget) and within the remaining run budget. Unlike a capture
 inside the window, it never passes the Tap on an unplanned system dialog: that
 ends the Tap as described below. The marker can be a newly visible literal Check or
 quoted Wait, an eligible exact native testID for a quoted Tap or Fill, or a
-stable planned system dialog with positive app-process continuity. The next
-item takes its own observation and runs independently. A proven Tap, or a Tap
-that could have taken effect and whose first readback already shows a new
-system dialog, does not enter this window; that dialog reaches the next item's
-interruption handling. A Tap on a button of an iOS system prompt never enters this
+stable planned system dialog. On iOS the dialog also needs positive app-process
+continuity. On Android 10 and later the window in front must belong to Android's
+own permission controller, which shows the permission prompts. Its other windows
+count too, such as the Permission manager page and the default-app request. When
+one of them opens this late, a Tap without effect can pass. A next step that
+cannot answer that window fails on its own line. One that can, such as a dismiss
+step on the default-app request, passes. Any other planned Android dialog that
+appears this late, and any on Android 9 or older, leaves the Tap uncertain.
+The next item takes its own observation and runs independently.
+A proven Tap, or a Tap that could have taken
+effect and whose first readback already shows a new system dialog, does not
+enter this window; that dialog reaches the next item's interruption handling.
+A Tap on a button of an iOS system prompt never enters this
 window either: it passes only on [the runner's proof](#ios-prompt-tap).
-When the Tap could have taken effect, an unplanned
-system dialog that first appears during the window ends it the same way: the
-Tap passes without another send. In a saved login block replayed by
+When the Tap could have taken effect, an unplanned system dialog that first
+appears during the window ends it the same way: the Tap passes without another
+send. In a saved login block replayed by
 [recovery](#step-recovery), the step that recovery retries is the next item for
 the block's last Tap.
 

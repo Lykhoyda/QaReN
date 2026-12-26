@@ -6,6 +6,7 @@ import {
 export { nativeCaptureCoverage } from './acquisition-coverage.js';
 import { AppProcessGoneError } from '../domain/app-process.js';
 export { AppProcessGoneError } from '../domain/app-process.js';
+import { isPermissionController } from '../domain/front-window.js';
 import type { DevOverlayObservation } from '../domain/dev-overlay.js';
 import { HandlerError } from './adapt.js';
 import { systemModalDiagnostic } from '../domain/system-modal-diagnostic.js';
@@ -1050,6 +1051,8 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
     if (!withinBudget && !nativeCaptureCauses.includes('capture-over-budget'))
       nativeCaptureCauses.push('capture-over-budget');
     if (nativeCaptureCauses.length > 0) screen.nativeCaptureCauses = nativeCaptureCauses;
+    if (nodes[0]?.type === 'Alert' && isPermissionController(nodes[0].packageName))
+      screen.permissionControllerFront = true;
     if (
       Number.isSafeInteger(native.appProcessIdentifier) &&
       (native.appProcessIdentifier as number) > 0

@@ -119,16 +119,26 @@ export const promptSignature = (screen: Screen): string =>
     screen.elements.flatMap((e) => (e.kind === 'button' && e.label !== undefined ? [e.label] : [])),
   ]);
 
-function dialogVote(before: Screen, current: Screen): string | undefined {
+// Android reads carry no app process number. The number would not show a prompt either: Android keeps the process of
+// a crashed app while its error dialog is up. The owner of the window in front tells the two apart.
+function dialogOwnerProven(before: Screen, current: Screen): boolean {
   const pid = before.appProcessIdentifier;
+  if (pid === undefined && current.appProcessIdentifier === undefined)
+    return current.permissionControllerFront === true;
+  return (
+    pid !== undefined &&
+    Number.isSafeInteger(pid) &&
+    pid > 0 &&
+    current.appProcessIdentifier === pid
+  );
+}
+
+function dialogVote(before: Screen, current: Screen): string | undefined {
   if (
     current.front !== 'dialog' ||
     current.devError ||
     current.renderError ||
-    pid === undefined ||
-    !Number.isSafeInteger(pid) ||
-    pid <= 0 ||
-    current.appProcessIdentifier !== pid
+    !dialogOwnerProven(before, current)
   )
     return;
   const elements = current.elements.filter((e) => nativeVisible(e) && e.label?.trim());
