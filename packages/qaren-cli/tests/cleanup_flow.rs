@@ -3560,6 +3560,7 @@ fn an_unanswered_mapping_removal_keeps_the_adb_server_safe_until_the_next_cleanu
     assert_eq!(adb.mock.remaining(), 0);
 
     adb.device_answers_removals = true;
+    owner_gone(&mut adb.mock);
     script_borrowed_release_around_reverse(&mut adb.mock);
 
     let receipt = cleanup(&mut adb, &repo, "borrowed-run");
@@ -4632,9 +4633,7 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
         let mut mock = MockRunner::new();
         mock.adb_servers.push((5037, 41));
         owner_gone(&mut mock);
-        if phone {
-            owner_gone(&mut mock);
-        }
+        owner_gone(&mut mock);
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
         mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
         mock.expect_run(
@@ -4734,9 +4733,7 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
             let mut retry = MockRunner::new();
             retry.adb_servers.push((5037, 41));
             owner_gone(&mut retry);
-            if phone {
-                owner_gone(&mut retry);
-            }
+            owner_gone(&mut retry);
             retry.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
             retry.expect_run("shell pkill -INT -f", CmdOutput::failed(1, ""));
             retry.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
@@ -4904,6 +4901,7 @@ fn android_recorder_cleanup_recovers_after_device_rm_before_retirement_is_saved(
             .is_some());
         assert_eq!(runner.mock.remaining(), 0);
         runner.mock.calls.clear();
+        owner_gone(&mut runner.mock);
         owner_gone(&mut runner.mock);
         runner
             .mock

@@ -585,7 +585,10 @@ fn cleanup_with_authority(
             || guarded_install)
             && !owner_gone)
     {
-        if had_runner {
+        // Retired drivers can leave their host on the simulator: the receipt names why it stays.
+        let runner_host_owed = record.resources.runner_driver_cleanup.is_some()
+            && !record.resources.runner_host_absent;
+        if had_runner || runner_host_owed {
             mark_runner_reason(&mut record, crate::failure::RecoveryReason::OwnerUnproven);
         }
         let mut legs = vec![(

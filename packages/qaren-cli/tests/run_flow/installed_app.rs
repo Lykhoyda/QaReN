@@ -724,6 +724,7 @@ fn without_the_flag_a_dead_simulator_owner_is_still_reclaimed_and_its_simulator_
     let mut mock = MockRunner::new();
     script_preflight_until_lease(&mut mock, &repo);
     mock.expect_run("ps", CmdOutput::success(""));
+    mock.expect_run("ps -p 4242 -o lstart=", CmdOutput::success(""));
     mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
     mock.expect_run("simctl shutdown", CmdOutput::success(""));
     mock.expect_run("simctl delete", CmdOutput::success(""));
