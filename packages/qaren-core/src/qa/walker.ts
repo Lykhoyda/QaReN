@@ -2747,7 +2747,10 @@ async function walkBlockScoped(
     if (owner !== 'step' || result.ok) return result;
     const code = result.error?.split(':', 1)[0];
     if (code !== 'SYSTEM_ALERT_INTERRUPTION' && code !== 'SYSTEM_ALERT_UNREADABLE') return result;
+    const doubleTap = args[0].kind === 'press' && args[0].double;
     // The prompt itself changes the screen, so a later read of that change must not pass this touch.
+    // A Double tap never passes on a changed screen: its two-tap read-back refuses the line instead.
+    if (result.mutation !== 'none' && doubleTap) return result;
     if (result.mutation !== 'none')
       throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
     ({ mutationStarted, dispatchedOn, stepDispatched, itemDispatched, dispatchStarted } = state);

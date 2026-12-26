@@ -1088,7 +1088,9 @@ the row then reads `2 taps sent back to back` and the ledger row carries
 `taps: 2`, and the receipt's `ledger.double_taps` lists the line. A changed
 screen never stands in for that read-back, because one tap on a guarded control
 looks the same as two. Without it the line refuses (exit 4) and is never sent
-again, so a double tap is never repeated and never becomes a single tap:
+again, so a double tap is never repeated and never becomes a single tap. The one
+exception is an iOS system prompt that opens before the first tap: neither tap was
+sent, so QaReN [declines the prompt and runs the step again](#ios-late-prompt).
 
 | Code | When | Taps sent |
 |---|---|---|
@@ -3387,8 +3389,8 @@ that makes the app ask. When the prompt interrupts a later step, only a dialog l
 right after that step keeps the prompt open, and the interrupted step still fails;
 `Tap "Allow"` as the next line does not keep it. Recovery knows English decline
 labels only, so a prompt in another language stays unanswered and the step fails with
-`DIALOG_BUTTON_NOT_FOUND`. `Double tap` interrupted between its taps, `Sign` and
-`Draw on` end the step without a repeat. A prompt that opens in the instant between
+`DIALOG_BUTTON_NOT_FOUND`. A `Double tap` interrupted between its taps refuses with
+`DOUBLE_TAP_UNCONFIRMED`; it, `Sign` and `Draw on` end the step without a repeat. A prompt that opens in the instant between
 XCTest's own check and the touch can still receive that touch.
 
 Any button of an app alert or action sheet closes it, so its closure alone

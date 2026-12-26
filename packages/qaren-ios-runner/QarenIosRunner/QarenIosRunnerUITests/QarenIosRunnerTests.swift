@@ -102,7 +102,7 @@ class QarenIosRunnerTests: XCTestCase {
   var inGesture = false
   // True while a touch command brings the app to the front, before its first gesture.
   var inTouchActivation = false
-  // Set once per command, by the first system prompt left untouched; the command then sends no further gesture.
+  // A system prompt this command left untouched; once it is set, the command sends no further gesture.
   var claimedPrompt: XCUIElement?
   var ledger = GestureLedger()
   var lastExactTypeTarget: RecordedExactTypeTarget?

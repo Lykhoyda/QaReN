@@ -97,6 +97,18 @@ const unconfirmed: Array<[string, ActResult, string]> = [
     },
     'DOUBLE_TAP_UNCONFIRMED',
   ],
+  // README "Double tap": a line without the two-tap read-back refuses (exit 4), so a prompt between the
+  // two taps must not read as an app failure.
+  [
+    'a system prompt that opened between its taps',
+    {
+      ok: false,
+      proven: false,
+      mutation: 'possible',
+      error: 'SYSTEM_ALERT_INTERRUPTION: a system prompt opened before the touch',
+    },
+    'DOUBLE_TAP_UNCONFIRMED',
+  ],
   [
     'a clean reply without the two-tap read-back',
     { ok: true, proven: true },

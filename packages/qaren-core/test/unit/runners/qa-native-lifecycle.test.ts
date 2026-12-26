@@ -40,7 +40,7 @@ test('actual Swift preparation and retry loop cannot activate, retarget or recov
     encoding: 'utf8',
     timeout: 90_000,
     input: `
-import Foundation
+${readFileSync(new URL('SystemAlertInterruption.swift', native), 'utf8')}
 ${section(readFileSync(new URL('RecoveryGate.swift', native), 'utf8'), 'enum ReaderPrimitive:', 'struct ReaderReceipt:')}
 ${section(readFileSync(new URL('DispatchGuard.swift', native), 'utf8'), 'enum DispatchGuard {', '  static func hitTest<T>(')}
 }
@@ -64,6 +64,7 @@ class XCUIApplication {
   func activate() { activations += 1; state = .runningForeground; exists = true }
   func waitForExistence(timeout: Double) -> Bool { existenceWaits += 1; return exists }
 }
+class XCUIElement {}
 enum RunnerObjCExceptionCatcher {
   static var failNext = false
   static func catchException(_ body: () -> Void) -> String? {
@@ -88,6 +89,10 @@ class Harness {
   var appAlertInterruptions = 0
   var gestureIssueRaised = false
   var inGesture = false
+  var inTouchActivation = false
+  var claimedPrompt: XCUIElement?
+  var ledger = GestureLedger()
+  func systemAlertInterruptionResponse(claimed: XCUIElement) -> Response { Response(ok: false, error: ErrorPayload(code: "SYSTEM_ALERT_INTERRUPTION", message: "a system prompt is open")) }
   static func appAlertInterruptionResponse(singleGesture: Bool = true) -> Response { Response(ok: false) }
   func sleepFor(_ seconds: Double) { sleeps += 1 }
   func shouldRetryException(_ command: Command, message: String) -> Bool { true }
