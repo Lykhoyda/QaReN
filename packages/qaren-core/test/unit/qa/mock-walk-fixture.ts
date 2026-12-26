@@ -23,6 +23,7 @@ import {
 } from '../../../dist/qa/capture.js';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import { currentInputs, withInputs } from '../../../dist/qa/inputs.js';
+import type { LinkSend, LinkSession } from '../../../dist/qa/link-session.js';
 import {
   mockedProcessGuard,
   mockSession,
@@ -72,6 +73,8 @@ export interface Script {
   // What the device answers to an action instead of having carried it out, by the action's name. One
   // it answers with mutation none never reached the app.
   replies?: Record<string, Partial<ActResult>>;
+  // walkApp: how the command that opens a link ended; without one it went through and no prompt came.
+  linkSend?: LinkSend;
   // walkApp: the saved login block. Whoever starts this process puts it in the app's corpus and pins it
   // in the request; its screen is the one holding the test ID login-screen.
   login?: string;
@@ -540,6 +543,14 @@ async function walkApp(
     scroll: send('scroll'),
     back: send('back'),
     hideDevMenu: send('hide-dev-menu'),
+    linkSession: {
+      open: async () => {
+        event('runner link');
+        await reached('send');
+        return script.linkSend ?? 'none';
+      },
+      cancelPrompt: async () => {},
+    } satisfies LinkSession,
     ...(login ? { login: { marker: request.loginMarker!, block: login } } : {}),
   });
   const close = async () => {

@@ -2864,9 +2864,9 @@ async function walkBlockScoped(
   ): Promise<WalkOutcome | undefined> => {
     if (itemDispatched)
       throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
-    const refused = (message: string): WalkOutcome => ({
+    const refused = (message: string, remedy?: 'link-not-sent'): WalkOutcome => ({
       ...failed(item, attempt, message, latest, undefined),
-      refusal: refuseItem(item, { code: LINK_NOT_DELIVERED, message }),
+      refusal: refuseItem(item, { code: LINK_NOT_DELIVERED, message, remedy }),
     });
     const session = deps.linkSession;
     if (!session) return refused(LINK_UNAVAILABLE);
@@ -2960,7 +2960,7 @@ async function walkBlockScoped(
         send: ready || sequence.targetFound === true,
       })}`,
     );
-    if (!ready && !sequence.targetFound) return refused(LINK_NOT_SENT);
+    if (!ready && !sequence.targetFound) return refused(LINK_NOT_SENT, 'link-not-sent');
 
     const context: LinkContext = {
       line: item.line,
@@ -12055,6 +12055,7 @@ export function valueFree(row: Omit<LedgerRow, 'reason'>): LedgerRow {
     ...(row.inconclusivePresses ? { inconclusivePresses: row.inconclusivePresses } : {}),
     ...(row.pressOutcomeUnknown ? { pressOutcomeUnknown: row.pressOutcomeUnknown } : {}),
     ...(row.taps ? { taps: row.taps } : {}),
+    ...(row.link ? { link: row.link } : {}),
     ...(screenshot ? { screenshot } : {}),
     ...(timing ? { timing } : {}),
     ...(reactCoverage ? { reactCoverage } : {}),

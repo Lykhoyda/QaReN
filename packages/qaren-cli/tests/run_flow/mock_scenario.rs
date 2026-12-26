@@ -249,6 +249,7 @@ fn in_scope(video: Option<&str>, platform: Platform, plan: &str, walk: &Walk) ->
         let private = [
             ("the nonce", nonce.as_deref()),
             ("the input", Some(SECRET)),
+            ("a link's value", Some("order-774411")),
             ("the app's text", Some("app-only-text")),
             ("the child's text", Some("FORGED")),
         ];
@@ -1535,6 +1536,42 @@ fn an_account_that_breaks_one_rule_is_refused_whole() {
     });
 }
 
+// Intent of the Open link step: a mocked run opens a link as any run does, and a link that could not be
+// opened keeps its own code and next step.
+#[test]
+fn a_mocked_run_ends_an_open_link_line_as_any_run_does() {
+    use Platform::{Android, Ios};
+    const LINK: &str = "1. Open link \"myapp://orders/order-774411\"";
+    const LINK_THEN_TAP: &str = "1. Open link \"myapp://orders/order-774411\"\n2. Tap \"Open\"";
+    let failed = || {
+        let mut script = app(Value::Null);
+        script["linkSend"] = "failed".into();
+        script
+    };
+    let blank = json!({ "screens": [{ "home": { "type": "Other" } }] });
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        (Ios, LINK_THEN_TAP, app(Value::Null), "pass, confirmed, plan 1 pass, plan 2 pass", ""),
+        (Android, LINK_THEN_TAP, app(Value::Null), "pass, confirmed, plan 1 pass, plan 2 pass", ""),
+        (Ios, LINK, failed(),
+            "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 1, sent, plan 1 fail", "back to the plan's starting state"),
+        (Android, LINK, failed(),
+            "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 1, sent, plan 1 fail", "back to the plan's starting state"),
+        (Ios, LINK, blank.clone(),
+            "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 1, plan 1 fail", "before the link line"),
+        (Android, LINK, blank,
+            "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 1, plan 1 fail", "before the link line"),
+        (Ios, LINK, app(changed("send", 1, "reloaded")),
+            "refused, MOCK_SCENARIO_LOST, lost, line 1, sent, plan 1 fail", INSPECT),
+        // The scripted app has no Expo packages, and no device answers which links it takes.
+        (Ios, LINK, json!({ "first": "match" }),
+            "refused, CORE_REFUSED, LINK_WARM_UNSUPPORTED, requested", "Expo SDK 56 or newer"),
+        (Android, LINK, json!({ "first": "match", "reloaded": "match" }),
+            "refused, CORE_REFUSED, LINK_SCHEME_UNREADABLE, requested", "with the app installed"),
+    ];
+    common::each(&cases, check);
+}
+
 #[test]
 fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
     // Line 2 loses its runtime, and the child reports another cause for it.
@@ -1598,6 +1635,8 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         (Ios, "DOUBLE_TAP_UNCONFIRMED"),
         (Ios, "DRAW_SURFACE_CHANGED"),
         (Ios, "KEYBOARD_PLATFORM_UNSUPPORTED"),
+        (Ios, "LINK_NOT_DELIVERED"),
+        (Ios, "LINK_WARM_UNSUPPORTED"),
         (Ios, "RN_FAST_RUNNER_STALE"),
         (Ios, "RN_FAST_RUNNER_START_TIMEOUT"),
         (Ios, "RUNNER_COMMANDS_STALE"),
@@ -1621,6 +1660,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         "double-prompt",
         "stale-front",
         "walk-runner-down",
+        "link-not-sent",
     ];
     let advised = remedies.map(|remedy| unsent("NATIVE_CAPTURE_UNAVAILABLE", remedy));
     cases.extend(advised.map(|script| (Ios, BOTH, script, REJECTED, MATCH_CORE)));

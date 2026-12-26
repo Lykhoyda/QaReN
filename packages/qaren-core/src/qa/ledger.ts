@@ -170,7 +170,8 @@ export type Remedy =
   | 'double-alert'
   | 'double-prompt'
   | 'stale-front'
-  | 'walk-runner-down';
+  | 'walk-runner-down'
+  | 'link-not-sent';
 
 export interface RefusalCause {
   code: string;

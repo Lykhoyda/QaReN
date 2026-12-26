@@ -247,8 +247,12 @@ impl MockEnding<'_> {
             | "HELPERS_STALE"
             | "LANE_NOT_WARM"
             | "LEASE_MISMATCH"
+            | "LINK_SCHEME_NOT_REGISTERED"
+            | "LINK_SCHEME_UNREADABLE"
             | "METRO_ORIGIN_MISMATCH"
             | "PLAN_UNPARSEABLE" => opening,
+            "LINK_WARM_UNSUPPORTED" => ios && opening,
+            "LINK_NOT_DELIVERED" => on("link"),
             "ACCESSIBILITY_UNAVAILABLE"
             | "ANDROID_RUNNER_BUILD_FAILED"
             | "ANDROID_RUNNER_BUILD_TIMEOUT"
@@ -355,6 +359,7 @@ impl MockEnding<'_> {
                         ios && code == "DOUBLE_TAP_UNSUPPORTED"
                     }
                     Some(MockRemedy::StaleFront) => code.starts_with("ANDROID_WALK_"),
+                    Some(MockRemedy::LinkNotSent) => code == "LINK_NOT_DELIVERED",
                     Some(MockRemedy::WalkRunnerDown) => {
                         !opening && matches!(code, "RN_ANDROID_RUNNER_DOWN" | "RN_FAST_RUNNER_DOWN")
                     }
@@ -372,6 +377,7 @@ pub(crate) enum MockRemedy {
     DoublePrompt,
     StaleFront,
     WalkRunnerDown,
+    LinkNotSent,
 }
 
 // QaReN's own Android runner build, which ends before a mocked app is attached: what the CLI says of it
@@ -1508,6 +1514,7 @@ impl Failure {
             Some(MockRemedy::DoublePrompt) => return DOUBLE_TAP_SYSTEM_PROMPT_NEXT,
             Some(MockRemedy::StaleFront) => return RUNNER_STALE_NEXT,
             Some(MockRemedy::WalkRunnerDown) => return Self::runner_down_next_action(code),
+            Some(MockRemedy::LinkNotSent) => return LINK_NOT_SENT_NEXT,
             None => {}
         }
         match code {

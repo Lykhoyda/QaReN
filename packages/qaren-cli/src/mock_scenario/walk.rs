@@ -635,7 +635,7 @@ mod tests {
             "collapsed":[{"ref":"@e1","kind":"text","into":"@e2"}],"taps":2,
             "candidateExclusions":[{"ref":"@e3","kind":"button","reason":"static-text"}],
             "coveredBy":{"ref":"@e4","kind":"image","frame":RECT},"inconclusivePresses":{"absent":1},
-            "pressOutcomeUnknown":1,"drawnText":"unread","drawnCause":"not-a-cut","coverUnproven":"suspect"}"#
+            "pressOutcomeUnknown":1,"link":{"start":"open","prompt":"none"},"drawnText":"unread","drawnCause":"not-a-cut","coverUnproven":"suspect"}"#
             .replace("RECT", rect);
         let row: serde_json::Value = serde_json::from_str(&row).unwrap();
         // Every key of the core's ledger row but `requestFault`, which no mocked row may carry.
