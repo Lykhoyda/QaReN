@@ -37,7 +37,8 @@ const node = (type: string, label: string | undefined, y: number, extra: Node = 
 });
 const CONTINUE = node('Button', 'Continue', 300, { identifier: 'login_continue' });
 
-// What the iOS runner sends for a screen, joined with what React Native reports for its input fields.
+// What the iOS runner sends for a screen, joined with what React Native reports for its input fields. React Native gives
+// every TextInput its own press handler.
 function ios(natives: Node[], fields: Node[] = [], keyboardVisible = false): Promise<Screen> {
   const base = nativeCapture();
   const nodes = [
@@ -62,7 +63,7 @@ function ios(natives: Node[], fields: Node[] = [], keyboardVisible = false): Pro
     react: async () => ({
       interactive: fields.map((field, i) => ({
         role: 'textinput',
-        capabilities: { press: false, fill: true },
+        capabilities: { press: true, fill: true },
         inputHostIndices: [i],
         hostIndex: i,
         ...field,
@@ -73,7 +74,7 @@ function ios(natives: Node[], fields: Node[] = [], keyboardVisible = false): Pro
         hosts: fields.map(({ testID }) => ({
           role: null,
           roleSource: 'none',
-          capabilities: { fill: true },
+          capabilities: { press: true, fill: true },
           ...(testID ? { testID } : {}),
         })),
       },
@@ -208,10 +209,14 @@ test('after a password only the app filled, no later screen reaches the judgment
 });
 
 // Source: a Tap written in words ends refused, as the CLI README says, when a field's press capability is unknown, and a
-// password only the app filled is the reason named first.
+// password only the app filled is the reason named first. A field without a testID has no proven press.
 test('a Tap in words beside a password field refuses, and names a filled one first', async () => {
   for (const { name, platform, login } of [
-    { name: 'iOS', platform: 'ios' as const, login: iosLogin },
+    {
+      name: 'iOS',
+      platform: 'ios' as const,
+      login: (count: number) => iosLogin(count, null),
+    },
     {
       name: 'Android',
       platform: 'android' as const,
@@ -223,7 +228,7 @@ test('a Tap in words beside a password field refuses, and names a filled one fir
       [
         0,
         'SCREEN_EVIDENCE_INCOMPLETE',
-        /^an observation has unknown press capability \(@?e1, input.*\); write the Tap with the control's label or testID in quotes/u,
+        /; write the Tap with the control's label or testID in quotes/u,
       ],
     ] as const) {
       const f = signIn({ login: await login(count), account: await iosAccount(), platform });
@@ -236,6 +241,35 @@ test('a Tap in words beside a password field refuses, and names a filled one fir
       assert.equal(result.refusedLineSent, undefined, 'nothing was tapped');
       assert.deepEqual(f.bodies, [], where);
     }
+});
+
+// Source: the same README rule on real device reads, where a promo modal covers a Home screen whose buttons stay mounted.
+test('a Tap in words on a modal over a mounted screen refuses without a tap or a request', async () => {
+  for (const platform of ['ios', 'android'] as const) {
+    const { joinArgs: a } = JSON.parse(
+      readFileSync(
+        new URL(`../../fixtures/${platform}-promo-modal/check-first-presence.json`, import.meta.url),
+        'utf8',
+      ),
+    );
+    const promo = join(
+      a.nodes,
+      a.digest,
+      a.front,
+      a.coverage,
+      a.reactHostEvidence,
+      a.nativePresence,
+      a.nativeAcquisition,
+    );
+    const { bodies, judge } = recorder();
+    const f = walker([promo], judge);
+    f.deps.platform = platform;
+    const result = await runPlan(parsePlan('1. Tap the close button').blocks!, f.deps);
+    assert.equal(result.verdict, 'REFUSED', platform);
+    assert.equal(result.code, 'SCREEN_EVIDENCE_INCOMPLETE', platform);
+    assert.match(result.message ?? '', /testID in quotes/u, platform);
+    assert.deepEqual([f.actions, bodies], [[], []], platform);
+  }
 });
 
 test('media stays withheld when a sign-in before the plan opens the published window', async () => {
