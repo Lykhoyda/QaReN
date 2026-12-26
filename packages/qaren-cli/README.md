@@ -4573,7 +4573,8 @@ variables are absent or already conventionally allowed; exit status and
 deadlines remain unchanged.
 Omitting the list or setting it to `[]` preserves existing output behavior.
 In a pnpm app, names that the scrub already passes retain their ordinary inheritance
-elsewhere; an npm app's other children never receive a listed name.
+elsewhere; an npm app's other children receive only the few listed names that
+[Package managers](#package-managers) names.
 `qaren prewarm` carries the list to its install step, but its preceding
 `pnpm-fetch` remains excluded and may fail first on a fresh private package.
 Other children, including implicit installs under `expo-run-ios`, receive no new

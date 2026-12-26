@@ -7853,7 +7853,7 @@ fn build_ios(ctx: &mut Ctx) -> Result<(), Failure> {
             }
         }
     }
-    // After the jobs wrapper, so the app's bin folder leads the PATH the wrapper set.
+    // After the jobs wrapper, which writes PATH anew and would drop the app's bin folder from its end.
     let build =
         crate::package_manager::app_cli_spec(build, ctx.record.candidate.manager(), &project_root);
     let built = run_finite_build(ctx, &build, BuildWork::Compile);
