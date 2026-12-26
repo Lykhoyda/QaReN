@@ -10862,7 +10862,8 @@ What a listed text does in a run:
 - Seen on a screen QaReN reads during the clip, it keeps the clip out of the pull
   request (`listed-private`). A screen read that does not finish during the clip does
   the same (`listed-unread`). A snapshot that QaReN takes again, or takes while it hides the
-  dev menu or closes a keyboard, counts when it shows a listed text.
+  dev menu or closes a keyboard, counts when it shows a listed text. Snapshots from before
+  the plan's first line do not count.
 - Seen anywhere in the run, or with any unfinished read, it keeps the picture of the
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
@@ -10870,7 +10871,8 @@ What a listed text does in a run:
 - The verdict, the pictures of steps in the run folder, the proof of a Tap and what a
   check finds stay the same. `✓ "Welcome, Robin"` still passes on that screen.
 - `ledger.json` keeps the number of listed texts and the plan lines where one was first
-  seen or a read first failed, never a text.
+  seen or a read first failed, never a text. During a saved login that is the plan line the
+  login interrupted.
 
 A text matches in any letter case, and any run of spaces counts as one space. A text of
 up to four letters matches only as a whole word, with an optional final `s`: `Tim` matches

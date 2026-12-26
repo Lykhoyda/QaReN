@@ -994,6 +994,8 @@ export async function openSession(
   sendLedger()?.deadline('origin', perfStart, { runOffset });
   const now = (): number => Math.round(runOffset + performance.now() - perfStart);
   let currentLine: number | undefined;
+  // Unlike currentLine, never a saved login's own line; undefined before the plan's first line.
+  let planLine: number | undefined;
   const timing = createTimingObserver((event) => {
     if (
       currentLine !== undefined &&
@@ -1043,7 +1045,10 @@ export async function openSession(
     }));
   onClose(close);
   if (privacy.hasListed)
-    observeSnapshots((nodes) => privacy.watchSnapshot(nodes, currentLine ?? 0));
+    observeSnapshots((nodes) => {
+      // The clip starts at the first step, whose own read still sees what stayed on the screen.
+      if (planLine !== undefined) privacy.watchSnapshot(nodes, planLine);
+    });
   const devicePin = metroDevicePin(platform, target.deviceName);
   const walkDeadlineMs = request.walkBudgetMs - 1000;
   const remainingMs = () => Math.max(0, walkDeadlineMs - now());
@@ -1725,7 +1730,10 @@ export async function openSession(
     publicationInterrupted: admittedSnapshots.interrupted,
     continuityEvents: admittedSnapshots.events,
     continuityEventsDropped: admittedSnapshots.dropped,
-    continuityLine: admittedSnapshots.line,
+    continuityLine: (line) => {
+      planLine = line;
+      admittedSnapshots.line(line);
+    },
     readLabelProvenance: async (refs, deadline, report) => {
       const budget = Math.min(20_000, Math.floor(deadline - now()));
       if (budget <= 0) return undefined;

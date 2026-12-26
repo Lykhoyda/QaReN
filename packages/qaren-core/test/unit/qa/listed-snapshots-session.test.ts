@@ -22,16 +22,25 @@ const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.meta.url).href;
 
 type Place = 'reread' | 'dev-menu' | 'keyboard';
+// Where the walk stands when the snapshot comes back.
+type When = 'plan line 7' | 'before the first line' | 'login replay in line 7';
 interface Outcome {
   asked: string[];
   outcome: unknown;
   listed: { texts: number; seen?: unknown; unread?: unknown } | null;
   cause: unknown;
+  // The list after one more read, on line 1, of the same screen.
+  nextRead?: unknown;
 }
 
 // Source: AI-799. The real session, its captures, its dev-menu recovery, its keyboard dismissal and the iOS runner
 // client run; the runner's HTTP replies, Metro discovery, the bundle proof and the debugger socket are synthetic edges.
-function session(place: Place, label: string, listed: string[]): Outcome {
+function session(
+  place: Place,
+  label: string,
+  listed: string[],
+  when: When = 'plan line 7',
+): Outcome {
   const scratch = mkdtempSync(join(tmpdir(), 'qaren-listed-session-'));
   const script = `
     import {mock} from 'node:test';
@@ -100,7 +109,16 @@ function session(place: Place, label: string, listed: string[]): Outcome {
         ? ios.runIOS({command: 'snapshot', bundleId: appId, qaReadOnly: true})
         : okResult({}),
       async () => ({active: false, warning: null, fromCache: false, scanMs: 0}), async () => 41);
-    opened.deps.start({line: 7});
+    const when = ${JSON.stringify(when)};
+    if (when !== 'before the first line') {
+      opened.deps.continuityLine(7);
+      opened.deps.start({line: 7});
+    }
+    // As the walker does for a login's own second line.
+    if (when === 'login replay in line 7') {
+      opened.deps.continuityLine(7);
+      opened.deps.start({line: 2});
+    }
     // The next snapshot alone shows the label. In a read it also misses a frame, so the read takes another one.
     const unfinished = place === 'reread' ? [{index: 2, parentIndex: 0, depth: 1, type: 'Other'}] : [];
     trees.push(tree(${JSON.stringify(label)}, unfinished));
@@ -112,6 +130,12 @@ function session(place: Place, label: string, listed: string[]): Outcome {
     })[place]();
     const answer = {asked: [...asked], outcome, listed: privacy.listedSummary() ?? null,
       cause: privacy.listedCause('window') ?? null};
+    if (when === 'before the first line') {
+      opened.deps.continuityLine(1);
+      trees.push(tree(${JSON.stringify(label)}));
+      await opened.deps.captureScreen();
+      answer.nextRead = privacy.listedSummary();
+    }
     console.log('ANSWER ' + JSON.stringify(answer));
     process.exit(0);
   `;
@@ -168,6 +192,20 @@ for (const [place, name] of places)
     assert.ok(seen.asked.includes('snapshot'));
     if (place === 'reread') assert.deepEqual([seen.asked.length, seen.outcome], [2, ['Saved']]);
   });
+
+// Source: AI-799, whose record names the plan line of the first sight, and whose clip starts at the first step.
+test('a snapshot before the first plan line counts for nothing, and the read of line 1 still finds the text', () => {
+  const early = session('dev-menu', 'Welcome, Robin', ['Robin'], 'before the first line');
+  assert.ok(early.asked.includes('snapshot'));
+  assert.deepEqual(early.listed, { texts: 1 });
+  assert.equal(early.cause, null);
+  assert.deepEqual(early.nextRead, { texts: 1, seen: { source: 'listed-text', line: 1 } });
+});
+
+test('a snapshot during a login replay names the plan line it interrupted, not the line of the login', () => {
+  const seen = session('dev-menu', 'Welcome, Robin', ['Robin'], 'login replay in line 7');
+  assert.deepEqual(seen.listed, { texts: 1, seen: { source: 'listed-text', line: 7 } });
+});
 
 const rect = { x: 0, y: 0, width: 400, height: 800 };
 const line = { source: 'listed-text', line: 3 };

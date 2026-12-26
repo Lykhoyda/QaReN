@@ -420,7 +420,8 @@ const login =
       marker: { id: 'login-screen' },
       block: parsePlan('1. Wait for "Sign in" to appear\n2. Tap "Sign in"').blocks![0],
     };
-    return { deps: f.deps, plan: '1. Tap "Next"\n✓ "Home"' };
+    // The login block's own lines are 1 and 2, so a line taken from it shows.
+    return { deps: f.deps, plan: '\n\n\n\n1. Tap "Next"\n✓ "Home"' };
   };
 // A login whose form sits right above the iOS keyboard, so its wait needs the read of every view.
 const loginAboveKeyboard: Scenario = () => {
@@ -455,7 +456,7 @@ test('a listed text seen only during the replayed login holds the failing pictur
   assert.equal(result.verdict, 'PASS', JSON.stringify(result));
   assert.equal(typeof result.publishFromMs, 'number');
   assert.equal(result.videoPublication, 'eligible');
-  assert.equal(result.listed?.seen?.source, 'listed-text');
+  assert.deepEqual(result.listed?.seen, { source: 'listed-text', line: 5 });
 });
 
 test('a read that fails only during the replayed login holds the failing picture, not the clip', async () => {
@@ -464,8 +465,29 @@ test('a read that fails only during the replayed login holds the failing picture
   assert.equal(without.result.verdict, 'PASS', JSON.stringify(without.result));
   assert.deepEqual(unchanged(withList), unchanged(without));
   assert.equal(withList.result.videoPublication, 'eligible');
-  assert.ok(withList.result.listed?.unread);
+  assert.deepEqual(withList.result.listed?.unread, { line: 5 });
   assert.equal(withList.result.listed?.seen, undefined);
+});
+
+test('the extra read for a cover inside the replayed login names the plan line it interrupted', async () => {
+  const covered = await coveredWait();
+  const { result } = await walk(() => {
+    const { deps, plan } = loginAboveKeyboard();
+    const { captureScreen } = deps;
+    const form = covered().deps;
+    deps.captureScreen = async (options) => {
+      const read = await captureScreen(options);
+      if (read.visibleText.includes('Home')) return read;
+      return {
+        ...(await form.captureScreen(options)),
+        coverage: { native: 'complete', react: 'complete' },
+      };
+    };
+    deps.coverReads = form.coverReads;
+    return { deps, plan };
+  }, ['Robin']);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.deepEqual(result.listed, { texts: 1, seen: { source: 'listed-text', line: 5 } });
 });
 
 test('a listed text on the screen the clip starts on holds the clip, even when no later read shows it', async () => {

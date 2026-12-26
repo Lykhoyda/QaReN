@@ -1625,8 +1625,8 @@ async function walkBlockScoped(
   const planWalk = !opts.login && opts.recover !== false;
   const policy = deps.interaction ?? FULL_INTERACTION;
   const navigating = policy.mode === 'navigation-only';
-  // A loss of the app's process during a support walk belongs to the plan item that triggered it, not to the
-  // support row: a saved login's rows restart at 1. Before the plan's first item there is no such line.
+  // A loss of the app's process or a listed text during a support walk belongs to the plan item that triggered it, not
+  // to the support row: a saved login's rows restart at 1. Before the plan's first item there is no such line.
   const lossLine = (): number | undefined =>
     opts.recover !== false ? line : sequence.planItem?.line;
   const secretFill = (
@@ -1807,10 +1807,10 @@ async function walkBlockScoped(
     try {
       screen = await read();
     } catch (error) {
-      privacy.watchFailedRead(line);
+      privacy.watchFailedRead(lossLine() ?? line);
       throw error;
     }
-    privacy.watchRead(screen, line);
+    privacy.watchRead(screen, lossLine() ?? line);
     return screen;
   };
   const captureScreen: WalkerDeps['captureScreen'] = async (options) => {
