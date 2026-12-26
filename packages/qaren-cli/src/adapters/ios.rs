@@ -1517,6 +1517,23 @@ fn filtered_probe(label: &str, pipeline: &str, image: &Path) -> CmdSpec {
     )
 }
 
+// grep exits 1 when nothing matches; only then is the empty answer a success, so a failed reader still fails.
+fn launcher_symbols_probe(image: &Path) -> CmdSpec {
+    filtered_probe(
+        "ios-app-launcher-symbols",
+        "xcrun nm -j -U \"$1\" | { grep -F EXDevLauncherController || [ $? -eq 1 ]; }",
+        image,
+    )
+}
+
+fn launcher_argument_probe(image: &Path) -> CmdSpec {
+    filtered_probe(
+        "ios-app-launcher-arguments",
+        "xcrun otool -v -s __TEXT __cstring \"$1\" | { grep -E '[[:space:]]--initialUrl$' || [ $? -eq 1 ]; }",
+        image,
+    )
+}
+
 const DEV_LAUNCHER_IMAGE: &str = "EXDevLauncher.framework/EXDevLauncher";
 
 fn verify_initial_url_launcher(
@@ -1555,11 +1572,7 @@ fn launcher_evidence(runner: &mut dyn Runner, app: &Path, executable: &Path) -> 
     }
     let symbols = read_image(
         runner,
-        filtered_probe(
-            "ios-app-launcher-symbols",
-            "xcrun nm -j -U \"$1\" | { grep -F EXDevLauncherController || [ $? -eq 1 ]; }",
-            &app.join(&image),
-        ),
+        launcher_symbols_probe(&app.join(&image)),
         "nm",
         &image,
     )?;
@@ -1583,11 +1596,7 @@ fn launcher_evidence(runner: &mut dyn Runner, app: &Path, executable: &Path) -> 
     }
     let strings = read_image(
         runner,
-        filtered_probe(
-            "ios-app-launcher-arguments",
-            "xcrun otool -v -s __TEXT __cstring \"$1\" | { grep -E '[[:space:]]--initialUrl$' || [ $? -eq 1 ]; }",
-            &app.join(&image),
-        ),
+        launcher_argument_probe(&app.join(&image)),
         "otool",
         &image,
     )?;
@@ -2013,32 +2022,30 @@ pub fn observe_app_process(
 
 #[cfg(test)]
 mod tests {
-    use super::filtered_probe;
+    use super::{launcher_argument_probe, launcher_symbols_probe};
     use crate::exec::{CmdSpec, RealRunner, Runner};
+    use crate::test_tmp::TestDir;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     const FAKE_XCRUN: &str = r#"#!/bin/bash
 filler() { head -c 20971520 /dev/zero | tr '\0' 'x' | fold -w 63; }
-case "$1" in
-  nm)
-    filler
-    [ "$QAREN_FAKE_MODE" = "filler" ] && exit 0
+filler
+case "$1:$QAREN_FAKE_MODE" in
+  *:filler) exit 0 ;;
+  *:fail-empty) exit 1 ;;
+  nm:*)
     printf '%s\n' '+[EXDevLauncherController initialUrlFromProcessInfo]' \
       '-[EXDevLauncherController start:launchOptions:]' \
-      '-[EXDevLauncherController loadApp:withProjectUrl:onSuccess:onError:]'
-    [ "$QAREN_FAKE_MODE" = "fail" ] && exit 1
-    exit 0 ;;
-  otool)
-    filler
+      '-[EXDevLauncherController loadApp:withProjectUrl:onSuccess:onError:]' ;;
+  otool:*)
     printf '0000000100012345  --initialUrl\n' ;;
 esac
+[ "$QAREN_FAKE_MODE" != "fail" ]
 "#;
 
-    fn fake_tools(mode: &str) -> (PathBuf, String) {
-        let dir =
-            std::env::temp_dir().join(format!("qaren-fake-xcrun-{}-{mode}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn fake_tools() -> (TestDir, String) {
+        let dir = TestDir::new("qaren-fake-xcrun");
         let xcrun = dir.join("xcrun");
         std::fs::write(&xcrun, FAKE_XCRUN).unwrap();
         std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2048,23 +2055,15 @@ esac
 
     fn probes(image: &Path, path: &str, mode: &str) -> [CmdSpec; 2] {
         [
-            filtered_probe(
-                "ios-app-launcher-symbols",
-                "xcrun nm -j -U \"$1\" | grep -F EXDevLauncherController",
-                image,
-            ),
-            filtered_probe(
-                "ios-app-launcher-arguments",
-                "xcrun otool -v -s __TEXT __cstring \"$1\" | grep -E '[[:space:]]--initialUrl$'",
-                image,
-            ),
+            launcher_symbols_probe(image),
+            launcher_argument_probe(image),
         ]
         .map(|spec| spec.env("PATH", path).env("QAREN_FAKE_MODE", mode))
     }
 
     #[test]
     fn filtered_launcher_probes_stay_under_the_capture_cap_for_a_20_mib_table() {
-        let (dir, path) = fake_tools("ok");
+        let (dir, path) = fake_tools();
         let image = dir.join("App.debug.dylib");
         let mut runner = RealRunner::new();
         let [symbols, strings] = probes(&image, &path, "ok");
@@ -2086,18 +2085,20 @@ esac
         .env("PATH", &path)
         .env("QAREN_FAKE_MODE", "ok");
         assert!(!runner.run_private(&unfiltered, &[]).clean());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
+    // Source: AI-884. A refusal names a missing launcher and a failed tool as different causes.
     #[test]
-    fn a_failing_or_empty_symbol_probe_is_not_clean() {
-        for mode in ["fail", "filler"] {
-            let (dir, path) = fake_tools(mode);
+    fn a_launcher_probe_fails_when_its_tool_fails_and_is_empty_when_nothing_matches() {
+        for (mode, exit_code) in [("filler", 0), ("fail", 1), ("fail-empty", 1)] {
+            let (dir, path) = fake_tools();
             let image = dir.join("App.debug.dylib");
             let mut runner = RealRunner::new();
-            let [symbols, _] = probes(&image, &path, mode);
-            assert!(!runner.run_private(&symbols, &[]).clean(), "{mode}");
-            let _ = std::fs::remove_dir_all(dir);
+            for probe in probes(&image, &path, mode) {
+                let output = runner.run_private(&probe, &[]);
+                assert_eq!(output.exit_code(), Some(exit_code), "{mode} {}", probe.label);
+                assert_eq!(output.stdout().is_empty(), mode != "fail", "{mode} {}", probe.label);
+            }
         }
     }
 }
