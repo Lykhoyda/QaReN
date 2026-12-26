@@ -969,8 +969,8 @@ test('secure captures withhold all screen text, including offscreen and empty fi
 // Intent: AI-799. A listed text counts as shown when any part of its view can be on screen, and when its frame proves
 // nothing because a view inside it lies elsewhere, or because it lies outside a scroll view that may not cut it off.
 // Android calls a view not visible once it leaves its scroll view, whether or not the app still draws it there, and then
-// reports a frame without width or height. Only a view fully outside the screen shows nothing; Android moves the empty
-// frame of such a view onto the edge of the screen.
+// reports a frame without width or height. Only a view fully outside the screen shows nothing.
+// Android moves the empty frame of a view left of or above the screen onto that edge.
 for (const [where, nodes, seen] of [
   [
     'scrolled half out at the top',
@@ -1100,6 +1100,34 @@ for (const [where, nodes, seen] of [
       },
     ],
     true,
+  ],
+  [
+    'in a message bar above a host without height at the bottom of the screen',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 20, y: 800, width: 200, height: 0 },
+      },
+    ],
+    true,
+  ],
+  [
+    'above the screen that Android moves onto its top edge',
+    [
+      {
+        ref: '@name',
+        type: 'android.widget.TextView',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        hittable: false,
+        rect: { x: 20, y: 0, width: 200, height: 0 },
+      },
+    ],
+    false,
   ],
   [
     'fully outside the screen',

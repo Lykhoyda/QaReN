@@ -10919,7 +10919,7 @@ What stays unprotected:
   with a different accessibility label, and on both platforms a Text inside a parent with its
   own label, or hidden from accessibility.
 - A name drawn on the screen by a parent view that itself lies outside the screen. On Android
-  also by a parent view without width or height exactly on the screen's edge.
+  also by a parent view without width or height on the left, top or right edge of the screen.
 - A name in the missing part of a snapshot that came back unfinished and was taken again.
 - A name inside a picture.
 - A name split over several views, such as one view per letter.

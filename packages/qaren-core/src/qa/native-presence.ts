@@ -349,15 +349,16 @@ export function isScrollContainerType(type: string | undefined): boolean {
   return ANDROID_SCROLL_CONTAINER_SUFFIXES.some((suffix) => leaf.endsWith(suffix));
 }
 
-// Android cuts a node's frame to the screen, so a node left of or above it, or starting exactly at its far edge, keeps
+// Android cuts a node's frame to the screen, so a node left of or above it, or starting exactly at its right edge, keeps
 // an empty frame on that edge. Cut by a scroll view alone, the empty frame lies on the scroll view's edge instead, and
-// the app may still draw the node there.
+// the app may still draw the node there. The bottom edge proves nothing: a message bar drawn above a host without
+// height at the bottom of the screen collapses onto it too.
 function collapsedOntoScreenEdge(node: NativeNode, screen: Rect): boolean {
   const { rect } = node;
   if (node.visibleToUser !== false || !validRect(rect)) return false;
   return (
     (rect.width === 0 && (rect.x === screen.x || rect.x === screen.x + screen.width)) ||
-    (rect.height === 0 && (rect.y === screen.y || rect.y === screen.y + screen.height))
+    (rect.height === 0 && rect.y === screen.y)
   );
 }
 
