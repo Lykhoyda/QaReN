@@ -899,6 +899,7 @@ fn a_private_list_holds_1_to_50_texts_and_its_refusals_never_repeat_one() {
         serde_json::json!(names(51)),
         serde_json::json!(["Canary", "Canary"]),
         serde_json::json!(["Canary", "\u{a0} "]),
+        serde_json::json!(["Canary", "\u{200b}\u{ad} "]),
         serde_json::json!(["Canary\nname"]),
         serde_json::json!([format!("Canary{}", "\u{e9}".repeat(126))]),
         serde_json::json!("Canary"),

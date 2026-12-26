@@ -138,6 +138,7 @@ test('a list is one to fifty different texts of at most 256 bytes without contro
     { texts: 'Robin' },
     { texts: ['Robin', 'Robin'] },
     { texts: [' \u00a0'] },
+    { texts: ['\u200b\u00ad '] },
     { texts: ['Ro\nbin'] },
     { texts: [7] },
     { texts: ['é'.repeat(128) + 'a'] },
@@ -196,6 +197,27 @@ test('a listed text on a screen keeps the clip back and changes nothing else', a
   );
   assert.doesNotMatch(JSON.stringify(withList.result), /robin/i);
   assert.match(JSON.stringify(without.result), /Welcome, Robin/);
+});
+
+// Source: AI-799. An app often draws a typed name with a typographic apostrophe or an invisible character in it.
+test('a listed text drawn with other apostrophes, hyphens, widths or invisible characters keeps the clip back', async () => {
+  for (const [listed, drawn] of [
+    ["O'Brien", 'Welcome, O\u2019Brien'],
+    ['Anne-Marie', 'Welcome, Anne\u2011Marie'],
+    ['Robin', 'Welcome, Ro\u00adbin'],
+    ['Robin', 'Welcome, Ro\u200bbin'],
+    ['Robin', 'Welcome, \uff32\uff4f\uff42\uff49\uff4e'],
+  ]) {
+    const drawnSo: Scenario = () => {
+      const f = walker([], noJev());
+      f.deps.captureScreen = async () => plain('Start', drawn);
+      return { deps: f.deps, plan: '✓ "Start"' };
+    };
+    const { result } = await walk(drawnSo, [listed]);
+    assert.equal(result.verdict, 'PASS', drawn);
+    assert.equal(result.videoPublication, 'withheld-privacy', drawn);
+    assert.equal(result.mediaWithheld?.video?.reason, 'listed-private', drawn);
+  }
 });
 
 test('a listed text that never shows leaves the clip eligible', async () => {

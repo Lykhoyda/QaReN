@@ -23,7 +23,7 @@ export function parsePrivateOnScreen(value: unknown): string[] | undefined {
   const valid = texts.every(
     (text) =>
       typeof text === 'string' &&
-      /\P{White_Space}/u.test(text) &&
+      /[^\p{White_Space}\p{Default_Ignorable_Code_Point}]/u.test(text) &&
       !/\p{Cc}/u.test(text) &&
       Buffer.byteLength(text, 'utf8') <= MAX_TEXT_BYTES,
   );
@@ -34,41 +34,75 @@ interface Folded {
   chars: string[];
   starts: number[];
   ends: number[];
+  // Whether the character continues a word, and whether something invisible stands before it.
+  words: boolean[];
+  gaps: boolean[];
 }
 
-const WORD = /[\p{Alphabetic}\p{N}\p{M}_]/u;
+const WORD = /^[\p{Alphabetic}\p{N}\p{M}_]/u;
 const LETTER = /[\p{Alphabetic}\p{N}]/u;
-// A letter with its marks, or a Hangul syllable written as its parts: the units NFC composes.
-const COMPOSED = /(?:[\u1100-\u115f][\u1160-\u11a7][\u11a8-\u11ff]?|[^])\p{M}*/gu;
+// Characters no font draws, such as a zero-width space, a soft hyphen or a direction mark.
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
+const SOFT_HYPHEN = '\u00ad';
+// A letter with its marks, or a Hangul syllable written as its parts: the units Unicode composes. Half-width kana
+// carry their voicing in a character of its own.
+const COMPOSED = /(?:[\u1100-\u115f][\u1160-\u11a7][\u11a8-\u11ff]?|[^])[\p{M}\uff9e\uff9f]*/gu;
 
-// Case folded, NFC and with each run of spaces as one space; every character keeps the span it came from, so a match
-// can be cut out of the original text.
+// One spelling for the ways an app draws a character: compatibility forms such as full-width letters, and the
+// typographic apostrophes, quotes and hyphens. NFKC turns a lone accent into a space and a mark, so those that stand
+// for an apostrophe go first. listed.rs holds the same sets.
+const typed = (text: string): string =>
+  text
+    .replace(/[\u0060\u00b4\u02b9\u02bb-\u02bd\u2018\u2019\u201b\u2032\ua78c]/gu, "'")
+    .replace(/[\u201c-\u201f\u2033]/gu, '"')
+    .replace(/[\u2010-\u2015\u2043\u2212]/gu, '-');
+const plain = (text: string): string => typed(typed(text).normalize('NFKC'));
+
+// Case folded, in one spelling, without invisible characters and with each run of spaces as one space; every character
+// keeps the span it came from, so a match can be cut out of the original text.
 function fold(text: string): Folded {
-  const folded: Folded = { chars: [], starts: [], ends: [] };
+  const folded: Folded = { chars: [], starts: [], ends: [], words: [], gaps: [] };
+  let visible = '';
+  const origin: number[] = [];
+  const parted = new Set<number>();
+  let offset = 0;
+  for (const char of text) {
+    if (!INVISIBLE.test(char)) {
+      for (let i = 0; i < char.length; i += 1) origin.push(offset + i);
+      visible += char;
+      // A soft hyphen only says where one word may break.
+    } else if (char !== SOFT_HYPHEN) parted.add(visible.length);
+    offset += char.length;
+  }
   let at = 0;
-  for (const [unit] of text.matchAll(COMPOSED)) {
-    const end = at + unit.length;
+  for (const [unit] of visible.matchAll(COMPOSED)) {
+    const start = origin[at];
+    const end = origin[at + unit.length - 1] + 1;
+    let gap = parted.has(at);
+    const push = (char: string, word: boolean): void => {
+      folded.chars.push(char);
+      folded.starts.push(start);
+      folded.ends.push(end);
+      folded.words.push(word);
+      folded.gaps.push(gap);
+      gap = false;
+    };
     if (/^\p{White_Space}$/u.test(unit)) {
       if (folded.chars.at(-1) === ' ') folded.ends[folded.ends.length - 1] = end;
-      else {
-        folded.chars.push(' ');
-        folded.starts.push(at);
-        folded.ends.push(end);
-      }
+      else push(' ', false);
     } else
-      for (const char of unit.normalize('NFC'))
-        for (const part of char.toUpperCase().toLowerCase()) {
-          folded.chars.push(part);
-          folded.starts.push(at);
-          folded.ends.push(end);
-        }
-    at = end;
+      for (const char of plain(unit))
+        for (const part of char.toUpperCase().toLowerCase())
+          // The drawn character decides: the sign in "Tim™" ends the word although its letters are T and M.
+          push(part, WORD.test(unit) && part !== "'");
+    at += unit.length;
   }
   return folded;
 }
 
 interface Entry {
   chars: string[];
+  words: boolean[];
   wholeWord: boolean;
 }
 
@@ -77,10 +111,13 @@ const entries = new Map<string, Entry>();
 function entryOf(text: string): Entry {
   const known = entries.get(text);
   if (known) return known;
-  const trimmed = text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
-  const letters = [...trimmed.normalize('NFC')].filter((char) => LETTER.test(char));
+  const seen = [...text].filter((char) => !INVISIBLE.test(char)).join('');
+  const trimmed = seen.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+  const letters = [...plain(trimmed)].filter((char) => LETTER.test(char));
+  const { chars, words } = fold(trimmed);
   const entry = {
-    chars: fold(trimmed).chars,
+    chars,
+    words,
     // A name in a script without letter case is often one or two characters and has no spaces around it.
     wholeWord:
       letters.length <= WHOLE_WORD_LETTERS &&
@@ -101,10 +138,11 @@ export interface ListedSpan {
 // Up to four letters match as a whole word with an optional final "s"; longer texts match anywhere.
 export function listedSpans(text: string, listed: readonly string[]): ListedSpan[] {
   if (!listed.length || !text) return [];
-  const { chars, starts, ends } = fold(text);
+  const { chars, starts, ends, words, gaps } = fold(text);
   const joined = chars.join('');
-  const word = (index: number): boolean =>
-    index >= 0 && index < chars.length && WORD.test(chars[index]);
+  // Whether the word at the character before this index goes on at it.
+  const goesOn = (index: number): boolean =>
+    index > 0 && index < chars.length && words[index - 1] && words[index] && !gaps[index];
   return listed.flatMap((value) => {
     const entry = entryOf(value);
     if (!joined.includes(entry.chars.join(''))) return [];
@@ -113,9 +151,9 @@ export function listedSpans(text: string, listed: readonly string[]): ListedSpan
       if (!entry.chars.every((char, i) => chars[from + i] === char)) continue;
       let to = from + entry.chars.length;
       if (entry.wholeWord) {
-        if (WORD.test(entry.chars[0]) && word(from - 1)) continue;
-        if (WORD.test(entry.chars.at(-1)!) && word(to)) {
-          if (chars[to] !== 's' || word(to + 1)) continue;
+        if (entry.words[0] && goesOn(from)) continue;
+        if (entry.words.at(-1) && goesOn(to)) {
+          if (chars[to] !== 's' || goesOn(to + 1)) continue;
           to += 1;
         }
       }

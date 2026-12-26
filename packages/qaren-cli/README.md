@@ -10851,8 +10851,9 @@ privateOnScreen:
 ```
 
 The list holds 1 to 50 different texts of at most 256 bytes each, without control
-characters. An invalid list, or a list without `video: strict`, refuses with
-`SCENARIO_INVALID` before any device work and never repeats an entry.
+characters. A text of only spaces or invisible characters is not allowed. An invalid list, or
+a list without `video: strict`, refuses with `SCENARIO_INVALID` before any device work and
+never repeats an entry.
 `check --installed-app` always uses strict rules, so a list works there without the key.
 A QaReN core that does not confirm the list, such as one from an older version, refuses with
 `CORE_REFUSED` before anything is sent to Jev or the device.
@@ -10879,11 +10880,28 @@ A text matches in any letter case, and any run of spaces counts as one space. A 
 up to four letters matches only as a whole word, with an optional final `s`: `Tim` matches
 "Tim's" but not "Time". A longer text matches anywhere, also inside another word. A short
 text in a script without letter case, such as a two-character Chinese name, also matches
-anywhere. A text counts as seen when any part of its view can be on the screen.
+anywhere.
+
+An app can draw a character differently from how you type it. These count as the same:
+
+- straight and curly apostrophes and quotes, and an accent used as an apostrophe: `O'Brien`
+  matches "O’Brien";
+- hyphens, dashes and the minus sign: `Anne-Marie` matches it with a non-breaking hyphen;
+- full-width, styled and joined forms of a letter: `Robin` matches "Ｒｏｂｉｎ";
+- a text with or without invisible characters in it, such as a soft hyphen, a zero-width
+  space or a direction mark.
+
+Leaving a sign out is still a difference: `O'Brien` does not match "OBrien", and `Anne-Marie`
+does not match "Anne Marie".
+
+A text counts as seen when any part of its view can be on the screen.
 
 What stays unprotected:
 
 - A name that nobody listed.
+- A name drawn with other letters that only look the same, such as a Cyrillic "о" for a
+  Latin "o" or a zero for an "O", or spelled another way, such as "Jose" for `José`. List
+  each spelling your app shows.
 - A name that shows only between two screen reads, between the last read and the end of
   the clip, or between the failing read and its picture. In measured runs half of the gaps
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer

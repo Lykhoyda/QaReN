@@ -445,7 +445,8 @@ impl CheckConfig {
             if texts.is_empty()
                 || texts.len() > MAX_PRIVATE_TEXTS
                 || texts.iter().any(|text| {
-                    text.trim().is_empty()
+                    text.chars()
+                        .all(|c| c.is_whitespace() || crate::listed::is_invisible(c))
                         || text.len() > MAX_PRIVATE_TEXT_BYTES
                         || text.chars().any(char::is_control)
                 })

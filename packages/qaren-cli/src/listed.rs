@@ -10,11 +10,66 @@ struct Folded {
     chars: Vec<char>,
     // For each folded character, the byte span it came from.
     spans: Vec<(usize, usize)>,
+    // Whether the character continues a word, and whether something invisible stands before it.
+    words: Vec<bool>,
+    gaps: Vec<bool>,
 }
 
-// The units NFC composes: a letter with its marks, or a Hangul syllable written as its parts.
-fn units(text: &str) -> Vec<(usize, &str)> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
+// Unicode's Default_Ignorable_Code_Point: characters no font draws, such as a zero-width space or a soft hyphen.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
+const SOFT_HYPHEN: char = '\u{ad}';
+
+fn typed(c: char) -> char {
+    match c {
+        '\u{60}'
+        | '\u{b4}'
+        | '\u{2b9}'
+        | '\u{2bb}'..='\u{2bd}'
+        | '\u{2018}'
+        | '\u{2019}'
+        | '\u{201b}'
+        | '\u{2032}'
+        | '\u{a78c}' => '\'',
+        '\u{201c}'..='\u{201f}' | '\u{2033}' => '"',
+        '\u{2010}'..='\u{2015}' | '\u{2043}' | '\u{2212}' => '-',
+        c => c,
+    }
+}
+
+// One spelling for the ways an app draws a character: compatibility forms such as full-width letters, and the
+// typographic apostrophes, quotes and hyphens. NFKC turns a lone accent into a space and a mark, so those that stand
+// for an apostrophe go first. listed-private.ts holds the same sets.
+fn plain(text: &str) -> String {
+    text.chars().map(typed).nfkc().map(typed).collect()
+}
+
+struct Unit {
+    text: String,
+    span: (usize, usize),
+    gap: bool,
+}
+
+// The visible units Unicode composes: a letter with its marks, or a Hangul syllable written as its parts. Half-width
+// kana carry their voicing in a character of its own.
+fn units(text: &str) -> Vec<Unit> {
+    let mut chars: Vec<(usize, char)> = Vec::new();
+    let mut parted = std::collections::HashSet::new();
+    for (at, c) in text.char_indices() {
+        if !is_invisible(c) {
+            chars.push((at, c));
+        } else if c != SOFT_HYPHEN {
+            // A soft hyphen only says where one word may break.
+            parted.insert(chars.len());
+        }
+    }
     let within = |i: usize, low: char, high: char| {
         chars
             .get(i)
@@ -23,17 +78,24 @@ fn units(text: &str) -> Vec<(usize, &str)> {
     let mut found = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        let from = chars[i].0;
+        let first = i;
         let syllable = within(i, '\u{1100}', '\u{115f}') && within(i + 1, '\u{1160}', '\u{11a7}');
         i += 1;
         if syllable {
             i += 1 + usize::from(within(i + 1, '\u{11a8}', '\u{11ff}'));
         }
-        while chars.get(i).is_some_and(|&(_, c)| is_combining_mark(c)) {
+        while chars
+            .get(i)
+            .is_some_and(|&(_, c)| is_combining_mark(c) || matches!(c, '\u{ff9e}' | '\u{ff9f}'))
+        {
             i += 1;
         }
-        let to = chars.get(i).map_or(text.len(), |&(at, _)| at);
-        found.push((from, &text[from..to]));
+        let (last, c) = chars[i - 1];
+        found.push(Unit {
+            text: chars[first..i].iter().map(|&(_, c)| c).collect(),
+            span: (chars[first].0, last + c.len_utf8()),
+            gap: parted.contains(&first),
+        });
     }
     found
 }
@@ -42,25 +104,38 @@ fn fold(text: &str) -> Folded {
     let mut folded = Folded {
         chars: Vec::new(),
         spans: Vec::new(),
+        words: Vec::new(),
+        gaps: Vec::new(),
     };
-    for (from, unit) in units(text) {
-        let span = (from, from + unit.len());
-        if unit.chars().all(char::is_whitespace) {
-            if folded.chars.last() == Some(&' ') {
-                folded.spans.last_mut().unwrap().1 = span.1;
-            } else {
-                folded.chars.push(' ');
-                folded.spans.push(span);
-            }
+    for Unit {
+        text,
+        span,
+        mut gap,
+    } in units(text)
+    {
+        let space = text.chars().all(char::is_whitespace);
+        if space && folded.chars.last() == Some(&' ') {
+            folded.spans.last_mut().unwrap().1 = span.1;
             continue;
         }
-        for c in unit
-            .nfc()
+        let mut push = |c: char, word: bool| {
+            folded.chars.push(c);
+            folded.spans.push(span);
+            folded.words.push(word);
+            folded.gaps.push(std::mem::take(&mut gap));
+        };
+        if space {
+            push(' ', false);
+            continue;
+        }
+        // The drawn character decides: the sign in "Tim™" ends the word although its letters are T and M.
+        let word = text.chars().next().is_some_and(is_word);
+        for c in plain(&text)
+            .chars()
             .flat_map(char::to_uppercase)
             .flat_map(char::to_lowercase)
         {
-            folded.chars.push(c);
-            folded.spans.push(span);
+            push(c, word && c != '\'');
         }
     }
     folded
@@ -71,7 +146,10 @@ fn is_word(c: char) -> bool {
 }
 
 fn is_whole_word(entry: &str) -> bool {
-    let letters: Vec<char> = entry.nfc().filter(|c| c.is_alphanumeric()).collect();
+    let letters: Vec<char> = plain(entry)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
     // A name in a script without letter case is often one or two characters and has no spaces around it.
     letters.len() <= WHOLE_WORD_LETTERS
         && !letters
@@ -85,11 +163,18 @@ pub fn listed_spans(text: &str, listed: &[String]) -> Vec<(usize, usize)> {
         return Vec::new();
     }
     let hay = fold(text);
-    let word = |i: usize| hay.chars.get(i).copied().is_some_and(is_word);
+    // Whether the word at the character before this index goes on at it.
+    let goes_on =
+        |i: usize| i > 0 && i < hay.chars.len() && hay.words[i - 1] && hay.words[i] && !hay.gaps[i];
     let mut found = Vec::new();
     for entry in listed {
-        let entry = entry.trim();
-        let needle = fold(entry).chars;
+        let seen: String = entry.chars().filter(|&c| !is_invisible(c)).collect();
+        let entry = seen.trim();
+        let Folded {
+            chars: needle,
+            words,
+            ..
+        } = fold(entry);
         if needle.is_empty() {
             continue;
         }
@@ -100,11 +185,11 @@ pub fn listed_spans(text: &str, listed: &[String]) -> Vec<(usize, usize)> {
                 continue;
             }
             if whole {
-                if is_word(needle[0]) && from > 0 && word(from - 1) {
+                if words[0] && goes_on(from) {
                     continue;
                 }
-                if is_word(needle[needle.len() - 1]) && word(to) {
-                    if hay.chars[to] != 's' || word(to + 1) {
+                if words[needle.len() - 1] && goes_on(to) {
+                    if hay.chars[to] != 's' || goes_on(to + 1) {
                         continue;
                     }
                     to += 1;
