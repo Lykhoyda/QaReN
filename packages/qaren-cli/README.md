@@ -10056,6 +10056,27 @@ syntax make the fingerprint **incomplete**, forbidding cached reuse (visible
 in decision evidence). Unresolvable local refs and `workspace:` dependencies
 in any of those sections also make it incomplete.
 
+**Local Expo modules (Android).** Expo links the packages in an app's `modules/`
+folder without a `package.json` entry. When the app declares `expo`, the Android
+fingerprint therefore hashes them too. It reads the folder from
+`expo.autolinking.android.nativeModulesDir` or `expo.autolinking.nativeModulesDir`
+in `package.json` when either is set, also when that folder lies beside the app in
+the same worktree. A folder there counts as a module when it holds
+`expo-module.config.json`, `unimodule.json`, `react-native.config.js`,
+`react-native.config.ts` or `android/`, so plain JavaScript feature folders change
+nothing. Every file of a module counts, except:
+
+- build outputs, dot folders and `node_modules`;
+- Swift, Objective-C and podspec files outside `android/`;
+- JavaScript and TypeScript outside `android/`, which Metro serves. Codegen specs
+  (`Native*`, `*NativeComponent*`) and `react-native.config.*` still count.
+
+Where Git lists a whole folder as one entry (a link, a submodule or a nested
+repository), every file in it counts except build outputs and `node_modules`,
+JavaScript included. A modules folder outside the worktree makes the fingerprint
+incomplete. Modules that Expo finds only through `expo.autolinking.searchPaths` are
+not hashed. On iOS, QaReN relies on Expo's own fingerprint for local modules.
+
 The import and ambient `process` scans ignore comments, quoted-string content
 and template text when the scanner can identify them confidently; expressions
 inside `${…}` remain code. Strings and template text inside bracket expressions
