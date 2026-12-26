@@ -539,8 +539,13 @@ export const DECLARED_EDITS: EditList = {
       count: 1,
     },
     {
-      from: '  // Whitespace normalizer that preserves case (distinct from norm() at the\n  // interact() tier matcher which lowercases). Trim + collapse ws runs to one.\n',
+      from: '  // ── Task 4: accessible-name computation (port of RNTL accessibility.ts:152-318) ──\n  // Whitespace normalizer that preserves case (distinct from norm() at the\n  // interact() tier matcher which lowercases). Trim + collapse ws runs to one.\n',
       to: '  // Whitespace normalizer that preserves case. Trim + collapse ws runs to one.\n',
+      count: 1,
+    },
+    {
+      from: "keep the deepest (press's match-deepest-only rule).\n",
+      to: 'keep the deepest.\n',
       count: 1,
     },
     ...UNREACHED_KEYS.map((name) => ({ from: `    ${name}: ${name},\n`, to: '', count: 1 })),

@@ -24,9 +24,9 @@ const read = (path: string): string => readFileSync(new URL(path, import.meta.ur
 const legacy = read('../../src/runtime/legacy.program.txt');
 const baseline = JSON.parse(read('../fixtures/helpers/baseline.txt'));
 const fragment = buildRuntimeFragment();
-// AI-288: the 128,644 bytes measured at version 118 plus 6,000. A change that needs more raises this number in its own
+// AI-288: the 128,515 bytes measured at version 118 plus 6,000. A change that needs more raises this number in its own
 // pull request and says why.
-const PROGRAM_BYTE_LIMIT = 134_644;
+const PROGRAM_BYTE_LIMIT = 134_515;
 const sha256 = (program: string): string => createHash('sha256').update(program).digest('hex');
 
 test('the base fixture is develop at version 107', () => {

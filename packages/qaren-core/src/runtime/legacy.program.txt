@@ -2188,7 +2188,7 @@
       return false;
     }
 
-    // RN TextInput renders one element as a composite fiber plus its host child sharing one handler; keep the deepest (press's match-deepest-only rule).
+    // RN TextInput renders one element as a composite fiber plus its host child sharing one handler; keep the deepest.
     function collapseLineageBindings(all) {
       return all.filter(function(binding) {
         return !all.some(function(other) {
@@ -2411,7 +2411,6 @@
     return 'none';
   }
 
-  // ── Task 4: accessible-name computation (port of RNTL accessibility.ts:152-318) ──
   // Whitespace normalizer that preserves case. Trim + collapse ws runs to one.
   function __anNorm(s) {
     return String(s).replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
