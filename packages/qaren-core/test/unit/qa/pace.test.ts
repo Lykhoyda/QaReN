@@ -335,12 +335,15 @@ test('a login the plan runs into is typed at once', async () => {
       },
     },
   );
-  const ledger = await walk('1. Tap "Open"\n2. Tap "Next"\n', on);
+  // A check or a Fill meets the login screen at once, while the time since the Tap is still short.
+  const ledger = await walk('1. Tap "Open"\n✓ "Tasks"\n2. Tap "Next"\n', on);
   assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.ok(on.at('press @signin') - on.passed.get(1)! < 1_000, 'the login itself waited');
   assert.ok(
     on.at('press @submit') - on.at('press @signin') < 1_000,
     'a step of the login replay waited',
   );
+  assert.ok(on.at('press @next') - on.at('press @open') >= PACE, 'the Tap after the login did not');
 });
 
 test('a replayed block waits the same way, and a line it misses waits only once', async () => {

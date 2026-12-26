@@ -417,7 +417,8 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub continuity_events_dropped: Option<u32>,
-    // The pace the walk ran under, as the core's result line confirmed it.
+    // The core's echo of the pace as read from its result line; run.rs compares it, then stores the pace the run
+    // was asked for, so a saved ledger does not prove the walk kept it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -3847,11 +3848,13 @@ pub fn wait_recording(
         }
         // Setup uses only the walk budget; a held result uses only the exit grace.
         let walking = inbox.rows.iter().any(|r| r.line > 0);
+        let walk_spent =
+            now.saturating_sub(started) > budgets.walk_seconds.saturating_mul(1000);
         let reason = if inbox.violation.is_some() {
             inbox.violation.clone()
         } else if result_at.is_some() {
             None
-        } else if now.saturating_sub(started) > budgets.walk_seconds.saturating_mul(1000) {
+        } else if walk_spent {
             Some(format!(
                 "the walk exceeded its {}s budget after {} row(s)",
                 budgets.walk_seconds,
@@ -3893,7 +3896,7 @@ pub fn wait_recording(
                 },
                 code,
                 reason,
-                if code == FailureCode::WalkDeadlineExceeded && paced {
+                if code == FailureCode::WalkDeadlineExceeded && walk_spent && paced {
                     PACED_DEADLINE_NEXT_ACTION
                 } else {
                     "inspect the core log for the stuck or misbehaving step, then re-run"

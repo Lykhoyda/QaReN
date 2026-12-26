@@ -5710,7 +5710,11 @@ fn a_pace_is_sent_confirmed_and_named_or_the_run_is_refused() {
             RunRecord::run_dir(&req.runs_root, &receipt.run_id).join("report.md"),
         )
         .unwrap();
-        assert!(report.contains("at least 4 s after"), "{report}");
+        // The walk may not have kept it, so the report says only what was asked.
+        assert!(
+            report.contains("Asked for with --pace: before each tap, scroll, swipe, Back or dialog step of the plan, wait until 4 s have passed"),
+            "{report}"
+        );
     }
 }
 

@@ -811,7 +811,7 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
     }
     if let Some(pace_ms) = input.ledger.pace_ms {
         out.push_str(&format!(
-            "Paced for a person watching: with --pace, each tap, scroll, swipe, Back or dialog step came at least {} s after the last step that acted or waited.\n\n",
+            "Asked for with --pace: before each tap, scroll, swipe, Back or dialog step of the plan, wait until {} s have passed since the last step that acted or waited.\n\n",
             pace_ms / 1000
         ));
     }

@@ -3033,16 +3033,25 @@ fn wait_allows_the_full_retry_reask_and_scroll_schedules_before_the_absolute_cap
     }
 }
 
-// Intent: the --pace waits count toward the whole-walk limit, so a paced walk that runs out is told which limit to raise.
+// Intent: the --pace waits count toward the whole-walk limit, so a paced walk that runs out of it is told which limit to
+// raise. Raising that limit does not help a walk the per-step limit stopped.
 #[test]
 fn a_paced_walk_that_runs_out_names_the_walk_limit() {
-    for (pace_ms, named) in [(Some(4_000), true), (None, false)] {
+    for (pace_ms, walk_seconds, step_seconds, named) in [
+        (Some(4_000), 5, 1200, true),
+        (None, 5, 1200, false),
+        (Some(4_000), 1200, 5, false),
+    ] {
         let repo = common::temp_repo();
         let mut inner = MockRunner::new();
         inner.expect_spawn_piped(
             "walk.js",
             9000,
-            &format!("{}\n", envelope(2, "admitted", "{}")),
+            &format!(
+                "{}\n{}\n",
+                envelope(2, "admitted", "{}"),
+                envelope(3, "row", &row(1, 1, "pass"))
+            ),
             None,
         );
         let mut runner = ScheduleRunner {
@@ -3057,8 +3066,8 @@ fn a_paced_walk_that_runs_out_names_the_walk_limit() {
         };
         let child = core::spawn(&mut runner, &spec(), &repo.join("core.log"), &request).unwrap();
         let budgets = Budgets {
-            walk_seconds: 5,
-            step_seconds: 1200,
+            walk_seconds,
+            step_seconds,
         };
         let failure = core::wait(&mut runner, child, budgets, &mut |_, _| {})
             .failure

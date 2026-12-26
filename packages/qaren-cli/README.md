@@ -9396,8 +9396,9 @@ recovery behavior.
 If the CLI's walk deadline expires before the core reports admission, the CLI
 also returns `CDP_NOT_CONNECTED` with measured host load (or an explicit
 unavailable measurement), regardless of load. After admission, deadline
-expiry remains `WALK_DEADLINE_EXCEEDED`; on a run with
-[`--pace`](#pace-a-run-for-a-person) its next action names `QAREN_WALK_SECONDS`.
+expiry remains `WALK_DEADLINE_EXCEEDED`; when a run with
+[`--pace`](#pace-a-run-for-a-person) used up the whole-walk limit, its next action names
+`QAREN_WALK_SECONDS`.
 The refusal names the observed boundary, typed failure, app liveness and request
 observation; on iOS it probes liveness within the remaining deadline if this launch
 had not yet done so, and reads an unprobed request signal unless the app is proven
