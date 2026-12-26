@@ -993,7 +993,7 @@ fn a_step_ends_the_run_by_what_it_really_did() {
     });
 }
 
-// Intent: develop's iOS core tells of an app whose process ended while it attached and that runs again,
+// Intent: the iOS core tells of an app whose process ended while it attached and that runs again,
 // whoever started it, and a mocked run must keep that account. Android has no such restart to tell of.
 #[test]
 fn only_an_ios_run_may_say_that_the_app_was_started_again() {
