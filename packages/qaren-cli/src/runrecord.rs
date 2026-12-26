@@ -1038,6 +1038,9 @@ pub struct RunRecord {
     // Set when this run was given --continue-from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<crate::continuation::Continuation>,
+    // The pace this run was asked for with --pace, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

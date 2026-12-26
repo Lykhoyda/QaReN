@@ -43,6 +43,8 @@ interface App {
   alertOpen?: true;
   // A second Send, without a testID, stands in a scroll view that takes the first touch.
   twin?: 'listed-first' | 'listed-last';
+  // The keyboard leaves by itself this long after a Fill.
+  closesAfterFillMs?: number;
 }
 
 interface State {
@@ -208,6 +210,12 @@ async function run(app: App, plan: string, more: Partial<WalkerDeps> = {}) {
   let clock = 0;
   const state: State = { keyboard: true, received: 0, alert: app.alertOpen === true };
   const sent: string[] = [];
+  // The clock when each entry of sent went out.
+  const at: number[] = [];
+  const send = (what: string) => {
+    sent.push(what);
+    at.push(clock);
+  };
   const effect = app.effect ?? 'sends';
   const deps = {
     platform: 'ios',
@@ -217,7 +225,7 @@ async function run(app: App, plan: string, more: Partial<WalkerDeps> = {}) {
     },
     async press(ref: string, context: { authorize(): void }) {
       context.authorize();
-      sent.push(`press ${ref}${state.keyboard ? ' with the keyboard open' : ''}`);
+      send(`press ${ref}${state.keyboard ? ' with the keyboard open' : ''}`);
       const outsideTheList = ['@shift', '@field', '@ok'].includes(ref);
       if (state.keyboard && app.rule !== 'keeps-taps' && !outsideTheList) {
         if (app.slowClose) state.closesAt = clock + 400;
@@ -234,7 +242,13 @@ async function run(app: App, plan: string, more: Partial<WalkerDeps> = {}) {
       if (effect !== 'sends' && effect !== 'nothing') state.keyboard = false;
       return { ok: true, proven: false };
     },
-    fill: async () => assert.fail('no Fill was planned'),
+    async fill(ref: string, _text: string, context: { authorize(): void }) {
+      assert.match(plan, /\bFill\b/, 'no Fill was planned');
+      context.authorize();
+      send(`fill ${ref}`);
+      if (app.closesAfterFillMs !== undefined) state.closesAt = clock + app.closesAfterFillMs;
+      return { ok: true, proven: true };
+    },
     scroll: async () => assert.fail('no scroll was needed'),
     back: async () => assert.fail('no Back was planned'),
     dialog: async () => assert.fail('no system dialog was open'),
@@ -250,7 +264,7 @@ async function run(app: App, plan: string, more: Partial<WalkerDeps> = {}) {
       : {
           dismissKeyboard: async (context: { authorize(): void }) => {
             context.authorize();
-            sent.push('close the keyboard');
+            send('close the keyboard');
             if (app.closingFails) return 'none';
             state.keyboard = false;
             return 'js';
@@ -270,6 +284,8 @@ async function run(app: App, plan: string, more: Partial<WalkerDeps> = {}) {
     flagged: tap.unverifiedPress === true,
     noted: tap.firstTouchTaken === true,
     sent,
+    at,
+    steps: ledger.steps,
     received: state.received,
   };
 }
@@ -461,4 +477,27 @@ test('navigation-only mode closes the keyboard for a listed target and presses i
   assert.equal(seen.tap, 'pass');
   assert.deepEqual(seen.sent, CLOSED_THEN_PRESSED);
   assert.equal(seen.noted, true);
+});
+
+// Intent: the approved behavior of check --pace. The wait before a Tap comes before QaReN's own keyboard step, so a
+// person sees the filled field with the keyboard open, and the keyboard step adds no wait of its own.
+const FILL_THEN_SEND =
+  '1. Fill "field" with "On my way"\n2. Tap "send"\n3. Wait for "sent" to appear\n';
+const PACED = { paceMs: 4_000, timing: () => {} };
+
+test('with a pace, a Tap after a Fill waits once, then closes the keyboard and presses once', async () => {
+  const seen = await run({}, FILL_THEN_SEND, PACED);
+  assert.equal(seen.verdict, 'PASS');
+  assert.deepEqual(seen.sent, ['fill @field', ...CLOSED_THEN_PRESSED]);
+  assert.equal(seen.received, 1);
+  assert.ok(seen.at[1] - seen.at[0] >= 4_000, 'the keyboard closed before the wait was over');
+  assert.ok(seen.at[2] - seen.at[1] < 4_000, 'the Tap waited again after the keyboard closed');
+  assert.equal(seen.steps.filter((row) => row.timing?.paceMs !== undefined).length, 1);
+});
+
+test('with a pace, a keyboard that left by itself during the wait is not closed again', async () => {
+  const seen = await run({ closesAfterFillMs: 2_000 }, FILL_THEN_SEND, PACED);
+  assert.equal(seen.verdict, 'PASS');
+  assert.deepEqual(seen.sent, ['fill @field', 'press @send']);
+  assert.equal(seen.received, 1);
 });

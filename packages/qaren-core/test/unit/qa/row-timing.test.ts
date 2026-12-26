@@ -129,6 +129,26 @@ test('overlap and fractional rounding still partition the row total exactly', ()
   assert.equal(sum(rounded), rounded.total);
 });
 
+// Intent: the wait of check --pace is its own part of the row that follows it, so total still reaches back to the row
+// before, where the video checks look, while the speed summary leaves the wait out.
+test('a pace is one part of its row total and is left out of the speed summary', () => {
+  const timer = createRowTimer(0);
+  timer.observe(end('pace', 3_900));
+  timer.observe(end('capture', 40));
+  timer.observe(end('mutation', 15));
+  const paced = timer.take(4_000, 0);
+  assert.equal(paced.paceMs, 3_900);
+  assert.equal(paced.captureMs, 40);
+  assert.equal(paced.actMs, 15);
+  assert.equal(paced.otherMs, 45);
+  assert.equal(paced.total, 4_000);
+  const after = timer.take(4_100, 0);
+  assert.equal('paceMs' in after, false);
+  const speed = summarizeSpeed([row(1, { timing: after }), row(2, { timing: paced })]);
+  assert.equal(speed?.walkMs, 200);
+  assert.equal(speed?.stepMedianMs, 100);
+});
+
 const timed = (line: number, total: number, extra: Partial<LedgerRow> = {}): LedgerRow =>
   row(line, { timing: createRowTimer(0).take(total, 0), ...extra });
 

@@ -91,6 +91,7 @@ pub fn status(runner: &mut dyn Runner, runs_root: &Path, run_id: &str) -> Receip
     receipt.build_lock_waits = record.build_lock_waits.clone();
     receipt.metro_bind = record.metro_bind;
     receipt.play_protect = record.play_protect.clone();
+    receipt.pace_ms = record.pace_ms;
     receipt.continuation = record.continuation.clone();
     receipt.mock = record.mock.clone();
     receipt.recovery = failure.as_ref().and_then(|f| f.build_recovery().cloned());

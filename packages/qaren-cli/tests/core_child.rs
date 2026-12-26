@@ -1545,6 +1545,7 @@ fn request() -> CoreRequest {
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,
+        pace_ms: None,
         target: CoreTarget {
             device_id: "AAAA-1111".to_string(),
             device_name: "qaren-check".to_string(),
@@ -3028,6 +3029,46 @@ fn wait_allows_the_full_retry_reask_and_scroll_schedules_before_the_absolute_cap
             failure.detail.contains("walk exceeded its 1200s budget"),
             "{}",
             failure.detail
+        );
+    }
+}
+
+// Intent: the --pace waits count toward the whole-walk limit, so a paced walk that runs out is told which limit to raise.
+#[test]
+fn a_paced_walk_that_runs_out_names_the_walk_limit() {
+    for (pace_ms, named) in [(Some(4_000), true), (None, false)] {
+        let repo = common::temp_repo();
+        let mut inner = MockRunner::new();
+        inner.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &format!("{}\n", envelope(2, "admitted", "{}")),
+            None,
+        );
+        let mut runner = ScheduleRunner {
+            started_ms: inner.now_epoch_ms(),
+            inner,
+            intervals: scroll_schedule().into(),
+            after_schedule_ms: 5_001,
+        };
+        let request = CoreRequest {
+            pace_ms,
+            ..request()
+        };
+        let child = core::spawn(&mut runner, &spec(), &repo.join("core.log"), &request).unwrap();
+        let budgets = Budgets {
+            walk_seconds: 5,
+            step_seconds: 1200,
+        };
+        let failure = core::wait(&mut runner, child, budgets, &mut |_, _| {})
+            .failure
+            .unwrap();
+        assert_eq!(failure.code, FailureCode::WalkDeadlineExceeded);
+        assert_eq!(
+            failure.next_action.contains("QAREN_WALK_SECONDS"),
+            named,
+            "{}",
+            failure.next_action
         );
     }
 }

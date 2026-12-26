@@ -71,6 +71,9 @@ pub struct CoreRequest {
     // The source run saw private text the core cannot mask: no screen leaves for Jev, media or reports.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub private_history: bool,
+    // check --pace; the core must echo it, or the run is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u64>,
     pub target: CoreTarget,
 }
 
@@ -414,6 +417,13 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub continuity_events_dropped: Option<u32>,
+    // The pace the walk ran under, as the core's result line confirmed it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub pace_ms: Option<u64>,
     pub path: String,
     pub blocks: Vec<BlockResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1746,6 +1756,21 @@ impl Row {
         }
     }
 
+    // How long --pace waited before this row's step, in words the masking has nothing to hide in.
+    pub fn pace_note(&self) -> String {
+        self.timing
+            .as_ref()
+            .and_then(|timing| timing.pace_ms)
+            .map(|ms| {
+                format!(
+                    "; --pace waited {}.{} s before this step",
+                    ms / 1000,
+                    ms % 1000 / 100
+                )
+            })
+            .unwrap_or_default()
+    }
+
     // The value-free count line for an unverified fill, rendered from numbers the masking never saw.
     pub fn fill_detail(&self) -> Option<String> {
         self.kept
@@ -2031,6 +2056,9 @@ pub enum SettleMethod {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RowTiming {
+    // The --pace wait before the step; part of total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u64>,
     pub capture_ms: u64,
     pub native_ms: u64,
     pub react_ms: u64,
@@ -3288,6 +3316,8 @@ enum Msg {
     Eof,
 }
 
+const PACED_DEADLINE_NEXT_ACTION: &str = "the --pace waits count toward the whole-walk limit: raise QAREN_WALK_SECONDS (1200 by default), lower --pace or split the plan, then re-run";
+
 pub struct CoreChild {
     pub pid: i32,
     run_id: String,
@@ -3299,6 +3329,7 @@ pub struct CoreChild {
     build_completion: Option<crate::native_build_slot::GradleCompletion>,
     watchdog: Option<recovery::Watchdog>,
     mock: Option<crate::mock_scenario::walk::Walk>,
+    paced: bool,
 }
 
 impl CoreChild {
@@ -3450,6 +3481,7 @@ pub fn spawn_private(
         cues: person_cues(&request.prepared),
         faults: planned_faults(&request.prepared),
         mock: crate::mock_scenario::walk::Walk::new(request),
+        paced: request.pace_ms.is_some(),
     })
 }
 
@@ -3686,6 +3718,7 @@ pub fn wait_recording(
         mut build_completion,
         mut watchdog,
         mock,
+        paced,
     } = core;
     let started = runner.monotonic_ms();
     let mut stamp = |kind, at| {
@@ -3860,7 +3893,11 @@ pub fn wait_recording(
                 },
                 code,
                 reason,
-                "inspect the core log for the stuck or misbehaving step, then re-run",
+                if code == FailureCode::WalkDeadlineExceeded && paced {
+                    PACED_DEADLINE_NEXT_ACTION
+                } else {
+                    "inspect the core log for the stuck or misbehaving step, then re-run"
+                },
             );
             if code == FailureCode::CoreRefused {
                 failure = failure.with_admission_recovery(AdmissionCause::AdmissionBudget, None);
@@ -4403,6 +4440,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         publication_interrupted: false,
         continuity_events: Vec::new(),
         continuity_events_dropped: None,
+        pace_ms: None,
         path: "walk".to_string(),
         blocks: Vec::new(),
         blocks_written: None,

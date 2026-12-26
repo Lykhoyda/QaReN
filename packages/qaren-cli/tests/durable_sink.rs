@@ -387,6 +387,7 @@ fn evidence_documents_and_reports_still_withhold_opaque_output() {
         publication_interrupted: false,
         continuity_events: Vec::new(),
         continuity_events_dropped: None,
+        pace_ms: None,
         path: "walk".into(),
         blocks: Vec::new(),
         blocks_written: None,

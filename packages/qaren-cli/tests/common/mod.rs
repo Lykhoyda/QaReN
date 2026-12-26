@@ -448,6 +448,7 @@ pub fn base_record(
         app_process: None,
         mock: None,
         continuation: None,
+        pace_ms: None,
     }
 }
 

@@ -87,6 +87,8 @@ QaReN picks the list, places the target and reports a target it cannot reach, se
 contract.
 
 A Wait waits up to 15 s for a quoted target and up to 65 s for a described one.
+In a run with `--pace`, the time counts from the last step that passed, so give a screen that
+loads slowly its own Wait line; otherwise the next Tap can go out as soon as the screen appears.
 `within N s` or `within N ms` at the end of the line shortens that limit for the step; a
 longer time, a time below 1 s, or a limit written another way (`in 8s`, `(timeout 8s)`)
 refuses the plan at that line. See the

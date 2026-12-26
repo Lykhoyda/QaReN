@@ -194,6 +194,7 @@ fn clean_label_provenance(fields: &Map<String, Value>) -> Option<Value> {
 const MAX_NUMBER: f64 = 9_007_199_254_740_991.0;
 const STAGES: &[&str] = &[
     "walk",
+    "pace",
     "capture",
     "native-total",
     "native-reread",
@@ -948,6 +949,16 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("core-diagnostics.jsonl")).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(text.trim()).unwrap(), event);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Intent: a check --pace wait stays visible in the diagnostics of a run with runtime inputs.
+    #[test]
+    fn a_pace_wait_is_kept() {
+        let event = json!({
+            "kind": "metric", "stage": "pace", "edge": "end", "outcome": "ok",
+            "at": 9000, "ms": 3900, "line": 4
+        });
+        assert_eq!(clean(&event), Some(event.clone()));
     }
 
     #[test]

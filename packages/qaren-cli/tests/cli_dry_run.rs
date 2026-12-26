@@ -1448,6 +1448,40 @@ fn navigation_only_needs_installed_app() {
     }
 }
 
+// Intent: --pace takes whole seconds from 1 to 10 on check only; anything else is a usage error before a run exists.
+#[test]
+fn a_pace_outside_1_to_10_whole_seconds_or_another_verb_is_a_usage_error() {
+    let home = common::temp_repo();
+    let range = "--pace takes a whole number of seconds from 1 to 10";
+    for (args, says) in [
+        (&["check", "--plan-file", "p.md", "--pace", "0"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "11"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "x"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "2.5"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "+4"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace"][..], range),
+        (
+            &["pr", "12", "--plan-file", "p.md", "--pace", "4"][..],
+            "--pace is not available for qaren pr",
+        ),
+        (
+            &["status", "check-1", "--pace", "4"][..],
+            "--pace is only valid for check",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(!home.join("home").join("runs").exists(), "{args:?}");
+    }
+}
+
 // `--app` names an Android development APK for check; each pairing that cannot use it is a usage error before any run.
 #[test]
 fn app_pairings_are_usage_errors_before_any_run() {
