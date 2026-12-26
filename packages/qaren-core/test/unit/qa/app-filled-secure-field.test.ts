@@ -228,7 +228,7 @@ test('a Tap in words beside a password field refuses, and names a filled one fir
       [
         0,
         'SCREEN_EVIDENCE_INCOMPLETE',
-        /; write the Tap with the control's label or testID in quotes/u,
+        /^(React observations lack|an observation has unknown press).*; write the Tap with the control's label or testID in quotes/u,
       ],
     ] as const) {
       const f = signIn({ login: await login(count), account: await iosAccount(), platform });
@@ -248,7 +248,10 @@ test('a Tap in words on a modal over a mounted screen refuses without a tap or a
   for (const platform of ['ios', 'android'] as const) {
     const { joinArgs: a } = JSON.parse(
       readFileSync(
-        new URL(`../../fixtures/${platform}-promo-modal/check-first-presence.json`, import.meta.url),
+        new URL(
+          `../../fixtures/${platform}-promo-modal/check-first-presence.json`,
+          import.meta.url,
+        ),
         'utf8',
       ),
     );
