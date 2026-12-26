@@ -19,17 +19,18 @@ const LEDGER_ONLY: [&str; 6] = [
 ];
 
 #[rustfmt::skip]
-const ENDED: [&str; 10] = [
+const ENDED: [&str; 11] = [
     "verdict", "code", "message", "lease", "videoPublication", "jev", "admission", "attachRestart",
-    "playProtect", "pressEvidence",
+    "playProtect", "pressEvidence", "paceMs",
 ];
 #[rustfmt::skip]
-const WALKED: [&str; 31] = [
+const WALKED: [&str; 32] = [
     "verdict", "code", "message", "lease", "videoPublication", "jev", "attachRestart", "playProtect",
     "pressEvidence", "refusedPlanLine", "refusedLineSent", "videoPolicy", "nonStrictPublication",
     "strictInputs", "privateHistory", "mediaWithheld", "admittedAtMs", "publishFromMs",
     "publicationInterrupted", "continuityEvents", "continuityEventsDropped", "path", "blocks",
     "steps", "llmTurns", "escapes", "recoveries", "declinedOptIns", "speed", "drawnText", "failure",
+    "paceMs",
 ];
 
 // What a step must announce when it starts.
