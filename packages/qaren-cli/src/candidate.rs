@@ -1167,6 +1167,12 @@ pub fn resolve_with(
         }
     }
     let manager = crate::package_manager::select(&project_root, &repo_root, declared)?;
+    // The scrub knows a secret by how its name looks, so a listed NPM_AUTH would pass it into the app's own code. pnpm
+    // apps keep that inheritance.
+    runner.keep_from_children(match manager {
+        crate::package_manager::Manager::Npm => &scenario.deps.registry_auth_env,
+        crate::package_manager::Manager::Pnpm => &[],
+    });
     // Installed-app provenance reads no registry or install settings: nothing installs.
     if !provenance_only {
         crate::package_manager::check_registry_auth(

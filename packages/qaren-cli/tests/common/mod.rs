@@ -844,6 +844,8 @@ pub struct IosBuildRunner {
     build_lock_dir: Option<PathBuf>,
     // The disposable home every real manager child of this runner reads its settings from.
     manager_home: Option<TempRepo>,
+    // The names the run keeps from its children, passed on to the real runner of a real_private command.
+    kept: Vec<String>,
 }
 
 impl IosBuildRunner {
@@ -1210,6 +1212,9 @@ impl std::io::Write for BuildStart {
 }
 
 impl qaren::exec::Runner for IosBuildRunner {
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.kept = names.to_vec();
+    }
     fn private_terminal(&mut self) -> Result<(), String> {
         self.inner.private_terminal()
     }
@@ -1352,7 +1357,9 @@ impl qaren::exec::Runner for IosBuildRunner {
         if self.real_private.as_deref() == Some(spec.label.as_str()) {
             self.inner.calls.push(spec.clone());
             let isolated = self.isolated(spec);
-            return qaren::exec::RealRunner::new().execute_private(&isolated, input, interruptible);
+            let mut real = qaren::exec::RealRunner::new();
+            real.keep_from_children(&self.kept);
+            return real.execute_private(&isolated, input, interruptible);
         }
         // Answered from the bundle the build wrote, so a check that reads the wrong one picks the wrong one.
         if spec.label == "ios-built-app-info" {

@@ -906,30 +906,37 @@ among what npm installed (`node_modules/.package-lock.json` or an installed
 `package.json`) or in QaReN's own install record proves nothing, so `npm ci` runs
 again.
 
-QaReN never downloads a package manager: npm is the one on `PATH`, and Corepack
-runs with its network turned off. For an npm app, Metro and the iOS build run the
-app's own Expo CLI with `node node_modules/expo/bin/cli`, with the app's
-`node_modules/.bin` first on `PATH`. The dependency cache stays pnpm-only, and the
-receipt's `deps_cache_manager` names the manager it was skipped for. A native build
-is reused only for the same selected lockfile bytes and manager, even when Git
-ignores the lockfile.
+QaReN never downloads a package manager: npm is the one on `PATH`, and Corepack runs
+with its network turned off. For an npm app, Metro and the iOS build run the app's own
+Expo CLI with `node node_modules/expo/bin/cli`, with the app's `node_modules/.bin` last
+on `PATH`. A command that the computer already has, such as `node` or `git`, therefore
+never comes from an installed package: a Node version the app pins through a package is
+not used, so put that version on the `PATH` that runs `qaren`. The dependency cache
+stays pnpm-only, and the receipt's `deps_cache_manager` names the manager it was skipped
+for. A native build is reused only for the same selected lockfile bytes and manager,
+even when Git ignores the lockfile.
 
-Registry credentials for npm: the `npm-install`, `npm-config` and
-`expo-prebuild-app` children receive only the names listed in `registryAuthEnv`,
-with none added automatically. Two `npm-config` reads need no registry token and
-receive none: the one of `dry-run` and `package-lock-only` made while QaReN validates
-the app, which `qaren doctor`, `qaren prewarm` and `qaren prepare --dry-run` also make,
-and the one of `node-options`, because Metro starts with npm's answer. A `${NAME}` of a
-listed variable in the app's `node-options` therefore reaches Metro unfilled. The output
-of those children is withheld while a listed variable is present in their environment,
-so after a failed `npm ci` QaReN cannot tell a registry
-fault from any other: check the listed names and the app's registry setup, or run
-`npm ci` in the app folder to see npm's own error. When the app's `.npmrc` reads registry
-auth from `${NAME}` and `registryAuthEnv` does not list `NAME`, the run refuses with
-`REGISTRY_AUTH_NOT_LISTED` (exit code 4) before the install, naming the variable and
-never a value. When it is listed but the environment does not set it, the run refuses
-`PREREQ_MISSING` the same way; set to the empty string, it counts as set. `qaren doctor`
-gives each of these refusals in its npm row, before it runs npm.
+Registry credentials for npm: the `npm-install`, `npm-config` and `expo-prebuild-app`
+children receive only the names listed in `registryAuthEnv`, with none added
+automatically. Two `npm-config` reads need no registry token and receive none: the one
+of `dry-run` and `package-lock-only` made while QaReN validates the app, which
+`qaren doctor`, `qaren prewarm` and `qaren prepare --dry-run` also make, and the one of
+`node-options`, because Metro starts with npm's answer. A `${NAME}` of a listed variable
+in the app's `node-options` therefore reaches Metro unfilled. Once QaReN has selected
+npm, every other child runs without the listed variables, whatever their names look
+like: Metro, the native builds, the app's config and the screen child. A build that
+needs one of them fails; give it a separate variable that you do not list. Only `HOME`,
+`LOGNAME`, `PATH`, `SHELL`, `TMPDIR` and `USER` still reach every child when listed, and
+QaReN's own `gh` commands keep `GH_TOKEN` and `GITHUB_TOKEN`. The output of the three
+registry children is withheld while a listed variable is present in their environment,
+so after a failed `npm ci` QaReN cannot tell a registry fault from any other: check the
+listed names and the app's registry setup, or run `npm ci` in the app folder to see
+npm's own error. When the app's `.npmrc` reads registry auth from `${NAME}` and
+`registryAuthEnv` does not list `NAME`, the run refuses with `REGISTRY_AUTH_NOT_LISTED`
+(exit code 4) before the install, naming the variable and never a value. When it is
+listed but the environment does not set it, the run refuses `PREREQ_MISSING` the same
+way; set to the empty string, it counts as set. `qaren doctor` gives each of these
+refusals in its npm row, before it runs npm.
 
 `qaren pr` selects the manager from the pull request's head only after its worktree
 proves to be exactly that head, and always with the caller's `.qaren/config.yaml`:
@@ -4565,12 +4572,12 @@ returning captured output or persisting command logs, even when the listed
 variables are absent or already conventionally allowed; exit status and
 deadlines remain unchanged.
 Omitting the list or setting it to `[]` preserves existing output behavior.
-Names that the scrub already passes retain their ordinary inheritance elsewhere.
+In a pnpm app, names that the scrub already passes retain their ordinary inheritance
+elsewhere; an npm app's other children never receive a listed name.
 `qaren prewarm` carries the list to its install step, but its preceding
 `pnpm-fetch` remains excluded and may fail first on a fresh private package.
 Other children, including implicit installs under `expo-run-ios`, receive no new
-exemption. An npm app's install, config reads and prebuild follow the
-listed-names-only rule in [Package managers](#package-managers).
+exemption. An npm app follows the listed-names-only rule in [Package managers](#package-managers).
 
 Dialog steps require one unconditional accept or dismiss action, such as
 `Accept the permission dialog` or `Dismiss the alert`. Conditions, negation and

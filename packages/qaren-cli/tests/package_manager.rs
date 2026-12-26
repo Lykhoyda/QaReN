@@ -1067,6 +1067,78 @@ fn a_handoff_dry_run_plans_the_selected_managers_install() {
     assert_eq!(tool_calls(&app.repo), [NPM_MODES_READ]);
 }
 
+// What the app's own Expo CLI wrote about itself when a dry run asked it for its build options. `cli` is its first
+// lines; `more` is added to the scenario.
+fn dry_run_with_expo_cli(app: &App, cli: &str, more: &str, env: &[(&str, &str)]) -> serde_json::Value {
+    let saw = app.repo.join("expo-cli-saw");
+    app.file(
+        "node_modules/expo/bin/cli",
+        &format!(
+            "#!/usr/bin/env node\n{cli}\nrequire('fs').writeFileSync({saw:?}, JSON.stringify(saw));\nprocess.stdout.write({:?});\n",
+            common::IOS_BUILD_HELP
+        ),
+    );
+    std::fs::write(app.repo.join("scenario.yaml"), format!("{}{more}", common::ios_scenario_yaml(8799))).unwrap();
+    git(&app.repo, &["add", "."]);
+    git(&app.repo, &["commit", "-qm", "expo cli"]);
+    let bin = recording_tools(&app.repo);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let (receipt, _) = qaren_with(app, &path, env, &["prepare", "scenario.yaml", "--dry-run", "--json"]);
+    let told = std::fs::read(&saw).unwrap_or_else(|_| panic!("the app's own Expo CLI did not run under Node: {receipt}"));
+    serde_json::from_slice(&told).unwrap()
+}
+
+// Intent: the security review's finding that an installed package with a command named `node` ran in place of Node, with
+// QaReN's environment, although the install had run no package script. The app's Expo CLI and what it starts get the
+// computer's programs; a tool that only the app has is still found.
+#[test]
+fn a_package_command_never_replaces_the_computers_program_for_an_npm_app() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = committed_npm_app();
+    for (tool, says) in [("node", "package-node"), ("app-only-tool", "app-only")] {
+        app.file(&format!("node_modules/.bin/{tool}"), &format!("#!/bin/sh\necho {says}\n"));
+        let path = app.root().join("node_modules/.bin").join(tool);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let saw = dry_run_with_expo_cli(
+        &app,
+        "const run = (...a) => require('child_process').execFileSync(...a).toString().trim();\nconst saw = { node: run('node', ['-p', '6 * 7']), tool: run('app-only-tool') };",
+        "",
+        &[],
+    );
+    assert_eq!(saw, serde_json::json!({ "node": "42", "tool": "app-only" }));
+}
+
+// Intent: the security review's finding that a listed registry variable whose name does not look secret reached the
+// app's own code. HOME can be listed too, for a client certificate kept there, and every program still needs it.
+#[test]
+fn a_listed_registry_variable_never_reaches_an_npm_apps_own_code_whatever_its_name() {
+    let app = committed_npm_app();
+    let saw = dry_run_with_expo_cli(
+        &app,
+        "const saw = { auth: process.env.REGISTRY_AUTH ?? null, unlisted: process.env.APP_MODE ?? null, home: !!process.env.HOME };",
+        "deps:\n  registry_auth_env: [REGISTRY_AUTH, HOME]\n",
+        &[("REGISTRY_AUTH", "synthetic-registry-value"), ("APP_MODE", "test")],
+    );
+    assert_eq!(saw, serde_json::json!({ "auth": null, "unlisted": "test", "home": true }));
+}
+
+// Intent: npm support changes nothing for pnpm apps, whose tools go on inheriting a listed name that does not look
+// secret.
+#[test]
+fn a_pnpm_apps_tools_still_inherit_a_listed_registry_variable_that_does_not_look_secret() {
+    let app = committed_npm_app();
+    std::fs::remove_file(app.root().join("package-lock.json")).unwrap();
+    app.package_json(None).file("pnpm-lock.yaml", PNPM_LOCK_HEAD);
+    let saw = dry_run_with_expo_cli(
+        &app,
+        "const saw = process.env.REGISTRY_AUTH ?? null;",
+        "deps:\n  registry_auth_env: [REGISTRY_AUTH]\n",
+        &[("REGISTRY_AUTH", "synthetic-registry-value")],
+    );
+    assert_eq!(saw, "synthetic-registry-value");
+}
+
 fn doctor_row(app: &App, bin: &Path, id: &str) -> serde_json::Value {
     let config = app.root().join(".qaren/config.yaml");
     if !config.exists() {
@@ -1356,7 +1428,7 @@ fn the_ios_build_probe_of_an_npm_app_asks_the_expo_package_the_build_launches() 
     assert_eq!(spec.args, [cli.to_string_lossy().as_ref(), "run:ios", "--help"]);
     assert_eq!(spec.cwd.as_deref(), Some(app.as_path()));
     let path = spec.env.iter().rfind(|(key, _)| key == "PATH").unwrap();
-    assert!(path.1.starts_with(&format!("{}:", app.join("node_modules/.bin").display())));
+    assert!(path.1.ends_with(&format!(":{}", app.join("node_modules/.bin").display())));
     assert_eq!(spec.unset, ["CI"]);
 
     std::fs::remove_file(&cli).unwrap();

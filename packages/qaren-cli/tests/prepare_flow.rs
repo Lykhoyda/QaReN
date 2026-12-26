@@ -10752,8 +10752,9 @@ fn registry_evidence_worker() {
 }
 
 // Intent: a listed registry variable reaches npm's install and the Expo prebuild, never Metro, which runs the app's own
-// code. This app names the variable in its node-options setting, and Metro starts with whatever npm answers for that
-// setting, so a real npm that could read the variable here would put its value into Metro's NODE_OPTIONS.
+// code. This app names two in its node-options setting, one whose name looks secret and one whose name does not, and
+// Metro starts with whatever npm answers for that setting, so a real npm that could read either here would put its
+// value into Metro's NODE_OPTIONS.
 #[test]
 fn a_listed_registry_value_named_in_npms_node_options_never_reaches_metro() {
     const TEST: &str = "a_listed_registry_value_named_in_npms_node_options_never_reaches_metro";
@@ -10765,6 +10766,7 @@ fn a_listed_registry_value_named_in_npms_node_options_never_reaches_metro() {
         .args(["--exact", TEST, "--nocapture"])
         .env("QAREN_REGISTRY_METRO_WORKER", "1")
         .env("PRIVATE_REGISTRY_TOKEN", "synthetic-registry-value")
+        .env("REGISTRY_AUTH", "synthetic-registry-value")
         .output()
         .unwrap();
     assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -10774,15 +10776,16 @@ fn a_listed_registry_value_named_in_npms_node_options_never_reaches_metro() {
 fn registry_metro_worker() {
     let Some(repo) = local_npm_repo() else { return };
     let app = repo.join("test-app");
-    std::fs::write(app.join(".npmrc"), "node-options=--title=${PRIVATE_REGISTRY_TOKEN}\n").unwrap();
+    std::fs::write(app.join(".npmrc"), "node-options=--title=${PRIVATE_REGISTRY_TOKEN}-${REGISTRY_AUTH}\n").unwrap();
     std::fs::create_dir_all(app.join("node_modules/expo/bin")).unwrap();
     std::fs::write(app.join("node_modules/expo/bin/cli"), "").unwrap();
     let scenario = write_scenario(
         &repo,
-        &format!("{}deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN]\n", ios_scenario_yaml(8791)),
+        &format!("{}deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN, REGISTRY_AUTH]\n", ios_scenario_yaml(8791)),
     );
     let mut mock = MockRunner::new();
     mock.environment.insert("PRIVATE_REGISTRY_TOKEN".into(), "synthetic-registry-value".into());
+    mock.environment.insert("REGISTRY_AUTH".into(), "synthetic-registry-value".into());
     mock.real_private = Some("npm-config".into());
     script_npm_until_install(&mut mock, &repo);
     mock.expect_run("process.platform", CmdOutput::success(&common::node_platform()));
@@ -10799,10 +10802,13 @@ fn registry_metro_worker() {
     assert_eq!(receipt.failure.as_ref().map(|f| f.code), Some(FailureCode::BuildFailed), "{}", receipt.to_json());
     assert_eq!(mock.remaining(), 0);
     let install = mock.calls.iter().find(|c| c.label == "npm-install").unwrap();
-    assert_eq!(install.registry_auth_env, ["PRIVATE_REGISTRY_TOKEN"]);
+    assert_eq!(install.registry_auth_env, ["PRIVATE_REGISTRY_TOKEN", "REGISTRY_AUTH"]);
     let metro = mock.calls.iter().find(|c| c.label == "expo-start").unwrap();
     let options = &metro.env.iter().find(|(key, _)| key == "NODE_OPTIONS").unwrap().1;
-    assert!(options.starts_with("--title=${PRIVATE_REGISTRY_TOKEN} "), "npm's answer reached Metro: {options}");
+    assert!(
+        options.starts_with("--title=${PRIVATE_REGISTRY_TOKEN}-${REGISTRY_AUTH} "),
+        "npm's answer reached Metro: {options}"
+    );
     assert!(!format!("{metro:?}").contains("synthetic-registry-value"), "{metro:?}");
 }
 

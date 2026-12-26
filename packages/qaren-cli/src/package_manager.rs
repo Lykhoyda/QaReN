@@ -1017,8 +1017,9 @@ fn installed_package(project_root: &Path, path: String, out: &mut Vec<String>) -
 
 // ---- Launches ----
 
-// The app's own Expo CLI and tools. pnpm keeps `pnpm exec`; an npm app runs `node` on the installed package with
-// its node_modules/.bin first on PATH, so no manager runs between QaReN and Metro or the build.
+// The app's own Expo CLI and tools. pnpm keeps `pnpm exec`; an npm app runs `node` on the installed package, so no
+// manager runs between QaReN and Metro or the build. Any installed package can put a command named `node` or `git`
+// into node_modules/.bin, even with install scripts off, so that folder comes last on PATH.
 pub fn app_cli_spec(spec: CmdSpec, manager: Manager, project_root: &Path) -> CmdSpec {
     if manager == Manager::Pnpm {
         return spec;
@@ -1071,7 +1072,7 @@ pub fn app_cli_spec(spec: CmdSpec, manager: Manager, project_root: &Path) -> Cmd
     let path = if inherited.is_empty() {
         bin.to_string_lossy().into_owned()
     } else {
-        format!("{}:{inherited}", bin.display())
+        format!("{inherited}:{}", bin.display())
     };
     spec.env.retain(|(key, _)| key != "PATH");
     spec.env("PATH", &path)

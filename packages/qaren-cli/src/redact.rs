@@ -1658,6 +1658,20 @@ pub fn scrub_secret_env(
     label: &str,
     registry_auth_env: &[String],
 ) {
+    scrub_child_env(command, label, registry_auth_env, &[]);
+}
+
+// Every program needs these to run or to find its files, and none is a credential. An app whose client certificate is
+// at `${HOME}/client.pem` has to list HOME.
+const NEVER_KEPT: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"];
+
+// Also removes the names in `kept`, which need not look secret.
+pub(crate) fn scrub_child_env(
+    command: &mut std::process::Command,
+    label: &str,
+    registry_auth_env: &[String],
+    kept: &[String],
+) {
     let keys: std::collections::BTreeSet<_> = std::env::vars_os()
         .map(|(key, _)| key)
         .chain(command.get_envs().map(|(key, _)| key.to_owned()))
@@ -1667,7 +1681,10 @@ pub fn scrub_secret_env(
                 // No build, registry allowlist or inherited reader option can arm a later launch.
                 return !(label == "core-walk" && (key == RECOVERY_FIXTURE || key == RECOVERY_LEDGER));
             }
-            let secret = name.starts_with(b"QAREN_INPUT_")
+            let secret = kept
+                .iter()
+                .any(|kept| key == std::ffi::OsStr::new(kept) && !NEVER_KEPT.contains(&kept.as_str()))
+                || name.starts_with(b"QAREN_INPUT_")
                 || [b"TOKEN".as_slice(), b"_API_KEY", b"APIKEY"]
                     .iter()
                     .any(|suffix| name.ends_with(suffix))

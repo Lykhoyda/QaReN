@@ -251,6 +251,11 @@ fn declared_registry_auth_reaches_only_dependency_children() {
 }
 
 fn run_registry_fixture(dir: &Path, spec: &CmdSpec, route: &str) -> String {
+    run_registry_fixture_keeping(dir, spec, route, &[])
+}
+
+// `kept` is what a run tells its runner once it knows that the app uses npm.
+fn run_registry_fixture_keeping(dir: &Path, spec: &CmdSpec, route: &str, kept: &[&str]) -> String {
     let _ = std::fs::remove_file(dir.join("observed"));
     let log = dir.join("child.log");
     let wrapper = dir.join("registry-log-helper");
@@ -260,6 +265,7 @@ fn run_registry_fixture(dir: &Path, spec: &CmdSpec, route: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut runner = RealRunner::with_log_executable(wrapper);
+    runner.keep_from_children(&kept.iter().map(|name| name.to_string()).collect::<Vec<_>>());
     match route {
         "captured" => {
             assert!(runner.run(spec).ok());
@@ -437,7 +443,7 @@ fn listed_registry_fixture_worker() {
         let spec = declared_spec(label, PRESENCE, names)
             .cwd(dir)
             .env("APP_SECRET_OVERRIDE", "synthetic-explicit");
-        run_registry_fixture(dir, &spec, route)
+        run_registry_fixture_keeping(dir, &spec, route, names)
     };
     let has = |observed: &str, name: &str| observed.lines().any(|line| line == name);
     let listed = [
@@ -492,7 +498,8 @@ fn listed_registry_fixture_worker() {
             .env_remove("PRIVATE_REGISTRY_TOKEN");
         assert!(!has(&run_registry_fixture(dir, &spec, "captured"), "requested"));
     }
-    // Metro, the native builds and the screen child never receive a listed name, whatever the app lists.
+    // Metro, the native builds and the screen child never receive a listed name, whether or not it looks secret:
+    // REGISTRY_AUTH (`ordinary`) does not.
     for label in [
         "expo-start",
         "expo-run-ios",
@@ -501,9 +508,11 @@ fn listed_registry_fixture_worker() {
         "xcodebuild-ios",
         "core-walk",
     ] {
-        let observed = observe(label, &listed, "captured");
-        for name in ["requested", "empty", "conventional"] {
-            assert!(!has(&observed, name), "{label} {name}");
+        for route in ["captured", "piped", "group"] {
+            let observed = observe(label, &listed, route);
+            for name in ["requested", "empty", "ordinary", "conventional"] {
+                assert!(!has(&observed, name), "{label} {route} {name}");
+            }
         }
     }
     // pnpm's own labels keep their automatic names.

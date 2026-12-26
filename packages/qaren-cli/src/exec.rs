@@ -475,6 +475,9 @@ pub trait Runner {
     fn cancellation(&self) -> Option<String> {
         None
     }
+    // Replaces the names this runner keeps from its children, whatever they look like. Only a registry child that is
+    // granted one still receives it. A runner that wraps another must forward this.
+    fn keep_from_children(&mut self, _names: &[String]) {}
     // Reaps an exited spawn_group child this process owns; never blocks or signals.
     fn try_reap(&mut self, _pid: i32) -> bool {
         false
@@ -620,6 +623,9 @@ impl Runner for DeadlineRunner<'_> {
     fn cancellation(&self) -> Option<String> {
         self.inner.cancellation()
     }
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.inner.keep_from_children(names);
+    }
     fn try_reap(&mut self, pid: i32) -> bool {
         self.inner.try_reap(pid)
     }
@@ -706,6 +712,9 @@ impl Runner for CleanupRunner<'_> {
     fn commands_executed(&self) -> u64 {
         self.0.commands_executed()
     }
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.0.keep_from_children(names);
+    }
     fn try_reap(&mut self, pid: i32) -> bool {
         self.0.try_reap(pid)
     }
@@ -778,6 +787,7 @@ pub struct RealRunner {
     // The gates of the children that wait for `start_held`.
     held: std::collections::HashMap<i32, std::process::ChildStdin>,
     left: AllLeft,
+    kept: Vec<String>,
 }
 
 impl RealRunner {
@@ -796,6 +806,7 @@ impl RealRunner {
             sessions: Vec::new(),
             held: std::collections::HashMap::new(),
             left: AllLeft::default(),
+            kept: Vec::new(),
         }
     }
 
@@ -854,13 +865,14 @@ impl Runner for RealRunner {
         let started = Instant::now();
         crate::progress::started(&spec.label, false);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
-        let output = run_captured(spec, &started, None, &self.left, || {
+        let output = capture(spec, &started, None, None, &self.left, &self.kept, || {
             if interruptible {
                 self.cancellation()
             } else {
                 None
             }
         })
+        .map(|(output, _)| output)
         .unwrap_or_else(|e| io_failure(&started, format!("{}: {e}", spec.label)));
         let output = match self.flush_logs() {
             Ok(()) => output,
@@ -903,7 +915,7 @@ impl Runner for RealRunner {
             }
             open
         };
-        let output = capture(spec, &started, None, Some(&mut on_spawn), &self.left, || {
+        let output = capture(spec, &started, None, Some(&mut on_spawn), &self.left, &self.kept, || {
             self.cancellation()
         })
         .map(|(output, _)| output)
@@ -930,7 +942,7 @@ impl Runner for RealRunner {
     ) -> PrivateOutput {
         self.executed += 1;
         let started = Instant::now();
-        let (output, exact) = capture(spec, &started, Some(input), None, &self.left, || {
+        let (output, exact) = capture(spec, &started, Some(input), None, &self.left, &self.kept, || {
             if interruptible {
                 self.cancellation()
             } else {
@@ -991,7 +1003,7 @@ impl Runner for RealRunner {
             if let Some(reason) = self.cancellation() {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             }
-            crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
+            crate::redact::scrub_child_env(&mut cmd, &spec.label, &spec.registry_auth_env, &self.kept);
             let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let pid = child.id() as i32;
             if let Some(gate) = child.stdin.take() {
@@ -1128,7 +1140,7 @@ impl Runner for RealRunner {
             if let Some(reason) = self.cancellation() {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             }
-            crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
+            crate::redact::scrub_child_env(&mut cmd, &spec.label, &spec.registry_auth_env, &self.kept);
             let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let stdin = child.stdin.take().expect("stdin is piped");
             let stdout: Box<dyn BufRead + Send> = if withhold_stdout {
@@ -1180,6 +1192,10 @@ impl Runner for RealRunner {
 
     fn commands_executed(&self) -> u64 {
         self.executed
+    }
+
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.kept = names.to_vec();
     }
 
     fn cancellation(&self) -> Option<String> {
@@ -1359,7 +1375,7 @@ pub(crate) fn run_captured(
     left: &AllLeft,
     cancellation: impl Fn() -> Option<String>,
 ) -> std::io::Result<CmdOutput> {
-    capture(spec, started, input, None, left, cancellation).map(|(output, _)| output)
+    capture(spec, started, input, None, left, &[], cancellation).map(|(output, _)| output)
 }
 
 // The flag is false when stdout held bytes that are not UTF-8 and were replaced.
@@ -1371,6 +1387,7 @@ fn capture(
     input: Option<&[u8]>,
     on_spawn: Option<&mut dyn FnMut(u32) -> bool>,
     left: &AllLeft,
+    kept: &[String],
     cancellation: impl Fn() -> Option<String>,
 ) -> std::io::Result<(CmdOutput, bool)> {
     use std::os::unix::process::CommandExt;
@@ -1453,7 +1470,7 @@ fn capture(
     if let Some(reason) = cancellation() {
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
     }
-    crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
+    crate::redact::scrub_child_env(&mut cmd, &spec.label, &spec.registry_auth_env, kept);
     let mut terminal = spec.private_terminal.then(terminal::open).transpose()?;
     let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
     let leader = child.id() as i32;
