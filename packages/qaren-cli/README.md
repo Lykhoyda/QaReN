@@ -1042,6 +1042,11 @@ alerts are open as before, or after which more than one closed, fails with
 subreason `app-alert-not-closed` and is never sent again. A Tap on a button of
 an alert with two or more buttons keeps the `UNVERIFIED_PRESS` rule.
 
+Once the runner has found the front one of identical stacked alerts, it allows
+one second to find the button there again. If it cannot, it refuses
+`LIVE_HIT_UNPROVEN` with no tap and names the reason, such as `deadline` when the
+time ran out; a Tap on an alert's only button reports that one as `unavailable`.
+
 `Dismiss the alert` and `Accept the alert` answer an app alert only when it
 has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
 `Done` or `Continue`. They press it once under the same rules as the Tap, and
@@ -3200,9 +3205,11 @@ only match), `covered`, `front blocked` (another window was in front or over the
 touched area),
 `not hittable`, or `unproven` when the check itself could not be completed.
 Resolution, frame comparison and hit testing share one 300 ms deadline, or one
-second for a strict Tap, which is refused when its check gives no answer.
+second for a strict Tap, which is refused when its check gives no answer, and for
+a target in the front one of [identical stacked alerts](#app-owned-native-alerts-on-ios),
+where a Tap whose button is not found again is refused too.
 Missing retained identity, a generation mismatch, zero or ambiguous live
-matches, and failed or over-budget checks leave the check unavailable and
+matches, and failed or over-budget checks otherwise leave the check unavailable and
 permit ordinary dispatch as before; the [strict overlay path](#covered-target-recovery)
 instead requires a proven live hit. Such an ordinary tap's reply names why the
 check was unavailable (`expired`, `no-identity`, `absent`, `ambiguous`,
@@ -3809,12 +3816,6 @@ with “stayed covered after keyboard clearance”, “stayed off screen after o
 scroll” or the withheld-drag reason, and the inferred band cutter described
 under [clearance diagnostics](#clearance-diagnostics). Any scroll
 that ran before the refusal remains a performed action. Press behavior is unchanged.
-
-When an iOS app shows the same alert two or more times at once, a `Tap` on its button goes only to the
-front alert's button. Once the runner has found that alert, it allows at least 1 second to find the button
-again. If it cannot, it refuses `LIVE_HIT_UNPROVEN` with no tap and names the reason, such as `deadline`
-when the time ran out. A tap sent with `requireLiveHit`, as for an alert's only button, reports a passed
-deadline as `unavailable`.
 
 On iOS, quoted waits and scroll-until completion can override that inferred cover
 with a read-only `hitProbe`. It runs only for a unique captured native carrier,
