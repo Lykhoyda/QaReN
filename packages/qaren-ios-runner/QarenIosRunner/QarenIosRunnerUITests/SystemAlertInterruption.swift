@@ -7,10 +7,10 @@ enum SystemAlertInterruption {
   // A claimed prompt is left untouched. One that is not claimed goes to XCTest's own handler, which presses a
   // button, so a prompt not known to be the app's own is claimed.
   static func claims(
-    isPhysical: Bool, inGesture: Bool, inTouchActivation: Bool, kind: Kind, isAppOwned: Bool
+    isPhysical: Bool, inGesture: Bool, kind: Kind, isAppOwned: Bool
   ) -> Bool {
     // On a phone the owner prompt latch claims instead, and its rule differs.
-    guard !isPhysical, inGesture || inTouchActivation, kind != .other else { return false }
+    guard !isPhysical, inGesture, kind != .other else { return false }
     return !isAppOwned
   }
 

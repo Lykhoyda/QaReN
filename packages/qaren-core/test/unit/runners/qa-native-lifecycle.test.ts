@@ -89,7 +89,6 @@ class Harness {
   var appAlertInterruptions = 0
   var gestureIssueRaised = false
   var inGesture = false
-  var inTouchActivation = false
   var claimedPrompt: XCUIElement?
   var ledger = GestureLedger()
   func systemAlertInterruptionResponse(claimed: XCUIElement) -> Response { Response(ok: false, error: ErrorPayload(code: "SYSTEM_ALERT_INTERRUPTION", message: "a system prompt is open")) }

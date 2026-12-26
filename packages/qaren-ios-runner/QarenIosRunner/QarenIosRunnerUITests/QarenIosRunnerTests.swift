@@ -100,8 +100,6 @@ class QarenIosRunnerTests: XCTestCase {
   var containedIssues = 0
   var gestureIssueRaised = false
   var inGesture = false
-  // True while a touch command brings the app to the front, before its first gesture.
-  var inTouchActivation = false
   // A system prompt this command left untouched; once it is set, the command sends no further gesture.
   var claimedPrompt: XCUIElement?
   var ledger = GestureLedger()
@@ -239,8 +237,8 @@ class QarenIosRunnerTests: XCTestCase {
       }
     })
     return SystemAlertInterruption.claims(
-      isPhysical: RunnerEnv.isPhysical(), inGesture: inGesture, inTouchActivation: inTouchActivation,
-      kind: kind, isAppOwned: kind == .sheet && isTargetAppSheet(element)
+      isPhysical: RunnerEnv.isPhysical(), inGesture: inGesture, kind: kind,
+      isAppOwned: kind == .sheet && isTargetAppSheet(element)
     )
   }
 

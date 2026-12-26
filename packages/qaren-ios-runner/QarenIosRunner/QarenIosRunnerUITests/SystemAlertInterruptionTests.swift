@@ -4,12 +4,11 @@ import XCTest
 // said only when every gesture of the command was withheld.
 final class SystemAlertInterruptionTests: XCTestCase {
   private func claims(
-    isPhysical: Bool = false, inGesture: Bool = true, inTouchActivation: Bool = false,
+    isPhysical: Bool = false, inGesture: Bool = true,
     kind: SystemAlertInterruption.Kind = .alert, isAppOwned: Bool = false
   ) -> Bool {
     SystemAlertInterruption.claims(
-      isPhysical: isPhysical, inGesture: inGesture, inTouchActivation: inTouchActivation,
-      kind: kind, isAppOwned: isAppOwned
+      isPhysical: isPhysical, inGesture: inGesture, kind: kind, isAppOwned: isAppOwned
     )
   }
 
@@ -29,12 +28,11 @@ final class SystemAlertInterruptionTests: XCTestCase {
 
   func testNeverClaimsOnAPhone() {
     XCTAssertFalse(claims(isPhysical: true))
-    XCTAssertFalse(claims(isPhysical: true, inGesture: false, inTouchActivation: true))
   }
 
-  func testOutsideAGestureClaimsOnlyWhileATouchCommandActivatesTheApp() {
+  func testNeverClaimsOutsideAGesture() {
     XCTAssertFalse(claims(inGesture: false))
-    XCTAssertTrue(claims(inGesture: false, inTouchActivation: true))
+    XCTAssertFalse(claims(inGesture: false, kind: .sheet))
   }
 
   // Runs the wait on a fake clock; each look costs `lookSeconds` and the last answer repeats.

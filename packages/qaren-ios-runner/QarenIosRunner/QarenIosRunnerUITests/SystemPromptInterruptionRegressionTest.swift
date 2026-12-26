@@ -13,13 +13,28 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   private static let bundleId = "dev.lykhoyda.rndevagent.fastrunner"
   // The client gives up on a tap, drag or back after 10 s.
   private static let replyLimit: TimeInterval = 8
-  private static let decline = NSPredicate(format: "label IN %@", ["Don’t Allow", "Don't Allow"])
+  // A prompt ignores touches just after it opens, while its button already reads as hittable. The control row, not
+  // this number, shows that a prompt takes touches after it; every row shares it.
+  private static let settleTime: TimeInterval = 1.0
+  private static let declineLabels = ["Don’t Allow", "Don't Allow"]
+  private static let decline = NSPredicate(format: "label IN %@", declineLabels)
   // The centre of the prompt's "Don't Allow", read once from a real prompt.
   private static var aim: CGPoint?
 
   // When the running command's wait began: at the hook's end, or at the command's start without a hook.
   private var waitStartedAt: TimeInterval = 0
-  private var statusBeforeGesture: String?
+  private var factsBeforeGesture: Facts?
+  // An assertion inside `beforeNextGesture` is contained like any issue of a served command, so the hook leaves
+  // the name of its failed check here and the row fails after the reply.
+  private var failedCheck: String?
+  // Names the control's pass in front of a failed check.
+  private var passName = ""
+
+  // The fixture was not in the state the row needs, so the row says nothing about the runner.
+  private struct NoResult: Error, CustomStringConvertible {
+    let check: String
+    var description: String { "no result: \(check)" }
+  }
 
   private enum Gesture: String, CaseIterable {
     case tap, longPress, drag, dragWithEndHold
@@ -41,7 +56,7 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
 
   override func tearDown() {
     beforeNextGesture = nil
-    if declineButton.exists { declineButton.tap() }
+    if let check = closePrompt() { XCTFail("the prompt should be closed after the row: \(check)") }
     super.tearDown()
   }
 
@@ -60,53 +75,87 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
     return true
   }
 
+  private func noResult(_ check: String) -> NoResult {
+    note("\(passName)no result: \(check)")
+    return NoResult(check: check)
+  }
+
+  // Each helper below returns the name of the check that failed, or nil.
+  private func closePrompt() -> String? {
+    guard springboard.alerts.count > 0 else { return nil }
+    Thread.sleep(forTimeInterval: Self.settleTime)
+    guard declineButton.exists else { return "the open alert has no \"Don't Allow\"" }
+    declineButton.tap()
+    return waitUntil(10) { springboard.alerts.count == 0 } ? nil : "a declined prompt stayed open"
+  }
+
   @MainActor
-  private func launchFixture(at point: CGPoint) {
+  private func launchFixture(at point: CGPoint) throws {
+    // A reset and a new launch leave an older prompt open, and the permission still reads undecided then.
+    if let check = closePrompt() { throw noResult(check) }
     // Resetting ends the app, so it comes before the launch.
     app.resetAuthorizationStatus(for: .location)
     app.launchArguments = ["-QarenIosRunnerPromptFixture", "\(point.x),\(point.y)"]
     app.launch()
     currentApp = app
     currentBundleId = Self.bundleId
-    XCTAssertTrue(waitForStatus("undecided"), "the location permission should start undecided")
+    guard waitForStatus("undecided") else { throw noResult("the permission did not start undecided") }
+    guard counter == "0" else { throw noResult("the counter did not start at 0") }
   }
+
+  private var counter: String { app.staticTexts["prompt-fixture-counter"].label }
 
   private func waitForStatus(_ expected: String) -> Bool {
     waitUntil(10) { app.staticTexts["prompt-fixture-status"].label == expected }
   }
 
-  // XCTest answers no interruption here: the prompt opens after this tap is sent.
-  private func openPrompt() {
+  // With no older prompt open, XCTest answers no interruption here: the prompt opens after this tap is sent.
+  private func openPrompt(afterTouches touches: Int = 0) -> String? {
+    guard springboard.alerts.count == 0 else { return "an older prompt is open" }
     app.buttons["prompt-fixture-ask"].tap()
-    XCTAssertTrue(
-      waitUntil(10) { declineButton.exists && declineButton.isHittable },
-      "no location prompt opened; run through scripts/test-native-ios.sh, which gives the host app its usage text"
-    )
+    guard waitUntil(10, { declineButton.exists && declineButton.isHittable }) else {
+      return "no location prompt opened; run through scripts/test-native-ios.sh, which gives the host app its usage text"
+    }
+    let seenAt = ProcessInfo.processInfo.systemUptime
+    Thread.sleep(forTimeInterval: Self.settleTime)
+    guard springboard.alerts.count == 1 else { return "not exactly one alert is open" }
+    guard declineButton.isHittable else { return "the prompt's button is not hittable" }
+    let frame = declineButton.frame
+    guard !frame.isEmpty else { return "the prompt's button has no frame" }
+    if let aim = Self.aim, abs(frame.midX - aim.x) > 1 || abs(frame.midY - aim.y) > 1 {
+      return "the prompt's button moved away from the aim"
+    }
+    let read = facts()
+    guard read == .withheld(afterTouches: touches) else { return "the settled prompt reads \(read)" }
+    note("settled \(String(format: "%.2f", ProcessInfo.processInfo.systemUptime - seenAt)) s after the first hittable look")
+    return nil
   }
 
   @MainActor
   private func launchAimed() throws -> CGPoint {
     if let aim = Self.aim {
-      launchFixture(at: aim)
+      try launchFixture(at: aim)
       return aim
     }
-    launchFixture(at: CGPoint(x: 200, y: 600))
-    openPrompt()
+    try launchFixture(at: CGPoint(x: 200, y: 600))
+    if let check = openPrompt() { throw noResult(check) }
     let frame = declineButton.frame
     let aim = CGPoint(x: frame.midX.rounded(), y: frame.midY.rounded())
-    try XCTSkipIf(frame.isEmpty, "the prompt's button has no frame")
     note("prompt button frame \(frame)")
     Self.aim = aim
-    declineButton.tap()
-    launchFixture(at: aim)
+    try launchFixture(at: aim)
     return aim
   }
 
-  private func openPromptBeforeGesture() {
-    beforeNextGesture = { [unowned self] in
-      self.openPrompt()
-      self.waitStartedAt = ProcessInfo.processInfo.systemUptime
-    }
+  private func openPromptBeforeGesture(afterTouches touches: Int = 0) {
+    beforeNextGesture = { [unowned self] in self.endHook(self.openPrompt(afterTouches: touches)) }
+  }
+
+  // The activity log is read from the "hook end" note on, so nothing may follow it here.
+  private func endHook(_ check: String?) {
+    if let check { failedCheck = noResult(check).check }
+    waitStartedAt = ProcessInfo.processInfo.systemUptime
+    note("hook end")
   }
 
   // MARK: - Commands and facts
@@ -139,6 +188,7 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   // Assertions run with servingCommands off so their own failures are never contained.
   private func serve(_ fields: [String: Any]) throws -> Response {
     let command = try JSONDecoder().decode(Command.self, from: JSONSerialization.data(withJSONObject: fields))
+    note("start command=\(command.command.rawValue)")
     waitStartedAt = ProcessInfo.processInfo.systemUptime
     servingCommands = true
     defer { servingCommands = false }
@@ -150,21 +200,23 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
     return response
   }
 
-  private func serveOrNote(_ fields: [String: Any]) -> Response? {
+  private func serveOrNote(_ fields: [String: Any]) throws -> Response? {
+    var response: Response?
     do {
-      return try serve(fields)
+      response = try serve(fields)
     } catch {
       note("command threw \(error)")
       XCTFail("the command should reply, not throw: \(error)")
-      return nil
     }
+    if let failedCheck { throw NoResult(check: failedCheck) }
+    return response
   }
 
   private func facts() -> Facts {
     Facts(
       status: app.staticTexts["prompt-fixture-status"].label,
       promptOpen: declineButton.exists,
-      counter: app.staticTexts["prompt-fixture-counter"].label
+      counter: counter
     )
   }
 
@@ -209,7 +261,7 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   private func assertLatePromptWithholds(_ gesture: Gesture) throws {
     let command = fields(gesture, at: try launchAimed())
     openPromptBeforeGesture()
-    let response = serveOrNote(command)
+    let response = try serveOrNote(command)
     XCTAssertNil(beforeNextGesture, "the command should run through the gesture helper")
     XCTAssertEqual(factsAfterReply(), .withheld)
     assertInterrupted(response, mutation: "none")
@@ -245,30 +297,48 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
       monitorCalls += 1
       return false
     }
+    // A pass that fails does not hide the others.
     for gesture in Gesture.allCases {
-      let point = try launchAimed()
-      openPrompt()
-      let origin = springboard.coordinate(withNormalizedOffset: .zero)
-      let at = { (dx: Double) in origin.withOffset(CGVector(dx: point.x + dx, dy: point.y)) }
-      let drag = CoordinateDrag(x: point.x - 15, y: point.y, x2: point.x + 15, y2: point.y, holdDuration: 0.06, endHold: 0.3)
-      switch gesture {
-      case .tap:
-        at(0).tap()
-      case .longPress:
-        at(0).press(forDuration: 0.8)
-      case .drag:
-        at(-15).press(forDuration: drag.holdDuration, thenDragTo: at(15))
-      case .dragWithEndHold:
-        at(-15).press(
-          forDuration: drag.holdDuration, thenDragTo: at(15),
-          withVelocity: XCUIGestureVelocity(rawValue: drag.restingVelocity), thenHoldForDuration: 0.3
-        )
+      passName = "control \(gesture.rawValue): "
+      do {
+        let point = try launchAimed()
+        let callsBefore = monitorCalls
+        if let check = openPrompt() { throw noResult(check) }
+        pressPrompt(gesture, at: point)
+        let denied = waitForStatus("denied")
+        // A prompt that is closing may still be listed.
+        let closed = denied && waitUntil(10) { springboard.alerts.count == 0 }
+        let read = facts()
+        let calls = monitorCalls - callsBefore
+        note("\(passName)\(read) monitorCalls=\(calls)")
+        XCTAssertTrue(denied, "\(gesture.rawValue) should press the prompt's button")
+        XCTAssertTrue(closed, "\(gesture.rawValue) should close the prompt")
+        XCTAssertEqual(read.counter, "0", "\(gesture.rawValue) should not reach the app")
+        XCTAssertEqual(calls, 0, "XCTest should not answer the prompt during \(gesture.rawValue)")
+      } catch {
+        XCTFail("\(passName)\(error)")
       }
-      let denied = waitForStatus("denied")
-      note("control \(gesture.rawValue): \(facts()) monitorCalls=\(monitorCalls)")
-      XCTAssertTrue(denied, "\(gesture.rawValue) should press the prompt's button")
     }
-    XCTAssertEqual(monitorCalls, 0)
+  }
+
+  // The served gestures' own point and parameters, sent through SpringBoard.
+  private func pressPrompt(_ gesture: Gesture, at point: CGPoint) {
+    let origin = springboard.coordinate(withNormalizedOffset: .zero)
+    let at = { (dx: Double) in origin.withOffset(CGVector(dx: point.x + dx, dy: point.y)) }
+    let drag = CoordinateDrag(x: point.x - 15, y: point.y, x2: point.x + 15, y2: point.y, holdDuration: 0.06, endHold: 0.3)
+    switch gesture {
+    case .tap:
+      at(0).tap()
+    case .longPress:
+      at(0).press(forDuration: 0.8)
+    case .drag:
+      at(-15).press(forDuration: drag.holdDuration, thenDragTo: at(15))
+    case .dragWithEndHold:
+      at(-15).press(
+        forDuration: drag.holdDuration, thenDragTo: at(15),
+        withVelocity: XCUIGestureVelocity(rawValue: drag.restingVelocity), thenHoldForDuration: 0.3
+      )
+    }
   }
 
   @MainActor
@@ -281,7 +351,7 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
     let point = try launchAimed()
     let command = tapFields(try countNode(), at: point, requireLiveHit: true)
     openPromptBeforeGesture()
-    let response = serveOrNote(command)
+    let response = try serveOrNote(command)
     XCTAssertNil(beforeNextGesture, "the command should run through the gesture helper")
     XCTAssertEqual(factsAfterReply(), .withheld)
     assertInterrupted(response, mutation: "none")
@@ -312,8 +382,8 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   func testDoubleTapCutBeforeItsSecondTapSaysTheFirstMayHaveRun() throws {
     var command = fields(.tap, at: try launchAimed())
     command["doubleTap"] = true
-    beforeNextGesture = { [unowned self] in self.openPromptBeforeGesture() }
-    let response = serveOrNote(command)
+    beforeNextGesture = { [unowned self] in self.openPromptBeforeGesture(afterTouches: 1) }
+    let response = try serveOrNote(command)
     XCTAssertEqual(factsAfterReply(), .withheld(afterTouches: 1))
     assertInterrupted(response, mutation: "possible")
   }
@@ -323,7 +393,7 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
     var command = fields(.tap, at: try launchAimed())
     command["doubleTap"] = true
     openPromptBeforeGesture()
-    let response = serveOrNote(command)
+    let response = try serveOrNote(command)
     XCTAssertEqual(factsAfterReply(), .withheld)
     assertInterrupted(response, mutation: "none")
   }
@@ -332,40 +402,71 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   func testTapWithAnOlderSnapshotUnderAnOpenPromptIsRefused() throws {
     let point = try launchAimed()
     let command = tapFields(try countNode(), at: point, requireLiveHit: false)
-    openPrompt()
-    let response = serveOrNote(command)
+    if let check = openPrompt() { throw noResult(check) }
+    let response = try serveOrNote(command)
     XCTAssertEqual(factsAfterReply(), .withheld)
     assertRefusedUntouched(response)
   }
 
-  // The runner must bring the app to the front first, and XCTest could answer the prompt there.
+  // The runner must bring the app to the front first. It claims no prompt there, because XCTest answers none.
   @MainActor
   func testTapThatActivatesTheAppUnderAnOpenPromptIsRefused() throws {
     let command = fields(.tap, at: try launchAimed())
-    openPrompt()
+    if let check = openPrompt() { throw noResult(check) }
     currentApp = nil
     currentBundleId = nil
-    beforeNextGesture = { [unowned self] in self.statusBeforeGesture = self.facts().description }
-    let response = serveOrNote(command)
-    note("before the gesture: \(statusBeforeGesture ?? "not reached")")
+    beforeNextGesture = { [unowned self] in self.factsBeforeGesture = self.facts() }
+    let response = try serveOrNote(command)
+    note("before the gesture: \(factsBeforeGesture?.description ?? "not reached")")
+    if let factsBeforeGesture {
+      XCTAssertEqual(factsBeforeGesture, .withheld, "bringing the app to the front should leave the prompt alone")
+    }
     XCTAssertEqual(factsAfterReply(), .withheld)
     assertRefusedUntouched(response)
-    let snapshot = try serve(["command": "snapshot", "qaReadOnly": true, "appBundleId": Self.bundleId])
-    let labels = snapshot.data?.nodes?.compactMap(\.label) ?? []
-    XCTAssertTrue(labels.contains(declineButton.label), "recovery's own read should show the prompt")
+    let shown = try declineLabelInRecoverysRead()
+    note("recovery's read shows the prompt: \(shown != nil)")
+    XCTAssertNotNil(shown, "recovery's own read should show the prompt")
   }
 
+  private func declineLabelInRecoverysRead() throws -> String? {
+    let snapshot = try serve(["command": "snapshot", "qaReadOnly": true, "appBundleId": Self.bundleId])
+    return snapshot.data?.nodes?.compactMap(\.label).first { Self.declineLabels.contains($0) }
+  }
+
+  // The prompt gets no time to settle here and may ignore a touch that was sent, so an undecided permission alone
+  // proves nothing: only the activity log shows such a touch. The decline is the earliest one the recovery can send.
   @MainActor
   func testTapUnderAPromptThatIsStillOpeningIsWithheld() throws {
     let command = fields(.tap, at: try launchAimed())
-    beforeNextGesture = { [unowned self] in
-      self.app.buttons["prompt-fixture-ask"].tap()
-      XCTAssertTrue(self.waitUntil(10) { self.springboard.alerts.firstMatch.exists })
-      self.waitStartedAt = ProcessInfo.processInfo.systemUptime
-    }
-    let response = serveOrNote(command)
-    XCTAssertEqual(factsAfterReply(), .withheld)
+    beforeNextGesture = { [unowned self] in self.endHook(self.openPromptWithoutSettling()) }
+    let response = try serveOrNote(command)
+    let read = facts()
+    let shown = try declineLabelInRecoverysRead()
+    note("step 2: \(read) shown=\(shown != nil)")
+    let declined = try serve(["command": "systemAlertTap", "text": shown ?? Self.declineLabels[0]])
+    let closed = declined.data?.alertClosed == true
+    let denied = waitForStatus("denied")
+    let before = counter
+    let repeated = try serve(command)
+    let after = counter
+    note("step 3: alertClosed=\(closed) denied=\(denied) before=\(before) after=\(after)")
     assertInterrupted(response, mutation: "none")
+    XCTAssertEqual(read, .withheld)
+    XCTAssertNotNil(shown, "recovery's own read should show the prompt")
+    XCTAssertTrue(closed, "the decline should close the prompt")
+    XCTAssertTrue(denied, "the decline should deny the permission")
+    XCTAssertEqual(before, "0")
+    XCTAssertTrue(repeated.ok, "error=\(String(describing: repeated.error?.message))")
+    XCTAssertEqual(after, "1", "the repeated tap should reach the app once")
+  }
+
+  private func openPromptWithoutSettling() -> String? {
+    guard springboard.alerts.count == 0 else { return "an older prompt is open" }
+    let askedAt = ProcessInfo.processInfo.systemUptime
+    app.buttons["prompt-fixture-ask"].tap()
+    guard waitUntil(10, { springboard.alerts.firstMatch.exists }) else { return "no location prompt opened" }
+    note("hook returns \(String(format: "%.2f", ProcessInfo.processInfo.systemUptime - askedAt)) s after the ask tap began")
+    return nil
   }
 
   // The ordinary tap that makes the app ask must not claim the prompt it opened itself.
@@ -373,7 +474,7 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
   func testTapThatOpensThePromptItselfSucceeds() throws {
     _ = try launchAimed()
     let ask = app.buttons["prompt-fixture-ask"].frame
-    let response = serveOrNote(fields(.tap, at: CGPoint(x: ask.midX, y: ask.midY)))
+    let response = try serveOrNote(fields(.tap, at: CGPoint(x: ask.midX, y: ask.midY)))
     XCTAssertEqual(response?.ok, true, "error=\(String(describing: response?.error?.message))")
     XCTAssertTrue(waitUntil(5) { declineButton.exists }, "the tap should open the prompt")
     XCTAssertEqual(factsAfterReply(), .withheld)

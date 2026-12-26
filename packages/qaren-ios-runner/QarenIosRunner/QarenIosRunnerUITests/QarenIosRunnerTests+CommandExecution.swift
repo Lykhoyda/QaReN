@@ -240,7 +240,6 @@ extension QarenIosRunnerTests {
       // An exception skips the end of monitorGesture and leaves its gesture open.
       if inGesture { ledger.end(issue: true) }
       inGesture = false
-      inTouchActivation = false
 
       // XCTest aborts a call when the owner-prompt monitor claims a system prompt; report the prompt,
       // not the read or bind failure the abort looks like.
@@ -388,17 +387,12 @@ extension QarenIosRunnerTests {
     }
     var activeApp = readOnlyApp ?? currentApp ?? app
     if readOnlyApp == nil, !isRunnerLifecycleCommand(command.command) {
-      inTouchActivation = isInteractionCommand(command.command)
-      defer { inTouchActivation = false }
-      // Replaced by the prompt's own reply once the command has left.
-      let promptLeft = Response(ok: false, error: ErrorPayload(message: "a system prompt opened while the app was activated"))
       let normalizedBundleId = command.appBundleId?
         .trimmingCharacters(in: .whitespacesAndNewlines)
       let requestedBundleId = (normalizedBundleId?.isEmpty == true) ? nil : normalizedBundleId
       if let bundleId = requestedBundleId {
         if currentBundleId != bundleId || currentApp == nil {
           _ = activateTarget(bundleId: bundleId, reason: "bundle_changed")
-          if claimedPrompt != nil { return promptLeft }
         }
       } else {
         // Do not reuse stale bundle targets when the caller does not explicitly request one.
@@ -409,10 +403,8 @@ extension QarenIosRunnerTests {
       activeApp = currentApp ?? app
       if let bundleId = requestedBundleId, targetNeedsActivation(activeApp) {
         activeApp = activateTarget(bundleId: bundleId, reason: "stale_target")
-        if claimedPrompt != nil { return promptLeft }
       } else if requestedBundleId == nil, targetNeedsActivation(activeApp) {
         nativeAction(.activate) { app.activate() }
-        if claimedPrompt != nil { return promptLeft }
         activeApp = app
       }
 
@@ -420,7 +412,6 @@ extension QarenIosRunnerTests {
       if !(activeApp.exists || activeApp.waitForExistence(timeout: appExistenceTimeout)) {
         if let bundleId = requestedBundleId {
           activeApp = activateTarget(bundleId: bundleId, reason: "missing_after_wait")
-          if claimedPrompt != nil { return promptLeft }
           guard activeApp.exists || activeApp.waitForExistence(timeout: appExistenceTimeout) else {
             return Response(ok: false, error: ErrorPayload(message: "app '\(bundleId)' is not available"))
           }
@@ -432,10 +423,8 @@ extension QarenIosRunnerTests {
       if isInteractionCommand(command.command) {
         if let bundleId = requestedBundleId, activeApp.state != .runningForeground {
           activeApp = activateTarget(bundleId: bundleId, reason: "interaction_foreground_guard")
-          if claimedPrompt != nil { return promptLeft }
         } else if requestedBundleId == nil, activeApp.state != .runningForeground {
           nativeAction(.activate) { app.activate() }
-          if claimedPrompt != nil { return promptLeft }
           activeApp = app
         }
         if !(activeApp.exists || activeApp.waitForExistence(timeout: 2)) {
