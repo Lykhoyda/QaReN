@@ -251,17 +251,20 @@ for (const [name, reply, reason] of [
 
 test('a named button is not tapped once another runner owns the device', async () => {
   _setDialogRunnerForTest(null);
-  _setTapSystemAlertForTest(async () => assert.fail('no runner of this platform, no tap'));
-  const context = new QaDispatchContext(10, () => 1);
-  await createDeviceTapSystemDialogButtonHandler()({
-    platform: 'ios',
-    qaContext: context,
-    button: 'Allow Once',
-  }).then(
-    (result) => assert.equal(JSON.parse(result.content[0].text).ok, false),
-    () => {},
+  let taps = 0;
+  _setTapSystemAlertForTest(async () => {
+    taps++;
+    return okResult({ tappedLabel: 'Allow Once', tappedRect: RECT, alertClosed: true });
+  });
+  await assert.rejects(
+    createDeviceTapSystemDialogButtonHandler()({
+      platform: 'ios',
+      qaContext: new QaDispatchContext(10, () => 1),
+      button: 'Allow Once',
+    }),
+    /ACTION_CONTEXT_CHANGED/,
   );
-  assert.equal(context.authorizations, 0);
+  assert.equal(taps, 0);
 });
 
 test('a button matching a known label only by identifier is never tapped, so recorded labels stay constants', async () => {

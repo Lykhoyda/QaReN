@@ -8017,7 +8017,8 @@ opt-in (below); a different kind of interruption or
 decline label may be eligible, subject to the same guards on each recovery. A step never
 gets more than two interruption recoveries. The order is owned by [`recover.ts`](../qaren-core/src/qa/recover.ts): a
 recognized system prompt met during an ordinary app step is declined, never accepted
-(only an explicit `Allow the permission prompt` or `Accept the dialog` step accepts, and a
+(only an explicit `Allow the permission prompt` or `Accept the dialog` step accepts, or
+on iOS a [Tap that quotes the prompt's accepting button](#ios-prompt-tap), and a
 dialog is left to the plan when its next step is a dialog step). Recovery declines a given
 system prompt, identified by its alert title and button labels, at most once per run;
 changing only its message does not make it a different prompt. When the app asks again,
