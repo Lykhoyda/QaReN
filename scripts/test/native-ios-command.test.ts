@@ -52,6 +52,7 @@ test('native iOS tests disable parallel testing and preserve the explicit destin
       'CODE_SIGN_IDENTITY=',
       'CODE_SIGNING_REQUIRED=NO',
       'ONLY_ACTIVE_ARCH=YES',
+      'INFOPLIST_KEY_NSLocationWhenInUseUsageDescription=QaReN runner test',
       'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG RN_FAST_RUNNER_TEST_FAULTS',
       '-skip-testing:QarenIosRunnerUITests/QarenIosRunnerTests',
       '-skip-testing:QarenIosRunnerUITests/SnapshotForegroundRegressionTest',

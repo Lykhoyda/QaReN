@@ -32,6 +32,14 @@ struct ContentView: View {
                 .padding(.bottom, 24)
         }
         .padding()
+#if os(iOS)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if let point = PromptFixture.point {
+                PromptFixtureControls(point: point)
+            }
+        }
+#endif
     }
 }
 
