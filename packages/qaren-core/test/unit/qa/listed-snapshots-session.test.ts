@@ -301,8 +301,17 @@ test('a single snapshot counts only a view with a part on the screen, and an unr
   };
   assert.deepEqual(summary(root, list, name(780)), { texts: 1, seen: line });
   assert.deepEqual(summary(root, list, name(900)), { texts: 1 });
+  // A frame does not say whether it cuts its content off.
   assert.deepEqual(summary(root, { ...list, rect: { ...rect, height: 300 } }, name(400)), {
     texts: 1,
+    seen: line,
+  });
+  // A frame outside the screen proves nothing when a view inside it is on the screen.
+  const holder = { ...name(-90), index: 4, parentIndex: 0, depth: 1, type: 'Other' };
+  assert.deepEqual(summary(root, holder), { texts: 1 });
+  assert.deepEqual(summary(root, holder, { ...name(100), label: 'Policy' }), {
+    texts: 1,
+    seen: line,
   });
   assert.deepEqual(summary(null, 7, {}), { texts: 1 });
   assert.deepEqual(summary({ ...root, type: 5 }, { ...name(10), identifier: 5 }), {
