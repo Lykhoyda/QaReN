@@ -210,7 +210,13 @@ import {
   resultForWalk,
   startupRow,
 } from './wire.js';
-import { MOCK_BUILD_MESSAGES, MockRefused, MockSession, mockSession } from './mock-scenario.js';
+import {
+  MOCK_BUILD_MESSAGES,
+  MockRefused,
+  MockSession,
+  mockSession,
+  mockedProcessGuard,
+} from './mock-scenario.js';
 import { createTextReader } from './text-reader.js';
 import {
   RequestFaultSession,
@@ -1532,6 +1538,7 @@ export async function openSession(
     if (processes === 'unproven')
       log("the app's process could not be read at admission; the walk stays unproven");
   }
+  const processGuard = processes && androidProcessGuard(admittedSnapshots, processReads, now);
   cancellationSignal();
 
   // The app's process is read before every send; its runtime is checked again as the send leaves.
@@ -1897,8 +1904,8 @@ export async function openSession(
       readyMs: request.attachBudgetMs,
       ...(installed ? {} : { metroPort: target.metroPort }),
     },
-    ...(processes
-      ? { processGuard: androidProcessGuard(admittedSnapshots, processReads, now) }
+    ...(processGuard
+      ? { processGuard: mock ? mockedProcessGuard(processGuard, mock) : processGuard }
       : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
       ? {

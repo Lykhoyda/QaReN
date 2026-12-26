@@ -226,18 +226,21 @@ test('S1 the exact line is its own step and every near form is refused with it',
     assert.equal(parsePlan(`1. Tap "Restart"\n2. ${text}`).blocks?.[0].items[1].kind, 'wait', text);
 });
 
+// JSON drops an undefined key, so an override can remove one the phase does not take.
 const preflight = (plan: string, over: Record<string, unknown> = {}) =>
   parseInputPreflight(
-    {
-      v: 1,
-      phase: 'plan-preflight',
-      inputProtocol: 1,
-      plan,
-      appId: APP,
-      platform: 'android',
-      inputs: {},
-      ...over,
-    },
+    JSON.parse(
+      JSON.stringify({
+        v: 1,
+        phase: 'plan-preflight',
+        inputProtocol: 1,
+        plan,
+        appId: APP,
+        platform: 'android',
+        inputs: {},
+        ...over,
+      }),
+    ),
     scriptedJudge(() => assert.fail('a literal plan must never ask Jev')),
   );
 
@@ -273,6 +276,29 @@ test('the line is refused before device work in a check that continues on the ke
   assert.match(refused.nextAction, /without --continue-from/);
   assert.equal((await preflight('1. Tap "Restart"', { continued: true })).ok, true);
   await assert.rejects(preflight(PLAN, { continued: 'yes' }), /runtime input preflight refused/);
+});
+
+// A mock scenario lives in one app process, so a restart the plan asks for could only end the check as lost.
+test('the line is refused before any input or model in a check in a named mock scenario', async () => {
+  // The first step needs an input nobody supplied.
+  const plan = `1. Fill "email" with input EMAIL\n2. Tap "Restart"\n3. ${LINE}\n`;
+  const mockScenario = { v: 1, name: 'empty-list' };
+  for (const phase of [
+    { phase: 'input-inventory', inputProtocol: undefined, inputs: undefined },
+    { phase: 'plan-preflight' },
+  ])
+    for (const [platform, reason, nextAction] of [
+      ['android', /cannot run with --mock-scenario/, /without --mock-scenario/],
+      ['ios', /works only on Android/, /remove the line/],
+    ] as const) {
+      const reply = await preflight(plan, { ...phase, platform, mockScenario });
+      assert.equal(reply.code, 'PLAN_UNPARSEABLE', JSON.stringify(reply));
+      const [refused, ...more] = reply.refused as Record<string, string>[];
+      assert.deepEqual([refused.line, more], [3, []]);
+      assert.match(refused.reason, reason);
+      assert.match(refused.nextAction, nextAction);
+    }
+  assert.equal((await preflight('1. Tap "Restart"', { mockScenario })).ok, true);
 });
 
 test('S24 an installed Android release app accepts the line and still refuses Hide the keyboard', async () => {

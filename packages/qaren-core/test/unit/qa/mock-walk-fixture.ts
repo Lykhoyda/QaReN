@@ -15,10 +15,19 @@ import {
 } from '../../../dist/agent-device-wrapper.js';
 import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
-import { captureScreen, type NativeObservation } from '../../../dist/qa/capture.js';
+import {
+  androidProcessGuard,
+  captureScreen,
+  postAdmissionSnapshots,
+  type NativeObservation,
+} from '../../../dist/qa/capture.js';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import { currentInputs, withInputs } from '../../../dist/qa/inputs.js';
-import { mockSession, type MockRuntime } from '../../../dist/qa/mock-scenario.js';
+import {
+  mockedProcessGuard,
+  mockSession,
+  type MockRuntime,
+} from '../../../dist/qa/mock-scenario.js';
 import { ReactCaptureIncomplete } from '../../../dist/qa/private-input.js';
 import type { NativeNode } from '../../../dist/qa/screen.js';
 import { mainRequest, openSession, stop } from '../../../dist/qa/walk.js';
@@ -92,6 +101,7 @@ type Change =
   | 'cancelled'
   | 'private'
   | 'thrown'
+  | 'process unread'
   | 'runner stopped';
 
 export interface Forge {
@@ -111,6 +121,8 @@ if (script.starts) process.env.PATH = join(process.env.QAREN_NATIVE_RUNNER_ROOT!
 const event = (name: string): void => void process.stderr.write(`EVENT ${name}\n`);
 const app = {
   pid: 41,
+  // walkApp on Android: the read of the app's processes beside each screen read fails.
+  unread: false,
   current: true,
   reload: async (): Promise<void> => void (app.current = false),
   disconnect: async (): Promise<void> => {},
@@ -124,7 +136,8 @@ async function reached(at: keyof typeof count): Promise<void> {
   for (const to of changes.flatMap((c) => (c.at === at && c.n === count[at] ? c.to : []))) {
     event(`app ${to}`);
     if (to === 'reloaded') await app.reload();
-    if (to === 'restarted') app.pid = 42;
+    if (to === 'process unread') app.unread = true;
+    if (to === 'restarted') Object.assign(app, { pid: 42, unread: false });
     if (to === 'disconnected') await app.disconnect();
     if (to === 'runner stopped') await app.stopRunner();
     if (to === 'cancelled') {
@@ -430,6 +443,29 @@ async function walkApp(
   diagnostic({ kind: 'mock-phase', phase: 'marker-confirmed' });
   const { deps } = walker([], agreeable());
   const { platform, appId } = request;
+  // The guard the real Android session puts beside each screen read, here on the scripted process.
+  const snapshots = postAdmissionSnapshots(
+    async () => okResult({ nodes: [] }, { meta: { foregroundSurface: 'app' } }),
+    appId,
+  );
+  snapshots.admit();
+  if (platform === 'android') {
+    snapshots.trackAndroid([app.pid]);
+    const reads = {
+      ids: async () => {
+        if (app.unread) throw new Error('adb: device offline');
+        return [app.pid];
+      },
+      parents: async () => new Map([[app.pid, 7]]),
+    };
+    Object.assign(deps, {
+      processGuard: mockedProcessGuard(androidProcessGuard(snapshots, reads, deps.now), mock),
+      publicationInterrupted: snapshots.interrupted,
+      continuityEvents: snapshots.events,
+      continuityEventsDropped: snapshots.dropped,
+      continuityLine: snapshots.line,
+    });
+  }
   const send =
     (action: string) =>
     async (...args: unknown[]) => {
@@ -450,6 +486,7 @@ async function walkApp(
     captureScreen: async (input?: { hideGuardRead?: true; platformPresence?: boolean }) => {
       const { hideGuardRead, platformPresence } = input ?? {};
       await reached('read');
+      if (platform === 'android') await snapshots.snapshot({});
       const connection = script.connection?.[count.read];
       return captureScreen({
         appId,

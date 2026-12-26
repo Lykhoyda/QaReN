@@ -6,6 +6,7 @@ import {
 import { currentMockWorld, type MockWorld } from '../domain/mock-world.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
 import { HandlerError } from './adapt.js';
+import type { AndroidProcessGuard } from './capture.js';
 import { isRecord } from './questions.js';
 
 export const MOCK_PROTOCOL_VERSION = 1 as const;
@@ -240,6 +241,26 @@ export class MockSession implements MockWorld {
     await sleep(REREAD_AFTER_MS);
     return read();
   }
+}
+
+// The session owns a mocked walk's identity, so a change the Android guard finds ends the walk as that
+// session's loss, at the step that met it. The guard's own finding stays in the ledger.
+export function mockedProcessGuard(
+  guard: AndroidProcessGuard,
+  mock: Pick<MockSession, 'prove'>,
+): AndroidProcessGuard {
+  return {
+    ...guard,
+    async check(deadline) {
+      const answer = await guard.check(deadline);
+      if (answer === 'changed') await mock.prove();
+      return answer;
+    },
+    async settle() {
+      const standing = await guard.settle();
+      return standing.state === 'changed' ? { ...standing, reported: true } : standing;
+    },
+  };
 }
 
 // The session of the mocked walk this code runs in, if it runs in one.

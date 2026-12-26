@@ -97,11 +97,13 @@ export function ownedLogin(
 
 type ScannedPlan = ReturnType<typeof collectInputInventory>;
 
-// A mocked plan with a request fault stops here, before any file, input or model is read.
-function scanInputs(plan: string, mocked: boolean): ScannedPlan {
+// A mocked plan with a request fault or a restart line stops here, before any file, input or model is read.
+function scanInputs(plan: string, mocked: boolean, platform?: 'ios' | 'android'): ScannedPlan {
   const scanned = collectInputInventory(plan);
   if (scanned.refused.length) throw new UnparseablePlan(scanned.refused);
   if (mocked && scanned.hasRequestFaults) throw new MockRefused(MOCK_REQUEST_FAULT_CONFLICT);
+  const restarts = mocked ? planRestartLines(plan, platform === 'ios' ? 'ios' : 'mocked') : [];
+  if (restarts.length) throw new UnparseablePlan(restarts);
   return scanned;
 }
 
@@ -231,7 +233,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
   const mocked = mockRequested(value);
   const mockProtocol = mocked ? { mockProtocol: MOCK_PROTOCOL_VERSION } : {};
   if (value.phase === 'input-inventory') {
-    const scanned = scanInputs(value.plan, mocked);
+    const scanned = scanInputs(value.plan, mocked, platform);
     let loginSnapshot: LoginSnapshot | undefined;
     if (value.login !== undefined) {
       if (
@@ -266,7 +268,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     };
   }
   if (value.phase !== 'plan-preflight' || value.inputProtocol !== 1) throw invalid();
-  const scanned = scanInputs(value.plan, mocked);
+  const scanned = scanInputs(value.plan, mocked, platform);
   if (
     value.screenContent !== undefined &&
     (value.quotedOnly !== true || !isScreenContent(value.screenContent))
@@ -332,7 +334,10 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         jev: result.jev,
       };
     if (result.ok && (platform === 'ios' || value.continued === true)) {
-      const restart = planRestartLines(value.plan as string, value.continued === true);
+      const restart = planRestartLines(
+        value.plan as string,
+        platform === 'ios' ? 'ios' : 'continued',
+      );
       if (restart.length > 0)
         return {
           ok: false,

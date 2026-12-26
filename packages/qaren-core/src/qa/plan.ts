@@ -126,6 +126,8 @@ const RESTART_PLACE =
 const RESTART_ANDROID = 'Wait for the app to restart works only on Android';
 const RESTART_CONTINUED =
   'Wait for the app to restart cannot run with --continue-from, which keeps the running app process';
+const RESTART_MOCKED =
+  'Wait for the app to restart cannot run with --mock-scenario, which keeps the app process that confirmed the scenario';
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
 const APP_LINE_FORM =
   'the requires app line must be plain text with a quoted version, a quoted build or both';
@@ -179,6 +181,8 @@ export const PLAN_REPAIRS: Readonly<Record<string, string>> = {
     'remove the line, or run the plan on Android; an app that restarts during an iOS check fails it',
   [RESTART_CONTINUED]:
     'run the plan as a check of its own, without --continue-from, or remove the line and the step that restarts the app',
+  [RESTART_MOCKED]:
+    'run the plan without --mock-scenario, or remove the line and the step that restarts the app',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
     'rename one block so its action ID is distinct',
@@ -995,7 +999,16 @@ export function planInstalledHideLines(markdown: string): RefusedLine[] {
     .map(({ line, raw }) => ({ line, text: raw, reason: INSTALLED_HIDE }));
 }
 
-export function planRestartLines(markdown: string, continued = false): RefusedLine[] {
+const RESTART_REFUSED = {
+  ios: RESTART_ANDROID,
+  continued: RESTART_CONTINUED,
+  mocked: RESTART_MOCKED,
+};
+
+export function planRestartLines(
+  markdown: string,
+  why: keyof typeof RESTART_REFUSED,
+): RefusedLine[] {
   const items: Item[] = [];
   scanPlan(markdown, new Map(), [], undefined, items);
   return items
@@ -1003,7 +1016,7 @@ export function planRestartLines(markdown: string, continued = false): RefusedLi
     .map(({ line, raw }) => ({
       line,
       text: raw,
-      reason: continued ? RESTART_CONTINUED : RESTART_ANDROID,
+      reason: RESTART_REFUSED[why],
     }));
 }
 

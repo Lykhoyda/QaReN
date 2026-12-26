@@ -1413,7 +1413,9 @@ same block or as the first line of the next one. Any other wording or place, and
 plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work. So does a
 check that [continues on the kept app](#continue-a-check-on-the-kept-app), also with
 `--relaunch-if-unproven`, because it must stay on one app process: run such a plan as a
-check of its own.
+check of its own. A check [in a named mock scenario](#launch-in-a-named-mock-scenario)
+refuses the line the same way, because the scenario lives only in the app process that
+confirmed it: run such a plan without `--mock-scenario`.
 
 **What it proves.** The old process ended, exactly one new process runs the app, and the
 app shows a screen of its own again. On a development build React must also be connected to
@@ -2313,6 +2315,7 @@ one, at most twice in a run and only to the same process and JavaScript.
 | --- | --- | --- |
 | `MOCK_SCENARIO_UNSUPPORTED` | A physical device, `--installed-app`, `--continue-from`, or an Android run with no booted emulator to borrow | Use a development build on an iOS simulator or a booted Android emulator |
 | `MOCK_REQUEST_FAULT_CONFLICT` | The plan has a `Fail`, `Delay` or `Answer` [request line](#fail-or-delay-an-app-request); refused before a device is chosen | Remove those lines, or run the plan without a scenario |
+| `PLAN_UNPARSEABLE` | The plan has a [restart line](#restart-the-app-on-android); refused before a device is chosen | Run the plan without a scenario, or remove the line and the step that restarts the app |
 | `MOCK_PROTOCOL_UNAVAILABLE` | The CLI and its screen runtime do not match, or the system gave no random value | Follow `next_action`: reinstall QaReN, or restore the random source |
 | `MOCK_SCENARIO_PROCESS_UNPROVEN` | The app process could not be proven before the walk | Find out why the app exited or restarted while starting |
 | `MOCK_SCENARIO_UNCONFIRMED` | The marker was absent, wrong or unreadable | Check that the app has the scenario and publishes the marker on every JavaScript start |
@@ -7857,6 +7860,8 @@ Android can also end an app itself, for example after a permission is revoked or
 while another app is in front; the check fails then too. If the processes cannot be
 read when the walk is admitted, the whole walk stays unproven in the same way. A
 [`--continue-from`](#continue-a-check-on-the-kept-app) walk keeps its own, stricter process check.
+In a [named mock scenario](#launch-in-a-named-mock-scenario) such a change refuses `MOCK_SCENARIO_LOST` instead, at the
+step that met it, and the video is withheld.
 
 If nothing runs under the app's package name because the app sets
 `android:process`, the video is never published. If only a service runs under that
