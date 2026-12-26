@@ -317,8 +317,8 @@ test(
   },
 );
 
-// The interrupted connection once kept the next one from starting: "Already connecting to Metro...". No connection
-// opens before the restart here, so the app always ends while one is opening.
+// An interrupted connection must leave the next one free to start. No connection opens before the restart here, so the
+// app ends while one is opening. Only an end in the 0.5 s after the walk has given one up, at 1.5 s, interrupts none.
 test(
   'an app that ends while the debugger connection opens is started again and connected',
   { timeout: 40_000 },
