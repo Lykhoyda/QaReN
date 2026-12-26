@@ -42,7 +42,7 @@ interface App {
   keyboardBar?: true;
   alertOpen?: true;
   // A second Send, without a testID, stands in a scroll view that takes the first touch.
-  twin?: true;
+  twin?: 'listed-first' | 'listed-last';
 }
 
 interface State {
@@ -153,6 +153,12 @@ async function read(app: App, state: State, now: number, presence: boolean): Pro
     { id: 'send', text: app.splitText ? 'Send now' : 'Send' },
     ...(app.keyboardBar && state.keyboard ? [{ id: 'done', text: 'Done' }] : []),
   ];
+  const twin = {
+    role: 'button',
+    text: 'Send',
+    capabilities: { press: true, fill: false },
+    firstTouch: 'scroll-view',
+  };
   const host = { role: null, roleSource: 'none' as const };
   const hostEvidence = {
     complete: true,
@@ -174,6 +180,7 @@ async function read(app: App, state: State, now: number, presence: boolean): Pro
       if (app.noReact) throw Error('no React connection');
       return {
         interactive: [
+          ...(app.twin === 'listed-first' ? [twin] : []),
           ...buttons.map((b) => ({
             role: 'button',
             testID: b.id,
@@ -181,16 +188,7 @@ async function read(app: App, state: State, now: number, presence: boolean): Pro
             capabilities: { press: true, fill: false },
             ...touch,
           })),
-          ...(app.twin
-            ? [
-                {
-                  role: 'button',
-                  text: 'Send',
-                  capabilities: { press: true, fill: false },
-                  firstTouch: 'scroll-view',
-                },
-              ]
-            : []),
+          ...(app.twin === 'listed-last' ? [twin] : []),
           {
             role: 'textinput',
             testID: 'field',
@@ -368,7 +366,13 @@ for (const [name, app, plan, sent] of [
   ['G1 a button that keeps taps', { rule: 'keeps-taps' }, SEND, PRESSED_OPEN],
   [
     'G11 a button with its own testID, whose label a button in a scroll view shares,',
-    { rule: 'keeps-taps', twin: true },
+    { rule: 'keeps-taps', twin: 'listed-last' },
+    SEND,
+    PRESSED_OPEN,
+  ],
+  [
+    'G12 the same button, when React lists the other one first,',
+    { rule: 'keeps-taps', twin: 'listed-first' },
     SEND,
     PRESSED_OPEN,
   ],
