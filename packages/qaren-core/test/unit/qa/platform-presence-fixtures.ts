@@ -121,11 +121,15 @@ export interface PromptReply {
   nodes: { type: string; label: string; identifier: string; packageName: string }[];
 }
 
-// The Android runner's own reply for the Test App's notification permission prompt.
-export const permissionPromptReply = (): PromptReply =>
+// The Android runner's own reply for the Test App's notification permission prompt, on two images whose
+// permission controllers carry different package names.
+export const permissionPromptImages = ['android-15', 'android-15-google-apis'] as const;
+export const permissionPromptReply = (
+  image: (typeof permissionPromptImages)[number] = 'android-15',
+): PromptReply =>
   JSON.parse(
     readFileSync(
-      new URL('../../fixtures/android-permission-prompt/android-15.json', import.meta.url),
+      new URL(`../../fixtures/android-permission-prompt/${image}.json`, import.meta.url),
       'utf8',
     ),
   );
