@@ -1070,13 +1070,15 @@ const storedMatch = (screen: Screen, item: Item & { kind: 'press' | 'fill' }): b
   );
 
 // The fixed words of a saved first Tap's wait for its stored target (AI-867); no screen value enters them.
-const storedLaunchMiss = (target: Target): string =>
-  `the saved step's stored ${target.exact === 'id' ? 'test id' : 'label'} was not found within its ${WAIT_BUDGET_MS / 1000} s allowance after launch`;
+const afterStart = (link: number | undefined): string =>
+  link === undefined ? 'after launch' : `after the link at line ${link}`;
+const storedLaunchMiss = (target: Target, link: number | undefined): string =>
+  `the saved step's stored ${target.exact === 'id' ? 'test id' : 'label'} was not found within its ${WAIT_BUDGET_MS / 1000} s allowance ${afterStart(link)}`;
 const LOGIN_NEVER_BEGAN =
   'the login screen was on the screen, and the saved login never began for this step';
 const LOGIN_BLOCK_MISSING = `${LOGIN_BLOCK_FAILED}${LOGIN_NEVER_BEGAN}: its block is missing, unreadable or saved for another app or platform`;
-const STORED_LAUNCH_OTHER_SURFACE =
-  'another surface was in front of the app while the saved step waited for its stored target after launch';
+const storedLaunchOtherSurface = (link: number | undefined): string =>
+  `another surface was in front of the app while the saved step waited for its stored target ${afterStart(link)}`;
 const STORED_PRESEND_OTHER_SURFACE =
   "another surface was in front of the app on the saved step's last read before its Tap";
 export const STORED_TARGET_ELSEWHERE =
@@ -11429,7 +11431,7 @@ async function walkBlockScoped(
             lastAdmitted: storedRefusal.before,
             pressAuthorized: false,
           };
-          const { startedAt } = launchWait;
+          const { startedAt, sinceLink } = launchWait;
           launchWait = undefined;
           try {
             const observation = await launchTarget(item, deadline, 'stored');
@@ -11449,11 +11451,12 @@ async function walkBlockScoped(
               consumed = undefined;
               launchWait = {
                 startedAt,
+                sinceLink,
                 stored: {
                   item,
                   begun: new ResolutionError({
                     refuse: 'TARGET_NOT_FOUND',
-                    reason: storedLaunchMiss(item.target),
+                    reason: storedLaunchMiss(item.target, sinceLink),
                     missing: true,
                   }),
                   lastRead: waitEnd,
@@ -11464,10 +11467,14 @@ async function walkBlockScoped(
                 observation === 'left-app'
                   ? {
                       refuse: 'TARGET_NOT_FOUND',
-                      reason: STORED_LAUNCH_OTHER_SURFACE,
+                      reason: storedLaunchOtherSurface(sinceLink),
                       missing: true,
                     }
-                  : { refuse: LAUNCH_MISS, reason: storedLaunchMiss(item.target), missing: true },
+                  : {
+                      refuse: LAUNCH_MISS,
+                      reason: storedLaunchMiss(item.target, sinceLink),
+                      missing: true,
+                    },
               );
           } catch (pollError) {
             if (isAbort(pollError)) throw pollError;
@@ -11561,7 +11568,7 @@ async function walkBlockScoped(
               error = new ResolutionError({
                 refuse: LAUNCH_MISS,
                 reason: allowance.stored
-                  ? storedLaunchMiss(allowance.stored.item.target)
+                  ? storedLaunchMiss(allowance.stored.item.target, allowance.sinceLink)
                   : `the first step after launch found its target absent for ${WAIT_BUDGET_MS / 1000} s${preparationResets ? `, the screen changed ${preparationResets} times during the presence read` : ''}`,
                 missing: true,
               });
@@ -11820,11 +11827,13 @@ async function walkBlockScoped(
           error.code === 'REPLAY_SELECTOR';
         // The re-walk of this line still follows that launch, Tap or link: it spends the allowance this pass left unused.
         if (miss && launchWait) {
-          const { afterTap, afterLink, startedAt } = launchWait;
+          const { afterTap, afterLink, sinceLink, startedAt } = launchWait;
           if (afterTap !== undefined)
             sequence.tapWait = { line: afterTap, startedAt, ...(afterLink ? { link: true } : {}) };
           else if (item.kind === 'press' || item.kind === 'fill')
-            sequence.launchWait = launchWait.stored ? launchWait : { startedAt, stored: { item } };
+            sequence.launchWait = launchWait.stored
+              ? launchWait
+              : { startedAt, sinceLink, stored: { item } };
         }
         // The same code from a capture, such as the read after a press, is not the Tap's own decision and
         // keeps ending as a failed step.

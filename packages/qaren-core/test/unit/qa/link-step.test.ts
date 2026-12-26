@@ -399,8 +399,7 @@ test('Android reports a start that began nothing with exit code 0', async () => 
   );
 });
 
-// Intent: the owner's decision that a link's values the app shows on screen stay out of reports, run files and
-// model questions, with its limits: short values and plain path words stay readable.
+// Intent: a link's values the app shows on screen stay out of reports, run files and model questions, with limits: short values and plain path words stay readable.
 test('the values of a link are what follows an = sign and the path parts that are more than a word', () => {
   for (const [url, values] of [
     ['myapp://orders/4821?token=demo-secret&page=2', ['4821', 'demo-secret']],
@@ -411,10 +410,22 @@ test('the values of a link are what follows an = sign and the path parts that ar
       ['myapp%3A%2F%2Fa%3Ftoken%3Dabc', 'myapp://a?token=abc', 'abc'],
     ],
     ['myapp://a?x=%E0%A4', ['%E0%A4']],
+    ['myapp://a?d=one=two', ['one=two', 'two']],
     ['myapp://orders/7', []],
     ['myapp://', []],
   ] as const)
     assert.deepEqual(linkValues(url), values, url);
+});
+
+// Intent: a link of 100 characters must not hold a plan up for seconds, however many = signs one value has.
+test('each further = sign in a value adds one text to read, not four', (t) => {
+  const decode = t.mock.method(globalThis, 'decodeURIComponent');
+  const pairs = Array.from({ length: 8 }, (_, at) => `k${at}=val${at}`);
+  const values = linkValues(`myapp://a?d=${pairs.join(',')}`);
+  assert.equal(values.length, 9);
+  assert.equal(values.at(-1), 'val7');
+  // Two decodes for each of the path `a` and the nine values.
+  assert.equal(decode.mock.callCount(), 20);
 });
 
 const shows = 'Order 7 on deeplink | Params: {"id":"7","token":"abc123"}';

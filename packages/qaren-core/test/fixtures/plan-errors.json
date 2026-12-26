@@ -319,8 +319,8 @@
     "name": "Open link with a character that does not show",
     "plan": "1. Open link \"myapp://a?x=1\u200b&token=hidden\"",
     "line": 1,
-    "reason": "Open link takes a link without white space, control characters or quotation marks",
-    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "reason": "Open link takes a link without characters that do not show",
+    "nextAction": "type the link again by hand; a copied link can bring a character that does not show",
     "notInDiagnostic": "hidden"
   },
   {
@@ -328,7 +328,7 @@
     "plan": "1. Open link \"<myapp://a?token=hidden>\"",
     "line": 1,
     "reason": "Open link takes nothing but the link itself between the quotes",
-    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
     "notInDiagnostic": "hidden"
   },
   {
@@ -336,7 +336,7 @@
     "plan": "1. Open link \"\u200bmyapp://a?token=hidden\"",
     "line": 1,
     "reason": "Open link takes nothing but the link itself between the quotes",
-    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
     "notInDiagnostic": "hidden"
   },
   {
@@ -344,7 +344,7 @@
     "plan": "1. Open link \"my\u200bapp://a?token=hidden\"",
     "line": 1,
     "reason": "Open link takes nothing but the link itself between the quotes",
-    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
     "notInDiagnostic": "hidden"
   },
   {
@@ -376,7 +376,111 @@
     "plan": "1. Open link \"myapp:\u200b//a?token=hidden\"",
     "line": 1,
     "reason": "Open link takes nothing but the link itself between the quotes",
-    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after a scheme with dots",
+    "plan": "1. Open link \"com.example.app:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after a scheme with a digit",
+    "plan": "1. Open link \"app2:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after a scheme with a plus sign",
+    "plan": "1. Open link \"exp+my-app:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in single quotes",
+    "plan": "1. Open link 'myapp:/a?token=hidden'",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in curly single quotes",
+    "plan": "1. Open link ‘myapp:/a?token=hidden’",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in angle quotes",
+    "plan": "1. Open link «myapp:/a?token=hidden»",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in angle brackets",
+    "plan": "1. Open link <myapp:/a?token=hidden>",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in quoted angle brackets",
+    "plan": "1. Open link \"<myapp:/a?token=hidden>\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash and a colon before the quotes",
+    "plan": "1. Open link: \"myapp:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash and a word before the quotes",
+    "plan": "1. Open link to \"myapp:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Close the app and open link with one slash after a scheme with dots",
+    "plan": "1. Close the app and open link \"com.example.app:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link on text that holds a web address",
+    "plan": "1. Open link \"Visit https://example.com/hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link on text that starts with a web address",
+    "plan": "1. Open link \"https://example.com/hidden opens\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
     "notInDiagnostic": "hidden"
   },
   {

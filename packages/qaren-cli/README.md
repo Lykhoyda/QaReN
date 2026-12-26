@@ -1316,7 +1316,8 @@ as `<`, and `Close the app and open link "…"`, which this version does not run
 heading or other line that repeats the whole link refuses too, because QaReN prints those.
 A link needs `://`: `Open link "myapp:/orders"` and `Open link "myapp:orders?id=42"` refuse
 too, while a label such as `Open link "Note: open"` or `Open link "myapp:orders"`, with a
-space, or with no slash or question mark, after the colon, stays a Tap. A physical iPhone
+space, or with no slash or question mark, after the colon, stays a Tap. To tap a control whose
+text holds a link, such as `Visit https://example.com`, quote its testID. A physical iPhone
 and [navigation-only mode](#navigation-only-mode) refuse the line.
 
 The other refusals (exit 4) are:
@@ -1344,6 +1345,8 @@ hyphens, such as `4821`, raw and percent-decoded. It has these limits:
   withheld once a hidden value is on screen.
 - A check that [continues](#continue-a-check-on-the-kept-app) from such a run withholds screen
   text and pictures as `continued-private`, as after a typed literal.
+- A later block that holds one of the values in its title, a line, a check or a stored testID is
+  not saved (`contains a protected plan-typed value`), so it is walked each time.
 
 The plan file and the app's own Metro output can still hold the whole link. A plan with an
 Open link line is not saved, and neither is a block that contains one.
