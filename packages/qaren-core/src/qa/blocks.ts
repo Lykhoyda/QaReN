@@ -39,8 +39,8 @@ export type BlockPlatform = 'ios' | 'android';
 
 export interface StoredStep {
   raw: string;
-  // A request fault step and a restart line are never stored (serializeBlock refuses them).
-  kind: Exclude<Item['kind'], 'request-fault' | 'app-restart'>;
+  // A request fault step, a restart line and an Open link step are never stored (serializeBlock refuses them).
+  kind: Exclude<Item['kind'], 'request-fault' | 'app-restart' | 'link'>;
   selector?: Selector;
   double?: true;
   text?: string;
@@ -144,6 +144,8 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       throw new Error('a request fault step is refused before serialization');
     case 'app-restart':
       throw new Error('a restart line is refused before serialization');
+    case 'link':
+      throw new Error('an Open link step is refused before serialization');
     case 'field':
       return ['# qaren: field'];
     case 'check':
@@ -210,6 +212,9 @@ export function recipeMarkdown(
     )
   )
     return { unsavable: 'contains an Answer step' };
+  // A link can carry a token, and a recipe holds the author's lines whole.
+  if (blocks.some((block) => block.items.some((item) => item.kind === 'link')))
+    return { unsavable: 'contains an Open link step' };
   let slug: string;
   try {
     slug = slugify(title ?? blocks[0].title);
@@ -266,6 +271,8 @@ export function serializeBlock(
     // A replay sends the step in front of the line without knowing that a restart follows it.
     if (item.kind === 'app-restart')
       return { unsavable: `line ${item.line}: a restart of the app is not saved in a block` };
+    if (item.kind === 'link')
+      return { unsavable: `line ${item.line}: an Open link step is not saved in a block` };
     let selector: Selector | undefined;
     if (needsSelector(item)) {
       const passed = rows.filter(
@@ -369,7 +376,9 @@ function storedStep(
   if (
     declared &&
     !('refuse' in declared) &&
-    (declared.kind === 'request-fault' || declared.kind === 'app-restart')
+    (declared.kind === 'request-fault' ||
+      declared.kind === 'app-restart' ||
+      declared.kind === 'link')
   )
     return undefined;
   const echo =

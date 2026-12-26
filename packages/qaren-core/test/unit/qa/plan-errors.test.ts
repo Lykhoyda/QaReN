@@ -136,7 +136,7 @@ starts on: "myapp://home?x=1"
   assert.ok(parsed.refused);
   const reasons = new Map(parsed.refused.map(({ line, reason }) => [line, reason]));
   assert.match(reasons.get(1) ?? '', /this block has no steps/);
-  assert.match(reasons.get(2) ?? '', /no step that opens a link/);
+  assert.match(reasons.get(2) ?? '', /does not open the link/);
   assert.match(reasons.get(5) ?? '', /starts on must come before/);
   assert.match(reasons.get(6) ?? '', /Wait time limit must lie between/);
   assert.ok(!JSON.stringify(parsed.refused).includes('://'));

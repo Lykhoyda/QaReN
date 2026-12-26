@@ -127,6 +127,10 @@ pub enum FailureCode {
     RegistryAuthWithheld,
 }
 
+// The core's fixed words for an Open link line that sent nothing: the app drew no text in time.
+const LINK_NOT_SENT_REASON: &str = "so QaReN did not send the link";
+const LINK_NOT_SENT_NEXT: &str = "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing";
+
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
     "Double tap is available on iOS only; nothing was sent.";
@@ -1330,6 +1334,15 @@ impl Failure {
                 "Nothing was tapped. Double tap needs an app control QaReN can locate on screen by its testID or label; a keyboard key or a text-only target cannot be double-tapped. Point the line at the app's own control, then re-run.",
             "DOUBLE_TAP_UNCONFIRMED" =>
                 "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
+            // An Open link line. The not-sent case is chosen by its fixed message in core_refusal_next_action_for.
+            "LINK_SCHEME_NOT_REGISTERED" =>
+                "Nothing was sent. Check the link's scheme in the plan line; if it is right, build and install a version of the app that registers this scheme, then re-run.",
+            "LINK_SCHEME_UNREADABLE" =>
+                "Nothing was sent. Check that the simulator or device is still running with the app installed, then re-run once; if it repeats, report the code with the run id.",
+            "LINK_WARM_UNSUPPORTED" =>
+                "Nothing was sent. Use an iOS development build on Expo SDK 56 or newer with its packages installed, or test an installed release build with --installed-app.",
+            "LINK_NOT_DELIVERED" =>
+                "Close anything in front of the app, bring the app back to the plan's starting state, then re-run. If it repeats, open the link by hand on the same device to see what comes in front.",
             "KEYBOARD_HIDE_UNAVAILABLE" =>
                 "Nothing was sent. Make sure the app under test is in front with its keyboard open and nothing above it, then re-run. If it repeats, tap a control in the app that closes the keyboard.",
             // A Sign or Draw on line: strokes already sent are never sent again.
@@ -1403,6 +1416,9 @@ impl Failure {
         // The core's LOGIN_DRAW_NOT_PROVEN prefix: the drawing is in the saved login block.
         if code == "DRAW_NOT_PROVEN" && message.starts_with("in the saved login block, line ") {
             return LOGIN_DRAW_NOT_PROVEN_NEXT;
+        }
+        if code == "LINK_NOT_DELIVERED" && message.contains(LINK_NOT_SENT_REASON) {
+            return LINK_NOT_SENT_NEXT;
         }
         if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
             return REQUEST_FAULT_OPTIONS_NEXT;
@@ -2064,6 +2080,40 @@ mod runner_rung_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod link_next_action_tests {
+    use super::*;
+
+    // Intent of the Open link step: each refusal of an Open link line says what to change.
+    #[test]
+    fn each_open_link_refusal_names_its_own_next_action() {
+        let next = |code: &str| Failure::core_refusal_next_action_for(code, "any detail");
+        assert!(next("LINK_SCHEME_NOT_REGISTERED").contains("registers this scheme"));
+        assert!(next("LINK_SCHEME_UNREADABLE").contains("app installed"));
+        assert!(next("LINK_WARM_UNSUPPORTED").contains("Expo SDK 56 or newer"));
+        assert!(next("LINK_NOT_DELIVERED").contains("in front of the app"));
+    }
+
+    // The message is the core's own, from packages/qaren-core/src/qa/open-link.ts.
+    #[test]
+    fn a_link_that_was_never_sent_asks_for_a_wait_before_the_line() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/src/qa/open-link.ts"
+        ))
+        .unwrap();
+        let message = source
+            .split("LINK_NOT_SENT =")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').nth(1))
+            .unwrap();
+        assert_eq!(
+            Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message),
+            "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing"
+        );
     }
 }
 

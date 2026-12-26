@@ -280,7 +280,7 @@ These seven values are the whole list; write them exactly as shown.
 | `native-request` | the request does not go through the app's JavaScript `fetch` or `XMLHttpRequest`, such as an image load or a native SDK call |
 | `needs-fixture` | the case needs server data the test account cannot hold, and no `Answer` line can give it: no fixture file exists and the user has not asked for one, or it is Android, an installed build or a native request |
 | `needs-burst-tap` | a second tap must land before the screen settles, and no request can be delayed to hold that moment open |
-| `needs-deep-link` | the case can only start from an externally launched link |
+| `needs-deep-link` | the case can only start from an `https` link, a notification, another app or a link that starts a closed app; a link with the app's own scheme in an open app is an `Open link` step |
 | `ranked-out` | reachable, but cut by the stated budget |
 | `outside-qaren` | nothing on screen shows it or no plan step reaches it, such as an analytics payload, a screen reader, speed, or a request fault on an installed build |
 

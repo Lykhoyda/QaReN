@@ -145,6 +145,7 @@ export const DISPATCH_ACTIONS = [
   'blur',
   'keyboard-hide',
   'draw',
+  'open-link',
 ] as const;
 export const DISPATCH_RESULT_CODES = [
   'KEYBOARD_DISMISS_FAILED',

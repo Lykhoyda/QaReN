@@ -1037,3 +1037,13 @@ for (const body of ['"value"', 'input NAME (secret)', 'input NAME (test-pii)']) 
     assert.equal(storedMatches(block, stored), false);
   });
 }
+
+// Intent of the Open link step: a link can carry a token, so nothing QaReN saves holds an Open link line.
+test('a block or recipe with an Open link line is never saved, and the reason names no link', () => {
+  const source = '## QA\n### Link\n1. Open link "rndatest://deeplink?token=abc123"\n';
+  const block = blockOf(source);
+  assert.deepEqual(serializeBlock(block, passRows(block, {}), ios), {
+    unsavable: 'line 3: an Open link step is not saved in a block',
+  });
+  assert.deepEqual(recipeOf(source), { unsavable: 'contains an Open link step' });
+});

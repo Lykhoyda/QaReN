@@ -696,7 +696,8 @@ text and user-supplied block names.
 
 Even saved plans now refuse a Tap (including `Open`), Double tap or Wait on a whole
 quoted `scheme://` link, or a `starts on:` link with or without quotes; use in-app taps
-or quote the control's testID instead of its displayed link. Saved plans also refuse a line
+or quote the control's testID instead of its displayed link. To open one of the app's own
+links, use an [Open link line](#open-an-app-link). Saved plans also refuse a line
 whose words beyond the quoted target QaReN would ignore; see
 [one quoted target per line](#one-quoted-target-per-line).
 
@@ -1288,6 +1289,45 @@ sent, so QaReN [declines the prompt and runs the step again](#ios-late-prompt).
 A passed block saves the line as `doubleTapOn` with the target's stored identity
 and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
 `doubleTapOn` under any other line, is an invalid block and is walked again.
+
+### Open an app link
+
+`Open link "<scheme>://…"` asks the system to open a link in the app while the app is open,
+on an iOS simulator or on Android. The line is matched exactly
+and asks no [Jev](#check-a-plan) question. Use it when the link is what the case tests, never
+to skip a journey.
+
+QaReN sends the link once the app shows text. If the app shows a loading screen with text
+first, put a Wait for the ready screen before the link line. On a screen with no text, such as
+a map or a camera, QaReN waits 15 s and then sends the link only if an earlier line found
+something in the app, for example `Wait for "<testID>"`.
+
+QaReN sends the link once and never again. On iOS it answers the system's `Open in "App"?`
+question with Open. The line passes when the app is then in front in the same process. The
+system does not report whether the app used the link, so check the screen it opens on the next
+line; when that line fails, `next_action` names the link line as a possible cause.
+
+These lines refuse with `PLAN_UNPARSEABLE` before a device is leased: an `http` or `https`
+link, a link outside quotes, a link that controls the Expo development build, more than 2,048
+characters, white space, a control character or a `'` in the link, and
+`Close the app and open link "…"`, which this version does not run. A title, heading or
+other line that repeats the whole link refuses too, because QaReN prints those.
+`Open link "myapp:orders"`, without `//`, stays a Tap. A physical iPhone and
+[navigation-only mode](#navigation-only-mode) refuse the line.
+
+The other refusals (exit 4) are:
+
+| Code | When | Link sent |
+|---|---|---|
+| `LINK_SCHEME_NOT_REGISTERED` | the installed app does not take this link; on Android that includes an app that takes it only from other apps and not from a browser | no |
+| `LINK_SCHEME_UNREADABLE` | QaReN could not read which links the installed app handles | no |
+| `LINK_WARM_UNSUPPORTED` | an iOS development build on Expo SDK 55 or older, or one whose Expo launcher version cannot be found; a link may not reach the open app there | no |
+| `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line found something in it | no |
+| `LINK_NOT_DELIVERED` | the command that opens the link failed, or the app was not in front afterwards | once, at most |
+
+A link can carry a token. QaReN's results, reports, run files and Jev questions hold only
+its scheme, `myapp://…`. The plan file, the app's own Metro output and the video can still hold
+more. A plan with an Open link line is not saved, and neither is a block that contains one.
 
 ### Fail or delay an app request
 
@@ -8348,7 +8388,7 @@ added meanwhile are kept, so concurrent iOS and Android runs both keep their mar
 The receipt's `recipe` field reports `{outcome, path?, reason?}` and stderr prints
 `plan: <outcome> <path or reason>`; neither changes the result or exit code. Outcomes are `saved`,
 `unchanged`, `flagged`, `cleared`, `not_saved` (`disabled`, `pull request run`, a privacy reason,
-`contains a runtime input value`, `contains an Answer step`, `unsafe .qaren/plans`, `could not write`, `too many variants`)
+`contains a runtime input value`, `contains an Answer step`, `contains an Open link step`, `unsafe .qaren/plans`, `could not write`, `too many variants`)
 and `not_marked` (`disabled`, `local changes`, `not the default-branch commit`,
 `default branch unknown`, `not a definite step failure`, `changed during the run`, `could not write`). A
 draft run that does not pass has no `recipe` field. Set `savePlans: false` in `.qaren/config.yaml` to turn off saving and

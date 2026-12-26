@@ -167,31 +167,135 @@
     "name": "Open on a web link instead of a control at launch",
     "plan": "### Open a web link first\n1. Open \"https://example.com/qaren-open-repro\"",
     "line": 2,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "reason": "QaReN has no step that opens a web link; a Tap or Wait on a quoted web link only looks for that text on screen",
     "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
   {
-    "name": "Open link is not a supported step",
-    "plan": "1. Open link \"myapp://open?x=1\"",
+    "name": "Tap on a link with a space in it",
+    "plan": "1. Tap \"myapp://a b\"",
     "line": 1,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
-    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Wait for a custom scheme link",
+    "plan": "1. Wait for \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link on a web address",
+    "plan": "1. Open link \"https://example.com/reminder\"",
+    "line": 1,
+    "reason": "Open link opens only the app's own link scheme, never http or https",
+    "nextAction": "use a link with the app's own scheme, or reach that screen with the taps a user makes in the app",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link on the development client host",
+    "plan": "1. Open link \"exp+my-app://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081\"",
+    "line": 1,
+    "reason": "Open link does not send links that control the development build",
+    "nextAction": "use a link that opens a screen of the app",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a launcher parameter",
+    "plan": "1. Open link \"myapp://home?x=1&__expo_url=y\"",
+    "line": 1,
+    "reason": "Open link does not send links that control the development build",
+    "nextAction": "use a link that opens a screen of the app",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link that is too long",
+    "plan": "1. Open link \"myapp://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+    "line": 1,
+    "reason": "Open link takes a link of at most 2048 characters",
+    "nextAction": "shorten the link to the parts this case tests",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a single quote",
+    "plan": "1. Open link \"myapp://a'b\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or a single quote",
+    "nextAction": "percent-encode the character, such as %20 for a space or %27 for a single quote",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a space",
+    "plan": "1. Open link \"myapp://a b\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or a single quote",
+    "nextAction": "percent-encode the character, such as %20 for a space or %27 for a single quote",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a tab",
+    "plan": "1. Open link \"myapp://a\tb\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or a single quote",
+    "nextAction": "percent-encode the character, such as %20 for a space or %27 for a single quote",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Close the app and open link",
+    "plan": "1. Close the app and open link \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "this version opens a link only with the app open",
+    "nextAction": "use Open link \"<link>\" while the app is open, or test the start from a link by hand",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "An unquoted app link in a step",
+    "plan": "1. Go to myapp://open?x=1",
+    "line": 1,
+    "reason": "an app link in a step must stand in quotes",
+    "nextAction": "write Open link \"<link>\" on a line of its own, with the whole link in quotes",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "A title that repeats the link of a step",
+    "plan": "# Return to myapp://open?x=1\n## QA\n1. Open link \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "this text repeats the whole link of an Open link line, and QaReN prints it",
+    "nextAction": "quote only the part of the link that the screen shows",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "A heading that repeats the link of a step",
+    "plan": "### Return to myapp://open?x=1\n1. Open link \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "this text repeats the whole link of an Open link line, and QaReN prints it",
+    "nextAction": "quote only the part of the link that the screen shows",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "A check that repeats the link of a step",
+    "plan": "1. Open link \"myapp://open?x=1\"\n✓ \"myapp://open?x=1\"",
+    "line": 2,
+    "reason": "this text repeats the whole link of an Open link line, and QaReN prints it",
+    "nextAction": "quote only the part of the link that the screen shows",
     "notInDiagnostic": "://"
   },
   {
     "name": "Double tap on a link",
     "plan": "1. Double tap \"myapp://home\"",
     "line": 1,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
-    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
   {
     "name": "Wait for the link suggested after a launch miss",
     "plan": "1. Wait for \"https://example.com/qaren-open-repro\" to appear",
     "line": 1,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "reason": "QaReN has no step that opens a web link; a Tap or Wait on a quoted web link only looks for that text on screen",
     "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
@@ -199,8 +303,8 @@
     "name": "starts on with a custom scheme link",
     "plan": "### Return from the reminder\nstarts on: \"exp+my-app://home\"\n1. Tap \"A\"",
     "line": 2,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
-    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
   {

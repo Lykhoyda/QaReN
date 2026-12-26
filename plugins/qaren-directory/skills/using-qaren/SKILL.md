@@ -308,7 +308,7 @@ These seven values are the whole list; write them exactly as shown.
 | `native-request` | the request does not go through the app's JavaScript `fetch` or `XMLHttpRequest`, such as an image load or a native SDK call |
 | `needs-fixture` | the case needs server data the test account cannot hold, and no `Answer` line can give it: no fixture file exists and the user has not asked for one, or it is Android, an installed build or a native request |
 | `needs-burst-tap` | a second tap must land before the screen settles, and no request can be delayed to hold that moment open |
-| `needs-deep-link` | the case can only start from an externally launched link |
+| `needs-deep-link` | the case can only start from an `https` link, a notification, another app or a link that starts a closed app; a link with the app's own scheme in an open app is an `Open link` step |
 | `ranked-out` | reachable, but cut by the stated budget |
 | `outside-qaren` | nothing on screen shows it or no plan step reaches it, such as an analytics payload, a screen reader, speed, or a request fault on an installed build |
 
@@ -328,7 +328,7 @@ Move only the cases that need the missing capability, and never a reachable case
 4. Read in source every conditional screen the flow can insert on the path, such as form validators, required fields, profile-completion and verification screens, and plan a step for each one.
 5. Use literal fills only for public values supplied by the user or documented as test data. Use named runtime inputs for private values. Ask for missing test data before running. Never invent or guess a value.
 6. This directory bundle supports quoted targets and literal `✓` checks only; do not write unquoted phrase steps.
-7. Reach the midway state through ordinary taps, typing, scrolling and Back. Never shortcut setup with a link, direct navigation, app-state reset or injected command. Use an in-app link control when that link is the exit under test. An externally launched link is a separate manual exit.
+7. Reach the midway state through ordinary taps, typing, scrolling and Back. Never shortcut setup with a link, direct navigation, app-state reset or injected command. Use an in-app link control when that link is the exit under test. Write `Open link "myapp://…"`, with the app's own scheme, only when opening that link in the open app is what the case tests, never to skip a journey. QaReN sends the link once the app shows text. If the app shows a loading screen with text first, put a Wait for the ready screen before the link line. On a screen with no text, such as a map or a camera, QaReN waits 15 s and then sends the link only if an earlier line found something in the app, for example `Wait for "<testID>"`. An `https` link, a notification or another app as the source is a separate manual exit.
 
 Determine whether a flow saves by reading its handler and observable result. Look for a created or updated record, persisted state or a write submitted to a service. A button label or HTTP method alone cannot establish this.
 
@@ -336,7 +336,7 @@ Determine whether a flow saves by reading its handler and observable result. Loo
 
    Establish a baseline before exit and check an independent attempt witness across exit, re-entry and the defined follow-through before another deliberate tap. Use a persistent counter that advances on *every* relevant dispatch, including failed or idempotent attempts, or a complete authorized count of those starts. For Retry, first observe the intentional submit finish and account for its attempts. A persistent screen witness can cover attempts during startup before network capture attaches. Report that network interval as unobserved. A later log cannot fill the gap. Without an attempt witness, report the side effect as unobserved. When only the record stayed the same, report “record unchanged; submit attempt unobserved.”
 
-   Give Back, the in-app Retry link and the externally launched link their own verdicts, even for the same URL. A button that demonstrably fails to leave is a failed route. Mark an untested or unevidenced route “not covered” with the reason, and explain inapplicable routes.
+   Give Back, the in-app Retry link and the externally launched link (an `Open link` step counts as one) their own verdicts, even for the same URL. A button that demonstrably fails to leave is a failed route. Mark an untested or unevidenced route “not covered” with the reason, and explain inapplicable routes.
 2. **Spelling variants**. When a save compares a field with a known value, start each journey from the same initial record. Test the original, a case change, an inner-spacing change and a documented abbreviation where applicable, one change per journey. For each, check exact entry and the specified match, rejection or save using fixed outcome labels.
 
    For private comparisons use a separately supplied, named runtime input for each journey, for example `Fill "qa-save-street" with input CMP_CASE`. The owner supplies each matching `QAREN_INPUT_<NAME>` test variable before the run. Ask for missing inputs. Never derive variants from a seed, stored value or screen text, or copy values into plans, checks, notes or evidence. Use value-free exact-entry facts or a public category that independently identifies the exact entry.

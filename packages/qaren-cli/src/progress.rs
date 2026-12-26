@@ -304,6 +304,7 @@ mod tests {
             keyboard_cleared: None,
             retry_cause: None,
             request_fault: None,
+            link: None,
             scroll_detail: None,
             overlay_checks: None,
             scroll_band: None,

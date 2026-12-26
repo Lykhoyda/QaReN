@@ -125,7 +125,6 @@ import {
   absenceAnchorOf,
   authoredWaitTarget,
   fillLabels,
-  isLinkTarget,
   parseStep,
   waitAllowanceMs,
   withoutWaitLimit,
@@ -135,6 +134,19 @@ import {
   type Target,
 } from './plan.js';
 import { fieldPresence, type FieldView } from './field-presence.js';
+import {
+  LINK_COMMAND_FAILED,
+  LINK_NOT_DELIVERED,
+  LINK_NOT_SENT,
+  LINK_PROMPT_OPEN,
+  LINK_UNAVAILABLE,
+  findsTarget,
+  isLinkTarget,
+  linkFrontMessage,
+  linkScreenRefusal,
+  planLineText,
+} from './open-link.js';
+import type { LinkContext, LinkSend, LinkSession } from './link-session.js';
 import {
   type Element,
   nativeTypeOf,
@@ -655,6 +667,8 @@ export interface WalkerDeps {
   }): Promise<AndroidFrontRecovery>;
   // Android only: authored Hide the keyboard's session adapter.
   keyboardHide?: KeyboardHideAdapter;
+  // Sends an Open link line's link; absent where QaReN may not, such as on a physical iPhone.
+  linkSession?: LinkSession;
   // button: the exact label a Tap chose on the iOS system prompt it read.
   dialog(
     action: 'accept' | 'dismiss' | { button: string },
@@ -1202,6 +1216,8 @@ export interface WalkSequence {
   // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
   // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
   stepSends?: number;
+  // A top-level plan line passed by finding its target, so the app has drawn in this run.
+  targetFound?: true;
   // The top-level item being walked and its own send count when it started: a refusal on its line
   // says whether that line had already sent its own action to the app.
   planItem?: { line: number; sends: number };
@@ -1515,7 +1531,12 @@ function planLiterals(blocks: readonly Block[]): ReadonlySet<string> {
   return new Set(
     blocks.flatMap((block) =>
       block.items.flatMap((item) =>
-        [...planLineBody(item.raw).matchAll(AUTHORED_QUOTE)].map((match) => match[1] ?? match[2]!),
+        // A link is no identity of the app, and it can carry a token.
+        item.kind === 'link'
+          ? []
+          : [...planLineBody(item.raw).matchAll(AUTHORED_QUOTE)].map(
+              (match) => match[1] ?? match[2]!,
+            ),
       ),
     ),
   );
@@ -1641,6 +1662,8 @@ async function walkBlockScoped(
   let pressSelector: Selector | undefined;
   let pressNeedsReadback = false;
   let activeItem: Item | undefined;
+  // The process every capture must belong to: the run's own guard, or one a link line sets for itself.
+  let processGuard = deps.appProcess;
   const lineSent = (planLine: number): boolean =>
     sequence.planItem?.line === planLine && (sequence.stepSends ?? 0) > sequence.planItem.sends;
   const refuseItem = (item: Item, cause: RefusalCause): NonNullable<WalkOutcome['refusal']> => {
@@ -1911,7 +1934,7 @@ async function walkBlockScoped(
         if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') throw processChanged();
         // The runner refuses to read an app that is no longer in front, so a kept app that died fails the capture
         // before the guard below reads its pid; an unchanged or unreadable pid leaves the capture's own error.
-        const kept = deps.appProcess;
+        const kept = processGuard;
         if (kept?.read && kept.expected !== undefined) {
           const observed = await kept.read().catch((readError: unknown) => {
             if (isAbort(readError)) throw readError;
@@ -1936,10 +1959,8 @@ async function walkBlockScoped(
       if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') throw processChanged();
       const askedMs = capturedAt === undefined ? 0 : deps.now() - capturedAt;
       guardAppProcess(
-        deps.appProcess,
-        deps.appProcess?.read
-          ? await readAppProcess(deps.appProcess.read)
-          : latest.appProcessIdentifier,
+        processGuard,
+        processGuard?.read ? await readAppProcess(processGuard.read) : latest.appProcessIdentifier,
       );
       // A natively identified overlay gets its bounded dismissal; React's error flag alone still fails.
       if (latest.renderError && latest.front !== 'dev-redbox') throw new RenderError();
@@ -2824,6 +2845,208 @@ async function walkBlockScoped(
       reason:
         'a system prompt is open over the app and shows no button QaReN can press; the touch it stopped was not sent',
     });
+  };
+  // An Open link line. Whatever ends it before the send is thrown, so the step loop's own recovery, runner
+  // check and refusals apply as to any step; from the send on it decides itself and never sends again.
+  const linkLine = async (
+    item: Item & { kind: 'link' },
+    attempt: number,
+  ): Promise<WalkOutcome | undefined> => {
+    if (itemDispatched)
+      throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    const refused = (message: string): WalkOutcome => ({
+      ...failed(item, attempt, message, latest, undefined),
+      refusal: refuseItem(item, { code: LINK_NOT_DELIVERED, message }),
+    });
+    const session = deps.linkSession;
+    if (!session) return refused(LINK_UNAVAILABLE);
+    const processLost = (): ResolutionError => {
+      markContinuity(sequence, {
+        signal: 'app-process-changed',
+        line: lossLine(),
+      });
+      return processChanged();
+    };
+    if (session.appProcess && !processGuard?.read) {
+      const expected = await readAppProcess(session.appProcess);
+      if (expected === undefined) throw processLost();
+      processGuard = { expected, read: session.appProcess };
+    }
+    const incomplete = (): ResolutionError =>
+      new ResolutionError({
+        refuse: 'SCREEN_EVIDENCE_INCOMPLETE',
+        reason: 'NATIVE_ACQUISITION_UNUSABLE',
+      });
+    // What a read that could not be used means for the next one; anything else ends the line.
+    const unusable = (error: unknown): NativeSnapshotIncomplete | ResolutionError | undefined => {
+      if (error instanceof NativeSnapshotIncomplete) {
+        sequence.captureUnknown = true;
+        return error;
+      }
+      return error instanceof ResolutionError && error.code === 'SCREEN_EVIDENCE_INCOMPLETE'
+        ? error
+        : undefined;
+    };
+
+    const until = itemDeadline!;
+    let before: Observation | undefined;
+    let ready = false;
+    let failure: NativeSnapshotIncomplete | ResolutionError | undefined;
+    let reads = 0;
+    const waitedFrom = deps.now();
+    // The read count bounds the wait too, so a clock that does not advance cannot hold it open.
+    while (!ready && reads <= WAIT_BUDGET_MS / WAIT_POLL_MS) {
+      reads += 1;
+      try {
+        const read = await captureOnce(undefined, false, false, 'resolve', until);
+        const refusal = linkScreenRefusal(read.screen);
+        if (refusal === 'not-in-front')
+          throw new ResolutionError(
+            read.screen.front === 'dialog'
+              ? {
+                  refuse: 'SYSTEM_DIALOG_INTERRUPTED',
+                  reason: 'a system dialog is in front of the app; the link was not sent',
+                }
+              : {
+                  refuse: 'TARGET_NOT_FOUND',
+                  reason: `${
+                    SETTLE_ENDED_BY[read.screen.front as keyof typeof SETTLE_ENDED_BY]
+                  } is in front of the app; the link was not sent`,
+                },
+          );
+        before = read;
+        failure = refusal === 'incomplete' ? incomplete() : undefined;
+        ready = refusal === undefined;
+      } catch (error) {
+        if (error instanceof CaptureDeadline) break;
+        failure = unusable(error);
+        if (!failure) throw error;
+      }
+      const left = until - deps.now();
+      if (ready || left <= 0) break;
+      await pause(Math.min(WAIT_POLL_MS, left));
+    }
+    if (reads > 1) implicitWaitMs = deps.now() - itemStartedAt;
+    if (failure)
+      throw failure instanceof NativeSnapshotIncomplete
+        ? failure.withReads(reads, deps.now() - waitedFrom)
+        : failure;
+    if (!before) {
+      // No read finished: Android may name what covers the app; otherwise QaReN's own runner is asked first.
+      const unread = new NativeCaptureError();
+      if (await coveringFront()) throw unread;
+      throw new RunnerQuestion(
+        () => captureRefusal(item, attempt, unread),
+        deps.now() - waitedFrom,
+      );
+    }
+    deps.note?.(
+      `open-link ${JSON.stringify({
+        line: item.line,
+        front: before.screen.front,
+        texts: before.screen.visibleText.length + (before.screen.labelText?.length ?? 0),
+        native: before.screen.captureCoverage?.native ?? before.screen.coverage?.native,
+        waitedMs: deps.now() - itemStartedAt,
+        send: ready || sequence.targetFound === true,
+      })}`,
+    );
+    if (!ready && !sequence.targetFound) return refused(LINK_NOT_SENT);
+
+    const context: LinkContext = {
+      line: item.line,
+      now: deps.now,
+      sleep: pause,
+      ...(deps.cancelled ? { cancelled: deps.cancelled } : {}),
+    };
+    let sent: LinkSend | undefined;
+    await mutate(
+      item,
+      before,
+      'open-link',
+      async (dispatch) => {
+        dispatch.authorize();
+        sent = await session.open(item.url, context);
+        return { ok: sent !== 'failed', proven: false, mutation: 'possible' };
+      },
+      deps.walkDeadlineMs,
+    );
+    if (sent === 'failed') return refused(LINK_COMMAND_FAILED);
+    if (sent === undefined || sent === 'prompt-open') return refused(LINK_PROMPT_OPEN);
+
+    const readUntil = deps.now() + WAIT_BUDGET_MS;
+    let lost: NativeSnapshotIncomplete | ResolutionError | NativeCaptureError | undefined;
+    let front: Screen['front'] | undefined;
+    for (let polls = 0; polls <= WAIT_BUDGET_MS / WAIT_POLL_MS; polls += 1) {
+      try {
+        const read = await captureOnce(undefined, false, false, 'resolve', readUntil);
+        const { screen } = read;
+        front = screen.front;
+        // iOS reads an alert only while the app itself is in front, and Android's names the app's own request.
+        // The next line meets that alert, as it does after a Tap; only the link's own prompt holds the link back.
+        if (
+          deps.platform === 'ios' &&
+          front === 'dialog' &&
+          screen.elements.some((element) => element.label === 'Open')
+        ) {
+          await mutate(
+            item,
+            read,
+            'dialog',
+            async (dispatch) => {
+              dispatch.authorize();
+              await session.cancelPrompt(context);
+              return { ok: true, proven: false, mutation: 'possible' };
+            },
+            deps.walkDeadlineMs,
+            'recovery',
+          );
+          return refused(LINK_PROMPT_OPEN);
+        }
+        lost =
+          (screen.captureCoverage?.native ?? screen.coverage?.native) === 'complete'
+            ? undefined
+            : incomplete();
+        if (!lost && (front === 'app' || front === 'dialog')) {
+          emit({
+            ...base(item, attempt),
+            outcome: 'pass',
+            link: {
+              start: 'open',
+              prompt: front === 'dialog' && sent === 'none' ? 'other' : sent,
+            },
+          });
+          // The screen the link opens may still be loading when the next Tap looks for its target.
+          sequence.tapWait = { line: item.line };
+          return undefined;
+        }
+      } catch (error) {
+        if (error instanceof CaptureDeadline) break;
+        lost = error instanceof NativeCaptureError ? error : unusable(error);
+        if (!lost) throw error;
+        front = undefined;
+      }
+      const left = readUntil - deps.now();
+      if (left <= 0) break;
+      await pause(Math.min(WAIT_POLL_MS, left));
+    }
+    if (front !== undefined && front !== 'app' && !lost)
+      return refused(linkFrontMessage(`${SETTLE_ENDED_BY[front]} was in front of the app`));
+    if (lost && !(lost instanceof NativeCaptureError)) {
+      if (lost instanceof NativeSnapshotIncomplete) return captureRefusal(item, attempt, lost);
+      throw lost;
+    }
+    // The app can only be named as not in front while QaReN's own runner still answers.
+    if (deps.platform === 'android') {
+      const covering = await deps.failureFront?.(1_000);
+      return covering
+        ? refused(linkFrontMessage(covering.refusal.message))
+        : captureRefusal(item, attempt, new NativeCaptureError());
+    }
+    const runner = await deps.recoverRunner?.();
+    if (runner === 'app-changed') throw processLost();
+    return runner === 'alive'
+      ? refused(linkFrontMessage())
+      : captureRefusal(item, attempt, new NativeCaptureError());
   };
   // Authored Hide the keyboard: its own line outcome, never the generic recovery or retry ladder.
   const hideKeyboard = async (
@@ -3751,6 +3974,13 @@ async function walkBlockScoped(
       )
         sequence.screenSince = deps.now();
     }
+    if (
+      row.outcome === 'pass' &&
+      !opts.login &&
+      opts.recover !== false &&
+      block.items.some((item) => item.line === row.line && findsTarget(item))
+    )
+      sequence.targetFound = true;
     if (row.outcome === 'pass' && !opts.login) {
       const press = sequence.plannedPress;
       if (
@@ -3861,7 +4091,7 @@ async function walkBlockScoped(
   const base = (item: Item, attempt: number): Omit<LedgerRow, 'outcome'> => ({
     block: block.slug,
     line: item.line,
-    text: projectPlanLine(item.raw, privacy.privateSet()).text,
+    text: projectPlanLine(planLineText(item), privacy.privateSet()).text,
     attempt,
     kind: item.kind === 'check' ? 'check' : 'step',
     resolvedBy,
@@ -6343,12 +6573,12 @@ async function walkBlockScoped(
           optInDecided = optIn;
           if (deps.interruptionVeto && !unreadSecure()) {
             const mask = privacy.maskForModel(privacy.modelValues(), [
-              item.raw,
+              planLineText(item),
               ...fresh.screen.visibleText,
             ]);
             const answers = await judge.ask(
               {
-                step: mask.apply(item.raw),
+                step: mask.apply(planLineText(item)),
                 elements: fresh.screen.elements.map((e) => mask.describeElement(e, describe)),
               },
               { interruption: INTERRUPTION_QUESTION },
@@ -7160,6 +7390,7 @@ async function walkBlockScoped(
     }
     itemObservationStart = sequence.observation;
     activeItem = item;
+    processGuard = deps.appProcess;
     if (!opts.frontOperation) {
       frontOp =
         deps.platform === 'android' && deps.recoverFront
@@ -7215,7 +7446,9 @@ async function walkBlockScoped(
             ? startedAt + waitAllowanceMs(item)
             : item.kind === 'scroll' && item.until
               ? startedAt + PHRASE_WAIT_BUDGET_MS
-              : undefined,
+              : item.kind === 'link'
+                ? startedAt + WAIT_BUDGET_MS
+                : undefined,
         devErrorDismissals: 0,
       };
       stepBudgets.set(operationId, budget);
@@ -7507,6 +7740,11 @@ async function walkBlockScoped(
       try {
         // A saved step's wait that already began, resumed: the plan line gets no look of its own.
         if (launchWait?.stored?.begun) throw launchWait.stored.begun;
+        if (item.kind === 'link') {
+          const outcome = await linkLine(item, currentAttempt);
+          if (outcome) return outcome;
+          continue items;
+        }
         if (item.kind === 'check' && item.absent) {
           const outcome = await absenceCheck(item);
           if (outcome) return outcome;

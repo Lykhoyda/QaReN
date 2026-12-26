@@ -1,5 +1,6 @@
 import type { DISPATCH_ACTIONS } from './diagnostics.js';
 import type { BlockPlatform } from './blocks.js';
+import { planLineText } from './open-link.js';
 import type { Block, Item, RefusedLine } from './plan.js';
 import { ancestorsOf, nativeTypeOf, type Element, type Screen } from './screen.js';
 
@@ -115,7 +116,15 @@ export function navigationOnlyRefusals(
     .flatMap((block) => block.items)
     .flatMap((item) => {
       const refused = admitItem(policy, item);
-      return refused ? [{ line: item.line, text: item.raw, reason: refused.refuse }] : [];
+      return refused
+        ? [
+            {
+              line: item.line,
+              text: planLineText(item),
+              reason: refused.refuse,
+            },
+          ]
+        : [];
     });
 }
 
