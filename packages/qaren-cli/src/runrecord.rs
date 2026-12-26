@@ -1032,6 +1032,9 @@ pub struct RunRecord {
     // The app process a development walk ended on, on iOS or Android, for a later check --continue-from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_process: Option<crate::continuation::AppProcessRecord>,
+    // Parent-owned named mock scenario marker, omitted on ordinary runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock: Option<crate::mock_scenario::MockSummary>,
     // Set when this run was given --continue-from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<crate::continuation::Continuation>,

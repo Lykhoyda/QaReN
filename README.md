@@ -259,6 +259,7 @@ rejection is not guaranteed.
 
 ```sh
 qaren check --plan-file plan.md --json      # check the working tree
+qaren check --mock-scenario <name> --plan-file plan.md --json   # start the app in one of its own mock scenarios
 qaren check --installed-app --plan-file plan.md --json   # test the build already installed
 qaren check --installed-app --dry-run --plan-file plan.md --json   # check that plan without a device
 qaren check --installed-app --navigation-only --plan-file plan.md --json   # only navigate it

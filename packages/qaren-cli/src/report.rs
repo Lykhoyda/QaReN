@@ -749,13 +749,18 @@ pub fn render(input: &ReportInput<'_>) -> String {
 fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> String {
     let summary = summarize_final(input.ledger, final_failure);
     let mut out = String::new();
+    let mock = input.ledger.mock.as_ref();
+    let mock_heading = mock.map_or(String::new(), |m| {
+        format!(" · MOCKED · {} · {}", m.scenario, m.confirmation)
+    });
     out.push_str(&format!(
-        "# QaReN check: {}{}{}{}\n\n",
+        "# QaReN check: {}{}{}{}{}\n\n",
         if final_failure.is_some_and(|failure| failure.code.is_refusal()) {
             "REFUSED".to_string()
         } else {
             prose(&summary.verdict_label())
         },
+        mock_heading,
         reconnect_note(&summary),
         opt_in_note(&summary),
         press_guard_note(&summary)
@@ -767,6 +772,9 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         prose(input.app_id),
         prose(input.device)
     ));
+    if let Some(mock) = mock {
+        out.push_str(&format!("Mocked run: {}\n\n", mock.verdict_label()));
+    }
     if let Some(installed) = input.installed_app {
         let version = prose(installed.version);
         let build = prose(installed.build);

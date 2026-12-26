@@ -672,6 +672,7 @@ impl Fixture {
             build_limit: None,
             host_wait_ms: 0,
             continuation: None,
+            mock_launch: None,
         }
     }
     fn foreign_slot(&mut self) -> PathBuf {
@@ -1394,6 +1395,7 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
         app_source: None,
         screen_content: None,
         interaction: None,
+        mock_scenario: None,
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,

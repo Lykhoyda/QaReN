@@ -4,7 +4,7 @@ import { parsePlan } from '../../../dist/qa/plan.js';
 import { appAlertInFront, join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { walkBlock, type ActResult } from '../../../dist/qa/walker.js';
-import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import { inMock, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const phone = { x: 0, y: 0, width: 402, height: 874 };
 
@@ -333,12 +333,18 @@ const doubleTapRefusal = {
 };
 
 test('Double tap "OK" on a lone app alert refuses before any tap, since a second tap would land beneath it', async () => {
-  const { f } = iosWalk(sheet(ok), sheet(), { before: 1, after: 0 });
-  const outcome = await walkBlock(plan('1. Double tap "OK"'), f.deps);
-  assert.deepEqual(f.actions, []);
-  assert.equal(outcome.block.outcome, 'fail');
-  assert.equal(outcome.failure?.step, 1);
-  assert.deepEqual(outcome.refusal, doubleTapRefusal);
+  const walk = async (f: ReturnType<typeof iosWalk>['f']) => {
+    const outcome = await walkBlock(plan('1. Double tap "OK"'), f.deps);
+    assert.deepEqual(f.actions, []);
+    assert.equal(outcome.block.outcome, 'fail');
+    assert.equal(outcome.failure?.step, 1);
+    return outcome.refusal;
+  };
+  const front = () => iosWalk(sheet(ok), sheet(), { before: 1, after: 0 }).f;
+  assert.deepEqual(await walk(front()), doubleTapRefusal);
+  // A mocked run's advice is picked from this word, never from the message.
+  const mocked = await inMock(() => walk(front()));
+  assert.deepEqual(mocked, { ...doubleTapRefusal, remedy: 'double-alert' });
 });
 
 test('Double tap on a button of stacked two-button alerts refuses before any tap', async () => {

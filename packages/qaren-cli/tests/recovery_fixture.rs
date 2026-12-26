@@ -246,6 +246,7 @@ fn request(dir: &Path) -> CoreRequest {
         app_source: None,
         screen_content: None,
         interaction: None,
+        mock_scenario: None,
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,

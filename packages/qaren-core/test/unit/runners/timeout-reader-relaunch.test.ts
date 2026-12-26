@@ -6,8 +6,13 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, test, type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { _setActiveSessionForTest } from '../../../dist/agent-device-wrapper.js';
+import { establishRunner, repairRunner } from '../../../dist/domain/mock-world.js';
 import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { clearRefMap, getCachedSignature } from '../../../dist/fast-runner-ref-map.js';
+import { fetchFindCandidates } from '../../../dist/handlers/device-interact.js';
+import { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
 import { buildIosProbes, waitForSettle } from '../../../dist/lifecycle/settle.js';
 import {
   captureScreen,
@@ -19,6 +24,7 @@ import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { createRunnerRecovery } from '../../../dist/qa/runner-recovery.js';
 import { createTimingObserver, type TimingEvent } from '../../../dist/qa/timing.js';
 import { okResult } from '../../../dist/utils.js';
+import { inMock, mockWorld } from '../qa/judgment-fixtures.ts';
 import { nativeCapture } from '../qa/platform-presence-fixtures.ts';
 import {
   _setFastRunnerStateForTest,
@@ -37,6 +43,14 @@ import {
 } from '../../../dist/runners/protocol.js';
 import { parseEnvelope } from '../../helpers/result-helpers.js';
 
+const wedged = {
+  schemaVersion: 1 as const,
+  pid: 999_999_999,
+  port: 22088,
+  deviceId: 'fixture-ios',
+  bundleId: 'dev.fixture',
+  startedAt: 'now',
+};
 let healthReplies: ('down' | 'refused' | 'unauthorized' | 'missing-presence' | 'alive')[] = [];
 let spawned: (EventEmitter & {
   stdout: PassThrough;
@@ -50,6 +64,7 @@ let launchDelayMs = 0;
 let healthDelayMs = 0;
 let blockSnapshots = false;
 let keyboardRelayout = false;
+let runnerInFront = false;
 let presenceTimeouts = 0;
 let presenceTimeoutCode = 'RUNNER_TIMEOUT';
 let presenceTimeoutDelayMs = 0;
@@ -72,6 +87,7 @@ beforeEach((t) => {
   healthDelayMs = 0;
   blockSnapshots = false;
   keyboardRelayout = false;
+  runnerInFront = false;
   presenceTimeouts = 0;
   presenceTimeoutCode = 'RUNNER_TIMEOUT';
   presenceTimeoutDelayMs = 0;
@@ -127,29 +143,24 @@ beforeEach((t) => {
     const child = Object.assign(new EventEmitter(), {
       pid: process.pid,
       exitCode: null,
-      signalCode: null,
+      signalCode: null as NodeJS.Signals | null,
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       kill: () => assert.fail('fixture runner must never be signalled'),
     });
     spawned.push(child);
     const ready = () => {
-      if (failLaunch) child.emit('error', new Error('fixture launch failed'));
-      else child.stdout.write('RN_FAST_RUNNER_LISTENER_READY\nRN_FAST_RUNNER_PORT=22089\n');
+      if (failLaunch) {
+        child.signalCode = 'SIGKILL';
+        child.emit('error', new Error('fixture launch failed'));
+      } else child.stdout.write('RN_FAST_RUNNER_LISTENER_READY\nRN_FAST_RUNNER_PORT=22089\n');
     };
     if (launchDelayMs > 0) setTimeout(ready, launchDelayMs);
     else queueMicrotask(ready);
     return child;
   });
   syncBuiltinESMExports();
-  _setFastRunnerStateForTest({
-    schemaVersion: 1,
-    pid: 999_999_999,
-    port: 22088,
-    deviceId: 'fixture-ios',
-    bundleId: 'dev.fixture',
-    startedAt: 'now',
-  });
+  _setFastRunnerStateForTest(wedged);
   _setFetchForTest(async (url, init) => {
     const endpoint = new URL(String(url)).pathname;
     init?.signal?.addEventListener('abort', () => abortedRequests.push(endpoint), { once: true });
@@ -187,6 +198,11 @@ beforeEach((t) => {
     if (request.command === 'tap' && keyboardRelayout) {
       keyboardRelayout = false;
       return Response.json({ ok: false, error: { code: 'KEYBOARD_RELAYOUT_REQUIRED' } });
+    }
+    if (request.command === 'snapshot' && runnerInFront) {
+      const node = { index: 0, type: 'Application', label: 'AgentDeviceRunner', depth: 0 };
+      const rect = { x: 0, y: 0, width: 390, height: 844 };
+      return Response.json({ ok: true, data: { nodes: [{ ...node, rect }], truncated: false } });
     }
     if (request.command === 'snapshot' && request.interactiveOnly === false) {
       return Response.json({ ok: true, data: nativeCapture() });
@@ -1094,3 +1110,143 @@ test('I13 a keyboard target refresh associates the refs with the old runner', as
   assert.equal(await recoverDownFastRunner('fixture-ios', 'dev.fixture', false), 'alive');
   assert.equal(launches, 1);
 });
+
+// A named mock walk may restart its runner once per repair and twice in all, and only for the app it
+// confirmed: a start the app is not proven for could leave a result about another app.
+const repairDown = () =>
+  repairRunner(() => recoverDownFastRunner('fixture-ios', 'dev.fixture', true), true);
+const typeUntilTimeout = async () =>
+  parseEnvelope(
+    await runIOS({
+      command: 'type',
+      text: 'exact',
+      _verifyExactReadback: async () => ({ matches: true }),
+    }),
+  );
+
+test('M1 a mock walk spends two runner starts over every repair, dead ones included; an ordinary walk keeps its own rules', async () => {
+  const repairs = async () => {
+    const seen = [];
+    seen.push([await repairDown(), launches]);
+    _setFastRunnerStateForTest(wedged);
+    failLaunch = true;
+    seen.push([(await typeUntilTimeout()).ok, launches]);
+    seen.push([await repairDown(), launches]);
+    return seen;
+  };
+  const world = mockWorld();
+  assert.deepEqual(await inMock(repairs, world), [
+    ['relaunched', 1],
+    [true, 2],
+    [undefined, 2],
+  ]);
+  assert.equal(world.starts, 2);
+  launches = 0;
+  failLaunch = false;
+  _setFastRunnerStateForTest(wedged);
+  assert.deepEqual(await repairs(), [
+    ['relaunched', 1],
+    [true, 2],
+    ['down', 3],
+  ]);
+});
+
+test('M2 with no start left a mock containment stops the wedged runner and starts none', async () => {
+  const typed = await inMock(typeUntilTimeout, { ...mockWorld(), starts: 2 });
+  assert.equal(typed.ok, true);
+  assert.equal(typed.meta.runnerTimeoutRecovery.relaunch.outcome, 'failed');
+  assert.deepEqual([launches, getFastRunnerState()], [0, null]);
+});
+
+test('M3 no runner starts for a mock app that is gone or unproven, and one lost during a start ends the walk', async () => {
+  for (const [change, answer] of [
+    [{ alive: false }, 'mock app lost'],
+    [{ readable: false }, undefined],
+  ] as const) {
+    const world = Object.assign(mockWorld(), change);
+    const said = await inMock(repairDown, world).catch((error: Error) => error.message);
+    assert.deepEqual([said, launches, world.starts], [answer, 0, 0]);
+  }
+  // The app goes away between its last proof and the spawn.
+  const leaving = mockWorld();
+  let proofs = 0;
+  const prove = leaving.prove;
+  leaving.prove = async () => {
+    const identity = await prove();
+    leaving.alive = ++proofs < 2;
+    return identity;
+  };
+  await assert.rejects(inMock(repairDown, leaving), { message: 'mock app lost' });
+  assert.deepEqual([launches, leaving.starts], [0, 0]);
+
+  for (failLaunch of [false, true]) {
+    const world = mockWorld();
+    launches = 0;
+    launchDelayMs = 20;
+    _setFastRunnerStateForTest(null);
+    const repair = inMock(repairDown, world);
+    while (launches === 0) await nextTurn();
+    world.alive = false;
+    await assert.rejects(repair, { message: 'mock app lost' });
+    assert.equal(launches, 1);
+  }
+});
+
+test('M4 opening the session, a runner that answers and one a containment already replaced cost a mock walk nothing', async (t) => {
+  const world = Object.assign(mockWorld(), { starts: 1 });
+  await inMock(async () => {
+    await completeContainment(t);
+    assert.equal(world.starts, 2);
+    const recovery = createRunnerRecovery({
+      appProcess: async () => 41,
+      runner: async (relaunch) =>
+        relaunch
+          ? ((await repairDown()) ?? 'down')
+          : recoverDownFastRunner('fixture-ios', 'dev.fixture', false),
+      relaunched: () => undefined,
+      limit: Infinity,
+    });
+    assert.deepEqual([await recovery.recover(), await recovery.recover()], ['relaunched', 'alive']);
+    _setFastRunnerStateForTest(null);
+    // Nothing starts, so nothing is spent, however often the walk asks.
+    assert.deepEqual([await recovery.recover(), await recovery.recover()], ['down', 'down']);
+    assert.deepEqual([launches, world.starts], [1, 2]);
+    world.starts = 1;
+    assert.equal(await recovery.recover(), 'relaunched');
+    _setFastRunnerStateForTest(null);
+    await establishRunner(() => ensureFastRunner('fixture-ios', 'dev.fixture'));
+    assert.deepEqual([launches, world.starts], [3, 2]);
+  }, world);
+});
+
+for (const [caller, read] of [
+  [
+    'a screen read',
+    async () => parseEnvelope(await createDeviceSnapshotHandler()({ action: 'snapshot' })).ok,
+  ],
+  ['an element lookup', async () => (await fetchFindCandidates('Save')).ok],
+] as const)
+  test(`M5 ${caller} that finds the runner's own app in front starts a mock walk's last runner once`, async (t) => {
+    aliveReader(t);
+    runnerInFront = true;
+    failLaunch = true;
+    const appList = Object.assign(() => assert.fail('the app list is read with a promise'), {
+      [promisify.custom]: async (...command: [string, string[]]) => {
+        assert.deepEqual(command.flat().slice(0, 4), ['xcrun', 'simctl', 'spawn', 'fixture-ios']);
+        return { stdout: '41\t0\tUIKitApplication:dev.fixture[1]', stderr: '' };
+      },
+    });
+    const { execFile } = childProcess;
+    childProcess.execFile = appList as unknown as typeof execFile;
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.execFile = execFile;
+      syncBuiltinESMExports();
+      _setActiveSessionForTest(null);
+    });
+    const session = { name: 'mock', platform: 'ios', deviceId: 'fixture-ios' } as const;
+    _setActiveSessionForTest({ ...session, appId: 'dev.fixture', openedAt: 'now' });
+    const world = Object.assign(mockWorld(), { starts: 1 });
+    assert.equal(await inMock(read, world), false);
+    assert.deepEqual([launches, world.starts], [1, 2]);
+  });

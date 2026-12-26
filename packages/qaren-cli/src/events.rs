@@ -373,6 +373,9 @@ impl Events {
         {
             payload["devOverlayWarnings"] = summary.dev_overlay_warnings.into();
         }
+        if let Some(mock) = &receipt.mock {
+            payload["mock"] = serde_json::json!(mock);
+        }
         if let (Some(code), Some(failure)) = (failure_code, &receipt.failure) {
             payload["failureCode"] = code.into();
             payload["failurePhase"] = token(&failure.phase).into();

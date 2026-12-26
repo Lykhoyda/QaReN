@@ -108,6 +108,17 @@ export function isAbort(error: unknown): boolean {
   return candidate?.name === 'AbortError' || scope.getStore()?.aborted === true;
 }
 
+// A read that had no time left to start or repeat, which says nothing about what it would have found.
+export class NoTimeLeft extends Error {}
+
+// A command's own time limit, or what is left until a performance.now() deadline if that is less.
+export function timeLeft(limitMs: number, until: number): number {
+  // Rounded up, so a command this limit cuts has always reached the deadline.
+  const left = Math.ceil(until - performance.now());
+  if (left <= 0) throw new NoTimeLeft('no time was left for this read');
+  return Math.min(limitMs, left);
+}
+
 export async function withDeadline<T>(
   deadline: number,
   reason: Error,

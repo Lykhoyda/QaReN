@@ -1,5 +1,6 @@
 import { throwIfInputPrivacyRefused } from '../qa/inputs.js';
 import { throwIfCancelled } from '../domain/cancellation.js';
+import { isMockWalk } from '../domain/mock-world.js';
 import type { ToolResult } from '../utils.js';
 import type { QaDispatchContext } from '../domain/qa-dispatch.js';
 import type { FlatNode } from '../fast-runner-ref-map.js';
@@ -168,6 +169,8 @@ export function buildIosProbes(bundleId?: string, _qaContext?: QaDispatchContext
             command: 'snapshot',
             advisorySnapshot: true,
             interactiveOnly: true,
+            // An ordinary read reopens an app that the action closed; a mocked one would lose its scenario.
+            ...(isMockWalk() ? { qaReadOnly: true } : {}),
             ...(bundleId ? { bundleId } : {}),
           }),
         );

@@ -4,6 +4,7 @@ import {
   isAndroidDevClientLaunchUrl,
   startAndroidDevClient,
   terminateApp,
+  type MockLaunchArgs,
 } from '../handlers/app-lifecycle.js';
 import { isAbort, throwIfCancelled } from '../domain/cancellation.js';
 import {
@@ -25,11 +26,12 @@ function recoveryUrl(
   serial: string,
   launchUrl: string | undefined,
   metroPort: number | undefined,
+  mockScenario?: MockLaunchArgs,
 ): string | undefined {
   if (metroPort === undefined || !isAndroidDevClientLaunchUrl(launchUrl, metroPort))
     return undefined;
   try {
-    buildAndroidDevClientStartArgv(appId, serial, launchUrl);
+    buildAndroidDevClientStartArgv(appId, serial, launchUrl, mockScenario);
     return launchUrl;
   } catch {
     return undefined;
@@ -43,6 +45,8 @@ export function androidStartSteps({
   serial,
   metroPort,
   launchUrl,
+  mockScenario,
+  relaunching,
   bundleRequests,
   gate,
   process = androidAppProcess,
@@ -56,12 +60,19 @@ export function androidStartSteps({
   serial: string;
   metroPort?: number;
   launchUrl?: string;
+  mockScenario?: MockLaunchArgs;
+  relaunching?: () => void;
   bundleRequests?: { requested(): boolean | undefined; built(): BundleBuilt; relaunching?(): void };
   gate?: { note(): string; state?(): string; restart?(): void };
   process?: (appId: string, serial: string) => Promise<boolean>;
   driver?: (serial: string) => Promise<AndroidStrictRunnerStatus>;
   stop?: (appId: string, serial: string) => Promise<void>;
-  start?: (appId: string, serial: string, url: string) => Promise<'sent' | 'timed_out'>;
+  start?: (
+    appId: string,
+    serial: string,
+    url: string,
+    mockScenario?: MockLaunchArgs,
+  ) => Promise<'sent' | 'timed_out'>;
   log?: (line: string) => void;
   at?: () => number;
 }): Required<Pick<AdmissionSteps, 'startCounts' | 'startProcess' | 'startHeld' | 'refusalNote'>> &
@@ -81,17 +92,20 @@ export function androidStartSteps({
       );
       if (running)
         throw new StartRelaunchError("the app's process was running after the force-stop");
+      relaunching?.();
       bundleRequests?.relaunching?.();
       throwIfCancelled();
       log(`android start: restart: the app was stopped at ${at()} ms; sending the same start once`);
-      const sent = await start(appId, serial, url).catch(failed('the start command failed'));
+      const sent = await start(appId, serial, url, mockScenario).catch(
+        failed('the start command failed'),
+      );
       gate?.restart?.();
       log(
         `android start: restart: ${sent === 'sent' ? 'start sent' : 'start command timed out'} at ${at()} ms`,
       );
     },
   });
-  const url = recoveryUrl(appId, serial, launchUrl, metroPort);
+  const url = recoveryUrl(appId, serial, launchUrl, metroPort, mockScenario);
   return {
     startCounts: (outcomes): StartCounts => {
       const requested = bundleRequests?.requested();

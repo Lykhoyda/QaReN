@@ -988,21 +988,31 @@ pub fn parse_hardware_keyboard(output: &crate::exec::CmdOutput) -> Option<bool> 
 }
 
 pub fn launch_spec(udid: &str, app_id: &str, metro_port: u16) -> CmdSpec {
-    CmdSpec::new(
-        "simctl-launch",
-        "xcrun",
-        &[
-            "simctl",
-            "launch",
-            "--terminate-running-process",
-            udid,
-            app_id,
-            "--initialUrl",
-            // Expo stores its dev-menu tutorial finished, so it never covers a fresh install.
-            &format!("http://127.0.0.1:{metro_port}/?disableOnboarding=1"),
-        ],
-        60,
-    )
+    launch_spec_with_mock(udid, app_id, metro_port, None)
+}
+
+pub fn launch_spec_with_mock(
+    udid: &str,
+    app_id: &str,
+    metro_port: u16,
+    mock: Option<&crate::mock_scenario::MockLaunchSpec>,
+) -> CmdSpec {
+    // Expo stores its dev-menu tutorial finished, so it never covers a fresh install.
+    let url = format!("http://127.0.0.1:{metro_port}/?disableOnboarding=1");
+    let mut args = vec![
+        "simctl",
+        "launch",
+        "--terminate-running-process",
+        udid,
+        app_id,
+        "--initialUrl",
+        url.as_str(),
+    ];
+    if let Some(mock) = mock {
+        args.extend(["--qaren-mock-scenario", mock.name.as_str()]);
+        args.extend(["--qaren-mock-nonce", mock.nonce.as_str()]);
+    }
+    CmdSpec::new("simctl-launch", "xcrun", &args, 60)
 }
 
 // check --continue-from: without --terminate-running-process simctl brings the running process to the

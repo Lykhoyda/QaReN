@@ -74,6 +74,9 @@ export function loginStepsAllowed(steps: StoredStep[]): steps is (StoredStep & {
   );
 }
 
+// A saved check that kept its text is found on screen by that text; any other is the model's to judge.
+export const literalCheck = (step: StoredStep): boolean => step.text !== undefined;
+
 export class BlockWriteError extends Error {
   constructor(
     readonly code: 'BLOCK_SLUG_COLLISION' | 'BLOCK_WRITE_REFUSED',

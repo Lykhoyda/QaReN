@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { ensureRunnerForCommand } from '../../dist/agent-device-wrapper.js';
+import { establishRunner } from '../../dist/domain/mock-world.js';
 import type { FastRunnerLivenessDetail } from '../../dist/runners/qaren-ios-runner-client.js';
+import { inMock } from './qa/judgment-fixtures.ts';
 
 // GH #629: a fresh simulator's first XCTest bootstrap predictably overruns the
 // warm READY window, so the first spawn dies while its side effects make an
@@ -175,4 +177,22 @@ test('device_snapshot action=open maps the exhausted-retry failure to RN_FAST_RU
   const body = JSON.parse(result.content[0]!.text) as { ok: boolean; code?: string };
   assert.equal(body.ok, false);
   assert.equal(body.code, 'RN_FAST_RUNNER_DOWN');
+});
+
+test('a named mock walk repairs its runner with one start that keeps all its time; its own session open still retries', async () => {
+  const start = (deps: ReturnType<typeof makeDeps>['deps']) =>
+    ensureRunnerForCommand('SIM-UDID', 'com.example.app', deps);
+  const repair = makeDeps([DEAD, DEAD, ALIVE]);
+  const restartable: unknown[] = [];
+  const { ensure } = repair.deps;
+  repair.deps.ensure = async (deviceId, bundleId, opts: { restartable?: boolean } = {}) => {
+    restartable.push(opts.restartable);
+    await ensure(deviceId, bundleId, opts);
+  };
+  assert.equal((await inMock(() => start(repair.deps))).ok, false);
+  assert.deepEqual([repair.script.events, restartable], [['ensure'], [false]]);
+
+  const open = makeDeps([DEAD, DEAD, ALIVE]);
+  assert.equal((await inMock(() => establishRunner(() => start(open.deps)))).ok, true);
+  assert.equal(open.script.ensureCalls.length, 2);
 });

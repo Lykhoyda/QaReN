@@ -1,5 +1,11 @@
 import { isAbsolute } from 'node:path';
-import { loadBlock, loginStepsAllowed, readBlock } from './blocks.js';
+import {
+  literalCheck,
+  loadBlock,
+  loginStepsAllowed,
+  readBlock,
+  type StoredStep,
+} from './blocks.js';
 import type { CorpusScope } from '../domain/action-store.js';
 import {
   collectInputInventory,
@@ -9,13 +15,20 @@ import {
   planRequiredApp,
   type RefusedLine,
 } from './plan.js';
-import { RunInputs, withInputs } from './inputs.js';
+import { InputPrivacyRefusal, RunInputs, withInputs } from './inputs.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isScreenContent } from './screen-content.js';
 import { isRecord, type Judge } from './questions.js';
 import { preflightPlan } from './preflight.js';
 import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js';
 import { requestFaultRefusal } from './request-faults.js';
+import {
+  MOCK_PROTOCOL_UNAVAILABLE,
+  MOCK_PROTOCOL_VERSION,
+  MOCK_REQUEST_FAULT_CONFLICT,
+  MockRefused,
+  validMockScenario,
+} from './mock-scenario.js';
 import { planHasKeyboardHide } from './keyboard-hide-session.js';
 import { HIDE_MESSAGES, KEYBOARD_PLATFORM_UNSUPPORTED } from '../domain/keyboard-hide.js';
 import { DOUBLE_TAP_ANDROID_REFUSAL, DOUBLE_TAP_UNSUPPORTED } from '../domain/double-tap.js';
@@ -81,13 +94,22 @@ export function ownedLogin(
   return eligibleLogin(slug, content, appId, platform);
 }
 
+type ScannedPlan = ReturnType<typeof collectInputInventory>;
+
+// A mocked plan with a request fault stops here, before any file, input or model is read.
+function scanInputs(plan: string, mocked: boolean): ScannedPlan {
+  const scanned = collectInputInventory(plan);
+  if (scanned.refused.length) throw new UnparseablePlan(scanned.refused);
+  if (mocked && scanned.hasRequestFaults) throw new MockRefused(MOCK_REQUEST_FAULT_CONFLICT);
+  return scanned;
+}
+
 export function inputInventory(
   plan: string,
   login?: LoginSnapshot,
+  scanned = scanInputs(plan, false),
 ): { requiredInputs: string[]; nonSecretInputs?: string[] } {
   const invalid = () => new Error('CORE_REFUSED: runtime input inventory refused');
-  const scanned = collectInputInventory(plan);
-  if (scanned.refused.length) throw new UnparseablePlan(scanned.refused);
   const declarations = new Map(
     scanned.names.map((name) => [name, scanned.nonSecretInputs.includes(name)]),
   );
@@ -134,9 +156,57 @@ export async function parseInputPreflight(value: unknown, judge: Judge): Promise
   try {
     return await inputPreflight(value, judge);
   } catch (error) {
-    if (!(error instanceof UnparseablePlan)) throw error;
-    return { ok: false, code: 'PLAN_UNPARSEABLE', refused: planDiagnostics(error.refused) };
+    if (error instanceof UnparseablePlan)
+      return { ok: false, code: 'PLAN_UNPARSEABLE', refused: planDiagnostics(error.refused) };
+    if (error instanceof MockRefused)
+      return { ok: false, code: error.code, message: error.message };
+    if (!isRecord(value) || value.mockScenario === undefined) throw error;
+    // The CLI picks its advice from this cause: a mocked run never reads the message.
+    return {
+      ok: false,
+      code: 'CORE_REFUSED',
+      message: 'runtime input preflight refused',
+      cause: error instanceof InputPrivacyRefusal ? 'privacy' : 'input',
+    };
   }
+}
+
+const MOCK_REQUEST_KEYS: Readonly<Record<string, readonly string[]>> = {
+  'input-inventory': ['v', 'phase', 'plan', 'platform', 'appId', 'login', 'mockScenario'],
+  'plan-preflight': [
+    'v',
+    'phase',
+    'plan',
+    'platform',
+    'appId',
+    'inputProtocol',
+    'inputs',
+    'loginSnapshot',
+    'mockScenario',
+  ],
+};
+
+// A request this core only half understands is refused, never run as an ordinary check.
+function mockRequested(value: Record<string, unknown>): boolean {
+  if (value.mockScenario === undefined) return false;
+  const known = MOCK_REQUEST_KEYS[String(value.phase)] ?? [];
+  if (
+    !validMockScenario(value.mockScenario, 'preflight') ||
+    !Object.keys(value).every((key) => known.includes(key))
+  )
+    throw new MockRefused(MOCK_PROTOCOL_UNAVAILABLE);
+  return true;
+}
+
+function loginStepKind(step: StoredStep): string {
+  if (step.kind === 'check') return literalCheck(step) ? 'check-literal' : 'check-phrase';
+  return step.kind === 'press' && step.double ? 'press-double' : step.kind;
+}
+
+// Kinds only: the CLI matches a replayed login step to its kind and never sees the step's words.
+function loginStepKinds(content: string | null | undefined): { loginSteps?: string[] } {
+  const stored = content ? readBlock(content) : undefined;
+  return stored && !('invalid' in stored) ? { loginSteps: stored.steps.map(loginStepKind) } : {};
 }
 
 function requiredAppReply(plan: unknown): { requiredApp: object | null } {
@@ -157,7 +227,10 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
   )
     throw invalid();
   const platform = value.platform;
+  const mocked = mockRequested(value);
+  const mockProtocol = mocked ? { mockProtocol: MOCK_PROTOCOL_VERSION } : {};
   if (value.phase === 'input-inventory') {
+    const scanned = scanInputs(value.plan, mocked);
     let loginSnapshot: LoginSnapshot | undefined;
     if (value.login !== undefined) {
       if (
@@ -183,11 +256,16 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     return {
       ok: true,
       inputProtocol: 1,
-      ...inputInventory(value.plan, loginSnapshot),
+      ...mockProtocol,
+      ...inputInventory(value.plan, loginSnapshot, scanned),
       ...(loginSnapshot ? { loginSnapshot } : {}),
+      ...(mocked
+        ? { pendingLines: scanned.pendingLines, ...loginStepKinds(loginSnapshot?.content) }
+        : {}),
     };
   }
   if (value.phase !== 'plan-preflight' || value.inputProtocol !== 1) throw invalid();
+  const scanned = scanInputs(value.plan, mocked);
   if (
     value.screenContent !== undefined &&
     (value.quotedOnly !== true || !isScreenContent(value.screenContent))
@@ -206,7 +284,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     loginSnapshot = eligibleLogin(snap.slug, snap.content, value.appId, platform);
     if (loginSnapshot.content !== snap.content) throw invalid();
   }
-  const inventory = inputInventory(value.plan, loginSnapshot);
+  const inventory = inputInventory(value.plan, loginSnapshot, scanned);
   const privacy = new ObservedPrivacy();
   const inputs = new RunInputs(
     value.inputs,
@@ -277,7 +355,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
       ? requestFaultRefusal(
           result.prepared.blocks,
           platform,
-          value.quotedOnly === true ? 'installed' : undefined,
+          mocked ? 'mock' : value.quotedOnly === true ? 'installed' : undefined,
         )
       : undefined;
     if (fault) return { ok: false, ...fault, jev: result.jev };
@@ -287,6 +365,7 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     return {
       ...result,
       inputProtocol: 1,
+      ...mockProtocol,
       ...inventory,
       ...required,
       // The CLI starts no device work until this core has shown it knows the setting.

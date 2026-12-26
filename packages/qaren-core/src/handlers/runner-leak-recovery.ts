@@ -1,4 +1,5 @@
 import { sleep as cancellableSleep } from '../domain/cancellation.js';
+import { isMockWalk, repairRunner } from '../domain/mock-world.js';
 import type { ToolResult } from '../utils.js';
 
 export interface RunnerLeakNode {
@@ -104,6 +105,16 @@ export async function recoverFromRunnerLeak(
   ctx: RecoveryContext,
   deps: RecoveryDeps,
 ): Promise<RecoveryOutcome> {
+  return (
+    (await repairRunner(() => recoverLeak(ctx, deps), true)) ?? {
+      recovered: false,
+      result: emptyResult(),
+      reason: 'reopen-failed',
+    }
+  );
+}
+
+async function recoverLeak(ctx: RecoveryContext, deps: RecoveryDeps): Promise<RecoveryOutcome> {
   if (ctx.alreadyRecovered) {
     return { recovered: false, result: emptyResult(), reason: 'already-attempted' };
   }
@@ -116,11 +127,14 @@ export async function recoverFromRunnerLeak(
 
   const sleep = deps.sleep ?? defaultSleep;
 
+  // A named mock walk only attaches: a launch from here would start the app without its scenario.
+  const mayLaunch = !isMockWalk();
+
   // Tier 0 (GH #186): non-destructive reacquire — re-foreground the target app
   // via the fast-runner WITHOUT closing the session or relaunching. Most
   // state-preserving and fastest; strictly additive (falls through to the
   // existing tiers if it doesn't clear the sentinel).
-  if (deps.reacquire) {
+  if (mayLaunch && deps.reacquire) {
     const tier0 = await attemptReacquireCycle(deps, sleep);
     if (tier0.phase === 'success') {
       return { recovered: true, result: tier0.result, tier: 'reacquire' };
@@ -134,7 +148,7 @@ export async function recoverFromRunnerLeak(
   }
 
   // Tier 2: full app relaunch — destructive but establishes fresh app state.
-  const tier2 = await attemptRecoveryCycle(ctx, deps, false, sleep);
+  const tier2 = mayLaunch ? await attemptRecoveryCycle(ctx, deps, false, sleep) : tier1;
   if (tier2.phase === 'success') {
     return { recovered: true, result: tier2.result, tier: 'full-relaunch' };
   }

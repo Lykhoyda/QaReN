@@ -1541,6 +1541,7 @@ fn request() -> CoreRequest {
         app_source: None,
         screen_content: None,
         interaction: None,
+        mock_scenario: None,
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,
@@ -5208,6 +5209,67 @@ fn play_protect_accounting_survives_a_result_received_during_cancellation() {
         serde_json::to_value(outcome.ledger).unwrap()["playProtect"],
         summary
     );
+}
+
+fn named_mock() -> Option<core::CoreMockScenario> {
+    Some(core::CoreMockScenario {
+        v: 1,
+        name: "comments-roundtrip".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
+        login_steps: Vec::new(),
+    })
+}
+
+// The approved design of `check --mock-scenario`: a line with one byte that is not text ends the walk, and
+// a runner the core names after it is still recorded, so it can be stopped.
+#[test]
+fn a_mocked_walk_refuses_a_line_that_is_not_text_and_keeps_the_runner_it_started() {
+    use qaren::exec::RealRunner;
+    // Only the byte is wrong: an ordinary walk reads another in its place and goes on.
+    let note = envelope(2, "diagnostic", r#"{"kind":"?"}"#);
+    let driver = envelope(3, "resource", r#"{"kind":"runner_driver","pid":4242}"#);
+    for mocked in [false, true] {
+        let repo = common::temp_repo();
+        let mut said = format!("{note}\n{driver}\n").into_bytes();
+        let byte = said.iter().position(|byte| *byte == b'?').unwrap();
+        said[byte] = 0xff;
+        std::fs::write(repo.join("said"), said).unwrap();
+        let args = ["-c", "read -r _; cat said; exec sleep 5"];
+        let mut spec = CmdSpec::new("core fixture", "/bin/sh", &args, 20);
+        spec.cwd = Some(repo.to_path_buf());
+        let mut request = request();
+        request.mock_scenario = named_mock().filter(|_| mocked);
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let child = core::spawn(&mut runner, &spec, &repo.join("core.log"), &request).unwrap();
+        let mut drivers = Vec::new();
+        let brief = Budgets {
+            walk_seconds: 1,
+            step_seconds: 1,
+        };
+        let outcome = core::wait(&mut runner, child, brief, &mut |_, pid| drivers.push(pid));
+        assert_eq!(drivers, [4242]);
+        let refused = matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "MOCK_PROTOCOL_UNAVAILABLE");
+        assert_eq!(refused, mocked, "{:?}", outcome.verdict);
+    }
+}
+
+// The approved design of `check --mock-scenario`: what ended the run first stays its cause, even over a
+// line that its stopped child cut short.
+#[test]
+fn a_cancelled_mocked_walk_keeps_its_cause_over_a_broken_line() {
+    for (kind, payload) in [("row", "{}"), ("result", r#"{"verdict":"PASS"}"#)] {
+        let repo = common::temp_repo();
+        let mut request = request();
+        request.mock_scenario = named_mock();
+        let mut mock = MockRunner::new();
+        let line = envelope(2, kind, payload) + "\n";
+        mock.expect_spawn_piped("walk.js", 9000, &line, None);
+        let child = core::spawn(&mut mock, &spec(), &repo.join("core.log"), &request).unwrap();
+        mock.cancel_at_ms = Some((0, "received SIGTERM".into()));
+        let outcome = core::wait(&mut mock, child, budgets(), &mut |_, _| {});
+        let failure = outcome.failure.expect(kind);
+        assert_eq!(failure.code, FailureCode::RunCancelled, "{kind}");
+    }
 }
 
 fn request_fault_wire() -> serde_json::Value {

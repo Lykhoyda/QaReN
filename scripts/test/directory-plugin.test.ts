@@ -156,6 +156,7 @@ test('directory plugin text files enforce path, credential, literal-only, instal
       pattern: /\bqaren (?:status|cleanup)\s+<[^>]+>/,
     },
     { label: 'unquoted --device placeholder', pattern: /--device\s+<[^>]+>/ },
+    { label: 'unquoted --mock-scenario placeholder', pattern: /--mock-scenario\s+<[^>]+>/ },
     {
       label: 'braced parameter expansion the directory validator reads as a credential',
       pattern: /\$\{/,

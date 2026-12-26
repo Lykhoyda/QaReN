@@ -1,4 +1,5 @@
 import { isAbort } from '../domain/cancellation.js';
+import { RUNNER_RELAUNCH_LIMIT } from '../domain/mock-world.js';
 
 // Only a step that failed before sending anything may ask for runner recovery.
 // alive: it answers (or answers as another driver's, which is not QaReN's
@@ -7,8 +8,7 @@ import { isAbort } from '../domain/cancellation.js';
 // app-changed: the app's process is gone or is a different one, so there is no state to return to.
 export type RunnerRecovery = 'alive' | 'relaunched' | 'down' | 'app-changed';
 
-// One start per call; a run that needs a third start has an unstable runner and is refused.
-export const RUNNER_RELAUNCH_LIMIT = 2;
+export { RUNNER_RELAUNCH_LIMIT };
 
 export interface RunnerRecoveryDeps {
   // The app's process id, undefined when it is not running; rejects when it cannot be read.
@@ -18,6 +18,8 @@ export interface RunnerRecoveryDeps {
   // Records the relaunch against the app's process before and after it.
   relaunched(fromPid: number | undefined, toPid: number | undefined): void;
   note?(line: string): void;
+  // How many restarts this recovery may count; a mock walk counts its own at the runner's spawn.
+  limit?: number;
 }
 
 export interface RunnerRecoveryPort {
@@ -26,6 +28,7 @@ export interface RunnerRecoveryPort {
 }
 
 export function createRunnerRecovery(deps: RunnerRecoveryDeps): RunnerRecoveryPort {
+  const limit = deps.limit ?? RUNNER_RELAUNCH_LIMIT;
   let relaunches = 0;
   const note = (line: string): void => {
     try {
@@ -47,7 +50,7 @@ export function createRunnerRecovery(deps: RunnerRecoveryDeps): RunnerRecoveryPo
       return relaunches;
     },
     async recover() {
-      const allowed = relaunches < RUNNER_RELAUNCH_LIMIT;
+      const allowed = relaunches < limit;
       // A runner that answers needs no app read; only a start is weighed against the app's process.
       const first = await deps.runner(false);
       if (first === 'alive') return 'alive';
