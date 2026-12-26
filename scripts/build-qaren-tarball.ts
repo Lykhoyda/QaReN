@@ -67,7 +67,7 @@ const LINK_ARGS: Record<QarenPlatform, readonly string[]> = {
   'linux-x64-gnu': [],
 };
 
-// Every entry the CLI spawns from its runtime directory (packages/qaren-cli/src/core.rs).
+// Every entry the CLI spawns from its runtime directory (packages/qaren-cli/src/core.rs and src/core/).
 export const SPAWNED_ENTRIES = [
   'qa/walk.js',
   'qa/fresh-install-preflight.js',
