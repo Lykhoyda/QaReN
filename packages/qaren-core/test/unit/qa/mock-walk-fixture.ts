@@ -49,6 +49,9 @@ export interface Script {
   build?: string;
   // What the app shows after each action it receives, by test ID; the last stays.
   screens?: Record<string, Shown>[];
+  // The title of the iOS system prompt in front; its buttons are the screen's nodes. The runner reads a prompt
+  // as an Alert with its buttons, and nothing of the app beneath it.
+  prompt?: string;
   // walkApp: the software keyboard is up until the app receives an action.
   keyboard?: true;
   // walkApp: the model may be asked whether a window covers the app.
@@ -146,8 +149,10 @@ function shownNodes(): NativeNode[] {
   const shown = Object.entries(screens[Math.min(count.send, screens.length - 1)]);
   const node = { enabled: true, hittable: true };
   const box = (y: number, height: number) => ({ rect: { x: 0, y, width: 400, height } });
+  const { prompt } = script;
+  const root = prompt ? { type: 'Alert', label: prompt } : { type: 'Application' };
   return [
-    { ...node, ref: 'e0', index: 0, depth: 0, type: 'Application', ...box(0, 800) },
+    { ...node, ref: 'e0', index: 0, depth: 0, ...root, ...box(0, 800) },
     ...shown.map(([identifier, own], i) => ({
       ...node,
       ref: `e${i + 1}`,

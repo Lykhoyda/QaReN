@@ -334,7 +334,9 @@ impl MockEnding<'_> {
                 && match remedy {
                     None => true,
                     Some(MockRemedy::LoginDraw) => code == "DRAW_NOT_PROVEN",
-                    Some(MockRemedy::DoubleAlert) => ios && code == "DOUBLE_TAP_UNSUPPORTED",
+                    Some(MockRemedy::DoubleAlert | MockRemedy::DoublePrompt) => {
+                        ios && code == "DOUBLE_TAP_UNSUPPORTED"
+                    }
                     Some(MockRemedy::StaleFront) => code.starts_with("ANDROID_WALK_"),
                     Some(MockRemedy::WalkRunnerDown) => {
                         !opening && matches!(code, "RN_ANDROID_RUNNER_DOWN" | "RN_FAST_RUNNER_DOWN")
@@ -350,6 +352,7 @@ impl MockEnding<'_> {
 pub(crate) enum MockRemedy {
     LoginDraw,
     DoubleAlert,
+    DoublePrompt,
     StaleFront,
     WalkRunnerDown,
 }
@@ -1460,6 +1463,7 @@ impl Failure {
         match remedy {
             Some(MockRemedy::LoginDraw) => return LOGIN_DRAW_NOT_PROVEN_NEXT,
             Some(MockRemedy::DoubleAlert) => return DOUBLE_TAP_APP_ALERT_NEXT,
+            Some(MockRemedy::DoublePrompt) => return DOUBLE_TAP_SYSTEM_PROMPT_NEXT,
             Some(MockRemedy::StaleFront) => return RUNNER_STALE_NEXT,
             Some(MockRemedy::WalkRunnerDown) => return Self::runner_down_next_action(code),
             None => {}

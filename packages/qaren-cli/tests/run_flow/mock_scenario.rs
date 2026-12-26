@@ -791,7 +791,16 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         "1. Double tap \"OK\"",
         shows(json!([alert])),
         "refused, CORE_REFUSED, DOUBLE_TAP_UNSUPPORTED, confirmed, line 1, plan 1 fail",
-        "Write Tap with the button's label instead",
+        "An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead",
+    );
+    let prompt = "“rn-dev-agent-test” Would Like to Send You Notifications";
+    let buttons = json!([{ "deny": "Don’t Allow", "allow": "Allow" }]);
+    ends(
+        Ios,
+        "1. Double tap \"Allow\"",
+        with(shows(buttons), "prompt", prompt.into()),
+        "refused, CORE_REFUSED, DOUBLE_TAP_UNSUPPORTED, confirmed, line 1, plan 1 fail",
+        "A system prompt closes on the first tap, so a second tap would land on the app beneath it. Write Tap with the button's label instead",
     );
     ends(
         Ios,
@@ -808,15 +817,17 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         "# 1. Double tap \"Log in\"\n- doubleTapOn: { text: \"Log in\" }\n",
         json!([{ "login-screen": "Log in" }]),
     );
-    // Only iOS tells an alert from another control.
-    let alerted = json!({ "type": "result", "set": { "remedy": "double-alert" } });
-    ends(
-        Android,
-        HOME,
-        forged(doubled.clone(), alerted),
-        "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 fail, plan 1 fail",
-        MATCH_CORE,
-    );
+    // Only iOS tells an alert or a system prompt from another control.
+    for remedy in ["double-alert", "double-prompt"] {
+        let advised = json!({ "type": "result", "set": { "remedy": remedy } });
+        ends(
+            Android,
+            HOME,
+            forged(doubled.clone(), advised),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 fail, plan 1 fail",
+            MATCH_CORE,
+        );
+    }
     ends(
         Android,
         HOME,
@@ -1472,6 +1483,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
     let remedies = [
         "login-draw",
         "double-alert",
+        "double-prompt",
         "stale-front",
         "walk-runner-down",
     ];

@@ -9319,6 +9319,7 @@ async function walkBlockScoped(
                   refusal: refuseItem(item, {
                     code: DOUBLE_TAP_UNSUPPORTED,
                     message: DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
+                    remedy: 'double-prompt',
                   }),
                 };
                 break;
