@@ -354,10 +354,11 @@ fn receipts_report_restore_early_returns_and_preserve_skip_reasons() {
             std::fs::remove_file(f.0.join("repo/app/pnpm-lock.yaml")).unwrap();
         }
         if case == "outside-repo" {
+            std::fs::create_dir_all(f.0.join("outside")).unwrap();
             ctx.record.candidate.project_root = f.0.join("outside");
         }
         restore(&mut ctx, &f.0.join("repo"), case != "disabled").unwrap();
-        crate::commands::prepare::install_deps(&mut ctx).unwrap();
+        crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap();
         stage(&mut ctx).unwrap();
         publish(&mut ctx).unwrap();
         let receipt = crate::commands::prepare::finish_receipt(
@@ -419,7 +420,7 @@ fn receipts_measure_failed_installs_and_report_unreached_operations() {
         .mock
         .expect_run("pnpm install", CmdOutput::failed(1, "install failed"));
     let mut ctx = f.context(&mut runner, "failed-install");
-    let failure = crate::commands::prepare::install_deps(&mut ctx).unwrap_err();
+    let failure = crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap_err();
     let receipt = crate::commands::prepare::finish_receipt(
         ctx,
         crate::receipt::ReceiptResult::Failed,
@@ -492,7 +493,7 @@ fn miss_then_hit_still_installs_and_stages_before_build_mutation() {
     restore(&mut ctx, &f.0.join("repo"), true).unwrap();
     assert!(entry.join(".readers/second").is_file());
     assert!(ctx.notes.contains(&("deps_cache".into(), "hit".into())));
-    crate::commands::prepare::install_deps(&mut ctx).unwrap();
+    crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap();
     assert_eq!(ctx.record.phase, Phase::DepsInstalled);
     // A hit already has its entry, so staging runs no command at all.
     let before = ctx.runner.commands_executed();
@@ -905,7 +906,7 @@ fn partial_restore_removes_every_copied_directory() {
         .mock
         .expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     let mut ctx = f.context(&mut runner, "cold");
-    crate::commands::prepare::install_deps(&mut ctx).unwrap();
+    crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap();
 }
 
 #[test]
@@ -940,7 +941,7 @@ fn failed_install_disabled_cache_unsupported_layout_and_disk_do_not_publish() {
         let mut ctx = f.context(&mut runner, "failed");
         restore(&mut ctx, &f.0.join("repo"), case != "disabled").unwrap();
         if case == "install" {
-            assert!(crate::commands::prepare::install_deps(&mut ctx).is_err());
+            assert!(crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).is_err());
         } else {
             f.modules();
             stage(&mut ctx).unwrap();
@@ -1464,7 +1465,7 @@ fn operation_events_report_success_and_handled_failures() {
         events::attach(&path);
         let mut ctx = f.context(&mut runner, "events");
         restore(&mut ctx, &f.0.join("repo"), true).unwrap();
-        let installed = crate::commands::prepare::install_deps(&mut ctx);
+        let installed = crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks"));
         assert_eq!(installed.is_err(), failure == "install");
         if installed.is_ok() {
             f.modules();

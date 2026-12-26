@@ -5,7 +5,7 @@ use qaren::buildplan::{
     PREWARM_SCHEMA,
 };
 use qaren::commands::prepare::{prepare, PrepareArgs};
-use qaren::commands::prewarm::{prewarm, PrewarmArgs};
+use qaren::commands::prewarm::PrewarmArgs;
 use qaren::commands::{cleanup, status};
 use qaren::exec::{CmdOutput, MockRunner, Spawned};
 use qaren::failure::FailureCode;
@@ -812,6 +812,7 @@ fn prewarm_records_lockfile_binding_and_no_secrets() {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
+    script_prewarm_claim(&mut mock);
     mock.expect_run("pnpm fetch", CmdOutput::success(""));
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -875,6 +876,7 @@ fn prewarm_ignores_qaren_state_in_the_drift_comparison() {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success("?? .qaren/\0"));
+    script_prewarm_claim(&mut mock);
     mock.expect_run("pnpm fetch", CmdOutput::success(""));
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -906,6 +908,7 @@ fn prewarm_still_fails_on_drift_outside_qaren_state() {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
+    script_prewarm_claim(&mut mock);
     mock.expect_run("pnpm fetch", CmdOutput::success(""));
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -933,6 +936,7 @@ fn prewarm_refuses_as_unavailable_when_the_candidate_cannot_be_read_after_instal
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
+    script_prewarm_claim(&mut mock);
     mock.expect_run("pnpm fetch", CmdOutput::success(""));
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("git", CmdOutput::failed(128, "fatal: not a git repository"));
@@ -991,6 +995,7 @@ fn prewarm_accepts_an_existing_handoff_integration_baseline() {
     );
     mock.expect_run("show HEAD:test-app/package.json", CmdOutput::success("{}"));
     common::script_tracked_file_identity(&mut mock, "test-app/package.json", "100644");
+    script_prewarm_claim(&mut mock);
     mock.expect_run("pnpm fetch", CmdOutput::success(""));
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
@@ -1519,6 +1524,7 @@ fn prewarm_and_prepare_without_a_private_terminal_refuse_with_its_own_code() {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
+    script_prewarm_claim(&mut mock);
     let own_error = "ERR_PNPM_FETCH_401 GET https://ci:hunter2@registry.example.com/pkg";
     mock.expect_run("pnpm fetch", CmdOutput::failed(1, own_error));
     let prewarmed = prewarm(
@@ -1822,6 +1828,7 @@ fn configured_registry_auth_does_not_extend_prewarm_fetch() {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(""));
+    script_prewarm_claim(&mut mock);
     mock.expect_run(
         "pnpm fetch",
         CmdOutput::failed(1, "synthetic registry refusal"),
@@ -1837,4 +1844,16 @@ fn configured_registry_auth_does_not_extend_prewarm_fetch() {
         .iter()
         .all(|spec| spec.registry_auth_env.is_empty()));
     assert!(!mock.calls.iter().any(|spec| spec.label == "pnpm-install"));
+}
+
+// Prewarm holds the checkout's install lock while pnpm writes, under a lock root outside the checkout as the host's
+// is; the claim reads this process's own identity first.
+fn prewarm(runner: &mut dyn qaren::exec::Runner, args: &PrewarmArgs) -> qaren::receipt::Receipt {
+    let locks = common::temp_repo();
+    qaren::commands::prewarm::prewarm(runner, args, &locks.join("locks"))
+}
+
+fn script_prewarm_claim(mock: &mut MockRunner) {
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps", CmdOutput::success("qaren prewarm\n"));
 }

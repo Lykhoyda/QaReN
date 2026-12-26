@@ -552,20 +552,33 @@ fn cleanup_with_authority(
         .as_ref()
         .is_some_and(|r| r.reader || r.staging);
     let guarded_build_slot = record.resources.build_slot.is_some();
+    // A dependency install's lock is the run's build lock while the install runs; until the run's own qaren
+    // process is proven gone, cleanup neither signals its installer nor releases the claim from this snapshot.
+    let guarded_install = record.resources.build_lock.as_ref().is_some_and(|lock| {
+        lock.lock_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("deps-install-"))
+    });
     let owner = match (
         producers
             || guarded_simulator
             || guarded_phone
             || guarded_iphone
             || cache_owned
-            || guarded_build_slot,
+            || guarded_build_slot
+            || guarded_install,
         &record.prepare,
     ) {
         (true, Some(prepare)) => Some(probe_pid_identity(runner, prepare)),
         _ => None,
     };
     if owner == Some(PidLiveness::AliveMatching)
-        || ((guarded_simulator || guarded_phone || guarded_iphone || guarded_build_slot)
+        || ((guarded_simulator
+            || guarded_phone
+            || guarded_iphone
+            || guarded_build_slot
+            || guarded_install)
             && !matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign)))
     {
         if had_runner {
@@ -580,6 +593,8 @@ fn cleanup_with_authority(
                 "iphone_runner"
             } else if guarded_build_slot {
                 "build_slot"
+            } else if guarded_install {
+                "build_lock"
             } else {
                 "core"
             }

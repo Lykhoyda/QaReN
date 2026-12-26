@@ -60,7 +60,20 @@ impl NativeFingerprint {
 // Native inputs are the files git considers part of the candidate (tracked or
 // untracked-but-not-ignored); generated dirs like a CNG ios/ are ignored by
 // git and therefore excluded — they are build outputs, not inputs.
+#[cfg(test)]
 fn is_native_input(rel: &str, platform_dir: &str) -> bool {
+    is_native_input_for(rel, platform_dir, crate::package_manager::Manager::Pnpm)
+}
+
+// The selected manager's lockfile joins the fixed inputs; pnpm's set is unchanged.
+fn is_native_input_for(
+    rel: &str,
+    platform_dir: &str,
+    manager: crate::package_manager::Manager,
+) -> bool {
+    if rel == manager.lockfile() {
+        return true;
+    }
     match rel {
         "package.json"
         | "pnpm-lock.yaml"
@@ -858,7 +871,7 @@ fn hash_entry(
                 Ok(sha256_hex(link_hash.as_bytes()))
             }
             Some(resolved) if inside && resolved.is_file() => {
-                let content = std::fs::read(&resolved)
+                let content = crate::package_manager::read_file(&resolved)
                     .map_err(|e| format!("cannot read symlink target of {rel}: {e}"))?;
                 Ok(sha256_hex(
                     format!("{link_hash}\0{}", sha256_hex(&content)).as_bytes(),
@@ -872,7 +885,7 @@ fn hash_entry(
             }
         };
     }
-    match std::fs::read(path) {
+    match crate::package_manager::read_file(path) {
         Ok(bytes) => Ok(sha256_hex(&bytes)),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
     }
@@ -884,6 +897,25 @@ pub fn compute(
     project_root: &Path,
     platform_dir: &str,
 ) -> Result<NativeFingerprint, Failure> {
+    compute_with(
+        runner,
+        repo_root,
+        project_root,
+        platform_dir,
+        None,
+    )
+}
+
+// An npm app's manager is an input too: the same files installed another way lay out other native modules. pnpm adds
+// no entry, so its fingerprints keep their values.
+pub fn compute_with(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    project_root: &Path,
+    platform_dir: &str,
+    recorded: Option<crate::package_manager::Manager>,
+) -> Result<NativeFingerprint, Failure> {
+    let manager = crate::package_manager::Manager::of_record(recorded);
     let started = runner.monotonic_ms();
     let Ok(project_rel_path) = project_root.strip_prefix(repo_root) else {
         return Err(Failure::new(
@@ -944,7 +976,7 @@ pub fn compute(
         let Some(rel) = entry.strip_prefix(&prefix) else {
             continue;
         };
-        if is_native_input(rel, platform_dir) {
+        if is_native_input_for(rel, platform_dir, manager) {
             if is_dynamic_config(rel) {
                 dynamic_config = Some(rel.to_string());
             }
@@ -961,7 +993,7 @@ pub fn compute(
     let mut expo_unavailable = None;
     if platform_dir == "ios" && (dynamic_config.is_some() || uses_expo(project_root)) {
         let started = runner.monotonic_ms();
-        let expo = expo_fingerprint(runner, project_root, platform_dir);
+        let expo = expo_fingerprint(runner, project_root, platform_dir, manager);
         expo_fingerprint_ms = Some(runner.monotonic_ms().saturating_sub(started));
         match expo {
             Ok(expo) => evaluated = Some(expo),
@@ -969,7 +1001,7 @@ pub fn compute(
         }
     } else if platform_dir == "android" && dynamic_config.is_some() {
         let started = runner.monotonic_ms();
-        let expo = android_expo_fingerprint(runner, project_root);
+        let expo = android_expo_fingerprint(runner, project_root, manager);
         expo_fingerprint_ms = Some(runner.monotonic_ms().saturating_sub(started));
         match expo {
             Ok((expo, ci)) => {
@@ -1104,6 +1136,25 @@ pub fn compute(
         entries.push((rel.clone(), entry));
     }
     entries.extend(dep_manifest);
+    if recorded.is_some() {
+        // The selected lockfile's bytes count even when Git ignores the file, since the install reads it either
+        // way. No listed file can be named with a leading NUL, so these entries never collide with an input.
+        let lock = crate::package_manager::lockfile_sha256(project_root, manager)
+            .map_err(|detail| {
+                Failure::new(
+                    "plan",
+                    FailureCode::NativeInputUnreadable,
+                    format!("native input {} could not be proven: {detail}", manager.lockfile()),
+                    "make the file readable (or remove it from the candidate), then re-run prepare",
+                )
+            })?
+            .unwrap_or_else(|| "absent".to_string());
+        entries.push(("\0lockfile".to_string(), lock));
+        entries.push((
+            "\0package-manager".to_string(),
+            manager.name().to_string(),
+        ));
+    }
     entries.sort();
     let mut manifest = String::new();
     for (key, hash) in &entries {
@@ -1180,20 +1231,22 @@ fn expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
     platform: &str,
+    manager: crate::package_manager::Manager,
 ) -> Result<String, String> {
-    let cli = resolve_expo_fingerprint(runner, project_root)?;
-    generate_expo_fingerprint(runner, project_root, platform, &cli, false)
+    let cli = resolve_expo_fingerprint(runner, project_root, manager)?;
+    generate_expo_fingerprint(runner, project_root, platform, &cli, false, manager)
 }
 
 fn android_expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
+    manager: crate::package_manager::Manager,
 ) -> Result<(String, String), String> {
-    let cli = resolve_expo_fingerprint(runner, project_root)?;
+    let cli = resolve_expo_fingerprint(runner, project_root, manager)?;
     // Prebuild removes CI; Gradle and expo run:android set CI=1. Both views
     // must be available before either may authorize native reuse.
-    let expo = generate_expo_fingerprint(runner, project_root, "android", &cli, false);
-    let ci = generate_expo_fingerprint(runner, project_root, "android", &cli, true);
+    let expo = generate_expo_fingerprint(runner, project_root, "android", &cli, false, manager);
+    let ci = generate_expo_fingerprint(runner, project_root, "android", &cli, true, manager);
     match (expo, ci) {
         (Ok(expo), Ok(ci)) => Ok((expo, ci)),
         (Err(expo), Err(ci)) => Err(format!("expo: {expo}; expo-ci: {ci}")),
@@ -1205,13 +1258,18 @@ fn android_expo_fingerprint(
 fn resolve_expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
+    manager: crate::package_manager::Manager,
 ) -> Result<String, String> {
     let root = project_root.to_string_lossy();
     let resolved = runner.run_private(
-        &expo_fingerprint_spec(
-            "expo-fingerprint-resolve",
+        &crate::package_manager::app_cli_spec(
+            expo_fingerprint_spec(
+                "expo-fingerprint-resolve",
+                project_root,
+                &["-e", RESOLVE_EXPO_FINGERPRINT, &root],
+            ),
+            manager,
             project_root,
-            &["-e", RESOLVE_EXPO_FINGERPRINT, &root],
         ),
         &[],
     );
@@ -1231,6 +1289,7 @@ fn generate_expo_fingerprint(
     platform: &str,
     cli: &str,
     ci: bool,
+    manager: crate::package_manager::Manager,
 ) -> Result<String, String> {
     let mut spec = expo_fingerprint_spec(
         if ci {
@@ -1245,6 +1304,7 @@ fn generate_expo_fingerprint(
         spec.unset.retain(|key| key != "CI");
         spec = spec.env("CI", "1");
     }
+    let spec = crate::package_manager::app_cli_spec(spec, manager, project_root);
     let generated = runner.run_private(&spec, &[]);
     if !exited_zero(&generated) {
         return Err(format!(

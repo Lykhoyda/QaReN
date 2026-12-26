@@ -126,9 +126,18 @@ fn script_validation_porcelain(
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(porcelain));
+    // An npm app's install modes are asked while it is validated, before anything is recorded; a mock that runs
+    // npm's settings reads for real answers them itself.
+    if tools.contains(&"npm") && mock.real_private.as_deref() != Some("npm-config") {
+        script_npm_modes(mock, "dry-run=false\npackage-lock-only=false\n");
+    }
     for tool in tools {
         mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
     }
+}
+
+fn script_npm_modes(mock: &mut MockRunner, answer: &str) {
+    mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success(answer));
 }
 
 #[test]
@@ -166,7 +175,8 @@ fn prepare_checks_the_installed_cli_before_device_allocation() {
     assert_eq!(record.phase, Phase::Failed);
     assert!(!record.resources.any_owned());
     assert!(record.build.is_none());
-    assert!(!repo.join(".locks").exists());
+    // pnpm held the checkout's install lock only while it installed; no device lock was ever taken.
+    assert!(std::fs::read_dir(repo.join(".locks")).unwrap().next().is_none());
     assert!(!mock
         .calls
         .iter()
@@ -8974,26 +8984,16 @@ fn pool_falls_back_to_a_temporary_simulator_when_this_process_identity_is_unprov
     mock.expect_run("ps", CmdOutput::failed(1, "operation not permitted"));
     mock.expect_run("ps", CmdOutput::failed(1, "operation not permitted"));
     mock.expect_run("lsof", free_port());
-    common::script_ios_deps(&mut mock);
-    mock.expect_run("ls-files", CmdOutput::success(""));
-    common::script_xcode(&mut mock);
-    mock.expect_run("simctl create", CmdOutput::failed(1, "boom"));
 
     let receipt = prepare(&mut mock, &pool_args(&scenario_path));
 
-    assert_eq!(
-        receipt.result,
-        ReceiptResult::Failed,
-        "{}",
-        receipt.to_json()
-    );
+    // A run that cannot prove its own process later cannot hold the checkout's
+    // install lock, so after the pool falls back it refuses before pnpm installs, and nothing is borrowed.
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{failure:?}");
     assert_eq!(mock.remaining(), 0);
     assert!(receipt.outcomes["device_pool"].starts_with("fresh: "));
     let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
-    assert_eq!(
-        record.resources.ios_simulator.as_ref().unwrap().name,
-        format!("qaren-{}", receipt.run_id)
-    );
     assert!(record.resources.lease.is_none());
     assert!(!record.resources.device_borrowed);
     assert!(!pool_lease_dir(&repo, BORROWED).exists());
@@ -9687,24 +9687,15 @@ fn an_ios_build_claim_without_its_own_process_identity_refuses_before_claiming()
     mock.expect_run("lsof", free_port());
     mock.expect_run("ps", CmdOutput::failed(1, ""));
     mock.expect_run("ps", CmdOutput::failed(1, ""));
-    common::script_ios_deps(&mut mock);
-    mock.expect_run("ls-files", CmdOutput::success(""));
-    common::script_xcode(&mut mock);
-    mock.expect_run("simctl create", CmdOutput::success(&format!("{UDID}\n")));
-    mock.expect_run(
-        "simctl bootstatus",
-        CmdOutput::success("Boot status: finished\n"),
-    );
 
     let receipt = prepare(&mut mock, &prepare_args(&scenario_path, false, None));
 
+    // The dependency install claims the checkout's install lock first, so a run
+    // without its own identity now refuses there, before it claims the native build lock or creates a simulator.
     assert_eq!(mock.remaining(), 0);
     let failure = receipt.failure.as_ref().unwrap();
-    assert_eq!(failure.code, FailureCode::PrereqMissing, "{failure:?}");
-    assert_eq!(
-        failure.build_recovery().unwrap().reason,
-        qaren::failure::RecoveryReason::IdentityUnavailable
-    );
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{failure:?}");
+    assert!(!mock.calls.iter().any(|c| c.rendered().contains("simctl create")));
     assert!(!repo.join(".locks/native-build-ios").exists());
 }
 
@@ -10584,4 +10575,1161 @@ fn android_reuse_dry_run_plans_the_request_probe_before_the_manifest() {
             am_start_cmd,
         ]
     );
+}
+
+// ---- npm apps ----
+
+const NPM_IOS_TOOLS: &[&str] = &["git", "npm", "node", "lsof", "curl", "ps", "xcrun"];
+const NPM_LOCK: &str = "{\n  \"name\": \"rn-dev-agent-test\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": { \"name\": \"rn-dev-agent-test\" }\n  }\n}\n";
+
+// The shared temporary repository, switched from pnpm to npm the way an npm app carries it.
+fn npm_repo() -> common::TempRepo {
+    let repo = common::temp_repo();
+    let app = repo.join("test-app");
+    std::fs::remove_file(app.join("pnpm-lock.yaml")).unwrap();
+    std::fs::write(app.join("package-lock.json"), NPM_LOCK).unwrap();
+    std::fs::write(
+        app.join("package.json"),
+        "{\n  \"name\": \"rn-dev-agent-test\",\n  \"packageManager\": \"npm@11.6.0\",\n  \"dependencies\": { \"left-pad\": \"1.3.0\" }\n}\n",
+    )
+    .unwrap();
+    repo
+}
+
+// The installer runs as its own process group: spawn, its identity, then the group read proving it gone.
+fn script_npm_ci(mock: &mut MockRunner, log: &str, exit: i32) {
+    script_npm_script_policy(mock, "false");
+    mock.expect_spawn_piped_logging("npm ci", 5000, log, exit);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+}
+
+fn script_npm_until_install(mock: &mut MockRunner, repo: &std::path::Path) {
+    script_validation(mock, repo, NPM_IOS_TOOLS);
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
+}
+
+// npm's ignore-scripts, os, cpu, dry-run and package-lock-only settings are read before the tree is judged, with
+// the app's registry grants, as npm 11 prints them for an app that sets none but ignore-scripts; the unset platform
+// is then Node.js's own.
+fn script_npm_script_policy(mock: &mut MockRunner, answer: &str) {
+    mock.expect_run(
+        "npm config get ignore-scripts os cpu",
+        CmdOutput::success(&format!("ignore-scripts={answer}\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n")),
+    );
+    mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
+}
+
+// A run whose own process identity cannot be read could never be proven gone later, so it claims no install lock
+// and starts no installer.
+#[test]
+fn an_npm_run_without_a_provable_process_identity_refuses_before_claiming_the_install_lock() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let mut mock = MockRunner::new();
+    script_validation(&mut mock, &repo, NPM_IOS_TOOLS);
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("ps", CmdOutput::success(""));
+    mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{failure:?}");
+    assert!(failure.code.is_refusal());
+    assert_eq!(mock.remaining(), 0);
+    assert!(!mock.calls.iter().any(|c| c.label == "npm-install"));
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    assert!(!args.lock_root.join(name).exists());
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.build_lock.is_none());
+}
+
+// A granted registry variable reaches the real installer, yet neither its value nor anything the installer prints
+// on either stream reaches the receipt, run.json or any file in the run folder. The same install with nothing
+// listed logs the markers, which shows the scan reads what the install route writes.
+#[test]
+fn a_granted_registry_value_and_installer_output_reach_no_receipt_record_or_log() {
+    use std::os::unix::fs::PermissionsExt;
+    const TEST: &str = "a_granted_registry_value_and_installer_output_reach_no_receipt_record_or_log";
+    if let Some(bin) = std::env::var_os("QAREN_REGISTRY_EVIDENCE_WORKER") {
+        assert!(std::env::var("PATH").unwrap().starts_with(bin.to_str().unwrap()));
+        registry_evidence_worker();
+        return;
+    }
+    let bin = common::temp_dir("qaren-registry-npm");
+    std::fs::write(
+        bin.join("npm"),
+        "#!/bin/sh\necho synthetic-registry-reply\necho synthetic-registry-error >&2\necho \"value:$PRIVATE_REGISTRY_TOKEN\" >&2\necho 'npm error code EUSAGE' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("npm"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"])
+        .env("QAREN_REGISTRY_EVIDENCE_WORKER", &*bin)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("PRIVATE_REGISTRY_TOKEN", "synthetic-registry-value")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+fn registry_evidence_worker() {
+    for listed in [true, false] {
+        let repo = npm_repo();
+        let deps = if listed { "deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN]\n" } else { "" };
+        let scenario = write_scenario(&repo, &format!("{}{deps}", ios_scenario_yaml(8791)));
+        let mut mock = MockRunner::new();
+        mock.real_piped = Some((
+            "npm-install".into(),
+            qaren::exec::RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into()),
+        ));
+        script_npm_until_install(&mut mock, &repo);
+        script_npm_script_policy(&mut mock, "false");
+        mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+        mock.expect_run("ps", CmdOutput::success("qaren-build"));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+        mock.real_piped.as_mut().unwrap().1.flush_logs().unwrap();
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{listed}");
+        if listed {
+            // npm's reason is not shown, so the next step may not pick one: it names the registry and the lockfile.
+            for words in ["cannot tell what failed", "check the listed names and the app's registry setup", "run npm ci in the app folder", "a lockfile that does not match package.json"] {
+                assert!(failure.next_action.contains(words), "{words}: {failure:?}");
+            }
+        } else {
+            assert!(failure.next_action.contains("the lockfile must match package.json"), "{failure:?}");
+        }
+        assert_eq!(mock.remaining(), 0);
+        let install = mock.calls.iter().find(|c| c.label == "npm-install").unwrap();
+        assert_eq!(install.registry_auth_env, if listed { vec!["PRIVATE_REGISTRY_TOKEN".to_string()] } else { vec![] });
+        // Reading whether npm would install needs no registry token, so that read, made before anything is recorded and
+        // also by doctor, prewarm and prepare's dry run, receives no registry name; the install's own settings read
+        // keeps the listed ones.
+        let modes = mock.calls.iter().find(|c| c.rendered().contains("npm config get dry-run package-lock-only")).unwrap();
+        assert!(modes.registry_auth_env.is_empty(), "{listed} {:?}", modes.registry_auth_env);
+        let settings = mock.calls.iter().find(|c| c.rendered().contains("npm config get ignore-scripts")).unwrap();
+        assert_eq!(settings.registry_auth_env, install.registry_auth_env, "{listed}");
+        let run_dir = RunRecord::run_dir(&repo, &receipt.run_id);
+        assert!(run_dir.join("run.json").is_file());
+        let log = run_dir.join("logs/npm-install.log");
+        assert!(log.is_file(), "{}", log.display());
+        let mut written = serde_json::to_string(&receipt).unwrap();
+        let mut folders = vec![run_dir];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    written.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        assert!(!written.contains("synthetic-registry-value"), "{listed}: {written}");
+        if listed {
+            assert!(!written.contains("synthetic-registry-reply"), "{written}");
+            assert!(!written.contains("synthetic-registry-error"), "{written}");
+            assert!(written.contains("[private output withheld]"), "{written}");
+        } else {
+            assert!(written.contains("synthetic-registry-reply"), "{written}");
+            assert!(written.contains("synthetic-registry-error"), "{written}");
+        }
+    }
+}
+
+// A real npm app whose one dependency is a packed local folder, locked by real npm, so `npm ci` needs no registry.
+fn local_npm_repo() -> Option<common::TempRepo> {
+    let home = common::temp_dir("qaren-manager-home");
+    let npm = |cwd: &std::path::Path, args: &[&str]| {
+        let spec = common::isolated_manager(&qaren::exec::CmdSpec::new("npm", "npm", args, 120).cwd(cwd), &home);
+        let out = qaren::exec::Runner::run(&mut qaren::exec::RealRunner::new(), &spec);
+        assert!(out.ok() || args == ["--version"], "npm {args:?}: {}", out.summary());
+        out.ok()
+    };
+    let repo = npm_repo();
+    if !npm(&repo, &["--version"]) {
+        eprintln!("skipping: npm is not on PATH");
+        return None;
+    }
+    let app = repo.join("test-app");
+    let src = repo.join("pad-src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("package.json"), "{\"name\": \"pad-local\", \"version\": \"1.0.0\"}\n").unwrap();
+    std::fs::write(src.join("index.js"), "module.exports = 1;\n").unwrap();
+    std::fs::create_dir_all(app.join("vendor")).unwrap();
+    npm(&src, &["pack", "--silent", "--pack-destination", &app.join("vendor").to_string_lossy()]);
+    std::fs::write(
+        app.join("package.json"),
+        "{\n  \"name\": \"rn-dev-agent-test\",\n  \"packageManager\": \"npm@11.6.0\",\n  \"dependencies\": { \"pad-local\": \"file:vendor/pad-local-1.0.0.tgz\" }\n}\n",
+    )
+    .unwrap();
+    npm(&app, &["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]);
+    Some(repo)
+}
+
+// The reuse a later run relies on is written by the run's own successful `npm ci`: the next unchanged run starts
+// no installer, and a changed patch brings exactly one more install.
+#[test]
+fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
+    let Some(repo) = local_npm_repo() else { return };
+    let app = repo.join("test-app");
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let check = |installs: bool| {
+        let mut mock = MockRunner::new();
+        mock.real_piped = Some((
+            "npm-install".into(),
+            qaren::exec::RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into()),
+        ));
+        script_npm_until_install(&mut mock, &repo);
+        script_npm_script_policy(&mut mock, "false");
+        if installs {
+            mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+            mock.expect_run("ps", CmdOutput::success("qaren-build"));
+            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        }
+        let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+        // This app has no Expo CLI, so each run stops at the build check, after its dependencies.
+        assert_eq!(receipt.failure.as_ref().map(|f| f.code), Some(FailureCode::IosBuildCapabilityUnavailable));
+        assert_eq!(mock.remaining(), 0, "{receipt:?}");
+        let ran = mock.calls.iter().filter(|c| c.label == "npm-install").count();
+        // The fixed test clock gives every run the same id; each run's folder goes before the next.
+        std::fs::remove_dir_all(RunRecord::run_dir(&repo, &receipt.run_id)).unwrap();
+        (receipt, ran)
+    };
+    let (first, ran) = check(true);
+    assert_eq!(ran, 1);
+    assert_eq!(first.outcomes["npm_install_outcome"], "npm ci replaced node_modules", "{:?}", first.outcomes);
+    assert!(app.join("node_modules/pad-local/package.json").is_file());
+    let (second, ran) = check(false);
+    assert_eq!(ran, 0, "{:?}", second.outcomes);
+    assert!(second.outcomes["npm_install"].starts_with("skipped:"), "{:?}", second.outcomes);
+    std::fs::create_dir_all(app.join("patches")).unwrap();
+    std::fs::write(app.join("patches/pad-local+1.0.0.patch"), "--- a/index.js\n+++ b/index.js\n").unwrap();
+    let (third, ran) = check(true);
+    assert_eq!(ran, 1);
+    assert!(third.outcomes["npm_install"].contains("patches or npm's ignore-scripts, os or cpu setting changed after the last install"), "{:?}", third.outcomes);
+    let (_, ran) = check(false);
+    assert_eq!(ran, 0);
+}
+
+// A dependency added to package.json but not to the lockfile makes the frozen install fail; QaReN reports
+// it as a dependency failure and never rewrites the lockfile.
+#[test]
+fn npm_frozen_install_refuses_a_dependency_missing_from_the_lockfile_and_keeps_the_lockfile() {
+    let repo = npm_repo();
+    let lock = repo.join("test-app/package-lock.json");
+    let before = std::fs::read(&lock).unwrap();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_ci(
+        &mut mock,
+        "npm error code EUSAGE\nnpm error\nnpm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.\nnpm error\nnpm error Missing: left-pad@1.3.0 from lock file\n",
+        1,
+    );
+    let args = prepare_args(&scenario, false, None);
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{failure:?}");
+    assert_eq!(failure.phase, "deps");
+    assert!(failure.next_action.contains("the lockfile must match package.json"), "{failure:?}");
+    let log = failure.log.as_ref().expect("the installer log is kept").file.to_string();
+    assert!(std::fs::read_to_string(log).unwrap().contains("Missing: left-pad@1.3.0 from lock file"));
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    assert!(!args.lock_root.join(name).exists(), "the install lock is released once the installer group is gone");
+    assert_eq!(std::fs::read(&lock).unwrap(), before);
+    let install = mock.calls.iter().find(|c| c.label == "npm-install").unwrap();
+    // The gate shell execs the installer after its own name, so the group is the installer's.
+    assert_eq!(install.args[4..], ["qaren", "npm", "ci"]);
+    assert!(!mock.calls.iter().any(|c| c.rendered().contains("pnpm")));
+    assert_eq!(mock.remaining(), 0);
+}
+
+// Plants another run's claim on this app's install lock under the host lock root.
+fn hold_install_lock(repo: &std::path::Path, lock_root: &std::path::Path, group: Option<i32>) -> std::path::PathBuf {
+    std::fs::create_dir_all(lock_root).unwrap();
+    let holder = qaren::buildplan::LockHolder {
+        holder: "deps-install-gone-run".into(),
+        run_id: "gone-run".into(),
+        identity: Some(common::identity(4100, LSTART)),
+        at: "2026-08-12T16:01:00Z".into(),
+        home: None,
+        // A QaReN home with no run record left: nothing can clean the holder up any more.
+        qaren_home: Some(repo.join("gone-home")),
+        group,
+    };
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    let mut setup = qaren::exec::MockRunner::new();
+    assert!(matches!(
+        qaren::buildplan::claim_lock(&mut setup, lock_root, &name, &holder, qaren::buildplan::LockPolicy::Strict),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    lock_root.join(name)
+}
+
+// A dead holder does not prove its installer stopped: while the recorded installer group still runs, the lock is
+// unproven ownership, and no second install starts.
+#[test]
+fn a_dead_npm_install_holder_whose_installer_group_still_runs_refuses_without_a_second_install() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let lock = hold_install_lock(&repo, &args.lock_root, Some(4242));
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    mock.expect_run("ps", CmdOutput::success(""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n4300 4242 S\n"));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{failure:?}");
+    assert!(failure.code.is_refusal(), "exit 4");
+    assert!(!mock.calls.iter().any(|c| c.label == "npm-install"));
+    assert!(lock.is_dir(), "the dead run's lock stays while its installer group runs");
+}
+
+// The same dead holder with no recorded installer group may have died after starting one: also unproven.
+#[test]
+fn a_dead_npm_install_holder_with_no_recorded_installer_group_refuses_as_unproven() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let lock = hold_install_lock(&repo, &args.lock_root, None);
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    mock.expect_run("ps", CmdOutput::success(""));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{failure:?}");
+    assert!(!mock.calls.iter().any(|c| c.label == "npm-install"));
+    assert!(lock.is_dir());
+}
+
+// Once the dead holder's installer group is proven gone, its lock is taken over and this run installs.
+#[test]
+fn a_dead_npm_install_holder_whose_installer_group_is_gone_is_taken_over() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let lock = hold_install_lock(&repo, &args.lock_root, Some(4242));
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    mock.expect_run("ps", CmdOutput::success(""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    script_npm_ci(&mut mock, "npm error Missing: left-pad@1.3.0 from lock file\n", 1);
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{failure:?}");
+    assert!(mock.calls.iter().any(|c| c.label == "npm-install"));
+    assert!(receipt.outcomes["deps_install_lock"].contains("gone-run"), "{:?}", receipt.outcomes);
+    assert!(!lock.exists(), "this run's own claim is released after its installer group is gone");
+    assert_eq!(mock.remaining(), 0);
+}
+
+// An installer whose group cannot be proven gone keeps the lock and its record for qaren cleanup.
+#[test]
+fn an_npm_installer_whose_group_is_not_proven_gone_keeps_the_install_lock_for_cleanup() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_script_policy(&mut mock, "false");
+    mock.expect_spawn_piped_logging("npm ci", 5000, "", 1);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::failed(1, "inventory unavailable"));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{failure:?}");
+    assert!(failure.next_action.to_string().contains("qaren cleanup"), "{failure:?}");
+    assert_eq!(receipt.outcomes["deps_install_lock"], "retained: the installer group is not proven gone");
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.build_process().is_some());
+    assert!(record.resources.build_lock.unwrap().lock_dir.is_dir());
+}
+
+// What a command that needs a private terminal reports on a computer that has none left.
+const NO_TERMINAL: &str = "cannot give the command a private terminal (No space left on device (os error 28)); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run";
+
+// Intent: a computer that has no private terminal left is not blamed on the app's dependencies, and no run record
+// holds a code that QaReN 2.6.0 cannot read. So a run that cannot get one refuses before its record exists.
+#[test]
+fn an_npm_run_on_a_computer_without_a_private_terminal_refuses_before_its_run_record() {
+    let repo = npm_repo();
+    let args = prepare_args(&write_scenario(&repo, &ios_scenario_yaml(8791)), false, None);
+    let mut mock = MockRunner::new();
+    mock.no_terminal = Some(NO_TERMINAL.into());
+    script_validation(&mut mock, &repo, NPM_IOS_TOOLS);
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!((failure.phase.as_str(), failure.code), ("prereqs", FailureCode::PrivateTerminalUnavailable), "{failure:?}");
+    assert!(failure.detail.contains("No space left on device"), "{failure:?}");
+    assert!(receipt.next_action.contains("end unused terminal sessions"), "{}", receipt.next_action);
+    assert!(!format!("{failure:?}").contains("pnpm"), "{failure:?}");
+    assert!(!RunRecord::run_dir(&args.runs_root, &receipt.run_id).exists(), "nothing is recorded");
+    assert!(!args.lock_root.exists());
+    assert_eq!(mock.remaining(), 0);
+}
+
+// Intent: the same, for a terminal lost between that first look and the install. npm ci never starts, so the refusal
+// names the spawn's own error, and node_modules and the lock are as they were. The saved record holds a code that
+// QaReN 2.6.0 knows, so its cleanup can still settle the run.
+#[test]
+fn an_npm_install_that_loses_its_private_terminal_saves_a_refusal_released_versions_read() {
+    let repo = npm_repo();
+    let kept = repo.join("test-app/node_modules/kept/index.js");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, "installed by hand").unwrap();
+    let args = prepare_args(&write_scenario(&repo, &ios_scenario_yaml(8791)), false, None);
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_script_policy(&mut mock, "false");
+    mock.expect_spawn_failure("npm ci", NO_TERMINAL);
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::HostUnderPressure), "{failure:?}");
+    assert_eq!(failure.subreason.as_deref(), Some("no-private-terminal"));
+    assert!(failure.detail.contains("No space left on device"), "{failure:?}");
+    assert!(receipt.next_action.contains("end unused terminal sessions"), "{}", receipt.next_action);
+    assert!(!format!("{failure:?}").contains("pnpm"), "{failure:?}");
+    assert_eq!(receipt.outcomes["npm_install_outcome"], "npm ci did not start; node_modules is as it was");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "installed by hand");
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    assert!(!args.lock_root.join(name).exists(), "the claim is released");
+    assert_eq!(mock.remaining(), 0);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(RunRecord::path(&repo, &receipt.run_id)).unwrap()).unwrap();
+    assert_eq!(saved["failure"]["code"], "HOST_UNDER_PRESSURE");
+}
+
+// Intent: any other reason npm could not be started is not blamed on the terminal.
+#[test]
+fn an_npm_install_that_cannot_start_for_another_reason_keeps_that_reason() {
+    let repo = npm_repo();
+    let args = prepare_args(&write_scenario(&repo, &ios_scenario_yaml(8791)), false, None);
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_script_policy(&mut mock, "false");
+    mock.expect_spawn_failure("npm ci", "Resource temporarily unavailable (os error 35)");
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{failure:?}");
+    assert!(failure.detail.contains("Resource temporarily unavailable"), "{failure:?}");
+    assert!(failure.next_action.contains("npm ci did not start"), "{failure:?}");
+    assert_eq!(mock.remaining(), 0);
+}
+
+// Intent: an installer that a signal ended, such as by the system when memory runs out, did not fail by itself, so
+// the app's lockfile is not blamed. Exit -1 is how a command that a signal ended reads.
+#[test]
+fn an_npm_install_ended_by_a_signal_is_unfinished_and_one_that_exits_non_zero_failed() {
+    for (exit, outcome, next) in [
+        (-1, "npm ci did not finish; node_modules may be partly replaced", "the installer did not finish cleanly; run qaren cleanup"),
+        (1, "npm ci failed; node_modules may be partly replaced", "read npm's own error in npm-install.log"),
+    ] {
+        let repo = npm_repo();
+        let args = prepare_args(&write_scenario(&repo, &ios_scenario_yaml(8791)), false, None);
+        let mut mock = MockRunner::new();
+        script_npm_until_install(&mut mock, &repo);
+        script_npm_ci(&mut mock, "", exit);
+        let receipt = prepare(&mut mock, &args);
+        let failure = receipt.failure.clone().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{exit}: {failure:?}");
+        assert_eq!(receipt.outcomes["npm_install_outcome"], outcome, "{exit}");
+        assert!(failure.next_action.starts_with(next), "{exit}: {failure:?}");
+        assert_eq!(mock.remaining(), 0, "{exit}");
+    }
+}
+
+// Intent: a registry that cannot be reached, a wrong checksum and a failing package script are not blamed on the
+// lockfile. The person is sent to npm's own error first. The outputs are npm 11's, a failing script's also with the
+// output of an npm of its own, which must not pass for this install's code.
+#[test]
+fn a_failed_npm_install_blames_the_lockfile_only_when_npms_own_code_does() {
+    let nested = "npm error code EUSAGE\nnpm error The `npm ci` command can only install with an existing package-lock.json\n";
+    let script = "npm error code 1\nnpm error path /app/node_modules/native-addon\nnpm error command failed\nnpm error command sh -c npm ci --prefix tools\n";
+    for (case, log, lockfile_named) in [
+        ("unreachable registry", "npm error code ENOTFOUND\nnpm error syscall getaddrinfo\nnpm error errno ENOTFOUND\n".to_string(), false),
+        ("wrong checksum", "npm warn tarball tarball data for left-pad@1.3.0 seems to be corrupted. Trying again.\nnpm error code EINTEGRITY\n".to_string(), false),
+        ("failing script", format!("{script}npm error npm error code EUSAGE\n"), false),
+        ("failing foreground script", format!("{nested}{script}"), false),
+        ("lockfile, npm 11", nested.to_string(), true),
+        ("lockfile, older npm", nested.replace("npm error", "npm ERR!"), true),
+    ] {
+        let repo = npm_repo();
+        let args = prepare_args(&write_scenario(&repo, &ios_scenario_yaml(8791)), false, None);
+        let mut mock = MockRunner::new();
+        script_npm_until_install(&mut mock, &repo);
+        script_npm_ci(&mut mock, &log, 1);
+        let failure = prepare(&mut mock, &args).failure.unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{case}: {failure:?}");
+        assert!(failure.detail.contains("npm-install.log"), "{case}: {failure:?}");
+        let first = if lockfile_named { "fix the dependency install in the app (the lockfile must match" } else { "read npm's own error in npm-install.log" };
+        assert!(failure.next_action.starts_with(first), "{case}: {failure:?}");
+        assert_eq!(failure.next_action.contains("one possible cause"), !lockfile_named, "{case}: {failure:?}");
+    }
+}
+
+// Two runs started in the same second get the same run id; in two QaReN homes they share one checkout's install
+// lock. The first keeps the lock while its installer is not proven gone; the second refuses, and cleaning up the
+// second run's record must leave the first run's claim in place.
+#[test]
+fn a_run_with_the_same_id_in_another_home_never_releases_the_install_lock_the_first_run_holds() {
+    let repo = npm_repo();
+    let homes = [repo.join("home-a"), repo.join("home-b")];
+    for home in &homes {
+        std::fs::create_dir_all(home).unwrap();
+    }
+    let first_args = prepare_args(&write_scenario(&homes[0], &ios_scenario_yaml(8791)), false, None);
+    let mut second_args = prepare_args(&write_scenario(&homes[1], &ios_scenario_yaml(8791)), false, None);
+    second_args.lock_root = first_args.lock_root.clone();
+
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_script_policy(&mut mock, "false");
+    mock.expect_spawn_piped_logging("npm ci", 5000, "", 1);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::failed(1, "inventory unavailable"));
+    let first = prepare(&mut mock, &first_args);
+    assert_eq!(first.outcomes["deps_install_lock"], "retained: the installer group is not proven gone");
+    let lock_dir = RunRecord::load(&homes[0], &first.run_id).unwrap().resources.build_lock.unwrap().lock_dir;
+    let held = qaren::buildplan::read_holder(&lock_dir).unwrap();
+
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    // The first run's qaren process is this one, alive with the start time it recorded.
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
+    let second = prepare(&mut mock, &second_args);
+    assert_eq!(second.run_id, first.run_id);
+    let failure = second.failure.clone().unwrap();
+    assert_eq!(failure.code, FailureCode::BuildContended, "{failure:?}");
+    assert!(!mock.calls.iter().any(|c| c.label == "npm-install"));
+    assert_eq!(mock.remaining(), 0);
+
+    let mut mock = MockRunner::new();
+    mock.expect_run("ps", CmdOutput::success(""));
+    let cleaned = qaren::commands::cleanup::cleanup(&mut mock, &homes[1], &second.run_id);
+    assert!(lock_dir.is_dir(), "{:?}", cleaned.cleanup);
+    assert_eq!(qaren::buildplan::read_holder(&lock_dir).unwrap().holder, held.holder);
+}
+
+// npm reads the settings an install would use from every configuration it finds, including a parent workspace's.
+// When that read fails, or answers what npm never answers, npm cannot set up an install here: no npm ci starts and
+// node_modules is left alone.
+#[test]
+fn an_npm_app_whose_settings_npm_cannot_read_starts_no_install() {
+    for (config, platform) in [
+        (CmdOutput::failed(1, "npm error code ENOWORKSPACES"), None),
+        (CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n"), Some(CmdOutput::failed(1, ""))),
+        (CmdOutput::success("ignore-scripts=maybe\nos=linux\ncpu=arm64\ndry-run=false\npackage-lock-only=false\n"), None),
+    ] {
+        let repo = npm_repo();
+        let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+        let args = prepare_args(&scenario, false, None);
+        let mut mock = MockRunner::new();
+        script_npm_until_install(&mut mock, &repo);
+        mock.expect_run("npm config get ignore-scripts os cpu", config);
+        if let Some(platform) = platform {
+            mock.expect_run("process.platform", platform);
+        }
+        let receipt = prepare(&mut mock, &args);
+        let failure = receipt.failure.clone().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{failure:?}");
+        assert!(failure.detail.to_string().contains("npm ci was not started"), "{failure:?}");
+        assert!(!failure.detail.to_string().contains("ENOWORKSPACES"), "npm's own output is not shown");
+        assert!(!mock.calls.iter().any(|c| c.label == "npm-install"));
+        let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+        assert!(!args.lock_root.join(name).exists(), "the claim is released");
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
+// Intent: an npm app whose npm would not install refuses before anything is recorded, so an earlier QaReN can still
+// read and clean up every run record. With npm's dry-run or package-lock-only setting on, npm ci exits 0 having left
+// the old tree in place or having cleared node_modules without filling it. Validation asks npm for both modes privately
+// and refuses with a new code only there: no run record, install lock or tree change follows. A mode turned on after
+// validation fails the install with DEPS_INSTALL_FAILED, a code every released QaReN reads from a run record.
+#[test]
+fn an_npm_app_whose_npm_would_not_install_refuses_and_leaves_its_tree_alone() {
+    let runs = |repo: &std::path::Path| {
+        std::fs::read_dir(repo)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.join("run.json").is_file())
+            .collect::<Vec<_>>()
+    };
+    for (key, variable, modes, config) in [
+        ("dry-run", "npm_config_dry_run", "dry-run=true\npackage-lock-only=false\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=true\npackage-lock-only=false\n"),
+        ("package-lock-only", "npm_config_package_lock_only", "dry-run=false\npackage-lock-only=true\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=true\n"),
+    ] {
+        for later in [false, true] {
+            let case = format!("{key} later={later}");
+            let repo = npm_repo();
+            let tree = repo.join("test-app/node_modules");
+            std::fs::create_dir_all(tree.join("left-pad")).unwrap();
+            std::fs::write(tree.join("left-pad/package.json"), "{\"name\":\"left-pad\",\"version\":\"1.3.0\"}").unwrap();
+            let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+            let args = prepare_args(&scenario, false, None);
+            let mut mock = MockRunner::new();
+            if later {
+                script_npm_until_install(&mut mock, &repo);
+                mock.expect_run("npm config get ignore-scripts os cpu dry-run package-lock-only", CmdOutput::success(config));
+                mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
+            } else {
+                mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
+                mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+                mock.expect_run("git", CmdOutput::success(""));
+                script_npm_modes(&mut mock, modes);
+            }
+            let receipt = prepare(&mut mock, &args);
+            let failure = receipt.failure.clone().unwrap();
+            assert!(failure.detail.to_string().contains(&format!("npm's {key} setting is on")), "{case}: {failure:?}");
+            assert!(failure.next_action.to_string().contains(variable), "{case}: the next step hides the variable: {failure:?}");
+            assert!(!mock.calls.iter().any(|c| c.label == "npm-install"), "{case}");
+            assert!(!receipt.outcomes.contains_key("npm_install"), "{case}: {:?}", receipt.outcomes);
+            if later {
+                assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{case}: {failure:?}");
+                let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+                assert_eq!(record.phase, Phase::Failed, "{case}");
+            } else {
+                assert_eq!((failure.phase.as_str(), failure.code), ("validate", FailureCode::PackageManagerUnsupported), "{case}: {failure:?}");
+                assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+                assert_eq!(runs(&repo), Vec::<std::path::PathBuf>::new(), "{case}: no run is recorded");
+                assert!(!args.lock_root.exists() || std::fs::read_dir(&args.lock_root).unwrap().next().is_none(), "{case}: no lock is taken");
+                let modes_read = mock.calls.iter().find(|c| c.rendered().contains("npm config get dry-run package-lock-only")).unwrap();
+                assert_eq!(modes_read.label, "npm-config", "{case}");
+            }
+            assert_eq!(
+                std::fs::read_to_string(tree.join("left-pad/package.json")).unwrap(),
+                "{\"name\":\"left-pad\",\"version\":\"1.3.0\"}",
+                "{case}"
+            );
+            assert!(!tree.join(".qaren-npm-inputs").exists(), "{case}: no install is recorded");
+            let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+            assert!(!args.lock_root.join(name).exists(), "{case}: the claim is released");
+            assert_eq!(mock.remaining(), 0, "{case}");
+        }
+    }
+}
+
+// A run stopped after its installer spawned but before the installer's group was saved leaves no pending build
+// behind: the installer never received its start line, cleanup of the dead run releases the install lock, and the
+// next run installs once.
+#[test]
+fn an_npm_run_stopped_before_its_installer_group_is_saved_is_cleaned_up_and_installs_once_on_retry() {
+    use std::sync::{Arc, Mutex};
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    let lock_dir = args.lock_root.join(&name);
+    // What a run stopped at the installer's first identity read leaves on disk: its record and the lock's holder.
+    let stopped: Arc<Mutex<Option<(std::path::PathBuf, Vec<u8>, Vec<u8>)>>> = Arc::default();
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_ci(&mut mock, "npm error Missing: left-pad@1.3.0 from lock file\n", 1);
+    {
+        let (stopped, root, holder) = (stopped.clone(), repo.to_path_buf(), lock_dir.join("holder.json"));
+        mock.observe = Some(Box::new(move |spec| {
+            let mut stopped = stopped.lock().unwrap();
+            if stopped.is_some() || !spec.rendered().contains("-p 5000") {
+                return;
+            }
+            let record = std::fs::read_dir(&root)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.path().join("run.json")))
+                .find(|p| p.is_file())
+                .unwrap();
+            *stopped = Some((record.clone(), std::fs::read(&record).unwrap(), std::fs::read(&holder).unwrap()));
+        }));
+    }
+    let first = prepare(&mut mock, &args);
+    assert_eq!(first.failure.unwrap().code, FailureCode::DepsInstallFailed);
+    let (record_path, record, holder) = stopped.lock().unwrap().take().expect("the installer's identity was read");
+    std::fs::write(&record_path, &record).unwrap();
+    std::fs::create_dir_all(&lock_dir).unwrap();
+    std::fs::write(lock_dir.join("holder.json"), &holder).unwrap();
+    let saved = RunRecord::load(&repo, &first.run_id).unwrap();
+    assert!(saved.resources.build_lock.is_some());
+    assert!(saved.resources.build_process().is_none(), "{:?}", saved.resources.build_process());
+
+    let mut dead = MockRunner::new();
+    dead.expect_run("lstart=", CmdOutput::success(""));
+    let cleaned = qaren::commands::cleanup::cleanup(&mut dead, &repo, &first.run_id);
+    assert_eq!(cleaned.cleanup["build_lock"], "removed", "{:?}", cleaned.cleanup);
+    assert!(!lock_dir.exists());
+    assert_eq!(dead.remaining(), 0);
+
+    let mut retry = MockRunner::new();
+    // A later start is a new run.
+    qaren::exec::Runner::sleep(&mut retry, std::time::Duration::from_secs(5));
+    script_npm_until_install(&mut retry, &repo);
+    script_npm_ci(&mut retry, "npm error Missing: left-pad@1.3.0 from lock file\n", 1);
+    let second = prepare(&mut retry, &args);
+    assert_eq!(second.failure.unwrap().code, FailureCode::DepsInstallFailed);
+    assert_eq!(retry.calls.iter().filter(|c| c.label == "npm-install").count(), 1);
+    assert!(!lock_dir.exists());
+    assert_eq!(retry.remaining(), 0);
+}
+
+// Cancelled while the installer still waits for its start line: npm never ran, so node_modules is reported
+// untouched, and the lock is released only because the waiting group is proven gone.
+#[test]
+fn an_npm_install_cancelled_before_it_may_start_reports_an_untouched_tree_and_releases_the_lock() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_script_policy(&mut mock, "false");
+    mock.expect_spawn_piped("npm ci", 5000, "", None);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.cancel_after = Some(("-p 5000".into(), "received SIGTERM".into()));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::RunCancelled), "{failure:?}");
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    assert!(!args.lock_root.join(name).exists());
+    assert_eq!(*mock.piped_stdin[0].lock().unwrap(), b"");
+    assert_eq!(receipt.outcomes["npm_install_outcome"], "npm ci did not start; node_modules is as it was");
+}
+
+// A run cancelled while its installer is running stops that installer: the start gate opened once, the group is
+// stopped, and the lock is released only once the group is proven gone; otherwise it stays for qaren cleanup.
+#[test]
+fn a_run_cancelled_while_its_installer_runs_stops_the_group_and_releases_the_lock_only_once_it_is_gone() {
+    for proven in [true, false] {
+        let repo = npm_repo();
+        let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+        let args = prepare_args(&scenario, false, None);
+        let mut mock = MockRunner::new();
+        script_npm_until_install(&mut mock, &repo);
+        script_npm_script_policy(&mut mock, "false");
+        mock.expect_spawn_piped("npm ci", 5000, "", None);
+        mock.expect_run("ps", CmdOutput::success(LSTART));
+        mock.expect_run("ps", CmdOutput::success("qaren-build"));
+        // Teardown of the live installer: inventory, TERM, KILL, then the group's absence or an unknown inventory.
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n5000 5000 S\n"));
+        mock.expect_run("ps -p 5000 -o lstart=", CmdOutput::success(LSTART));
+        mock.expect_run("ps -p 5000 -o stat=", CmdOutput::success("S"));
+        mock.expect_run("lstart=", CmdOutput::success(LSTART));
+        mock.expect_run("stat=", CmdOutput::success("S"));
+        mock.expect_run("/bin/kill -TERM -- -5000", CmdOutput::success(""));
+        mock.expect_run("lstart=", CmdOutput::success(LSTART));
+        mock.expect_run("stat=", CmdOutput::success("S"));
+        mock.expect_run("/bin/kill -KILL -- -5000", CmdOutput::success(""));
+        if proven {
+            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        } else {
+            mock.expect_run("ps -A", CmdOutput::failed(1, "inventory unavailable"));
+        }
+        let start = qaren::exec::Runner::now_epoch_ms(&mock);
+        mock.cancel_at_ms = Some((start + 30_000, "received SIGTERM".into()));
+        let receipt = prepare(&mut mock, &args);
+        let failure = receipt.failure.clone().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::RunCancelled), "proven={proven} {failure:?}");
+        assert_eq!(*mock.piped_stdin[0].lock().unwrap(), b"start\n", "proven={proven}");
+        let signals: Vec<String> = mock.calls.iter().map(|c| c.rendered()).filter(|c| c.contains("/bin/kill")).collect();
+        assert_eq!(signals, ["/bin/kill -TERM -- -5000", "/bin/kill -KILL -- -5000"], "proven={proven}");
+        assert_eq!(mock.remaining(), 0, "proven={proven}");
+        assert_eq!(
+            receipt.outcomes["npm_install_outcome"],
+            "npm ci did not finish; node_modules may be partly replaced",
+            "proven={proven}"
+        );
+        let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+        let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+        if proven {
+            assert!(!args.lock_root.join(&name).exists());
+            assert!(record.resources.build_lock.is_none());
+        } else {
+            assert!(args.lock_root.join(&name).is_dir());
+            assert!(record.resources.build_process().is_some());
+            // Each claim carries its own random part after the run id, so a run with the same id in another
+            // QaReN home holds a different claim, and cleaning one never releases the other.
+            let lock = record.resources.build_lock.clone().unwrap();
+            let token = lock.holder.strip_prefix(&format!("deps-install-{}-", receipt.run_id)).unwrap();
+            assert!(token.len() == 12 && token.bytes().all(|b| b.is_ascii_hexdigit()), "{}", lock.holder);
+            assert_eq!(qaren::buildplan::read_holder(&lock.lock_dir).unwrap().holder, lock.holder);
+        }
+    }
+}
+
+fn script_pnpm_until_install(mock: &mut MockRunner, repo: &std::path::Path) {
+    script_validation(mock, repo, IOS_TOOLS);
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
+}
+
+// pnpm installs under the same checkout lock as npm, so an install another live run holds is never
+// joined: it refuses before `pnpm install`, naming the holder, and leaves that run's lock alone.
+#[test]
+fn a_pnpm_install_refuses_while_another_live_run_holds_the_checkouts_install_lock() {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let lock = hold_install_lock(&repo, &args.lock_root, None);
+    let mut mock = MockRunner::new();
+    script_pnpm_until_install(&mut mock, &repo);
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("stat=", CmdOutput::success("S"));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::BuildContended), "{failure:?}");
+    assert!(failure.code.is_refusal());
+    assert!(failure.detail.to_string().contains("gone-run"), "{}", failure.detail);
+    assert!(!mock.calls.iter().any(|c| c.rendered().contains("pnpm install")));
+    assert!(lock.is_dir(), "another run's lock is never touched");
+    assert_eq!(qaren::buildplan::read_holder(&lock).unwrap().run_id, "gone-run");
+    assert_eq!(mock.remaining(), 0);
+}
+
+// A dead holder that recorded no installer group may have left one writing, so pnpm refuses as unproven too.
+#[test]
+fn a_pnpm_install_refuses_as_unproven_while_a_dead_holder_may_still_be_installing() {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let lock = hold_install_lock(&repo, &args.lock_root, None);
+    let mut mock = MockRunner::new();
+    script_pnpm_until_install(&mut mock, &repo);
+    mock.expect_run("ps", CmdOutput::success(""));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{failure:?}");
+    assert!(!mock.calls.iter().any(|c| c.rendered().contains("pnpm install")));
+    assert!(lock.is_dir());
+    assert_eq!(mock.remaining(), 0);
+}
+
+// While `pnpm install` runs, the checkout's lock names this run, so an npm run that starts then refuses;
+// afterwards the lock is gone and the record, command and phase are those of a pnpm run before the lock existed.
+#[test]
+fn a_pnpm_install_holds_the_checkouts_install_lock_only_while_it_runs() {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    let lock_dir = args.lock_root.join(&name);
+    let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seen = held.clone();
+    let mut mock = MockRunner::new();
+    let watched = lock_dir.clone();
+    let runs = repo.to_path_buf();
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == "pnpm-install" {
+            let holder = qaren::buildplan::read_holder(&watched).map(|h| (h.holder, h.run_id));
+            let recorded = std::fs::read_dir(&runs)
+                .unwrap()
+                .filter_map(|e| RunRecord::load(&runs, &e.ok()?.file_name().to_string_lossy()).ok())
+                .find_map(|r| r.resources.build_lock);
+            *seen.lock().unwrap() = Some((holder, recorded));
+        }
+    }));
+    script_pnpm_until_install(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("expo run:ios --help", CmdOutput::success("--no-bundler\n--device [device]\n"));
+    let receipt = prepare(&mut mock, &args);
+    assert_eq!(mock.remaining(), 0);
+    let (holder, recorded) = held.lock().unwrap().take().expect("pnpm install ran");
+    let (holder, run_id) = holder.expect("the lock is held while pnpm installs");
+    assert_eq!(run_id, receipt.run_id);
+    let recorded = recorded.expect("the run records the lock before pnpm writes");
+    assert_eq!((recorded.lock_dir, recorded.holder), (lock_dir.clone(), holder));
+    assert!(!lock_dir.exists(), "released once pnpm finished");
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.build_lock.is_none());
+    let installs: Vec<String> = mock
+        .calls
+        .iter()
+        .filter(|c| c.label == "pnpm-install")
+        .map(|c| c.rendered())
+        .collect();
+    assert_eq!(installs, ["pnpm install --frozen-lockfile"]);
+    assert!(!receipt.outcomes.contains_key("deps_install_lock"), "{:?}", receipt.outcomes);
+}
+
+// A run stopped while pnpm installs still releases the lock it holds, so the next run of the checkout starts.
+#[test]
+fn a_pnpm_run_cancelled_during_its_install_releases_the_checkouts_install_lock() {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let mut mock = MockRunner::new();
+    script_pnpm_until_install(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.cancel_after = Some(("pnpm install".into(), "received SIGTERM".into()));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::RunCancelled), "{failure:?}");
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    assert!(!args.lock_root.join(name).exists());
+    assert!(RunRecord::load(&repo, &receipt.run_id).unwrap().resources.build_lock.is_none());
+}
+
+// No pnpm install runs unheld. Without its own process identity no later run
+// could prove a claim abandoned, so the run refuses as unproven ownership before pnpm fetches or installs, whether
+// the lock is free, held by a live run or left by an unreadable one, and leaves any existing lock as it was.
+#[test]
+fn a_pnpm_run_without_its_process_identity_refuses_before_installing_and_leaves_the_lock_alone() {
+    for existing in ["free", "live", "unreadable"] {
+        let repo = common::temp_repo();
+        let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+        let args = prepare_args(&scenario, false, None);
+        let lock = match existing {
+            "live" => Some(hold_install_lock(&repo, &args.lock_root, None)),
+            "unreadable" => {
+                let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+                std::fs::create_dir_all(args.lock_root.join(&name)).unwrap();
+                Some(args.lock_root.join(name))
+            }
+            _ => None,
+        };
+        let mut mock = MockRunner::new();
+        script_pnpm_without_identity(&mut mock, &repo);
+        let receipt = prepare(&mut mock, &args);
+        let failure = receipt.failure.clone().unwrap();
+        assert_eq!(
+            (failure.phase.as_str(), failure.code),
+            ("deps", FailureCode::OwnershipUnproven),
+            "{existing} {failure:?}"
+        );
+        assert!(failure.detail.to_string().contains("process identity"), "{existing} {failure:?}");
+        assert!(!mock.calls.iter().any(|c| c.label == "pnpm-install"), "{existing}");
+        assert_eq!(mock.remaining(), 0, "{existing}");
+        match lock {
+            Some(lock) => assert!(lock.is_dir(), "{existing}"),
+            None => assert!(!args.lock_root.exists() || std::fs::read_dir(&args.lock_root).unwrap().next().is_none()),
+        }
+        assert!(RunRecord::load(&repo, &receipt.run_id).unwrap().resources.build_lock.is_none(), "{existing}");
+    }
+}
+
+fn script_pnpm_without_identity(mock: &mut MockRunner, repo: &std::path::Path) {
+    script_validation(mock, repo, IOS_TOOLS);
+    mock.expect_run("lsof", free_port());
+    mock.expect_run("ps", CmdOutput::failed(1, "operation not permitted"));
+    mock.expect_run("ps", CmdOutput::failed(1, "operation not permitted"));
+}
+
+// An installer past its limit is stopped and named by the install limit, not the build's.
+#[test]
+fn an_npm_install_past_its_limit_is_stopped_and_names_the_install_limit() {
+    let repo = npm_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    script_npm_script_policy(&mut mock, "false");
+    mock.expect_spawn_piped_exiting_after("npm ci", 5000, 0, 10_000_000);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{failure:?}");
+    assert!(failure.detail.to_string().contains("deadlines.install_deps_seconds"), "{failure:?}");
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    assert!(!args.lock_root.join(name).exists());
+}
+
+// Two QaReN runs never replace one app's node_modules at once, whatever QaReN home each uses: the lock lives
+// under the host lock root, named by the checkout's canonical path, so a second spelling of the folder meets it.
+#[test]
+fn a_second_npm_install_of_the_same_app_refuses_while_another_live_run_holds_it() {
+    let repo = npm_repo();
+    let app = repo.join("test-app");
+    let alias = repo.join("test-app-alias");
+    std::os::unix::fs::symlink(&app, &alias).unwrap();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let root = args.lock_root.clone();
+    std::fs::create_dir_all(&root).unwrap();
+    let holder = qaren::buildplan::LockHolder {
+        holder: "deps-install-other-run".into(),
+        run_id: "other-run".into(),
+        identity: Some(common::identity(std::process::id() as i32, LSTART)),
+        at: "2026-08-12T16:01:00Z".into(),
+        home: None,
+        qaren_home: None,
+        group: None,
+    };
+    let name = qaren::commands::prepare::install_lock_name(&alias).unwrap();
+    assert_eq!(name, qaren::commands::prepare::install_lock_name(&app).unwrap());
+    let mut setup = qaren::exec::MockRunner::new();
+    assert!(matches!(
+        qaren::buildplan::claim_lock(
+            &mut setup,
+            &root,
+            &name,
+            &holder,
+            qaren::buildplan::LockPolicy::Strict
+        ),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    let mut mock = MockRunner::new();
+    script_npm_until_install(&mut mock, &repo);
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("stat=", CmdOutput::success("S"));
+    let receipt = prepare(&mut mock, &args);
+    let failure = receipt.failure.clone().unwrap();
+    assert_eq!(failure.code, FailureCode::BuildContended, "{failure:?}");
+    assert_eq!(failure.phase, "deps");
+    assert!(failure.detail.to_string().contains("(other-run)"));
+    assert!(!mock.calls.iter().any(|c| c.label == "npm-install"));
+    assert!(root.join(&name).exists(), "the other run's lock stays");
+}
+
+// pnpm install as a stand-in shell that really starts through the production start gate. When it starts it copies
+// the checkout's install lock holder and the run's record as they are at that moment; when asked, it leaves a
+// detached child behind in its group, as a pnpm whose helper outlived it would.
+fn gated_pnpm(mock: &mut MockRunner, repo: &std::path::Path, lock_dir: &std::path::Path, leave_child: bool) -> std::path::PathBuf {
+    let seen = repo.join("seen-at-start");
+    std::fs::create_dir_all(&seen).unwrap();
+    let linger = if leave_child { "; (sleep 30 </dev/null >/dev/null 2>&1 &)" } else { "" };
+    let script = format!("cat \"$1/holder.json\" > \"$3/holder.json\"; for f in \"$2\"/*/run.json; do cat \"$f\" > \"$3/run.json\"; done{linger}");
+    mock.real_gated = Some((
+        "pnpm-install".into(),
+        ["/bin/sh", "-c", &script, "sh", &lock_dir.to_string_lossy(), &repo.to_string_lossy(), &seen.to_string_lossy()]
+            .map(str::to_string)
+            .to_vec(),
+    ));
+    seen
+}
+
+// pnpm's process group is in the run record and in the lock before pnpm starts,
+// so any later cleanup or claim can prove the writer gone; once it is gone the lock is released, and pnpm's command
+// line is unchanged.
+#[test]
+fn a_pnpm_install_records_its_group_before_pnpm_starts_and_releases_the_lock_once_it_is_gone() {
+    let repo = common::temp_repo();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let args = prepare_args(&scenario, false, None);
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    let lock_dir = args.lock_root.join(&name);
+    let mut mock = MockRunner::new();
+    let seen = gated_pnpm(&mut mock, &repo, &lock_dir, false);
+    script_pnpm_until_install(&mut mock, &repo);
+    mock.expect_run("expo run:ios --help", CmdOutput::success("--no-bundler\n--device [device]\n"));
+    let receipt = prepare(&mut mock, &args);
+    assert_eq!(mock.remaining(), 0, "{receipt:?}");
+    let group = mock.gated_group.expect("pnpm install started through the gate");
+    let holder: qaren::buildplan::LockHolder =
+        serde_json::from_slice(&std::fs::read(seen.join("holder.json")).unwrap()).unwrap();
+    assert_eq!((holder.run_id.as_str(), holder.group), (receipt.run_id.as_str(), Some(group)));
+    let at_start: RunRecord = serde_json::from_slice(&std::fs::read(seen.join("run.json")).unwrap()).unwrap();
+    assert!(
+        matches!(at_start.resources.build_process(), Some(qaren::runrecord::BuildProcess::Running { pgid, .. }) if *pgid == group),
+        "{:?}",
+        at_start.resources.build_process()
+    );
+    let install = mock.calls.iter().find(|c| c.label == "pnpm-install").unwrap();
+    assert_eq!((install.program.as_str(), install.args.as_slice()), ("pnpm", ["install", "--frozen-lockfile"].map(String::from).as_slice()));
+    assert!(!lock_dir.exists(), "released once pnpm's group is gone");
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.build_lock.is_none());
+    assert!(record.resources.build_process().is_none());
+}
+
+// A pnpm group still present after pnpm returns, or one whose presence cannot be
+// read, may still write node_modules. The run refuses as unproven ownership and keeps the lock and its record for
+// qaren cleanup.
+#[test]
+fn a_pnpm_install_whose_group_is_not_proven_gone_keeps_the_install_lock_and_refuses() {
+    for case in ["surviving", "unreadable"] {
+        let repo = common::temp_repo();
+        let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+        let args = prepare_args(&scenario, false, None);
+        let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+        let lock_dir = args.lock_root.join(&name);
+        let mut mock = MockRunner::new();
+        gated_pnpm(&mut mock, &repo, &lock_dir, case == "surviving");
+        mock.gated_inventory_fails = case == "unreadable";
+        script_pnpm_until_install(&mut mock, &repo);
+        let receipt = prepare(&mut mock, &args);
+        let group = mock.gated_group.expect(case);
+        if case == "surviving" {
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        let failure = receipt.failure.clone().expect(case);
+        assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::OwnershipUnproven), "{case} {failure:?}");
+        assert!(failure.next_action.to_string().contains("qaren cleanup"), "{case} {failure:?}");
+        let held = qaren::buildplan::read_holder(&lock_dir).expect("the lock is kept");
+        assert_eq!((held.run_id.as_str(), held.group), (receipt.run_id.as_str(), Some(group)), "{case}");
+        let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+        assert!(record.resources.build_process().is_some(), "{case}");
+        assert_eq!(record.resources.build_lock.map(|l| l.lock_dir), Some(lock_dir), "{case}");
+        assert_eq!(mock.remaining(), 0, "{case}");
+    }
+}
+
+// Intent: the tests' real npm children read none of the tester's own settings. Settings a tester's machine could
+// hold, which would turn npm's install modes and scripts around, change its registry and cache and turn Corepack's
+// network on, change no result of QaReN's real npm installs and settings reads.
+#[test]
+fn inherited_manager_settings_change_no_real_npm_install_result() {
+    for test in [
+        "an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes",
+        "an_npm_tree_installed_with_scripts_ignored_is_reinstalled_with_its_postinstall_once_scripts_are_allowed",
+    ] {
+        common::rerun_with_inherited_manager_settings(test);
+    }
+}
+
+// A tree QaReN installed with the app's .npmrc ignoring scripts is reinstalled once that
+// setting changes, so the app's own postinstall step really runs. Real npm reads the setting and installs.
+#[test]
+fn an_npm_tree_installed_with_scripts_ignored_is_reinstalled_with_its_postinstall_once_scripts_are_allowed() {
+    let Some(repo) = local_npm_repo() else { return };
+    let app = repo.join("test-app");
+    let mut package: serde_json::Value = serde_json::from_slice(&std::fs::read(app.join("package.json")).unwrap()).unwrap();
+    package["scripts"] = serde_json::json!({ "postinstall": "node -e \"require('fs').writeFileSync('postinstall-ran', 'yes')\"" });
+    std::fs::write(app.join("package.json"), serde_json::to_vec_pretty(&package).unwrap()).unwrap();
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    let check = |installs: bool| {
+        let mut mock = MockRunner::new();
+        mock.real_piped = Some((
+            "npm-install".into(),
+            qaren::exec::RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into()),
+        ));
+        mock.real_private = Some("npm-config".into());
+        script_npm_until_install(&mut mock, &repo);
+        mock.expect_run("process.platform", CmdOutput::success(&common::node_platform()));
+        if installs {
+            mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+            mock.expect_run("ps", CmdOutput::success("qaren-build"));
+            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        }
+        let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+        assert_eq!(receipt.failure.as_ref().map(|f| f.code), Some(FailureCode::IosBuildCapabilityUnavailable));
+        assert_eq!(mock.remaining(), 0, "{receipt:?}");
+        assert!(mock.calls.iter().any(|c| c.label == "npm-config"));
+        let ran = mock.calls.iter().filter(|c| c.label == "npm-install").count();
+        std::fs::remove_dir_all(RunRecord::run_dir(&repo, &receipt.run_id)).unwrap();
+        (receipt, ran)
+    };
+    std::fs::write(app.join(".npmrc"), "ignore-scripts=true\n").unwrap();
+    let (_, ran) = check(true);
+    assert_eq!(ran, 1);
+    assert!(!app.join("postinstall-ran").exists(), "npm ignored the app's scripts");
+    let (_, ran) = check(false);
+    assert_eq!(ran, 0, "the unchanged tree is reused");
+    std::fs::write(app.join(".npmrc"), "ignore-scripts=false\n").unwrap();
+    let (changed, ran) = check(true);
+    assert_eq!(ran, 1, "{:?}", changed.outcomes);
+    assert!(changed.outcomes["npm_install"].contains("npm's ignore-scripts, os or cpu setting"), "{:?}", changed.outcomes);
+    assert_eq!(std::fs::read_to_string(app.join("postinstall-ran")).unwrap(), "yes");
 }

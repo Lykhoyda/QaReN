@@ -293,7 +293,8 @@ fn same_status_dirty_and_untracked_content_changes_during_install_are_rejected()
             inner: RealRunner::new(),
             path: file,
         };
-        let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path });
+        let locks = common::temp_repo();
+        let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path }, &locks.join("locks"));
         assert_eq!(before, RealRunner::new().run(&status).stdout);
         let failure = receipt.failure.unwrap();
         assert_eq!(failure.code, qaren::failure::FailureCode::CandidateDrifted);
@@ -303,6 +304,298 @@ fn same_status_dirty_and_untracked_content_changes_during_install_are_rejected()
         );
         assert!(verify_unchanged_with(&mut RealRunner::new(), &baseline, false).is_err());
     }
+}
+
+// The lock root lives outside the checkout, as the host lock root does, so a claim never dirties the candidate.
+fn committed_prewarm_repo() -> (common::TempRepo, std::path::PathBuf, common::TempRepo) {
+    let repo = common::temp_repo();
+    let scenario_path = repo.join("scenario.yaml");
+    std::fs::write(&scenario_path, common::ios_scenario_yaml(8793)).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "baseline"],
+    );
+    (repo, scenario_path, common::temp_repo())
+}
+
+fn hold_checkout_lock(repo: &Path, lock_root: &Path, identity: qaren::runrecord::PidIdentity, group: Option<i32>) -> std::path::PathBuf {
+    hold_checkout_lock_as(repo, lock_root, "other-run", identity, group)
+}
+
+fn hold_checkout_lock_as(
+    repo: &Path,
+    lock_root: &Path,
+    run_id: &str,
+    identity: qaren::runrecord::PidIdentity,
+    group: Option<i32>,
+) -> std::path::PathBuf {
+    std::fs::create_dir_all(lock_root).unwrap();
+    let holder = qaren::buildplan::LockHolder {
+        holder: format!("deps-install-{run_id}"),
+        run_id: run_id.into(),
+        identity: Some(identity),
+        at: "2026-08-12T16:01:00Z".into(),
+        home: None,
+        // A QaReN home with no run record: no cleanup can release this holder.
+        qaren_home: Some(repo.join("gone-home")),
+        group,
+    };
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    assert!(matches!(
+        qaren::buildplan::claim_lock(&mut qaren::exec::MockRunner::new(), lock_root, &name, &holder, qaren::buildplan::LockPolicy::Strict),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    lock_root.join(name)
+}
+
+// The holder of a prewarm whose process has exited, with the facts a real prewarm claim writes.
+fn dead_prewarm_identity() -> qaren::runrecord::PidIdentity {
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    let pid = exited.id() as i32;
+    let identity = qaren::runrecord::capture_pid_identity(&mut RealRunner::new(), pid);
+    exited.wait().unwrap();
+    identity.unwrap_or_else(|| common::identity(pid, "Wed Aug 12 15:59:00 2026"))
+}
+
+// Everything except pnpm runs for real, such as ps and git. pnpm fetch and pnpm install each run as a stand-in
+// shell through the real start gate, in a process group of their own: the stand-in copies the checkout's install
+// lock holder as pnpm would see it when it starts. `leave_child` names the pnpm step whose stand-in leaves a detached
+// child behind in its group, as a pnpm that spawned a lingering helper would, and `inventory_fails` names the step
+// after whose start the process-group inventory is unreadable.
+struct LockWatch {
+    inner: RealRunner,
+    lock_dir: std::path::PathBuf,
+    // Per stand-in, in order: its label, its group and the holder it saw.
+    gated: Vec<(String, i32, Option<qaren::buildplan::LockHolder>)>,
+    // Whether pnpm fetch's group was already gone when pnpm install's group was recorded.
+    fetch_gone_before_install: Option<bool>,
+    leave_child: Option<&'static str>,
+    inventory_fails: Option<&'static str>,
+    out: std::path::PathBuf,
+}
+
+impl LockWatch {
+    fn new(lock_dir: std::path::PathBuf, out: std::path::PathBuf) -> Self {
+        Self {
+            inner: RealRunner::new(),
+            lock_dir,
+            gated: Vec::new(),
+            fetch_gone_before_install: None,
+            leave_child: None,
+            inventory_fails: None,
+            out,
+        }
+    }
+
+    fn group(&self, label: &str) -> Option<i32> {
+        self.gated.iter().find(|(l, ..)| l == label).map(|(_, group, _)| *group)
+    }
+
+    fn seen(&self, label: &str) -> Option<qaren::buildplan::LockHolder> {
+        self.gated.iter().find(|(l, ..)| l == label).and_then(|(.., held)| held.clone())
+    }
+}
+
+impl Drop for LockWatch {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.leave_child.and_then(|label| self.group(label)) {
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Runner for LockWatch {
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> qaren::exec::CmdOutput {
+        if spec.label == "ps-groups" && self.inventory_fails.is_some_and(|label| self.group(label).is_some()) {
+            return qaren::exec::CmdOutput::failed(1, "ps: operation not permitted");
+        }
+        self.inner.execute(spec, interruptible)
+    }
+    fn run_gated(
+        &mut self,
+        spec: &CmdSpec,
+        opened: &mut dyn FnMut(i32, Option<qaren::runrecord::PidIdentity>) -> bool,
+    ) -> (qaren::exec::CmdOutput, Option<i32>) {
+        if !matches!(spec.label.as_str(), "pnpm-fetch" | "pnpm-install") {
+            return self.inner.run_gated(spec, opened);
+        }
+        let script = if self.leave_child == Some(spec.label.as_str()) {
+            "cat \"$1/holder.json\" > \"$2\"; (sleep 30 </dev/null >/dev/null 2>&1 &)"
+        } else {
+            "cat \"$1/holder.json\" > \"$2\""
+        };
+        let lock_dir = self.lock_dir.display().to_string();
+        let out = self.out.display().to_string();
+        let _ = std::fs::remove_file(&self.out);
+        let standin = CmdSpec::new(&spec.label, "/bin/sh", &["-c", script, "sh", &lock_dir, &out], 30);
+        let fetch = (spec.label == "pnpm-install").then(|| self.group("pnpm-fetch")).flatten();
+        let mut group = None;
+        let mut fetch_gone = None;
+        let result = self.inner.run_gated(&standin, &mut |pid, identity| {
+            group = Some(pid);
+            fetch_gone = fetch.map(|pgid| unsafe { libc::kill(-pgid, 0) } == -1);
+            opened(pid, identity)
+        });
+        if spec.label == "pnpm-install" {
+            self.fetch_gone_before_install = fetch_gone;
+        }
+        let seen = std::fs::read(&self.out).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(group) = group {
+            self.gated.push((spec.label.clone(), group, seen));
+        }
+        result
+    }
+    fn spawn_group_unchecked(&mut self, _: &CmdSpec, _: &Path) -> std::io::Result<qaren::exec::Spawned> {
+        unreachable!()
+    }
+    fn spawn_piped_unchecked(&mut self, _: &CmdSpec, _: &Path) -> std::io::Result<qaren::exec::PipedChild> {
+        unreachable!()
+    }
+    fn sleep(&mut self, d: std::time::Duration) {
+        self.inner.sleep(d);
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.inner.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.inner.commands_executed()
+    }
+}
+
+// Prewarm writes the checkout's node_modules with pnpm, so it refuses before fetching while another live run holds
+// that checkout's install lock, and leaves that lock alone.
+#[test]
+fn prewarm_refuses_before_fetching_while_another_run_holds_the_checkouts_install_lock() {
+    use qaren::commands::prewarm::{prewarm, PrewarmArgs};
+    let (repo, scenario_path, locks) = committed_prewarm_repo();
+    let lock_root = locks.join("locks");
+    let alive = qaren::runrecord::capture_pid_identity(&mut RealRunner::new(), std::process::id() as i32).unwrap();
+    let lock = hold_checkout_lock(&repo, &lock_root, alive, None);
+    let installed = repo.join("installed");
+    let mut runner = InstallMutation {
+        inner: RealRunner::new(),
+        path: installed.clone(),
+    };
+    let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path }, &lock_root);
+    let failure = receipt.failure.unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", qaren::failure::FailureCode::BuildContended), "{failure:?}");
+    assert!(!installed.exists(), "no pnpm install ran");
+    assert_eq!(qaren::buildplan::read_holder(&lock).unwrap().run_id, "other-run");
+}
+
+// While prewarm's pnpm fetch and pnpm install run, the lock names the prewarm, so an npm run that starts
+// then refuses; once prewarm ends the lock is gone. Each pnpm group is written into the lock before that pnpm
+// starts, and fetch's group is gone before install's is written, so a later claim can always prove the writer gone.
+#[test]
+fn prewarm_holds_the_checkouts_install_lock_only_while_pnpm_installs() {
+    use qaren::commands::prewarm::{prewarm, PrewarmArgs};
+    let (repo, scenario_path, locks) = committed_prewarm_repo();
+    let lock_root = locks.join("locks");
+    let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+    let mut runner = LockWatch::new(lock_root.join(&name), locks.join("seen-holder.json"));
+    let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path }, &lock_root);
+    assert!(receipt.failure.is_none(), "{:?}", receipt.failure);
+    let owner = std::process::id() as i32;
+    let (fetch, install) = (runner.group("pnpm-fetch").unwrap(), runner.group("pnpm-install").unwrap());
+    assert!(fetch != install && fetch != owner && install != owner, "{fetch} {install} {owner}");
+    for (label, group) in [("pnpm-fetch", fetch), ("pnpm-install", install)] {
+        let holder = runner.seen(label).expect("the lock is held while pnpm runs");
+        assert!(holder.run_id.starts_with("prewarm-"), "{}", holder.run_id);
+        assert_eq!(holder.identity.as_ref().map(|i| i.pid), Some(owner), "{label}");
+        assert_eq!(holder.group, Some(group), "{label}: pnpm's group is in the lock before pnpm starts");
+    }
+    assert_eq!(runner.fetch_gone_before_install, Some(true));
+    assert!(!lock_root.join(&name).exists(), "released once prewarm finished");
+    assert!(!receipt.outcomes.contains_key("deps_install_lock"), "{:?}", receipt.outcomes);
+}
+
+// A pnpm group still present after pnpm returns, or one whose presence cannot be read, may still write
+// node_modules, so prewarm refuses as unproven ownership and keeps the lock naming that group. After pnpm fetch,
+// that also means pnpm install never starts.
+#[test]
+fn prewarm_keeps_the_install_lock_while_pnpms_group_is_not_proven_gone() {
+    use qaren::commands::prewarm::{prewarm, PrewarmArgs};
+    for (step, case) in [
+        ("pnpm-install", "surviving"),
+        ("pnpm-install", "unreadable"),
+        ("pnpm-fetch", "surviving"),
+        ("pnpm-fetch", "unreadable"),
+    ] {
+        let case = format!("{step} {case}");
+        let case = case.as_str();
+        let (repo, scenario_path, locks) = committed_prewarm_repo();
+        let lock_root = locks.join("locks");
+        let name = qaren::commands::prepare::install_lock_name(&repo.join("test-app")).unwrap();
+        let mut runner = LockWatch::new(lock_root.join(&name), locks.join("seen-holder.json"));
+        runner.leave_child = case.ends_with("surviving").then_some(step);
+        runner.inventory_fails = case.ends_with("unreadable").then_some(step);
+        let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path }, &lock_root);
+        let failure = receipt.failure.clone().expect(case);
+        assert_eq!(
+            (failure.phase.as_str(), failure.code),
+            ("deps", qaren::failure::FailureCode::OwnershipUnproven),
+            "{case} {failure:?}"
+        );
+        assert!(failure.detail.to_string().contains("not proven gone"), "{case} {failure:?}");
+        let group = runner.group(step).expect(case);
+        let held = qaren::buildplan::read_holder(&lock_root.join(&name)).expect("the lock is kept");
+        assert!(held.run_id.starts_with("prewarm-"), "{case} {}", held.run_id);
+        assert_eq!(held.group, Some(group), "{case}");
+        if step == "pnpm-fetch" {
+            assert_eq!(runner.group("pnpm-install"), None, "{case}: pnpm install started");
+        }
+    }
+}
+
+// A prewarm that died holding the lock left no run record for cleanup. Its holder names the prewarm's own process
+// and, once pnpm fetch was about to start, fetch's group; a prewarm stopped before that names no group, since no
+// pnpm may start before its group is written. Once the prewarm's process and any named group are gone, the next
+// prewarm releases the lock, says so, and installs.
+#[test]
+fn a_lock_left_by_a_dead_prewarm_is_released_by_the_next_prewarm() {
+    use qaren::commands::prewarm::{prewarm, PrewarmArgs};
+    for stopped_before_fetch in [false, true] {
+        let (repo, scenario_path, locks) = committed_prewarm_repo();
+        let lock_root = locks.join("locks");
+        let owner = dead_prewarm_identity();
+        let group = (!stopped_before_fetch).then(|| dead_prewarm_identity().pid);
+        let lock = hold_checkout_lock_as(&repo, &lock_root, "prewarm-0123456789ab", owner, group);
+        let mut runner = LockWatch::new(lock.clone(), locks.join("seen-holder.json"));
+        let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path }, &lock_root);
+        assert!(receipt.failure.is_none(), "stopped_before_fetch={stopped_before_fetch} {:?}", receipt.failure);
+        let seen = runner.seen("pnpm-install").expect("pnpm install ran under the new claim");
+        assert!(seen.run_id.starts_with("prewarm-") && seen.run_id != "prewarm-0123456789ab", "{}", seen.run_id);
+        let note = receipt.outcomes.get("deps_install_lock").expect("the release is named");
+        assert!(note.contains("prewarm-0123456789ab"), "{note}");
+        assert!(!lock.exists());
+    }
+}
+
+// The dead prewarm's lock stays while the group it named still runs, or while its own process is alive.
+#[test]
+fn a_lock_left_by_a_prewarm_is_kept_while_its_process_or_group_is_alive() {
+    use qaren::commands::prewarm::{prewarm, PrewarmArgs};
+    use std::os::unix::process::CommandExt;
+    let mut writer = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+    let alive = qaren::runrecord::capture_pid_identity(&mut RealRunner::new(), std::process::id() as i32).unwrap();
+    for (owner, group, code) in [
+        (dead_prewarm_identity(), Some(writer.id() as i32), qaren::failure::FailureCode::OwnershipUnproven),
+        (alive, None, qaren::failure::FailureCode::BuildContended),
+    ] {
+        let (repo, scenario_path, locks) = committed_prewarm_repo();
+        let lock_root = locks.join("locks");
+        let lock = hold_checkout_lock_as(&repo, &lock_root, "prewarm-0123456789ab", owner, group);
+        let mut runner = LockWatch::new(lock.clone(), locks.join("seen-holder.json"));
+        let receipt = prewarm(&mut runner, &PrewarmArgs { scenario_path }, &lock_root);
+        let failure = receipt.failure.clone().expect("refused");
+        assert_eq!((failure.phase.as_str(), failure.code), ("deps", code), "{failure:?}");
+        assert!(runner.gated.is_empty(), "no pnpm started");
+        assert_eq!(qaren::buildplan::read_holder(&lock).unwrap().run_id, "prewarm-0123456789ab");
+    }
+    let _ = writer.kill();
+    let _ = writer.wait();
 }
 
 // Intent: a check of a checkout holding a very large untracked file must not read that file, must say so
@@ -747,6 +1040,13 @@ fn mock_baseline_with(
     runner.expect_run("git", CmdOutput::success(&repo.to_string_lossy()));
     runner.expect_run("git", CmdOutput::success("abc"));
     runner.expect_run("git", CmdOutput::success(status));
+    // An npm app's install modes are asked while it is validated.
+    if repo.join("test-app/package-lock.json").exists() {
+        runner.expect_run(
+            "npm config get dry-run package-lock-only",
+            CmdOutput::success("dry-run=false\npackage-lock-only=false\n"),
+        );
+    }
     let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
     (repo, baseline)
 }
@@ -844,4 +1144,76 @@ fn a_real_checkout_whose_path_or_repository_vanishes_is_unreadable_but_a_new_com
         matches!(&result, Err(CandidateCheck::Drifted(d)) if d.contains("HEAD moved")),
         "{result:?}"
     );
+}
+
+// npm app support: an npm candidate records its manager and its own lockfile's hash, and drift names that lockfile.
+#[test]
+fn an_npm_candidate_drifts_on_its_own_lockfile_and_names_it() {
+    use qaren::package_manager::Manager;
+    let contents = "{\n  \"lockfileVersion\": 3,\n  \"packages\": {}\n}\n";
+    let (repo, baseline) = mock_baseline_with("", |repo| {
+        let app = repo.join("test-app");
+        std::fs::remove_file(app.join("pnpm-lock.yaml")).unwrap();
+        std::fs::write(app.join("package-lock.json"), contents).unwrap();
+        std::fs::write(app.join("package.json"), "{\"packageManager\": \"npm@11.6.0\"}\n").unwrap();
+    });
+    assert_eq!(baseline.package_manager, Some(Manager::Npm));
+    assert_eq!(
+        baseline.lockfile_sha256.as_deref(),
+        Some(qaren::candidate::sha256_hex(contents.as_bytes()).as_str())
+    );
+    std::fs::write(repo.join("test-app/package-lock.json"), format!("{contents}\n")).unwrap();
+    let mut runner = MockRunner::new();
+    runner.expect_run("git", CmdOutput::success("abc"));
+    runner.expect_run("git", CmdOutput::success(""));
+    assert_eq!(
+        verify_unchanged_with(&mut runner, &baseline, false),
+        Err(CandidateCheck::Drifted("package-lock.json changed".into()))
+    );
+}
+
+// Native build reuse is keyed to what an npm install reads: package-lock.json's bytes even when Git ignores the file,
+// and the manager. pnpm's fingerprint never reads them.
+#[test]
+fn native_fingerprints_follow_the_selected_lockfile_and_manager_and_leave_pnpm_alone() {
+    use qaren::fingerprint::{compute, compute_with};
+    use qaren::package_manager::Manager;
+    let repo = common::temp_repo();
+    let project = repo.join("test-app");
+    std::fs::write(project.join("package.json"), "{\"name\": \"fingerprint-app\"}\n").unwrap();
+    std::fs::create_dir_all(project.join("ios")).unwrap();
+    std::fs::write(project.join("ios/Podfile"), "platform :ios, '15.0'\n").unwrap();
+    std::fs::create_dir_all(project.join("android")).unwrap();
+    std::fs::write(project.join("android/build.gradle"), "// app\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "package-lock.json\n").unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    );
+    let lock = project.join("package-lock.json");
+    std::fs::write(&lock, "{\"lockfileVersion\": 3}\n").unwrap();
+    let mut runner = RealRunner::new();
+    for platform in ["ios", "android"] {
+        let mut value = |manager| compute_with(&mut runner, &repo, &project, platform, manager).unwrap().value;
+        let pnpm = value(None);
+        let npm_before = value(Some(Manager::Npm));
+        assert_ne!(npm_before, pnpm, "{platform}");
+        std::fs::write(&lock, "{\"lockfileVersion\": 3, \"packages\": {}}\n").unwrap();
+        assert_ne!(npm_before, value(Some(Manager::Npm)), "{platform}: an ignored package-lock.json changed");
+        assert_eq!(pnpm, value(None), "{platform}: pnpm reads no npm lockfile");
+        assert_eq!(pnpm, compute(&mut runner, &repo, &project, platform).unwrap().value, "{platform}");
+        std::fs::write(&lock, "{\"lockfileVersion\": 3}\n").unwrap();
+    }
 }

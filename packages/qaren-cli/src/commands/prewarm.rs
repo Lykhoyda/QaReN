@@ -13,10 +13,11 @@ pub struct PrewarmArgs {
     pub scenario_path: PathBuf,
 }
 
-// The prewarm record lets require-prewarm prepares run offline without persisting credentials.
-pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs) -> Receipt {
+// The prewarm record lets require-prewarm prepares run offline without persisting credentials. Prewarm holds the
+// checkout's install lock under the host lock root while pnpm writes its node_modules.
+pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs, lock_root: &Path) -> Receipt {
     let started_ms = runner.now_epoch_ms();
-    let mut receipt = match prewarm_validated(runner, args, started_ms) {
+    let mut receipt = match prewarm_validated(runner, args, lock_root, started_ms) {
         Ok(receipt) => receipt,
         Err(err) => {
             let (failure, cand) = *err;
@@ -44,11 +45,30 @@ pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs) -> Receipt {
     receipt
 }
 
+// Prewarm fills pnpm's store; an npm app installs from its own lockfile at check time instead.
+// A setup QaReN does not support, found while validating the app: phase validate, like every manager refusal.
+pub(crate) fn require_pnpm(cand: &Candidate) -> Result<(), Failure> {
+    let manager = cand.manager();
+    if manager == crate::package_manager::Manager::Pnpm {
+        return Ok(());
+    }
+    Err(Failure::new(
+        "validate",
+        FailureCode::PackageManagerUnsupported,
+        format!(
+            "prewarm and deps.policy=require-prewarm fill pnpm's store, and this app installs with {}",
+            manager.name()
+        ),
+        "remove deps.policy=require-prewarm from the scenario; QaReN installs an npm app from its lockfile during the check",
+    ))
+}
+
 type PrewarmError = Box<(Failure, Option<Candidate>)>;
 
 fn prewarm_validated(
     runner: &mut dyn Runner,
     args: &PrewarmArgs,
+    lock_root: &Path,
     started_ms: u64,
 ) -> Result<Receipt, PrewarmError> {
     let (scenario, _raw) = Scenario::load(&args.scenario_path).map_err(|f| Box::new((f, None)))?;
@@ -59,11 +79,33 @@ fn prewarm_validated(
         .unwrap_or_else(|| PathBuf::from("."));
     let cand =
         candidate::resolve(runner, &scenario, &scenario_dir).map_err(|f| Box::new((f, None)))?;
+    require_pnpm(&cand).map_err(|f| Box::new((f, Some(cand.clone()))))?;
+    // pnpm fetch and install write the checkout's node_modules, so prewarm holds its install lock while they run.
+    let (mut lock, note) =
+        crate::commands::prepare::claim_prewarm_install_lock(runner, &cand.project_root, lock_root)
+            .map_err(|f| Box::new((f, Some(cand.clone()))))?;
+    let prewarmed = prewarm_locked(runner, &scenario, cand.clone(), started_ms, note, &mut lock);
+    let released = crate::commands::prepare::release_prewarm_install_lock(&lock);
+    match (prewarmed, released) {
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(failure)) => Err(Box::new((failure, Some(cand)))),
+        (Ok(receipt), Ok(())) => Ok(receipt),
+    }
+}
 
+fn prewarm_locked(
+    runner: &mut dyn Runner,
+    scenario: &Scenario,
+    cand: Candidate,
+    started_ms: u64,
+    lock_note: Option<String>,
+    lock: &mut crate::commands::prepare::PrewarmInstallLock,
+) -> Result<Receipt, PrewarmError> {
     // `pnpm fetch` populates the store for every locked package regardless of
     // the current node_modules state — the guarantee a later --offline
     // install actually depends on. The install then proves the layout links.
-    let fetch = runner.run(
+    let fetch = crate::commands::prepare::run_prewarm_install(
+        runner,
         &CmdSpec::new(
             "pnpm-fetch",
             "pnpm",
@@ -72,7 +114,9 @@ fn prewarm_validated(
         )
         .cwd(&cand.project_root)
         .env("CI", "1"),
-    );
+        lock,
+    )
+    .map_err(|f| Box::new((f, Some(cand.clone()))))?;
     if !fetch.ok() {
         return Err(Box::new((
             pnpm::deps_failure(
@@ -83,7 +127,8 @@ fn prewarm_validated(
             Some(cand),
         )));
     }
-    let install = runner.run(
+    let install = crate::commands::prepare::run_prewarm_install(
+        runner,
         &CmdSpec::new(
             "pnpm-install",
             "pnpm",
@@ -94,7 +139,9 @@ fn prewarm_validated(
         .registry_auth_env(&scenario.deps.registry_auth_env)
         // CI turns interactive install prompts into failures.
         .env("CI", "1"),
-    );
+        lock,
+    )
+    .map_err(|f| Box::new((f, Some(cand.clone()))))?;
     if !install.ok() {
         return Err(Box::new((
             pnpm::deps_failure(
@@ -199,6 +246,9 @@ fn prewarm_validated(
     receipt
         .timings_ms
         .insert("total".to_string(), now.saturating_sub(started_ms));
+    if let Some(note) = lock_note {
+        receipt.outcomes.insert("deps_install_lock".to_string(), note);
+    }
     receipt.commands_executed = runner.commands_executed();
     receipt.next_action =
         "prepare with deps.policy: require-prewarm will now run offline".to_string();

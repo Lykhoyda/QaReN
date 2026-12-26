@@ -461,6 +461,8 @@ test('the core test scripts and the CI cargo step run through the guard and keep
     [
       'run: node scripts/test-tmp-guard.mts -- cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked',
       'run: cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke --no-run',
+      // The same build in the metro-bind-npm job, for an npm app on Linux.
+      'run: cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke --no-run',
     ],
   );
 });

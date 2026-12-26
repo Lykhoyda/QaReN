@@ -29,7 +29,7 @@ type WorkflowJob = {
     env?: Record<string, string | number>;
     run?: string;
     uses?: string;
-    with?: Record<string, string | number>;
+    with?: Record<string, string | number | boolean>;
   }>;
 };
 
@@ -309,8 +309,16 @@ test('CI exposes five non-cancelling unit-test batches behind Build & Test', () 
     'qaren-tarball',
     'qaren-tarball-linux',
     'metro-bind',
+    'metro-bind-npm',
   ]);
   assert.equal(aggregate.if, '${{ always() }}');
+});
+
+test('the npm Metro job keeps no checkout credentials while app packages install', () => {
+  const job = loadWorkflowJobs('ci.yml')['metro-bind-npm'];
+  const checkouts = (job?.steps ?? []).filter((step) => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(checkouts.length, 1);
+  assert.equal(checkouts[0]?.with?.['persist-credentials'], false);
 });
 
 test('workflow Node runtimes satisfy the supported floor', () => {

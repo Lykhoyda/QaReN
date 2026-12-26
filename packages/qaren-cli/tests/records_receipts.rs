@@ -749,3 +749,74 @@ fn play_protect_status_refuses_a_record_with_inconsistent_accounting() {
         assert!(receipt.play_protect.is_none());
     }
 }
+
+// npm app support: a pnpm record keeps today's bytes (no new key), and an npm app's record names its manager and loads
+// back unchanged.
+#[test]
+fn a_pnpm_record_carries_no_manager_key_and_an_npm_record_names_its_manager() {
+    use qaren::package_manager::Manager;
+    let repo = common::temp_repo();
+    let mut pnpm = common::base_record(&repo, &common::ios_scenario_yaml(8791), "pnpmrecord", Phase::Ready);
+    pnpm.candidate.package_manager = Manager::Pnpm.recorded();
+    pnpm.save(&repo).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(RunRecord::path(&repo, "pnpmrecord")).unwrap(),
+    )
+    .unwrap();
+    assert!(saved["candidate"].get("package_manager").is_none(), "{}", saved["candidate"]);
+    assert_eq!(RunRecord::load(&repo, "pnpmrecord").unwrap().candidate.package_manager, None);
+
+    let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "npmrecord", Phase::Ready);
+    record.candidate.package_manager = Manager::Npm.recorded();
+    record.save(&repo).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(RunRecord::path(&repo, "npmrecord")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["candidate"]["package_manager"], "npm");
+    let loaded = RunRecord::load(&repo, "npmrecord").unwrap();
+    assert_eq!(loaded.candidate.package_manager, Some(Manager::Npm));
+    assert_eq!(loaded.candidate.manager(), Manager::Npm);
+}
+
+// A refused npm run's record, with its install lock still owed as the build lock and a failure code released readers
+// already know, loads back whole. If an older writer drops the manager key, the record reads as pnpm and its source no longer
+// matches the npm candidate, so nothing recorded for it can be reused.
+#[test]
+fn a_refused_npm_record_loads_back_and_after_losing_its_manager_key_is_never_reused() {
+    use qaren::continuation::SourceFingerprint;
+    use qaren::package_manager::Manager;
+    let repo = common::temp_repo();
+    let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "npmrefused", Phase::Failed);
+    record.candidate.package_manager = Some(Manager::Npm);
+    record.failure = Some(qaren::failure::Failure::new(
+        "deps",
+        FailureCode::BuildContended,
+        "another QaReN run is installing this app's dependencies",
+        "wait for it to finish, then run the same command again",
+    ));
+    record.resources.build_lock = Some(qaren::runrecord::BuildLockResource {
+        lock_dir: repo.join("locks/deps-install-0123456789abcdef"),
+        holder: "deps-install-npmrefused-0123456789ab".into(),
+    });
+    record.save(&repo).unwrap();
+
+    let loaded = RunRecord::load(&repo, "npmrefused").unwrap();
+    assert_eq!(loaded.phase, Phase::Failed);
+    assert_eq!(loaded.failure.as_ref().unwrap().code, FailureCode::BuildContended);
+    assert_eq!(loaded.candidate.manager(), Manager::Npm);
+    assert!(loaded.resources.any_owned(), "the owed install lock keeps the record's cleanup open");
+    let status = qaren::commands::status::status(&mut qaren::exec::MockRunner::new(), &repo, "npmrefused");
+    assert_eq!(status.failure.unwrap().code, FailureCode::BuildContended);
+
+    let path = RunRecord::path(&repo, "npmrefused");
+    let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["candidate"].as_object_mut().unwrap().remove("package_manager");
+    std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let stripped = RunRecord::load(&repo, "npmrefused").unwrap();
+    assert_eq!(stripped.candidate.manager(), Manager::Pnpm);
+    assert_ne!(
+        SourceFingerprint::of(&stripped.candidate),
+        SourceFingerprint::of(&loaded.candidate)
+    );
+}

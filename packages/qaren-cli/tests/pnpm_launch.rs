@@ -694,6 +694,38 @@ fn caller_that_is_killed() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
+// The same promise for the install of a run or a prewarm, which waits at a gate until its group is recorded: pnpm then
+// runs in that recorded group, and a killed qaren leaves nothing of it. The launcher that ends the group runs inside
+// the gate and must still see qaren's end of its input close.
+#[test]
+fn a_killed_qaren_leaves_no_install_that_waited_for_its_group_to_be_recorded() {
+    let app = Served::new();
+    let mut caller = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "caller_whose_recorded_install_is_killed"])
+        .env("QAREN_TEST_APP", app.0.as_os_str())
+        .spawn()
+        .unwrap();
+    let group = app.numbers("who")[0];
+    let running = live(group);
+    caller.kill().unwrap();
+    caller.wait().unwrap();
+    assert!(!running.is_empty(), "nothing ran at the kill");
+    assert_eq!(app.numbers("recorded")[0], group);
+    assert!(none_live(group), "{:?}", live(group));
+}
+
+#[test]
+#[ignore = "the caller half of a_killed_qaren_leaves_no_install_that_waited_for_its_group_to_be_recorded"]
+fn caller_whose_recorded_install_is_killed() {
+    let root = std::path::PathBuf::from(std::env::var_os("QAREN_TEST_APP").unwrap());
+    let spec = CmdSpec::new("pnpm-install", "pnpm", &["exec", "expo"], 60).cwd(&root);
+    real_runner().run_gated(&spec.env("PATH", &path_with(&root)), &mut |pid, _| {
+        std::fs::write(root.join("recorded"), pid.to_string()).unwrap();
+        true
+    });
+    panic!("the install ended before the kill");
+}
+
 // Nobody types on the private terminal, and what is printed there is read at once and kept nowhere.
 #[test]
 fn a_command_that_uses_the_private_terminal_neither_hangs_nor_leaves_what_it_prints() {
