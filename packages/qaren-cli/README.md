@@ -1410,7 +1410,10 @@ The line works on Android only, with and without `--installed-app`. It takes no 
 limit and no other wording. It may follow a Tap, `Accept the dialog`, `Dismiss the
 dialog`, a Wait (a [person step](#ask-a-person-to-act) included) or a `✓` check, in the
 same block or as the first line of the next one. Any other wording or place, and an iOS
-plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work.
+plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work. So does a
+check that [continues on the kept app](#continue-a-check-on-the-kept-app), also with
+`--relaunch-if-unproven`, because it must stay on one app process: run such a plan as a
+check of its own.
 
 **What it proves.** The old process ended, exactly one new process runs the app, and the
 app shows a screen of its own again. On a development build React must also be connected to

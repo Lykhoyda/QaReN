@@ -124,6 +124,8 @@ const RESTART_FORM = 'the app restart line must read exactly Wait for the app to
 const RESTART_PLACE =
   'Wait for the app to restart must stand directly after a Tap, a dialog step, a Wait or a ✓ check';
 const RESTART_ANDROID = 'Wait for the app to restart works only on Android';
+const RESTART_CONTINUED =
+  'Wait for the app to restart cannot run with --continue-from, which keeps the running app process';
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
 const APP_LINE_FORM =
   'the requires app line must be plain text with a quoted version, a quoted build or both';
@@ -175,6 +177,8 @@ export const PLAN_REPAIRS: Readonly<Record<string, string>> = {
     'put the line directly after the step that restarts the app: a Tap, Accept the dialog, Dismiss the dialog, a Wait, a person step or a ✓ check, in the same block or as the first line of the next one',
   [RESTART_ANDROID]:
     'remove the line, or run the plan on Android; an app that restarts during an iOS check fails it',
+  [RESTART_CONTINUED]:
+    'run the plan as a check of its own, without --continue-from, or remove the line and the step that restarts the app',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
     'rename one block so its action ID is distinct',
@@ -991,12 +995,16 @@ export function planInstalledHideLines(markdown: string): RefusedLine[] {
     .map(({ line, raw }) => ({ line, text: raw, reason: INSTALLED_HIDE }));
 }
 
-export function planRestartLines(markdown: string): RefusedLine[] {
+export function planRestartLines(markdown: string, continued = false): RefusedLine[] {
   const items: Item[] = [];
   scanPlan(markdown, new Map(), [], undefined, items);
   return items
     .filter((item) => item.kind === 'app-restart')
-    .map(({ line, raw }) => ({ line, text: raw, reason: RESTART_ANDROID }));
+    .map(({ line, raw }) => ({
+      line,
+      text: raw,
+      reason: continued ? RESTART_CONTINUED : RESTART_ANDROID,
+    }));
 }
 
 // A grammar-valid person step: only an installed-app run shows its cue and leaves the app to the person.

@@ -12,6 +12,7 @@ const privacyModule = new URL('../../../dist/qa/privacy.js', import.meta.url).hr
 const inputModule = new URL('../../../dist/qa/inputs.js', import.meta.url).href;
 const captureModule = new URL('../../../dist/qa/private-input.js', import.meta.url).href;
 const continuityModule = new URL('../../../dist/qa/capture.js', import.meta.url).href;
+const cancellationModule = new URL('../../../dist/domain/cancellation.js', import.meta.url).href;
 const utilsModule = new URL('../../../dist/utils.js', import.meta.url).href;
 const screenModule = new URL('../../../dist/qa/screen.js', import.meta.url).href;
 const fixtures = new URL('./judgment-fixtures.ts', import.meta.url).href;
@@ -24,6 +25,7 @@ function entry(kind: string, root: string) {
     import { RunInputs, withInputs } from ${JSON.stringify(inputModule)};
     import { NativeSnapshotIncomplete, ReactCaptureIncomplete, applyNativePrivateInputs } from ${JSON.stringify(captureModule)};
     import { androidProcessGuard, postAdmissionSnapshots } from ${JSON.stringify(continuityModule)};
+    import { RunCancelledError } from ${JSON.stringify(cancellationModule)};
     import { okResult } from ${JSON.stringify(utilsModule)};
     import { join } from ${JSON.stringify(screenModule)};
     import { element, screen, walker, scriptedJudge } from ${JSON.stringify(fixtures)};
@@ -92,12 +94,18 @@ function entry(kind: string, root: string) {
           throw new NativeSnapshotIncomplete(0, ['synthetic']);
         };
       }
-      if (kind === 'android-throws') {
+      if (kind === 'android-throws' || kind === 'android-cancelled') {
         const snapshots = postAdmissionSnapshots(async () => okResult({ nodes: [] }, { meta: { foregroundSurface: 'app' } }), request.appId);
         snapshots.admit();
         snapshots.trackAndroid([3139]);
         f.deps.processGuard = androidProcessGuard(snapshots, {
-          ids: async () => (moved ? [4813] : [3139]),
+          ids: async () => {
+            if (moved && kind === 'android-cancelled') {
+              process.emit('SIGTERM');
+              throw new RunCancelledError();
+            }
+            return moved ? [4813] : [3139];
+          },
           parents: async () => { throw new Error('nothing asks for a parent'); },
         }, f.deps.now, f.deps.sleep);
         f.deps.publicationInterrupted = snapshots.interrupted;
@@ -122,7 +130,7 @@ function entry(kind: string, root: string) {
       f.deps.row = row;
       if (kind === 'warm') f.deps.captureScreen = async () => ({ front: 'unknown', elements: [], visibleText: [], coverage: { native: 'complete', react: 'complete' } });
       if (kind === 'cancel-open') process.emit('SIGTERM');
-      return { deps: f.deps, admittedAtMs: request.t0, close: async () => {} };
+      return { deps: f.deps, admittedAtMs: request.t0, close: async () => { process.stderr.write('session closed\\n'); } };
     }));
   `;
   return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
@@ -260,4 +268,22 @@ test('walk entry reports the restart behind an error that ended the walk', (t) =
       },
     ],
   );
+});
+
+// Review of the restart guard: a stopped walk ends through its result line and close, also when the stop arrives
+// during the last process read of a walk that threw.
+test('walk entry reports a cancellation that arrives during the last process read', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'qaren-android-cancelled-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const child = entry('android-cancelled', root);
+  assert.equal(child.status, 4, child.stderr + child.stdout);
+  const result = child.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .at(-1).payload;
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.code, 'RUN_CANCELLED');
+  assert.equal(typeof result.jev.calls, 'number');
+  assert.match(child.stderr, /session closed/);
 });

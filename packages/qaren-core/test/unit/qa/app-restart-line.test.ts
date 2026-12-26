@@ -257,6 +257,24 @@ test('S2 an iOS plan with the line is refused before device work, one entry per 
   assert.equal((await preflight(PLAN)).ok, true);
 });
 
+// Review of the restart guard: a continued check compares with the kept process, so the line could only fail there.
+test('the line is refused before device work in a check that continues on the kept app', async () => {
+  const reply = await preflight(PLAN, { continued: true });
+  assert.equal(reply.ok, false);
+  assert.equal(reply.code, 'PLAN_UNPARSEABLE');
+  const [refused, ...more] = reply.refused as {
+    line: number;
+    reason: string;
+    nextAction: string;
+  }[];
+  assert.deepEqual(more, []);
+  assert.equal(refused.line, 3);
+  assert.match(refused.reason, /--continue-from/);
+  assert.match(refused.nextAction, /without --continue-from/);
+  assert.equal((await preflight('1. Tap "Restart"', { continued: true })).ok, true);
+  await assert.rejects(preflight(PLAN, { continued: 'yes' }), /runtime input preflight refused/);
+});
+
 test('S24 an installed Android release app accepts the line and still refuses Hide the keyboard', async () => {
   assert.equal((await preflight(PLAN, { quotedOnly: true })).ok, true);
   const both = await preflight(`${PLAN}4. Hide the keyboard\n`, { quotedOnly: true });
@@ -388,6 +406,27 @@ test('S8 an unreadable process, or none to compare with, leaves the restart unpr
   const unread = walkOf({ pidof: () => 'fails' });
   assertFailed(await unread.run(), 3, /the restart is not proven/);
   assert.ok(unread.now() >= 30_000);
+
+  // The Wait's own read proves the process, so no gap is open when the line begins: its failed reads open one.
+  const afterWait = walkOf({
+    plan: `1. Wait for "Old text"\n2. ${LINE}\n`,
+    pidof: () => 'fails',
+    ps: () => 'fails',
+  });
+  const guard = afterWait.deps.processGuard!;
+  afterWait.deps.processGuard = {
+    ...guard,
+    restart: (deadline) => {
+      afterWait.restart();
+      return guard.restart(deadline);
+    },
+  };
+  const lost = await afterWait.run();
+  assertFailed(lost, 2, /the restart is not proven/);
+  assert.deepEqual(processEvents(lost), [
+    { signal: 'app-process-unproven', line: 2, counted: true, detail: { unresolved: true } },
+  ]);
+  assert.equal(lost.publicationInterrupted, true);
 
   const none = walkOf({ starting: 'unproven' });
   const result = await none.run();

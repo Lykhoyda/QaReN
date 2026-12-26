@@ -2472,7 +2472,11 @@ async function walkRequest(
       code !== 'PRIVATE_INPUT_CAPTURE_UNKNOWN' &&
       !(error instanceof InputPrivacyRefusal)
     ) {
-      const standing = await opened.deps.processGuard?.settle();
+      // Its reads reject once the run is stopping; the stopped walk still ends through finish.
+      const standing = await opened.deps.processGuard?.settle().catch((settling: unknown) => {
+        if (!isAbort(settling)) throw settling;
+        return undefined;
+      });
       if (standing?.state === 'changed' && !standing.reported)
         ledger.failure = androidProcessFailure(standing, ledger.failure?.step ?? 0);
     }

@@ -478,7 +478,11 @@ export function postAdmissionSnapshots<A>(
       processLost();
       if (change) change.reported = true;
     },
-    unproven: seal,
+    // The step before the line may have closed the gap, and the line's own failed reads open none.
+    unproven: () => {
+      openGap(Date.now());
+      seal();
+    },
   };
   // The line reads the screen many times over: one event per surface, or they would crowd out a later change.
   const repeatedAtRestart = (signal: ContinuityEvent['signal']): boolean => {

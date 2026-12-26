@@ -299,6 +299,9 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
     (value.privateHistory !== true || platform !== 'android')
   )
     throw invalid();
+  // Sent only for an Android check that continues on the kept app.
+  if (value.continued !== undefined && (value.continued !== true || platform !== 'android'))
+    throw invalid();
   const targets = navigationTargets(value.navigationOnly, value.quotedOnly === true);
   if (targets === 'invalid') throw invalid();
   if (targets && platform === 'android')
@@ -328,13 +331,16 @@ async function inputPreflight(value: unknown, judge: Judge): Promise<object> {
         message: HIDE_MESSAGES[KEYBOARD_PLATFORM_UNSUPPORTED],
         jev: result.jev,
       };
-    if (result.ok && platform === 'ios') {
-      const restart = planRestartLines(value.plan as string);
+    if (result.ok && (platform === 'ios' || value.continued === true)) {
+      const restart = planRestartLines(value.plan as string, value.continued === true);
       if (restart.length > 0)
         return {
           ok: false,
           code: 'PLAN_UNPARSEABLE',
-          message: 'the plan has lines only an Android check can run',
+          message:
+            platform === 'ios'
+              ? 'the plan has lines only an Android check can run'
+              : 'the plan has lines a check that continues on the kept app cannot run',
           refused: planDiagnostics(restart),
           jev: result.jev,
         };

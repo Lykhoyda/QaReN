@@ -778,6 +778,7 @@ fn run_inner(
         navigation_only.then(|| config.navigation_targets()),
         mock,
         inherited_history && req.platform == Platform::Android,
+        matches!(continued_from, Some(Ok(_))) && req.platform == Platform::Android,
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -6373,6 +6374,7 @@ fn preflight_inputs(
     navigation_targets: Option<&[String]>,
     mock: Option<&MockScenarioName>,
     private_history: bool,
+    continued: bool,
 ) -> Result<(Value, Option<RequiredApp>), Failure> {
     let unavailable = || {
         Failure::new(
@@ -6396,6 +6398,10 @@ fn preflight_inputs(
     // The run this one continues saw private text, so no plan line goes to Jev and the probe is never sent.
     if private_history {
         request["privateHistory"] = Value::Bool(true);
+    }
+    // The core refuses the restart line here: a kept app has no new process to wait for.
+    if continued {
+        request["continued"] = Value::Bool(true);
     }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {
