@@ -122,10 +122,12 @@ extension QarenIosRunnerTests {
       target.state.rawValue,
       reason
     )
-    // activate avoids terminating and relaunching the target app
-    nativeAction(.activate) { target.activate() }
+    // Set before activating: a prompt met there is judged against the app being activated, and stays readable
+    // for the caller afterwards.
     currentApp = target
     currentBundleId = bundleId
+    // activate avoids terminating and relaunching the target app
+    nativeAction(.activate) { target.activate() }
     lastTargetActivatedAt = ProcessInfo.processInfo.systemUptime
     return target
   }
