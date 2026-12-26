@@ -49,15 +49,18 @@ fn write_module(dir: &Path) {
 }
 
 const MODULE_KT: &str = "android/src/main/java/expo/modules/meter/MeterModule.kt";
+const BUILD_PACKAGE_KT: &str = "android/src/main/java/expo/modules/meter/build/Info.kt";
 
 struct App {
-    repo: common::TempRepo,
+    temp: common::TempRepo,
+    repo: PathBuf,
     root: PathBuf,
 }
 
 // An Expo app with a static app.json, whose package.json names no local module.
 fn app(rel: &str, autolinking: serde_json::Value) -> App {
-    let repo = common::temp_dir("qaren-local-modules");
+    let temp = common::temp_dir("qaren-local-modules");
+    let repo = temp.join("repo");
     let root = repo.join(rel);
     write(&root.join("app.json"), r#"{"expo":{"name":"meter-app"}}"#);
     write(
@@ -69,7 +72,7 @@ fn app(rel: &str, autolinking: serde_json::Value) -> App {
         .to_string(),
     );
     git(&repo, &["init", "-q"]);
-    App { repo, root }
+    App { temp, repo, root }
 }
 
 impl App {
@@ -86,6 +89,22 @@ impl App {
         assert!(after.complete, "{:?}", after.incompleteness);
         before.value != after.value
     }
+
+    fn assert_only_native_edits_rebuild(&self, module: &Path, layout: &str) {
+        for (file, rebuilds) in [
+            (MODULE_KT, true),
+            (BUILD_PACKAGE_KT, true),
+            ("src/MeterView.tsx", false),
+            ("android/build/outputs/aar/meter-debug.aar", false),
+            ("example/ios/Pods/Headers/Public/hermes.h", false),
+        ] {
+            assert_eq!(
+                self.rebuilds_after_edit(&module.join(file)),
+                rebuilds,
+                "{layout}: {file}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -97,7 +116,7 @@ fn a_native_edit_in_a_local_module_rebuilds() {
         MODULE_KT,
         "android/build.gradle",
         "android/src/main/assets/page.js",
-        "android/src/main/java/expo/modules/meter/build/Info.kt",
+        BUILD_PACKAGE_KT,
         "cpp/meter.cpp",
         "expo-module.config.json",
         // React Native's codegen turns these two into C++ and Java.
@@ -153,6 +172,15 @@ fn a_native_edit_rebuilds_wherever_expo_looks_for_local_modules() {
             "app/native-android/meter",
         ),
         (
+            "a missing folder means the default one",
+            "app",
+            serde_json::json!({
+                "nativeModulesDir": "./native",
+                "android": {"nativeModulesDir": "./missing"},
+            }),
+            "app/modules/meter",
+        ),
+        (
             "beside the app in a monorepo",
             "apps/mobile",
             serde_json::json!({"nativeModulesDir": "../../packages/native"}),
@@ -169,7 +197,8 @@ fn a_native_edit_rebuilds_wherever_expo_looks_for_local_modules() {
         let module = app.repo.join(module);
         write_module(&module);
         write(&module.join("package.json"), r#"{"name":"meter"}"#);
-        assert!(app.rebuilds_after_edit(&module.join(MODULE_KT)), "{name}");
+        std::fs::create_dir_all(app.root.join("native")).unwrap();
+        app.assert_only_native_edits_rebuild(&module, name);
         assert!(
             !app.rebuilds_after_edit(&app.root.join("copy.json")),
             "{name}: the app's own files are not the module's"
@@ -179,18 +208,24 @@ fn a_native_edit_rebuilds_wherever_expo_looks_for_local_modules() {
 
 #[test]
 fn a_native_edit_rebuilds_behind_a_link() {
-    for (link, target) in [
-        ("app/modules/meter", "../../packages/meter"),
-        ("app/modules/@acme", "../../packages"),
-        ("app/modules", "../packages"),
+    for (link, target, dir) in [
+        (
+            "app/modules/meter",
+            "../../shared/modules/meter",
+            "./modules",
+        ),
+        ("app/modules/@acme", "../../shared/modules", "./modules"),
+        ("app/modules", "../shared/modules", "./modules"),
+        ("app/shared", "../shared", "./shared/modules"),
     ] {
-        let app = app("app", serde_json::json!({}));
-        let module = app.repo.join("packages/meter");
-        write_module(&module);
+        let app = app("app", serde_json::json!({"nativeModulesDir": dir}));
+        let modules = app.repo.join("shared/modules");
+        write_module(&modules.join("meter"));
         let link_path = app.repo.join(link);
         std::fs::create_dir_all(link_path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(target, link_path).unwrap();
-        assert!(app.rebuilds_after_edit(&module.join(MODULE_KT)), "{link}");
+        app.assert_only_native_edits_rebuild(&modules.join("meter"), link);
+        assert!(!app.rebuilds_after_edit(&modules.join("checkout/index.tsx")));
     }
 }
 
@@ -228,24 +263,31 @@ fn a_native_edit_rebuilds_in_a_module_with_its_own_repository() {
                 &["-c", "advice.addEmbeddedRepo=false", "add", "."],
             );
         }
-        assert!(
-            app.rebuilds_after_edit(&module.join(MODULE_KT)),
-            "{repository}, submodule: {submodule}"
+        app.assert_only_native_edits_rebuild(
+            &module,
+            &format!("{repository}, submodule: {submodule}"),
         );
+        assert!(!app.rebuilds_after_edit(&app.root.join("modules/checkout/index.tsx")));
     }
 }
 
 #[test]
-fn a_local_modules_folder_outside_the_repository_forbids_reuse() {
+fn a_module_outside_the_repository_forbids_reuse() {
     let app = app(
         "app",
         serde_json::json!({"nativeModulesDir": "../../elsewhere"}),
     );
-    let fp = app.fingerprint();
+    write_module(&app.temp.join("elsewhere/meter"));
     assert_eq!(
-        fp.incompleteness,
+        app.fingerprint().incompleteness,
         ["local Expo modules folder ../../elsewhere is outside the worktree; its native files cannot be bound"]
     );
+
+    let app = self::app("app", serde_json::json!({}));
+    write_module(&app.temp.join("elsewhere/meter"));
+    std::fs::create_dir_all(app.root.join("modules")).unwrap();
+    std::os::unix::fs::symlink("../../../elsewhere/meter", app.root.join("modules/meter")).unwrap();
+    assert!(!app.fingerprint().complete);
 }
 
 #[test]

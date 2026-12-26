@@ -127,13 +127,17 @@ fn package_declaring_expo(project_root: &Path) -> Option<serde_json::Value> {
 }
 
 // The folder Expo links local modules from. As in Expo's autolinking, a platform's own setting replaces the shared
-// one, and anything but a path means the default.
-fn native_modules_dir<'a>(package: &'a serde_json::Value, platform: &str) -> &'a str {
+// one, and a missing folder or anything but a path means the default.
+fn native_modules_dir<'a>(
+    project_root: &Path,
+    package: &'a serde_json::Value,
+    platform: &str,
+) -> &'a str {
     package
         .pointer(&format!("/expo/autolinking/{platform}/nativeModulesDir"))
         .or_else(|| package.pointer("/expo/autolinking/nativeModulesDir"))
         .and_then(|dir| dir.as_str())
-        .filter(|dir| !dir.is_empty())
+        .filter(|dir| !dir.is_empty() && project_root.join(dir).exists())
         .unwrap_or("modules")
 }
 
@@ -152,7 +156,6 @@ struct LocalModules {
     is_package: bool,
     // That package then holds the app, whose own files are judged as the app's.
     holds_app: bool,
-    listed: bool,
     linked: BTreeMap<String, bool>,
 }
 
@@ -162,20 +165,40 @@ impl LocalModules {
             is_package: repo_root.join(&dir).join("package.json").is_file(),
             holds_app: below(&dir, &format!("{project_rel}/")).is_some(),
             dir,
-            listed: false,
             linked: BTreeMap::new(),
         }
     }
 
-    fn is_native_input(&mut self, repo_root: &Path, entry: &str, in_app: bool) -> bool {
-        if in_app && self.holds_app {
-            return false;
+    // The native files behind one entry of Git's listing: Git lists a submodule, a nested repository or a link to a
+    // folder as one entry.
+    fn native_inputs(
+        &mut self,
+        repo_root: &Path,
+        entry: &str,
+        in_app: bool,
+    ) -> Result<Vec<String>, String> {
+        let entry = entry.trim_end_matches('/');
+        if (in_app && self.holds_app) || (entry != self.dir && below(&self.dir, entry).is_none()) {
+            return Ok(Vec::new());
         }
-        let inside = below(&self.dir, entry).map(|inside| inside.trim_end_matches('/'));
-        let Some(inside) = inside.filter(|inside| !inside.is_empty()) else {
+        let path = repo_root.join(entry);
+        let mut files = Vec::new();
+        if path.is_dir() {
+            collect_files(&path, &path, &["node_modules", "Pods"], &mut files)?;
+            for file in &mut files {
+                *file = format!("{entry}/{file}");
+            }
+        } else {
+            files.push(entry.to_string());
+        }
+        files.retain(|file| self.is_native_input(repo_root, file));
+        Ok(files)
+    }
+
+    fn is_native_input(&mut self, repo_root: &Path, file: &str) -> bool {
+        let Some(inside) = below(&self.dir, file) else {
             return false;
         };
-        self.listed = true;
         let depth = match (self.is_package, inside.starts_with('@')) {
             (true, _) => 0,
             (false, true) => 2,
@@ -183,6 +206,9 @@ impl LocalModules {
         };
         let mut parts = inside.splitn(depth + 1, '/');
         let name = parts.by_ref().take(depth).collect::<Vec<_>>().join("/");
+        let Some(rest) = parts.next() else {
+            return false;
+        };
         let root = repo_root.join(&self.dir).join(&name);
         let linked = *self.linked.entry(name).or_insert_with(|| {
             [
@@ -195,11 +221,7 @@ impl LocalModules {
             .iter()
             .any(|marker| root.join(marker).exists())
         });
-        match parts.next() {
-            Some(rest) => linked && is_android_module_input(rest),
-            // One entry for a whole folder: a package, or a scope whose packages Git does not list.
-            None => linked || (depth == 2 && !inside.contains('/') && root.is_dir()),
-        }
+        linked && is_android_module_input(rest)
     }
 }
 
@@ -209,7 +231,7 @@ fn is_android_module_input(inside: &str) -> bool {
     if inside
         .split('/')
         .take_while(|part| *part != "src")
-        .any(|part| part.starts_with('.') || part == "build" || part == "node_modules")
+        .any(|part| part.starts_with('.') || matches!(part, "build" | "node_modules" | "Pods"))
     {
         return false;
     }
@@ -817,62 +839,61 @@ fn local_dependency_manifest(
         }
     }
     for (name, rel) in locals {
-        local_surface_manifest(
-            project_root,
-            repo_root,
-            &name,
-            &rel,
-            manifest,
-            incompleteness,
-        );
-    }
-}
-
-fn local_surface_manifest(
-    project_root: &Path,
-    repo_root: &Path,
-    name: &str,
-    rel: &str,
-    manifest: &mut Vec<(String, String)>,
-    incompleteness: &mut Vec<String>,
-) {
-    let dep_dir = project_root.join(rel);
-    let (Ok(resolved), Ok(root)) = (dep_dir.canonicalize(), repo_root.canonicalize()) else {
-        incompleteness.push(format!(
-            "local dependency {name} ({rel}) cannot be resolved; the input set is unprovably complete"
-        ));
-        return;
-    };
-    if !resolved.starts_with(&root) {
-        incompleteness.push(format!(
-            "local dependency {name} ({rel}) resolves outside the worktree; its native surface cannot be bound"
-        ));
-        return;
-    }
-    let mut files = Vec::new();
-    if let Err(detail) = collect_dep_surface(&resolved, &resolved, &mut files) {
-        incompleteness.push(format!(
-            "native inputs of local dependency {name} could not be enumerated: {detail}"
-        ));
-    }
-    files.sort();
-    for file_rel in files {
-        let path = resolved.join(&file_rel);
-        match hash_entry(
-            &path,
-            &format!("dep:{name}/{file_rel}"),
-            repo_root,
-            incompleteness,
+        let dep_dir = project_root.join(&rel);
+        let (Ok(resolved), Ok(root)) = (dep_dir.canonicalize(), repo_root.canonicalize()) else {
+            incompleteness.push(format!(
+                "local dependency {name} ({rel}) cannot be resolved; the input set is unprovably complete"
+            ));
+            continue;
+        };
+        if !resolved.starts_with(&root) {
+            incompleteness.push(format!(
+                "local dependency {name} ({rel}) resolves outside the worktree; its native surface cannot be bound"
+            ));
+            continue;
+        }
+        let mut files = Vec::new();
+        if let Err(detail) = collect_files(
+            &resolved,
+            &resolved,
+            &[
+                "node_modules",
+                "build",
+                ".gradle",
+                ".cxx",
+                "Pods",
+                "DerivedData",
+            ],
+            &mut files,
         ) {
-            Ok(hash) => manifest.push((format!("dep:{name}/{file_rel}"), hash)),
-            Err(detail) => incompleteness.push(format!(
-                "native surface of local dependency {name} could not be proven: {detail}"
-            )),
+            incompleteness.push(format!(
+                "native inputs of local dependency {name} could not be enumerated: {detail}"
+            ));
+        }
+        files.sort();
+        for file_rel in files {
+            let path = resolved.join(&file_rel);
+            match hash_entry(
+                &path,
+                &format!("dep:{name}/{file_rel}"),
+                repo_root,
+                incompleteness,
+            ) {
+                Ok(hash) => manifest.push((format!("dep:{name}/{file_rel}"), hash)),
+                Err(detail) => incompleteness.push(format!(
+                    "native surface of local dependency {name} could not be proven: {detail}"
+                )),
+            }
         }
     }
 }
 
-fn collect_dep_surface(base: &Path, dir: &Path, files: &mut Vec<String>) -> Result<(), String> {
+fn collect_files(
+    base: &Path,
+    dir: &Path,
+    skipped_dirs: &[&str],
+    files: &mut Vec<String>,
+) -> Result<(), String> {
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("cannot enumerate {}: {e}", dir.display()))?;
     for entry in entries {
@@ -884,15 +905,14 @@ fn collect_dep_surface(base: &Path, dir: &Path, files: &mut Vec<String>) -> Resu
         let name = entry.file_name();
         if name == ".git"
             || (file_type.is_dir()
-                && matches!(
-                    name.to_str(),
-                    Some("node_modules" | "build" | ".gradle" | ".cxx" | "Pods" | "DerivedData")
-                ))
+                && name
+                    .to_str()
+                    .is_some_and(|name| skipped_dirs.contains(&name)))
         {
             continue;
         }
         if file_type.is_dir() {
-            collect_dep_surface(base, &path, files)?;
+            collect_files(base, &path, skipped_dirs, files)?;
         } else if file_type.is_file() || file_type.is_symlink() {
             let rel = path
                 .strip_prefix(base)
@@ -1030,7 +1050,7 @@ pub fn compute(
         .as_ref()
         .filter(|_| platform_dir == "android")
         .and_then(|package| {
-            let dir = native_modules_dir(package, platform_dir);
+            let dir = native_modules_dir(project_root, package, platform_dir);
             let resolved = (!dir.starts_with('/'))
                 .then(|| normalize_rel(&project_rel, dir))
                 .flatten();
@@ -1083,35 +1103,34 @@ pub fn compute(
         Some(rel) => rel.to_string(),
         None => format!("{}{entry}", "../".repeat(prefix.matches('/').count())),
     };
+    let modules_dir = local_modules.as_ref().map(|modules| modules.dir.clone());
+    let mut entries: Vec<&str> = listed
+        .stdout
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    // Git lists nothing below a folder that is itself a link or a repository, lies in one or is ignored.
+    entries.extend(
+        modules_dir
+            .as_deref()
+            .filter(|dir| !entries.iter().any(|entry| below(dir, entry).is_some())),
+    );
     let mut inputs: BTreeSet<String> = BTreeSet::new();
-    let mut module_dirs = Vec::new();
     let mut dynamic_config = None;
-    for entry in listed.stdout.split('\0') {
-        if entry.is_empty() {
-            continue;
-        }
+    for entry in entries {
         let in_app = entry.strip_prefix(&prefix);
         if let Some(rel) = in_app.filter(|rel| is_native_input(rel, platform_dir)) {
             if is_dynamic_config(rel) {
                 dynamic_config = Some(rel.to_string());
             }
             inputs.insert(rel.to_string());
-        } else if local_modules
-            .as_mut()
-            .is_some_and(|modules| modules.is_native_input(repo_root, entry, in_app.is_some()))
-        {
-            // Git lists a submodule, a nested repository or a linked folder as one entry.
-            if repo_root.join(entry).is_dir() {
-                module_dirs.push(from_app(entry.trim_end_matches('/')));
-            } else {
-                inputs.insert(from_app(entry));
+        } else if let Some(modules) = &mut local_modules {
+            match modules.native_inputs(repo_root, entry, in_app.is_some()) {
+                Ok(files) => inputs.extend(files.iter().map(|file| from_app(file))),
+                Err(detail) => incompleteness.push(format!(
+                    "native inputs of local Expo module {entry} could not be enumerated: {detail}"
+                )),
             }
-        }
-    }
-    // Git lists nothing below a folder that is itself such an entry or lies in one.
-    if let Some(modules) = &local_modules {
-        if !modules.listed && !modules.holds_app && repo_root.join(&modules.dir).is_dir() {
-            module_dirs.push(from_app(&modules.dir));
         }
     }
     let list_ms = runner.monotonic_ms().saturating_sub(started);
@@ -1240,16 +1259,6 @@ pub fn compute(
                 "package.json is listed but could not be read ({e}); local dependencies cannot be enumerated"
             )),
         }
-    }
-    for dir in &module_dirs {
-        local_surface_manifest(
-            project_root,
-            repo_root,
-            dir,
-            dir,
-            &mut dep_manifest,
-            &mut incompleteness,
-        );
     }
     let native_dir_in_candidate = inputs
         .iter()
