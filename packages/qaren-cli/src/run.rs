@@ -7384,8 +7384,7 @@ mod last_screen_tests {
             advice(vec![link(), row(3, "fail"), row(3, "fail")], 3, "absent", failed),
             format!("read the report, then re-run. {NOTE}")
         );
-        // The next block's starts on line emits no row of its own.
-        let start = advice(vec![link()], 4, "absent", FailureCode::BlockStartMissing);
+        let start = advice(vec![link(), row(4, "fail")], 4, "absent", FailureCode::BlockStartMissing);
         assert!(start.ends_with(NOTE), "{start}");
         for steps in [
             vec![link(), row(3, "pass"), row(4, "fail")],

@@ -223,24 +223,48 @@
     "name": "Open link with a single quote",
     "plan": "1. Open link \"myapp://a'b\"",
     "line": 1,
-    "reason": "Open link takes a link without white space, control characters or a single quote",
-    "nextAction": "percent-encode the character, such as %20 for a space or %27 for a single quote",
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
     "notInDiagnostic": "://"
   },
   {
     "name": "Open link with a space",
     "plan": "1. Open link \"myapp://a b\"",
     "line": 1,
-    "reason": "Open link takes a link without white space, control characters or a single quote",
-    "nextAction": "percent-encode the character, such as %20 for a space or %27 for a single quote",
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
     "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a double quote inside curly quotes",
+    "plan": "1. Open link “myapp://a?x=1\"&token=hidden”",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with an opening curly quote",
+    "plan": "1. Open link \"myapp://a?x=1“&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a closing curly quote",
+    "plan": "1. Open link \"myapp://a?x=1”&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
   },
   {
     "name": "Open link with a tab",
     "plan": "1. Open link \"myapp://a\tb\"",
     "line": 1,
-    "reason": "Open link takes a link without white space, control characters or a single quote",
-    "nextAction": "percent-encode the character, such as %20 for a space or %27 for a single quote",
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
     "notInDiagnostic": "://"
   },
   {

@@ -1159,8 +1159,10 @@ function markContinuity(
 // The allowance a Tap or Fill holds for its target to appear.
 interface LaunchWait {
   startedAt: number;
-  // The Tap that armed it; none: launch.
+  // The line of the passed Tap or Open link that armed it; none: launch.
   afterTap?: number;
+  // That line is an Open link line.
+  afterLink?: true;
   // A saved step's own selector, when its re-walk holds the launch allowance. The plan line takes its usual looks
   // first. From `begun` on only this selector ends the wait, and the plan line decides nothing until this selector
   // is found or a login ran.
@@ -1206,9 +1208,10 @@ export interface WalkSequence {
   // Armed at launch and after a login replay; the next top-level Tap or Fill spends it. An object only when a
   // replay miss hands the unused allowance on to the re-walk of the same line, which keeps its deadline.
   launchWait?: boolean | LaunchWait;
-  // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
-  // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
-  tapWait?: { line: number; startedAt?: number };
+  // Armed by each passed top-level Tap or Open link, with its line; the next top-level Tap spends it. startedAt
+  // is set only when a replay miss hands the allowance on to the re-walk of the same line, which keeps its
+  // deadline.
+  tapWait?: { line: number; startedAt?: number; link?: true };
   // When the plan's last acting or waiting step passed; a paced step counts its wait from here. Unset until the
   // first action passes, so nothing waits before it.
   screenSince?: number;
@@ -1701,7 +1704,7 @@ async function walkBlockScoped(
   let stepDispatched = false;
   // Whether the current item ever authorized an action of its own; unlike stepDispatched, a login replay keeps it.
   let itemDispatched = false;
-  // The current item's absent-target allowance, from when it was spent (afterTap: the passed Tap that armed it;
+  // The current item's absent-target allowance, from when it was spent (afterTap: the passed line that armed it;
   // none: launch); its measured poll; preparation resets its captures saw.
   let launchWait: LaunchWait | undefined;
   // A saved Android first Tap whose stored selector missed on the launch screen took the launch allowance for that
@@ -3016,7 +3019,7 @@ async function walkBlockScoped(
             },
           });
           // The screen the link opens may still be loading when the next Tap looks for its target.
-          sequence.tapWait = { line: item.line };
+          sequence.tapWait = { line: item.line, link: true };
           return undefined;
         }
       } catch (error) {
@@ -3044,8 +3047,11 @@ async function walkBlockScoped(
     }
     const runner = await deps.recoverRunner?.();
     if (runner === 'app-changed') throw processLost();
+    // iOS reads show no alert while the app is not in front, so only the send's own look can name it.
     return runner === 'alive'
-      ? refused(linkFrontMessage())
+      ? refused(
+          linkFrontMessage(sent === 'other' ? 'a system alert was in front of the app' : undefined),
+        )
       : captureRefusal(item, attempt, new NativeCaptureError());
   };
   // Authored Hide the keyboard: its own line outcome, never the generic recovery or retry ladder.
@@ -7498,6 +7504,7 @@ async function walkBlockScoped(
           launchWait = {
             startedAt: sequence.tapWait.startedAt ?? deps.now(),
             afterTap: sequence.tapWait.line,
+            ...(sequence.tapWait.link ? { afterLink: true } : {}),
           };
         sequence.launchWait = false;
         if (item.kind === 'press') sequence.tapWait = undefined;
@@ -11544,12 +11551,13 @@ async function walkBlockScoped(
               });
             else {
               tapWaitEnded = true;
+              const armedBy = `the ${allowance.afterLink ? 'link' : 'Tap'} at line ${allowance.afterTap}`;
               error = new ResolutionError({
                 refuse: 'TARGET_NOT_FOUND',
                 reason: `${error.message.slice(error.code.length + 2)}; ${
                   observation === 'left-app'
-                    ? `another surface was in front of the app while the step waited for it after the Tap at line ${allowance.afterTap}`
-                    : `the step did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance after the Tap at line ${allowance.afterTap}`
+                    ? `another surface was in front of the app while the step waited for it after ${armedBy}`
+                    : `the step did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance after ${armedBy}`
                 }`,
                 missing: true,
               });
@@ -11792,10 +11800,11 @@ async function walkBlockScoped(
           item.kind !== 'check' &&
           error instanceof ResolutionError &&
           error.code === 'REPLAY_SELECTOR';
-        // The re-walk of this line still follows that launch or Tap: it spends the allowance this pass left unused.
+        // The re-walk of this line still follows that launch, Tap or link: it spends the allowance this pass left unused.
         if (miss && launchWait) {
-          const { afterTap, startedAt } = launchWait;
-          if (afterTap !== undefined) sequence.tapWait = { line: afterTap, startedAt };
+          const { afterTap, afterLink, startedAt } = launchWait;
+          if (afterTap !== undefined)
+            sequence.tapWait = { line: afterTap, startedAt, ...(afterLink ? { link: true } : {}) };
           else if (item.kind === 'press' || item.kind === 'fill')
             sequence.launchWait = launchWait.stored ? launchWait : { startedAt, stored: { item } };
         }

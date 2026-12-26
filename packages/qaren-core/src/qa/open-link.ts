@@ -32,7 +32,7 @@ const LINK_WEB = "Open link opens only the app's own link scheme, never http or 
 const LINK_DEV_CLIENT = 'Open link does not send links that control the development build';
 const LINK_LENGTH = `Open link takes a link of at most ${MAX_LINK_LENGTH} characters`;
 const LINK_CHARACTERS =
-  'Open link takes a link without white space, control characters or a single quote';
+  'Open link takes a link without white space, control characters or quotation marks';
 const LINK_CLOSED = 'this version opens a link only with the app open';
 
 const TAPS_REPAIR =
@@ -49,7 +49,7 @@ export const LINK_REPAIRS: Readonly<Record<string, string>> = {
   [LINK_DEV_CLIENT]: 'use a link that opens a screen of the app',
   [LINK_LENGTH]: 'shorten the link to the parts this case tests',
   [LINK_CHARACTERS]:
-    'percent-encode the character, such as %20 for a space or %27 for a single quote',
+    'percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote',
   [LINK_CLOSED]:
     'use Open link "<link>" while the app is open, or test the start from a link by hand',
 };
@@ -73,8 +73,9 @@ export function linkLineRefusal(step: { url: string; closed?: true }): string | 
   if (step.closed) return LINK_CLOSED;
   if (isWebLink(step.url)) return LINK_WEB;
   if (step.url.length > MAX_LINK_LENGTH) return LINK_LENGTH;
-  // The Android send puts the link in single quotes for the device's shell.
-  if (/[\s\p{Cc}']/u.test(step.url)) return LINK_CHARACTERS;
+  // The Android send puts the link in single quotes for the device's shell, and cutLink ends at the first double
+  // quote of either style, so a link that holds one would be printed from there on.
+  if (/[\s\p{Cc}'"“”]/u.test(step.url)) return LINK_CHARACTERS;
   return controlsDevClient(step.url) ? LINK_DEV_CLIENT : undefined;
 }
 

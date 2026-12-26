@@ -1293,9 +1293,10 @@ and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
 ### Open an app link
 
 `Open link "<scheme>://…"` asks the system to open a link in the app while the app is open,
-on an iOS simulator or on Android. The line is matched exactly
-and asks no [Jev](#check-a-plan) question. Use it when the link is what the case tests, never
-to skip a journey.
+on an iOS simulator or on Android. The first release with this line is 2.7.0; 2.6.0 reads it
+as a Tap and finds nothing to tap. The line is matched exactly and asks no
+[Jev](#check-a-plan) question. Use it when the link is what the case tests, never to skip a
+journey.
 
 QaReN sends the link once the app shows text. If the app shows a loading screen with text
 first, put a Wait for the ready screen before the link line. On a screen with no text, such as
@@ -1309,9 +1310,9 @@ line; when that line fails, `next_action` names the link line as a possible caus
 
 These lines refuse with `PLAN_UNPARSEABLE` before a device is leased: an `http` or `https`
 link, a link outside quotes, a link that controls the Expo development build, more than 2,048
-characters, white space, a control character or a `'` in the link, and
-`Close the app and open link "…"`, which this version does not run. A title, heading or
-other line that repeats the whole link refuses too, because QaReN prints those.
+characters, white space, a control character or a quotation mark (`'`, `"`, `“` or `”`) in
+the link, and `Close the app and open link "…"`, which this version does not run. A title,
+heading or other line that repeats the whole link refuses too, because QaReN prints those.
 `Open link "myapp:orders"`, without `//`, stays a Tap. A physical iPhone and
 [navigation-only mode](#navigation-only-mode) refuse the line.
 
@@ -6059,7 +6060,7 @@ ordinary runner start, without the stale-artifact rebuild, after force-stopping 
 untracked runner's packages on the device—when reaped, `forceReinstall` reinstalls
 the runner APKs without touching the app), reads the app's process again, and
 starts the step again on fresh reads, with its time budgets, including a first
-step's launch allowance or the wait a passed Tap armed, resumed where they
+step's launch allowance or the wait a passed Tap or Open link line armed, resumed where they
 stood. A saved Android first Tap that waits for its stored selector after launch
 (see [Step recovery](#step-recovery)) is the exception: from the start of that
 wait the port is not asked, so a runner that stops answering ends that step with
@@ -8493,9 +8494,10 @@ receives nothing. When the wait ends without the stored target, the step fails
 [saved login](#late-login-screens) before the plan line acts again. Such a step
 therefore fails up to 15 s after it started when its target never appears.
 
-Every top-level Tap that passes arms the same wait for the next top-level Tap,
-because the screen a Tap opens can still be loading when that Tap looks for its
-target. That Tap consumes the allowance even when its target is already present.
+Every top-level Tap or [Open link line](#open-an-app-link) that passes arms the same
+wait for the next top-level Tap, because the screen it opens can still be loading
+when that Tap looks for its target. That Tap consumes the allowance even when
+its target is already present.
 The steps between them leave it: a Wait, check, scroll, Back or dialog step, and
 also a Fill, which neither takes this allowance nor arms it. When the launch
 allowance is also armed for that Tap, for example after a login replay, the
@@ -8530,7 +8532,8 @@ differences.
   surface in front is not polled. When a poll capture is admitted with anything
   but the app in front, such as a system dialog, the wait ends: the step fails
   `TARGET_NOT_FOUND` and its reason includes "another surface was in front of the
-  app while the step waited for it after the Tap at line N". The same end
+  app while the step waited for it after the Tap at line N", or "the link at line
+  N" when an Open link line armed the wait. The same end
   applies when a poll read is refused for a development error overlay with
   `DEV_REDBOX_NO_SAFE_DISMISS`; an overlay refused with
   `DEV_REDBOX_ACTION_UNCERTAIN` (after anything was sent for this step, a
@@ -8556,7 +8559,8 @@ differences.
   `TARGET_NOT_FOUND`: the surface one above, and, when the deadline passes
   without a usable match, one whose reason includes "the step did not find it
   within its 15 s allowance after the Tap at line N", where N is the line of the
-  Tap that armed the wait. Other clauses can follow either, and the whole reason
+  Tap that armed the wait, or "the link at line N" for an Open link line. Other
+  clauses can follow either, and the whole reason
   passes through the same masking as every reason. The second sentence states
   the allowance, not that the target was absent on every read. `screen`,
   `suggestion` and `subreason` are present only under the conditions of any
@@ -8731,7 +8735,7 @@ for recording eligibility.
 <a id="late-login-screens"></a>
 An app can show its login screen after recovery has looked at the step, for example while it
 restores a session. A step that is still waiting then starts the saved login when its wait ends.
-This covers the launch wait, the wait a passed Tap arms and a literal check's wait below. When
+This covers the launch wait, the wait a passed Tap or Open link line arms and a literal check's wait below. When
 such a wait runs out without its target, and its last completed read has the app in front with
 `loginMarker` on it, recovery runs once more on a fresh read. If the login screen is still
 there, the login block replays and the step runs again, with a new launch allowance for a Tap or
@@ -9355,12 +9359,12 @@ after an authorized dispatch; captures after a dispatch refused before
 authorization remain in `captureMs`.
 
 The optional row-level `implicitWaitMs` records elapsed polling time for the
-[first-target launch wait or the wait a passed Tap arms](#step-recovery),
+[first-target launch wait or the wait a passed Tap or Open link line arms](#step-recovery),
 including provenance enrichment of the accepted capture, and for a failed
 literal check's [wait for its text](#step-recovery). It is omitted when no such
 wait ran and retains a measured zero, which includes an allowance that was
-already over when the wait began. A Tap row does not say whether the launch or
-a passed Tap armed its wait: after a login replay a later step can hold the
+already over when the wait began. A Tap row does not say whether the launch, a
+passed Tap or an Open link line armed its wait: after a login replay a later step can hold the
 launch allowance again.
 It is separate from `timing`, can remain on subsequent attempt
 rows for the same step, and must not be added to the timing partition or summed

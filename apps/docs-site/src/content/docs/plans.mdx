@@ -332,7 +332,8 @@ limits and fields mounted in React but absent from the native screen, see the CL
 ## Open an app link
 
 `Open link "myapp://orders/42"` asks the system to open a link in the app while the app is
-open. Use it when the link is what the case tests, never to skip a journey:
+open. It needs QaReN 2.7.0 or newer; 2.6.0 reads the line as a Tap and finds nothing to tap.
+Use it when the link is what the case tests, never to skip a journey:
 
 ```markdown
 starts on: "Home"

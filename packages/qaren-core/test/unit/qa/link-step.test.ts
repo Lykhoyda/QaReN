@@ -509,7 +509,7 @@ test('an alert that is not the link’s own is left alone when the app is in fro
   assert.deepEqual(world.taps, []);
 });
 
-test('the same alert with the app no longer in front refuses the line', async () => {
+test('the same alert with the app no longer in front refuses the line and names the alert', async () => {
   const { ledger, world } = await walk(`1. ${line}`, {
     platform: 'ios',
     screen: ({ sentAt }) => {
@@ -522,7 +522,7 @@ test('the same alert with the app no longer in front refuses the line', async ()
   assert.deepEqual(refusalOf(ledger), {
     code: 'LINK_NOT_DELIVERED',
     message:
-      'the app was not in front after the link was sent; QaReN sent the link once and does not send it again',
+      'a system alert was in front of the app after the link was sent; QaReN sent the link once and does not send it again',
   });
   assert.equal(world.sentAt.length, 1);
   assert.deepEqual(world.taps, []);
@@ -646,6 +646,23 @@ test('a loading text that never changes gets the link once, and the row passes',
   });
   assert.equal(ledger.verdict, 'FAIL', JSON.stringify(ledger));
   assert.deepEqual(link, { start: 'open', prompt: 'none' });
+  assert.equal(world.sentAt.length, 1);
+});
+
+test('a Tap that misses after a link names the link line, not a Tap', async () => {
+  const { ledger, world } = await walk(
+    // The first Tap spends the launch allowance.
+    `1. Tap "Navigate up"\n2. ${line}\n3. Tap "Continue"`,
+    {
+      platform: 'android',
+      screen: () => showing('android', 'Loading'),
+    },
+  );
+  assert.match(
+    ledger.failure?.seen ?? '',
+    /the step did not find it within its 15 s allowance after the link at line 2/,
+    JSON.stringify(ledger),
+  );
   assert.equal(world.sentAt.length, 1);
 });
 
