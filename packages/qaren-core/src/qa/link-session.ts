@@ -182,11 +182,11 @@ export function createLinkSession(
   deps: {
     appProcess?(): Promise<number | undefined>;
     track<T>(operation: () => Promise<T>): Promise<T>;
-    send?: (url: string) => Promise<'sent' | 'failed'>;
+    openLink?: (url: string) => Promise<'sent' | 'failed'>;
     tap?: (label: string, context: QaDispatchContext) => Promise<SystemAlertAnswer>;
   },
 ): LinkSession {
-  const { track, send = (url: string) => sendLink(app, url), tap = tapSystemAlertOnce } = deps;
+  const { track, openLink = (url: string) => sendLink(app, url), tap = tapSystemAlertOnce } = deps;
   // The send's own context ends with the read it was decided on, so every tap gets one of its own.
   const answer = (label: string, { line, now, cancelled }: LinkContext) =>
     track(() => tap(label, new QaDispatchContext(now() + TAP_LIMIT_MS, now, cancelled, line)));
@@ -194,7 +194,7 @@ export function createLinkSession(
   return {
     ...(deps.appProcess ? { appProcess: deps.appProcess } : {}),
     async open(url, context) {
-      if ((await track(() => send(url))) === 'failed') return 'failed';
+      if ((await track(() => openLink(url))) === 'failed') return 'failed';
       if (app.platform !== 'ios') return 'none';
       const startedAt = context.now();
       let asked = false;

@@ -176,7 +176,7 @@ async function walk(plan: string, given: Partial<World> & Pick<World, 'platform'
       ...(world.platform === 'android'
         ? { appProcess: async () => world.pid?.(world) ?? 4242 }
         : {}),
-      send: async (url) => {
+      openLink: async (url) => {
         assert.equal(url, LINK);
         world.sentAt.push({ at: world.now, read: world.reads });
         return world.sendFails ? 'failed' : 'sent';
@@ -429,7 +429,7 @@ for (const videoPolicy of ['strict', 'non-strict'] as const)
         f.deps.captureScreen = async () => screen([element('@welcome', 'Welcome', { kind: 'text' })]);
         f.deps.linkSession = createLinkSession(
           { platform: 'android', appId: ${JSON.stringify(APP)}, deviceId: 'emulator-5554' },
-          { appProcess: async () => 4242, track: (run) => run(), send: async () => ${JSON.stringify(sent)} },
+          { appProcess: async () => 4242, track: (run) => run(), openLink: async () => ${JSON.stringify(sent)} },
         );
         const lease = process.env.QAREN_DEVICE_LEASE = 'synthetic-lease';
         const request = { runId: 'synthetic-link', t0: Date.now(), walkBudgetMs: 10000, attachBudgetMs: 10000, plan, prepared: preparePlan(plan, (await parsePlanWithJev(plan, judge)).blocks), platform: 'android', appId: ${JSON.stringify(APP)}, appRoot: root, runDir: root, lease, videoPolicy: ${JSON.stringify(videoPolicy)}, target: { deviceId: 'emulator-5554', deviceName: 'Synthetic', metroPort: 8081, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: root } };
