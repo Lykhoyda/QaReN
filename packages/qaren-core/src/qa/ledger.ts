@@ -162,7 +162,12 @@ export interface MockStart {
 }
 
 // Which fixed advice the CLI prints when one refusal code has several.
-export type Remedy = 'login-draw' | 'double-alert' | 'stale-front' | 'walk-runner-down';
+export type Remedy =
+  | 'login-draw'
+  | 'double-alert'
+  | 'double-prompt'
+  | 'stale-front'
+  | 'walk-runner-down';
 
 export interface RefusalCause {
   code: string;
