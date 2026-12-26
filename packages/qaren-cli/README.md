@@ -10915,9 +10915,10 @@ What stays unprotected:
   the clip, or between the failing read and its picture. In measured runs half of the gaps
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
   than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s.
-- A name that is drawn but missing from the phone's accessibility information: on iOS a Text
-  with a different accessibility label, and on both platforms a Text inside a parent with its
-  own label, or hidden from accessibility.
+- On iOS, a name that is drawn but missing from the phone's accessibility information: a Text
+  with a different accessibility label, inside a parent with its own label, or hidden from
+  accessibility. In check runs on Android 16, QaReN saw the name in each of these cases and
+  kept the clip back.
 - A name drawn on the screen by a parent view that itself lies outside the screen. On Android
   also by a parent view without width or height on the left, top or right edge of the screen.
 - A name in the missing part of a snapshot that came back unfinished and was taken again.
