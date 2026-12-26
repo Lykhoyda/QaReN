@@ -1294,6 +1294,8 @@ impl Failure {
                 "remove the plan lines navigation-only mode does not run, then re-run",
             "NAVIGATION_ONLY_DIALOG" =>
                 "answer the dialog on the device by hand, then re-run",
+            "SYSTEM_ALERT_UNREADABLE" =>
+                "nothing was sent; look at the prompt on the simulator, answer it there, then re-run; if it repeats, report the code with the run id",
             "INTERACTION_POLICY_VIOLATION" =>
                 "report the code and run ID; this is a QaReN defect",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
@@ -1873,6 +1875,20 @@ mod double_tap_next_action_tests {
         assert!(
             unconfirmed.contains("may have received one tap"),
             "{unconfirmed}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod system_prompt_next_action_tests {
+    use super::*;
+
+    // Intent: a prompt QaReN cannot answer names the prompt and the person's step, not the general advice.
+    #[test]
+    fn an_unreadable_prompt_says_nothing_was_sent_and_to_answer_it_on_the_simulator() {
+        assert_eq!(
+            Failure::core_refusal_next_action("SYSTEM_ALERT_UNREADABLE"),
+            "nothing was sent; look at the prompt on the simulator, answer it there, then re-run; if it repeats, report the code with the run id"
         );
     }
 }

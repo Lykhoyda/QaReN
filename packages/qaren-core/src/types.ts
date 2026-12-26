@@ -427,6 +427,9 @@ export type ToolErrorCode =
   | 'SYSTEM_ALERT_BUTTON_AMBIGUOUS'
   | 'SYSTEM_ALERT_CHANGED'
   | 'SYSTEM_ALERT_TAP_FAILED'
+  // A system prompt opened just before a gesture; the runner pressed none of its buttons.
+  | 'SYSTEM_ALERT_INTERRUPTION'
+  | 'SYSTEM_ALERT_UNREADABLE'
   // Android: no system dialog window is in front of the app, so nothing was tapped.
   | 'NO_SYSTEM_DIALOG'
   | 'DIALOG_TAP_UNPROVEN'

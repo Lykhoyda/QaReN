@@ -1360,6 +1360,8 @@ function fillFailure(
   code:
     | 'NO_TEXT_INPUT_TARGET'
     | 'FOCUS_TARGET_OCCLUDED'
+    | 'SYSTEM_ALERT_INTERRUPTION'
+    | 'SYSTEM_ALERT_UNREADABLE'
     | 'TEXT_ENTRY_UNVERIFIED'
     | 'TARGET_AMBIGUOUS'
     | 'LIVE_HIT_UNPROVEN'
@@ -1684,7 +1686,9 @@ async function exactFill(
         code === 'FOCUS_TARGET_OCCLUDED' ||
           code === 'TARGET_AMBIGUOUS' ||
           code === 'LIVE_HIT_UNPROVEN' ||
-          code === 'RN_FAST_RUNNER_STALE'
+          code === 'RN_FAST_RUNNER_STALE' ||
+          code === 'SYSTEM_ALERT_INTERRUPTION' ||
+          code === 'SYSTEM_ALERT_UNREADABLE'
           ? code
           : 'NO_TEXT_INPUT_TARGET',
         `The fill's native attempt was refused before mutation: ${extractErrorText(primary)}`,
@@ -2285,7 +2289,10 @@ async function focusedFill(
     if (mutation === 'none') {
       const code = extractErrorCode(native);
       return fillFailure(
-        code === 'TARGET_AMBIGUOUS' || code === 'TEXT_ENTRY_UNVERIFIED'
+        code === 'TARGET_AMBIGUOUS' ||
+          code === 'TEXT_ENTRY_UNVERIFIED' ||
+          code === 'SYSTEM_ALERT_INTERRUPTION' ||
+          code === 'SYSTEM_ALERT_UNREADABLE'
           ? code
           : 'NO_TEXT_INPUT_TARGET',
         extractErrorText(native),
@@ -2919,9 +2926,19 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
           );
         }
         // A phone's runner names the prompt itself; the walk stops on that name.
-        const refused = resp.error as { code?: unknown; message?: unknown } | string | undefined;
+        const refused = resp.error as
+          | { code?: unknown; message?: unknown; mutation?: unknown }
+          | string
+          | undefined;
         if (typeof refused === 'object' && refused.code === 'IOS_OWNER_PROMPT_PRESENT')
           return failResult(String(refused.message), refused.code);
+        if (
+          typeof refused === 'object' &&
+          (refused.code === 'SYSTEM_ALERT_INTERRUPTION' ||
+            refused.code === 'SYSTEM_ALERT_UNREADABLE') &&
+          refused.mutation === 'none'
+        )
+          return failResult(String(refused.message), refused.code, { mutation: 'none' });
         args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
       } catch {
         args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');

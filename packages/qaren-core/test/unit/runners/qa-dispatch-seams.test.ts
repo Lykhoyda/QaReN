@@ -28,6 +28,7 @@ import {
   createDeviceScrollHandler,
   createDeviceSwipeHandler,
   createDevicePressHandler,
+  createDeviceDrawHandler,
   createDeviceFillHandler,
   performFocusedFill,
 } from '../../../dist/handlers/device-interact.js';
@@ -1362,6 +1363,28 @@ for (const applies of [true, false]) {
   });
 }
 
+// Intent: typing into a focused field withheld for a late system prompt keeps the runner's code too.
+for (const code of ['SYSTEM_ALERT_INTERRUPTION', 'SYSTEM_ALERT_UNREADABLE'] as const)
+  test(`a focused fill withheld for a late prompt keeps ${code}`, async () => {
+    session();
+    runner(() => ({
+      ok: false,
+      error: { code, message: `${code}: fixed words`, mutation: 'none' },
+    }));
+    const client = {
+      evaluate: async () => ({
+        value: JSON.stringify({ value: '', controlled: true, focused: true, secure: false }),
+      }),
+    } as never;
+    const result = await performFocusedFill(
+      { ref: 'field', testID: 'field', text: 'value' },
+      client,
+    );
+    const reply = JSON.parse((result.content[0] as { text: string }).text);
+    assert.equal(reply.code, code);
+    assert.equal(reply.meta.mutation, 'none');
+  });
+
 test('an expired focused replacement refuses before clearing', async () => {
   session();
   const sends = runner(() => ({ ok: true, data: { typed: true } }));
@@ -1432,6 +1455,48 @@ for (const [mutation, expected] of [
     assert.equal(context.refusal!.message, 'ACTION_OUTCOME_UNCERTAIN');
     assert.ok(!JSON.stringify({ ...context.refusal }).includes('PRIVATE-'));
     assert.equal(reasonOf(context), expected);
+  });
+}
+
+// Intent: a drag withheld for a late system prompt keeps the runner's code, so the walk can repeat it after the
+// prompt; one that may have run, and any stroke of a drawing, stays uncertain and is never repeated.
+for (const code of ['SYSTEM_ALERT_INTERRUPTION', 'SYSTEM_ALERT_UNREADABLE'] as const) {
+  const refused = (mutation: 'none' | 'possible') => () => ({
+    ok: false,
+    error: { code, message: `${code}: fixed words`, mutation },
+  });
+  test(`a withheld scroll drag keeps ${code} with mutation none`, async () => {
+    session();
+    const sends = runner(refused('none'));
+    const context = new QaDispatchContext(10, () => 1);
+    const result = await createDeviceScrollHandler()({ direction: 'down', qaContext: context });
+    const reply = JSON.parse((result.content[0] as { text: string }).text);
+    assert.equal(result.isError, true);
+    assert.equal(reply.code, code);
+    assert.equal(reply.meta.mutation, 'none');
+    assert.equal(context.refusal, undefined);
+    assert.deepEqual(sends, ['drag']);
+  });
+  test(`a scroll drag that may have run under ${code} is dispatch-unconfirmed`, async () => {
+    session();
+    runner(refused('possible'));
+    const context = new QaDispatchContext(10, () => 1);
+    await assert.rejects(
+      createDeviceScrollHandler()({ direction: 'down', qaContext: context }),
+      /ACTION_OUTCOME_UNCERTAIN/,
+    );
+    assert.equal(reasonOf(context), 'dispatch-unconfirmed');
+  });
+  test(`a drawing stroke withheld under ${code} is dispatch-unconfirmed`, async () => {
+    session();
+    const sends = runner(refused('none'));
+    const context = new QaDispatchContext(10, () => 1);
+    await assert.rejects(
+      createDeviceDrawHandler()({ x1: 10, y1: 20, x2: 30, y2: 20, qaContext: context }),
+      /ACTION_OUTCOME_UNCERTAIN/,
+    );
+    assert.equal(reasonOf(context), 'dispatch-unconfirmed');
+    assert.deepEqual(sends, ['drag']);
   });
 }
 

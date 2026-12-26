@@ -853,6 +853,16 @@ class DialogInFrontError extends ResolutionError {
   }
 }
 
+// The runner withheld a touch because a system prompt opened first; only that prompt may be recovered from.
+class LatePromptError extends ResolutionError {
+  constructor() {
+    super({
+      refuse: 'SYSTEM_DIALOG_INTERRUPTED',
+      reason: 'a system prompt opened over the app before the touch; nothing was sent',
+    });
+  }
+}
+
 const dialogInFront = (phrase?: string) => new DialogInFrontError(phrase);
 
 // Refusals about the step's own target; their failure carries the last observed screen.
@@ -1262,13 +1272,15 @@ const UNRECOVERABLE = new Set([
   INTERACTION_POLICY_VIOLATION,
   NAVIGATION_ONLY_DIALOG.refuse,
   IOS_OWNER_PROMPT_REFUSAL.code,
+  'SYSTEM_ALERT_UNREADABLE',
 ]);
 
-// Refusals of the input policy: the run ends refused, not as a failed step of the app.
+// Refusals of the input policy, and a prompt QaReN cannot answer: the run ends refused, not as a failed step of the app.
 const SENT_NOTHING_REFUSALS: ReadonlySet<string> = new Set([
   INTERACTION_POLICY_VIOLATION,
   NAVIGATION_ONLY_DIALOG.refuse,
   IOS_OWNER_PROMPT_REFUSAL.code,
+  'SYSTEM_ALERT_UNREADABLE',
 ]);
 
 const QUOTE_THE_TARGET =
@@ -2483,7 +2495,7 @@ async function walkBlockScoped(
         at: deps.now(),
       });
   };
-  const mutate = async (
+  const dispatchMutation = async (
     item: Item,
     observation: Observation,
     kind: (typeof DISPATCH_ACTIONS)[number],
@@ -2720,6 +2732,31 @@ async function walkBlockScoped(
           ms: deps.now() - preparedAt,
         });
     }
+  };
+  // The one place that turns a touch withheld for a late system prompt into an error the step recovers from.
+  const mutate = async (...args: Parameters<typeof dispatchMutation>): Promise<ActResult> => {
+    const state = {
+      mutationStarted,
+      dispatchedOn,
+      stepDispatched,
+      itemDispatched,
+      dispatchStarted,
+    };
+    const result = await dispatchMutation(...args);
+    const owner = args[5] ?? 'step';
+    if (owner !== 'step' || result.ok) return result;
+    const code = result.error?.split(':', 1)[0];
+    if (code !== 'SYSTEM_ALERT_INTERRUPTION' && code !== 'SYSTEM_ALERT_UNREADABLE') return result;
+    // The prompt itself changes the screen, so a later read of that change must not pass this touch.
+    if (result.mutation !== 'none')
+      throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    ({ mutationStarted, dispatchedOn, stepDispatched, itemDispatched, dispatchStarted } = state);
+    if (code === 'SYSTEM_ALERT_INTERRUPTION') throw new LatePromptError();
+    throw new ResolutionError({
+      refuse: 'SYSTEM_ALERT_UNREADABLE',
+      reason:
+        'a system prompt is open over the app and shows no button QaReN can press; nothing was sent',
+    });
   };
   // Authored Hide the keyboard: its own line outcome, never the generic recovery or retry ladder.
   const hideKeyboard = async (
@@ -5865,6 +5902,8 @@ async function walkBlockScoped(
     // Set only by a caller that reads the screen again before it decides: recovery's own read then
     // reports here that it could not finish, instead of ending the step.
     unread?: (error: NativeSnapshotIncomplete | ResolutionError) => void,
+    // A withheld touch needs only its prompt answered: with the app back in front, nothing of it is pressed.
+    dialogOnly = false,
   ): Promise<'retry' | 'accepted' | WalkOutcome | undefined> => {
     const remembered = recovered.get(item);
     const lateLogin = loginSeen.has(item) && !loginsBegun.has(item);
@@ -5914,6 +5953,7 @@ async function walkBlockScoped(
       unread?.(error);
       return undefined;
     }
+    if (dialogOnly && fresh.screen.front !== 'dialog') return undefined;
     if (fresh.screen.front === 'dev-redbox') {
       // An overlay dismissal never spends the step's interruption recovery.
       if (remembered === undefined) recovered.delete(item);
@@ -8279,6 +8319,11 @@ async function walkBlockScoped(
             if (forFirstTouch)
               firstTouchTaken = dismissal.via !== 'none' && latest.keyboardVisible === false;
             if ('frames' in settled) {
+              if (latest.front === 'dialog') {
+                // The repeat after recovery may hide the keyboard only where this hide did not.
+                if (dismissal.via === 'none') itemKeyboardAttempted = false;
+                throw dialogInFront(item.kind === 'press' ? item.target.phrase : undefined);
+              }
               outcome = failed(
                 item,
                 attempt,
@@ -10809,6 +10854,8 @@ async function walkBlockScoped(
               error.message,
               undefined,
               error.code === 'TARGET_NOT_FOUND' ? 'surface' : undefined,
+              undefined,
+              error instanceof LatePromptError,
             );
             if (recovering === 'accepted') continue items;
             if (recovering === 'retry') continue attempts;
