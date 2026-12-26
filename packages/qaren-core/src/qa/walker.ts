@@ -2974,6 +2974,7 @@ async function walkBlockScoped(
       before,
       'open-link',
       async (dispatch) => {
+        if (session.prove) await session.prove();
         dispatch.authorize();
         sent = await session.open(item.url, context);
         return { ok: sent !== 'failed', proven: false, mutation: 'possible' };

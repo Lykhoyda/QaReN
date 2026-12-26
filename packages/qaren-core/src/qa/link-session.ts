@@ -171,6 +171,9 @@ export interface LinkContext {
 export interface LinkSession {
   // Android only: its captures carry no process id.
   appProcess?(): Promise<number | undefined>;
+  // A named mock run only: rejects when the app is no longer the one that confirmed the scenario. The caller
+  // asks before it counts the send, because a link starts an app that has ended, and starts it without its mocks.
+  prove?(): Promise<unknown>;
   // Sends once, in the caller's authorized dispatch, and answers iOS's own question about the link.
   open(url: string, context: LinkContext): Promise<LinkSend>;
   // One Cancel on a link prompt that is still open.
@@ -181,18 +184,24 @@ export function createLinkSession(
   app: LinkApp,
   deps: {
     appProcess?(): Promise<number | undefined>;
+    prove?(): Promise<unknown>;
     track<T>(operation: () => Promise<T>): Promise<T>;
     openLink?: (url: string) => Promise<'sent' | 'failed'>;
     tap?: (label: string, context: QaDispatchContext) => Promise<SystemAlertAnswer>;
   },
 ): LinkSession {
-  const { track, openLink = (url: string) => sendLink(app, url), tap = tapSystemAlertOnce } = deps;
+  const { track, prove, openLink = (url: string) => sendLink(app, url) } = deps;
+  const { tap = tapSystemAlertOnce } = deps;
   // The send's own context ends with the read it was decided on, so every tap gets one of its own.
-  const answer = (label: string, { line, now, cancelled }: LinkContext) =>
-    track(() => tap(label, new QaDispatchContext(now() + TAP_LIMIT_MS, now, cancelled, line)));
+  const answer = (label: string, { line, now, cancelled }: LinkContext) => {
+    const send = () =>
+      track(() => tap(label, new QaDispatchContext(now() + TAP_LIMIT_MS, now, cancelled, line)));
+    return prove ? prove().then(send) : send();
+  };
 
   return {
     ...(deps.appProcess ? { appProcess: deps.appProcess } : {}),
+    ...(prove ? { prove } : {}),
     async open(url, context) {
       if ((await track(() => openLink(url))) === 'failed') return 'failed';
       if (app.platform !== 'ios') return 'none';

@@ -1918,6 +1918,7 @@ export async function openSession(
             { platform, appId, deviceId: target.deviceId },
             {
               track: (operation) => stop.track(operation),
+              ...(mock ? { prove: () => mock.prove() } : {}),
               ...(platform === 'android'
                 ? {
                     appProcess: () => stop.track(() => androidAppProcessId(appId, target.deviceId)),

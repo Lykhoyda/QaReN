@@ -639,7 +639,7 @@ mod tests {
             .replace("RECT", rect);
         let row: serde_json::Value = serde_json::from_str(&row).unwrap();
         // Every key of the core's ledger row but `requestFault`, which no mocked row may carry.
-        assert_eq!(row.as_object().unwrap().len(), 44);
+        assert_eq!(row.as_object().unwrap().len(), 45);
         let core = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../qaren-core/dist/qa/walker.js"

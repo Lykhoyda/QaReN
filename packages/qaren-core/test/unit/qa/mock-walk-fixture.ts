@@ -72,7 +72,7 @@ export interface Script {
   react?: Record<string, unknown>;
   // What the device answers to an action instead of having carried it out, by the action's name. One
   // it answers with mutation none never reached the app.
-  replies?: Record<string, Partial<ActResult>>;
+  replies?: Record<string, Partial<ActResult> & { tappedLabel?: string; alertClosed?: boolean }>;
   // walkApp: how the command that opens a link ended; without one it went through and no prompt came.
   linkSend?: LinkSend;
   // walkApp: the saved login block. Whoever starts this process puts it in the app's corpus and pins it
