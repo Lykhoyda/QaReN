@@ -1084,7 +1084,7 @@ again, so a double tap is never repeated and never becomes a single tap:
 
 | Code | When | Taps sent |
 |---|---|---|
-| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates; on iOS, the target is a button of the app's own alert or action sheet, whose first tap can close it and leave the second to land on what it uncovered | none |
+| `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates; on iOS, the target is a button of the app's own alert or action sheet, whose first tap can close it and leave the second to land on what it uncovered; on iOS, the target is a button of a system prompt, which closes on the first tap | none |
 | `RN_FAST_RUNNER_STALE` | the iOS runner does not report capability `DOUBLE_TAP_V1` | none |
 | `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps | one or two may have landed |
 
@@ -1752,7 +1752,10 @@ input value is observed. Text the app displays, such as a name or balance, is
 screenshots still show it. Protected values travel locally over the private input channel and in the runner's typing and
 verification commands. The simulator's or emulator's system log can contain typed
 and displayed field text. For runs with inputs, see `platform_log` for clearing guidance.
-When QaReN taps a system dialog button, its label is written to the run log.
+When QaReN taps a system dialog button, its label is written to the run log. If a
+Tap chose the button and the plan does not quote its label, for example because
+it names the button by testID, a run that keeps no screen text writes `•••`
+instead.
 
 This mode skips Metro, the app build, and all pnpm commands. The checkout can
 omit `node_modules`.
@@ -2867,7 +2870,9 @@ stable planned system dialog with positive app-process continuity. The next
 item takes its own observation and runs independently. A proven Tap, or a Tap
 that could have taken effect and whose first readback already shows a new
 system dialog, does not enter this window; that dialog reaches the next item's
-interruption handling. When the Tap could have taken effect, an unplanned
+interruption handling. A Tap on a button of an iOS system prompt never enters this
+window either: it passes only on [the runner's proof](#ios-prompt-tap).
+When the Tap could have taken effect, an unplanned
 system dialog that first appears during the window ends it the same way: the
 Tap passes without another send. In a saved login block replayed by
 [recovery](#step-recovery), the step that recovery retries is the next item for
@@ -4453,6 +4458,30 @@ and sheet. A runner refusal before tapping
 refuses `RN_FAST_RUNNER_STALE` without tapping.
 In-app alerts that are not SpringBoard-owned still use a text tap and need a
 screen change to pass.
+
+<a id="ios-prompt-tap"></a>
+On iOS, `Tap "<button>"` on a system prompt takes the same route and needs the same
+proof, so it works with any button the prompt shows, such as `Tap "Allow Once"`, and
+in any language. Quote the button exactly as the prompt shows it. The label is
+compared whole: `Tap "Allow"` never taps `Allow Once`. A target written without
+quotes, such as `Tap the decline button`, does not reach a prompt; the
+[step recovery](#step-recovery) declines the prompt as for any other app step.
+
+- If the runner tapped nothing because the prompt had changed, QaReN reads the
+  screen once more. It sends the tap again only when the same prompt still shows
+  the same button; otherwise the step fails with the runner's first code.
+- Once a Tap has chosen a button on a prompt, recovery does not decline that
+  prompt, and the step never taps anything in the app instead.
+- A control that does not answer the prompt, such as the precise-location switch,
+  is tapped, and then the step fails because the prompt stayed open.
+- The prompt's title and a control without a label fail the step before any tap.
+  `Double tap` on a prompt's button refuses with `DOUBLE_TAP_UNSUPPORTED`.
+
+Earlier versions could answer the prompt with another button than the one the
+Tap named and still pass the step. A block saved from such a run now presses the
+button it names, so its later steps may fail where they relied on the wrong
+answer. To record it again, delete its `.qaren/actions/<slug>.yaml` file and
+rerun the plan.
 
 On both platforms, a completed system-dialog tap without a matching
 `tappedLabel`, a valid `tappedRect` and `alertClosed: true` fails with

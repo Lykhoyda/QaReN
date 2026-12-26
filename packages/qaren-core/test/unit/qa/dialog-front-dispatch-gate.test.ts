@@ -114,21 +114,24 @@ function block(markdown: string): Block {
 
 const sent = (calls: string[]) => calls.filter((c) => c !== 'capture');
 
-test('an app element behind a system dialog is not scrolled to; the dialog is recovered and the step retried', async () => {
-  const f = fake([
-    underPrompt(),
-    underPrompt(),
-    screen(['Remind'], 'app', { Remind: 'notif-remind-1m' }),
-    screen(['Reminder set']),
-  ]);
-  const outcome = await walkBlock(block('1. Tap "notif-remind-1m"\n'), f.deps);
-  assert.deepEqual(sent(f.calls), ['dialog dismiss', 'press @e0']);
-  assert.equal(outcome.recoveries, 1);
-  assert.match(
-    renderReason(outcome.rows[0].reason ?? '', (text) => text),
-    /TARGET_NOT_FOUND.*system dialog.*recovered: dialog/,
-  );
-});
+for (const platform of [undefined, 'ios'] as const) {
+  test(`an app element behind a system dialog is not scrolled to; the dialog is recovered and the step retried${platform ? ` (${platform})` : ''}`, async () => {
+    const f = fake([
+      underPrompt(),
+      underPrompt(),
+      screen(['Remind'], 'app', { Remind: 'notif-remind-1m' }),
+      screen(['Reminder set']),
+    ]);
+    f.deps.platform = platform;
+    const outcome = await walkBlock(block('1. Tap "notif-remind-1m"\n'), f.deps);
+    assert.deepEqual(sent(f.calls), ['dialog dismiss', 'press @e0']);
+    assert.equal(outcome.recoveries, 1);
+    assert.match(
+      renderReason(outcome.rows[0].reason ?? '', (text) => text),
+      /TARGET_NOT_FOUND.*system dialog.*recovered: dialog/,
+    );
+  });
+}
 
 for (const [plan, verb] of [
   ['1. Scroll down\n', 'scroll down'],

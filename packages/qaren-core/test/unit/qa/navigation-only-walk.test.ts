@@ -87,6 +87,18 @@ for (const plan of ['1. Scroll down', '1. Go back', '1. Wait for "Tasks"', '✓ 
     if (result.verdict === 'REFUSED') assert.equal(result.code, 'NAVIGATION_ONLY_DIALOG');
   });
 
+// AI-643: a prompt's button is not one of the app's own listed targets, whatever its testID.
+test('a listed testID that matches a button of a system dialog is not tapped', async () => {
+  const f = walk([
+    { ...screen([element('@allow', 'Allow', { testID: 'tab-tasks' })]), front: 'dialog' },
+  ]);
+  const result = await runPlan(blocks('1. Tap "tab-tasks"'), f.deps);
+  assert.deepEqual(f.actions, []);
+  assert.equal(result.verdict, 'REFUSED');
+  if (result.verdict !== 'REFUSED') return;
+  assert.equal(result.code, 'NAVIGATION_ONLY_DIALOG');
+});
+
 test('a prompt on a phone keeps the owner-prompt refusal and is not answered', async () => {
   const f = walk([prompt()]);
   f.deps.readOnly = true;

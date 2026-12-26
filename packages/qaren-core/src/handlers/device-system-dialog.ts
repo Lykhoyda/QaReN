@@ -128,6 +128,50 @@ function isRect(value: unknown): value is { x: number; y: number; width: number;
   );
 }
 
+// One chosen label, one dispatch: the runner taps that dialog button element, never a coordinate.
+async function tapNamedButton(
+  label: string,
+  qaContext: QaDispatchContext,
+  why: { unnamed: string; open: string },
+): Promise<RunnerDialogOutcome> {
+  let tap: ToolResult;
+  try {
+    tap = await tapSystemAlertFn(label, qaContext);
+  } catch (error) {
+    qaContext.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    throw error;
+  }
+  qaContext.assertComplete();
+  if (tap.isError) {
+    if (extractMutationDisposition(tap) !== 'none')
+      qaContext.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
+    const { code, error } = JSON.parse(tap.content[0]?.text ?? '{}') as {
+      code?: ToolErrorCode;
+      error?: string;
+    };
+    return {
+      tapped: false,
+      refusal: {
+        code: code ?? 'DIALOG_TAP_UNPROVEN',
+        message: error ?? 'the alert button tap was refused; nothing was tapped',
+        mutation: 'none',
+      },
+    };
+  }
+  const proof = tapProof(tap);
+  const unproven = (reason: string): RunnerDialogOutcome => ({
+    tapped: false,
+    refusal: {
+      code: 'DIALOG_TAP_UNPROVEN',
+      message: `DIALOG_TAP_UNPROVEN: ${reason}`,
+      mutation: 'observed',
+    },
+  });
+  if (proof.tappedLabel !== label || !isRect(proof.tappedRect)) return unproven(why.unnamed);
+  if (proof.alertClosed !== true) return unproven(why.open);
+  return { tapped: true, matchedLabel: label, tappedRect: proof.tappedRect };
+}
+
 // System dialogs above the app require the native runner; QA snapshot uncertainty never permits fallback.
 export async function tapSystemDialogViaRunner(
   labels: string[],
@@ -174,55 +218,14 @@ export async function tapSystemDialogViaRunner(
   }
   const buttons = snap.nodes.slice(1);
   for (const label of labels) {
-    // Exact label only: the chosen label is always one of these known constants, never app or user text.
+    // Exact label only. A dialog line chooses among these known constants; a Tap's label is read from the prompt
+    // and goes through createDeviceTapSystemDialogButtonHandler.
     if (!buttons.some((n) => n.label === label)) continue;
-    // One chosen label, one dispatch: the runner taps that dialog button element, never a coordinate.
-    const chosen = label;
-    let tap: ToolResult;
-    try {
-      tap = await tapSystemAlertFn(chosen, qaContext);
-    } catch (error) {
-      qaContext.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
-      throw error;
-    }
-    qaContext.assertComplete();
-    if (tap.isError) {
-      if (extractMutationDisposition(tap) !== 'none')
-        qaContext.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
-      const { code, error } = JSON.parse(tap.content[0]?.text ?? '{}') as {
-        code?: ToolErrorCode;
-        error?: string;
-      };
-      return {
-        tapped: false,
-        dialogTitle: root.label,
-        refusal: {
-          code: code ?? 'DIALOG_TAP_UNPROVEN',
-          message: error ?? 'the alert button tap was refused; nothing was tapped',
-          mutation: 'none',
-        },
-      };
-    }
-    const proof = tapProof(tap);
-    const unproven = (why: string): RunnerDialogOutcome => ({
-      tapped: false,
-      dialogTitle: root.label,
-      refusal: {
-        code: 'DIALOG_TAP_UNPROVEN',
-        message: `DIALOG_TAP_UNPROVEN: ${why}`,
-        mutation: 'observed',
-      },
+    const outcome = await tapNamedButton(label, qaContext, {
+      unnamed: `the runner did not prove it tapped the "${label}" button`,
+      open: `"${label}" was tapped but the alert stayed open`,
     });
-    if (proof.tappedLabel !== chosen || !isRect(proof.tappedRect))
-      return unproven(`the runner did not prove it tapped the "${chosen}" button`);
-    if (proof.alertClosed !== true)
-      return unproven(`"${chosen}" was tapped but the alert stayed open`);
-    return {
-      tapped: true,
-      matchedLabel: chosen,
-      dialogTitle: root.label,
-      tappedRect: proof.tappedRect,
-    };
+    return { ...outcome, dialogTitle: root.label };
   }
   return {
     tapped: false,
@@ -239,6 +242,14 @@ async function handleSystemDialog(
   const { platform } = args;
   const labels = platform === 'ios' ? iosLabels : androidLabels;
   const runner = await tapSystemDialogViaRunner(labels, args.qaContext, platform, args.note);
+  return dialogResult(runner, platform, labels);
+}
+
+function dialogResult(
+  runner: RunnerDialogOutcome | null,
+  platform: 'ios' | 'android',
+  labels: string[],
+): ToolResult {
   if (runner?.tapped) {
     return okResult(
       {
@@ -290,4 +301,23 @@ export function createDeviceDismissSystemDialogHandler(): (
   args: SystemDialogArgs,
 ) => Promise<ToolResult> {
   return async (args) => handleSystemDialog(args, DISMISS_LABELS_IOS, DISMISS_LABELS_ANDROID);
+}
+
+// Taps the one button a Tap line chose on the prompt it read. The runner finds the button again by its exact
+// label, so no second snapshot is taken. That label is screen text: no message here may repeat it.
+export function createDeviceTapSystemDialogButtonHandler(): (
+  args: SystemDialogArgs & { button: string },
+) => Promise<ToolResult> {
+  return async ({ button, qaContext, platform }) => {
+    qaContext.check();
+    if (dialogRunnerFn() !== platform) {
+      qaContext.invalidate();
+      return dialogResult(null, platform, []);
+    }
+    const outcome = await tapNamedButton(button, qaContext, {
+      unnamed: 'the runner did not prove it tapped the named button',
+      open: 'the named button was tapped but the prompt stayed open',
+    });
+    return dialogResult(outcome, platform, []);
+  };
 }

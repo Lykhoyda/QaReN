@@ -25,6 +25,7 @@ import type { AndroidFailureFront } from './android-front.js';
 import { HIDE_LINE_BUDGET_MS, HIDE_UNCERTAIN } from '../domain/keyboard-hide.js';
 import {
   DOUBLE_TAP_APP_ALERT_REFUSAL,
+  DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
   DOUBLE_TAP_UNCONFIRMED,
   DOUBLE_TAP_UNCONFIRMED_REASON,
   DOUBLE_TAP_UNSUPPORTED,
@@ -627,7 +628,11 @@ export interface WalkerDeps {
   }): Promise<AndroidFrontRecovery>;
   // Android only: authored Hide the keyboard's session adapter.
   keyboardHide?: KeyboardHideAdapter;
-  dialog(action: 'accept' | 'dismiss', context: QaDispatchContext): Promise<ActResult>;
+  // button: the exact label a Tap chose on the iOS system prompt it read.
+  dialog(
+    action: 'accept' | 'dismiss' | { button: string },
+    context: QaDispatchContext,
+  ): Promise<ActResult>;
   screenshot(name: string): Promise<string | undefined>;
   comparisonScreenshot?(): Promise<Uint8Array | undefined>;
   // Reads the text a step's screenshot draws, or why this run never does; stepShot reads that file back.
@@ -1371,6 +1376,22 @@ export function walkBlock(
 // identifier came from the app and may hold private text the source run learned. Read from the line, not the target,
 // because replay and a saved login block put a stored identity in the target.
 const AUTHORED_QUOTE = /"([^"]+)"|“([^”]+)”/gu;
+const foldApostrophes = (text: string): string => text.replace(/[‘’]/gu, "'");
+
+const promptTitle = (screen: Screen): string | undefined =>
+  screen.elements.find((element) => nativeTypeOf(element) === 'Alert')?.label;
+
+// The control of the iOS system prompt in front that a read resolved. The app's own controls stay in that read as
+// off-screen React elements, and they are no part of the prompt.
+const chosenPromptControl = (screen: Screen, resolution: Resolution): Element | undefined =>
+  screen.front === 'dialog' && 'ref' in resolution && !resolution.ref.startsWith('react:')
+    ? resolution.element
+    : undefined;
+
+// The runner's refusals that tapped nothing and that a fresh read of the same prompt can settle.
+const PROMPT_REREAD =
+  /^(?:SYSTEM_ALERT_NOT_FOUND|SYSTEM_ALERT_BUTTON_NOT_FOUND|SYSTEM_ALERT_CHANGED):/;
+
 function planLiterals(blocks: readonly Block[]): ReadonlySet<string> {
   return new Set(
     blocks.flatMap((block) =>
@@ -1475,6 +1496,9 @@ async function walkBlockScoped(
   const scoped = <T>(run: () => T): T => (frontOp ? androidFrontScope(frontOp, run) : run());
   let pressAct: ActResult | undefined;
   let pressMayHaveActed = false;
+  // The iOS system prompt whose button this item first chose, and the first reply that tapped nothing. From then on
+  // the item presses that button through the runner's proof or fails: no later read may send an ordinary press.
+  let promptPress: { title?: string; label: string; refusal?: string } | undefined;
   let pressReadbackStarted = false;
   let pressOutcomeRead = false;
   let pressSelector: Selector | undefined;
@@ -3429,6 +3453,16 @@ async function walkBlockScoped(
       ? { selector }
       : {};
   };
+  // A Tap on a system prompt records words read from the screen. A run that keeps no screen text records them only
+  // where the plan quotes the same words, whichever apostrophe it typed.
+  const quotedPromptWords = new Set([...planLiterals([block])].map(foldApostrophes));
+  const promptWordsKept = (value: string): boolean =>
+    !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+    (!privacy.screensWithheld || quotedPromptWords.has(foldApostrophes(value)));
+  const storedPrompt = (selector: Selector | undefined): { selector?: Selector } =>
+    selector && promptWordsKept(selector.id ?? selector.text ?? '')
+      ? { selector }
+      : stored(selector);
   const exactSelector = (target: Target): Selector | undefined =>
     target.exact === 'id'
       ? { id: target.quoted }
@@ -6597,6 +6631,7 @@ async function walkBlockScoped(
     postActionDevError = undefined;
     pressDispatch = undefined;
     pressMayHaveActed = false;
+    promptPress = undefined;
     pressReadbackStarted = false;
     mutationStarted = false;
     itemAuthorizations = sequence.authorizations ?? 0;
@@ -7973,6 +8008,7 @@ async function walkBlockScoped(
           };
           let act: ActResult;
           for (;;) {
+            let prompt: { label: string } | undefined;
             try {
               usable(before, item);
               if (item.kind === 'press' || item.kind === 'fill') {
@@ -8085,7 +8121,8 @@ async function walkBlockScoped(
                   before.screen.front === 'app' &&
                   !(launchWait && launchWait.afterTap === undefined && !launchWait.stored) &&
                   !itemKeyboardAttempted &&
-                  !keyboardAttempted
+                  !keyboardAttempted &&
+                  !promptPress
                 ) {
                   before = await enrichLabelProvenance(
                     await captureOnce(item, false, false, 'modal'),
@@ -8118,6 +8155,49 @@ async function walkBlockScoped(
                     );
                     initial = undefined;
                     continue;
+                  }
+                }
+                if (item.kind === 'press' && deps.platform === 'ios') {
+                  // Every read of the step passes here before a press. An outcome ends the step; a throw would
+                  // reach recovery, the hidden-text fallback or the replay miss, and each can press again.
+                  const chosen = chosenPromptControl(before.screen, decided);
+                  if (chosen && navigating)
+                    throw new ResolutionError(
+                      deps.readOnly
+                        ? {
+                            refuse: IOS_OWNER_PROMPT_REFUSAL.code,
+                            reason: IOS_OWNER_PROMPT_REFUSAL.message,
+                          }
+                        : NAVIGATION_ONLY_DIALOG,
+                    );
+                  const title = promptTitle(before.screen);
+                  if (
+                    promptPress &&
+                    !(chosen && title === promptPress.title && chosen.label === promptPress.label)
+                  ) {
+                    outcome = failed(
+                      item,
+                      attempt,
+                      promptPress.refusal ??
+                        'the system prompt this step chose a button on is gone or changed; nothing was tapped',
+                      before.screen,
+                      await shoot(item),
+                    );
+                    break;
+                  }
+                  if (chosen) {
+                    if (!chosen.label || nativeTypeOf(chosen) === 'Alert') {
+                      outcome = failed(
+                        item,
+                        attempt,
+                        "the target is a part of the system prompt that is not a labelled button; nothing was tapped; quote one of the prompt's buttons",
+                        before.screen,
+                        await shoot(item),
+                      );
+                      break;
+                    }
+                    prompt = { label: chosen.label };
+                    promptPress ??= { ...(title !== undefined ? { title } : {}), ...prompt };
                   }
                 }
                 targetRows.set(item.line, {
@@ -9087,6 +9167,23 @@ async function walkBlockScoped(
                 };
                 break;
               }
+              if (item.kind === 'press' && item.double && prompt) {
+                outcome = {
+                  ...failed(
+                    item,
+                    attempt,
+                    `${DOUBLE_TAP_UNSUPPORTED}: ${DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL}`,
+                    before.screen,
+                    await shoot(item),
+                    ref,
+                  ),
+                  refusal: refuseItem(item, {
+                    code: DOUBLE_TAP_UNSUPPORTED,
+                    message: DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
+                  }),
+                };
+                break;
+              }
               if (item.kind === 'dialog' && deps.platform === 'ios') {
                 const answer = appAlertAnswer(before.screen);
                 if (answer && 'refuse' in answer) {
@@ -9145,6 +9242,7 @@ async function walkBlockScoped(
                       exactSelector(item.target) ??
                       (element ? elementSelector(element) : undefined);
                     pressDispatch = pressRecord(before.screen, element);
+                    if (prompt) return deps.dialog({ button: prompt.label }, context);
                     const gesture = item.double ? { doubleTap: true as const } : {};
                     if (androidClearance) {
                       if (androidClearance !== before)
@@ -9209,6 +9307,33 @@ async function walkBlockScoped(
                       )
                   : undefined,
               );
+              // Only the runner's whole proof passes a Tap on a system prompt. It ends here otherwise, so neither a
+              // changed screen nor the next line's marker can pass it later.
+              if (prompt && !(act.ok && act.proven && act.dialog)) {
+                const reason =
+                  act.error ?? 'DIALOG_TAP_UNPROVEN: the named button was not proven tapped';
+                if (
+                  promptPress &&
+                  promptPress.refusal === undefined &&
+                  act.mutation === 'none' &&
+                  PROMPT_REREAD.test(reason)
+                ) {
+                  promptPress.refusal = reason;
+                  before = await captureBeforeDispatch();
+                  usable(before, item);
+                  initial = undefined;
+                  continue;
+                }
+                outcome = failed(
+                  item,
+                  attempt,
+                  act.mutation === 'none' ? reason : `${reason}; not retrying`,
+                  before.screen,
+                  await shoot(item),
+                  ref,
+                );
+                break;
+              }
               if (item.kind === 'press') {
                 pressAct = act;
                 pressNeedsReadback =
@@ -9978,9 +10103,13 @@ async function walkBlockScoped(
             const target = stepTarget(item);
             // This pass is the fallback's own press, not a later resolution of the target.
             const hiddenPass = hiddenTap?.act === act! ? hiddenTap : undefined;
-            if (act!.dialog)
+            const dialog =
+              act!.dialog && item.kind === 'press' && !promptWordsKept(act!.dialog.label)
+                ? { ...act!.dialog, label: MASK }
+                : act!.dialog;
+            if (dialog)
               deps.note?.(
-                `dialog-tap ${JSON.stringify({ v: 1, line: item.line, label: act!.dialog.label, rect: act!.dialog.rect })}`,
+                `dialog-tap ${JSON.stringify({ v: 1, line: item.line, label: dialog.label, rect: dialog.rect })}`,
               );
             emit({
               ...base(item, attempt),
@@ -9988,7 +10117,7 @@ async function walkBlockScoped(
               ...(shot ? { screenshot: shot } : {}),
               // A pass through hidden text stores the button actually pressed, never the hidden text;
               // an unnamed button has nothing to store.
-              ...stored(
+              ...(dialog && item.kind === 'press' ? storedPrompt : stored)(
                 hiddenPass
                   ? hiddenPass.id !== undefined
                     ? { id: hiddenPass.id }
@@ -9997,7 +10126,7 @@ async function walkBlockScoped(
                       (element ? elementSelector(element) : undefined)),
               ),
               outcome: 'pass',
-              ...(act!.dialog ? { dialog: act!.dialog } : {}),
+              ...(dialog ? { dialog } : {}),
               ...(fillReason
                 ? { reason: redact(fillReason) }
                 : unverified && recased
@@ -10296,6 +10425,7 @@ async function walkBlockScoped(
           error instanceof ResolutionError &&
           !UNRECOVERABLE.has(error.code) &&
           !pressTerminal &&
+          !promptPress &&
           !postActionTried &&
           !hiddenTap?.unbound &&
           !deps.cancelled?.()
@@ -11391,6 +11521,17 @@ export async function runPlan(
     const unprotected = (value: string): boolean =>
       !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
       (!privacy.screensWithheld || literals.has(value));
+    const promptWords = new Set([...literals].map(foldApostrophes));
+    // A row with a selector and a dialog proof is a Tap on a system prompt; it follows the rule of its walk.
+    const selectorKept = ({ id, text }: Selector, prompt: boolean): boolean => {
+      const value = id ?? text ?? '';
+      return (
+        unprotected(value) ||
+        (prompt &&
+          !matchPrivate(value, privacy.privateSet('persisted'), 'persisted').hit &&
+          promptWords.has(foldApostrophes(value)))
+      );
+    };
     const render = (reason: Reason): string => {
       // Late observations cannot rewrite closed Press explanations. Apply the declared input mask
       // when the run has a runtime input namespace, as the wire and receipt do.
@@ -11426,7 +11567,7 @@ export async function runPlan(
             block: display(row.block),
             text: projectPlanLine(row.text, privacy.privateSet()).text,
             ...(reason !== undefined ? { reason: render(reason) } : {}),
-            ...(selector && unprotected(selector.id ?? selector.text ?? '') ? { selector } : {}),
+            ...(selector && selectorKept(selector, row.dialog !== undefined) ? { selector } : {}),
           })),
           outcome?.failure
             ? {

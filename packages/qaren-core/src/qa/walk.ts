@@ -104,6 +104,7 @@ import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
   createDeviceDismissSystemDialogHandler,
+  createDeviceTapSystemDialogButtonHandler,
 } from '../handlers/device-system-dialog.js';
 import { foregroundSurfaceFromSnapshot } from '../handlers/expo-dev-menu.js';
 import { compileFlow, FlowCompileError } from '../flow/compile.js';
@@ -1469,6 +1470,7 @@ export async function openSession(
   const back = createDeviceBackHandler();
   const accept = createDeviceAcceptSystemDialogHandler();
   const dismiss = createDeviceDismissSystemDialogHandler();
+  const tapButton = createDeviceTapSystemDialogButtonHandler();
   // A login replay types and taps, so a phone never replays one.
   const login =
     request.loginMarker && !physical
@@ -1704,9 +1706,11 @@ export async function openSession(
     dialog: (action, qaContext) =>
       send(
         () =>
-          action === 'accept'
-            ? accept({ platform, qaContext, note: log })
-            : dismiss({ platform, qaContext, note: log }),
+          typeof action === 'object'
+            ? tapButton({ platform, qaContext, button: action.button })
+            : action === 'accept'
+              ? accept({ platform, qaContext, note: log })
+              : dismiss({ platform, qaContext, note: log }),
         false,
       ),
     recoverRunner: () => stop.track(() => runnerRecovery.recover()),
