@@ -104,6 +104,7 @@ fn operational_paths_survive_sinks_and_cleanup_releases_the_real_lock() {
     assert!(actual_lock.is_dir());
     owner.kill().unwrap();
     owner.wait().unwrap();
+    mock.expect_run("ps -p 999 -o lstart=", qaren::exec::CmdOutput::success(""));
     let receipt = qaren::commands::cleanup::cleanup(&mut mock, &runs, "identity");
     assert_eq!(receipt.result, ReceiptResult::Cleaned);
     assert!(!actual_lock.exists());

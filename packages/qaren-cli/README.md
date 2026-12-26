@@ -8030,8 +8030,10 @@ up to three times, 200 ms apart, to allow its exit to settle. An unanswered or m
 read never proves absence and retains the lease. When the pre-attach host
 probe cannot answer, the receipt records `runner_host_probe: unknown`.
 External cleanup refuses the whole run without teardown or saving when a recorded
-core or runner driver has a proven live qaren owner. An unknown or missing owner
-refuses core and driver cleanup; other legs retain their own ownership gates.
+core, runner driver, device lease or native build lock has a proven live qaren owner,
+also when the run holds nothing else yet. An unknown or missing owner refuses core and
+driver cleanup and keeps the lease and the build lock; other legs retain their own
+ownership gates.
 External cleanup of a leased
 borrowed iOS simulator refuses before producer mutation, lease release or saving unless
 the recorded qaren owner is proved gone, including restart-only and not-yet-armed runs.

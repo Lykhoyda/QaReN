@@ -67,6 +67,7 @@ fn interrupted_finite_build_retains_ownership_until_group_absence_is_proven() {
             std::fs::create_dir(&blocked_save).unwrap();
         }
         let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
         if !pending {
             mock.expect_run(
                 "ps -A",
@@ -104,6 +105,7 @@ fn interrupted_finite_build_retains_ownership_until_group_absence_is_proven() {
         }
         if !pending {
             let mut recovery = MockRunner::new();
+            owner_gone(&mut recovery);
             recovery.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
             recovery.expect_run("simctl list", CmdOutput::success("{\"devices\":{}}"));
             let receipt = cleanup(&mut recovery, &repo, "core-run");
@@ -1315,6 +1317,131 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
     assert_eq!(receipt.cleanup["metro"], "removed", "{:?}", receipt.cleanup);
     assert!(!process_exists(run.core_pid));
     assert!(!process_exists(run.metro_pid));
+}
+
+const OWNER_REFUSAL: &str = "refused: the run's qaren process is alive or unproven gone";
+
+// Gives the run the lock that cleanup reports as `leg`, claimed as a run claims it, and no core.
+fn hold_only(record: &mut RunRecord, repo: &std::path::Path, leg: &str) -> std::path::PathBuf {
+    let lock_root = repo.join("locks");
+    record.resources.core = None;
+    if leg == "device_lease" {
+        let lease = qaren::lease::acquire(
+            &mut MockRunner::new(),
+            &lock_root,
+            qaren::scenario::Platform::Ios,
+            "selected-device",
+            &record.run_id,
+            None,
+        )
+        .unwrap();
+        let lock_dir = lease.lock_dir.clone();
+        record.resources.lease = Some(lease);
+        return lock_dir;
+    }
+    let holder = qaren::buildplan::LockHolder {
+        holder: format!("qaren-{}", record.run_id),
+        run_id: record.run_id.clone(),
+        identity: None,
+        at: "2026-08-12T16:00:00Z".into(),
+        home: None,
+        qaren_home: None,
+        group: None,
+    };
+    assert!(matches!(
+        qaren::buildplan::claim_lock(
+            &mut MockRunner::new(),
+            &lock_root,
+            "native-build-ios",
+            &holder,
+            qaren::buildplan::LockPolicy::Strict,
+        ),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    let lock_dir = qaren::buildplan::lock_dir(&lock_root, "native-build-ios");
+    record.resources.build_lock = Some(qaren::runrecord::BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: holder.holder,
+    });
+    lock_dir
+}
+
+// Until its core starts, a check on an emulator holds only its lease; before and after its build slot, a prepare holds
+// only its build lock. A Metro may already run then.
+#[test]
+fn a_live_run_that_holds_only_one_lock_keeps_it_and_its_metro() {
+    for leg in ["device_lease", "build_lock"] {
+        let mut run = real_run();
+        let lock = hold_only(&mut run.record, &run.repo, leg);
+        run.record.save(&run.repo.join("runs")).unwrap();
+        let before = run.saved();
+
+        let receipt = run.cleanup_in_zone(None);
+        assert_eq!(receipt["result"], "refused", "{receipt}");
+        assert_eq!(receipt["cleanup"][leg], OWNER_REFUSAL, "{receipt}");
+        assert_eq!(receipt["failure"]["code"], "OWNERSHIP_UNPROVEN");
+        assert!(lock.exists());
+        assert!(process_exists(run.metro_pid));
+        assert_eq!(run.saved(), before);
+
+        run.end_owner();
+        let receipt = run.cleanup_in_zone(None);
+        assert_eq!(receipt["result"], "cleaned", "{receipt}");
+        assert_eq!(receipt["cleanup"][leg], "removed", "{receipt}");
+        assert_eq!(receipt["cleanup"]["metro"], "removed", "{receipt}");
+        assert!(!lock.exists());
+        assert!(!process_exists(run.metro_pid));
+    }
+}
+
+#[test]
+fn a_lock_held_alone_is_freed_only_when_the_owner_is_proven_gone() {
+    for leg in ["device_lease", "build_lock"] {
+        for (owner, freed) in [
+            ("unreadable", false),
+            ("unrecorded", false),
+            ("replaced", true),
+            ("ended", true),
+        ] {
+            let repo = common::temp_repo();
+            let mut record = common::base_record(
+                &repo,
+                &common::ios_scenario_yaml(8791),
+                "core-run",
+                Phase::Building,
+            );
+            let lock = hold_only(&mut record, &repo, leg);
+            let mut mock = MockRunner::new();
+            let start = match owner {
+                "unrecorded" => {
+                    record.prepare = None;
+                    None
+                }
+                "unreadable" => Some(CmdOutput::failed(1, "ps denied")),
+                "replaced" => Some(CmdOutput::success("Thu Aug 13 09:00:07 2026")),
+                _ => Some(CmdOutput::success("")),
+            };
+            if let Some(start) = start {
+                mock.expect_run("ps -p 999 -o lstart=", start);
+            }
+            record.save(&repo).unwrap();
+
+            let receipt = cleanup(&mut mock, &repo, "core-run");
+
+            let case = format!("{leg}, owner {owner}: {:?}", receipt.cleanup);
+            let expected = if freed { "removed" } else { OWNER_REFUSAL };
+            assert_eq!(receipt.cleanup[leg], expected, "{case}");
+            assert_eq!(receipt.result == ReceiptResult::Cleaned, freed, "{case}");
+            assert_eq!(lock.exists(), !freed, "{case}");
+            let stored = RunRecord::load(&repo, "core-run").unwrap().resources;
+            assert_eq!(
+                stored.lease.is_some(),
+                leg == "device_lease" && !freed,
+                "{case}"
+            );
+            assert_eq!(mock.remaining(), 0, "{case}");
+        }
+    }
 }
 
 // The two ends of the world's clocks (POSIX signs are reversed): at least one differs from the zone of this test.

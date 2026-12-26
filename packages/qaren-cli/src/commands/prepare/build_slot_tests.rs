@@ -1151,8 +1151,14 @@ fn a_waiter_never_releases_another_homes_slot_with_the_same_run_id() {
             4242
         );
         ctx.save().unwrap();
-        let root = ctx.runs_root.clone();
-        let _receipt = crate::commands::cleanup::cleanup(ctx.runner, &root, "check-slot");
+        // The cancelled wait leaves scripted polls behind, so cleanup gets its own script.
+        let mut runner = MockRunner::new();
+        runner.expect_run(
+            &format!("ps -p {} -o lstart=", std::process::id()),
+            CmdOutput::success(""),
+        );
+        let receipt = crate::commands::cleanup::cleanup(&mut runner, &f.root, "check-slot");
+        assert_eq!(receipt.cleanup["build_lock"], "removed");
         assert!(dir.exists());
     }
 }
