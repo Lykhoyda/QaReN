@@ -506,6 +506,27 @@ fn an_npm_tree_installed_exactly_from_the_lockfile_is_reused_even_without_an_opt
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
 }
 
+// Bug: every run reinstalled an app whose npm was 11.4.2. That npm keeps a package it skipped for the platform in its
+// own record, marked `ideallyInert`, with no folder on disk; npm 10.9.3 and 11.6.2 leave it out. Such a record must
+// still not pass for a package this platform needs.
+#[test]
+fn an_optional_package_npm_records_as_skipped_for_this_platform_is_reused_and_stale_for_its_own() {
+    let Some((_fixture, app)) = npm_app() else { return };
+    let lock: serde_json::Value = serde_json::from_slice(&std::fs::read(app.join("package-lock.json")).unwrap()).unwrap();
+    let mut skipped = lock["packages"]["node_modules/other-os-local"].clone();
+    skipped["ideallyInert"] = true.into();
+    edit_json(&app.join("node_modules/.package-lock.json"), |record| {
+        record["packages"]["node_modules/other-os-local"] = skipped;
+    });
+    assert!(!app.join("node_modules/other-os-local").exists());
+    assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
+    let windows = NpmSettings::parse("ignore-scripts=false\nos=win32\ncpu=null\ndry-run=false\npackage-lock-only=false\n", Some("darwin arm64\n")).unwrap();
+    match npm_inventory(&app, &windows) {
+        NpmInventory::Stale(reason) => assert!(reason.contains("node_modules/other-os-local is missing on disk"), "{reason}"),
+        NpmInventory::Matches => panic!("a recorded package npm would install for Windows was taken as installed"),
+    }
+}
+
 #[test]
 fn a_missing_required_folder_is_stale_and_npm_ci_restores_a_reusable_tree() {
     let Some((fixture, app)) = npm_app() else { return };
@@ -659,6 +680,53 @@ fn a_removed_patches_folder_is_stale_even_with_its_patch_script_removed_too() {
         package.as_object_mut().unwrap().remove("scripts");
     });
     stale(&app, "patches or npm's ignore-scripts, os or cpu setting changed after the last install");
+}
+
+// Bug: an app's `postinstall` helper changed after the install, and the next run tested the tree its old version left.
+// With scripts ignored the helper never ran, so that tree is reused.
+#[test]
+fn a_tree_the_apps_own_install_script_changed_is_stale_unless_scripts_are_ignored() {
+    let Some((fixture, app)) = npm_app() else { return };
+    let helper = app.join("scripts/patch.js");
+    std::fs::create_dir_all(app.join("scripts")).unwrap();
+    std::fs::write(&helper, "require('fs').writeFileSync('node_modules/left-pad-local/index.js', 'module.exports = 2;');\n").unwrap();
+    let script = |command: &str| {
+        edit_json(&app.join("package.json"), |package| {
+            package["scripts"] = serde_json::json!({ "postinstall": command });
+        });
+    };
+    script("node scripts/patch.js");
+    run_ok(&npm(&fixture, &app, &["ci"]));
+    recorded_install(&app);
+    std::fs::write(&helper, "require('fs').writeFileSync('node_modules/left-pad-local/index.js', 'module.exports = 3;');\n").unwrap();
+    assert_eq!(std::fs::read_to_string(app.join("node_modules/left-pad-local/index.js")).unwrap(), "module.exports = 2;");
+    stale(&app, "package.json's postinstall script may read files QaReN does not record");
+    record_npm_inputs(&app, &npm_inputs_digest(&app, &here("true")).unwrap()).unwrap();
+    assert_eq!(npm_inventory(&app, &here("true")), NpmInventory::Matches);
+
+    script("patch-package && husky");
+    recorded_install(&app);
+    assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
+    script("patch-package && node scripts/patch.js");
+    recorded_install(&app);
+    stale(&app, "package.json's postinstall script may read files QaReN does not record");
+}
+
+// Bug: with the Expo CLI deleted from an installed `expo` package, each run skipped the install and refused at the
+// missing file.
+#[test]
+fn a_tree_without_the_expo_cli_qaren_starts_is_stale() {
+    let Some((fixture, app)) = npm_app() else { return };
+    let src = fixture.join("src/expo");
+    std::fs::create_dir_all(src.join("bin")).unwrap();
+    std::fs::write(src.join("package.json"), "{\"name\": \"expo\", \"version\": \"55.0.0\", \"bin\": { \"expo\": \"bin/cli\" }}\n").unwrap();
+    std::fs::write(src.join("bin/cli"), "#!/usr/bin/env node\n").unwrap();
+    run_ok(&npm(&fixture, &src, &["pack", "--silent", "--pack-destination", &app.join("vendor").to_string_lossy()]));
+    run_ok(&npm(&fixture, &app, &["install", "--ignore-scripts", "file:vendor/expo-55.0.0.tgz"]));
+    recorded_install(&app);
+    assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
+    std::fs::remove_file(app.join("node_modules/expo/bin/cli")).unwrap();
+    stale(&app, "node_modules/expo/bin/cli is missing on disk");
 }
 
 #[test]
@@ -1439,7 +1507,7 @@ fn an_installed_app_run_resolves_its_candidate_without_registry_or_npm_probes() 
 
 // npm leaves an optional package out by the platform it installs for: its own os and cpu settings, else the
 // Node.js that runs it. The same tree, missing the fixture's Windows-only package, is reusable for this computer
-// and stale once npm is set to install for Windows.
+// and stale once npm is set to install for Windows, whether or not npm recorded the package it skipped.
 #[test]
 fn an_optional_package_absent_for_this_platform_is_stale_once_npm_installs_for_its_platform() {
     let Some((_fixture, app)) = npm_app() else { return };
@@ -1448,7 +1516,7 @@ fn an_optional_package_absent_for_this_platform_is_stale_once_npm_installs_for_i
     let windows = NpmSettings::parse("ignore-scripts=false\nos=win32\ncpu=null\ndry-run=false\npackage-lock-only=false\n", Some("darwin arm64\n")).unwrap();
     assert_eq!((windows.os.as_str(), windows.cpu.as_str()), ("win32", "arm64"));
     match npm_inventory(&app, &windows) {
-        NpmInventory::Stale(reason) => assert!(reason.contains("node_modules/other-os-local is not installed"), "{reason}"),
+        NpmInventory::Stale(reason) => assert!(reason.contains("node_modules/other-os-local is "), "{reason}"),
         NpmInventory::Matches => panic!("a package npm would install for Windows was skipped"),
     }
 }
@@ -1485,7 +1553,8 @@ fn npm_settings_take_the_configured_platform_first_and_refuse_answers_npm_does_n
 }
 
 // npm reads an `os` or `cpu` list of exactly `any` as every platform, so an optional package listed that way is
-// expected here, and its absence makes the tree stale.
+// expected here, and its absence makes the tree stale: "not installed", or "missing on disk" with npm 11.4.2, which
+// records it all the same.
 #[test]
 fn an_optional_package_for_any_platform_that_is_not_installed_is_stale() {
     let Some((_fixture, app)) = npm_app() else { return };
@@ -1493,7 +1562,7 @@ fn an_optional_package_for_any_platform_that_is_not_installed_is_stale() {
         lock["packages"]["node_modules/other-os-local"]["os"] = serde_json::json!(["any"]);
     });
     recorded_install(&app);
-    stale(&app, "node_modules/other-os-local is not installed");
+    stale(&app, "node_modules/other-os-local is ");
 }
 
 // npm's ignore-scripts setting decides whether the app's own install scripts ran, so a tree

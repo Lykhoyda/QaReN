@@ -680,9 +680,12 @@ fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<()
         check_locked_source(path, entry)?;
         let have = installed.get(path);
         let optional = entry.get("optional").and_then(serde_json::Value::as_bool) == Some(true);
+        let skipped = optional && os_cpu_mismatch(entry, settings);
         match have {
-            None if optional && os_cpu_mismatch(entry, settings) => continue,
+            None if skipped => continue,
             None => return Err(format!("{path} is not installed")),
+            // Some npm 11 releases, 11.4.2 among them, also record the packages they skipped, with no folder on disk.
+            Some(_) if skipped && is_absent(&project_root.join(path)) => continue,
             Some(have) => {
                 for field in ENTRY_FIELDS {
                     if entry.get(field) != have.get(field) {
@@ -702,11 +705,21 @@ fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<()
     if let Some(extra) = on_disk.iter().find(|path| !wanted.contains(path.as_str())) {
         return Err(format!("{extra} is on disk but not in the lockfile"));
     }
+    if packages.contains_key("node_modules/expo") && is_absent(&project_root.join(EXPO_CLI)) {
+        return Err(format!("{EXPO_CLI} is missing on disk"));
+    }
     // File times cannot say which patches an install applied, so only the inputs QaReN recorded at its own
     // install count; a tree installed any other way is reinstalled once.
     let now = npm_inputs_digest(project_root, settings)?;
     match read_regular(&modules.join(NPM_INPUTS_RECORD)) {
-        Ok(recorded) if String::from_utf8_lossy(&recorded).trim() == now => Ok(()),
+        Ok(recorded) if String::from_utf8_lossy(&recorded).trim() == now => {
+            match unproven_install_script(&package) {
+                Some(name) if settings.ignore_scripts != "true" => {
+                    Err(format!("package.json's {name} script may read files QaReN does not record"))
+                }
+                _ => Ok(()),
+            }
+        }
         Ok(_) => Err(
             "package.json, package-lock.json, patches or npm's ignore-scripts, os or cpu setting changed after the last install".into(),
         ),
@@ -718,6 +731,35 @@ fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<()
         }
         Err(error) => Err(format!("node_modules/{NPM_INPUTS_RECORD} is unreadable ({})", error.kind())),
     }
+}
+
+// The Expo CLI QaReN starts for Metro and the iOS build.
+const EXPO_CLI: &str = "node_modules/expo/bin/cli";
+
+// The app's own scripts `npm ci` runs, in npm's order.
+const INSTALL_SCRIPTS: [&str; 7] = [
+    "preinstall",
+    "install",
+    "postinstall",
+    "prepublish",
+    "preprepare",
+    "prepare",
+    "postprepare",
+];
+
+// Commands that leave nothing in node_modules the inputs digest misses: patch-package reads only the patches
+// folder, and husky sets Git hooks outside node_modules.
+const RECORDED_COMMANDS: [&str; 3] = ["patch-package", "husky", "husky install"];
+
+// Any other command can run a file of the app, which can read more files, so a change there cannot be ruled out.
+fn unproven_install_script(package: &serde_json::Value) -> Option<&'static str> {
+    INSTALL_SCRIPTS.into_iter().find(|name| {
+        package
+            .get("scripts")
+            .and_then(|scripts| scripts.get(name))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|script| !script.split("&&").all(|command| RECORDED_COMMANDS.contains(&command.trim())))
+    })
 }
 
 // Written into node_modules after QaReN's own `npm ci` finished; `npm ci` removes it with the rest of the tree.
@@ -882,6 +924,11 @@ fn check_locked_source(path: &str, entry: &serde_json::Value) -> Result<(), Stri
     Ok(())
 }
 
+// Only a proven absence counts: an unreadable path is not an absent one.
+fn is_absent(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
 // A lockfile entry is installed only as what it says: a link where it links, otherwise a folder whose own
 // package.json carries the locked version.
 fn check_installed_package(project_root: &Path, path: &str, entry: &serde_json::Value) -> Result<(), String> {
@@ -994,7 +1041,7 @@ pub fn app_cli_spec(spec: CmdSpec, manager: Manager, project_root: &Path) -> Cmd
         "node" => {}
         "expo" => launch.push(
             project_root
-                .join("node_modules/expo/bin/cli")
+                .join(EXPO_CLI)
                 .to_string_lossy()
                 .into_owned(),
         ),
