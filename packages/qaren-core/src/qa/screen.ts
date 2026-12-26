@@ -1487,7 +1487,12 @@ export function join(
           ? match.capabilities.press
           : undefined;
     if (ownPress !== undefined) hostPresses.set(element, ownPress);
-    const touches = hints.fill ? ['free'] : reactCandidates.map((d) => d.firstTouch ?? 'free');
+    // A unique testID already proves which button this is: one outside such a scroll view stays free, whatever
+    // the scroll view holds under the same label.
+    const provenFree =
+      uniqueMatch && match?.capabilities?.press === true && match.firstTouch === undefined;
+    const touches =
+      hints.fill || provenFree ? ['free'] : reactCandidates.map((d) => d.firstTouch ?? 'free');
     // Text iOS exposes apart from the control holding it matches no candidate, yet its press is the control's.
     const textOfControl =
       nativeKind === 'text' &&

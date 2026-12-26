@@ -41,6 +41,8 @@ interface App {
   // Done stands on a bar in the app's window above the keyboard and leaves with it.
   keyboardBar?: true;
   alertOpen?: true;
+  // A second Send, without a testID, stands in a scroll view that takes the first touch.
+  twin?: true;
 }
 
 interface State {
@@ -74,6 +76,7 @@ function nativeRows(app: App, state: State, now: number): Node[] {
       hittable: !(state.keyboard && state.closesAt !== undefined),
     }),
   ];
+  if (app.twin) nodes.push(row('twin', 'Button', 'Send', 440, { identifier: undefined }));
   if (app.splitText)
     nodes.push(row('words', 'StaticText', 'SEND NOW', 360, { identifier: undefined }));
   if (app.blurText && !state.keyboard) nodes.push(row('hint', 'StaticText', 'Looks good', 340));
@@ -178,6 +181,16 @@ async function read(app: App, state: State, now: number, presence: boolean): Pro
             capabilities: { press: true, fill: false },
             ...touch,
           })),
+          ...(app.twin
+            ? [
+                {
+                  role: 'button',
+                  text: 'Send',
+                  capabilities: { press: true, fill: false },
+                  firstTouch: 'scroll-view',
+                },
+              ]
+            : []),
           {
             role: 'textinput',
             testID: 'field',
@@ -353,6 +366,12 @@ for (const [name, app, plan, ref] of [
 
 for (const [name, app, plan, sent] of [
   ['G1 a button that keeps taps', { rule: 'keeps-taps' }, SEND, PRESSED_OPEN],
+  [
+    'G11 a button with its own testID, whose label a button in a scroll view shares,',
+    { rule: 'keeps-taps', twin: true },
+    SEND,
+    PRESSED_OPEN,
+  ],
   [
     'G1 a button that keeps taps, closes the keyboard and answers after 7 s',
     { rule: 'keeps-taps', effect: 'closes-keyboard-and-sends-late' },
