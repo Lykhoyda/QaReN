@@ -123,7 +123,7 @@ export function simulator(
     },
     bundleReady: async () => undefined,
     appAlive: async () => app.pid !== undefined,
-    bundleRequested: async () => app.page(),
+    bundleRequested: async () => counts.requested(),
     manifest: async () => ({ ms: 100, attempts: 2 }),
     relaunch: async () => {
       newStart();

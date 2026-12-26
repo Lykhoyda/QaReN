@@ -26,6 +26,12 @@ import { CDPRequestTimeoutError } from '../../../dist/cdp/transport.js';
 import { createStop } from '../../../dist/qa/stop.js';
 import { sleep } from '../../../dist/domain/cancellation.js';
 import { createTimingObserver, type RecordedTimingEvent } from '../../../dist/qa/timing.js';
+import {
+  end,
+  proven as attached,
+  simulator,
+  type App,
+} from '../../helpers/ios-attach-simulator.ts';
 
 function stalled(t: TestContext, overrides: Partial<AdmissionSteps> = {}) {
   let now = 0;
@@ -881,4 +887,260 @@ test('an opened session cannot retain the patient relaunch refusal exemption', a
   assert.equal(error.code, 'CDP_NOT_CONNECTED');
   assert.equal(error.meta.relaunches, 1);
   assert.equal(fixture.elapsed(), 60_000);
+});
+
+// GH-1271: an iOS app that asks Metro for its bundle during the relaunch wait is kept.
+type SimulatorOptions = NonNullable<Parameters<typeof simulator>[1]>;
+type AppSteps = (app: App) => Partial<AdmissionSteps>;
+
+// Metro answers each manifest request after the next of `answers`, in milliseconds; the last one repeats.
+function relaunchWait(
+  t: TestContext,
+  answers: number[],
+  { steps, ...options }: Omit<SimulatorOptions, 'steps'> & { steps?: AppSteps },
+) {
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    await sleep(answers[Math.min(requests++, answers.length - 1)]!);
+    return new Response('{}');
+  });
+  const timings: RecordedTimingEvent[] = [];
+  const facts: AdmissionRefusalFacts[] = [];
+  const run = simulator(t, {
+    ...options,
+    steps: (app) => ({
+      manifest: (deadline, retry) =>
+        awaitDevClientManifest('http://127.0.0.1:8081/', deadline, retry),
+      timing: createTimingObserver((event) => timings.push(event)),
+      observe: (_decision, observed) => void facts.push(observed),
+      ...steps?.(app),
+    }),
+  });
+  return {
+    ...run,
+    async kept() {
+      attached(await run.settle());
+      assert.deepEqual(run.app.sent, []);
+      assert.deepEqual(run.restarts, []);
+      assert.equal(timings.filter(({ stage }) => stage === 'dev-client-relaunch').length, 0);
+      assert.equal(facts.at(-1)?.relaunches, 0);
+    },
+  };
+}
+
+// A recorded device run listed the page at 0.8 s and ran the bundle at 7.4 s, so the page comes before the bundle.
+const loads = (requestAfterMs: number, bundleAfterMs: number) => ({
+  requestAfterMs,
+  pageAfterMs: requestAfterMs + 1_000,
+  bundleAfterMs,
+});
+
+// The first driver check decides on the relaunch; the second one follows the manifest wait.
+const slowSecondDriverCheck = (ms: number): AppSteps => {
+  let checks = 0;
+  return () => ({
+    foreignDriver: async () => {
+      if (++checks === 2) await sleep(ms);
+      return undefined;
+    },
+  });
+};
+
+const processCheckTimesOut = async (): Promise<never> => {
+  await sleep(5_000);
+  throw new Error('launchctl timed out');
+};
+
+const otherDeviceListed: AppSteps = (app) => ({
+  waitTargets: async () => {
+    for (let look = 0; look < 60; look++) {
+      if (app.page()) return;
+      await sleep(500);
+    }
+    throw new TargetReadinessTimeoutError('no target', 'other_device');
+  },
+});
+
+const pageNeverAnswersUntilRelaunched: AppSteps = (app) => ({
+  attach: async () => {
+    if (!app.page()) throw new CDPTargetClosedError('target closed');
+    if (app.sent.length === 0) throw new CDPProbeTimeoutError('silent page');
+  },
+});
+
+for (const hold of [false, true]) {
+  const mode = hold ? 'with the bundle hold' : 'without the bundle hold';
+
+  test(`GH-1271 R1: an app that asks for its bundle during a 6 s manifest answer is kept, ${mode}`, async (t) => {
+    const run = relaunchWait(t, [6_000, 1_000], { hold, first: loads(33_000, 50_000) });
+    await run.kept();
+    assert.ok(run.elapsed() < 60_000, `attached at ${run.elapsed()} ms`);
+  });
+
+  test(`GH-1271 R3: an app kept in the patient window gets a full attach budget, ${mode}`, async (t) => {
+    const run = relaunchWait(t, [12_000, 1_000], {
+      hold,
+      first: {
+        requestAfterMs: 35_000,
+        // Without the hold, a listed page that runs nothing for 60 s gets its one relaunch on any start.
+        pageAfterMs: hold ? 36_000 : 150_000,
+        builtAfterMs: 145_000,
+        bundleAfterMs: 150_000,
+      },
+    });
+    await run.kept();
+  });
+
+  test(`GH-1271 X1: an app that asked is kept when the process check after the wait times out, ${mode}`, async (t) => {
+    let checks = 0;
+    const run = relaunchWait(t, [6_000, 1_000], {
+      hold,
+      first: loads(33_000, 60_000),
+      steps: (app) => ({
+        appAlive: async () => (++checks === 2 ? processCheckTimesOut() : app.pid !== undefined),
+      }),
+    });
+    await run.kept();
+  });
+}
+
+test('GH-1271 R2: an app that asks while Metro lists only another device is kept', async (t) => {
+  const run = relaunchWait(t, [12_000, 1_000], {
+    first: loads(35_000, 60_000),
+    steps: otherDeviceListed,
+  });
+  await run.kept();
+});
+
+test('GH-1271 R4: an app that asks during the driver check after the wait is kept', async (t) => {
+  const run = relaunchWait(t, [12_000, 1_000], {
+    first: loads(46_000, 60_000),
+    steps: slowSecondDriverCheck(2_000),
+  });
+  await run.kept();
+});
+
+test('GH-1271 R5: a foreign driver that appears during the wait refuses before the relaunch', async (t) => {
+  const run = relaunchWait(t, [6_000, 1_000], {
+    first: {},
+    events: { 35_000: (app) => void (app.driver = 'another test flow') },
+  });
+  const outcome = await run.settle();
+  assert.ok(!outcome.proven);
+  assert.equal(outcome.error.code, 'BUSY_FOREIGN_FLOW');
+  assert.deepEqual(run.app.sent, []);
+});
+
+test('GH-1271 R6: a failed warm-up does not refuse an app that asked', async (t) => {
+  const run = relaunchWait(t, [6_000], { first: loads(35_000, 125_000) });
+  await run.kept();
+});
+
+test('GH-1271 R7: an app that ends unseen during the wait gets the one restart', async (t) => {
+  const run = relaunchWait(t, [6_000, 1_000], {
+    first: {},
+    events: { 31_000: (app) => void (app.readable = false), 33_000: end },
+  });
+  attached(await run.settle());
+  assert.equal(run.app.sent.length, 1);
+  assert.deepEqual(
+    run.restarts.map(({ by }) => by),
+    ['relaunch'],
+  );
+});
+
+test('GH-1271 X2: an app that asked is kept when every process check times out', async (t) => {
+  const run = relaunchWait(t, [6_000, 1_000], {
+    first: loads(33_000, 60_000),
+    steps: () => ({ appAlive: processCheckTimesOut }),
+  });
+  await run.kept();
+});
+
+test('GH-1271 X3: a foreign driver does not refuse an app that asked', async (t) => {
+  const run = relaunchWait(t, [12_000, 1_000], {
+    first: { requestAfterMs: 35_000, pageAfterMs: 60_000, bundleAfterMs: 60_000 },
+    events: {
+      36_000: (app) => void (app.driver = 'another test flow'),
+      50_000: (app) => void (app.driver = undefined),
+    },
+  });
+  await run.kept();
+});
+
+test('GH-1271 X4: the refusal names both the app that ended and the driver that blocks its restart', async (t) => {
+  const run = relaunchWait(t, [6_000, 1_000], {
+    first: {},
+    events: {
+      31_000: (app) => void (app.readable = false),
+      33_000: end,
+      34_000: (app) => void (app.driver = 'another test flow'),
+    },
+  });
+  const outcome = await run.settle();
+  assert.ok(!outcome.proven);
+  assert.equal(outcome.error.code, 'BUSY_FOREIGN_FLOW');
+  assert.equal(outcome.error.meta?.inner, 'app_process_ended');
+  assert.match(outcome.error.message, /another test flow/);
+  assert.deepEqual(run.app.sent, []);
+});
+
+test('GH-1271 X5: a live app whose bundle count becomes unreadable during the wait is kept', async (t) => {
+  const run: ReturnType<typeof relaunchWait> = relaunchWait(t, [6_000, 1_000], {
+    first: { requestAfterMs: 33_000, pageAfterMs: 125_000, bundleAfterMs: 125_000 },
+    steps: () => ({
+      bundleRequested: async () => (run.elapsed() < 33_000 ? false : undefined),
+    }),
+  });
+  await run.kept();
+});
+
+test('GH-1271 G1: an app that stays silent is still relaunched once', async (t) => {
+  const run = relaunchWait(t, [6_000, 1_000], { first: {} });
+  attached(await run.settle());
+  assert.equal(run.app.sent.length, 1);
+  assert.deepEqual(run.restarts, []);
+});
+
+test('GH-1271 G2: a kept app that ends later is seen at once and restarted once', async (t) => {
+  const run = relaunchWait(t, [6_000, 1_000], {
+    hold: true,
+    first: { requestAfterMs: 33_000 },
+    events: { 45_000: end },
+  });
+  attached(await run.settle());
+  assert.equal(run.app.sent.length, 1);
+  assert.ok(run.app.sent[0]! < 60_000, `restarted at ${run.app.sent[0]} ms`);
+  assert.deepEqual(
+    run.restarts.map(({ by }) => by),
+    ['relaunch'],
+  );
+});
+
+test('GH-1271 G3: checks after the wait that pass the attach limit still allow the relaunch', async (t) => {
+  const run = relaunchWait(t, [...Array<number>(14).fill(6_000), 4_500, 1_000], {
+    first: {},
+    steps: slowSecondDriverCheck(1_000),
+  });
+  attached(await run.settle());
+  assert.equal(run.app.sent.length, 1);
+  assert.ok(run.app.sent[0]! >= 119_000, `relaunched at ${run.app.sent[0]} ms`);
+});
+
+test('GH-1271 G4: a kept app whose page never answers still gets the one relaunch', async (t) => {
+  const run = relaunchWait(t, [12_000, 1_000], {
+    first: loads(35_000, 60_000),
+    steps: pageNeverAnswersUntilRelaunched,
+  });
+  attached(await run.settle());
+  assert.equal(run.app.sent.length, 1);
+});
+
+test('GH-1271 G5: a listed page that stopped answering still gets the one relaunch', async (t) => {
+  const run = relaunchWait(t, [6_000, 1_000], {
+    first: { requestAfterMs: 1_000, pageAfterMs: 2_000, bundleAfterMs: 2_000 },
+    steps: pageNeverAnswersUntilRelaunched,
+  });
+  attached(await run.settle());
+  assert.equal(run.app.sent.length, 1);
 });

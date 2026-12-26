@@ -9123,8 +9123,9 @@ stays unknown and a live app keeps the skip. The count covers the whole
 Metro server, so another simulator's bundle request also keeps the skip.
 A received request proves neither that the bundle finished nor that it is still
 loading, so a live app with one keeps waiting within the walk deadline.
-`core.log` records the observed request signal. An absent job or failed
-probe permits recovery as before. Skipping
+`core.log` records the observed request signal. An absent job permits
+recovery as before, and so does a failed probe unless the app has asked for its
+bundle. Skipping
 does not consume the one relaunch for persistent runtime-probe or
 WebSocket-handshake timeouts, and a target that registers late gets the same
 readiness window before a stalled handshake triggers the one relaunch. For retained admission facts,
@@ -9135,7 +9136,16 @@ without relaunching. The relaunch uses the same
 [manifest readiness margin as iOS preparation](#ios-simulator-lifecycle).
 It retries slow answers until the attach limit (or one readiness window,
 if that limit has passed); a manifest error, an unreachable Metro or no answer in
-time fails the relaunch. It relaunches on the exact simulator with the CLI's
+time fails the relaunch. Metro can answer slowly because it is building the bundle
+the app has just asked for. So after that wait, before a relaunch for a missing
+target, admission reads the foreign driver, the app and the bundle count again,
+the count last. An app that has asked since launch is kept, also when its process
+check fails: no relaunch is sent or counted, a failed warm-up does not refuse, and
+the page it registers gets a full attach budget. A live app whose count cannot be
+read is kept too. A foreign driver found then refuses only when a relaunch would
+follow. On a Metro shared with another simulator, that simulator's bundle request
+during the wait also keeps a silent app from its relaunch.
+A relaunch runs on the exact simulator with the CLI's
 original `initialUrl` using `simctl launch --terminate-running-process` within
 the CLI launch's 60 s bound, then waits again within the original deadline, or
 with a new attach budget after the hold while the [iOS bundle hold](#ios-bundle-hold)
@@ -9150,10 +9160,9 @@ clipped to the remaining walk budget. Two consecutive answers inside the 5 s
 margin permit relaunch; the same stalled launch can then receive up to two
 additional relaunches, each followed by a readiness window within the original
 walk deadline. Further warming uses the longer of the remaining patient window
-and one readiness window, clipped to the remaining walk budget. Liveness, bundle
-requests and foreign drivers
-are checked again before a patient relaunch, preserving an app that has requested
-its bundle while warming. Each QaReN probe and actual relaunch retains its duration
+and one readiness window, clipped to the remaining walk budget. The checks after
+the wait described above apply to each of these relaunches.
+Each QaReN probe and actual relaunch retains its duration
 in the run's private `logs/core-diagnostics.jsonl`, with or without runtime inputs.
 Persistent failure with no bundle request remains
 `CORE_REFUSED` / `CDP_NOT_CONNECTED`, with probe and relaunch timings and
