@@ -65,12 +65,19 @@ const LINK_WITHOUT_SLASHES = /(?<![\w+.-])[A-Za-z][\w+.-]+:[^\s"”/?]*[/?]/;
 // An Open link line that holds a link in a spelling Open link does not take. Read as a Tap instead, it would be
 // printed whole.
 export function misspeltLink(text: string): string | undefined {
-  const words = text.replace(UNSEEN, '').normalize('NFKC');
-  const rest = /^(?:close\s+(?:the\s+)?app\s+and\s+)?open\s+(?:the\s+)?link\b(.*)$/is.exec(
-    words,
-  )?.[1];
+  // Markdown marks, as in **Open link**, are not words of the line. Words before a double quote can be anything:
+  // with the model on, "Then open link" is a Tap too. Inside double quotes, Open link is the text of a control.
+  const words = text
+    .replace(UNSEEN, '')
+    .replace(/[*_`~]/g, '')
+    .normalize('NFKC');
+  const rest = /^[^"“]*?\bopen\s+(?:the\s+)?link\b(.*)$/is.exec(words)?.[1];
   if (rest === undefined) return undefined;
-  if (rest.includes('://')) return LINK_START;
+  if (rest.includes('://')) {
+    const url = /["“]([^"”]*)["”]/.exec(text)?.[1].trim();
+    // The link itself is right, so what stands around the step is the cause.
+    return isLinkTarget(url) ? (linkLineRefusal({ url: url! }) ?? LINK_ALONE) : LINK_START;
+  }
   return LINK_WITHOUT_SLASHES.test(rest) ? LINK_SLASHES : undefined;
 }
 
@@ -92,6 +99,7 @@ const LINK_CHARACTERS =
 const LINK_UNSEEN = 'Open link takes a link without characters that do not show';
 const LINK_SLASHES = 'Open link takes a link with :// after its scheme';
 const LINK_START = 'Open link takes nothing but the link itself between the quotes';
+const LINK_ALONE = 'Open link must stand alone on its line, without marks or other words';
 const LINK_CLOSED = 'this version opens a link only with the app open';
 
 const TAPS_REPAIR =
@@ -115,6 +123,7 @@ export const LINK_REPAIRS: Readonly<Record<string, string>> = {
     'type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID',
   [LINK_SLASHES]:
     'write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID',
+  [LINK_ALONE]: 'write Open link "<link>" on a line of its own',
   [LINK_CLOSED]:
     'use Open link "<link>" while the app is open, or test the start from a link by hand',
 };

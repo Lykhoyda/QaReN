@@ -522,6 +522,44 @@ test('a step with an unquoted app link is refused before any model question', as
   assert.equal(judge.requests.length, 0);
 });
 
+test('an Open link line with marks or words around it never shows its link to the model', async () => {
+  const judge = scriptedJudge(() => assert.fail('no question may be asked'));
+  const check = async (step: string, reason: string) => {
+    const result = await preflightPlan(`1. ${step}\n2. Visit the account tile`, judge);
+    assert.ok(!result.ok && result.code === 'PLAN_UNPARSEABLE', step);
+    assert.deepEqual(
+      result.refused?.map((line) => [line.line, line.reason]),
+      [[1, reason]],
+      step,
+    );
+    assert.ok(!JSON.stringify(result).includes('abc123'), step);
+  };
+  const oneSlash = 'rndatest:/x?token=abc123';
+  for (const link of [`"${oneSlash}"`, oneSlash])
+    for (const step of [
+      `**Open link** ${link}`,
+      `**Open link:** ${link}`,
+      `**Open link ${link}**`,
+      `*Open link* ${link}`,
+      `_Open link_ ${link}`,
+      `__Open link__ ${link}`,
+      `~~Open link~~ ${link}`,
+      `\`Open link\` ${link}`,
+      `<b>Open link</b> ${link}`,
+      `- Open link ${link}`,
+      `[ ] Open link ${link}`,
+      `Please open link ${link}`,
+      `Then open link ${link}`,
+    ])
+      await check(step, 'Open link takes a link with :// after its scheme');
+  for (const step of [
+    '**Open link** "rndatest://x?token=abc123"',
+    'Then open link “rndatest://x?token=abc123”',
+  ])
+    await check(step, 'Open link must stand alone on its line, without marks or other words');
+  assert.equal(judge.requests.length, 0);
+});
+
 test('the model cannot turn a quoted app link behind an unknown verb into a Tap', async () => {
   const judge = scriptedJudge((questions) =>
     'preflight' in questions

@@ -238,7 +238,7 @@ test('without an earlier wait the suggestion names only the missing wait', async
   const ledger = await ledgerOf('1. Tap "Profile"\n', device.deps);
   assert.equal(
     ledger.failure?.suggestion,
-    'insert Wait for "Profile" before line 1; the first screen had not rendered it yet',
+    'insert Wait for "Profile" before line 1; the screen had not rendered it yet',
   );
 });
 

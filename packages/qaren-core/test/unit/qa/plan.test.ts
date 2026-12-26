@@ -964,6 +964,7 @@ test('a control named like a link stays a Tap', () => {
     ['Open link "Note: on/off"', 'Note: on/off'],
     ['Open link "Q:What is this?"', 'Q:What is this?'],
     ['Tap "https://example.com opens"', 'https://example.com opens'],
+    ['Tap "Open link https://example.com"', 'Open link https://example.com'],
   ]) {
     const step = parseStep(line);
     assert.ok(step && 'kind' in step && step.kind === 'press', line);

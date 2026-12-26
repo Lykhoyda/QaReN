@@ -484,6 +484,22 @@
     "notInDiagnostic": "hidden"
   },
   {
+    "name": "Open link behind Markdown marks with a right link",
+    "plan": "1. **Open link** \"myapp://a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link must stand alone on its line, without marks or other words",
+    "nextAction": "write Open link \"<link>\" on a line of its own",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link behind Markdown marks on a web address",
+    "plan": "1. **Open link** \"https://example.com/hidden\"",
+    "line": 1,
+    "reason": "Open link opens only the app's own link scheme, never http or https",
+    "nextAction": "use a link with the app's own scheme, or reach that screen with the taps a user makes in the app",
+    "notInDiagnostic": "hidden"
+  },
+  {
     "name": "Close the app and open link",
     "plan": "1. Close the app and open link \"myapp://open?x=1\"",
     "line": 1,

@@ -456,6 +456,11 @@ for (const [platform, front] of [
         : /^TARGET_NOT_FOUND: another surface was in front of the app while the saved step waited for its stored target after the link at line 4/,
       JSON.stringify(ledger),
     );
+    if (front === 'app')
+      assert.equal(
+        ledger.failure?.suggestion,
+        `insert Wait for "${platform === 'ios' ? 'Profile' : 'profile-a'}" before line 8; the screen had not rendered it yet`,
+      );
     assert.equal(readFileSync(actionFile(dir), 'utf8'), yaml);
   });
 

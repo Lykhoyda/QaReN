@@ -1312,7 +1312,7 @@ These lines refuse with `PLAN_UNPARSEABLE` before a device is leased: an `http` 
 link, a link outside quotes, a link that controls the Expo development build, more than 2,048
 characters, white space, a control character, a character that does not show or a
 quotation mark of any style in the link, anything before the link inside the quotes, such
-as `<`, and `Close the app and open link "…"`, which this version does not run. A title,
+as `<`, Markdown marks or other words around the step, and `Close the app and open link "…"`, which this version does not run. A title,
 heading or other line that repeats the whole link refuses too, because QaReN prints those.
 A link needs `://`: `Open link "myapp:/orders"` and `Open link "myapp:orders?id=42"` refuse
 too, while a label such as `Open link "Note: open"` or `Open link "myapp:orders"`, with a
