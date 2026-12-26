@@ -464,6 +464,7 @@ export function createDeviceSnapshotHandler(
     deviceId: string,
     appId: string,
     openDeadline: number,
+    attachOnly: boolean,
   ): Promise<AndroidReadRefusal | undefined> => {
     const started = performance.now();
     const elapsed = (): number => performance.now() - started;
@@ -500,7 +501,9 @@ export function createDeviceSnapshotHandler(
         };
       }
     };
-    let refusal = await readApp(() => interruptible(() => probeAndroidUi(deviceId, appId, false)));
+    let refusal = await readApp(() =>
+      interruptible(() => probeAndroidUi(deviceId, appId, attachOnly)),
+    );
     for (; ; tries++) {
       if (!refusal) {
         if (tries > 1) note('result=ready');
@@ -510,7 +513,9 @@ export function createDeviceSnapshotHandler(
       const seen = await interruptible(() => readOpeningFront(deviceId, appId, lastRead));
       if (!seen) return refusal;
       const atLimit = performance.now() + ANDROID_OPENING_PAUSE_MS >= limit;
-      const step = seen.step !== 'stop' && atLimit ? 'limit' : seen.step;
+      // A mocked app started from here would lose the scenario it was launched with.
+      const next = attachOnly && seen.step === 'bring-forward' ? 'read-again' : seen.step;
+      const step = next !== 'stop' && atLimit ? 'limit' : next;
       const app =
         seen.appAlive === undefined ? 'unread' : seen.appAlive ? 'running' : 'not-running';
       note(`front=${seen.front} app=${app} next=${step}`);
@@ -750,7 +755,7 @@ export function createDeviceSnapshotHandler(
           // An ordinary runner snapshot starts the app's launcher activity when the app is not in front; an
           // attach-only open must read the app it found, never start it.
           const refusal = walkOpen
-            ? await readOpenedApp(deviceId, appId, args.openDeadline!)
+            ? await readOpenedApp(deviceId, appId, args.openDeadline!, args.attachOnly === true)
             : androidReadRefusal(
                 await interruptible(() =>
                   probeAndroidUi(deviceId, appId, args.attachOnly === true),

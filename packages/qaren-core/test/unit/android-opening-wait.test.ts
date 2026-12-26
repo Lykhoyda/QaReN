@@ -27,6 +27,7 @@ import {
   runAndroid,
 } from '../../dist/runners/qaren-android-runner-client.js';
 import { failResult, okResult } from '../../dist/utils.js';
+import { inMock } from './qa/judgment-fixtures.ts';
 
 const SERIAL = 'emulator-5560';
 const APP = 'dev.qaren.testapp';
@@ -66,6 +67,8 @@ interface Device {
   /** The app is paused in front until then, so a read of its screen gets no answer. */
   pausedUntil?: number;
   reap?: () => Promise<void>;
+  /** Opened by a walk of a named mock scenario, whose app the CLI has already launched. */
+  mocked?: boolean;
 }
 
 /**
@@ -135,6 +138,7 @@ async function open(device: Device, openWithinMs: number) {
     startAndroidRunner: async () => {},
     admitAndroidOpen: async () => ({ kind: 'not-applicable' }),
     launchAndroidApp: async () => void calls.push('launch'),
+    isAppRunning: async () => true,
     // The runner's own waits: 10 s after starting the app, 2 s when it may only read.
     probeAndroidUi: async (deviceId, appId, readOnly) => {
       calls.push(readOnly ? 'read' : 'start');
@@ -170,13 +174,16 @@ async function open(device: Device, openWithinMs: number) {
     },
   });
   try {
-    const result = await handler({
-      action: 'open',
-      platform: 'android',
-      deviceId: SERIAL,
-      appId: APP,
-      openDeadline: start + openWithinMs,
-    });
+    const opened = () =>
+      handler({
+        action: 'open',
+        platform: 'android',
+        deviceId: SERIAL,
+        appId: APP,
+        attachOnly: device.mocked,
+        openDeadline: start + openWithinMs,
+      });
+    const result = await (device.mocked ? inMock(opened) : opened());
     const body = JSON.parse(result.content[0]!.text) as {
       ok: boolean;
       code?: string;
@@ -261,6 +268,24 @@ test('an app that ended behind the launcher is not started again', async () => {
   assert.equal(body.code, 'ANDROID_WALK_LAUNCHER_IN_FRONT');
   assert.match(body.error!, /^front: launcher; app: not running; waited 1\d s$/);
   assert.deepEqual(calls, ['launch', 'start', 'reap']);
+});
+
+// Source: a mocked walk may only attach. The CLI launched its app with the scenario, and a start from here
+// would open it without one.
+test('a mocked walk waits for its app and names what is in front, but never starts the app', async () => {
+  const slow = await open({ mocked: true, readableAt: 15_000, focus: () => LAUNCHER }, 2 * MINUTES);
+  assert.equal(slow.body.ok, true, JSON.stringify(slow.body));
+  assert.ok(slow.calls.length > 1, 'the first try alone cannot have read the app');
+  assert.deepEqual(new Set(slow.calls), new Set(['read']));
+  for (const [window, code] of [
+    [LAUNCHER, 'ANDROID_WALK_LAUNCHER_IN_FRONT'],
+    [APP_WINDOW, 'ANDROID_APP_NOT_READY'],
+  ] as const) {
+    const { body, calls, tookMs } = await open({ mocked: true, focus: () => window }, 5 * MINUTES);
+    assert.equal(body.code, code);
+    assert.ok(tookMs >= 58_000 && tookMs <= 65_000, `took ${tookMs} ms`);
+    assert.deepEqual(new Set(calls), new Set(['read', 'reap']), code);
+  }
 });
 
 test('an app whose process cannot be read is waited for, not started again', async () => {

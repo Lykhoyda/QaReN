@@ -3581,7 +3581,9 @@ and `ANDROID_APP_NOT_READY` in the detail. Each decision is one `open-wait` line
 after the first try, QaReN reads the focused window only once more, for up to a second,
 and a receipt that cannot name it still says `CORE_REFUSED` with `RN_ANDROID_RUNNER_DOWN`.
 A check that continues on an app kept open by an earlier one reads it once and never
-starts it.
+starts it. A check in a [mock scenario](#launch-in-a-named-mock-scenario) waits in the
+same way but only reads: it never brings the app to the front, because a second start
+would open the app without its scenario.
 
 <a id="android-not-responding"></a>
 Android's own "isn't responding" dialog stays above the app until someone

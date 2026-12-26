@@ -1458,6 +1458,8 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
     ];
     // A code that another platform, or another kind of step, can end with.
     let misplaced = [
+        (Ios, "ANDROID_APP_NOT_READY"),
+        (Android, "ANDROID_APP_NOT_READY"),
         (Ios, "ANDROID_WALK_LAUNCHER_IN_FRONT"),
         (Ios, "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"),
         (Ios, "BLOCK_START_MISSING"),
@@ -1548,6 +1550,13 @@ fn a_mocked_run_names_why_its_android_runner_was_not_built() {
     let held = json!({ "first": "match", "driver": "another tool drives the device" });
     let busy = "refused, CORE_REFUSED, BUSY_FOREIGN_FLOW, requested";
     check(&(Android, BACK, held.clone(), busy, "resolve the refusal"));
+    // Source: the opening waits for a slow app, and a mocked check must name that app when the wait ends.
+    let slow = json!({ "type": "result", "set": { "code": "ANDROID_APP_NOT_READY" } });
+    let ended = "refused, DEVICE_UNAVAILABLE, ANDROID_APP_NOT_READY, requested";
+    let advice = "if the app is still starting, wait until its first screen is up";
+    check(&(Android, BACK, forged(held.clone(), slow.clone()), ended, advice));
+    let absent = json!({ "first": "absent" });
+    check(&(Ios, BACK, forged(absent, slow), REJECTED, MATCH_CORE));
     // An app that never came back from its reload is no other tool's doing, so it gets advice of its own.
     let unready = json!({ "type": "result", "set": { "code": "CDP_NOT_CONNECTED" } });
     let ended = "refused, CORE_REFUSED, CDP_NOT_CONNECTED, requested";

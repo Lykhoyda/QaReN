@@ -242,6 +242,7 @@ impl MockEnding<'_> {
             | "METRO_ORIGIN_MISMATCH"
             | "PLAN_UNPARSEABLE" => opening,
             "ACCESSIBILITY_UNAVAILABLE"
+            | "ANDROID_APP_NOT_READY"
             | "ANDROID_RUNNER_BUILD_FAILED"
             | "ANDROID_RUNNER_BUILD_TIMEOUT"
             | "ANDROID_UI_NOT_READY"
