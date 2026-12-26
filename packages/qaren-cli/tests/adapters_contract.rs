@@ -1061,9 +1061,155 @@ fn ios_artifact_requires_a_built_initial_url_launcher_not_just_a_successful_buil
     mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
     mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
     mock.expect_run("otool -L", CmdOutput::success("test.app/binary:\n"));
-    mock.expect_run("nm", CmdOutput::success("_main\n"));
-    assert!(ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").is_err());
+    mock.expect_run("nm", CmdOutput::success(""));
+    assert_eq!(
+        ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+        "app does not prove support for direct Metro launch via --initialUrl: binary has no Expo dev launcher code; install expo-dev-client and use a Debug build"
+    );
     assert_eq!(mock.remaining(), 0);
+}
+
+const DEBUG_LINK: &str = "test.app/binary:\n\t@rpath/binary.debug.dylib (compatibility version 0.0.0, current version 0.0.0)\n";
+const FRAMEWORK_LINK: &str = "test.app/image:\n\t@rpath/React.framework/React (compatibility version 0.0.0, current version 0.0.0)\n\t@rpath/EXDevLauncher.framework/EXDevLauncher (compatibility version 0.0.0, current version 0.0.0)\n";
+const NO_LINK: &str = "test.app/image:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)\n";
+const LAUNCHER_ARGUMENT: &str = "000000000015ce95  --initialUrl\n0000000000154465  --initialUrl\n";
+
+fn write_dev_launcher_framework(app: &std::path::Path) -> std::path::PathBuf {
+    let framework = app.join("Frameworks/EXDevLauncher.framework");
+    std::fs::create_dir_all(&framework).unwrap();
+    let image = framework.join("EXDevLauncher");
+    std::fs::write(&image, "framework image").unwrap();
+    image
+}
+
+// Source: AI-884. A default Expo SDK 59 build links the launcher as a prebuilt framework.
+#[test]
+fn ios_launcher_verification_reads_the_launcher_framework_the_app_links() {
+    for links in [vec![DEBUG_LINK, FRAMEWORK_LINK], vec![FRAMEWORK_LINK]] {
+        let repo = common::temp_repo();
+        let app = repo.join("test.app");
+        common::write_ios_app(&app);
+        std::fs::write(app.join("binary.debug.dylib"), "debug image").unwrap();
+        let framework = write_dev_launcher_framework(&app);
+        let mut mock = qaren::exec::MockRunner::new();
+        mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
+        mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
+        for (image, output) in ["binary", "binary.debug.dylib"].iter().zip(&links) {
+            mock.expect_run(
+                &format!("otool -L {}", app.join(image).display()),
+                CmdOutput::success(output),
+            );
+        }
+        mock.expect_run("nm", CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS));
+        mock.expect_run("__cstring", CmdOutput::success(LAUNCHER_ARGUMENT));
+        let verified = ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest");
+        assert!(verified.is_ok(), "{verified:?}");
+        assert_eq!(mock.remaining(), 0);
+        for read in &mock.calls[mock.calls.len() - 2..] {
+            assert_eq!(read.args.last().unwrap(), &framework.to_string_lossy());
+        }
+    }
+}
+
+// Source: AI-884. Each refusal names its own cause, without the tools' private output.
+#[test]
+fn ios_launcher_refusals_name_the_image_and_the_cause() {
+    const FRAMEWORK: &str = "Frameworks/EXDevLauncher.framework/EXDevLauncher";
+    let failed = || CmdOutput::failed(1, "PRIVATE_BINARY_CONTENT");
+    let timed_out = || CmdOutput {
+        timed_out: true,
+        ..CmdOutput::success("")
+    };
+    // nm's answer for the framework that Expo ships for Release builds.
+    let release_stub = || CmdOutput {
+        stderr: "EXDevLauncher: no symbols\n".into(),
+        ..CmdOutput::success("")
+    };
+    let renamed = common::IOS_LAUNCHER_SYMBOLS.replace("start:launchOptions:", "start:options:");
+    let linked = |last: Vec<CmdOutput>| {
+        let mut reads = vec![
+            CmdOutput::success(DEBUG_LINK),
+            CmdOutput::success(FRAMEWORK_LINK),
+        ];
+        reads.extend(last);
+        reads
+    };
+    for (framework_present, reads, cause) in [
+        (
+            true,
+            linked(vec![release_stub()]),
+            format!("{FRAMEWORK} has no Expo dev launcher code; install expo-dev-client and use a Debug build"),
+        ),
+        (
+            false,
+            linked(vec![]),
+            format!("the app links {FRAMEWORK}, but the bundle has no such file"),
+        ),
+        (
+            true,
+            linked(vec![CmdOutput::success(&renamed)]),
+            format!("the Expo dev launcher in {FRAMEWORK} has no -[EXDevLauncherController start:launchOptions:]; QaReN does not support this expo-dev-launcher version"),
+        ),
+        (
+            true,
+            linked(vec![
+                CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS),
+                CmdOutput::success(""),
+            ]),
+            format!("the Expo dev launcher in {FRAMEWORK} has no --initialUrl argument; QaReN does not support this expo-dev-launcher version"),
+        ),
+        (
+            true,
+            vec![failed()],
+            "xcrun otool failed to read binary".into(),
+        ),
+        (
+            true,
+            vec![CmdOutput::success(DEBUG_LINK), timed_out()],
+            "xcrun otool timed out reading binary.debug.dylib".into(),
+        ),
+        (
+            true,
+            linked(vec![failed()]),
+            format!("xcrun nm failed to read {FRAMEWORK}"),
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let app = repo.join("test.app");
+        common::write_ios_app(&app);
+        std::fs::write(app.join("binary.debug.dylib"), "debug image").unwrap();
+        if framework_present {
+            write_dev_launcher_framework(&app);
+        }
+        let mut mock = qaren::exec::MockRunner::new();
+        mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
+        mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
+        for output in reads {
+            mock.expect_run("xcrun", output);
+        }
+        assert_eq!(
+            ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+            format!("app does not prove support for direct Metro launch via --initialUrl: {cause}")
+        );
+        assert_eq!(mock.remaining(), 0, "{cause}");
+    }
+}
+
+// Source: AI-884. The framework counts only as a regular file inside the bundle.
+#[test]
+fn ios_launcher_framework_outside_the_bundle_is_refused_before_any_read() {
+    let repo = common::temp_repo();
+    let app = repo.join("test.app");
+    common::write_ios_app(&app);
+    let outside = repo.join("outside");
+    write_dev_launcher_framework(&outside);
+    std::os::unix::fs::symlink(outside.join("Frameworks"), app.join("Frameworks")).unwrap();
+    let mut mock = qaren::exec::MockRunner::new();
+    assert_eq!(
+        ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+        "app bundle contains a symlink or special file"
+    );
+    assert!(mock.calls.is_empty());
 }
 
 #[test]
@@ -1094,17 +1240,20 @@ fn ios_launcher_verification_checks_the_linked_image_and_argument_and_refuses_lo
             mock.expect_run("otool -L", CmdOutput::success(if debug {
                 "test.app/binary:\n  @rpath/binary.debug.dylib (compatibility version 0.0.0, current version 0.0.0)\n"
             } else { "test.app/binary:\n" }));
+            if debug {
+                mock.expect_run("otool -L", CmdOutput::success(NO_LINK));
+            }
             mock.expect_run("nm", CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS));
             mock.expect_run("otool -v -s __TEXT __cstring", output);
             let result = ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest");
             assert_eq!(result.is_ok(), supported);
             assert!(!format!("{result:?}").contains("PRIVATE_BINARY_CONTENT"));
-            for spec in &mock.calls[3..] {
+            for spec in &mock.calls[mock.calls.len() - 2..] {
                 assert_eq!(spec.args.last().unwrap(), &image.to_string_lossy());
                 assert_eq!(spec.program, "/bin/bash");
-                assert!(spec.args.iter().any(|a| a.contains("| grep ")));
+                assert!(spec.args.iter().any(|a| a.contains("| { grep ")));
             }
-            assert_eq!(mock.private_inputs.len(), 5);
+            assert_eq!(mock.private_inputs.len(), if debug { 6 } else { 5 });
             assert_eq!(mock.remaining(), 0);
         }
     }
@@ -1115,7 +1264,10 @@ fn ios_launcher_verification_checks_the_linked_image_and_argument_and_refuses_lo
     let mut mock = qaren::exec::MockRunner::new();
     mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
     mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
-    assert!(ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").is_err());
+    assert_eq!(
+        ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+        "app does not prove support for direct Metro launch via --initialUrl: the bundle contains main.jsbundle, so the app can run without Metro; use a Debug build"
+    );
     assert_eq!(mock.remaining(), 0);
 }
 
@@ -1138,14 +1290,15 @@ fn ios_launcher_verification_accepts_a_linked_debug_image_with_spaces_in_its_nam
         CmdOutput::success("My App.app/My App:\n\t@rpath/My App.debug.dylib (compatibility version 0.0.0, current version 0.0.0)\n"),
     );
     mock.expect_run(
-        &format!(
-            "grep -F EXDevLauncherController qaren-probe {}",
-            image.display()
-        ),
+        &format!("otool -L {}", image.display()),
+        CmdOutput::success(NO_LINK),
+    );
+    mock.expect_run(
+        &format!("qaren-probe {}", image.display()),
         CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS),
     );
     mock.expect_run(
-        &format!("--initialUrl$' qaren-probe {}", image.display()),
+        &format!("qaren-probe {}", image.display()),
         CmdOutput::success("0000000100012345  --initialUrl\n"),
     );
 

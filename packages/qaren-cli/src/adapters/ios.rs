@@ -1,4 +1,4 @@
-use crate::exec::{CmdSpec, Runner};
+use crate::exec::{CmdSpec, PrivateOutput, Runner};
 use crate::failure::{Failure, FailureCode};
 use crate::scenario::IosWorkspaceBuild;
 use std::path::{Path, PathBuf};
@@ -1517,84 +1517,148 @@ fn filtered_probe(label: &str, pipeline: &str, image: &Path) -> CmdSpec {
     )
 }
 
+const DEV_LAUNCHER_IMAGE: &str = "EXDevLauncher.framework/EXDevLauncher";
+
 fn verify_initial_url_launcher(
     runner: &mut dyn Runner,
     app: &Path,
     executable: &Path,
 ) -> Result<(), String> {
-    let refused = "app does not prove support for direct Metro launch via --initialUrl";
+    launcher_evidence(runner, app, executable).map_err(|cause| {
+        format!("app does not prove support for direct Metro launch via --initialUrl: {cause}")
+    })
+}
+
+fn launcher_evidence(runner: &mut dyn Runner, app: &Path, executable: &Path) -> Result<(), String> {
     if app.join("main.jsbundle").exists() {
-        return Err(refused.into());
+        return Err(
+            "the bundle contains main.jsbundle, so the app can run without Metro; use a Debug build"
+                .into(),
+        );
     }
-    let linked = runner.run_private(
-        &CmdSpec::new(
-            "ios-app-linked-images",
-            "xcrun",
-            &["otool", "-L", &executable.to_string_lossy()],
-            10,
-        ),
-        &[],
-    );
-    if !linked.clean() {
-        return Err(refused.into());
-    }
+    let mut image = executable
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut links = linked_images(runner, app, &image)?;
     // Xcode's debug executable may delegate to a bundle-local dylib.
-    let debug_name = format!(
-        "{}.debug.dylib",
-        executable.file_name().unwrap().to_string_lossy()
-    );
-    let debug_link = format!("@rpath/{debug_name}");
-    let image = if linked.stdout().lines().skip(1).any(|line| {
-        line.rsplit_once(" (compatibility version ")
-            .is_some_and(|(name, _)| name.trim() == debug_link)
-    }) {
-        app.join(debug_name)
-    } else {
-        executable.to_path_buf()
-    };
-    if !image.is_file() {
-        return Err(refused.into());
+    let debug_image = format!("{image}.debug.dylib");
+    if links_to(&links, &debug_image) {
+        image = debug_image;
+        links.push_str(&linked_images(runner, app, &image)?);
     }
-    let symbols = runner.run_private(
-        &filtered_probe(
+    // Expo SDK 59 links its launcher as a prebuilt framework, so the app's own images hold none of it.
+    if links_to(&links, DEV_LAUNCHER_IMAGE) {
+        image = format!("Frameworks/{DEV_LAUNCHER_IMAGE}");
+        require_linked_file(app, &image)?;
+    }
+    let symbols = read_image(
+        runner,
+        filtered_probe(
             "ios-app-launcher-symbols",
-            "xcrun nm -j -U \"$1\" | grep -F EXDevLauncherController",
-            &image,
+            "xcrun nm -j -U \"$1\" | { grep -F EXDevLauncherController || [ $? -eq 1 ]; }",
+            &app.join(&image),
         ),
-        &[],
-    );
-    if !symbols.clean()
-        || ![
-            "+[EXDevLauncherController initialUrlFromProcessInfo]",
-            "-[EXDevLauncherController start:launchOptions:]",
-            "-[EXDevLauncherController loadApp:withProjectUrl:onSuccess:onError:]",
-        ]
-        .iter()
-        .all(|required| symbols.stdout().lines().any(|line| line == *required))
-    {
-        return Err(refused.into());
+        "nm",
+        &image,
+    )?;
+    if !symbols.stdout().contains("EXDevLauncherController") {
+        return Err(format!(
+            "{image} has no Expo dev launcher code; install expo-dev-client and use a Debug build"
+        ));
     }
-    let strings = runner.run_private(
-        &filtered_probe(
-            "ios-app-launcher-arguments",
-            "xcrun otool -v -s __TEXT __cstring \"$1\" | grep -E '[[:space:]]--initialUrl$'",
-            &image,
-        ),
-        &[],
-    );
-    if !strings.clean()
-        || !strings.stdout().lines().any(|line| {
-            let mut fields = line.split_whitespace();
-            fields
-                .next()
-                .is_some_and(|address| address.bytes().all(|b| b.is_ascii_hexdigit()))
-                && fields.next() == Some("--initialUrl")
-                && fields.next().is_none()
-        })
+    let unsupported = |missing: &str| {
+        format!("the Expo dev launcher in {image} has no {missing}; QaReN does not support this expo-dev-launcher version")
+    };
+    if let Some(missing) = [
+        "+[EXDevLauncherController initialUrlFromProcessInfo]",
+        "-[EXDevLauncherController start:launchOptions:]",
+        "-[EXDevLauncherController loadApp:withProjectUrl:onSuccess:onError:]",
+    ]
+    .iter()
+    .find(|required| !symbols.stdout().lines().any(|line| line == **required))
     {
-        return Err(refused.into());
+        return Err(unsupported(missing));
+    }
+    let strings = read_image(
+        runner,
+        filtered_probe(
+            "ios-app-launcher-arguments",
+            "xcrun otool -v -s __TEXT __cstring \"$1\" | { grep -E '[[:space:]]--initialUrl$' || [ $? -eq 1 ]; }",
+            &app.join(&image),
+        ),
+        "otool",
+        &image,
+    )?;
+    if !strings.stdout().lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields
+            .next()
+            .is_some_and(|address| address.bytes().all(|b| b.is_ascii_hexdigit()))
+            && fields.next() == Some("--initialUrl")
+            && fields.next().is_none()
+    }) {
+        return Err(unsupported("--initialUrl argument"));
+    }
+    if !symbols.clean() || !strings.clean() {
+        return Err(format!("reading {image} printed an error"));
     }
     Ok(())
+}
+
+fn linked_images(runner: &mut dyn Runner, app: &Path, image: &str) -> Result<String, String> {
+    require_linked_file(app, image)?;
+    let path = app.join(image);
+    let links = read_image(
+        runner,
+        CmdSpec::new(
+            "ios-app-linked-images",
+            "xcrun",
+            &["otool", "-L", &path.to_string_lossy()],
+            10,
+        ),
+        "otool",
+        image,
+    )?;
+    if !links.clean() {
+        return Err(format!("xcrun otool failed to read {image}"));
+    }
+    Ok(links.stdout().to_string())
+}
+
+fn links_to(links: &str, image: &str) -> bool {
+    let install_name = format!("@rpath/{image}");
+    links.lines().any(|line| {
+        line.rsplit_once(" (compatibility version ")
+            .is_some_and(|(name, _)| name.trim() == install_name)
+    })
+}
+
+fn require_linked_file(app: &Path, image: &str) -> Result<(), String> {
+    if app.join(image).is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "the app links {image}, but the bundle has no such file"
+    ))
+}
+
+// Success does not mean stderr is empty: nm says "no symbols" there for Expo's Release stub.
+fn read_image(
+    runner: &mut dyn Runner,
+    spec: CmdSpec,
+    tool: &str,
+    image: &str,
+) -> Result<PrivateOutput, String> {
+    let output = runner.run_private(&spec, &[]);
+    if output.timed_out() {
+        return Err(format!("xcrun {tool} timed out reading {image}"));
+    }
+    if output.exit_code() != Some(0) {
+        return Err(format!("xcrun {tool} failed to read {image}"));
+    }
+    Ok(output)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -6604,9 +6604,14 @@ other verdict, such as another signer, no space or a newer version, is about the
 device and keeps the stored APK.
 
 iOS artifact verification requires an Expo Dev Launcher image supporting
-`--initialUrl` and refuses bundles containing `main.jsbundle`. Symbol and string
+`--initialUrl` and refuses bundles containing `main.jsbundle`. QaReN reads the
+launcher from the app's executable or debug dylib, or, when one of them links
+`EXDevLauncher.framework` as Expo SDK 59 builds do, from that framework inside the
+bundle. The framework must hold the launcher's code: the empty one that Expo ships
+for Release builds is refused. Symbol and string
 probes filter output before capture, allowing large debug images without raising
-the 16 MiB capture limit; failed probes or missing required evidence still refuse.
+the 16 MiB capture limit; failed probes or missing required evidence still refuse,
+and `failure.detail` names the file QaReN read and what was missing or failed.
 The verification contract is owned by [`src/adapters/ios.rs`](src/adapters/ios.rs).
 
 Once the run record is saved, `check` and `pr` attempt ownership-gated resource
