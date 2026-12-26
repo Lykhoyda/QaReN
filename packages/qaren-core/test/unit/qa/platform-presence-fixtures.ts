@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 export function nativeCapture() {
   const presenceCapture = {
     version: 2,
@@ -114,6 +116,19 @@ export function twoWindowOptInCapture() {
     snapshotVerdict: { ...base.snapshotVerdict, nodeCount: nodes.length },
   };
 }
+
+export interface PromptReply {
+  nodes: { type: string; label: string; identifier: string; packageName: string }[];
+}
+
+// The Android runner's own reply for the Test App's notification permission prompt.
+export const permissionPromptReply = (): PromptReply =>
+  JSON.parse(
+    readFileSync(
+      new URL('../../fixtures/android-permission-prompt/android-15.json', import.meta.url),
+      'utf8',
+    ),
+  );
 
 export function attested<T>(nodes: T[]) {
   return {
