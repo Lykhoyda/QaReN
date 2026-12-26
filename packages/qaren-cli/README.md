@@ -3314,10 +3314,14 @@ refuses before dispatch with `SCROLL_CONTAINER_UNREACHABLE`, cause
 suggesting a scroll-until target or removing the step. A cover that stays
 unproven, including when that capture is incomplete, never refuses on that
 cover's account: the drag uses the container's clip with proven touch-taking
-covers excluded, and the result decides the step. A complete presence capture
+covers excluded, and the result decides the step. Without a complete presence
+capture QaReN reads the screen once more and scrolls on that read, with no
+further presence capture for that attempt. A capture refused as
+`NATIVE_SNAPSHOT_INCOMPLETE` leaves the later screenshots and the video
+[withheld](#why-were-my-screenshots-withheld). A complete presence capture
 replaces the pre-scroll observation and recalculates the band, even if a cover
-stays unproven; a system dialog in that capture blocks dispatch. A side rail that
-leaves the centre clear still permits a drag.
+stays unproven. A system dialog in the read the drag would use blocks dispatch.
+A side rail that leaves the centre clear still permits a drag.
 Incomplete native captures, a missing application/window frame, no captured
 container, or an empty container frame keep the viewport gesture with
 `scrollBand.status: "no-geometry"`; a band too small for the handler's actual
@@ -5394,7 +5398,8 @@ starting line. `videoPublication` retains the strict verdict;
 `nonStrictPublication` supplies the separate non-strict verdict. A walk refused
 after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
-If a Wait or a [drawn-text confirming read](#drawn-text-on-ios) absorbs an incomplete
+If a Wait, a [drawn-text confirming read](#drawn-text-on-ios) or the one presence
+capture that decides whether to scroll absorbs an incomplete
 native read, or a confirming read cannot tell whether a private input is on screen,
 or the reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence)
 fails for any reason, subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
@@ -5502,8 +5507,10 @@ The privacy boundary is unchanged: an incomplete native snapshot is never walked
 or masked. A Wait re-reads on its normal poll cadence within its existing deadline;
 if a complete read recovers but the quoted target stays absent, the Wait retains
 `TARGET_NOT_FOUND` with the observed screen, even if a later recovery capture is
-incomplete. Other steps refuse incomplete native evidence after any eligible capture
-retries described below. React-side incomplete capture
+incomplete. The one presence capture before a scroll is optional: when it is
+incomplete, the step decides on a complete ordinary read. Other steps refuse
+incomplete native evidence after any eligible capture retries described below.
+React-side incomplete capture
 and generic private-capture failures retain `PRIVATE_INPUT_CAPTURE_UNKNOWN`.
 
 A required private capture re-reads a canonical empty snapshot (`nodes=[]`,
