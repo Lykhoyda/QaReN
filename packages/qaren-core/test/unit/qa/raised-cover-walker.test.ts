@@ -58,6 +58,14 @@ async function run(
     },
     everyView: async () => assert.fail('a Tap or a Fill reads the screen itself'),
   };
+  // As the Fill handler does when its tap is withheld: it looks at the value and sends nothing.
+  const fill = deps.fill;
+  deps.fill = async (...args) => {
+    const withheld = args[6]?.withheldTap;
+    return withheld
+      ? { ok: false, proven: false, mutation: 'none', error: `FOCUS_TARGET_OCCLUDED: ${withheld}` }
+      : fill(...args);
+  };
   deps.typeFocused = async () => {
     actions.push('type');
     return { ok: true, proven: true };
@@ -123,6 +131,15 @@ test('a Fill sends no tap and types nothing while a raised view covers the middl
   assert.deepEqual(actions, []);
   assert.equal(outcome, 'fail');
   assert.match(reason, /; covered by other at 82,157,240,40$/);
+});
+
+// The bug: a covered field that held the text already was scrolled or refused, although such a Fill touches nothing.
+test('a Fill passes without a scroll under a raised view when its field holds the text already', async () => {
+  const { outcome, reason, actions } = await run(FILL, await bannerReads(overField), () => ({
+    fill: async () => ({ ok: true, proven: true, method: 'already-set', mutation: 'none' }),
+  }));
+  assert.equal(outcome, 'pass', reason);
+  assert.deepEqual(actions, []);
 });
 
 // A recorded card whose words are hidden from accessibility and whose button has a testID, under a raised banner.

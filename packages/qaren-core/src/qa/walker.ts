@@ -569,7 +569,8 @@ export interface WalkerDeps {
     privateValue?: boolean,
     onPrivateInput?: () => void,
     alwaysRetype?: boolean,
-    options?: { requireLiveHit?: true; placeholder?: string },
+    // withheldTap: why no tap may be sent; only a field that holds the text already passes then.
+    options?: { requireLiveHit?: true; placeholder?: string; withheldTap?: string },
   ): Promise<ActResult>;
   // iOS only: type, proven only by a matching React read-back; testID identifies the pre-dispatch focus veto.
   typeFocused?(
@@ -721,6 +722,8 @@ const FILL_LADDER_BUDGET_MS = 120_000;
 const ITEM_DEADLINE_EXCEEDED = 'VISIBILITY_UNSURE: ITEM_DEADLINE_EXCEEDED';
 // About ten times the 85 to 97 ms the read took on the Test App.
 const COVER_LAYOUT_MS = 1_000;
+const UNDER_RAISED =
+  'a raised view lies over the middle of the target and takes its touch, so nothing was sent';
 // The answer to a tap that a raised view would take in place of its target: the runner cannot refuse it, since iOS calls
 // the target hittable while any part of it shows.
 const RAISED_OVER: ActResult = {
@@ -728,8 +731,7 @@ const RAISED_OVER: ActResult = {
   proven: false,
   executed: false,
   mutation: 'none',
-  error:
-    'FOCUS_TARGET_OCCLUDED: a raised view lies over the middle of the target and takes its touch, so nothing was sent',
+  error: `FOCUS_TARGET_OCCLUDED: ${UNDER_RAISED}`,
 };
 const APP_ALERT_SEEN = 'a native alert from the app is in front';
 const APP_ALERT_NEXT =
@@ -771,12 +773,17 @@ const inferredOverlay = (facts: Readonly<CentreCoverageDiagnostic> | null) =>
 const insideKeyboard = (facts: Readonly<CentreCoverageDiagnostic> | null) =>
   facts?.branch === 'keyboard';
 
-// Strict focus and an unnamed input's placeholder identity travel together; nothing when neither applies.
-const fillOptions = (strict: boolean, placeholder: string | undefined) =>
-  strict || placeholder
+// Strict focus, an unnamed input's placeholder identity and a withheld tap travel together; nothing when none applies.
+const fillOptions = (
+  strict: boolean,
+  placeholder: string | undefined,
+  withheldTap: string | undefined,
+) =>
+  strict || placeholder || withheldTap
     ? {
         ...(strict ? { requireLiveHit: true as const } : {}),
         ...(placeholder ? { placeholder } : {}),
+        ...(withheldTap ? { withheldTap } : {}),
       }
     : undefined;
 
@@ -9283,7 +9290,9 @@ async function walkBlockScoped(
                 );
                 break;
               }
-              const send: typeof mutate = over ? async () => RAISED_OVER : mutate;
+              // A field may hold the text already, which needs no tap: its Fill looks, and refuses otherwise.
+              const looksFirst = item.kind === 'fill' && element && isNativeInput(element);
+              const send: typeof mutate = over && !looksFirst ? async () => RAISED_OVER : mutate;
               act = await send(
                 item,
                 before,
@@ -9339,6 +9348,7 @@ async function walkBlockScoped(
                           element && !element.testID && !element.label
                             ? element.placeholder
                             : undefined,
+                          over && UNDER_RAISED,
                         ),
                       )
                     : item.kind === 'scroll'

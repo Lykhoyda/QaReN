@@ -277,6 +277,26 @@ test('an unstable exact pre-read keeps typing', async () => {
   assert.equal(fills(result.calls).length, 1);
 });
 
+// The bug: on iOS a field under a raised view was refused although it held the text and needed no tap. A Fill that has to
+// type there must still send nothing, since its tap would land on that view.
+test('a Fill whose tap is withheld skips an equal value and otherwise refuses before the runner types', async () => {
+  const withheldTap = 'a raised view takes its touch';
+  const equal = await run({ args: { withheldTap } });
+  skipped(equal.env);
+  assert.equal(fills(equal.calls).length, 0);
+  for (const options of [
+    { verdict: 'mismatch', args: { withheldTap } },
+    { args: { withheldTap, alwaysRetype: true } },
+    { secure: true, args: { withheldTap } },
+  ]) {
+    const { env, calls } = await run(options);
+    assert.equal(env.code, 'FOCUS_TARGET_OCCLUDED');
+    assert.equal(env.error, withheldTap);
+    assert.equal(env.meta.mutation, 'none');
+    assert.equal(fills(calls).length, 0);
+  }
+});
+
 for (const options of [
   { args: { alwaysRetype: true } },
   { secure: true },

@@ -3614,12 +3614,14 @@ of its own, or of a plain view that holds it, [draws it over the
 target](#react-native-drawing-order), its `pointerEvents` take touches, no parent cuts it
 off there and iOS lists it. QaReN then sends nothing and goes on as after the runner's own
 `FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
-the cover. A field reached through the button around it gets no scroll. An ordinary reading
-leaves out a view that has neither a testID nor words, so for one of those QaReN reads every
-view (about half a second): once before each tap, once more after a scroll, and once more
-before it refuses without a scroll. A target that moves by itself gets no further reading. A
-view that only repeats the target's own press, such as a label floating inside a field's
-button, is no cover.
+the cover. A field reached through the button around it gets no scroll. A covered field that
+holds the text already passes under the [already-set rules](#fill-ladder), because it needs no
+tap. One that only has the focus is refused, because the runner taps its right end before it
+types. An ordinary reading leaves out a view that has neither a testID nor words, so for one
+of those QaReN reads every view (about half a second): once before each tap, once more after
+a scroll, and once more before it refuses without a scroll. A target that moves by itself
+gets no further reading. A view that only repeats the target's own press, such as a label
+floating inside a field's button, is no cover.
 
 These still get the tap: a cover that no `zIndex` raises, one that is hidden from
 accessibility, an SVG or a navigator's own view that is itself the raised one, and every

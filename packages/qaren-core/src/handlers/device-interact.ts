@@ -1139,6 +1139,8 @@ export interface FillArgs {
   /** Explicit native testID; it must equal the exact bound input's current identifier. */
   testID?: string;
   placeholderIdentity?: string;
+  /** Why no tap may go to the field: a field that holds the text already passes, any other is refused with this. */
+  withheldTap?: string;
   /** Type into the field that already has keyboard focus instead of binding an input. */
   focused?: boolean;
   /** With focused: refuse before typing when the React read of the intended input reports it unfocused. */
@@ -1585,6 +1587,9 @@ async function exactFill(
       return alreadySetFillResult(args, args.privateValue ? 'react-tree' : 'native');
     }
   }
+  // The iOS runner taps a field that has the focus too, at its right end, before it types.
+  if (args.withheldTap !== undefined)
+    return fillFailure('FOCUS_TARGET_OCCLUDED', args.withheldTap, { mutation: 'none', pathsTried });
   const focusCenter = isRefMapFresh() ? refCenter(binding.focusRef) : null;
   const exactTarget = {
     inputRef: binding.inputRef,
