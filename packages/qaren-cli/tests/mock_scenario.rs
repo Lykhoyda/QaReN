@@ -18,9 +18,11 @@ const SECRET: &str = "pw-synthetic-7741";
 const PROTOCOL: &str = "MOCK_PROTOCOL_UNAVAILABLE";
 const CONFLICT: &str = "MOCK_REQUEST_FAULT_CONFLICT";
 const UNSUPPORTED: &str = "MOCK_SCENARIO_UNSUPPORTED";
-// Where a check with nothing to refuse ends here, once it has asked the stand-in tools for a device.
-const IOS_LANE: &str = "DEVICE_UNAVAILABLE";
+const ANDROID: [&str; 2] = ["--platform", "android"];
+// Where a check with nothing to refuse ends: once it asks the stand-in tools for a device or, for iOS off a Mac, before.
 const ANDROID_LANE: &str = "PREREQ_MISSING";
+#[rustfmt::skip]
+const IOS_LANE: [&str; 2] = if cfg!(target_os = "macos") { ["DEVICE_UNAVAILABLE", "boot the simulator"] } else { ["PLATFORM_UNSUPPORTED", "run iOS checks on a Mac"] };
 
 const LITERAL: &str = r#"Tap "Save""#;
 const DOUBLE: &str = r#"Double tap "Save""#;
@@ -147,7 +149,7 @@ fn ended(dir: &Path, args: &[&str], code: &str, case: &str) -> Value {
     let receipt: Value = serde_json::from_str(&stdout).expect(&stderr);
     let case = format!("{args:?} {case}: {}", receipt["failure"]);
     assert_eq!(receipt["failure"]["code"], code, "{case}");
-    let lane = [IOS_LANE, ANDROID_LANE].contains(&code);
+    let lane = ["DEVICE_UNAVAILABLE", ANDROID_LANE].contains(&code);
     assert_eq!(dir.join("asked").exists(), lane, "{case}");
     assert_eq!(exit == Some(4), code != ANDROID_LANE, "{case}");
     assert_marked(&receipt, &stderr);
@@ -191,10 +193,9 @@ fn a_malformed_mock_request_is_a_usage_error_that_repeats_nothing() {
 
 #[test]
 fn a_mocked_check_the_app_could_not_honor_asks_for_no_device() {
-    const ANDROID: [&str; 2] = ["--platform", "android"];
     #[rustfmt::skip]
     let cases: [(&[&str], &str, &str); 8] = [
-        (&[], LITERAL, IOS_LANE),
+        (&[], LITERAL, IOS_LANE[0]),
         (&ANDROID, LITERAL, ANDROID_LANE),
         (&[], PHRASE, "JEV_UNREACHABLE"),
         (&ANDROID, PHRASE, "JEV_UNREACHABLE"),
@@ -214,7 +215,7 @@ fn a_mocked_check_the_app_could_not_honor_asks_for_no_device() {
             "CORE_REFUSED",
             "Double tap runs on iOS only",
         ),
-        ("ios", DOUBLE, IOS_LANE, "boot the simulator"),
+        ("ios", DOUBLE, IOS_LANE[0], IOS_LANE[1]),
         ("ios", "Hide the keyboard", "CORE_REFUSED", "Android only"),
     ];
     common::each(&gestures, |(platform, step, code, next)| {
@@ -259,18 +260,18 @@ fn a_preflight_reply_counts_only_when_the_core_could_have_sent_it() {
     let sound = [
         (PHRASE, "counted(busy, busy, { ...busy, status: 401 });", "JEV_UNREACHABLE", "asked 3 for 21 in 12: preflight preflight preflight", "set a valid TYPESAFE_API_KEY"),
         (LOOSE, "counted(ready, unread, unread);", "JEV_UNREACHABLE", "asked 3 for 21 in 12: preflight verb_6 verb_6", "set a valid TYPESAFE_API_KEY"),
-        (LOOSE, "judged(ready, parsed);", IOS_LANE, "asked 2 for 14 in 12: preflight verb_6", "boot the simulator"),
+        (LOOSE, "judged(ready, parsed);", ANDROID_LANE, "asked 2 for 14 in 12: preflight verb_6", "check the platform-tools under ANDROID_HOME"),
         (LITERAL, "misread();", "PLAN_UNPARSEABLE", "", "use an HTTP error status from 400 to 599"),
         (LITERAL, MISTIMED, "PLAN_UNPARSEABLE", "", "end a Fail line with after 10 seconds to hold the request before it fails"),
         (LITERAL, "misread('Fail the next request to \"/x\" with status 500 after 61 seconds');", "PLAN_UNPARSEABLE", "", "use a delay from 1 ms to 60 seconds"),
         // Text the app or the plan really holds, though it is what an unreadable byte turns into.
-        (UNREADABLE, "", IOS_LANE, "", "boot the simulator"),
+        (UNREADABLE, "", ANDROID_LANE, "", "check the platform-tools under ANDROID_HOME"),
         // The largest token count the core can send exactly, and the one null it may write out.
         (PHRASE, "counted({ ...busy, inputTokens: 2 ** 53 - 8 }, busy); v.jev.inputTokens = 2 ** 53 - 1;", "JEV_UNREACHABLE", "asked 2 for 9007199254740991 in 12: preflight preflight", "set a valid TYPESAFE_API_KEY"),
         (PHRASE, "counted({ ...busy, inputTokens: null, diagnostic: null }); v.jev.inputTokens = 0;", "JEV_UNREACHABLE", "asked 1 for 0 in 12: preflight", "set a valid TYPESAFE_API_KEY"),
     ];
     common::each(&sound, |(step, edit, code, asked, next)| {
-        let receipt = ended(&app(step, PLAN, edit), &[], code, edit);
+        let receipt = ended(&app(step, PLAN, edit), &ANDROID, code, edit);
         let told = common::asked(&receipt["preflight_jev"]);
         assert_eq!(told.unwrap_or_default(), *asked, "{edit}");
         let advice = receipt["failure"]["next_action"].as_str().unwrap();
