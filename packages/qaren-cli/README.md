@@ -10928,6 +10928,8 @@ What stays unprotected:
 - Recordings and pictures in the run folder on your computer: the list stops publishing,
   not recording.
 - The config file, the plan file and the app's own logs.
+- The name of a [mock scenario](#launch-in-a-named-mock-scenario): a listed text used as that
+  name shows in receipts and reports, and is passed to the app at launch.
 
 What the list costs:
 

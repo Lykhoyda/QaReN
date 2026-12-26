@@ -84,6 +84,11 @@ fn in_scope(video: Option<&str>, platform: Platform, plan: &str, walk: &Walk) ->
         let config = std::fs::read_to_string(&req.config_path).unwrap();
         std::fs::write(&req.config_path, format!("{config}video: {video}\n")).unwrap();
     }
+    if let Some(listed) = script["listed"].as_str() {
+        let config = std::fs::read_to_string(&req.config_path).unwrap();
+        let list = format!("privateOnScreen:\n  texts: [{listed}]\n");
+        std::fs::write(&req.config_path, config + &list).unwrap();
+    }
     if let Some(login) = script["login"].as_str() {
         std::fs::write(app.join(".qaren/actions/login.yaml"), login).unwrap();
         let config = std::fs::read_to_string(&req.config_path).unwrap();
@@ -1798,6 +1803,56 @@ fn a_named_scenario_is_launched_at_most_once() {
             "Restore access to the operating system random source, then start a new check."
         );
     });
+}
+
+// Source: AI-799. A project's private list works in a mocked strict run as in any other: a listed text that
+// was on screen keeps the clip back, only a whole account of the list clears it, and no file of the run
+// holds the text.
+#[test]
+fn a_mocked_strict_run_keeps_the_clip_back_for_a_listed_text() {
+    let shown = |listed: &str, change: Value| {
+        json!({ "video": "strict", "listed": listed, "change": change,
+            "screens": [{ "home": "Home" }, { "open": "Open", "greeting": "Welcome, Robin" }] })
+    };
+    let robin = || shown("Robin", Value::Null);
+    let seen = json!({ "texts": 1, "seen": { "source": "listed-text", "line": 1 } });
+    let held = json!({ "line": 1, "reason": "listed-private", "source": "listed-text" });
+    let uncounted = json!({ "type": "result", "set": { "listed": null } });
+    const PASSED: &str = "pass, confirmed, plan 1 pass, plan 2 pass";
+    const LOST: &str = "refused, MOCK_SCENARIO_LOST, lost, line 2, plan 1 pass, plan 2 fail";
+    const FAILED: &str = "fail, PLAN_STEP_FAILED, confirmed, line 2, plan 1 pass, plan 2 fail";
+    const MISSING: &str = "1. Tap \"Home\"\n2. Tap \"Missing\"";
+    use Platform::{Android, Ios};
+    #[rustfmt::skip]
+    let cases = [
+        (Ios, BOTH, robin(), PASSED, "withheld-privacy", &seen, &held),
+        (Android, BOTH, robin(), PASSED, "withheld-privacy", &seen, &held),
+        // The screen's labels are part of this failure's text.
+        (Ios, MISSING, robin(), FAILED, "withheld-privacy", &seen, &held),
+        // A lost scenario keeps what the walk saw before it.
+        (Ios, BOTH, shown("Robin", changed("read", 3, "reloaded")), LOST, "withheld-privacy", &seen, &held),
+        // A walk cut short by an unexpected error says nothing of its reads, so its clip has no verdict to clear it.
+        (Ios, BOTH, shown("Robin", changed("read", 3, "thrown")), "fail, PLAN_STEP_FAILED, confirmed, line 2, plan 1 pass", "none",
+            &Value::Null, &Value::Null),
+        (Ios, BOTH, shown("Sparrow", Value::Null), PASSED, "eligible", &json!({ "texts": 1 }), &Value::Null),
+        // A core that does not say it applied the list proves nothing about the clip.
+        (Ios, BOTH, forged(shown("Sparrow", Value::Null), uncounted), PASSED, "unknown", &Value::Null, &Value::Null),
+    ];
+    common::each(
+        &cases,
+        |(platform, plan, script, ended, publication, listed, cause)| {
+            let run = mocked(*platform, plan, &Walk::Played(script.clone()));
+            let case = format!("{platform:?} {plan:?} {script}: {}", run.receipt["failure"]);
+            assert_eq!(run.ended(), *ended, "{case}");
+            let told = run.ledger["videoPublication"].as_str();
+            assert_eq!(told.unwrap_or("none"), *publication, "{case}");
+            assert_eq!(run.ledger["listed"], **listed, "{case}");
+            assert_eq!(run.ledger["mediaWithheld"]["video"], **cause, "{case}");
+            if script["listed"] == "Robin" {
+                assert_eq!(run.surfaces("Robin"), "", "{case}");
+            }
+        },
+    );
 }
 
 // Every way a mocked run ends, for each kind of input, under one video setting: what it leaves behind is

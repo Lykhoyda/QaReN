@@ -6319,7 +6319,13 @@ fn input_inventory(
     bytes.push(b'\n');
     let output = runner.run_private(&core::private_preflight_spec(node, runtime), &bytes);
     if mock.is_some() {
-        return preflight::inventory(&output, plan, plan_file, config.login_block.as_deref());
+        return preflight::inventory(
+            &output,
+            plan,
+            plan_file,
+            config.login_block.as_deref(),
+            listed,
+        );
     }
     if output.timed_out() || output.stdout().len() > PRIVATE_REPLY_MAX {
         return Err(input_refused());

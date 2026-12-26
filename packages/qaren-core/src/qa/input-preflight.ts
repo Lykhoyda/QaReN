@@ -176,7 +176,16 @@ export async function parseInputPreflight(value: unknown, judge: Judge): Promise
 }
 
 const MOCK_REQUEST_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'input-inventory': ['v', 'phase', 'plan', 'platform', 'appId', 'login', 'mockScenario'],
+  'input-inventory': [
+    'v',
+    'phase',
+    'plan',
+    'platform',
+    'appId',
+    'login',
+    'privateOnScreen',
+    'mockScenario',
+  ],
   'plan-preflight': [
     'v',
     'phase',
@@ -186,6 +195,7 @@ const MOCK_REQUEST_KEYS: Readonly<Record<string, readonly string[]>> = {
     'inputProtocol',
     'inputs',
     'loginSnapshot',
+    'privateOnScreen',
     'mockScenario',
   ],
 };

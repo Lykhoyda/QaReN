@@ -27,7 +27,7 @@ const ENDED: [&str; 11] = [
 const WALKED: [&str; 32] = [
     "verdict", "code", "message", "lease", "videoPublication", "jev", "attachRestart", "playProtect",
     "pressEvidence", "refusedPlanLine", "refusedLineSent", "videoPolicy", "nonStrictPublication",
-    "strictInputs", "privateHistory", "mediaWithheld", "admittedAtMs", "publishFromMs",
+    "strictInputs", "privateHistory", "mediaWithheld", "listed", "admittedAtMs", "publishFromMs",
     "publicationInterrupted", "continuityEvents", "continuityEventsDropped", "path", "blocks",
     "steps", "llmTurns", "escapes", "recoveries", "declinedOptIns", "speed", "drawnText", "failure",
     "paceMs",
