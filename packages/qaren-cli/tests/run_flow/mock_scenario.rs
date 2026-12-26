@@ -883,6 +883,24 @@ fn a_step_ends_the_run_by_what_it_really_did() {
 
     // The model is asked nothing more once the app shows a password this run did not type.
     let filled = json!({ "type": "SecureTextField", "label": "Password", "value": "••••" });
+    // Source: a Tap in words ends refused, as the README says, when a field's press capability is unknown, and a
+    // password this run did not type is the reason named first.
+    for platform in [Ios, Android] {
+        ends(
+            platform,
+            "1. Tap the save button",
+            shows(json!([{ "email": email, "save": "Save" }])),
+            "refused, CORE_REFUSED, SCREEN_EVIDENCE_INCOMPLETE, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
+            "resolve the refusal, then re-run",
+        );
+        ends(
+            platform,
+            "1. Tap the save button",
+            shows(json!([{ "password": filled, "save": "Save" }])),
+            "refused, CORE_REFUSED, JEV_WITHHELD, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
+            "resolve the refusal, then re-run",
+        );
+    }
     ends(
         Ios,
         "✓ the saved item is shown",

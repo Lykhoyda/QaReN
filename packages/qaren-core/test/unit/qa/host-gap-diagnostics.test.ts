@@ -620,7 +620,7 @@ test('a refused phrase step names its blocking association stage, including the 
   w.deps.diagnostic = (event) => events.push(event);
   const result = await runPlan(plan, w.deps);
   assert.deepEqual(result, baseline);
-  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.verdict, 'REFUSED');
   assert.deepEqual(w.actions, []);
   const refused = events.filter(
     (event) => event.stage === 'decision' && event.code === 'SCREEN_EVIDENCE_INCOMPLETE',

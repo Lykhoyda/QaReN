@@ -207,6 +207,37 @@ test('after a password only the app filled, no later screen reaches the judgment
   }
 });
 
+// Source: a Tap written in words ends refused, as the CLI README says, when a field's press capability is unknown, and a
+// password only the app filled is the reason named first.
+test('a Tap in words beside a password field refuses, and names a filled one first', async () => {
+  for (const { name, platform, login } of [
+    { name: 'iOS', platform: 'ios' as const, login: iosLogin },
+    {
+      name: 'Android',
+      platform: 'android' as const,
+      login: async (count: number) => androidLogin(count),
+    },
+  ])
+    for (const [count, code, reason] of [
+      [PASSWORD.length, 'JEV_WITHHELD', /a secure field held a value this run did not type/u],
+      [
+        0,
+        'SCREEN_EVIDENCE_INCOMPLETE',
+        /^an observation has unknown press capability \(@?e1, input.*\); write the Tap with the control's label or testID in quotes/u,
+      ],
+    ] as const) {
+      const f = signIn({ login: await login(count), account: await iosAccount(), platform });
+      const result = await runPlan(parsePlan('1. Tap the continue button').blocks!, f.deps);
+      const where = `${name}, ${count} bullets: ${result.failure?.seen}`;
+      assert.equal(result.verdict, 'REFUSED', where);
+      assert.equal(result.code, code, where);
+      assert.match(result.message ?? '', reason, where);
+      assert.equal(result.refusedPlanLine, 1, where);
+      assert.equal(result.refusedLineSent, undefined, 'nothing was tapped');
+      assert.deepEqual(f.bodies, [], where);
+    }
+});
+
 test('media stays withheld when a sign-in before the plan opens the published window', async () => {
   const privacy = new ObservedPrivacy();
   privacy.observe(await iosLogin(PASSWORD.length));
