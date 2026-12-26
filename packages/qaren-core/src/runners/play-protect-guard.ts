@@ -2,6 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { execFile, isAbort, sleep, throwIfCancelled } from '../domain/cancellation.js';
 import { failureText, runnerInstallBlock } from '../domain/android-runner-build.js';
+import { mockWorldLost } from '../domain/mock-world.js';
+import { QaDispatchError } from '../domain/qa-dispatch.js';
 import {
   clearPlayProtectWindowsForTest,
   DECLINE_LABELS,
@@ -224,6 +226,7 @@ export class PlayProtectGuard {
     const at = labelCentre(label);
     // Built before anything is sent: a bad label is a fault, never a press that might have happened.
     const command = pressCommand(token, label);
+    if (mockWorldLost()) throw new QaDispatchError('MOCK_SCENARIO_LOST');
     reservePlayProtectPress(window);
     const out = await this.adb(['shell', command], 15_000, signal).catch((error: unknown) => {
       this.record(token, 'unresolved', true, 'press_refused');

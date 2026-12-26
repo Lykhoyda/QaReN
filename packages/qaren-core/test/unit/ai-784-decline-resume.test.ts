@@ -12,6 +12,7 @@ import {
   getPluginVersion,
 } from '../../dist/runners/protocol.js';
 import * as transport from '../../dist/runners/transport-recovery.js';
+import { inMock, mockWorld } from './qa/judgment-fixtures.ts';
 
 // Red-first: the module is absent on the base.
 const operations: Record<string, any> =
@@ -644,7 +645,7 @@ test('S7: a renewed send cannot be followed by more input, a stale runner gets n
   );
 });
 
-async function openWith(recovery: Record<string, unknown>) {
+async function openWith(recovery: Record<string, unknown>, attachOnly = false) {
   const { createDeviceSnapshotHandler } = await import('../../dist/handlers/device-session.js');
   const { clearActiveSession } = await import('../../dist/agent-device-wrapper.js');
   const { okResult } = await import('../../dist/utils.js');
@@ -662,12 +663,13 @@ async function openWith(recovery: Record<string, unknown>) {
         _serial: string,
         _app: string,
         _budget: number,
-        launch: () => Promise<void>,
+        launch: (() => Promise<void>) | undefined,
       ) => {
-        calls.push('recover');
-        if (recovery.launched === true) await launch();
+        calls.push(launch ? 'recover' : 'recover without a launch');
+        if (recovery.launched === true) await launch!();
         return recovery;
       },
+      isAppRunning: async () => true,
       launchAndroidApp: async () => void calls.push('launch'),
       probeAndroidUi: async () => okResult({ nodes: [] }),
       reapAndroidRunner: async () => void calls.push('reap'),
@@ -677,7 +679,7 @@ async function openWith(recovery: Record<string, unknown>) {
       appId,
       deviceId,
       platform: 'android',
-      attachOnly: false,
+      attachOnly,
       openDeadline: performance.now() + 30_000,
     });
     return { result: JSON.parse(result.content[0].text), calls, lines: lines.join('') };
@@ -711,7 +713,13 @@ test('O2: a held opening launches nothing and carries its fixed hold to the refu
   assert.match(held.lines, /play-protect-recovery scope=open cut=admission result=held\n/);
 });
 
-async function admitOpen(focuses: string[], home: string, budgetMs = 4_000, replies = ['closed']) {
+async function admitOpen(
+  focuses: string[],
+  home: string,
+  budgetMs = 4_000,
+  replies = ['closed'],
+  mayLaunch = true,
+) {
   const { admitAndroidOpen, HOME_COMMAND } = await import('../../dist/qa/android-front.js');
   const launches: number[] = [];
   let reads = 0;
@@ -719,7 +727,7 @@ async function admitOpen(focuses: string[], home: string, budgetMs = 4_000, repl
     `open-${focuses.join('|').length}-${home.length}-${budgetMs}`,
     appId,
     budgetMs,
-    async () => void launches.push(reads),
+    mayLaunch ? async () => void launches.push(reads) : undefined,
     {
       shell: async (_serial: string, command: string) =>
         command === HOME_COMMAND ? home : focuses[Math.min(reads++, focuses.length - 1)],
@@ -757,4 +765,44 @@ test('O3: a decline that leaves the exact home activity gets one launch at that 
   ]);
   assert.deepEqual(notClosed.result, { kind: 'held', reason: 'not-closed' });
   assert.equal(notClosed.launches.length, 0);
+});
+
+test("O4: a named mock walk's open answers the prompt but never launches the app, which would drop its scenario", async () => {
+  const open = await inMock(() => openWith({ kind: 'not-applicable' }, true));
+  assert.deepEqual(open.calls, ['runner', 'recover without a launch']);
+  assert.match(open.lines, /qaren-core: launch=skipped\n/);
+  const home = await admitOpen(
+    [promptFocus('f1'), launcherFocus, launcherFocus],
+    'priority=0\ncom.example.launcher/.Home',
+    4_000,
+    ['closed'],
+    false,
+  );
+  assert.deepEqual(home, { result: { kind: 'held', reason: 'app-not-restored' }, launches: [] });
+});
+
+test('R4: a mock app gone by the time the runner answers gets no decline, and none is reported as sent', async () => {
+  const { recoverAndroidFront } = await import('../../dist/qa/android-front.js');
+  const world = mockWorld();
+  let posts = 0;
+  const answer = (url: string) => {
+    if (!url.endsWith('/health')) posts++;
+    world.alive = false;
+    return Response.json(endpoint());
+  };
+  const recovery = () =>
+    recoverAndroidFront(
+      deviceId,
+      appId,
+      { marker: false, stale: false, budgetMs: 4_000, cut: () => 'restartable' },
+      {
+        shell: async () => promptFocus('f01'),
+        process: async () => true,
+        log: () => undefined,
+        decline: () => decline(answer),
+      },
+    );
+  await assert.rejects(inMock(recovery, world), { code: 'MOCK_SCENARIO_LOST' });
+  assert.equal(posts, 0);
+  assert.equal(prompt.summarizePlayProtect(deviceId).pressed, 0);
 });

@@ -103,6 +103,8 @@ export interface AdmissionSteps {
   timing?(event: TimingEvent): void;
   // Value-free facts at each retry decision and when admission ends without a proof.
   observe?(decision: AdmissionDecision, facts: AdmissionRefusalFacts): void;
+  // Mock runs keep relaunch error text closed so launch argv and nonces never leak.
+  mockScenario?: boolean;
 }
 
 type Proven = Extract<ProveOutcome, { ok: true }>;
@@ -1119,7 +1121,9 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
         relaunchError instanceof AppEndedError
       )
         throw relaunchError;
-      relaunchFailure = describeError(relaunchError).message;
+      relaunchFailure = steps.mockScenario
+        ? 'the mock dev-client relaunch failed'
+        : describeError(relaunchError).message;
       throw error;
     }
     lastCompleted = 'relaunch';
@@ -1433,7 +1437,9 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
                   relaunchError instanceof AppEndedError
                 )
                   throw relaunchError;
-                relaunchFailure = describeError(relaunchError).message;
+                relaunchFailure = steps.mockScenario
+                  ? 'the mock dev-client relaunch failed'
+                  : describeError(relaunchError).message;
                 throw error;
               }
             } else {

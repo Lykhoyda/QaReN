@@ -179,6 +179,7 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
     };
     let artifact = CachedArtifact {
@@ -223,6 +224,7 @@ impl Fixture {
             build_limit: None,
             host_wait_ms: 0,
             continuation: None,
+            mock_launch: None,
         }
     }
 

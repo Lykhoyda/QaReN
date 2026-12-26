@@ -1,3 +1,4 @@
+import { isMockWalk } from '../domain/mock-world.js';
 import { currentInputs, InputPrivacyRefusal } from './inputs.js';
 import type { ToolResult } from '../utils.js';
 
@@ -69,6 +70,7 @@ export function fillEvidence(
 
 const UNEXPECTED_ERROR_WITHHELD =
   "[error text withheld: this run does not keep text from the app's screen]";
+const MOCK_ERROR_WITHHELD = '[error text withheld: it may quote data the mocked app does not show]';
 const CONTINUED_UNEXPECTED_ERROR_WITHHELD =
   '[error text withheld: the check this run continues saw private text]';
 
@@ -77,11 +79,14 @@ export function describeError(error: unknown): { code: string; message: string }
   const described = describeRawError(error);
   const inputs = currentInputs();
   // Nobody wrote this sentence for a person to read: an exception may quote whatever it was handling.
-  if (inputs?.withholdsScreenText && described.code === 'UNEXPECTED_ERROR')
-    described.message =
-      inputs.screenTextWithheldFor === 'continued-private'
-        ? CONTINUED_UNEXPECTED_ERROR_WITHHELD
-        : UNEXPECTED_ERROR_WITHHELD;
+  if (described.code === 'UNEXPECTED_ERROR') {
+    if (inputs?.withholdsScreenText)
+      described.message =
+        inputs.screenTextWithheldFor === 'continued-private'
+          ? CONTINUED_UNEXPECTED_ERROR_WITHHELD
+          : UNEXPECTED_ERROR_WITHHELD;
+    else if (isMockWalk()) described.message = MOCK_ERROR_WITHHELD;
+  }
   if (inputs?.hasStrictInputs)
     return { code: described.code, message: '[private output withheld]' };
   return inputs?.hasInputs

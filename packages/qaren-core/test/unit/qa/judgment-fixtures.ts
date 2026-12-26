@@ -10,6 +10,27 @@ import type {
 import type { Element, Screen } from '../../../dist/qa/screen.js';
 import type { ActResult, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { LedgerRow } from '../../../dist/qa/ledger.js';
+import { withMockWorld } from '../../../dist/domain/mock-world.js';
+
+// The app a named mock walk confirmed, as a test changes it under code that sends or starts a runner.
+export function mockWorld() {
+  const identity = {};
+  const world = {
+    starts: 0,
+    alive: true,
+    readable: true,
+    live: () => world.alive,
+    async prove(): Promise<object> {
+      if (!world.alive) throw new Error('mock app lost');
+      if (!world.readable) throw new Error('mock app process unproven');
+      return identity;
+    },
+  };
+  return world;
+}
+
+export const inMock = <T>(run: () => Promise<T>, world = mockWorld()): Promise<T> =>
+  withMockWorld(world, run);
 
 export function element(ref: string, label: string, extra: Partial<Element> = {}): Element {
   const kind = extra.kind ?? 'button';

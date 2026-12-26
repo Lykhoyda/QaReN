@@ -247,3 +247,32 @@ test('setup checks the app config and both plans it writes by type before its fi
     }
   }
 });
+
+// Intent: a check started in a named mock scenario stops with a typed code when the scenario is not
+// proven, and every result of it stays marked as mocked, down to the row a case gets in a report.
+test('the guides and skills advise on every mock refusal the CLI gives and report cases under its mocked label', () => {
+  const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const codes = (text: string, pattern: RegExp) =>
+    [...new Set([...text.matchAll(pattern)].map((match) => match[1]))].sort();
+  const cli = read('packages/qaren-cli/src/mock_scenario.rs');
+  const given = codes(cli, /"(MOCK_[A-Z_]+)"/g);
+  assert.equal(given.length, 6);
+  const directory = 'plugins/qaren-directory/skills/using-qaren/SKILL.md';
+  for (const path of [
+    'packages/qaren-cli/README.md',
+    'apps/docs-site/src/content/docs/troubleshooting.mdx',
+    'packages/qaren-plugin/skills/triage/SKILL.md',
+    directory,
+  ])
+    assert.deepEqual(
+      codes(read(path), /`(MOCK_[A-Z_]+)`(?: \|[^|\n]+\||:) [^|;\n]{20}/g),
+      given,
+      path,
+    );
+
+  const label = /"(MOCKED .+)"/.exec(cli)?.[1];
+  assert.ok(label);
+  const row = label.replace('{}', '<scenario>').replace('{}', '<confirmation>');
+  for (const path of ['packages/qaren-plugin/skills/report/SKILL.md', directory])
+    assert.equal(/`(MOCKED .+?)`/.exec(read(path))?.[1], row, path);
+});

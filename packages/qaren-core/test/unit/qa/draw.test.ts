@@ -20,6 +20,7 @@ import type { BlockStore, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { inMock } from './judgment-fixtures.ts';
 
 type Rect = { x: number; y: number; width: number; height: number };
 type ProjectedNode = Omit<NativeNode, 'ref' | 'index'>;
@@ -1555,8 +1556,13 @@ test('walker: a saved login block whose draw nothing in it proves refuses DRAW_N
     fill: { ok: true, proven: false, evidence: 'masked' },
     login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
   });
-  const report = await withPrivateInput(again.deps, () => runPlan(plan.blocks!, again.deps));
+  const report = await withPrivateInput(again.deps, () =>
+    inMock(() => runPlan(plan.blocks!, again.deps)),
+  );
   assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+  // A mocked run's advice is picked from this word, never from the message.
+  assert.equal('remedy' in report && report.remedy, 'login-draw');
+  assert.equal(outcome.refusal && 'remedy' in outcome.refusal, false);
   assert.equal(report.failure?.step, 1);
   assert.equal(again.actions.filter((a) => a.startsWith('draw')).length, 8);
   assert.equal((report as { refusedLineSent?: true }).refusedLineSent, undefined);

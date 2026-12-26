@@ -27,6 +27,7 @@ import {
   REQUEST_FIXTURE_NAME,
   REQUEST_FIXTURE_STATUS,
   answersFromFixture,
+  hasRequestFault,
   parseRequestFault,
 } from './request-faults.js';
 
@@ -148,7 +149,7 @@ const LINK = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/;
 export const isLinkTarget = (quoted: string | undefined): boolean =>
   quoted !== undefined && LINK.test(quoted.trim());
 
-const PLAN_REPAIRS: Record<string, string> = {
+export const PLAN_REPAIRS: Readonly<Record<string, string>> = {
   [LINK_TARGET]:
     'remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID',
   [OPTIONAL_STEP]:
@@ -903,6 +904,8 @@ export function collectInputInventory(markdown: string): {
   names: string[];
   nonSecretInputs: string[];
   refused: RefusedLine[];
+  pendingLines: number[];
+  hasRequestFaults: boolean;
 } {
   const items: Item[] = [];
   const pending: RefusedLine[] = [];
@@ -923,6 +926,8 @@ export function collectInputInventory(markdown: string): {
       ),
     ].sort(),
     refused: (parsed.refused ?? []).filter((entry) => !pending.some((p) => p.line === entry.line)),
+    pendingLines: pending.map((entry) => entry.line),
+    hasRequestFaults: hasRequestFault(items),
   };
 }
 

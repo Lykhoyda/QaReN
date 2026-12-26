@@ -18,6 +18,7 @@ import {
   REQUIRED_ANDROID_COMMANDS,
   REQUIRED_ANDROID_FEATURES,
 } from '../../../dist/runners/protocol.js';
+import { inMock } from '../qa/judgment-fixtures.ts';
 
 afterEach(() => {
   _setFastRunnerStateForTest(null);
@@ -63,6 +64,13 @@ function fixture(
   (platform === 'ios' ? iosFetch : androidFetch)(mock);
   return { requests, run: platform === 'ios' ? runIOS : runAndroid };
 }
+
+test('after an action, a mocked run reads the iOS screen without starting an app the action closed', async () => {
+  const { requests } = fixture('ios');
+  await inMock(() => buildIosProbes('qa.app').snapshotHash());
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].qaReadOnly, true);
+});
 
 for (const platform of ['ios', 'android'] as const) {
   test(`${platform} settle reads ${platform === 'ios' ? 'omit the dispatch context' : 'propagate QA no-activation policy'}`, async () => {

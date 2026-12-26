@@ -29,6 +29,8 @@ mod installed_app_physical;
 mod login_clip;
 #[path = "run_flow/no_build.rs"]
 mod no_build;
+#[path = "run_flow/mock_scenario.rs"]
+mod mock_scenario;
 #[path = "run_flow/non_development_notice.rs"]
 mod non_development_notice;
 #[path = "run_flow/own_runner_host.rs"]
@@ -156,6 +158,9 @@ fn script_plan_replies(
     // What the core repeats of the run's screen setting; an older core repeats nothing.
     screen_content: Option<&str>,
 ) {
+    if mock.built_core.is_some() {
+        return;
+    }
     mock.environment
         .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
     let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
@@ -291,6 +296,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         fresh_install: false,
         installed_app: false,
         navigation_only: false,
+        mock_scenario: None,
         runtime_dir: PathBuf::from("/runtime"),
         node: Some(PathBuf::from("/usr/local/bin/node")),
         lock_root: repo.join(".locks"),
@@ -3241,6 +3247,11 @@ fn script_candidate_until_metro_owned(mock: &mut MockRunner, head: &str, status:
 }
 
 fn script_check_install_and_launch(mock: &mut qaren::exec::MockRunner) {
+    script_check_until_launch(mock);
+    common::script_ios_launch(mock);
+}
+
+fn script_check_until_launch(mock: &mut qaren::exec::MockRunner) {
     script_check_install_until_metro_owned(mock);
     common::script_metro_bind_ready(mock);
     mock.expect_run("qaren-request-probe", CmdOutput::success(""));
@@ -3248,7 +3259,6 @@ fn script_check_install_and_launch(mock: &mut qaren::exec::MockRunner) {
     mock.expect_run("expo-platform", CmdOutput::success(""));
     script_check_inventory(mock);
     common::script_devmenu_defaults(mock, CmdOutput::success(""));
-    common::script_ios_launch(mock);
 }
 
 fn script_check_build_with(
@@ -7342,6 +7352,7 @@ struct AndroidMetro {
     // Reads that place a listener beyond loopback in a process group, by command hint.
     wider_owner: Vec<(&'static str, CmdOutput)>,
     dev_button: fn(&mut MockRunner),
+    launch: CmdOutput,
 }
 
 impl Default for AndroidMetro {
@@ -7355,6 +7366,7 @@ impl Default for AndroidMetro {
             listeners: vec![common::listening(&[(6001, "127.0.0.1:8791")])],
             wider_owner: Vec::new(),
             dev_button: script_android_dev_button_hidden,
+            launch: CmdOutput::success("Starting: Intent"),
         }
     }
 }
@@ -7394,9 +7406,10 @@ fn script_android_after_install_metro(
     dev_button: impl FnOnce(&mut MockRunner),
     metro: AndroidMetro,
 ) {
+    let launch = metro.launch.clone();
     script_android_reverse_and_metro(mock, probe, metro);
     dev_button(mock);
-    mock.expect_run("am start", CmdOutput::success("Starting: Intent"));
+    mock.expect_run("am start", launch);
     for _ in 0..no_pid_ticks {
         script_android_app_tick(mock, CmdOutput::failed(1, ""));
     }
@@ -7478,7 +7491,10 @@ fn script_android_walk_exit(mock: &mut MockRunner, stdout: &str, exit: Option<i3
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
-    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    // No later check may continue from a mocked run, so nothing reads which app process it left.
+    if mock.built_core.is_none() {
+        script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    }
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_metro_teardown(mock, EMULATOR, None);
 }

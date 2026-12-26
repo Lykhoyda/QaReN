@@ -461,6 +461,7 @@ pub enum Walk {
 
 pub struct RunFacts<'a> {
     pub pr: bool,
+    pub mocked: bool,
     pub save_plans: bool,
     pub in_book: bool,
     pub walk: Walk,
@@ -480,7 +481,7 @@ pub fn decide<'a>(
     facts: &RunFacts<'a>,
     base: impl FnOnce() -> Result<(), &'static str>,
 ) -> Decision<'a> {
-    if facts.walk == Walk::Other {
+    if facts.walk == Walk::Other || facts.mocked {
         return Decision::Nothing;
     }
     if facts.pr {
@@ -915,6 +916,7 @@ mod tests {
         };
         let facts = |pr, save_plans, in_book, walk, recipe, has_input_values| RunFacts {
             pr,
+            mocked: false,
             save_plans,
             in_book,
             walk,

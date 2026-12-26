@@ -18,6 +18,8 @@ mod terminal;
 pub struct CmdSpec {
     #[serde(skip)]
     pub(crate) core_log: bool,
+    #[serde(skip)]
+    pub(crate) withhold_log: bool,
     // A spawn_group drain also keeps a count of output lines beside the log.
     #[serde(skip)]
     pub(crate) count_lines: bool,
@@ -53,6 +55,7 @@ impl CmdSpec {
     pub fn new(label: &str, program: &str, args: &[&str], timeout_seconds: u64) -> Self {
         CmdSpec {
             core_log: false,
+            withhold_log: false,
             count_lines: false,
             recording_started: None,
             keep_open: None,
@@ -364,6 +367,9 @@ impl ChildHandle for RealChildHandle {
 }
 
 pub trait Runner {
+    fn random_source(&self) -> &Path {
+        Path::new("/dev/urandom")
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
@@ -869,7 +875,7 @@ impl Runner for RealRunner {
             let (drain, output, error) = log::LogDrain::spawn_paired(
                 &self.log_executable,
                 log_path,
-                spec.withholds_registry_output(),
+                spec.withhold_log || spec.withholds_registry_output(),
                 spec.env
                     .iter()
                     .any(|(key, value)| key == "DEBUG" && value == log::METRO_REQUEST_LOG),
@@ -995,10 +1001,11 @@ impl Runner for RealRunner {
         crate::progress::started(&spec.label, true);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
         let result = (|| {
-            let withhold = spec.withholds_registry_output();
+            let withhold = spec.withhold_log || spec.withholds_registry_output();
+            let withhold_stdout = withhold && !spec.core_log;
             let terminal = spec.private_terminal.then(terminal::open).transpose()?;
             let count = log::line_count_path(stderr_log);
-            let (log, stdout, stderr) = if withhold {
+            let (log, stdout, stderr) = if withhold_stdout {
                 let (log, stdout, stderr) = log::LogDrain::spawn_paired(
                     &self.log_executable,
                     stderr_log,
@@ -1013,7 +1020,7 @@ impl Runner for RealRunner {
                 let (log, stderr) = log::LogDrain::spawn(
                     &self.log_executable,
                     stderr_log,
-                    false,
+                    withhold,
                     spec.core_log,
                     Some(&count),
                     terminal.as_ref(),
@@ -1040,7 +1047,7 @@ impl Runner for RealRunner {
             crate::redact::scrub_secret_env(&mut cmd, &spec.label, &spec.registry_auth_env);
             let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let stdin = child.stdin.take().expect("stdin is piped");
-            let stdout: Box<dyn BufRead + Send> = if withhold {
+            let stdout: Box<dyn BufRead + Send> = if withhold_stdout {
                 Box::new(std::io::empty())
             } else {
                 Box::new(BufReader::new(
@@ -1292,9 +1299,10 @@ fn capture(
     } else {
         (None, Stdio::null())
     };
-    let withhold = spec.withholds_registry_output()
-        && (input.is_none()
-            || !matches!(spec.label.as_str(), "deps-cache-pnpm" | "deps-cache-config"));
+    let withhold = spec.withhold_log
+        || (spec.withholds_registry_output()
+            && (input.is_none()
+                || !matches!(spec.label.as_str(), "deps-cache-pnpm" | "deps-cache-config")));
     let input = input.unwrap_or_default();
     let mut written = 0;
     let (mut stdout, out) = UnixStream::pair()?;

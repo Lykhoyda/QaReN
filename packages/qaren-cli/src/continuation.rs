@@ -445,6 +445,20 @@ pub fn source_process(runs_root: &Path, from_run: &str) -> Result<AppProcessReco
         refused.failure.evidence.push(load.detail);
         refused
     })?;
+    if record.mock.is_some() {
+        return Err(Unproven {
+            reason: Reason::NoAppRecord,
+            failure: Failure {
+                detail: OutputText::from_output(
+                    "A mocked check cannot be continued. Start a new check and name its scenario explicitly.",
+                ),
+                ..crate::mock_scenario::failure(
+                    "preflight",
+                    crate::mock_scenario::UNSUPPORTED,
+                )
+            },
+        });
+    }
     if record.terminal.is_none() && record.held.is_none() {
         return Err(unproven(Reason::SourceNotFinished));
     }

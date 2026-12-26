@@ -51,6 +51,7 @@ import {
   withDeadline,
   interruptible,
 } from '../domain/cancellation.js';
+import { mockWorldLost, prepareRunnerStart } from '../domain/mock-world.js';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1955,6 +1956,7 @@ async function startAndroidRunnerAttempt(
   const signal = cancellationSignal(opts._rebuildSignal);
   const preparation = prepareReader(authority.appId);
   const fixture = preparation ? await preparation : undefined;
+  const takeStart = await prepareRunnerStart('qaren-android-runner');
   return new Promise((resolve, reject) => {
     let resolved = false;
     let forwardRemoved = false;
@@ -1969,6 +1971,12 @@ async function startAndroidRunnerAttempt(
     if (preparation && signal?.aborted) {
       removeForward();
       return reject(signal.reason);
+    }
+    try {
+      takeStart();
+    } catch (error) {
+      removeForward();
+      return reject(error);
     }
     const spawnedAt = Date.now();
     const child = spawn(
@@ -2621,6 +2629,7 @@ export async function sendActiveAndroidPlayProtectDecline(
       if (!capability && !command) return 'runner-stale';
       if (!capability || !command) return 'press-refused';
       throwIfCancelled();
+      if (mockWorldLost()) throw new QaDispatchError('MOCK_SCENARIO_LOST');
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0) return 'press-refused';
       const request = {
@@ -2637,6 +2646,7 @@ export async function sendActiveAndroidPlayProtectDecline(
   } catch (error) {
     throwIfCancelled();
     if (isAbort(error)) throw error;
+    if (error instanceof QaDispatchError && error.code === 'MOCK_SCENARIO_LOST') throw error;
     if (error instanceof DeclineOwnershipError || runnerState !== expected || !leaseMatches())
       return 'authority-changed';
     return 'press-refused';

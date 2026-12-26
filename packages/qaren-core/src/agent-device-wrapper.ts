@@ -1,5 +1,6 @@
 import { throwIfInputPrivacyRefused } from './qa/inputs.js';
 import { sleep as cancellableSleep, throwIfCancelled } from './domain/cancellation.js';
+import { repairRunner, runnerStartsOnce } from './domain/mock-world.js';
 import { RunnerArtifactMismatchError } from './domain/runner-artifact-identity.js';
 import { unlinkSync, rmSync } from 'node:fs';
 import { QaDispatchError, type QaDispatchContext } from './domain/qa-dispatch.js';
@@ -1372,13 +1373,14 @@ async function startRunnerForCommand(
   const attachFirst = deps.attachFirst === true && deps.attachOnly !== true;
   const launchCount = deps.launchCount ?? getRunnerLaunchCount;
   const launchesBefore = launchCount();
+  const once = runnerStartsOnce();
   let firstStart: RunnerStartReport | undefined;
   try {
     firstStart =
       (await ensure(spawnDeviceId, bundleId, {
         ...spawnOpts,
         ...(attachFirst ? { attachOnly: true } : {}),
-        restartable: true,
+        restartable: !once,
       })) ?? undefined;
   } catch (err) {
     if (err instanceof RunnerArtifactMismatchError) {
@@ -1414,6 +1416,7 @@ async function startRunnerForCommand(
   let unsettledMs: number | undefined;
   const launchesAfter = launchCount();
   if (
+    !once &&
     after.liveness === 'dead' &&
     !after.staleReason &&
     launchesAfter > launchesBefore &&
@@ -2041,7 +2044,14 @@ export interface ExactTargetOpts {
   operationToken?: string;
 }
 
-export async function runNative(
+// Every runner this command may start is one repair of a named mock walk's session.
+export function runNative(
+  ...args: Parameters<typeof dispatchNative>
+): ReturnType<typeof dispatchNative> {
+  return repairRunner(() => dispatchNative(...args), false);
+}
+
+async function dispatchNative(
   cliArgs: string[],
   opts: {
     qaTiming?: TimingContext;

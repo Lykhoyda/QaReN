@@ -31,12 +31,18 @@ export function buildIosLaunchArgv(bundleId: string, deviceId?: string): string[
   return ['simctl', 'launch', resolveIosLifecycleTarget(deviceId), bundleId];
 }
 
+export interface MockLaunchArgs {
+  name: string;
+  nonce: string;
+}
+
 export function buildIosRelaunchArgv(
   bundleId: string,
   deviceId: string,
   initialUrl: string,
+  mockScenario?: MockLaunchArgs,
 ): string[] {
-  return [
+  const argv = [
     'simctl',
     'launch',
     '--terminate-running-process',
@@ -45,6 +51,10 @@ export function buildIosRelaunchArgv(
     '--initialUrl',
     initialUrl,
   ];
+  if (mockScenario) {
+    argv.push('--qaren-mock-scenario', mockScenario.name, '--qaren-mock-nonce', mockScenario.nonce);
+  }
+  return argv;
 }
 
 // Terminates and relaunches the dev client on the exact simulator, pointed at its Metro.
@@ -52,11 +62,25 @@ export async function relaunchIosDevClient(
   bundleId: string,
   deviceId: string,
   initialUrl: string,
+  mockScenario?: MockLaunchArgs,
+  exec: typeof execFile = execFile,
 ): Promise<void> {
-  await execFile('xcrun', buildIosRelaunchArgv(bundleId, deviceId, initialUrl), {
-    timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS,
-    encoding: 'utf8',
-  });
+  try {
+    await exec('xcrun', buildIosRelaunchArgv(bundleId, deviceId, initialUrl, mockScenario), {
+      timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS,
+      encoding: 'utf8',
+    });
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (mockScenario) {
+      throw new Error(
+        classifyExecError(error).timedOut
+          ? 'the mock dev-client relaunch command timed out'
+          : 'the mock dev-client relaunch command failed',
+      );
+    }
+    throw error;
+  }
 }
 
 export function buildIosTerminateArgv(bundleId: string, deviceId?: string): string[] {
@@ -120,11 +144,12 @@ export function buildAndroidDevClientStartArgv(
   appId: string,
   serial: string,
   url: string,
+  mockScenario?: MockLaunchArgs,
 ): string[] {
   if (!/^[A-Za-z0-9._]+$/.test(appId))
     throw new Error('the dev-client start needs an exact Android app id');
   if (url.includes("'")) throw new Error('the dev-client start needs a launch URL without a quote');
-  return [
+  const argv = [
     ...resolveAndroidLifecycleTarget(serial),
     'shell',
     'am',
@@ -136,8 +161,19 @@ export function buildAndroidDevClientStartArgv(
     'true',
     '-d',
     `'${url}'`,
-    appId,
   ];
+  if (mockScenario) {
+    argv.push(
+      '--es',
+      'qaren.mock.scenario',
+      mockScenario.name,
+      '--es',
+      'qaren.mock.nonce',
+      mockScenario.nonce,
+    );
+  }
+  argv.push(appId);
+  return argv;
 }
 
 // Sent once: a command that outlives its limit is reported as timed out and never sent again.
@@ -145,15 +181,18 @@ export async function startAndroidDevClient(
   appId: string,
   serial: string,
   url: string,
+  mockScenario?: MockLaunchArgs,
+  exec: typeof execFile = execFile,
 ): Promise<'sent' | 'timed_out'> {
-  const argv = buildAndroidDevClientStartArgv(appId, serial, url);
+  const argv = buildAndroidDevClientStartArgv(appId, serial, url, mockScenario);
   try {
-    await execFile('adb', argv, { timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS, encoding: 'utf8' });
+    await exec('adb', argv, { timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS, encoding: 'utf8' });
     return 'sent';
   } catch (error) {
     if (isAbort(error)) throw error;
     // A deadline, not an output overflow, which also kills the child.
     if (classifyExecError(error).timedOut) return 'timed_out';
+    if (mockScenario) throw new Error('the mock dev-client start command failed');
     throw error;
   }
 }

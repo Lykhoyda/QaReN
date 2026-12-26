@@ -168,6 +168,7 @@ const DISPATCH_CODES = [
   'TARGET_MOVED_BEFORE_DISPATCH',
   'CENTRE_COVERED',
   'SCREEN_EVIDENCE_INCOMPLETE',
+  'MOCK_SCENARIO_LOST',
 ];
 
 export function routeWalkDiagnostic(
@@ -190,6 +191,12 @@ export function routeWalkDiagnostic(
 
 export function cleanDiagnostic(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined;
+  if (value.kind === 'mock-phase') {
+    const { kind, phase, reloaded } = value;
+    if (phase === 'overlay-settled' && typeof reloaded === 'boolean')
+      return { kind, phase, reloaded };
+    return phase === 'marker-confirmed' || phase === 'admitted' ? { kind, phase } : undefined;
+  }
   if (value.kind === 'label-provenance') {
     const event = cleanProvenanceReadDiagnostic(value);
     if (

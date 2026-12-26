@@ -173,7 +173,7 @@ export async function reconnect(ctx: ReconnectContext): Promise<void> {
     }
 
     ctx.setReconnectAttempt(i + 1, new Date().toISOString());
-    if (ctx.isDisposed() || ctx.isSoftReconnectRequested()) {
+    if (ctx.isDisposed() || ctx.isSoftReconnectRequested() || isPassive(ctx)) {
       ctx.setReconnecting(false);
       return;
     }

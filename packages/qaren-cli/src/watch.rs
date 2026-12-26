@@ -1,4 +1,5 @@
 use crate::events::Envelope;
+use crate::mock_scenario::MockSummary;
 use crate::report::{prose, term_safe};
 use crate::runrecord::{validate_run_id, PidLiveness, RunRecord, RunState};
 use serde::Serialize;
@@ -334,6 +335,12 @@ impl State {
                 if let Some(count) = p["devOverlayWarnings"].as_u64().filter(|count| *count > 0) {
                     end["devOverlayWarnings"] = count.into();
                 }
+                if let Some(raw) = p.get("mock").filter(|raw| !raw.is_null()) {
+                    match serde_json::from_value::<MockSummary>(raw.clone()) {
+                        Ok(mock) if mock.mocked => end["mock"] = json!(mock),
+                        _ => end["mockInvalid"] = true.into(),
+                    }
+                }
                 for key in ["failureCode", "failurePhase"] {
                     if p[key].is_string() {
                         end[key] = string(p, key).into();
@@ -522,8 +529,11 @@ fn step_line(s: &Step) -> String {
     )
 }
 
-fn verdict(s: &State) -> Option<String> {
+fn verdict_lines(s: &State) -> Vec<String> {
     if let Some(end) = &s.end {
+        if end["mockInvalid"].as_bool() == Some(true) {
+            return vec!["VERDICT UNQUALIFIED (malformed mock provenance)".to_string()];
+        }
         let code = end["failureCode"]
             .as_str()
             .map_or(String::new(), |c| format!("  {c}"));
@@ -537,7 +547,9 @@ fn verdict(s: &State) -> Option<String> {
         } else {
             String::new()
         };
-        Some(format!(
+        let mock = serde_json::from_value::<MockSummary>(end["mock"].clone());
+        let mut out: Vec<String> = mock.iter().map(MockSummary::verdict_label).collect();
+        out.push(format!(
             "VERDICT {}  (expected exit {}){code}  cleanup {}{dropped}",
             crate::report::dev_overlay_verdict(
                 &string(end, "result").to_uppercase(),
@@ -545,12 +557,33 @@ fn verdict(s: &State) -> Option<String> {
             ),
             end["expectedExit"],
             if clean { "clean" } else { "unclean" }
-        ))
+        ));
+        out
     } else if s.status() == Status::Incomplete {
-        Some("ENDED WITHOUT FINAL EVENT (telemetry incomplete)".to_string())
+        vec!["ENDED WITHOUT FINAL EVENT (telemetry incomplete)".to_string()]
     } else {
-        None
+        Vec::new()
     }
+}
+
+fn verdict(s: &State) -> Option<String> {
+    let lines = verdict_lines(s);
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn wrap_cells(line: &str, max_cells: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut cells = 0;
+    for ch in term_safe(line).chars() {
+        let wide = if ch.is_ascii() { 1 } else { 2 };
+        if cells > 0 && cells + wide > max_cells {
+            out.push(String::new());
+            cells = 0;
+        }
+        out.last_mut().expect("it starts with one").push(ch);
+        cells += wide;
+    }
+    out
 }
 
 fn header(s: &State) -> String {
@@ -613,8 +646,17 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
     if s.status() == Status::Live && !compact {
         footer.push("Step text appears when the run ends.".into());
     }
-    if let Some(last) = verdict(s) {
-        footer.push(last);
+    let mocked = s
+        .end
+        .as_ref()
+        .is_some_and(|end| end.get("mock").or(end.get("mockInvalid")).is_some());
+    let ended = verdict_lines(s);
+    if mocked {
+        // A cut line would lose the mark, so a mocked verdict wraps instead.
+        let wrap = |line: &String| wrap_cells(line, (width as usize).saturating_sub(1));
+        footer.extend(ended.iter().flat_map(wrap));
+    } else if !ended.is_empty() {
+        footer.extend(ended);
     } else if let Some(cmd) = s.commands.last() {
         footer.push(format!("now: {cmd}"));
     }

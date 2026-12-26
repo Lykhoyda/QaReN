@@ -243,6 +243,7 @@ fn runner_removal_record(
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
     }
 }

@@ -225,6 +225,7 @@ export interface EvaluateResult {
 }
 
 export type ToolErrorCode =
+  | 'MOCK_SCENARIO_LOST'
   | 'SESSION_AUTHORITY_REQUIRED'
   | 'SESSION_NOT_INITIALIZED'
   | 'SESSION_OWNER_LOST'
@@ -443,7 +444,8 @@ export type ToolErrorCode =
   | 'NO_E2E_TESTS'
   | 'E2E_RUN_ACTIVE'
   | 'E2E_RUN_CRASHED'
-  | 'SCROLL_BAND_TOO_SMALL';
+  | 'SCROLL_BAND_TOO_SMALL'
+  | 'MOCK_SCENARIO_PROCESS_UNPROVEN';
 
 export interface ResultEnvelope<T = unknown> {
   ok: boolean;

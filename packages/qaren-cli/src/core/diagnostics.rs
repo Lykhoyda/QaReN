@@ -257,6 +257,7 @@ const CODES: &[&str] = &[
     "TARGET_MOVED_BEFORE_DISPATCH",
     "CENTRE_COVERED",
     "SCREEN_EVIDENCE_INCOMPLETE",
+    "MOCK_SCENARIO_LOST",
 ];
 const NATIVE_CODES: &[&str] = &[
     "ACTION_CONTEXT_CHANGED",
@@ -381,9 +382,28 @@ fn clean_press_retry(fields: &Map<String, Value>) -> Option<Value> {
     Some(Value::Object(fields.clone()))
 }
 
+fn clean_mock_phase(fields: &Map<String, Value>) -> Option<Value> {
+    let whole = match fields.get("phase")?.as_str()? {
+        "overlay-settled" => fields.get("reloaded")?.is_boolean() && fields.len() == 3,
+        "marker-confirmed" | "admitted" => fields.len() == 2,
+        _ => false,
+    };
+    whole.then(|| Value::Object(fields.clone()))
+}
+
+#[cfg(test)]
 fn clean(value: &Value) -> Option<Value> {
+    clean_for_run(value, false)
+}
+
+fn clean_for_run(value: &Value, allow_mock_phase: bool) -> Option<Value> {
     let fields = value.as_object()?;
     let raw_kind = fields.get("kind")?.as_str()?;
+    if raw_kind == "mock-phase" {
+        return allow_mock_phase
+            .then(|| clean_mock_phase(fields))
+            .flatten();
+    }
     if raw_kind == "press-retry" {
         return clean_press_retry(fields);
     }
@@ -743,10 +763,16 @@ pub(super) struct Sink {
     log: PathBuf,
     events: usize,
     outcomes: usize,
+    allow_mock_phase: bool,
 }
 
 impl Sink {
+    #[cfg(test)]
     pub(super) fn new(log: &Path) -> Self {
+        Self::new_for_run(log, false)
+    }
+
+    pub(super) fn new_for_run(log: &Path, allow_mock_phase: bool) -> Self {
         let path = log.with_file_name("core-diagnostics.jsonl");
         Self {
             file: crate::redact::withholds_command_output()
@@ -756,18 +782,24 @@ impl Sink {
             log: log.to_path_buf(),
             events: 0,
             outcomes: 0,
+            allow_mock_phase,
         }
     }
 
     pub(super) fn accept(&mut self, payload: &Value) {
-        let Some(event) = clean(payload) else {
+        let Some(event) = clean_for_run(payload, self.allow_mock_phase) else {
             return;
         };
         if self.file.is_none()
             && (matches!(
                 event["kind"].as_str(),
                 Some(
-                    "target-miss" | "media-withheld" | "label-provenance" | "interruption-rejected" | "press-retry"
+                    "target-miss"
+                        | "media-withheld"
+                        | "label-provenance"
+                        | "interruption-rejected"
+                        | "press-retry"
+                        | "mock-phase"
                 )
             ) || (event["kind"] == "timing"
                 && event["code"] == "CENTRE_COVERED"
@@ -849,6 +881,25 @@ mod tests {
             let mut forged = event.clone();
             forged["candidates"][0][key] = json!("private-test-value");
             assert!(clean(&forged).is_none());
+        }
+    }
+
+    // The approved design of named mock runs: three fixed startup facts, told only by a mocked run.
+    #[test]
+    fn mock_phases_are_closed_and_reach_only_a_mocked_run() {
+        let whole = [
+            json!({ "kind": "mock-phase", "phase": "overlay-settled", "reloaded": true }),
+            json!({ "kind": "mock-phase", "phase": "marker-confirmed" }),
+            json!({ "kind": "mock-phase", "phase": "admitted" }),
+        ];
+        for event in &whole {
+            assert_eq!(super::clean_for_run(event, true).as_ref(), Some(event));
+            assert_eq!(clean(event), None);
+            for (key, value) in [("phase", "private"), ("reloaded", "private"), ("name", "private")] {
+                let mut forged = event.clone();
+                forged[key] = value.into();
+                assert_eq!(super::clean_for_run(&forged, true), None, "{forged}");
+            }
         }
     }
 

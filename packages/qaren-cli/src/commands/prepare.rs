@@ -103,9 +103,17 @@ pub(crate) struct Ctx<'a> {
     pub(crate) host_wait_ms: u64,
     // A check --continue-from source still to be decided against this run; the outcome goes to record.continuation.
     pub(crate) continuation: Option<crate::continuation::Pending>,
+    // Transient named mock scenario + per-run correlation nonce; never persisted to RunRecord or logs.
+    pub(crate) mock_launch: Option<crate::mock_scenario::MockLaunchSpec>,
 }
 
 impl<'a> Ctx<'a> {
+    // The one command that carries the scenario and its nonce; its output is never quoted.
+    fn names_mock(&self, spec: &CmdSpec) -> bool {
+        self.mock_launch.is_some()
+            && matches!(spec.label.as_str(), "simctl-launch" | "adb-am-start")
+    }
+
     fn note_toolchain(&mut self, linkage: crate::ios_toolchain::Mode) {
         if let Some(observation) = &self.ios_observation {
             let compiler = &observation.compiler;
@@ -336,6 +344,7 @@ pub(crate) fn finish_receipt(mut ctx: Ctx, result: ReceiptResult, failure: Optio
     }
     receipt.held = ctx.record.held.clone();
     receipt.continuation = ctx.record.continuation.clone();
+    receipt.mock = ctx.record.mock.clone();
     let failure = failure.map(|mut failure| {
         if let Some(held) = &receipt.held {
             let run_id = &ctx.record.run_id;
@@ -722,6 +731,7 @@ fn prepare_validated(
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
     };
     if let Err(f) = record.save(&args.runs_root) {
@@ -754,6 +764,7 @@ fn prepare_validated(
         build_limit: None,
         host_wait_ms: 0,
         continuation: None,
+        mock_launch: None,
     };
     let t = ctx.mark("validate", started_ms);
     if let Some(earlier) = recovered {
@@ -3884,7 +3895,7 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
         ));
     }
     let configured = read.flatten();
-    let spec = metro::start_spec(
+    let mut spec = metro::start_spec(
         &project_root,
         port,
         listen,
@@ -3892,6 +3903,9 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
         &preloads,
         configured.as_deref().or(inherited.as_deref()),
     );
+    if ctx.mock_launch.is_some() {
+        spec.withhold_log = true;
+    }
     // The restart writes its own log, so the first Metro's log is kept.
     let metro_log = run_dir
         .join("logs")
@@ -4376,7 +4390,12 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                     ctx.notes
                         .push(("dev_menu_defaults".to_string(), "unconfirmed".to_string()));
                 }
-                ios::launch_spec(&sim.udid, &ctx.record.candidate.app_id, metro_port)
+                ios::launch_spec_with_mock(
+                    &sim.udid,
+                    &ctx.record.candidate.app_id,
+                    metro_port,
+                    ctx.mock_launch.as_ref(),
+                )
             }
         }
         Platform::Android if continuing => {
@@ -4399,15 +4418,20 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             let (adb, serial, server_port) =
                 ctx.record.resources.adb_endpoint().expect("allocated");
             hide_android_dev_button(ctx, &adb, server_port, &serial, deadline)?;
-            android::am_start_deeplink_spec(
+            android::am_start_deeplink_spec_with_mock(
                 &adb,
                 server_port,
                 &serial,
                 &url,
                 &ctx.record.candidate.app_id,
+                ctx.mock_launch.as_ref(),
             )
         }
     };
+    let mut launch = launch;
+    if ctx.mock_launch.is_some() {
+        launch.withhold_log = true;
+    }
     let mut attempts = 0;
     let mut proven = false;
     let ios_udid = matches!(ctx.record.scenario.platform, Platform::Ios).then(|| {
@@ -7106,6 +7130,7 @@ fn with_build_window<T>(
         build_limit: ctx.build_limit.take(),
         host_wait_ms: ctx.host_wait_ms,
         continuation: ctx.continuation.clone(),
+        mock_launch: ctx.mock_launch.clone(),
     };
     let result = operation(&mut scoped);
     let budget = ensure_build_budget(&mut scoped);
@@ -7419,6 +7444,12 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                 crate::events::stage("install_launch_ready", StageState::Running, None, None);
                 run_reuse_path(ctx, &plan, ctx.runner.now_epoch_ms())?;
                 return Ok(());
+            }
+            if ctx.mock_launch.is_some() {
+                return Err(crate::mock_scenario::failure(
+                    "build",
+                    crate::mock_scenario::UNSUPPORTED,
+                ));
             }
             let (_, serial, server_port) = ctx
                 .record
@@ -8586,6 +8617,10 @@ fn run_launch_command(
             }
             return Ok(output);
         }
+        // The launcher may have started the app before it timed out: a second named launch could start it twice.
+        if ctx.names_mock(spec) {
+            return Ok(output);
+        }
         last = Some(output);
     }
     last.ok_or_else(|| launch_deadline_spent(&ctx.record.run_id))
@@ -8636,7 +8671,11 @@ fn run_budgeted_attempt_limited(
     };
     let mut bounded = spec.clone();
     bounded.timeout_seconds = bounded.timeout_seconds.min(remaining_ms / 1000);
-    let output = ctx.runner.run(&bounded);
+    let mut output = ctx.runner.run(&bounded);
+    if ctx.names_mock(spec) {
+        output.stdout.clear();
+        output.stderr = "[private output withheld]".into();
+    }
     *attempts += 1;
     let label = format!("{}_attempt_{}", spec.label, attempts);
     ctx.timings.push((label.clone(), output.duration_ms));
@@ -9041,6 +9080,7 @@ mod launch_tests {
                 metro_bind: None,
                 play_protect: None,
                 app_process: None,
+                mock: None,
                 continuation: None,
             };
             let run_dir = RunRecord::run_dir(&root, &record.run_id);
@@ -9107,6 +9147,7 @@ mod launch_tests {
                 build_limit: None,
                 host_wait_ms: 0,
                 continuation: None,
+                mock_launch: None,
             };
             ctx.save().unwrap();
             let fp = NativeFingerprint {
