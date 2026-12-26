@@ -186,9 +186,9 @@ export function reportedNotVisibleToUser(element: Element): boolean {
   return reportedNotVisible.has(element);
 }
 
-// Elements proven to have no part on screen: their frame overlaps none of the visible area, or Android calls them not
-// visible to the user. `offscreen` also covers a view whose centre alone lies outside. A frame that the view's own
-// descendants contradict proves nothing, and the keyboard hides a view only for now.
+// Elements proven to have no part on screen: their frame lies outside the screen, or Android calls them not visible to
+// the user. `offscreen` also covers a view whose centre alone lies outside, or that lies outside its scroll view. A
+// frame that the view's own descendants contradict proves nothing, and the keyboard hides a view only for now.
 const withoutVisiblePart = new WeakSet<Element>();
 
 export function reachesNoVisiblePart(element: Element): boolean {

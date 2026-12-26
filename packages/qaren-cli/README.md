@@ -10876,32 +10876,39 @@ What a listed text does in a run:
   seen or a read first failed, never a text. During a saved login that is the plan line the
   login interrupted.
 
-A text matches in any letter case, and any run of spaces counts as one space. A text of
-up to four letters matches only as a whole word, with an optional final `s`: `Tim` matches
-"Tim's" but not "Time". A longer text matches anywhere, also inside another word. A short
-text in a script without letter case, such as a two-character Chinese name, also matches
-anywhere.
+A text matches in any letter case, and any run of spaces counts as one space. `Weiß`
+matches "WEISS" and "WEIẞ", and `Elif` matches the Turkish capitals "ELİF". A text of up to
+four letters matches only as a whole word, with an optional final `s`: `Tim` matches "Tim's"
+but not "Time". A longer text matches anywhere, also inside another word. A short text in a
+script without letter case, such as a two-character Chinese name, also matches anywhere.
 
 An app can draw a character differently from how you type it. These count as the same:
 
 - straight and curly apostrophes and quotes, and an accent used as an apostrophe: `O'Brien`
   matches "O’Brien";
 - hyphens, dashes and the minus sign: `Anne-Marie` matches it with a non-breaking hyphen;
-- full-width, styled and joined forms of a letter: `Robin` matches "Ｒｏｂｉｎ";
+- full-width, bold, script, circled, monospace and joined forms of a letter: `Robin` matches
+  "Ｒｏｂｉｎ";
 - a text with or without invisible characters in it, such as a soft hyphen, a zero-width
   space or a direction mark.
 
 Leaving a sign out is still a difference: `O'Brien` does not match "OBrien", and `Anne-Marie`
 does not match "Anne Marie".
 
-A text counts as seen when any part of its view can be on the screen.
+A text counts as seen when any part of its view can be on the screen. That includes a text
+inside the screen but outside the frame of its scroll view, because an app can draw it there.
+Android tells QaReN when such a text is cut off. iOS does not, so a listed name in the row
+just above or below a list can keep the clip back although nobody sees it.
 
 What stays unprotected:
 
 - A name that nobody listed.
 - A name drawn with other letters that only look the same, such as a Cyrillic "о" for a
-  Latin "o" or a zero for an "O", or spelled another way, such as "Jose" for `José`. List
-  each spelling your app shows.
+  Latin "o" or a zero for an "O", or spelled another way, such as "Jose" for `José`. Some
+  capitals drop their accents too: `Νίκος` does not match "ΝΙΚΟΣ". List each spelling your
+  app shows.
+- A name in other decorated letters: in brackets, in black circles or squares, flag letters,
+  small capitals, or letters struck through with a separate mark.
 - A name that shows only between two screen reads, between the last read and the end of
   the clip, or between the failing read and its picture. In measured runs half of the gaps
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer

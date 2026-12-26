@@ -316,8 +316,9 @@ const exclusions = new WeakMap<Set<number>, Map<number, Exclusion>>();
 
 const viewports = new WeakMap<Set<number>, Map<number, Rect>>();
 
-// The members of an off-screen set with no part inside their viewport. The set itself also holds a view whose centre
-// alone lies outside, which still draws.
+// The members of an off-screen set with no part inside the screen. The set itself also holds a view whose centre alone
+// lies outside, and one outside the frame of its scroll view or window. Both can still draw: a frame does not say
+// whether it cuts its content off.
 const unreachable = new WeakMap<Set<number>, Set<number>>();
 
 export function noVisiblePart(offscreen: Set<number>, index: number): boolean {
@@ -395,7 +396,7 @@ function outsideTrustedViewport(nodes: NativeNode[], contradicted: Set<number>):
       parent = ancestor?.parentIndex;
     }
     if (visible) bounds.set(i, visible);
-    if (visible && !within(node.rect, visible)) outside.add(i);
+    if (screen && validRect(node.rect) && !within(node.rect, screen)) outside.add(i);
     if (visible && (!within(node.rect, visible) || centreOutside(node.rect, visible))) {
       offscreen.add(i);
       if (decider) decided.set(i, decider);

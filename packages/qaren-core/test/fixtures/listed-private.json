@@ -482,5 +482,138 @@
     ],
     "text": "Ro\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b\u180f\u200b\u200f\u202a\u202e\u2060\u206f\u3164\ufe00\ufe0f\ufeff\uffa0\ufff0\ufff8\ud82f\udca0\ud82f\udca3\ud834\udd73\ud834\udd7a\udb40\udc00\udb43\udfffbin",
     "masked": "•••"
+  },
+  {
+    "listed": [
+      "Weiß"
+    ],
+    "text": "WEIẞ",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "WEIẞ"
+    ],
+    "text": "Weiß, WEISS",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "WEISS"
+    ],
+    "text": "WEIẞ",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Weiß"
+    ],
+    "text": "Weis, Weise, WEIS",
+    "masked": "Weis, Weise, WEIS"
+  },
+  {
+    "listed": [
+      "Elif"
+    ],
+    "text": "ELİF",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "ELİF"
+    ],
+    "text": "Elif",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Nil"
+    ],
+    "text": "NİL, nil",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "NİL"
+    ],
+    "text": "Nil",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "İbrahim"
+    ],
+    "text": "İBRAHİM, ibrahim, Ibrahim",
+    "masked": "•••, •••, •••"
+  },
+  {
+    "listed": [
+      "ibrahim"
+    ],
+    "text": "İbrahim",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Nil"
+    ],
+    "text": "NI\u0307L, ni\u0307l",
+    "masked": "•••, •••"
+  },
+  {
+    "listed": [
+      "ni\u0307l"
+    ],
+    "text": "Nil",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Yıldız"
+    ],
+    "text": "YILDIZ",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Nil"
+    ],
+    "text": "NİLE, ANİL",
+    "masked": "NİLE, ANİL"
+  },
+  {
+    "listed": [
+      "Νίκος"
+    ],
+    "text": "ΝΙΚΟΣ, ΝΊΚΟΣ",
+    "masked": "ΝΙΚΟΣ, •••"
+  },
+  {
+    "listed": [
+      "O'Brien"
+    ],
+    "text": "Hi, O\ua78bBrien",
+    "masked": "Hi, •••"
+  },
+  {
+    "listed": [
+      "O\ua78bBrien"
+    ],
+    "text": "O'Brien",
+    "masked": "•••"
+  },
+  {
+    "listed": [
+      "Ταΐσια"
+    ],
+    "text": "ΤΑΪ\u0301ΣΙΑ, ΤΑΙΣΙΑ",
+    "masked": "•••, ΤΑΙΣΙΑ"
+  },
+  {
+    "listed": [
+      "a'''''''''''''\"\"\"\"\"\"---------b"
+    ],
+    "text": "a'`\u00b4\u02b9\u02bb\u02bc\u02bd\u2018\u2019\u201b\u2032\ua78b\ua78c\"\u201c\u201d\u201e\u201f\u2033-\u2010\u2011\u2012\u2013\u2014\u2015\u2043\u2212b",
+    "masked": "•••"
   }
 ]

@@ -53,10 +53,20 @@ const COMPOSED = /(?:[\u1100-\u115f][\u1160-\u11a7][\u11a8-\u11ff]?|[^])[\p{M}\u
 // for an apostrophe go first. listed.rs holds the same sets.
 const typed = (text: string): string =>
   text
-    .replace(/[\u0060\u00b4\u02b9\u02bb-\u02bd\u2018\u2019\u201b\u2032\ua78c]/gu, "'")
+    .replace(/[\u0060\u00b4\u02b9\u02bb-\u02bd\u2018\u2019\u201b\u2032\ua78b\ua78c]/gu, "'")
     .replace(/[\u201c-\u201f\u2033]/gu, '"')
     .replace(/[\u2010-\u2015\u2043\u2212]/gu, '-');
 const plain = (text: string): string => typed(typed(text).normalize('NFKC'));
+
+// Lower case first: the capital "ẞ" becomes "ss" only by way of "ß". Turkish writes a capital "i" with its dot, which
+// lower case leaves behind as a mark of its own. One character at a time, so no "Σ" is folded by its place in a word, and
+// composed again, since "ΐ" has no capital of its own.
+const caseless = (text: string): string =>
+  [...text]
+    .map((char) => char.toLowerCase().toUpperCase().toLowerCase())
+    .join('')
+    .replace(/i\u0307+/gu, 'i')
+    .normalize('NFC');
 
 // Case folded, in one spelling, without invisible characters and with each run of spaces as one space; every character
 // keeps the span it came from, so a match can be cut out of the original text.
@@ -91,10 +101,9 @@ function fold(text: string): Folded {
       if (folded.chars.at(-1) === ' ') folded.ends[folded.ends.length - 1] = end;
       else push(' ', false);
     } else
-      for (const char of plain(unit))
-        for (const part of char.toUpperCase().toLowerCase())
-          // The drawn character decides: the sign in "Tim™" ends the word although its letters are T and M.
-          push(part, WORD.test(unit) && part !== "'");
+      for (const char of caseless(plain(unit)))
+        // The drawn character decides: the sign in "Tim™" ends the word although its letters are T and M.
+        push(char, WORD.test(unit) && char !== "'");
     at += unit.length;
   }
   return folded;

@@ -37,7 +37,7 @@ fn typed(c: char) -> char {
         | '\u{2019}'
         | '\u{201b}'
         | '\u{2032}'
-        | '\u{a78c}' => '\'',
+        | '\u{a78b}'..='\u{a78c}' => '\'',
         '\u{201c}'..='\u{201f}' | '\u{2033}' => '"',
         '\u{2010}'..='\u{2015}' | '\u{2043}' | '\u{2212}' => '-',
         c => c,
@@ -49,6 +49,23 @@ fn typed(c: char) -> char {
 // for an apostrophe go first. listed-private.ts holds the same sets.
 fn plain(text: &str) -> String {
     text.chars().map(typed).nfkc().map(typed).collect()
+}
+
+// Lower case first: the capital "ẞ" becomes "ss" only by way of "ß". Turkish writes a capital "i" with its dot, which
+// lower case leaves behind as a mark of its own. Composed again, since "ΐ" has no capital of its own.
+fn caseless(text: &str) -> String {
+    let mut folded = String::new();
+    for c in text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+    {
+        if c != '\u{307}' || !folded.ends_with('i') {
+            folded.push(c);
+        }
+    }
+    folded.nfc().collect()
 }
 
 struct Unit {
@@ -130,11 +147,7 @@ fn fold(text: &str) -> Folded {
         }
         // The drawn character decides: the sign in "Tim™" ends the word although its letters are T and M.
         let word = text.chars().next().is_some_and(is_word);
-        for c in plain(&text)
-            .chars()
-            .flat_map(char::to_uppercase)
-            .flat_map(char::to_lowercase)
-        {
+        for c in caseless(&plain(&text)).chars() {
             push(c, word && c != '\'');
         }
     }

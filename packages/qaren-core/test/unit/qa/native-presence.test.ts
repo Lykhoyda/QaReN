@@ -368,7 +368,8 @@ test('only an Android capture may say the keyboard covers a node', () => {
 });
 
 // Intent: AI-799. A text drawn in part still shows in a video, so only a view with no part inside its viewport is out.
-test('a view half outside the screen keeps a visible part; one fully outside has none', () => {
+// Source: AI-799. A frame does not say whether it cuts its content off, so only the edge of the screen counts.
+test('a view fully outside the screen has no visible part; one outside its scroll view may have', () => {
   const node = (index: number, y: number): NativeNode => ({
     ref: `@e${index}`,
     index,
@@ -377,10 +378,15 @@ test('a view half outside the screen keeps a visible part; one fully outside has
     rect: index ? { x: 0, y, width: 200, height: 40 } : { x: 0, y: 0, width: 400, height: 800 },
   });
   const nodes = [node(0, 0), node(1, -30), node(2, -60), node(3, 795), node(4, 900), node(5, 100)];
+  nodes.push(
+    { ...node(6, 200), type: 'ScrollView' },
+    { ...node(7, 300), parentIndex: 6 },
+    { ...node(8, 900), parentIndex: 6 },
+  );
   const offscreen = outsideViewport(nodes);
-  assert.deepEqual([...offscreen].sort(), [1, 2, 3, 4], 'the check keeps its own stricter rule');
+  assert.deepEqual([...offscreen].sort(), [1, 2, 3, 4, 7, 8], 'the check keeps its stricter rule');
   assert.deepEqual(
     nodes.map((_, index) => noVisiblePart(offscreen, index)),
-    [false, false, true, false, true, false],
+    [false, false, true, false, true, false, false, false, true],
   );
 });

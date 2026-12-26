@@ -967,7 +967,8 @@ test('secure captures withhold all screen text, including offscreen and empty fi
 });
 
 // Intent: AI-799. A listed text counts as shown when any part of its view can be on screen, and when its frame proves
-// nothing because a view inside it lies elsewhere; a view fully outside the screen shows nothing.
+// nothing because a view inside it lies elsewhere, or because it lies outside a scroll view that may not cut it off.
+// A view fully outside the screen, or one Android calls not visible, shows nothing.
 for (const [where, nodes, seen] of [
   [
     'scrolled half out at the top',
@@ -999,6 +1000,33 @@ for (const [where, nodes, seen] of [
       },
     ],
     true,
+  ],
+  [
+    'drawn past the edge of its scroll view',
+    [
+      { ref: '@row', type: 'ScrollView', rect: { x: 0, y: 200, width: 200, height: 40 } },
+      {
+        ref: '@name',
+        type: 'StaticText',
+        label: 'Hi, Robin',
+        parentIndex: 2,
+        rect: { x: 210, y: 200, width: 100, height: 40 },
+      },
+    ],
+    true,
+  ],
+  [
+    'that Android calls not visible',
+    [
+      {
+        ref: '@name',
+        type: 'StaticText',
+        label: 'Hi, Robin',
+        visibleToUser: false,
+        rect: { x: 0, y: 200, width: 200, height: 40 },
+      },
+    ],
+    false,
   ],
   [
     'fully outside the screen',
