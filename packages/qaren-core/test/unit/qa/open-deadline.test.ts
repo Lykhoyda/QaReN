@@ -57,9 +57,15 @@ const nodes = [
 ];
 
 test('W1 the installed-app start opens the session with its start deadline', async (t) => {
+  // Longer than a slow computer needs to start, and half the walk's budget, so the two cannot be mistaken.
+  const attachBudgetMs = 600_000;
   const opened: Record<string, unknown>[] = [];
+  let openedAt = 0;
   const handler = async (args: Record<string, unknown>) => {
-    if (args.action === 'open') opened.push(args);
+    if (args.action === 'open') {
+      openedAt = performance.now();
+      opened.push(args);
+    }
     return okResult(
       { appProcessIdentifier: 41, nodes, truncated: false, normalizationDroppedNodes: 0 },
       {
@@ -78,8 +84,8 @@ test('W1 the installed-app start opens the session with its start deadline', asy
   const request: WireRequest = {
     runId: 'synthetic-open-deadline',
     t0: Date.now(),
-    walkBudgetMs: 6000,
-    attachBudgetMs: 2000,
+    walkBudgetMs: 2 * attachBudgetMs,
+    attachBudgetMs,
     plan,
     prepared: preparePlan(plan, parsePlan(plan).blocks!),
     platform: 'ios',
@@ -118,8 +124,8 @@ test('W1 the installed-app start opens the session with its start deadline', asy
   assert.equal(opened.length, 1);
   const deadline = opened[0]!.openDeadline;
   assert.equal(typeof deadline, 'number', String(deadline));
-  assert.ok((deadline as number) > before, 'a deadline in the future');
-  assert.ok((deadline as number) <= before + 2000 + 50, 'inside the 2 s attach budget');
+  assert.ok((deadline as number) >= before + attachBudgetMs, 'the whole attach budget');
+  assert.ok((deadline as number) <= openedAt + attachBudgetMs, 'and no more than it');
 });
 
 // QaReN's own Android runner build runs before the attach clock, after the cheap refusals.
