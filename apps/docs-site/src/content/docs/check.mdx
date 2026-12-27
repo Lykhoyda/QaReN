@@ -140,6 +140,8 @@ or the two commits if the checkout moved to another one.
 What Gradle writes beside its own scripts, in `build/`, `.cxx/`, `.gradle/` and `.kotlin/`, is
 not a change, so a local Expo module needs no ignore rule for its build output. An edit to a
 file of your own inside such a folder goes unnoticed, whether you committed it or not.
+Files inside a Git submodule, or in a module kept as its own repository, are compared and named
+the same way, so a check also runs while they hold changes you have not committed.
 If the candidate cannot be read at all, for example because its volume dropped out, the run
 refuses `CANDIDATE_UNAVAILABLE` (exit 4) instead: nothing is known to have changed.
 A changed or untracked file over 256 MiB, such as
