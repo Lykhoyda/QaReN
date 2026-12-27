@@ -226,7 +226,7 @@ export const DECLARED_EDITS: EditList = {
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 118;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 119;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -342,7 +342,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: '    var textVisits = 0;\n',
-      to: '    var textVisits = 0;\n' + '    var plain;\n',
+      to: '    var textVisits = 0;\n' + '    var plain, flat;\n',
       count: 1,
     },
     {
@@ -355,7 +355,7 @@ export const DECLARED_EDITS: EditList = {
         '    function blockText(owner) {\n' +
         "      if (owner.animated) return { kind: 'unsupported' };\n",
       to:
-        '    function blockText(owner) {\n' +
+        '    function blockText(owner, all) {\n' +
         "      var unread = { kind: 'unsupported' };\n" +
         '      if (owner.animated && !plain) return unread;\n',
       count: 1,
@@ -392,7 +392,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: "            if (record.hostType !== 'RCTVirtualText') return { kind: 'unsupported' };\n",
-      to: "            if (record.hostType !== 'RCTVirtualText') return unread;\n",
+      to: "            if (record.hostType !== 'RCTVirtualText' && !all) return unread;\n",
       count: 1,
     },
     {
@@ -410,11 +410,14 @@ export const DECLARED_EDITS: EditList = {
       to:
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
-        '      var host = this[index];\n' +
-        '      if (!host.hidden && !record.flat) return;\n' +
+        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control;\n' +
         "      host.words = 'unread';\n" +
         '      try {\n' +
-        '        var said = record.hostType, fiber = record.fiber, paths = asked.own;\n' +
+        '        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;\n' +
+        '        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {\n' +
+        '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;\n' +
+        '          if (!control) return delete host.words;\n' +
+        '        }\n' +
         '        do {\n' +
         '          paths.forEach(function(path) {\n' +
         '            var v = path.reduce(ownData, fiber.memoizedProps);\n' +
@@ -424,7 +427,8 @@ export const DECLARED_EDITS: EditList = {
         "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
         '        plain = true;\n' +
         '        totalChars = 0;\n' +
-        "        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';\n" +
+        '        var text = control ? (control.all = control.all || blockText(control, 1)).content\n' +
+        "          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';\n" +
         "        host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         '      } catch (_) {}\n' +
@@ -445,9 +449,10 @@ export const DECLARED_EDITS: EditList = {
         '          if (privateInputs) capture.accepted',
       count: 1,
     },
+    // Version 119: only a text without a size cuts the read short; the app takes such a view with a testID as measured.
     {
-      from: '(width === 0 || height === 0)) evidence.complete = false;\n',
-      to: "(width === 0 || height === 0) && !(measured.flat = asked && measured.hostType === 'RCTText')) evidence.complete = false;\n",
+      from: '              if (measured.requiredMeasurement && (width === 0 || height === 0)) evidence.complete = false;\n',
+      to: "              if (measured.flat = measured.requiredMeasurement && !(width && height)) measured.hostType !== 'RCTText' ? flat = 1 : asked || (evidence.complete = false);\n",
       count: 1,
     },
     {

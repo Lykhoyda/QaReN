@@ -8,13 +8,16 @@ import {
   isWindow,
   keyboardCoversElement,
   keyboardHidesWords,
+  listedValues,
   nativeTypeOf,
+  onKeyboard,
   soleLabelTextOf,
   type Element,
   type Screen,
 } from './screen.js';
+import { OWN_WORDS } from './absent-words.js';
 import { ANDROID_FRAME_TOLERANCE_PX, hostPath, MODAL_HOST_TYPES } from './host-association.js';
-import type { HostTypography } from './host-typography.js';
+import { sizeless, type HostTypography } from './host-typography.js';
 import { oversizedView } from './resolve.js';
 
 export type LiteralVerdict = 'pass' | 'unsure' | 'fail';
@@ -246,8 +249,11 @@ export type AbsenceEvidence =
   | { verdict: 'absent' }
   | { verdict: 'present'; via: AbsenceMatch }
   | { verdict: 'unsure'; cause: AbsenceCause }
-  // Views whose words a complete read could not read: hidden ones, texts without a size, and shown ones the phone may
-  // leave out of its list, beside either of those or in a control whose text may hold the words.
+  // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
+  // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
+  // those or in a control whose text may hold the words. Three types name no view: 'alert' is an alert of the app
+  // in front of them, 'page' a page of which iOS lists no view, 'split' texts that were read and may show the words
+  // only together.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
@@ -340,12 +346,24 @@ const READ_HOST_TYPES: ReadonlySet<string> = new Set([
 const READ_HOST_FAMILIES =
   /^(RNSVG(?!Text|TSpan)\w+|ViewManagerAdapter_(ExpoImage|ExpoLinearGradient|ExpoBlur_ExpoBlur(Target)?View|ExpoGlassEffect_Glass(View|Container))(_.+)?)$/;
 
-// A text laid out with no width or no height: the native tree may leave it out. A view without a size is not read
-// this way, because the views inside it can still be drawn: its read stays incomplete.
-const collapsed = ({ nodes }: HostTypography, index: number): boolean => {
+// Nothing cut the read short but texts without a size, whose words the app compares.
+const readWhole = ({ complete, zeroSizeOnly }: HostTypography): boolean =>
+  complete || zeroSizeOnly === true;
+// A text, or in a whole read a view with a testID, laid out with no width or no height: the native tree may leave it
+// out, so the app compares its own words. What is inside such a view can still be drawn: doubtedBesideFlat.
+const collapsed = (
+  typography: HostTypography,
+  index: number,
+  { testID }: NonNullable<Screen['reactHostEvidence']>['hosts'][number],
+): boolean => {
+  const { nodes } = typography;
   const { text } = nodes[index];
   const node = text.kind === 'inline' ? nodes[text.ownerHostIndex] : nodes[index];
-  return node?.hostType === 'RCTText' && (node.rect?.width === 0 || node.rect?.height === 0);
+  return (
+    node !== undefined &&
+    sizeless(node) &&
+    (node.hostType === 'RCTText' || (testID !== undefined && readWhole(typography)))
+  );
 };
 const isText = (type: string): boolean => type === 'RCTText' || type === 'RCTVirtualText';
 const isRead = (type: string): boolean =>
@@ -366,7 +384,8 @@ const ownWindows = (typography: HostTypography, index: number): number[] =>
 // Android drops a window from its list while another one in front takes every touch: an alert, a picker, a popup menu,
 // a sheet. No fact in the read names the window left, so React's own views show whether theirs is listed: one shown
 // view found there by testID or whole text, at its own size. The name alone proves nothing, since Android's alert has
-// ids such as "message". Returns, per view found, the windows it may stand in.
+// ids such as "message". Returns, per view found, the windows it may stand in. iOS lists only a share sheet, or another
+// screen that native code opened, while one is in front, so there no view found means that the page is not listed.
 function listedIn(
   screen: Screen,
   { hosts }: NonNullable<Screen['reactHostEvidence']>,
@@ -389,6 +408,21 @@ function listedIn(
     return found ? [ownWindows(typography, index)] : [];
   });
 }
+const isLabelled = ({ accessibility }: HostTypography['nodes'][number]): boolean =>
+  (accessibility?.authoredLabel ?? 'absent') !== 'absent';
+const outsideModal = (
+  { nodes }: HostTypography,
+  hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
+  path: number[],
+  android: boolean,
+): boolean =>
+  nodes.some(
+    (n, at) =>
+      (MODAL_HOST_TYPES.has(n.hostType ?? '') ||
+        (!android && n.hostType === 'RNSFullWindowOverlay')) &&
+      hosts[at].hidden !== true &&
+      !path.includes(at),
+  );
 // The phone may leave a shown view out of its list. On both platforms: a view outside a shown modal, even one that
 // holds the modal. On iOS alone: a view under an authored label, a text marked not accessible, and a field or native
 // view inside one accessible element, which speaks only for the texts in it. On Android alone, where `listed` is given:
@@ -407,17 +441,89 @@ const mayBeUnlisted = (
     listed?.some((windows) => windows.every((at) => path.includes(at))) === false ||
     (!android &&
       ((!grouped && nodes[index].accessibility?.accessible === 'false') ||
-        path.some((at) => (nodes[at].accessibility?.authoredLabel ?? 'absent') !== 'absent') ||
+        path.some((at) => isLabelled(nodes[at])) ||
         (grouped && path.slice(1).some((at) => nodes[at].accessibility?.accessible === 'true')))) ||
-    nodes.some(
-      (n, at) =>
-        (MODAL_HOST_TYPES.has(n.hostType ?? '') ||
-          (!android && n.hostType === 'RNSFullWindowOverlay')) &&
-        hosts[at].hidden !== true &&
-        !path.includes(at),
-    )
+    outsideModal(typography, hosts, path, android)
   );
 };
+// The app compares a shown text it cannot report as plain together with all text of the outermost control around it. A
+// label on a view around that control hides more text than the app compared. A field's own label it compared too.
+const labelledAroundControl = (
+  typography: HostTypography,
+  hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
+  index: number,
+): boolean => {
+  const path = hostPath(typography, index) ?? [];
+  const control = path.map((at) => hosts[at].capabilities.press).lastIndexOf(true);
+  const own = typography.nodes[index].accessibility?.authoredLabel === 'present' ? 1 : 0;
+  return path.slice(Math.max(control + 1, own)).some((at) => isLabelled(typography.nodes[at]));
+};
+// On iOS, beside a view with a testID and no size, one rule: a shown view that may hold the words and that the phone may
+// leave out of its list keeps the check unsure. The app reports no element's label or value, and the phone may leave out:
+// - a kind QaReN does not know, such as SVG text, or a web page: iOS 26.5 leaves out what a page draws on a canvas or
+//   marks aria-hidden.
+// - words of a field, a native header, tab or refresh control, or a switch. iOS 26.5 lists a field without its grey
+//   placeholder, so only the app's 'clear' settles such a view.
+// - an element without a size that still shows what it holds, such as a button around an icon with an absolute position.
+//   The icon may be hidden from accessibility, so the element answers for it.
+// - an element, a text or a view QaReN cannot read, inside a view without a size. Where that view clips, nothing in it
+//   is drawn, and a text the app can report settles as in a hidden view.
+// - all that stands outside a view marked as modal, or outside a native modal screen or sheet. For such a view the app
+//   answers 'unread', and one shown element or unreadable view outside it is enough: nobody works out what it covers.
+//   A view around it counts too, such as a native tab. A text on a control also gets 'unread' when its control holds
+//   the words in other letter case, such as "Saved" in "Unsaved changes", and nothing tells the two apart.
+// - an element inside another element, though iOS 26.5 lists a button or a labelled icon there, or behind a modal.
+// The phone lists an open modal apart, so nothing around the modal counts.
+const doubtedBesideFlat = (
+  typography: HostTypography,
+  hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
+  index: number,
+): boolean => {
+  const { nodes } = typography;
+  const node = nodes[index];
+  const type = node.hostType ?? '';
+  const text = isText(type);
+  const own = OWN_WORDS.test(type) && hosts[index].words !== 'clear';
+  if (!text && (own || !isRead(type))) return true;
+  const element = (at: number): boolean =>
+    isLabelled(nodes[at]) ||
+    !['absent', 'false'].includes(nodes[at].accessibility?.accessible ?? 'absent');
+  // React Native marks every text accessible, and an element speaks for the texts in it.
+  const speaks = (at: number): boolean => (text ? isLabelled(nodes[at]) : element(at));
+  const path = hostPath(typography, index) ?? [];
+  const outside = (at: number): boolean =>
+    hosts[at].hidden !== true && !hostPath(typography, at)?.includes(index);
+  if (
+    hosts[index].words === 'unread' &&
+    nodes.some((n, at) => (element(at) || unreadable(n)) && outside(at))
+  )
+    return true;
+  const modal = path.findIndex((at) => MODAL_HOST_TYPES.has(nodes[at].hostType ?? ''));
+  const around = path.slice(1, modal < 0 ? undefined : modal);
+  const flat = around.filter((at) => sizeless(nodes[at]));
+  if (flat.length > 0 && (speaks(index) || unreadable(node))) return true;
+  if (text && !sizeless(node) && flat.some((at) => hosts[at].clips !== true)) return true;
+  const drawsInside = (): boolean =>
+    hosts[index].clips !== true &&
+    nodes.some((n, at) => !sizeless(n) && hostPath(typography, at)?.includes(index));
+  if (sizeless(node) && speaks(index) && drawsInside()) return true;
+  return speaks(index) && (around.some(speaks) || outsideModal(typography, hosts, path, false));
+};
+// Whether texts beside each other may show the words: the end of one, whole ones, then the start of another. An app can
+// draw its texts in another order than it holds them, and a space as a gap, so neither counts.
+function spreadOver(texts: string[], text: string): boolean {
+  const [words, ...parts] = [text, ...texts].map((t) => t.replace(/\s+/g, ''));
+  // How many letters of the words have been shown where one text may end.
+  const ends: number[] = [];
+  for (let at = 1; at < words.length; at++)
+    if (
+      parts.some(
+        (p) => p.endsWith(words.slice(0, at)) || ends.some((from) => words.slice(from, at) === p),
+      )
+    )
+      ends.push(at);
+  return parts.some((p) => p.includes(words) || ends.some((at) => p.startsWith(words.slice(at))));
+}
 // UIKit adds a tab of its own, with a word of its own, beyond five.
 const tabScreens = (typography: HostTypography, host: number): number =>
   typography.nodes.filter((n) => n.parentHostIndex === host && n.hostType === 'RNSTabsScreenIOS')
@@ -427,7 +533,9 @@ const tabScreens = (typography: HostTypography, host: number): number =>
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
-// Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread.
+// On iOS the same answer settles a shown text on a control that the app cannot report as plain.
+// Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread, with 'alert'
+// for an alert of the app, 'page' for a page that iOS does not list and 'split' for words that texts may show together.
 function hiddenReactCarrier(
   screen: Screen,
   text: string,
@@ -439,12 +547,18 @@ function hiddenReactCarrier(
   const compared = evidence.wordsOf === text;
   let answered = compared;
   const open: string[] = [];
-  const beside = typography.zeroSizeOnly === true || evidence.hosts.some((h) => h.hidden === true);
+  const beside = evidence.hosts.some(
+    (host, index) => host.hidden === true || collapsed(typography, index, host),
+  );
+  // A read without such a view was whole before the app compared any, so those screens keep their answers.
+  const flat = typography.nodes.some(
+    (node, at) => !isText(node.hostType ?? '') && collapsed(typography, at, evidence.hosts[at]),
+  );
   const marked = compared && evidence.hosts.some((h) => h.drawsWords !== undefined);
   let listed: number[][] | undefined;
   for (const [index, host] of evidence.hosts.entries()) {
     const node = typography.nodes[index];
-    if (host.hidden !== true && !collapsed(typography, index)) {
+    if (host.hidden !== true && !collapsed(typography, index, host)) {
       if (host.testID === text || (node?.text.kind === 'block' && node.text.content.includes(text)))
         return 'carrier';
       // The marks of the controls around a text: 'match' proves the words are in it, 'unread' that they may be.
@@ -453,11 +567,21 @@ function hiddenReactCarrier(
           ? (hostPath(typography, index) ?? []).map((at) => evidence.hosts[at].drawsWords)
           : [];
       const exact = drawn.includes('match');
+      if (node && flat && doubtedBesideFlat(typography, evidence.hosts, index)) {
+        open.push(node.hostType ?? '');
+        continue;
+      }
       if (node && (exact || (unreadable(node) && (beside || drawn.includes('unread'))))) {
         if (platform === 'android') listed ??= listedIn(screen, evidence, typography);
         if (mayBeUnlisted(typography, evidence.hosts, index, listed)) {
           if (exact) return 'carrier';
-          open.push(node.hostType ?? '');
+          // On Android an answer for a shown text settles nothing: the window it stands in may not be listed.
+          if (
+            listed ||
+            host.words !== 'clear' ||
+            labelledAroundControl(typography, evidence.hosts, index)
+          )
+            open.push(node.hostType ?? '');
         }
       }
       continue;
@@ -486,9 +610,24 @@ function hiddenReactCarrier(
     )
       open.push(type);
   }
+  // iOS lists the value a view speaks, such as a progress bar's. Only a field's is among the screen's texts.
+  const says = (e: Element) => listedValues.get(e)?.includes(text);
+  if (flat && open.length === 0 && screen.elements.some(says)) return 'carrier';
   // A view found above is proof even in a read cut short; finding none is not.
-  if (!evidence.complete || !(typography.complete || typography.zeroSizeOnly === true))
-    return 'unread';
+  if (!evidence.complete || !readWhole(typography)) return 'unread';
+  // Behind the app's own alert too the phone may leave out more than it lists.
+  if (flat && appAlertInFront(screen)) open.unshift('alert');
+  // With none of its views listed, the page may still be in sight, such as above a share sheet.
+  else if (flat && listedIn(screen, evidence, typography).length === 0) open.unshift('page');
+  // Either list alone may miss a part: React's an animated text, the phone's a text in a labelled group or one hidden from
+  // accessibility, which is drawn all the same. The keys of a keyboard are one letter each and could spell any words.
+  if (flat && open.length === 0) {
+    const texts = [
+      ...typography.nodes.flatMap(({ text: own }) => (own.kind === 'block' ? own.content : [])),
+      ...screen.elements.flatMap((e) => (onKeyboard(e) ? [] : (e.label ?? []))),
+    ];
+    if (spreadOver(texts, text)) open.push('split');
+  }
   return answered || open.length === 0 ? open : 'unread';
 }
 

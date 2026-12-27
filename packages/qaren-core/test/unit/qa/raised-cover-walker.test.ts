@@ -16,6 +16,7 @@ import {
   hostOf,
   listReads,
   place,
+  programLayout,
   unlist,
   type Reads,
   type Shown,
@@ -289,6 +290,24 @@ test('a tap goes out once when a read shows that the raised view found over its 
       if (line === FILL) assert.equal(outcome, 'pass', reason);
     }
   }
+});
+
+// The bug: a cover held in a view with a testID and no height got the press on iOS, because such a view made the app
+// call its whole layout read incomplete. The recorded banner's holder has no height; here it gets a testID too.
+test('a press stays unsent under a cover held in a view with a testID and no height', async () => {
+  let shown: Shown | undefined;
+  const reads = await bannerReads((screen) => {
+    const { parentHostIndex } = screen.layout[hostOf(screen, 'offer-cover')];
+    screen.hosts[parentHostIndex!].testID = 'offer-holder';
+    shown = screen;
+  });
+  const { outcome, reason, actions } = await run(TAP, {
+    ...reads,
+    layout: await programLayout(shown!),
+  });
+  assert.deepEqual(actions, []);
+  assert.equal(outcome, 'fail');
+  assert.match(reason, /; covered by button at 16,529,220,40$/);
 });
 
 test('a raised view without a testID stops the press too, and the refusal names it', async () => {

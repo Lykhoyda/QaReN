@@ -52,6 +52,13 @@ const hidden = (...children: Fiber[]) =>
   host('RCTView', { accessibilityElementsHidden: true }, children);
 
 async function begin(absent: string | undefined, ...roots: Fiber[]) {
+  return beginOn(undefined, absent, ...roots);
+}
+async function beginOn(
+  platform: string | undefined,
+  absent: string | undefined,
+  ...roots: Fiber[]
+) {
   const current = roots.map((root) => ({ current: root }));
   const sandbox = createSandbox();
   Object.assign(sandbox, {
@@ -60,7 +67,7 @@ async function begin(absent: string | undefined, ...roots: Fiber[]) {
       getFiberRoots: (id: number) => new Set(id === 1 ? current : []),
     },
   });
-  const args = absent === undefined ? 'true' : `true, ${absentWordsRequest(absent)}`;
+  const args = absent === undefined ? 'true' : `true, ${absentWordsRequest(absent, platform)}`;
   const { default: vm } = await import('node:vm');
   const started = vm.runInContext(`__QAREN.beginQaCapture(${args})`, sandbox);
   await new Promise((r) => setTimeout(r, 5));
@@ -71,6 +78,48 @@ async function begin(absent: string | undefined, ...roots: Fiber[]) {
   assert.equal(reply.state, 'ready');
   return { tree: JSON.parse(reply.tree), wire: reply.tree as string };
 }
+// Intent: the app may answer for a field, a native header, tab or refresh control, or a switch in plain sight only on iOS
+// and only on a screen with a view that has a testID and no size, and never with the view's words.
+test('the app answers for shown views with words of their own only on iOS beside a view without a size, and with a code', async () => {
+  const shown = () => [
+    host('RCTSinglelineTextInputView', { placeholder: 'Card declined', text: '', value: '' }),
+    host('RCTMultilineTextInputView', { text: 'Dear Sam', value: 'Dear Sam' }),
+    host('RNSScreenStackHeaderConfig', { title: 'My cards' }),
+    host('RNSTabsScreenIOS', { title: 'Card declined' }),
+    host('RCTSwitch', { accessibilityValue: { text: 'Paused' } }),
+    host('RCTRefreshControl', { title: 'Loading' }),
+    host('RCTView', { accessibilityLabel: 'Card declined' }),
+  ];
+  const flat = (type: string) => {
+    const node = host(type, { testID: 'flat' });
+    node.stateNode = { measureInWindow: (cb: (...r: number[]) => void) => cb(10, 20, 374, 0) };
+    return node;
+  };
+  const sent = async (platform: string, ...beside: Fiber[]) => {
+    const { tree, wire } = await beginOn(
+      platform,
+      'Card declined',
+      host('RCTView', {}, [...shown(), ...beside]),
+    );
+    for (const words of ['Card declined', 'Dear Sam', 'My cards', 'Paused', 'Loading'])
+      assert.equal(wire.includes(words), false, words);
+    return tree.hostEvidence.hosts.slice(1, 8).map((h: Props) => h.words);
+  };
+  const none = Array(7).fill(undefined);
+  assert.deepEqual(await sent('ios', flat('RCTRefreshControl')), [
+    'match',
+    'unread',
+    'clear',
+    'match',
+    'clear',
+    'clear',
+    undefined,
+  ]);
+  assert.deepEqual(await sent('ios'), none);
+  assert.deepEqual(await sent('ios', flat('RCTText')), none);
+  assert.deepEqual(await sent('android', flat('RCTRefreshControl')), none);
+});
+
 const codes = async (absent: string, ...under: Fiber[]) => {
   const { tree } = await begin(absent, host('RCTView', {}, [hidden(...under)]));
   assert.ok(validateReactHostEvidence(tree.hostEvidence)?.complete);
@@ -317,10 +366,12 @@ test('words split over nested runs are compared as one text', async () => {
   ]);
 });
 
-test('only an absence read answers, only for hidden hosts, and no label word is added to the reply', async () => {
+test('only an absence read answers, only for hidden hosts and unreadable text on a control, and no word is added to the reply', async () => {
   const screen = () =>
     host('RCTView', {}, [
       text('Shown'),
+      wrap({ entering: {} }, text('Loose')),
+      host('RCTView', { onClick: () => undefined }, [wrap({ entering: {} }, text('Pay rent'))]),
       hidden(
         host('RCTImageView', { accessibilityLabel: 'Balance 4,210 EUR' }),
         text('Private note', { style: { textTransform: 'uppercase' } }),
@@ -334,7 +385,8 @@ test('only an absence read answers, only for hidden hosts, and no label word is 
   const asked = await begin('Report saved', screen());
   assert.deepEqual(
     asked.tree.hostEvidence.hosts.map((h: Props) => h.words),
-    [undefined, undefined, 'clear', 'clear', 'clear'],
+    // Breadth-first: the button, the hidden view, 'Loose', then 'Pay rent' and what the hidden view holds.
+    [undefined, undefined, undefined, 'clear', undefined, 'clear', 'clear', 'clear'],
   );
   for (const secret of ['Balance', '4,210', 'Private note', 'Report saved'])
     assert.equal(asked.wire.includes(secret), false, secret);
@@ -437,7 +489,7 @@ const decide = (evidence: unknown, words: string) =>
     { kind: 'wait', quoted: 'note-screen' } as never,
   );
 
-test('the app may answer only the three codes, and an answer for a shown view decides nothing', async () => {
+test('the app may answer only the three codes, and an answer for a shown plain text decides nothing', async () => {
   const { tree } = await begin(
     'Report saved',
     host('RCTView', {}, [text('Shown'), hidden(labelled())]),

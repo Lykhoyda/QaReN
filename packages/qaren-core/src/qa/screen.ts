@@ -27,7 +27,12 @@ import {
   NATIVE_PRESENCE_UNKNOWN_REASONS,
 } from './native-presence.js';
 import type { NativePresence, NativePresenceNode } from './native-presence.js';
-import { associateHeadings, markZeroSize, validateHostTypography } from './host-typography.js';
+import {
+  associateHeadings,
+  markZeroSize,
+  sizeless,
+  validateHostTypography,
+} from './host-typography.js';
 import type { HeadingEvidence, HostTypography } from './host-typography.js';
 import {
   associateHosts,
@@ -198,6 +203,8 @@ export function reactOnlyFactsOf(element: Element): ReactOnlyFacts | undefined {
 const labelAncestors = new WeakMap<Element, Element[]>();
 const soleLabelTexts = new WeakMap<Element, Element>();
 const nativeTypes = new WeakMap<Element, string>();
+// The value the phone listed. Element.value holds React's 'on' or 'off' instead where a switch has one.
+export const listedValues = new WeakMap<Element, string>();
 const elementFrames = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const elementWindowOrigins = new WeakMap<Element, { x: number; y: number }>();
 const nativeAncestors = new WeakMap<Element, Element[]>();
@@ -588,7 +595,9 @@ export interface ReactHostObservation {
   disabled?: true;
   readOnly?: true;
   hidden?: true;
-  // A hidden host's or zero-size text's own words against ReactHostEvidence.wordsOf, compared in the app.
+  // Compared in the app against ReactHostEvidence.wordsOf: the own words of a host that is hidden or has no size, or, for
+  // a shown text the app cannot report as plain, all text of the outermost control around it. Always 'unread' on a shown
+  // host that may take what stands behind it out of the phone's list, such as a view marked as modal.
   words?: (typeof HIDDEN_WORDS)[number];
   // A control's text, as the app reports it, against ReactHostEvidence.wordsOf. Set by markDrawnWords, never by the app.
   drawsWords?: 'match' | 'unread';
@@ -611,7 +620,7 @@ const POINTER_EVENTS = ['auto', 'none', 'box-none', 'box-only'] as const;
 const HIDDEN_WORDS = ['match', 'clear', 'unread'] as const;
 
 export interface ReactHostEvidence {
-  // The quoted words this read compared hidden hosts with; set by the capture, never by the app.
+  // The quoted words behind every ReactHostObservation.words of this read; set by the capture, never by the app.
   wordsOf?: string;
   hosts: ReactHostObservation[];
   complete: boolean;
@@ -621,6 +630,7 @@ export interface ReactHostEvidence {
 export function validateReactHostEvidence(
   value: unknown,
   wordsOf?: string,
+  android = false,
 ): ReactHostEvidence | undefined {
   if (
     !isRecord(value) ||
@@ -686,6 +696,15 @@ export function validateReactHostEvidence(
       ? undefined
       : validateHostTypography(value.typography, hosts.length);
   if (value.typography !== undefined && !typography) return undefined;
+  // Only an iOS read has a rule for what a view with a testID and no size may hide. On Android it cuts the read short.
+  if (
+    android &&
+    typography?.nodes.some(
+      (node, index) =>
+        node.hostType !== 'RCTText' && hosts[index].testID !== undefined && sizeless(node),
+    )
+  )
+    typography.complete = false;
   return {
     hosts,
     complete: value.complete,
@@ -1588,6 +1607,7 @@ export function join(
     // Secure values stay in private boundary data, never in the public value property.
     const value = element.secure ? undefined : (digestValue(match?.value) ?? nodeValue);
     if (value !== undefined) element.value = value;
+    if (nodeValue && !element.secure) listedValues.set(element, nodeValue);
     const placeholder = nonEmpty(match?.placeholder);
     if (placeholder) element.placeholder = placeholder;
     if (nativeKind === 'input' && !testID && !label && (n.value === undefined || n.value === ''))

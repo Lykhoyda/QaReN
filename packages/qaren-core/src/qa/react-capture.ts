@@ -235,6 +235,7 @@ export async function captureQaReact(
   client: Pick<CDPClient, 'withPrivateHelperWorld' | 'isConnected'>,
   typography = false,
   absent?: string,
+  platform?: string,
 ): Promise<ReactObservation> {
   const started = performance.now();
   const deadline = started + 1500;
@@ -259,7 +260,7 @@ export async function captureQaReact(
         try {
           const start = completion(
             await evaluate(
-              `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'}${absent === undefined ? '' : `, ${absentWordsRequest(absent)}`})`,
+              `globalThis.__QAREN.beginQaCapture(${typography === true ? 'true' : 'false'}${absent === undefined ? '' : `, ${absentWordsRequest(absent, platform)}`})`,
               remaining(),
               undefined,
               'read',
@@ -319,12 +320,13 @@ export function createQaReactCapture(
     CDPClient,
     'withPrivateHelperWorld' | 'isConnected' | 'connectionGeneration' | 'reinjectHelpers'
   >,
+  platform?: string,
 ): (typography?: boolean, absent?: string) => Promise<ReactObservation> {
   let generation = client.connectionGeneration;
   return async (typography = false, absent?: string) => {
     const reconnected = () => client.connectionGeneration !== generation;
     try {
-      const observation = await captureQaReact(client, typography, absent);
+      const observation = await captureQaReact(client, typography, absent, platform);
       const result = reconnected() ? { ...observation, reconnected: true as const } : observation;
       generation = client.connectionGeneration;
       return result;
@@ -342,7 +344,7 @@ export function createQaReactCapture(
           return false;
         });
         try {
-          const observation = await captureQaReact(client, typography, absent);
+          const observation = await captureQaReact(client, typography, absent, platform);
           generation = client.connectionGeneration;
           return { ...observation, reconnected: true };
         } catch (retry) {

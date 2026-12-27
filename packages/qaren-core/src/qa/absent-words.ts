@@ -5,6 +5,7 @@ import { INPUT_HOST_TYPES } from './input-host-types.js';
 // The program describes a view as lines: its host type, each `own` prop, each `wrap` prop of every fiber between it
 // and its parent view, and, for `unread` alone, the folded words of a text it could not read as styled. A text run
 // outside any text adds no words: it may be what a person typed into the field around it.
+// For a shown text those folded words are all words of the outermost control around it.
 // A prop is its JSON, `[length]` for an object or array, or undefined. JSON escapes line breaks, so a line is one prop.
 const OWN = [
   'accessibilityLabel',
@@ -32,6 +33,14 @@ const OWN = [
 type OwnProp = (typeof OWN)[number];
 const SPOKEN = OWN.slice(0, 8);
 const WRAP = ['animatedProps', 'accessibilityLabel'];
+// On iOS a shown view with one of these marks can take what stands behind it out of the phone's list: a view marked as
+// modal, a native modal screen or sheet. The program answers 'unread' for it, whatever words it holds.
+const FRONT = ['aria-modal', 'accessibilityViewIsModal', 'stackPresentation'];
+
+// Native kinds with words of their own, such as a field's placeholder, a header's title or a switch's spoken value. On
+// iOS, beside a view with a testID and no size, the program answers for a shown one as for a hidden one. Nowhere else:
+// a field's answer can tell that it is not empty.
+export const OWN_WORDS = /TextInput|HeaderConfig|TabsScreen|RefreshControl|Switch/;
 
 const LINE = '(?:[^\\n]*\\n)';
 const END = '(?![^\\n])';
@@ -73,7 +82,7 @@ const scriptLiteral = (value: unknown): string =>
   );
 
 // A script expression, not data: the app builds each pattern once per read, not once per hidden view.
-export function absentWordsRequest(words: string): string {
+export function absentWordsRequest(words: string, platform?: string): string {
   const asked = literal(JSON.stringify(words).slice(1, -1));
   // Numbers are spoken without letters, so words that hold a letter cannot be one.
   const number = words.toLowerCase() === words.toUpperCase() ? '' : '[-\\d]|';
@@ -119,6 +128,9 @@ export function absentWordsRequest(words: string): string {
     words: scriptLiteral(words),
     own: scriptLiteral(OWN.map((prop) => prop.split('.'))),
     wrap: scriptLiteral(WRAP.map((prop) => [prop])),
+    front: scriptLiteral(FRONT),
+    over: '/true|modal|sheet/i',
+    kinds: String(platform === 'ios' ? OWN_WORDS : /(?!)/),
     match: `RegExp(${scriptLiteral(`^${any(match)}`)})`,
     unread: `RegExp(${scriptLiteral(`^${any(unread)}`)})`,
   };

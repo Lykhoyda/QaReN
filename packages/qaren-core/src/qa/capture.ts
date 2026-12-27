@@ -1371,7 +1371,12 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         Math.round(now() - started),
       );
     const hostEvidence = markDrawnWords(
-      validateReactHostEvidence(react.hostEvidence, react.wordsOf),
+      validateReactHostEvidence(
+        react.hostEvidence,
+        react.wordsOf,
+        // Only the Android runner sends a scale.
+        native.pointScale !== undefined,
+      ),
       digest,
     );
     const nativePresence =

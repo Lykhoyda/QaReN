@@ -184,11 +184,13 @@ export function validateHostTypography(
   return structuredClone(snapshot);
 }
 
+/** Laid out with no width or no height. */
+export const sizeless = ({ rect }: HostTypography['nodes'][number]): boolean =>
+  rect?.width === 0 || rect?.height === 0;
+
 // An absence read answers for a text without a size, so the app leaves that read complete; no other use may rely on it.
 export function markZeroSize(typography: HostTypography): HostTypography {
-  const flat = typography.nodes.some(
-    ({ hostType, rect }) => hostType === 'RCTText' && (rect?.width === 0 || rect?.height === 0),
-  );
+  const flat = typography.nodes.some((node) => node.hostType === 'RCTText' && sizeless(node));
   return typography.complete && flat
     ? { ...typography, complete: false, zeroSizeOnly: true }
     : typography;
