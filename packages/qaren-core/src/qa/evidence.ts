@@ -14,7 +14,7 @@ import {
   type Screen,
 } from './screen.js';
 import { ANDROID_FRAME_TOLERANCE_PX, hostPath, MODAL_HOST_TYPES } from './host-association.js';
-import type { HostTypography } from './host-typography.js';
+import { sizeless, type HostTypography } from './host-typography.js';
 import { oversizedView } from './resolve.js';
 
 export type LiteralVerdict = 'pass' | 'unsure' | 'fail';
@@ -340,12 +340,24 @@ const READ_HOST_TYPES: ReadonlySet<string> = new Set([
 const READ_HOST_FAMILIES =
   /^(RNSVG(?!Text|TSpan)\w+|ViewManagerAdapter_(ExpoImage|ExpoLinearGradient|ExpoBlur_ExpoBlur(Target)?View|ExpoGlassEffect_Glass(View|Container))(_.+)?)$/;
 
-// A text laid out with no width or no height: the native tree may leave it out. A view without a size is not read
-// this way, because the views inside it can still be drawn: its read stays incomplete.
-const collapsed = ({ nodes }: HostTypography, index: number): boolean => {
+// Nothing cut the read short but texts without a size, whose words the app compares.
+const readWhole = ({ complete, zeroSizeOnly }: HostTypography): boolean =>
+  complete || zeroSizeOnly === true;
+// A text, or in a whole read a view with a testID, laid out with no width or no height: the native tree may leave it
+// out, so the app compares its own words. The views inside such a view can still be drawn: mayBeUnlisted doubts them.
+const collapsed = (
+  typography: HostTypography,
+  index: number,
+  { testID }: NonNullable<Screen['reactHostEvidence']>['hosts'][number],
+): boolean => {
+  const { nodes } = typography;
   const { text } = nodes[index];
   const node = text.kind === 'inline' ? nodes[text.ownerHostIndex] : nodes[index];
-  return node?.hostType === 'RCTText' && (node.rect?.width === 0 || node.rect?.height === 0);
+  return (
+    node !== undefined &&
+    sizeless(node) &&
+    (node.hostType === 'RCTText' || (testID !== undefined && readWhole(typography)))
+  );
 };
 const isText = (type: string): boolean => type === 'RCTText' || type === 'RCTVirtualText';
 const isRead = (type: string): boolean =>
@@ -390,9 +402,9 @@ function listedIn(
   });
 }
 // The phone may leave a shown view out of its list. On both platforms: a view outside a shown modal, even one that
-// holds the modal. On iOS alone: a view under an authored label, a text marked not accessible, and a field or native
-// view inside one accessible element, which speaks only for the texts in it. On Android alone, where `listed` is given:
-// a view whose window shows no sign of being listed.
+// holds the modal. On iOS alone: a view under an authored label or inside a view without a size, a text marked not
+// accessible, and a field or native view inside one accessible element, which speaks only for the texts in it. On
+// Android alone, where `listed` is given: a view whose window shows no sign of being listed.
 const mayBeUnlisted = (
   typography: HostTypography,
   hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
@@ -408,6 +420,7 @@ const mayBeUnlisted = (
     (!android &&
       ((!grouped && nodes[index].accessibility?.accessible === 'false') ||
         path.some((at) => (nodes[at].accessibility?.authoredLabel ?? 'absent') !== 'absent') ||
+        path.slice(1).some((at) => collapsed(typography, at, hosts[at])) ||
         (grouped && path.slice(1).some((at) => nodes[at].accessibility?.accessible === 'true')))) ||
     nodes.some(
       (n, at) =>
@@ -439,12 +452,14 @@ function hiddenReactCarrier(
   const compared = evidence.wordsOf === text;
   let answered = compared;
   const open: string[] = [];
-  const beside = typography.zeroSizeOnly === true || evidence.hosts.some((h) => h.hidden === true);
+  const beside = evidence.hosts.some(
+    (host, index) => host.hidden === true || collapsed(typography, index, host),
+  );
   const marked = compared && evidence.hosts.some((h) => h.drawsWords !== undefined);
   let listed: number[][] | undefined;
   for (const [index, host] of evidence.hosts.entries()) {
     const node = typography.nodes[index];
-    if (host.hidden !== true && !collapsed(typography, index)) {
+    if (host.hidden !== true && !collapsed(typography, index, host)) {
       if (host.testID === text || (node?.text.kind === 'block' && node.text.content.includes(text)))
         return 'carrier';
       // The marks of the controls around a text: 'match' proves the words are in it, 'unread' that they may be.
@@ -487,8 +502,7 @@ function hiddenReactCarrier(
       open.push(type);
   }
   // A view found above is proof even in a read cut short; finding none is not.
-  if (!evidence.complete || !(typography.complete || typography.zeroSizeOnly === true))
-    return 'unread';
+  if (!evidence.complete || !readWhole(typography)) return 'unread';
   return answered || open.length === 0 ? open : 'unread';
 }
 

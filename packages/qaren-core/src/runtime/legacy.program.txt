@@ -976,7 +976,7 @@
             if (!measured) { settle(true); return; }
             if ([x, y, width, height].every(function(v) { return typeof v === 'number' && Number.isFinite(v); }) && width >= 0 && height >= 0) {
               measured.node.rect = { x: x, y: y, width: width, height: height };
-              if (measured.requiredMeasurement && (width === 0 || height === 0) && !(measured.flat = asked && measured.hostType === 'RCTText')) evidence.complete = false;
+              if ((measured.flat = measured.requiredMeasurement && !(width && height)) && !asked && measured.hostType === 'RCTText') evidence.complete = false;
             } else if (measured.requiredMeasurement) evidence.complete = false;
             active--;
             Promise.resolve().then(pump);

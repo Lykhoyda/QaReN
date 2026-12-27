@@ -27,7 +27,12 @@ import {
   NATIVE_PRESENCE_UNKNOWN_REASONS,
 } from './native-presence.js';
 import type { NativePresence, NativePresenceNode } from './native-presence.js';
-import { associateHeadings, markZeroSize, validateHostTypography } from './host-typography.js';
+import {
+  associateHeadings,
+  markZeroSize,
+  sizeless,
+  validateHostTypography,
+} from './host-typography.js';
 import type { HeadingEvidence, HostTypography } from './host-typography.js';
 import {
   associateHosts,
@@ -620,6 +625,7 @@ export interface ReactHostEvidence {
 export function validateReactHostEvidence(
   value: unknown,
   wordsOf?: string,
+  android = false,
 ): ReactHostEvidence | undefined {
   if (
     !isRecord(value) ||
@@ -685,6 +691,16 @@ export function validateReactHostEvidence(
       ? undefined
       : validateHostTypography(value.typography, hosts.length);
   if (value.typography !== undefined && !typography) return undefined;
+  // The app takes a view with a testID and no size as measured. Only iOS reads have a rule for what such a view may
+  // hide, so on Android it leaves the read incomplete.
+  if (
+    android &&
+    typography?.nodes.some(
+      (node, index) =>
+        node.hostType !== 'RCTText' && hosts[index].testID !== undefined && sizeless(node),
+    )
+  )
+    typography.complete = false;
   return {
     hosts,
     complete: value.complete,

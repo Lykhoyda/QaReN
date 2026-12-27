@@ -3,7 +3,9 @@
 // not offer it. The keyboard was open then; its windows are left out here, so nothing here is near a keyboard.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { captureScreen } from '../../../dist/qa/capture.js';
+import { captureQaReact } from '../../../dist/qa/react-capture.js';
 import { join, validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import type {
   DigestEntry,
@@ -19,6 +21,7 @@ import {
   type Frame,
   type Recorded,
 } from './paint-cover-fixtures.ts';
+import { createSandbox } from '../helpers/inject-harness.js';
 
 type Layout = NonNullable<ReactHostEvidence['typography']>['nodes'][number];
 
@@ -92,6 +95,63 @@ const evidence = ({ hosts, layout }: Shown, typography: boolean) => ({
       }
     : {}),
 });
+
+/** The layout read of the recorded views by the program QaReN runs inside the app. */
+export async function programLayout({ hosts, layout }: Shown): Promise<ReactHostEvidence> {
+  const fibers = hosts.map(({ testID, nativeID, pointerEvents, zIndex, ...host }, i) => ({
+    tag: 5,
+    type: layout[i].hostType,
+    memoizedProps: {
+      testID,
+      nativeID,
+      pointerEvents,
+      ...(host.capabilities.press ? { onClick: () => undefined } : {}),
+      style: { zIndex, ...(host.ownLayer ? { isolation: 'isolate' } : {}) },
+    },
+    stateNode: {
+      measureInWindow: (cb: (...frame: number[]) => void) => {
+        const { x, y, width, height } = layout[i].rect!;
+        cb(x, y, width, height);
+      },
+    },
+    return: null as unknown,
+    child: null as unknown,
+    sibling: null as unknown,
+  }));
+  const childrenOf = (parent: number | null) =>
+    [...fibers.keys()]
+      .filter((i) => layout[i].parentHostIndex === parent)
+      .sort((a, b) => hosts[a].order! - hosts[b].order!)
+      .map((i) => fibers[i]);
+  fibers.forEach((fiber, i) => {
+    const children = childrenOf(i);
+    fiber.child = children[0] ?? null;
+    children.forEach((child, at) => {
+      child.return = fiber;
+      child.sibling = children[at + 1] ?? null;
+    });
+  });
+  const roots = childrenOf(null).map((current) => ({ current }));
+  const sandbox = createSandbox();
+  Object.assign(sandbox, {
+    __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+      renderers: new Map([[1, {}]]),
+      getFiberRoots: (id: number) => new Set(id === 1 ? roots : []),
+    },
+  });
+  const client = {
+    isConnected: true,
+    withPrivateHelperWorld: (operation: (evaluate: unknown) => unknown) =>
+      operation(async (expression: string) =>
+        JSON.parse(JSON.stringify(await vm.runInContext(expression, sandbox))),
+      ),
+  };
+  const read = validateReactHostEvidence(
+    (await captureQaReact(client as never, true)).hostEvidence,
+  );
+  assert.ok(read, 'React evidence the reader takes');
+  return read;
+}
 
 export interface Reads {
   ordinary: Screen;

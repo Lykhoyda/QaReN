@@ -445,9 +445,10 @@ export const DECLARED_EDITS: EditList = {
         '          if (privateInputs) capture.accepted',
       count: 1,
     },
+    // Version 118: only a text without a size cuts the read short; the app takes such a view with a testID as measured.
     {
-      from: '(width === 0 || height === 0)) evidence.complete = false;\n',
-      to: "(width === 0 || height === 0) && !(measured.flat = asked && measured.hostType === 'RCTText')) evidence.complete = false;\n",
+      from: '              if (measured.requiredMeasurement && (width === 0 || height === 0)) evidence.complete = false;\n',
+      to: "              if ((measured.flat = measured.requiredMeasurement && !(width && height)) && !asked && measured.hostType === 'RCTText') evidence.complete = false;\n",
       count: 1,
     },
     {

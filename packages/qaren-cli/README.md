@@ -4066,8 +4066,8 @@ reports nothing. A tap goes out as before when the layout cannot be read within 
 when the reading of every view fails.
 
 The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
-screen, covered or not, and the run does not say so. One view with a testID, or one text, that
-has no size is enough, and so is a second React root. A cover on a sheet also takes the tap when
+screen, covered or not, and the run does not say so. One text that has no size is enough, and
+so is a second React root. A cover on a sheet also takes the tap when
 the sheet is at half height, or holds no testID that iOS and React both list once. The [limits
 of a passed Wait's check](#ios-wait-cover-check) say where such views were seen.
 
@@ -4717,9 +4717,13 @@ A screen pushed over another one usually leaves the lower screen mounted and
 hidden. QaReN compares the quoted words with the text and labels of those
 hidden views inside the app and gets one answer per view: it carries them, it
 does not, or it cannot be read. A text laid out with no width or no height is
-compared the same way. The comparison sends no words of a view, and the message
-gives only how many views could not be read and their native types. One rule
-holds for every such view, whatever else is on the screen. The check stays
+compared the same way, and so is, on iOS, a view with a testID and no width or
+height, such as a pull-to-refresh control at rest. The views inside such a view can
+still be drawn, so the check stays unsure when QaReN cannot read one of them. On
+Android a view with a testID and no size leaves React's text not read completely.
+The comparison sends no words of a view, and the message gives only how many views
+could not be read and their native types. One rule holds for every such view,
+whatever else is on the screen. The check stays
 unsure when a hidden text has another view inside it, or differs from the
 quoted words only in letter case, accents or spaces and its style is unknown;
 when a label points at another view or an animation can change it; when React
@@ -4741,8 +4745,8 @@ the control's text hold the words, on iOS also split over its texts, or hold the
 as whole words that differ only in letter case, accents or spaces. Text nested
 deep in a control, text in a control inside it, and text in a
 `react-native-gesture-handler` button without a button role can still be missed.
-Beside a view hidden from accessibility, or a text without a size, the check
-stays unsure in most of these cases. On Android that includes text behind
+Beside a view hidden from accessibility or without a size, the check stays
+unsure in most of these cases. On Android that includes text behind
 another window of the app, such as an alert, a date picker, a popup menu or a
 native sheet: the phone then lists only that window, and QaReN trusts the list
 only when it shows, at the same size, a testID or a whole text of the screen the
@@ -5345,10 +5349,8 @@ has these limits:
   takes the second reading. A view that a native animation moves can mislead the measure.
 - iOS shows a sheet at half height smaller than React lays it out. Every Wait on one gives
   `unchecked`, usually without the second reading.
-- One view with a testID, or one text, that has no size takes the check away from the
-  whole page: every Wait there gives `unchecked`, covered or not. Seen with:
-  - a view with a testID and no height;
-  - a pull-to-refresh control with a testID; one without a testID leaves the check on;
+- One text that has no size takes the check away from the whole page: every Wait there
+  gives `unchecked`, covered or not. Seen with:
   - a text without words in a centred box, such as an empty box of a one-time code field;
   - a text in a panel folded to no height;
   - a text in a part of the page React itself hides, such as an `Activity` in hidden mode.

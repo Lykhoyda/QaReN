@@ -773,3 +773,119 @@ test('with nothing hidden, a control keeps the pass unless it may hold the words
     ],
   ]);
 });
+
+// Intent: on an iPhone one view with a testID and no height, such as a pull-to-refresh control at rest, left every
+// "not on screen" check unsure. The views inside such a view can still draw, so one nobody can read keeps the doubt.
+const NO_HEIGHT: Rect = [0, 116, 402, 0];
+const refreshControl = (props: Props = {}) =>
+  host('RCTRefreshControl', { testID: 'list-refresh', ...props }, [], NO_HEIGHT);
+const list = (...more: Fiber[]) =>
+  host('RCTScrollView', { testID: 'list' }, [
+    ...more,
+    host('RCTScrollContentView', {}, [text('Payment received')]),
+  ]);
+const strip = (...children: Fiber[]) => host('RCTView', { testID: 'strip' }, children, NO_HEIGHT);
+const flatField = (props: Props) =>
+  host('RCTSinglelineTextInputView', { testID: 'note-field', ...props }, [], NO_HEIGHT);
+
+test('on iOS a view with a testID and no height settles for words that are nowhere, and never hides words', () => {
+  const shown = (name: string, words: string, expected: string, ...front: Fiber[]): Case => [
+    name,
+    words,
+    () => [pushed(...front)],
+    expected,
+    'ios',
+  ];
+  return assertVerdicts([
+    shown('a refresh control', 'Report saved', 'PASS', list(refreshControl())),
+    [
+      'a refresh control of a hidden list',
+      'Report saved',
+      () => [hidden(list(refreshControl())), pushed()],
+      'PASS',
+      'ios',
+    ],
+    shown(
+      'beside a text without a size',
+      'Report saved',
+      'PASS',
+      list(refreshControl()),
+      text('Sent', {}, ZERO),
+    ),
+    shown(
+      'the title of a refresh control',
+      'Pull to refresh',
+      'mounted',
+      list(refreshControl({ title: 'Pull to refresh' })),
+    ),
+    shown('its own testID', 'list-refresh', 'mounted', list(refreshControl())),
+    shown('plain words inside it', 'Copper total', 'mounted', strip(text('Copper total'))),
+    shown(
+      'animated words inside it',
+      'Copper total',
+      'RCTText',
+      strip(animated(text('Copper total'))),
+    ),
+    shown('a web view inside it', 'Terms', 'RNCWebView', strip(host('RNCWebView'))),
+    shown(
+      'a web view inside it, beside a text without a size',
+      'Terms',
+      'RNCWebView',
+      strip(host('RNCWebView')),
+      text('Sent', {}, ZERO),
+    ),
+    shown(
+      'a labelled web view beside it',
+      'Terms',
+      'RNCWebView',
+      strip(),
+      labelled(host('RNCWebView')),
+    ),
+    shown(
+      'the placeholder of a field without a height',
+      'Type here',
+      'mounted',
+      flatField({ text: '', placeholder: 'Type here' }),
+    ),
+    shown(
+      'the typed text of a field without a height',
+      'Call the bank',
+      'RCTSinglelineTextInputView',
+      flatField({ text: 'Call the bank' }),
+    ),
+    shown(
+      'a view that React could not measure',
+      'Report saved',
+      'react',
+      host('RCTView', { testID: 'strip' }, [], UNMEASURED),
+    ),
+  ]);
+});
+
+// Intent: the rule above was asked for iOS alone; nobody has checked on a device what Android lists of such a view.
+test('on Android a view with a testID and no height leaves the check unsure, as before', () => {
+  const listed: Listed = {
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Lab top ready',
+    nodes: [['android.widget.TextView', 'Lab top ready', '', [42, 363, 996, 65]]],
+  };
+  return assertVerdicts([
+    [
+      'a refresh control',
+      'Report saved',
+      () => [lab(list(refreshControl()))],
+      'react',
+      'android',
+      listed,
+    ],
+    [
+      'words inside it',
+      'Terms',
+      () => [lab(strip(host('RNCWebView')))],
+      'react',
+      'android',
+      listed,
+    ],
+  ]);
+});
