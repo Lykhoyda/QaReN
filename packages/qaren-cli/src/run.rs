@@ -2855,13 +2855,15 @@ fn run_inner(
             video_continuity = continuity;
             tested_older_commit = older;
             published_video = Some(video);
-        } else if req.record && video.is_none() && ctx.runner.cancellation().is_none() {
-            // A cancelled run refuses the encoder's commands, so the provisional note stays. A status from before the
-            // walk stays too: nothing was recorded, so a restart of the app is not why the video is missing.
+        } else if check_video == Some(CheckVideo::Unfinalized)
+            && ctx.runner.cancellation().is_none()
+        {
+            // A cancelled run refuses the encoder's commands, so the provisional note stays. When no recorder ran, the
+            // reason from before the walk stays too: a restart of the app is not why the video is missing.
             let (video, _) = finish_video(
                 &mut ctx,
                 &run_dir,
-                None,
+                video,
                 &outcome,
                 req.platform,
                 recording_from,

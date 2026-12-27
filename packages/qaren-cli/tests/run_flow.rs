@@ -20394,8 +20394,8 @@ fn record_leaves_the_core_request_unchanged() {
     assert_eq!(with, without);
 }
 
-// Everything a recorded Android check runs before its encode; `walk` gets the admission time and gives the core's lines.
-fn script_recorded_android_check(
+// Everything a recorded Android check runs until its walk is over; `walk` gets the admission time and gives the core's lines.
+fn script_recorded_android_walk(
     mock: &mut MockRunner,
     repo: &Path,
     api: u16,
@@ -20431,6 +20431,17 @@ fn script_recorded_android_check(
     script_drift_status(mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+}
+
+// The same until its encode, with a clean stop and pull of the recording.
+fn script_recorded_android_check(
+    mock: &mut MockRunner,
+    repo: &Path,
+    api: u16,
+    exit: i32,
+    walk: impl FnOnce(u64) -> String,
+) {
+    script_recorded_android_walk(mock, repo, api, exit, walk);
     if api >= 34 {
         mock.expect_run(
             "adb version",

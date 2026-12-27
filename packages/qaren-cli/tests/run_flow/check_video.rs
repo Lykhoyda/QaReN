@@ -288,7 +288,13 @@ fn restarted_walk(admitted: u64, after_ms: u64, line: u8, detail: serde_json::Va
     messages.iter().map(|message| format!("{message}\n")).collect()
 }
 
-fn assert_nothing_recorded(runner: &mut RecordedCheck, req: &RunRequest, why: &str, code: &str, step: &str) {
+fn assert_no_video(
+    runner: &mut RecordedCheck,
+    req: &RunRequest,
+    why: &str,
+    code: &str,
+    step: &str,
+) -> qaren::receipt::Receipt {
     let receipt = run(runner, req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
@@ -297,6 +303,7 @@ fn assert_nothing_recorded(runner: &mut RecordedCheck, req: &RunRequest, why: &s
     assert_eq!(receipt.outcomes["video_next_step"], step);
     let line = format!("- Video unavailable: {}. Next step: {step}", why.replace('<', "\\<"));
     assert_eq!(video_lines(&req.runs_root.join(run_id())), [line]);
+    receipt
 }
 
 // Intent, of this test and the next: offline QA of this change found checks that could record nothing and whose app
@@ -311,7 +318,7 @@ fn a_check_below_api_34_says_so_although_its_plan_restarts_the_app() {
     script_recorded_android_check(&mut runner.0, &repo, 33, 0, |admitted| {
         restarted_walk(admitted, 14_144, 1, detail)
     });
-    assert_nothing_recorded(
+    assert_no_video(
         &mut runner,
         &req,
         "Android API <34 stops screen recording at 180 s",
@@ -335,13 +342,92 @@ fn a_check_whose_recorder_did_not_start_says_so_although_its_app_restarted() {
     mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
     script_core_identity(mock);
     script_teardown(mock);
-    assert_nothing_recorded(
+    assert_no_video(
         &mut runner,
         &record_request(&repo, &app),
         "recorder did not spawn",
         "recorder-failed",
         "run the check again; the run's verdict is not affected",
     );
+}
+
+// Intent, of this test and the next: review of this change found that a recorder that ran, but did not stop cleanly after
+// the walk, left both files saying that the run ended early and that its capture is in media/.
+#[test]
+fn a_recorded_ios_check_whose_recorder_did_not_stop_cleanly_says_so() {
+    let (repo, app) = app_repo();
+    let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
+    let mock = &mut runner.0;
+    let admitted = mock.now_epoch_ms() + 4_100;
+    script_preflight(mock, &repo);
+    script_provision(mock);
+    script_drift_status(mock);
+    script_recorder_start(mock);
+    script_host_probe(mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
+    script_core_identity(mock);
+    script_drift_status(mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+    mock.expect_run("ps -p 7100", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps -p 7100", CmdOutput::success("S\n"));
+    mock.expect_run("/bin/kill -INT 7100", CmdOutput::success(""));
+    mock.expect_run("ps -p 7100", CmdOutput::failed(1, ""));
+    // One unreadable process list: the recorder is not proven gone until the teardown asks again.
+    mock.expect_run("ps -A", CmdOutput::failed(1, ""));
+    script_app_process_record(mock, UDID);
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+    script_metro_teardown(mock, UDID, Some(hosts_absent()));
+    mock.expect_run("ps -p 7100", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -p 7100", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+
+    assert_no_video(
+        &mut runner,
+        &record_request(&repo, &app),
+        "the recorder did not stop cleanly",
+        "recorder-failed",
+        "run the check again; the run's verdict is not affected",
+    );
+}
+
+#[test]
+fn a_recorded_android_check_whose_recording_could_not_be_pulled_says_so() {
+    let (repo, app) = app_repo();
+    let mut req = android_request(&repo, &app);
+    req.record = true;
+    let mut runner = RecordedCheck(android_mock(), false, false, None);
+    let mock = &mut runner.0;
+    script_recorded_android_walk(mock, &repo, 34, 0, recorded_check_stdout);
+    let stop_without_pull = |mock: &mut MockRunner, interrupted: CmdOutput| {
+        mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+        mock.expect_run("shell pkill -INT -f", interrupted);
+        mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        mock.expect_run("pull", CmdOutput::failed(1, "No space left on device"));
+        mock.expect_run("shell [ -e", CmdOutput::success(""));
+    };
+    stop_without_pull(mock, CmdOutput::success(""));
+    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+    script_metro_teardown(mock, EMULATOR, None);
+    // The teardown asks once more, after the recorder is gone.
+    stop_without_pull(mock, CmdOutput::failed(1, ""));
+    script_borrowed_release(mock, false);
+
+    let receipt = assert_no_video(
+        &mut runner,
+        &req,
+        "the recorder did not stop cleanly",
+        "recorder-failed",
+        "run the check again; the run's verdict is not affected",
+    );
+    assert!(
+        receipt.cleanup["recorder"].contains("pull failed; media kept on device at "),
+        "{}",
+        receipt.cleanup["recorder"]
+    );
+    assert!(!req.runs_root.join(run_id()).join("media/raw.mp4").exists());
 }
 
 // Intent: a refused walk's result lost the restart of its app, so the pull request run said that no app frame was
