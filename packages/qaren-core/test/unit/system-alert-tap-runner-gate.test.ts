@@ -9,7 +9,11 @@ import {
   runIOS,
 } from '../../dist/runners/qaren-ios-runner-client.js';
 import { buildRunIOSArgs } from '../../dist/agent-device-wrapper.js';
-import { REQUIRED_IOS_FEATURES } from '../../dist/runners/protocol.js';
+import {
+  classifyRunnerCompatibility,
+  REQUIRED_IOS_COMMANDS,
+  REQUIRED_IOS_FEATURES,
+} from '../../dist/runners/protocol.js';
 
 const state = {
   schemaVersion: 1,
@@ -27,8 +31,22 @@ test('the system alert verb carries the exact chosen label to the runner command
     text: 'Don’t Allow',
     bundleId: 'dev.fixture',
   });
-  assert.ok((REQUIRED_IOS_FEATURES as readonly string[]).includes('SYSTEM_ALERT_TAP_V1'));
 });
+
+// Intent: a source checkout that still holds an older build of the runner gets a new one, not a wrong refusal.
+for (const feature of ['SYSTEM_ALERT_TAP_V1', 'SYSTEM_ALERT_TITLE_V1']) {
+  test(`an iOS runner without ${feature} classifies for rebuild`, () => {
+    const health = {
+      protocolVersion: 2,
+      commands: [...REQUIRED_IOS_COMMANDS],
+      capabilities: REQUIRED_IOS_FEATURES.filter((required) => required !== feature),
+    };
+    assert.deepEqual(
+      classifyRunnerCompatibility(health, null, REQUIRED_IOS_COMMANDS, REQUIRED_IOS_FEATURES),
+      { compatible: false, reason: 'missing-features', missing: [feature] },
+    );
+  });
+}
 
 test('the title of the one alert to tap goes with the label', () => {
   assert.deepEqual(

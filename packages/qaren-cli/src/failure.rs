@@ -264,6 +264,7 @@ impl MockEnding<'_> {
             "LINK_NOT_DELIVERED" if remedy == Some(MockRemedy::LinkAskedLate) => {
                 ios && self.link_passed
             }
+            "LINK_NOT_DELIVERED" if remedy == Some(MockRemedy::LinkOtherApp) => ios && on("link"),
             "LINK_NOT_DELIVERED" => on("link"),
             "ACCESSIBILITY_UNAVAILABLE"
             | "ANDROID_RUNNER_BUILD_FAILED"
@@ -371,9 +372,11 @@ impl MockEnding<'_> {
                         ios && code == "DOUBLE_TAP_UNSUPPORTED"
                     }
                     Some(MockRemedy::StaleFront) => code.starts_with("ANDROID_WALK_"),
-                    Some(MockRemedy::LinkNotSent | MockRemedy::LinkAskedLate) => {
-                        code == "LINK_NOT_DELIVERED"
-                    }
+                    Some(
+                        MockRemedy::LinkNotSent
+                        | MockRemedy::LinkOtherApp
+                        | MockRemedy::LinkAskedLate,
+                    ) => code == "LINK_NOT_DELIVERED",
                     Some(MockRemedy::WalkRunnerDown) => {
                         !opening && matches!(code, "RN_ANDROID_RUNNER_DOWN" | "RN_FAST_RUNNER_DOWN")
                     }
@@ -392,6 +395,7 @@ pub(crate) enum MockRemedy {
     StaleFront,
     WalkRunnerDown,
     LinkNotSent,
+    LinkOtherApp,
     LinkAskedLate,
 }
 
@@ -1355,7 +1359,7 @@ impl Failure {
                 "Nothing was tapped. Double tap needs an app control QaReN can locate on screen by its testID or label; a keyboard key or a text-only target cannot be double-tapped. Point the line at the app's own control, then re-run.",
             "DOUBLE_TAP_UNCONFIRMED" =>
                 "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
-            // An Open link line. The not-sent and asked-late cases are chosen by their fixed messages in core_refusal_next_action_for.
+            // An Open link line. The not-sent, other-app and asked-late cases are chosen by their fixed messages in core_refusal_next_action_for.
             "LINK_SCHEME_NOT_REGISTERED" =>
                 "Nothing was sent. Check the link's scheme in the plan line; if it is right, build and install a version of the app that registers this scheme, then re-run.",
             "LINK_SCHEME_UNREADABLE" =>
@@ -1536,6 +1540,7 @@ impl Failure {
             Some(MockRemedy::StaleFront) => return RUNNER_STALE_NEXT,
             Some(MockRemedy::WalkRunnerDown) => return Self::runner_down_next_action(code),
             Some(MockRemedy::LinkNotSent) => return LINK_NOT_SENT_NEXT,
+            Some(MockRemedy::LinkOtherApp) => return LINK_OTHER_APP_NEXT,
             Some(MockRemedy::LinkAskedLate) => return LINK_ASKED_LATE_NEXT,
             None => {}
         }

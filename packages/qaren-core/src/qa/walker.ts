@@ -2911,7 +2911,10 @@ async function walkBlockScoped(
   ): Promise<WalkOutcome | undefined> => {
     if (itemDispatched)
       throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
-    const refused = (message: string, remedy?: 'link-not-sent'): WalkOutcome => ({
+    const refused = (
+      message: string,
+      remedy?: 'link-not-sent' | 'link-other-app',
+    ): WalkOutcome => ({
       ...failed(item, attempt, message, latest, undefined),
       refusal: refuseItem(item, { code: LINK_NOT_DELIVERED, message, remedy }),
     });
@@ -3038,7 +3041,7 @@ async function walkBlockScoped(
         // iOS reads an alert only while the app itself is in front, and Android's names the app's own request.
         // The next line meets that alert, as it does after a Tap; only the link's own prompt holds the link back.
         const asked = linkQuestionOf(screen);
-        if (asked === 'other-app') return refused(LINK_PROMPT_OTHER_APP);
+        if (asked === 'other-app') return refused(LINK_PROMPT_OTHER_APP, 'link-other-app');
         if (asked === 'own') {
           await cancelLinkQuestion(item, read, session);
           return refused(LINK_PROMPT_OPEN);

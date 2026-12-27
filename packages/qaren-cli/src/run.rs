@@ -2869,8 +2869,11 @@ fn run_inner(
                 "CORE_REFUSED" | mock_scenario::LOST | mock_scenario::PROTOCOL => mocked.is_some(),
                 _ => false,
             });
-            // The advice of every mock remedy says that the step sent nothing.
-            let remedied = mocked.is_some_and(|facts| facts.remedy.is_some());
+            // A mock remedy's advice is for a step that sent nothing, except for a link that iOS asked to open in
+            // another app: the app under test never got that one, so a new check repeats nothing.
+            let remedied = mocked
+                .and_then(|facts| facts.remedy)
+                .is_some_and(|remedy| remedy != crate::failure::MockRemedy::LinkOtherApp);
             mocked.is_some_and(|facts| facts.unsettled) || (sent && (lost_read || remedied))
         };
         let inspect = || {

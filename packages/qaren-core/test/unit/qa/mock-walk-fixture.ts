@@ -108,8 +108,9 @@ type Change =
   | 'cancelled'
   | 'private'
   | 'thrown'
-  // walkApp: iOS asks whether to open a link, until QaReN answers with Cancel.
+  // walkApp: iOS asks whether to open a link in the app, until QaReN answers with Cancel, or in another app.
   | 'link question'
+  | 'other app question'
   | 'process unread'
   | 'runner stopped';
 
@@ -130,7 +131,7 @@ if (script.starts) process.env.PATH = join(process.env.QAREN_NATIVE_RUNNER_ROOT!
 const event = (name: string): void => void process.stderr.write(`EVENT ${name}\n`);
 const app = {
   pid: 41,
-  linkQuestion: false,
+  linkQuestion: '',
   // walkApp on Android: the read of the app's processes beside each screen read fails.
   unread: false,
   current: true,
@@ -146,7 +147,8 @@ async function reached(at: keyof typeof count): Promise<void> {
   for (const to of changes.flatMap((c) => (c.at === at && c.n === count[at] ? c.to : []))) {
     event(`app ${to}`);
     if (to === 'reloaded') await app.reload();
-    if (to === 'link question') app.linkQuestion = true;
+    if (to === 'link question') app.linkQuestion = LINK_QUESTION;
+    if (to === 'other app question') app.linkQuestion = 'Open in “Another App”?';
     if (to === 'process unread') app.unread = true;
     if (to === 'restarted') Object.assign(app, { pid: 42, unread: false });
     if (to === 'disconnected') await app.disconnect();
@@ -174,7 +176,7 @@ function shownNodes(): NativeNode[] {
   );
   const node = { enabled: true, hittable: true };
   const box = (y: number, height: number) => ({ rect: { x: 0, y, width: 400, height } });
-  const prompt = app.linkQuestion ? LINK_QUESTION : script.prompt;
+  const prompt = app.linkQuestion || script.prompt;
   const root = prompt ? { type: 'Alert', label: prompt } : { type: 'Application' };
   return [
     { ...node, ref: 'e0', index: 0, depth: 0, ...root, ...box(0, 800) },
@@ -560,7 +562,7 @@ async function walkApp(
       },
       cancelPrompt: async () => {
         event('runner cancel');
-        app.linkQuestion = false;
+        app.linkQuestion = '';
       },
     } satisfies LinkSession,
     ...(login ? { login: { marker: request.loginMarker!, block: login } } : {}),

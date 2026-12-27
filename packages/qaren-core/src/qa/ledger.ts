@@ -172,6 +172,7 @@ export type Remedy =
   | 'stale-front'
   | 'walk-runner-down'
   | 'link-not-sent'
+  | 'link-other-app'
   | 'link-asked-late';
 
 export interface RefusalCause {

@@ -1563,6 +1563,9 @@ fn a_mocked_run_ends_an_open_link_line_as_any_run_does() {
             "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 1, plan 1 fail", "before the link line"),
         (Ios, LINK, app(changed("send", 1, "reloaded")),
             "refused, MOCK_SCENARIO_LOST, lost, line 1, sent, plan 1 fail", INSPECT),
+        // Another app takes the link too, and iOS asks about that one.
+        (Ios, LINK, app(changed("send", 1, "other app question")),
+            "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 1, sent, plan 1 fail", "Remove that app from the simulator"),
         // iOS asks about the link only at the Tap after it, which names no button of that question.
         (Ios, "1. Open link \"myapp://orders/order-774411\"\n2. Tap \"Home\"", app(changed("read", 3, "link question")),
             "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 2, plan 1 pass, plan 2 fail", "with a dialog step in the plan"),
@@ -1631,6 +1634,10 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         (Ios, BOTH, unsent("LINK_NOT_DELIVERED", "link-asked-late"), REJECTED, MATCH_CORE),
         (Android, "1. Open link \"myapp://orders/order-774411\"\n2. Tap \"Open\"",
             unsent("LINK_NOT_DELIVERED", "link-asked-late"), REJECTED, MATCH_CORE),
+        (Ios, BOTH, unsent("LINK_NOT_DELIVERED", "link-other-app"), REJECTED, MATCH_CORE),
+        (Android, "1. Open link \"myapp://orders/order-774411\"",
+            told("LINK_NOT_DELIVERED", "link-other-app", changed("send", 1, "reloaded")),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 fail", INSPECT),
         // Only on iOS does a wait scroll.
         (Android, "1. Tap \"Home\"\n2. Wait for \"Open\"", unsent("SCROLL_NAVIGATED", ""), REJECTED, MATCH_CORE),
     ];
@@ -1668,6 +1675,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         "stale-front",
         "walk-runner-down",
         "link-not-sent",
+        "link-other-app",
         "link-asked-late",
     ];
     let advised = remedies.map(|remedy| unsent("NATIVE_CAPTURE_UNAVAILABLE", remedy));
