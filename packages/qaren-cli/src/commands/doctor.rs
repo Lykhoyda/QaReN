@@ -909,7 +909,8 @@ fn manager_check(
     // The same app-local registry and install admission checks a run makes before any install, so doctor never
     // passes an app a check refuses.
     if let Ok(manager @ crate::package_manager::Manager::Npm) = manager {
-        runner.keep_from_children(registry_auth_env);
+        let kept = crate::package_manager::kept_names(runner, registry_auth_env);
+        runner.keep_from_children(&kept);
         if let Err(failure) = crate::package_manager::check_registry_auth(runner, app_root, *manager, registry_auth_env)
             .and_then(|()| crate::package_manager::admit_install(runner, app_root, *manager))
         {

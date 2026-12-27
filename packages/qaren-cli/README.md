@@ -938,12 +938,35 @@ listed but the environment does not set it, the run refuses `PREREQ_MISSING` the
 way; set to the empty string, it counts as set. `qaren doctor` gives each of these
 refusals in its npm row, before it runs npm.
 
+npm also takes a login from its own setting variables. No child of an npm app, npm
+included, inherits `npm_config__auth`, `npm_config_key` or `npm_config_//<host>/:_auth`,
+in any letter case. The first two names can be listed like any other variable; a name
+with `/` or `:` cannot. A private install that used the third fails until you move the
+login: put the value in a variable such as `REGISTRY_AUTH`, list that name in
+`registryAuthEnv`, and read it in the app's `.npmrc`, as in
+`//registry.example.com/:_auth=${REGISTRY_AUTH}`.
+
 `qaren pr` selects the manager from the pull request's head only after its worktree
 proves to be exactly that head, and always with the caller's `.qaren/config.yaml`:
-the head's own `packageManager` and `registryAuthEnv` are never read. For every pull
-request, a `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock` or
-`pnpm-lock.yaml` present in the worktree but not committed at the head, even one Git
-ignores, or whose bytes differ from the file the head commits, refuses with
+the head's own `packageManager` and `registryAuthEnv` are never read.
+
+An npm app's pull request receives the listed registry variables only when it comes from
+a branch of the repository that `origin` names. A fork, or a pull request of any other
+repository, receives none but the six that reach every child, because its own `.npmrc`
+chooses the server npm sends a token to, and its package scripts can read one. When such
+an `.npmrc` reads registry auth from any `${NAME}`, the run refuses with
+`REGISTRY_AUTH_WITHHELD` (exit code 4) before it runs npm. To test such a change,
+review it, push its commit to a branch of the repository, open a pull request from that
+branch and run `qaren pr` on the new pull request. QaReN reads `origin` as an address
+such as `https://github.com/owner/app.git` or `git@github.com:owner/app.git` and
+compares the owner and the name, so after a rename point it at the new address. A pnpm
+app's install receives its usual names and the listed ones for a fork too. None of this
+is a sandbox: the code of every pull request you test runs as you and can read what you
+can, so review it first.
+
+For every pull request, a `package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
+`yarn.lock` or `pnpm-lock.yaml` present in the worktree but not committed at the head,
+even one Git ignores, or whose bytes differ from the file the head commits, refuses with
 `CANDIDATE_UNAVAILABLE` (exit code 4) before QaReN reads it, and the worktree is
 removed. Installed-app mode installs nothing, so it reads no registry or install
 settings and does not run npm.

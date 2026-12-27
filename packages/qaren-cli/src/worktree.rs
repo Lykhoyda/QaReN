@@ -85,6 +85,16 @@ pub fn fetch_head(runner: &mut dyn Runner, repo_root: &Path, pr: &PrInfo) -> Res
     Ok(())
 }
 
+// Whether origin names the repository the pull request belongs to. gh answers for whatever address it is given, and a
+// stranger's repository can hold a fork's commit under the same number as a pull request of its own. An SSH host alias
+// is the user's own word, so only the owner and the repository count.
+pub fn origin_is_repo_of(runner: &mut dyn Runner, repo_root: &Path, pr: &PrInfo) -> bool {
+    let owner_and_name = |repo: Option<String>| Some(repo?.split_once('/')?.1.to_ascii_lowercase());
+    let expected = owner_and_name(pr.repo());
+    let origin = git(runner, "git-origin-url", repo_root, &["remote", "get-url", "origin"], 20);
+    origin.ok() && expected.is_some() && owner_and_name(crate::publish::remote_repo(origin.stdout.trim())) == expected
+}
+
 pub fn add_prepared(
     runner: &mut dyn Runner,
     repo_root: &Path,

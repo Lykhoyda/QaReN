@@ -12815,10 +12815,14 @@ const PR_HEAD: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
 const PR_MOVED: &str = "d00dfeedd00dfeedd00dfeedd00dfeedd00dfeed";
 
 fn pr_view_json(head: &str) -> CmdOutput {
+    pr_view_json_from(head, false)
+}
+
+fn pr_view_json_from(head: &str, fork: bool) -> CmdOutput {
     CmdOutput::success(
         &serde_json::json!({
             "number": 12, "url": "https://github.com/o/r/pull/12", "headRefOid": head,
-            "headRefName": "feat/tasks", "isCrossRepository": false,
+            "headRefName": "feat/tasks", "isCrossRepository": fork,
             "labels": [{"name": "needs-qa"}]
         })
         .to_string(),
@@ -12851,6 +12855,9 @@ impl PrRunner {
             std::fs::remove_file(app.join("pnpm-lock.yaml")).unwrap();
             std::fs::write(app.join("package-lock.json"), HEAD_NPM_LOCK).unwrap();
             std::fs::write(app.join("package.json"), HEAD_NPM_PACKAGE).unwrap();
+            if self.app.join(HEAD_NPMRC_FIXTURE).is_file() {
+                std::fs::copy(self.app.join(HEAD_NPMRC_FIXTURE), app.join(".npmrc")).unwrap();
+            }
         }
         if self.app.parent().unwrap().join("package.json").is_file() {
             std::fs::create_dir_all(wt.join("node_modules/.bin")).unwrap();
@@ -12902,6 +12909,9 @@ impl PrRunner {
 }
 
 impl Runner for PrRunner {
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.inner.keep_from_children(names);
+    }
     fn private_terminal(&mut self) -> Result<(), String> {
         self.inner.private_terminal()
     }
@@ -13083,9 +13093,13 @@ fn script_pr_head_inputs_under(mock: &mut MockRunner, folder: &Path, prefix: &st
 }
 
 fn script_pr_fetch_head(mock: &mut MockRunner, repo: &Path) {
+    script_pr_fetch_head_from(mock, repo, false);
+}
+
+fn script_pr_fetch_head_from(mock: &mut MockRunner, repo: &Path, fork: bool) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display()))); // invoking checkout
-    mock.expect_run("gh pr view", pr_view_json(PR_HEAD));
+    mock.expect_run("gh pr view", pr_view_json_from(PR_HEAD, fork));
     mock.expect_run("fetch origin pull/12/head", CmdOutput::success(""));
     mock.expect_run(
         "rev-parse refs/qaren/pr/",
@@ -22706,6 +22720,8 @@ fn an_unknown_request_fault_count_refuses_the_run_with_its_advice_and_no_unmatch
 // ---- npm apps ----
 
 const HEAD_NPM_FIXTURE: &str = "head-npm-fixture";
+// Holds the .npmrc that the npm head commits.
+const HEAD_NPMRC_FIXTURE: &str = "head-npmrc-fixture";
 const HEAD_NPM_LOCK: &str =
     "{\n  \"name\": \"rn-dev-agent-test\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": { \"name\": \"rn-dev-agent-test\" }\n  }\n}\n";
 const HEAD_NPM_PACKAGE: &str = "{\n  \"name\": \"rn-dev-agent-test\",\n  \"packageManager\": \"npm@11.6.0\"\n}\n";
@@ -22738,6 +22754,18 @@ const LINKED_APP_FIXTURE: &str = "linked-app-fixture";
 // head's package files are listed right after the worktree is made; only a worktree that holds exactly those files
 // is admitted.
 fn head_npm_runner(repo: &Path, app: &Path, wt: &Path, head_config: Option<&str>, tree: &str, admitted: bool) -> PrRunner {
+    head_npm_runner_from(repo, app, wt, head_config, tree, admitted, false)
+}
+
+fn head_npm_runner_from(
+    repo: &Path,
+    app: &Path,
+    wt: &Path,
+    head_config: Option<&str>,
+    tree: &str,
+    admitted: bool,
+    fork: bool,
+) -> PrRunner {
     let mut runner = PrRunner {
         inner: MockRunner::new(),
         app: app.to_path_buf(),
@@ -22748,7 +22776,7 @@ fn head_npm_runner(repo: &Path, app: &Path, wt: &Path, head_config: Option<&str>
         fail_host_checkpoint: false,
     };
     let mock = &mut runner.inner;
-    script_pr_fetch_head(mock, repo);
+    script_pr_fetch_head_from(mock, repo, fork);
     script_plan_requiring(mock, repo, &[], &[]);
     mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
@@ -22761,21 +22789,21 @@ fn head_npm_runner(repo: &Path, app: &Path, wt: &Path, head_config: Option<&str>
     runner
 }
 
-// The invoking checkout is a pnpm app; the pull request's head is an npm app. With no `packageManager` in the
-// caller's config, the head's lockfile decides: npm installs frozen in the head's worktree, the pnpm dependency
-// cache is never touched, and the worktree is removed when the run ends.
-#[test]
-fn a_pr_whose_head_uses_npm_installs_with_npm_ci_in_its_worktree_and_skips_the_pnpm_cache() {
-    let (repo, app) = app_repo();
-    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
-    let mut req = pr_request(&repo, &app);
-    let config = std::fs::read_to_string(&req.config_path).unwrap();
-    std::fs::write(&req.config_path, config.replace("depsCache: false\n", "")).unwrap();
-    req.runs_root = repo.join(".qaren/runs");
-    let wt = req.runs_root.join(run_id()).join("wt");
-    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
-    let mock = &mut runner.inner;
+fn script_failing_head_npm_install(mock: &mut MockRunner) {
+    script_failing_head_npm_install_asking(mock, None);
+}
+
+fn script_clean_head(mock: &mut MockRunner, origin: Option<&str>) {
     mock.expect_run("git", CmdOutput::success(""));
+    if let Some(origin) = origin {
+        mock.expect_run("remote get-url origin", CmdOutput::success(&format!("{origin}\n")));
+    }
+}
+
+// From a clean worktree to an `npm ci` that fails, and the worktree's removal. `origin` is the address git answers with
+// when the run asks for it.
+fn script_failing_head_npm_install_asking(mock: &mut MockRunner, origin: Option<&str>) {
+    script_clean_head(mock, origin);
     mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
     for tool in NPM_IOS_TOOLS {
         mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
@@ -22795,6 +22823,22 @@ fn a_pr_whose_head_uses_npm_installs_with_npm_ci_in_its_worktree_and_skips_the_p
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     mock.expect_run("du -sk", CmdOutput::success("4\n"));
     mock.expect_run("worktree remove --force", CmdOutput::success(""));
+}
+
+// The invoking checkout is a pnpm app; the pull request's head is an npm app. With no `packageManager` in the
+// caller's config, the head's lockfile decides: npm installs frozen in the head's worktree, the pnpm dependency
+// cache is never touched, and the worktree is removed when the run ends.
+#[test]
+fn a_pr_whose_head_uses_npm_installs_with_npm_ci_in_its_worktree_and_skips_the_pnpm_cache() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, config.replace("depsCache: false\n", "")).unwrap();
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+    script_failing_head_npm_install(&mut runner.inner);
 
     let receipt = run(&mut runner, &req);
 
@@ -22818,6 +22862,84 @@ fn a_pr_whose_head_uses_npm_installs_with_npm_ci_in_its_worktree_and_skips_the_p
     );
     assert_eq!(receipt.outcomes.get("deps_cache_manager").map(String::as_str), Some("npm"));
     assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+}
+
+// An npm head whose caller lists REGISTRY_AUTH, of pull request 12 in github.com/o/r.
+fn npm_pr_listing_registry_auth(repo: &Path, app: &Path, fork: bool) -> (PrRunner, RunRequest) {
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(repo, app);
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, config + "registryAuthEnv: [REGISTRY_AUTH]\n").unwrap();
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let runner = head_npm_runner_from(repo, app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true, fork);
+    (runner, req)
+}
+
+// Intent: the automated security review's finding that `npm ci` for a pull request gave the listed registry variables
+// to files the pull request wrote, whose .npmrc picks the server they go to. A fork's install gets none, nor does that
+// of a pull request in a repository origin does not name, and none reaches it by inheritance either; the repository's
+// own pull request still installs with them, also where origin uses an SSH host alias.
+#[test]
+fn a_listed_registry_variable_reaches_npm_for_the_repositorys_own_pull_request_and_never_for_a_fork() {
+    for (fork, origin, granted) in [
+        (false, Some("git@work-alias:O/r.git"), vec!["REGISTRY_AUTH".to_string()]),
+        (false, Some("https://github.com/someone/r.git"), vec![]),
+        (true, None, vec![]),
+    ] {
+        let (repo, app) = app_repo();
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, fork);
+        script_failing_head_npm_install_asking(&mut runner.inner, origin);
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+        assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DepsInstallFailed);
+        let grants: Vec<_> = runner
+            .inner
+            .calls
+            .iter()
+            .filter(|c| c.args.iter().any(|arg| arg == "ci") || c.args.iter().any(|arg| arg == "ignore-scripts"))
+            .map(|c| c.registry_auth_env.clone())
+            .collect();
+        assert_eq!(grants, [granted.clone(), granted], "fork: {fork}, origin: {origin:?}");
+        assert_eq!(runner.inner.kept, ["REGISTRY_AUTH"], "fork: {fork}, origin: {origin:?}");
+    }
+}
+
+// Intent: the same finding: a fork, or a pull request of another repository, that needs a registry token is refused
+// before npm runs, and told why and what to do instead.
+#[test]
+fn a_fork_whose_npmrc_needs_a_registry_variable_is_refused_with_the_reason_and_the_way_out() {
+    for (fork, origin) in [(true, None), (false, Some("https://github.com/someone/r.git"))] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(HEAD_NPMRC_FIXTURE), "//registry.example.test/:_authToken=${REGISTRY_AUTH}\n").unwrap();
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, fork);
+        let mock = &mut runner.inner;
+        script_clean_head(mock, origin);
+        mock.expect_run("du -sk", CmdOutput::success("4\n"));
+        mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("validate", FailureCode::RegistryAuthWithheld));
+        assert!(failure.detail.contains("${REGISTRY_AUTH}"), "{}", failure.detail);
+        assert!(
+            failure.detail.contains("comes from a fork, or from a repository that origin does not name"),
+            "{}",
+            failure.detail
+        );
+        assert!(
+            failure.next_action.contains("push its commit to a branch of origin's repository"),
+            "{}",
+            failure.next_action
+        );
+        assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+        assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+    }
 }
 
 // Intent: a computer that cannot give npm a private terminal refuses a pull request run for that before npm starts

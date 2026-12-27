@@ -996,9 +996,9 @@ fn run_inner(
         request_fixtures::verify_checkout(&app_root, &fixture_lines, pinned)?;
     }
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
-    let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
+    let mut scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
-    let cand = candidate::resolve_with(
+    let (cand, granted) = candidate::resolve_with(
         runner,
         &scenario,
         &project_root,
@@ -1008,10 +1008,11 @@ fn run_inner(
                 .package_manager
                 .as_deref()
                 .and_then(crate::package_manager::Manager::parse),
-            pinned_head: pr_state.as_ref().map(|pr| pr.info.head_ref_oid.as_str()),
+            pull_request: pr_state.as_ref().map(|pr| (pr.repo_root.as_path(), &pr.info)),
             provenance_only: req.installed_app,
         },
     )?;
+    scenario.deps.registry_auth_env = granted;
     let continuation = match (continued_from, &req.continuation) {
         (Some(source), Some(request)) => Some(crate::continuation::Pending {
             from_run: request.from_run.clone(),

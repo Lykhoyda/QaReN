@@ -1133,7 +1133,45 @@ pub fn node_options_spec(manager: Manager, project_root: &Path) -> CmdSpec {
     }
 }
 
-// ---- Registry auth references ----
+// ---- Registry variables ----
+
+// npm reads any `npm_config_` variable as a setting, a registry login included. The scrub knows `:_authToken` and
+// `:_password` by how they look, but not `_auth`, a whole login in one value, or `key`, a client's private key.
+fn npm_login_variable(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.strip_prefix("npm_config_").is_some_and(|setting| {
+        matches!(setting, "_auth" | "key") || (setting.starts_with("//") && setting.ends_with(":_auth"))
+    })
+}
+
+// What no child of an npm app receives, except a listed name that is granted to it.
+pub fn kept_names(runner: &dyn Runner, registry_auth_env: &[String]) -> Vec<String> {
+    let mut kept = registry_auth_env.to_vec();
+    kept.extend(runner.env_names().into_iter().filter(|name| npm_login_variable(name)));
+    kept
+}
+
+// The variables the app's .npmrc reads registry auth from.
+pub fn registry_auth_names(project_root: &Path) -> Result<Vec<String>, Failure> {
+    Ok(app_npmrc(project_root)?.map(|text| npmrc_auth_names(&text)).unwrap_or_default())
+}
+
+// A pull request that receives no registry variable but whose .npmrc needs one: its install would fail later without
+// saying why.
+pub fn check_withheld_registry_auth(project_root: &Path) -> Result<(), Failure> {
+    let names = registry_auth_names(project_root)?;
+    let Some(name) = names.first() else {
+        return Ok(());
+    };
+    Err(Failure::new(
+        "validate",
+        FailureCode::RegistryAuthWithheld,
+        format!(
+            "the app's .npmrc reads registry auth from ${{{name}}}, and this pull request comes from a fork, or from a repository that origin does not name; QaReN gives its npm install no registry variable, because its own .npmrc can send one to any server"
+        ),
+        "review the pull request's changes, push its commit to a branch of origin's repository, open a pull request from that branch, then run qaren pr on the new pull request",
+    ))
+}
 
 fn env_reference(value: &str) -> Vec<String> {
     let mut names = Vec::new();

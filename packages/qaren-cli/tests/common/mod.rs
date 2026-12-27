@@ -845,7 +845,7 @@ pub struct IosBuildRunner {
     // The disposable home every real manager child of this runner reads its settings from.
     manager_home: Option<TempRepo>,
     // The names the run keeps from its children, passed on to the real runner of a real_private command.
-    kept: Vec<String>,
+    pub kept: Vec<String>,
 }
 
 impl IosBuildRunner {

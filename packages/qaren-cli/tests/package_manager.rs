@@ -1123,6 +1123,73 @@ fn a_listed_registry_variable_never_reaches_an_npm_apps_own_code_whatever_its_na
     assert_eq!(saw, serde_json::json!({ "auth": null, "unlisted": "test", "home": true }));
 }
 
+// Intent: the automated security review's finding that npm reads a login from `npm_config_//host/:_auth`, a name that
+// does not look secret, so npm and every other program of an npm app inherited it. The same holds for its other
+// login settings; a setting that is no login still passes.
+#[test]
+fn a_login_in_an_npm_setting_variable_reaches_neither_an_npm_apps_own_code_nor_npm() {
+    let logins = [
+        ("npm_config_//registry.example.test/:_auth", "synthetic-login"),
+        ("NPM_CONFIG__AUTH", "synthetic-login"),
+        ("npm_config_key", "synthetic-login"),
+        ("npm_config_registry", "https://synthetic.example.test/"),
+    ];
+    const SEEN: &str = "const saw = Object.keys(process.env).filter((name) => process.env[name].includes('synthetic'));";
+    let app = committed_npm_app();
+    assert_eq!(dry_run_with_expo_cli(&app, SEEN, "", &logins), serde_json::json!(["npm_config_registry"]));
+
+    use std::os::unix::fs::PermissionsExt;
+    let bin = recording_tools(&app.repo);
+    let npm = bin.join("npm");
+    let saw = app.repo.join("npm-saw");
+    std::fs::write(
+        &npm,
+        format!(
+            "#!/usr/bin/env node\n{SEEN}\nrequire('fs').writeFileSync({saw:?}, JSON.stringify(saw));\nconsole.log(process.argv[2] === '--version' ? '11.6.0' : 'dry-run=false\\npackage-lock-only=false');\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.file(".qaren/config.yaml", "appId: com.rndevagent.testapp\ndevClientScheme: rndatest\n");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let config = app.root().join(".qaren/config.yaml");
+    let (report, _) = qaren_with(&app, &path, &logins, &["doctor", "--json", "--config", &config.to_string_lossy()]);
+    let told = std::fs::read(&saw).unwrap_or_else(|_| panic!("doctor did not run npm: {report}"));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&told).unwrap(), serde_json::json!(["npm_config_registry"]));
+}
+
+// Intent: npm support changes nothing for pnpm apps, a fork's included: its install keeps the listed variables, and git
+// is asked nothing more.
+#[test]
+fn a_pnpm_apps_fork_still_installs_with_the_listed_registry_variables() {
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    let app = App::new();
+    app.package_json(None).file("pnpm-lock.yaml", PNPM_LOCK_HEAD);
+    let mut scenario = common::scenario_from(&common::ios_scenario_yaml(8799));
+    scenario.deps.registry_auth_env = vec!["REGISTRY_AUTH".into()];
+    for fork in [true, false] {
+        let pr = qaren::github::PrInfo {
+            number: 12,
+            url: "https://github.com/o/r/pull/12".into(),
+            head_ref_oid: HEAD.into(),
+            head_ref_name: "feature".into(),
+            is_cross_repository: fork,
+            labels: Vec::new(),
+        };
+        let mut mock = MockRunner::new();
+        mock.expect_run("rev-parse --show-toplevel", CmdOutput::success(&format!("{}\n", app.repo.display())));
+        mock.expect_run("rev-parse HEAD", CmdOutput::success(&format!("{HEAD}\n")));
+        mock.expect_run("status --porcelain", CmdOutput::success(""));
+        let options = qaren::candidate::Resolve {
+            pull_request: Some((&app.repo, &pr)),
+            ..Default::default()
+        };
+        let (_, granted) = qaren::candidate::resolve_with(&mut mock, &scenario, &app.repo, options).unwrap();
+        assert_eq!(granted, ["REGISTRY_AUTH"], "fork: {fork}");
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
 // Intent: npm support changes nothing for pnpm apps, whose tools go on inheriting a listed name that does not look
 // secret.
 #[test]
@@ -1574,7 +1641,7 @@ fn an_installed_app_run_resolves_its_candidate_without_registry_or_npm_probes() 
     };
     let provenance = || {
         let (cand, mock) = resolve(true);
-        assert_eq!(cand.unwrap().manager(), Manager::Npm);
+        assert_eq!(cand.unwrap().0.manager(), Manager::Npm);
         assert_eq!(mock.remaining(), 0);
         assert!(mock.calls.iter().all(|c| c.program == "git"), "{:?}", mock.calls);
     };

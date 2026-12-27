@@ -123,6 +123,7 @@ pub enum FailureCode {
     MockScenarioLost,
     PackageManagerUnsupported,
     RegistryAuthNotListed,
+    RegistryAuthWithheld,
 }
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
@@ -459,6 +460,7 @@ impl FailureCode {
                 | FailureCode::MockScenarioLost
                 | FailureCode::PackageManagerUnsupported
                 | FailureCode::RegistryAuthNotListed
+                | FailureCode::RegistryAuthWithheld
         )
     }
 }
