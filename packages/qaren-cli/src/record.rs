@@ -192,6 +192,7 @@ impl<'de> Deserialize<'de> for VideoStatus {
     }
 }
 
+// Reached only with --record or where it changes nothing, so no step may advise passing it.
 pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
     match status {
         VideoStatus::Available => None,
@@ -199,7 +200,7 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
             Some("shorten or split the plan; an encoded video file may not exceed 100 MB")
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason == "ffmpeg" || reason.starts_with("ffprobe") => {
-            Some("install ffmpeg and ffprobe, then rerun with --record; the raw capture is kept in media/")
+            Some("install ffmpeg and ffprobe, then run the check again; the raw capture is kept in media/")
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason == "runtime inputs withhold recording" => {
             Some("Recording a run with runtime inputs requires non-strict rules, a TEST-PII-only inventory, and private output mode off. A standard run uses non-strict rules with no video key or with video: non-strict. Keep real secrets classified as SECRET.")
@@ -214,9 +215,9 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
             Some("use an emulator with API 34 or later to record")
         }
         VideoStatus::Unavailable { code: VideoReason::NoFrameAfterLogin, .. } => {
-            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record")
+            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then run the check again")
         }
-        VideoStatus::Unavailable { .. } => Some("rerun with --record; the run's verdict is not affected"),
+        VideoStatus::Unavailable { .. } => Some("run the check again; the run's verdict is not affected"),
     }
 }
 
@@ -1270,7 +1271,7 @@ mod tests {
         for reason in ["ffmpeg", "ffprobe found no playable duration"] {
             assert_eq!(
                 video_next_step(&unavailable(reason)),
-                Some("install ffmpeg and ffprobe, then rerun with --record; the raw capture is kept in media/")
+                Some("install ffmpeg and ffprobe, then run the check again; the raw capture is kept in media/")
             );
         }
         assert_eq!(
@@ -1285,11 +1286,11 @@ mod tests {
         );
         assert_eq!(
             video_next_step(&unavailable("no frame was found between the login and the last line")),
-            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record")
+            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then run the check again")
         );
         assert_eq!(
             video_next_step(&unavailable("recorder did not spawn")),
-            Some("rerun with --record; the run's verdict is not affected")
+            Some("run the check again; the run's verdict is not affected")
         );
     }
 

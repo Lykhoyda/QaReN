@@ -4347,6 +4347,9 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
             normalized[key] = value.clone();
         }
     }
+    if let Some(interrupted) = result.get("publicationInterrupted").and_then(Value::as_bool) {
+        normalized["publicationInterrupted"] = interrupted.into();
+    }
     if let Some(media) = result.get("mediaWithheld") {
         normalized["mediaWithheld"] = media.clone();
     }
