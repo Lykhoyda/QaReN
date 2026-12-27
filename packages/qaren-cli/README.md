@@ -3627,8 +3627,9 @@ holds the field, unless it is an image or a blur, or a `zIndex` raises it and iO
 runner is not asked to clear the field, so it sends no second tap. No such tap goes to a field
 that reads as holding text, that has moved away from under the point, or that is reached through
 the button around it. None is sent for a Tap, and none where the layout cannot answer for the
-strip. A field whose text equals its own placeholder reads as empty. The new text is then added
-to it, and the step fails at the read-back.
+strip. A field whose text equals its own placeholder reads as empty, so the new text is added to
+it and the read-back does not match. The [Fill ladder](#fill-ladder) can then set the exact text
+through the field's change handler; without that, the step fails.
 
 An ordinary reading leaves out a view that has neither a testID nor words, so for one
 of those QaReN reads every view (about half a second): once before each tap, once more after
