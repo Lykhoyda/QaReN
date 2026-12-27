@@ -639,6 +639,29 @@ fn a_mocked_check_ends_as_its_walk_ended() {
     common::each(&cases, check);
 }
 
+// Source: the approved Android restart guard, which names the first line the process was not proven at. A mocked
+// run instead ends at the line that met the change, as its lost scenario; its ledger keeps the guard's finding.
+#[test]
+fn an_android_restart_ends_a_mocked_run_as_its_lost_scenario() {
+    let change = json!([
+        { "at": "read", "n": 1, "to": "process unread" },
+        { "at": "read", "n": 2, "to": "restarted" },
+    ]);
+    let plan = "✓ \"Home\"\n1. Tap \"Home\"";
+    let seen = mocked(Platform::Android, plan, &Walk::Played(app(change)));
+    let ended = "refused, MOCK_SCENARIO_LOST, lost, line 2, plan 1 pass, plan 2 fail";
+    assert_eq!(seen.ended(), ended, "{}", seen.receipt["failure"]);
+    assert!(seen.advice().contains(WORLD_CHANGED), "{}", seen.advice());
+    let changed = &seen.ledger["continuityEvents"][0];
+    assert_eq!(changed["signal"], "app-process-changed");
+    assert_eq!(
+        (&changed["line"], &changed["counted"]),
+        (&json!(1), &json!(true))
+    );
+    // Without an admission time no part of the recording can be published.
+    assert_eq!(seen.ledger["admittedAtMs"], Value::Null);
+}
+
 #[test]
 fn a_step_ends_the_run_by_what_it_really_did() {
     use Platform::{Android, Ios};

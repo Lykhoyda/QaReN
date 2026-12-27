@@ -1395,6 +1395,10 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
             ledger.and_then(|ledger| ledger.first_counted().map(|event| (ledger, event)))
         {
             let at = continuity_location(ledger, event);
+            if event.planned() {
+                let place = event.line.map_or(at, |line| format!("line {line}"));
+                return Some(format!("Video not published: app continuity was interrupted after admission; the plan restarted the app at {place} (signal: app-process-changed, owner: app); QaReN publishes only a video of one unbroken app process"));
+            }
             let (cause, next) = match event.owner() {
                 "app" => (
                     format!("the app's process changed or stopped at {at}"),

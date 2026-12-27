@@ -14,6 +14,8 @@ export const WAIT_BUDGET_MS = 15_000;
 export const PERSON_WAIT_BUDGET_MS = 60_000;
 export const PERSON_WAIT_MIN_MS = 5_000;
 export const PERSON_WAIT_MAX_MS = 120_000;
+// How long Wait for the app to restart waits for the app's new process.
+export const RESTART_WAIT_MS = 30_000;
 
 export const TIMING_STAGES = [
   'walk',

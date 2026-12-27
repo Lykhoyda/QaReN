@@ -1393,6 +1393,74 @@ them. A cancelled run still ends as `RUN_CANCELLED`. A saved block stores the li
 the comment `# qaren: keyboard-hide` and replays it only on Android. A
 [login block](#saved-blocks) never holds it.
 
+### Restart the app on Android
+
+An Android check fails when the app crashes or restarts partway (see the
+[process check](#android-process-check)). When the plan restarts the app on
+purpose, for example with a button that applies a new language, put the exact line
+`Wait for the app to restart` directly after the step that does it:
+
+```markdown
+1. Tap "Restart now"
+2. Wait for the app to restart
+3. Wait for "Home"
+```
+
+The line works on Android only, with and without `--installed-app`. It takes no time
+limit and no other wording. It may follow a Tap, `Accept the dialog`, `Dismiss the
+dialog`, a Wait (a [person step](#ask-a-person-to-act) included) or a `✓` check, in the
+same block or as the first line of the next one. Any other wording or place, and an iOS
+plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work. So does a
+check that [continues on the kept app](#continue-a-check-on-the-kept-app), also with
+`--relaunch-if-unproven`, because it must stay on one app process: run such a plan as a
+check of its own. A check [in a named mock scenario](#launch-in-a-named-mock-scenario)
+refuses the line the same way, because the scenario lives only in the app process that
+confirmed it: run such a plan without `--mock-scenario`.
+
+**What it proves.** The old process ended, exactly one new process runs the app, and the
+app shows a screen of its own again. On a development build React must also be connected to
+this run's Metro. The new process must appear within 30 seconds; its screen may take as
+long as the app may take to attach, 120 seconds by default.
+
+**What it does not do.** QaReN never opens the app at this line; it only reads the screen
+until the app is back. It cannot tell a crash at that moment from a restart that was meant.
+The video of such a check is never published, and the report says that the plan restarted
+the app. A Tap or dialog step directly before the line passes once it was sent, and its
+row is marked as not verified, because only the restart line judges it. A block that holds
+the line, or whose last step is such a Tap or dialog step, is not saved. If the app
+restarts during a Wait or check that stands before the line, that step fails: move the line
+directly after the step that restarts the app.
+
+| The line ends because | Result |
+|---|---|
+| the old process is still there after 30 seconds, as after a reload of the JavaScript alone | the check fails: the process did not change; such a reload needs no restart line |
+| the old process ended, and no single new one was proven in 30 seconds | the check fails and says so |
+| the processes could not be read, now or when the walk was admitted | the check fails: the restart is not proven |
+| the new process ended before its screen showed | the check fails with `APP_PROCESS_CHANGED` |
+| no text or control of the app showed in time | the check fails: the app restarted but showed no content |
+| the Expo dev launcher is in front at the limit | the check fails and names the launcher |
+| the app shows, but React is not connected to this run's Metro | refuses `REACT_COVERAGE_LOST` with the Metro address the app must load from |
+
+**Where the app comes back.** That is up to the app and its build:
+
+| Build | After the app's own restart | The line |
+|---|---|---|
+| installed release build (`--installed-app`) | Android starts the app again | passes |
+| development build, Expo SDK 51 to 55, or 57 and later | the dev launcher reopens the last address, which is this run's Metro | passes |
+| development build, Expo SDK 56, no default address | the dev launcher stays in front | fails and names the launcher |
+| development build, Expo SDK 56, default address equal to this run's Metro | the dev launcher loads that address | passes |
+| development build with the default address of another Metro (on SDK 56; later SDKs use it only when the last address does not answer) | the dev launcher, or the app from the other Metro | fails and names the launcher, or refuses `REACT_COVERAGE_LOST` |
+| development build with `launchMode: "launcher"`, or with the launcher's own switch for reopening the last app turned off | the dev launcher stays in front | fails and names the launcher |
+
+On Expo SDK 56 the Android dev launcher does not reopen the last app after a restart. Expo
+repaired this for SDK 57. On SDK 56, in this order:
+
+1. Run the plan on an installed release build with `--installed-app`.
+2. Use Expo SDK 57 or later.
+3. Set `defaultLaunchURL` in the `expo-dev-client` plugin to
+   `http://127.0.0.1:<metroPort>` and build again. QaReN's default `metroPort` is 8791, not
+   Expo's 8081. The address then also applies when the app is started outside QaReN.
+
 ### Draw and sign
 
 `Sign "area"` and `Sign on "area"` draw the letters QA; `Draw "area"` and
@@ -2047,9 +2115,9 @@ QaReN waits for it to be ready or at the first screen, refuses with
 `CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running` when nothing
 runs the app any more) and records the continuation as lost. A process
 change later in the walk ends the continuation as lost at the first line where
-the app left the kept process, whatever the verdict. The walk refuses with
-`APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
-failure, or another refusal ends the walk first.
+the app left the kept process, whatever the verdict. The step at that line, a
+Wait or a check included, fails with exit 1 and names `APP_PROCESS_CHANGED`,
+unless another refusal ends the walk first.
 
 On Android, QaReN brings the kept app to the front with the launcher intent,
 never the development client's link, and gives the walk no launch URL, since
@@ -2247,6 +2315,7 @@ one, at most twice in a run and only to the same process and JavaScript.
 | --- | --- | --- |
 | `MOCK_SCENARIO_UNSUPPORTED` | A physical device, `--installed-app`, `--continue-from`, or an Android run with no booted emulator to borrow | Use a development build on an iOS simulator or a booted Android emulator |
 | `MOCK_REQUEST_FAULT_CONFLICT` | The plan has a `Fail`, `Delay` or `Answer` [request line](#fail-or-delay-an-app-request); refused before a device is chosen | Remove those lines, or run the plan without a scenario |
+| `PLAN_UNPARSEABLE` | The plan has a [restart line](#restart-the-app-on-android); refused before a device is chosen | Run the plan without a scenario, or remove the line and the step that restarts the app |
 | `MOCK_PROTOCOL_UNAVAILABLE` | The CLI and its screen runtime do not match, or the system gave no random value | Follow `next_action`: reinstall QaReN, or restore the random source |
 | `MOCK_SCENARIO_PROCESS_UNPROVEN` | The app process could not be proven before the walk | Find out why the app exited or restarted while starting |
 | `MOCK_SCENARIO_UNCONFIRMED` | The marker was absent, wrong or unreadable | Check that the app has the scenario and publishes the marker on every JavaScript start |
@@ -3525,6 +3594,8 @@ app's process running, the outcome is known: the step is a plain
 launcher (<home package>)" (the receipt detail is `line <n>: ` followed by it),
 and its next action is "Back on this screen closes the app. Close it with its
 own control in the plan, or fix the app's Back handling."
+When the app's process is gone, the walk fails `APP_PROCESS_CHANGED` instead (see
+[process check](#android-process-check)).
 This is the app's Back handling, for example a main activity that moves its
 task to the background on Back; a plan step after it cannot run. Such a failure
 is matched as a repeat like other step failures. Any other window in front
@@ -5623,8 +5694,10 @@ same app process on both sides of a restart is recorded as an uncounted
 `runner-recovery` continuity event; a different or missing app process, read
 after a restart or after a failed start, or on iOS read before a restart and
 differing from the last capture, is `APP_PROCESS_CHANGED` rather than
-runner-down, and a failed start records no `runner-recovery` event; on Android,
-a restart whose app process could not be read is counted as an interruption. A
+runner-down, and a failed start records no `runner-recovery` event. On Android
+the walk's next [process reading](#android-process-check) settles a restart whose
+app process could not be read; with `--continue-from` it is counted as an
+interruption. A
 step that has sent anything is never sent again. If the screen read after a
 send fails, the walker does not request another runner restart. Ordinary read
 retries and native timeout handling still apply, including iOS relaunch during
@@ -7779,6 +7852,43 @@ captures (a crash or restart), or a snapshot or platform-presence capture report
 refuses `APP_PROCESS_UNKNOWN`; a runner built from an older checkout needs a rebuild
 (`RN_RUNNER_BUILD=local`).
 
+<a id="android-process-check"></a>
+On Android a capture names no process, so QaReN asks for it beside each capture
+with `adb shell pidof <app id>` on the run's device. A call may take one second at
+most and never longer than the step has left. Its time does not make the captured
+screen older, but it is part of the step's time: slow calls can leave a Wait fewer
+looks at the screen. When the walk is admitted, QaReN notes the process or processes
+that run the app; a short-lived child process that carries the app's name is left
+out, and an app open in two profiles keeps both. From then on:
+
+- While every noted process is still there, nothing happens.
+- When none is there any more, or two readings one second apart find nothing, the
+  app crashed or restarted. The walk fails with exit 1 and `APP_PROCESS_CHANGED`,
+  and the video is not published. The failure stands on the first line the app was
+  not proven to be the same at. If later lines ran before QaReN could tell, it
+  names the range, such as `between line 6 and line 9`.
+- When a reading fails, or only one of two profiles is left, the next reading
+  decides. If the walk ends without one, QaReN reads again for up to about 6
+  seconds. If that settles nothing either, the verdict stands, an
+  `app-process-unproven` event names the first unproven line, and the video is not
+  published.
+
+A plan that restarts the app on purpose says so with
+[`Wait for the app to restart`](#restart-the-app-on-android); from that line on the new
+process is the one noted.
+
+When the process changed or stays unproven, no block that reaches that line or a later one is saved.
+Android can also end an app itself, for example after a permission is revoked or
+while another app is in front; the check fails then too. If the processes cannot be
+read when the walk is admitted, the whole walk stays unproven in the same way. A
+[`--continue-from`](#continue-a-check-on-the-kept-app) walk keeps its own, stricter process check.
+In a [named mock scenario](#launch-in-a-named-mock-scenario) such a change refuses `MOCK_SCENARIO_LOST` instead, at the
+step that met it, and the video is withheld.
+
+If nothing runs under the app's package name because the app sets
+`android:process`, the video is never published. If only a service runs under that
+name, the service's normal end reads as a crash.
+
 ### iOS runner
 
 The simulator shows `QaReN` (host) and `QaReN-Runner` (test runner); both remain
@@ -9854,7 +9964,8 @@ overlay and the retry passes. A pre-plan login does not reset these interruption
 
 [Runner recovery](#check-a-plan) or a runner leak does not alone interrupt publication when a
 snapshot proves the same app process is still in the foreground, either in that
-observation or a later one. A missing process read can likewise resolve on later
+observation or a later one. On Android the [process check](#android-process-check)
+gives that proof. A missing process read can likewise resolve on later
 same-process proof. If the walk ends without the required proof, the copy is
 withheld and the report names QaReN as the owner rather than claiming an app
 restart. Proven app-stop, process-change and launcher evidence still interrupt
@@ -9877,7 +9988,8 @@ cause when non-strict video is eligible. A kept video's report names the first
 retained runner recovery inside its publication window; the runner frames remain
 in the copy. Displayed offsets are measured after admission and mark observation
 completion, rather than the start of runner frames or a position in the trimmed
-video.
+video. Android's process events are the exception: their offset marks the first
+capture or action after which the app's process was no longer proven.
 
 For `withheld-privacy`, the pull request comment adds only the closed cause code,
 for example `(generic-value)`; it omits line numbers, qualifiers and counts.

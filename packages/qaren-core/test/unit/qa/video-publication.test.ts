@@ -722,3 +722,20 @@ test('a runner leak followed by app stop preserves the later positive proof', as
   );
   assert.equal(snapshots.events()[0].detail?.unresolved, true);
 });
+
+// R13 of the Android restart guard plan: the event names where the proof was lost, not where the walk ended.
+test('an unproven iOS process is named at the first line it was not proven at', async () => {
+  const observations = [appSnapshot(), okResult({ nodes: [] }), okResult({ nodes: [] })];
+  const snapshots = postAdmissionSnapshots(async () => observations.shift()!, 'com.test');
+  await snapshots.snapshot({});
+  snapshots.admit();
+  snapshots.line(3);
+  await snapshots.snapshot({});
+  snapshots.line(5);
+  await snapshots.snapshot({});
+  assert.equal(snapshots.interrupted(), true);
+  assert.deepEqual(
+    snapshots.events().map(({ signal, line, counted }) => ({ signal, line, counted })),
+    [{ signal: 'app-process-unproven', line: 3, counted: true }],
+  );
+});

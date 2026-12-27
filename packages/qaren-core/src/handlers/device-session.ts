@@ -276,6 +276,70 @@ export async function androidAppProcessId(
   }
 }
 
+// `until` is a performance.now() deadline, as in adbPidof.
+type TimedAdbRead = (args: string[], until: number) => Promise<AndroidPidofRead>;
+
+// Every id one answer prints; an empty list is one empty answer, not yet proof that the app is gone.
+export async function androidAppProcessIds(
+  appId: string,
+  serial: string,
+  until: number,
+  run: TimedAdbRead = adbPidof,
+): Promise<number[]> {
+  if (
+    typeof appId !== 'string' ||
+    !/^[A-Za-z0-9._]+$/.test(appId) ||
+    typeof serial !== 'string' ||
+    !serial
+  )
+    throw new Error('the app process read needs an exact app id and adb serial');
+  const read = await run(
+    [...resolveAndroidLifecycleTarget(serial), 'shell', 'pidof', appId],
+    until,
+  );
+  const answer = androidPidofAnswer(read);
+  if (answer === 'fault') throw new Error("the app's processes could not be read");
+  if (answer === 'none') return [];
+  return read.stdout
+    .split(/\s+/)
+    .filter((token) => /^\d+$/.test(token))
+    .map(Number);
+}
+
+// The parent of each given id that is still running. The header line is the answer: with no row to print,
+// Android 11 exits 0 and Android 14 and later exit 1.
+export async function androidProcessParents(
+  ids: readonly number[],
+  serial: string,
+  until: number,
+  run: TimedAdbRead = adbPidof,
+): Promise<Map<number, number>> {
+  if (!ids.length || !ids.every((id) => Number.isSafeInteger(id) && id > 0) || !serial)
+    throw new Error('the parent read needs process ids and an adb serial');
+  const read = await run(
+    [
+      ...resolveAndroidLifecycleTarget(serial),
+      'shell',
+      'ps',
+      '-o',
+      'PID,PPID',
+      '-p',
+      ids.join(','),
+    ],
+    until,
+  );
+  const [header, ...rows] = read.stdout.trim().split(/\r?\n/);
+  if (read.killed || !/^\s*PID\s+PPID\s*$/.test(header ?? ''))
+    throw new Error("the processes' parents could not be read");
+  const parents = new Map<number, number>();
+  for (const row of rows) {
+    const [, id, parent] = /^\s*(\d+)\s+(\d+)\s*$/.exec(row) ?? [];
+    if (id === undefined) throw new Error("the processes' parents could not be read");
+    parents.set(Number(id), Number(parent));
+  }
+  return parents;
+}
+
 export function buildAndroidAppLaunchArgs(deviceId: string, appId: string): string[] {
   // Keyless AVDs abort monkey with exit 251 when its default SYS_KEYS bucket is
   // non-empty. This invocation injects only the launcher event, so disabling

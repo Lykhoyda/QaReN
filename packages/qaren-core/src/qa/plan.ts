@@ -56,6 +56,8 @@ export type Step =
   | { kind: 'back' }
   | { kind: 'keyboard-enter' }
   | { kind: 'keyboard-hide' }
+  // Android only: the app is expected to end its process and come back in a new one.
+  | { kind: 'app-restart' }
   | { kind: 'dialog'; action: 'accept' | 'dismiss' }
   | { kind: 'echo'; input: string }
   | { kind: 'draw'; style: DrawStyle; target: Target }
@@ -118,6 +120,14 @@ const PERSON_RANGE = `a person step needs a time limit from ${PERSON_WAIT_MIN_MS
 const PERSON_INSTALLED = 'a person step needs --installed-app';
 const INSTALLED_HIDE =
   'Hide the keyboard needs the debugger connection, which installed-app mode on Android never opens';
+const RESTART_FORM = 'the app restart line must read exactly Wait for the app to restart';
+const RESTART_PLACE =
+  'Wait for the app to restart must stand directly after a Tap, a dialog step, a Wait or a ✓ check';
+const RESTART_ANDROID = 'Wait for the app to restart works only on Android';
+const RESTART_CONTINUED =
+  'Wait for the app to restart cannot run with --continue-from, which keeps the running app process';
+const RESTART_MOCKED =
+  'Wait for the app to restart cannot run with --mock-scenario, which keeps the app process that confirmed the scenario';
 const ABSENCE_ANCHOR = 'an absence check needs the intended screen named before it in its block';
 const APP_LINE_FORM =
   'the requires app line must be plain text with a quoted version, a quoted build or both';
@@ -163,6 +173,16 @@ export const PLAN_REPAIRS: Readonly<Record<string, string>> = {
   [IGNORED_WORDS]:
     'quote the one control or text, as in Tap "Save", Wait for "Welcome" to appear or starts on: "Home", and remove the other words; when several controls share the text, quote the testID of the one meant; put each further or repeated action on its own numbered line',
   [KEYBOARD_REPAIR]: 'use Keyboard Enter or Keyboard Done',
+  [RESTART_FORM]:
+    'write only Wait for the app to restart, with no time limit, quotes or other words; QaReN sets the time limit itself',
+  [RESTART_PLACE]:
+    'put the line directly after the step that restarts the app: a Tap, Accept the dialog, Dismiss the dialog, a Wait, a person step or a ✓ check, in the same block or as the first line of the next one',
+  [RESTART_ANDROID]:
+    'remove the line, or run the plan on Android; an app that restarts during an iOS check fails it',
+  [RESTART_CONTINUED]:
+    'run the plan as a check of its own, without --continue-from, or remove the line and the step that restarts the app',
+  [RESTART_MOCKED]:
+    'run the plan without --mock-scenario, or remove the line and the step that restarts the app',
   'another block is already named': 'give each block a distinct heading',
   'distinct block titles produce the same action ID':
     'rename one block so its action ID is distinct',
@@ -280,6 +300,11 @@ export function targetFrom(text: string): Target {
 
 const BACK = /^(?:go|navigate|press|tap)?\s*back(?:\s+(?:button|arrow))?$/i;
 const KEYBOARD_HIDE = /^hide\s+the\s+keyboard$/i;
+const APP_RESTART = /^wait\s+for\s+the\s+app\s+to\s+restart$/i;
+// Other ways to ask for the same thing. Words after "restart" that name a control, as in "the app restart
+// button", leave the line an ordinary described Wait.
+const APP_RESTART_NEAR =
+  /^wait\s+(?:(?:up\s+to|at\s+most)\s+\d+\s*[a-z]+\s+)?(?:(?:for|until|till)\s+)?(?:(?:the|this|my|your)\s+)?app(?:lication)?(?:['’]s)?\s+(?:(?:to|has|have|is|be|been|will|gets?)\s+)*re-?(?:start|launch)(?:s|es|ed|ing)?(?:\s+(?:again|itself|fully|completely))*(?:[\s,]+(?:within|in|after|for|up\s+to|at\s+most|timeout)\b.*)?\s*[.!]?$/i;
 const DIALOG =
   /^(accept|allow|dismiss|deny|decline|cancel)\b.*\b(?:dialog|prompt|alert|permissions?)\b/i;
 const UNTIL = String.raw`(?:\s+(?:until|till|to)\b\s*(?:you\s+(?:see|reach|find)\s+|(?:see|reach|find)\s+)?(.+))?`;
@@ -643,6 +668,8 @@ export function parseStepDeclaration(rest: string): Grammar {
   const draw = parseDrawStep(rest.trim());
   if (draw) return draw;
   if (KEYBOARD_HIDE.test(rest.trim())) return { kind: 'keyboard-hide' };
+  if (APP_RESTART.test(rest.trim())) return { kind: 'app-restart' };
+  if (APP_RESTART_NEAR.test(rest.trim())) return { refuse: RESTART_FORM };
   const dialog = DIALOG.exec(rest);
   if (dialog) return explicitDialog(rest);
   const scroll = SCROLL.exec(rest);
@@ -972,6 +999,27 @@ export function planInstalledHideLines(markdown: string): RefusedLine[] {
     .map(({ line, raw }) => ({ line, text: raw, reason: INSTALLED_HIDE }));
 }
 
+const RESTART_REFUSED = {
+  ios: RESTART_ANDROID,
+  continued: RESTART_CONTINUED,
+  mocked: RESTART_MOCKED,
+};
+
+export function planRestartLines(
+  markdown: string,
+  why: keyof typeof RESTART_REFUSED,
+): RefusedLine[] {
+  const items: Item[] = [];
+  scanPlan(markdown, new Map(), [], undefined, items);
+  return items
+    .filter((item) => item.kind === 'app-restart')
+    .map(({ line, raw }) => ({
+      line,
+      text: raw,
+      reason: RESTART_REFUSED[why],
+    }));
+}
+
 // A grammar-valid person step: only an installed-app run shows its cue and leaves the app to the person.
 export function planPersonLines(markdown: string): RefusedLine[] {
   const items: Item[] = [];
@@ -1183,6 +1231,14 @@ function scanPlan(
   }
   closeDeclared();
   const items = blocks.flatMap((block) => block.items);
+  items.forEach((item, index) => {
+    if (item.kind !== 'app-restart') return;
+    const before = items[index - 1];
+    // A refused line, or one the model has yet to read, is missing from the items: what precedes is unknown.
+    if (refused.some(({ line }) => line > (before?.line ?? 0) && line < item.line)) return;
+    if (!before || !['press', 'dialog', 'wait', 'check'].includes(before.kind))
+      refused.push({ line: item.line, text: item.raw, reason: RESTART_PLACE });
+  });
   // Which words of a refused Fill are the value is unknown, and it may stand without quotes, so refusals and
   // model questions mask everything after the verb. A line still open for the model keeps its words there.
   const refusedFillValues = refused.flatMap(({ line, text }) => {
