@@ -1921,7 +1921,8 @@ function frontOverlayFrames(
   return frames;
 }
 
-// For scroll-until, an iOS container holding the list's whole clip with no captured content over it is a layer, not a cover.
+// For scroll-until, an iOS container holding the list's whole clip is a layer, not a cover, when nothing it holds lies over
+// the list outside a native tab bar that cuts the band itself.
 function emptyLayer(
   element: Element,
   rect: NonNullable<NativeNode['rect']>,

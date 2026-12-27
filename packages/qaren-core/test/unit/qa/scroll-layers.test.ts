@@ -625,7 +625,7 @@ const ABOVE_BAR = { y: 107, height: 680 };
 
 test('L6 native tabs on iOS 27.2: the full-size view that holds the tab bar is a layer, and the bar still cuts the band', () => {
   assert.deepEqual(tabBand(tabs()), ABOVE_BAR);
-  // An empty layer around the bar holds nothing over the list either.
+  // Content of the same layer parked below the list does not matter beside the bar either.
   const parked = { parentIndex: TAB_LAYER, rect: { x: 0, y: 874, width: 402, height: 60 } };
   assert.deepEqual(tabBand(tabs(undefined, [parked])), ABOVE_BAR);
 });
