@@ -186,6 +186,11 @@ test('after a password only the app filled, no later screen reaches the judgment
   assert.deepEqual(phrase.bodies, []);
   assert.equal(refused.verdict, 'REFUSED');
   assert.equal(refused.code, 'JEV_WITHHELD');
+  // Source: the ask that this refusal prints its code once. The CLI puts the code before this message.
+  assert.equal(
+    refused.message,
+    'a secure field held a value this run did not type, so no screen is sent to the judgment service; use literal steps',
+  );
   assert.match(refused.failure?.seen ?? '', /a secure field held a value this run did not type/u);
 
   const literal = signIn(shown);

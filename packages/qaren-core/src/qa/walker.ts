@@ -11405,7 +11405,14 @@ async function walkBlockScoped(
         if (error instanceof JevError) resolvedBy = 'jev';
         const refusal =
           error instanceof JevError && error.isRefusal
-            ? { code: error.code, message: error.message }
+            ? {
+                code: error.code,
+                // The CLI prints the code before the message.
+                message:
+                  error.code === 'JEV_WITHHELD'
+                    ? error.message.slice(error.code.length + 2)
+                    : error.message,
+              }
             : undefined;
         if (
           tapOcclusion &&
