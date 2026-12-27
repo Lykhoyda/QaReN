@@ -43,7 +43,9 @@ if [ -z "${valid//[[:space:]]/}" ]; then
   exit 0
 fi
 
-is_valid() { printf '%s\n' "$valid" | grep -Fxq -- "$1"; }
+# No pipe here: a reader such as `grep -q` stops at the match, and pipefail then
+# turns the writer's broken pipe into a refusal of a valid name.
+is_valid() { [[ $'\n'"$valid"$'\n' == *$'\n'"$1"$'\n'* ]]; }
 
 changesets="$(find "$ROOT/.changeset" -maxdepth 1 -type f -name '*.md' ! -name 'README.md' 2>/dev/null || true)"
 
