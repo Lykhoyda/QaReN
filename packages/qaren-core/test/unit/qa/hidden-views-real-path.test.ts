@@ -1751,3 +1751,195 @@ test('on iOS words split over two animated texts that are on no control stay uns
     ),
   ]);
 });
+
+// Intent: device QA saw "Pewter total" in plain sight pass as not on screen on an iOS simulator, because the app's text
+// holds two direction marks nobody sees around the second word. Apps put such marks around names, prices and numbers in
+// translated texts. Words in the plan and in the app count as a person reads them, on both platforms.
+const UNSEEN: Array<[name: string, words: string, inApp: string]> = [
+  ['two isolates', 'Pewter total', 'Pewter \u2068total\u2069'],
+  ['an embedding', 'Pewter total', '\u202aPewter\u202c total'],
+  ['a left-to-right mark', 'Pewter total', 'Pewter\u200e total'],
+  ['a right-to-left mark', 'Pewter total', 'Pewter \u200ftotal'],
+  ['an Arabic letter mark', 'Pewter total', 'Pewter \u061ctotal'],
+  ['a zero-width space', 'Pewter total', 'Pew\u200bter total'],
+  ['a zero-width non-joiner', 'Pewter total', 'Pew\u200cter total'],
+  ['a zero-width joiner', 'Pewter total', 'Pew\u200dter total'],
+  ['a word joiner', 'Pewter total', 'Pewter\u2060 total'],
+  ['a byte order mark', 'Pewter total', 'Pewter \ufefftotal'],
+  ['a soft hyphen', 'Pewter total', 'Pew\u00adter total'],
+  ['an emoji style', 'Paid ❤ total', 'Paid ❤\ufe0f total'],
+  ['a letter variant of a Japanese name', '葛城', '葛\u{e0100}城'],
+];
+const inSight = (platform: 'ios' | 'android', ...words: string[]): Listed => {
+  const [view, label] =
+    platform === 'ios'
+      ? ['Other', 'StaticText']
+      : ['android.view.ViewGroup', 'android.widget.TextView'];
+  return {
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      [view, '', 'note-screen', [10, 20, 200, 40]],
+      ...words.map((shown, at): Listed['nodes'][number] => [
+        label,
+        shown,
+        '',
+        [10, 80 + 40 * at, 200, 20],
+      ]),
+    ],
+  };
+};
+
+test('words in sight never pass as gone when the app or the plan holds characters nobody sees between them', () => {
+  const [, words, marked] = UNSEEN[0];
+  const row = (
+    name: string,
+    asked: string,
+    platform: 'ios' | 'android',
+    expected: string,
+    ...views: Fiber[]
+  ): Case => [name, asked, () => views, expected, platform];
+  const listed = (
+    name: string,
+    asked: string,
+    inApp: string,
+    platform: 'ios' | 'android',
+  ): Case => [
+    `${name}, listed`,
+    asked,
+    () => [pushed(text(inApp))],
+    'FAIL',
+    platform,
+    inSight(platform, inApp),
+  ];
+  // Only the app itself can compare this one.
+  const animatedAway = (
+    name: string,
+    asked: string,
+    inApp: string,
+    platform: 'ios' | 'android',
+  ): Case =>
+    row(
+      `${name}, in a hidden animated text`,
+      asked,
+      platform,
+      'mounted',
+      hidden(animated(text(inApp))),
+      pushed(),
+    );
+  return assertVerdicts([
+    ...PLATFORMS.flatMap((platform) => [
+      ...[...UNSEEN, ['marks in the plan alone', marked, words] as const].flatMap(
+        ([name, asked, inApp]) => [
+          listed(name, asked, inApp, platform),
+          animatedAway(name, asked, inApp, platform),
+        ],
+      ),
+      row('marks in a labelled group', words, platform, 'mounted', pushed(labelled(text(marked)))),
+      row(
+        'marks in a hidden label',
+        words,
+        platform,
+        'mounted',
+        hidden(host('RCTImageView', { accessibilityLabel: marked })),
+        pushed(),
+      ),
+      row(
+        'marks and other letter case in a hidden text',
+        'PEWTER TOTAL',
+        platform,
+        'RCTText',
+        hidden(text(marked, { style: { textTransform: 'uppercase' } })),
+        pushed(),
+      ),
+    ]),
+    // Android lists the texts on a labelled control.
+    row(
+      'marks on a labelled control',
+      words,
+      'ios',
+      'mounted',
+      pushed(touchableOpacity(SPOKEN, text(marked))),
+    ),
+    row(
+      'marks and other letter case on a labelled control',
+      'PEWTER TOTAL',
+      'ios',
+      'RCTText',
+      pushed(touchableOpacity(SPOKEN, text(marked))),
+    ),
+  ]);
+});
+
+test('on iOS characters nobody sees between the words hide them no more beside a view with a testID and no size', () => {
+  const [, words, marked] = UNSEEN[0];
+  const spoken = inSight('ios');
+  spoken.nodes.push(['Other', 'Upload', '', [10, 80, 200, 20], marked]);
+  return assertVerdicts([
+    [
+      'a listed text',
+      words,
+      () => [pushed(list(refreshControl()), text(marked))],
+      'FAIL',
+      'ios',
+      inSight('ios', marked),
+    ],
+    besideControl('a text in a labelled group', words, 'mounted', labelled(text(marked))),
+    besideControl('a text hidden from accessibility', words, 'mounted', hidden(text(marked))),
+    besideControl(
+      'a placeholder',
+      words,
+      'RCTSinglelineTextInputView',
+      field({ value: '', placeholder: marked }),
+    ),
+    besideControl(
+      'two texts, one with marks around it',
+      words,
+      'split',
+      labelled(text('Pewter'), text('\u2068total\u2069')),
+    ),
+    [
+      'a spoken value the phone lists',
+      words,
+      () => [
+        pushed(
+          list(refreshControl()),
+          host('RCTView', {
+            accessible: true,
+            accessibilityLabel: 'Upload',
+            accessibilityValue: { ...NO_VALUE, text: marked },
+          }),
+        ),
+      ],
+      'mounted',
+      'ios',
+      spoken,
+    ],
+  ]);
+});
+
+test('words that are nowhere still pass beside texts with characters nobody sees', () => {
+  const shown = UNSEEN.map(([, , inApp]) => inApp);
+  const texts = () => shown.map((words) => text(words));
+  const behind = () => hidden(...texts(), ...texts().map((words) => animated(words)));
+  const row = (
+    name: string,
+    words: string,
+    platform: 'ios' | 'android',
+    tree: Tree = () => [behind(), pushed(...texts())],
+  ): Case => [name, words, tree, 'PASS', platform, inSight(platform, ...shown)];
+  return assertVerdicts([
+    ...PLATFORMS.flatMap((platform) => [
+      row('other words', 'Parcel lost', platform),
+      row('the words without the space a person sees', 'Pewtertotal', platform, () => [
+        pushed(...texts()),
+      ]),
+      // With such characters left out nothing would remain, and every text holds nothing.
+      row('only a character nobody sees, which no text holds', '\u2063', platform),
+    ]),
+    row('beside a view with a testID and no size', 'Parcel lost', 'ios', () => [
+      behind(),
+      pushed(list(refreshControl()), ...texts()),
+    ]),
+  ]);
+});

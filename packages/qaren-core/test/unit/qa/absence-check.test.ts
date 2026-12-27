@@ -278,6 +278,28 @@ test('one read proves absence only from a complete read of the app with no carri
   );
 });
 
+// Intent: device QA saw "Pewter total" in plain sight pass as not on screen, because the app's text holds two direction
+// marks nobody sees. The phone's list keeps the words in three places, and each alone must be enough.
+test('direction marks in the app hide its words in no part of what the phone lists', () => {
+  const inApp = 'Pewter \u2068total\u2069';
+  const read = (elements: Element[], extra: Partial<Screen>) =>
+    absenceEvidence(view(elements, extra), 'Pewter total', {
+      kind: 'wait',
+      quoted: 'home-welcome',
+    });
+  const lines = ['Welcome', inApp];
+  assert.deepEqual(read([welcome], { visibleText: lines }), { verdict: 'present', via: 'text' });
+  const group = element('@total', inApp, { kind: 'other' });
+  assert.deepEqual(read([welcome, group], { visibleText: ['Welcome'] }), {
+    verdict: 'present',
+    via: 'label',
+  });
+  assert.deepEqual(read([welcome], { visibleText: ['Welcome'], paintedText: lines }), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+});
+
 test('an absent target passes after absence holds across the settle window, sending nothing', async () => {
   const device = app(() => home);
   const ledger = await ledgerOf(PLAN, device.deps);

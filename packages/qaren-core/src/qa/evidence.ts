@@ -15,7 +15,7 @@ import {
   type Element,
   type Screen,
 } from './screen.js';
-import { OWN_WORDS } from './absent-words.js';
+import { OWN_WORDS, readFor } from './absent-words.js';
 import { ANDROID_FRAME_TOLERANCE_PX, hostPath, MODAL_HOST_TYPES } from './host-association.js';
 import { sizeless, type HostTypography } from './host-typography.js';
 import { oversizedView } from './resolve.js';
@@ -49,7 +49,12 @@ export function literalEvidence(
   text: string,
   match: 'contains' | 'equals',
 ): LiteralEvidence {
-  const hit = (line: string) => (match === 'contains' ? line.includes(text) : line === text);
+  return textEvidence(screen, (line) =>
+    match === 'contains' ? line.includes(text) : line === text,
+  );
+}
+
+function textEvidence(screen: Screen, hit: (line: string) => boolean): LiteralEvidence {
   const projected = literalTextProjection(screen);
   if (projected.visibleText.some(hit)) return { verdict: 'pass' };
   if (projected.labelText?.some(hit)) return { verdict: 'pass', label: true };
@@ -529,6 +534,14 @@ const tabScreens = (typography: HostTypography, host: number): number =>
   typography.nodes.filter((n) => n.parentHostIndex === host && n.hostType === 'RNSTabsScreenIOS')
     .length;
 
+// Whether a text holds the words of an absence check, both as a person reads them: a direction mark between two words
+// must not hide them from it.
+const carrierOf = (text: string): ((line: string) => boolean) => {
+  const read = readFor(text);
+  const words = read(text);
+  return (line) => read(line).includes(words);
+};
+
 // iOS leaves a subtree hidden from accessibility out of its native tree; only React's per-host text still has it.
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
@@ -545,6 +558,8 @@ function hiddenReactCarrier(
   const typography = evidence?.typography;
   if (!evidence || !typography) return 'unread';
   const compared = evidence.wordsOf === text;
+  const read = readFor(text);
+  const carries = carrierOf(text);
   let answered = compared;
   const open: string[] = [];
   const beside = evidence.hosts.some(
@@ -559,7 +574,7 @@ function hiddenReactCarrier(
   for (const [index, host] of evidence.hosts.entries()) {
     const node = typography.nodes[index];
     if (host.hidden !== true && !collapsed(typography, index, host)) {
-      if (host.testID === text || (node?.text.kind === 'block' && node.text.content.includes(text)))
+      if (host.testID === text || (node?.text.kind === 'block' && carries(node.text.content)))
         return 'carrier';
       // The marks of the controls around a text: 'match' proves the words are in it, 'unread' that they may be.
       const drawn =
@@ -590,7 +605,7 @@ function hiddenReactCarrier(
     let words = node?.text;
     // A nested run's words live in the block of the host that owns it.
     if (words?.kind === 'inline') words = typography.nodes[words.ownerHostIndex]?.text;
-    if (words?.kind === 'block' && words.content.includes(text)) return 'carrier';
+    if (words?.kind === 'block' && carries(words.content)) return 'carrier';
     // The text a run belongs to answers for it, unless that text is shown and has a size.
     if (
       node?.text.kind === 'inline' &&
@@ -611,7 +626,7 @@ function hiddenReactCarrier(
       open.push(type);
   }
   // iOS lists the value a view speaks, such as a progress bar's. Only a field's is among the screen's texts.
-  const says = (e: Element) => listedValues.get(e)?.includes(text);
+  const says = (e: Element) => carries(listedValues.get(e) ?? '');
   if (flat && open.length === 0 && screen.elements.some(says)) return 'carrier';
   // A view found above is proof even in a read cut short; finding none is not.
   if (!evidence.complete || !readWhole(typography)) return 'unread';
@@ -626,7 +641,7 @@ function hiddenReactCarrier(
       ...typography.nodes.flatMap(({ text: own }) => (own.kind === 'block' ? own.content : [])),
       ...screen.elements.flatMap((e) => (onKeyboard(e) ? [] : (e.label ?? []))),
     ];
-    if (spreadOver(texts, text)) open.push('split');
+    if (spreadOver(texts.map(read), read(text))) open.push('split');
   }
   return answered || open.length === 0 ? open : 'unread';
 }
@@ -646,21 +661,17 @@ export function absenceEvidence(
   const unscoped = anchor !== undefined && !anchorMounted(screen, anchor);
   const present = (via: AbsenceMatch): AbsenceEvidence =>
     unscoped ? { verdict: 'unsure', cause: 'anchor' } : { verdict: 'present', via };
-  const literal = literalEvidence(screen, text, 'contains');
+  const carries = carrierOf(text);
+  const literal = textEvidence(screen, carries);
   if (literal.verdict === 'pass') return present(literal.label ? 'label' : 'text');
   const byId = screen.elements.filter((e) => e.testID === text);
   if (byId.some(shownElement)) return present('testID');
-  const byLabel = screen.elements.filter((e) => e.label?.includes(text));
+  const byLabel = screen.elements.filter((e) => e.label && carries(e.label));
   if (byLabel.some(shownElement)) return present('label');
   if (literal.verdict === 'unsure') return { verdict: 'unsure', cause: 'incomplete' };
   const painted = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
   const hidden = react === 'required' ? hiddenReactCarrier(screen, text, platform) : [];
-  if (
-    byId.length > 0 ||
-    byLabel.length > 0 ||
-    painted.some((line) => line.includes(text)) ||
-    hidden === 'carrier'
-  )
+  if (byId.length > 0 || byLabel.length > 0 || painted.some(carries) || hidden === 'carrier')
     return { verdict: 'unsure', cause: 'mounted' };
   if (hidden === 'unread') return { verdict: 'unsure', cause: 'react' };
   if (hidden.length > 0)

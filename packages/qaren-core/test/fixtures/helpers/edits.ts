@@ -226,7 +226,7 @@ export const DECLARED_EDITS: EditList = {
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 119;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 120;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -427,9 +427,9 @@ export const DECLARED_EDITS: EditList = {
         "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
         '        plain = true;\n' +
         '        totalChars = 0;\n' +
-        '        var text = control ? (control.all = control.all || blockText(control, 1)).content\n' +
-        "          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';\n" +
-        "        host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
+        '        var text = (control ? (control.all = control.all || blockText(control, 1)).content\n' +
+        "          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '').replace(asked.unseen, '');\n" +
+        "        host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         '      } catch (_) {}\n' +
         '    }\n' +
