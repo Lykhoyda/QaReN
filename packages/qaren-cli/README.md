@@ -1043,9 +1043,12 @@ subreason `app-alert-not-closed` and is never sent again. A Tap on a button of
 an alert with two or more buttons keeps the `UNVERIFIED_PRESS` rule.
 
 Once the runner has found the front one of identical stacked alerts, it allows
-one second to find the button there again. If it cannot, it refuses
-`LIVE_HIT_UNPROVEN` with no tap and names the reason, such as `deadline` when the
-time ran out; a Tap on an alert's only button reports that one as `unavailable`.
+one second to find the button there again. If it cannot, it sends no tap, and its
+reply refuses `LIVE_HIT_UNPROVEN` with the reason, such as `deadline` when the time
+ran out, or `unavailable` for a Tap on an alert's only button. Outside
+[navigation-only mode](#navigation-only-mode), `qaren check` does not show that
+reason: the Tap fails with `ACTION_OUTCOME_UNCERTAIN` and says `The original action
+was never sent.`
 
 `Dismiss the alert` and `Accept the alert` answer an app alert only when it
 has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
