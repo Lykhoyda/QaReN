@@ -3229,6 +3229,9 @@ and Android keep their existing paths. `RN_KEYBOARD_GUARD=0` disables this clear
 The [absent-target regression tests](../qaren-core/test/unit/qa/keyboard-absent-target.test.ts)
 cover these boundaries.
 
+iOS can leave a button out of its list when the button stands in a view without a height,
+also when a person sees it. A Tap on such a button fails with `TARGET_NOT_FOUND`.
+
 For a resolved quoted iOS Tap, a runner `KEYBOARD_DISMISS_FAILED` refusal with
 `mutation: none` can use the same per-item allowance. QaReN dismisses the keyboard,
 settles the original target, and resolves again. A different identity or a frame
@@ -4752,13 +4755,15 @@ value `1` or `0`, so a check that `1` or `0` is not on screen stays unsure besid
 
 The phone lists an open `Modal` on its own, so for what it holds, the views around it do not
 count. QaReN cannot tell when native code of the app has opened a screen of its own, such as a
-share sheet, so the check can still pass for words behind one.
+share sheet. The phone then lists only that screen. So the check can still pass for words of the
+page behind it, also for words that a person can still see above an open share sheet: animated
+text and the label of an icon. The same happens on a page where every view has a size.
 
 Beside a view without a size, the check can still pass for words that are there in three more
 cases:
 
-- words behind a text that is itself marked as modal, when that text is on a control and has
-  a style QaReN cannot read;
+- words behind a text that is itself marked as modal, or beside it on the same control, such as
+  the label of an icon, when that text is on a control and has a style QaReN cannot read;
 - words that a plain view holds only as its spoken value and does not draw, when that view is
   not marked accessible, nothing else is shown outside an open sheet and the page behind the
   sheet is hidden from accessibility;
