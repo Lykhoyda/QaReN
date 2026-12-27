@@ -935,6 +935,22 @@ fn a_step_ends_the_run_by_what_it_really_did() {
             "resolve the refusal, then re-run",
         );
     }
+    // Source: the ask that such a Tap also ends refused where React items share a testID, here two rows that only
+    // React knows of. Android refuses a Double tap before the walk.
+    let rows = json!({ "interactive": [{ "role": "button", "testID": "row" }, { "role": "button", "testID": "row" }] });
+    for (platform, plan) in [
+        (Ios, "1. Tap the save button"),
+        (Android, "1. Tap the save button"),
+        (Ios, "1. Double tap the save button"),
+    ] {
+        ends(
+            platform,
+            plan,
+            with(shows(json!([{ "save": "Save" }])), "react", rows.clone()),
+            "refused, CORE_REFUSED, AMBIGUOUS_REFS, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
+            "resolve the refusal, then re-run",
+        );
+    }
     ends(
         Ios,
         "✓ the saved item is shown",

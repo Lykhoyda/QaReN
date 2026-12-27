@@ -1271,6 +1271,13 @@ const SENT_NOTHING_REFUSALS: ReadonlySet<string> = new Set([
   IOS_OWNER_PROMPT_REFUSAL.code,
 ]);
 
+// What a Tap in words refuses with when the screen's facts cannot be put to the judge: a press capability
+// nothing proves, or React items that share a testID.
+const UNDECIDED_TAP: ReadonlySet<string> = new Set([
+  'SCREEN_EVIDENCE_INCOMPLETE',
+  'AMBIGUOUS_REFS',
+]);
+
 const QUOTE_THE_TARGET =
   "write the Tap with the control's label or testID in quotes, which needs no judgment";
 
@@ -8590,7 +8597,7 @@ async function walkBlockScoped(
                     // With the gap closed, this Tap would still end at the withheld judgment: name that first.
                     if (
                       item.kind === 'press' &&
-                      decided.refuse === 'SCREEN_EVIDENCE_INCOMPLETE' &&
+                      UNDECIDED_TAP.has(decided.refuse) &&
                       unreadSecure()
                     )
                       throw unreadSecureWithheld();
@@ -11280,11 +11287,11 @@ async function walkBlockScoped(
           else if (item.kind === 'press' || item.kind === 'fill')
             sequence.launchWait = launchWait.stored ? launchWait : { startedAt, stored: { item } };
         }
-        // Only a Tap in words is decided on press capabilities. The same code from a capture, such as the
-        // read after a press, is not this decision and keeps ending as a failed step.
+        // The same code from a capture, such as the read after a press, is not the Tap's own decision and
+        // keeps ending as a failed step.
         const undecidedTap =
           error instanceof ResolutionError &&
-          error.code === 'SCREEN_EVIDENCE_INCOMPLETE' &&
+          UNDECIDED_TAP.has(error.code) &&
           error === ordinaryTapRefusal?.error;
         const resolutionRefusal =
           error instanceof ResolutionError &&
