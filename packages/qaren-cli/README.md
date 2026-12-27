@@ -9547,8 +9547,8 @@ Gradle's output is excluded too, tracked or not: everything inside a `build` or
 local Expo module, and for the Gradle plugin a module brings. Of all this, the
 `.gitignore` Expo creates covers only `.kotlin/` and the app's own `/android`. A
 source package or a JavaScript build named `build` has no build script beside it, so
-its files still count. The cost is that QaReN does not notice an edit to a file you
-committed inside one of these excluded folders.
+its files still count. The cost is that QaReN does not notice an edit to a file of
+your own inside one of these excluded folders, whether you committed it or not.
 Changes outside these exclusions, including a nested app's `.qaren/config.yaml`,
 other files or folders under its `.qaren/playbooks`, or source files, and
 renames crossing the excluded boundary remain candidate changes.
@@ -10525,8 +10525,9 @@ the app config could not be evaluated again after the build, including the cause
 Changed parts fail as `CANDIDATE_DRIFTED`, which names the changed file, or the
 part when no file of the [candidate](#candidate-provenance) changed. Expo's
 fingerprint does not leave out the build output of a module's own Gradle plugin when
-the plugin's folder has a name that does not end in `-gradle-plugin`, so building that
-plugin can still end the run this way, even when Git ignores the output. Receipt notes
+the plugin's folder has a name that does not end in `-gradle-plugin`, nor any file
+that Kotlin leaves in a module's `.kotlin` folder. Either can still end the run this
+way, even when Git ignores the files. Kotlin normally leaves no file there. Receipt notes
 include `expo_fingerprint_ms` for the plan-time evaluations.
 
 An incomplete fingerprint over an existing generated native directory requires a
