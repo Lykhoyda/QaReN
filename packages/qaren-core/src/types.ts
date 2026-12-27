@@ -423,6 +423,7 @@ export type ToolErrorCode =
   | 'DOUBLE_TAP_UNSUPPORTED'
   // A SpringBoard alert tap the runner refused before tapping, or one it could not prove.
   | 'SYSTEM_ALERT_NOT_FOUND'
+  | 'SYSTEM_ALERT_TITLE_MISMATCH'
   | 'SYSTEM_ALERT_BUTTON_NOT_FOUND'
   | 'SYSTEM_ALERT_BUTTON_AMBIGUOUS'
   | 'SYSTEM_ALERT_CHANGED'

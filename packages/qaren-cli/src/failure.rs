@@ -130,9 +130,12 @@ pub enum FailureCode {
 // The core's fixed words for an Open link line that sent nothing: the app drew no text in time.
 const LINK_NOT_SENT_REASON: &str = "so QaReN did not send the link";
 const LINK_NOT_SENT_NEXT: &str = "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing";
+// The core's fixed words for iOS's question about opening the plan's link in another app.
+const LINK_OTHER_APP_REASON: &str = "whether to open the link in an app with another name";
+const LINK_OTHER_APP_NEXT: &str = "Another app on the simulator takes the same link, and the question about it is still open. Remove that app from the simulator, then re-run.";
 // The core's fixed words for iOS's question about a link that first showed after the link line had passed.
 const LINK_ASKED_LATE_REASON: &str = "had passed, and QaReN did not allow it";
-const LINK_ASKED_LATE_NEXT: &str = "Re-run once, from the plan's starting state. If iOS asks again and it is the app itself that wants to open another app, answer that question with a dialog step in the plan.";
+const LINK_ASKED_LATE_NEXT: &str = "Re-run once, from the plan's starting state. If iOS asks late again, answer that question with a dialog step in the plan. If it names an app other than the one under test, remove that app from the simulator instead.";
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
@@ -1438,6 +1441,9 @@ impl Failure {
         if code == "LINK_NOT_DELIVERED" && message.contains(LINK_NOT_SENT_REASON) {
             return LINK_NOT_SENT_NEXT;
         }
+        if code == "LINK_NOT_DELIVERED" && message.contains(LINK_OTHER_APP_REASON) {
+            return LINK_OTHER_APP_NEXT;
+        }
         if code == "LINK_NOT_DELIVERED" && message.contains(LINK_ASKED_LATE_REASON) {
             return LINK_ASKED_LATE_NEXT;
         }
@@ -2137,6 +2143,23 @@ mod link_next_action_tests {
             Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message),
             "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing"
         );
+    }
+
+    // Intent: QaReN leaves a question about another app alone, so its refusal says which app is in the way.
+    #[test]
+    fn a_question_about_another_app_asks_to_remove_that_app() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/src/qa/open-link.ts"
+        ))
+        .unwrap();
+        let message = source
+            .split("LINK_PROMPT_OTHER_APP =")
+            .nth(1)
+            .and_then(|rest| rest.split('`').nth(1))
+            .unwrap();
+        let next = Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message);
+        assert!(next.contains("Remove that app from the simulator"), "{next}");
     }
 
     // Intent: a question QaReN already closed is never answered with "close what is in front".

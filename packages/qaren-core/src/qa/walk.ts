@@ -1376,8 +1376,9 @@ export async function openSession(
     }
   }
   // A phone's plan holds no link line: the read-only and navigation-only plan checks refuse it.
+  let linkQuestion: string | undefined;
   if (planHasLinkStep(planned)) {
-    const refused = await stop.track(() =>
+    const admitted = await stop.track(() =>
       admitPlannedLinks(
         {
           platform,
@@ -1390,10 +1391,11 @@ export async function openSession(
         Math.min(5_000, remainingMs()),
       ),
     );
-    if (refused) {
+    if ('code' in admitted) {
       await close();
-      throw new HandlerError(refused.code, refused.message);
+      throw new HandlerError(admitted.code, admitted.message);
     }
+    linkQuestion = admitted.question;
   }
   log(
     proof
@@ -1915,7 +1917,7 @@ export async function openSession(
       ? {}
       : {
           linkSession: createLinkSession(
-            { platform, appId, deviceId: target.deviceId },
+            { platform, appId, deviceId: target.deviceId, question: linkQuestion },
             {
               track: (operation) => stop.track(operation),
               ...(mock ? { prove: () => mock.prove() } : {}),

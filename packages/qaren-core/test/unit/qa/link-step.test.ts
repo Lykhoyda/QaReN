@@ -102,6 +102,12 @@ const alert = (labels: string[]) => {
   );
 };
 const PROMPT = () => alert(recorded.ios.promptNodes);
+const QUESTION = 'Open in “rn-dev-agent-test”?';
+// JUMP is iOS's own wording for an app that opens another one; ELSEWHERE is its question when a second installed
+// app takes the plan's link.
+const JUMP = () =>
+  alert(['Alert “rn-dev-agent-test” wants to open “QaReN Other”', 'Button Cancel', 'Button Open']);
+const ELSEWHERE = () => alert(['Alert Open in “QaReN Same”?', 'Button Cancel', 'Button Open']);
 
 const reply = (envelope: { ok: boolean; data?: unknown; error?: string; code?: any; meta?: any }) =>
   envelope.ok ? okResult(envelope.data) : failResult(envelope.error!, envelope.code, envelope.meta);
@@ -109,6 +115,12 @@ const CHANGED = {
   ok: false,
   error: 'SYSTEM_ALERT_CHANGED: the system alert changed before the tap; nothing was tapped',
   code: 'SYSTEM_ALERT_CHANGED',
+  meta: { mutation: 'none' },
+};
+const OTHER_TITLE = {
+  ok: false,
+  error: 'SYSTEM_ALERT_TITLE_MISMATCH: the alert in front has another title; nothing was tapped',
+  code: 'SYSTEM_ALERT_TITLE_MISMATCH',
   meta: { mutation: 'none' },
 };
 const NO_BUTTON = {
@@ -172,7 +184,11 @@ async function walk(plan: string, given: Partial<World> & Pick<World, 'platform'
     return screen;
   };
   deps.linkSession = createLinkSession(
-    { platform: world.platform, appId: APP, deviceId: world.platform === 'ios' ? UDID : SERIAL },
+    {
+      platform: world.platform,
+      appId: APP,
+      ...(world.platform === 'ios' ? { deviceId: UDID, question: QUESTION } : { deviceId: SERIAL }),
+    },
     {
       track: (operation) => operation(),
       ...(world.platform === 'android'
@@ -183,9 +199,10 @@ async function walk(plan: string, given: Partial<World> & Pick<World, 'platform'
         world.sentAt.push({ at: world.now, read: world.reads });
         return world.sendFails ? 'failed' : 'sent';
       },
-      tap: (label, context) =>
-        tapSystemAlertOnce(label, context, async (command, options) => {
-          assert.deepEqual(command, ['system-alert-tap', label]);
+      tap: (button, context) =>
+        tapSystemAlertOnce(button, context, async (command, options) => {
+          const { label } = button;
+          assert.deepEqual(command, ['system-alert-tap', label, QUESTION]);
           assert.deepEqual(options?.settle, { enabled: false });
           const answer = world.alertReply?.(label, world) ?? recorded.ios.noAlert;
           if (answer.ok) world.taps.push(label);
@@ -268,14 +285,14 @@ test('the commands that send a link name one device and app, and quote the link 
 
 // The commands below answer as they did for the Test App.
 const iosApp =
-  (types: unknown): LinkCommand =>
+  (appinfo: string = recorded.ios.appinfo): LinkCommand =>
   async (file, args) => {
     if (file === 'xcrun') {
-      assert.deepEqual(args, ['simctl', 'get_app_container', UDID, APP, 'app']);
-      return { stdout: '/device/rndevagenttest.app\n', stderr: '' };
+      assert.deepEqual(args, ['simctl', 'appinfo', UDID, APP]);
+      return { stdout: appinfo, stderr: '' };
     }
     assert.equal(args.at(-1), '/device/rndevagenttest.app/Info.plist');
-    return { stdout: JSON.stringify(types), stderr: '' };
+    return { stdout: JSON.stringify(recorded.ios.urlTypes), stderr: '' };
   };
 const blocksOf = (...links: string[]) =>
   parsePlan(links.map((url, index) => `${index + 1}. Open link "${url}"`).join('\n')).blocks!;
@@ -294,13 +311,34 @@ const admit = (platform: Platform, links: string[], run: LinkCommand, appRoot?: 
   );
 
 test('a link whose scheme the installed iOS app does not register is refused before the plan starts', async () => {
-  const run = iosApp(recorded.ios.urlTypes);
-  assert.equal(await admit('ios', [LINK, 'RNDATEST://x'], run), undefined);
+  const run = iosApp();
+  assert.deepEqual(await admit('ios', [LINK, 'RNDATEST://x'], run), {
+    question: QUESTION,
+  });
   assert.deepEqual(await admit('ios', [LINK, 'nosuchscheme://x?token=abc123'], run), {
     code: 'LINK_SCHEME_NOT_REGISTERED',
     message:
       'line 2: the installed app does not take this nosuchscheme:// link from outside; nothing was sent',
   });
+});
+
+// Intent: the question is known by the name iOS shows, whatever names the app's own Info.plist holds.
+test('the expected question is the title iOS showed for each kind of app name', async () => {
+  for (const { kind, displayName, title } of recorded.ios.names) {
+    const appinfo = recorded.ios.appinfo.replace(
+      /^.*CFBundleDisplayName = .*$/m,
+      () => displayName,
+    );
+    assert.deepEqual(await admit('ios', [LINK], iosApp(appinfo)), { question: title }, kind);
+  }
+});
+
+test('an installed app without a readable name or path is refused before the plan starts', async () => {
+  for (const key of ['CFBundleDisplayName', 'Path']) {
+    const appinfo = recorded.ios.appinfo.replace(new RegExp(`^.*${key} = .*\\n`, 'm'), '');
+    const refused = await admit('ios', [LINK], iosApp(appinfo));
+    assert.equal('code' in refused && refused.code, 'LINK_SCHEME_UNREADABLE', key);
+  }
 });
 
 test('Android asks whether a browser could open the link in the app, without its parameters', async () => {
@@ -311,11 +349,12 @@ test('Android asks whether a browser could open the link in the app, without its
       asked.push(args);
       return { stdout, stderr: '' };
     };
-  assert.equal(await admit('android', [LINK], answer(recorded.android.resolved)), undefined);
-  assert.equal(
-    (await admit('android', [LINK], answer(recorded.android.unresolved)))?.code,
-    'LINK_SCHEME_NOT_REGISTERED',
-  );
+  assert.deepEqual(await admit('android', [LINK], answer(recorded.android.resolved)), {});
+  assert.deepEqual(await admit('android', [LINK], answer(recorded.android.unresolved)), {
+    code: 'LINK_SCHEME_NOT_REGISTERED',
+    message:
+      'line 1: the installed app does not take this rndatest:// link from outside; nothing was sent',
+  });
   assert.ok(asked[0].includes('android.intent.category.BROWSABLE'));
   assert.ok(asked[0].includes("'rndatest://deeplink'"));
 });
@@ -347,8 +386,8 @@ function appWith(t: TestContext, layout: Layout, launcher: string): string {
 
 for (const layout of ['app-local', 'hoisted', 'pnpm'] as const)
   test(`an iOS development build needs Expo's launcher 56 or newer (${layout} packages)`, async (t) => {
-    const run = iosApp(recorded.ios.urlTypes);
-    assert.equal(await admit('ios', [LINK], run, appWith(t, layout, '56.0.8')), undefined);
+    const newer = await admit('ios', [LINK], iosApp(), appWith(t, layout, '56.0.8'));
+    assert.deepEqual(newer, { question: QUESTION });
     const never: LinkCommand = async () => assert.fail('no command runs for an old launcher');
     assert.deepEqual(await admit('ios', [LINK], never, appWith(t, layout, '55.0.12')), {
       code: 'LINK_WARM_UNSUPPORTED',
@@ -362,7 +401,11 @@ test('an iOS development build without a findable launcher is refused', async (t
   t.after(() => rmSync(root, { recursive: true, force: true }));
   writeFileSync(join(root, 'package.json'), '{"name":"app"}');
   const never: LinkCommand = async () => assert.fail('no command runs without a launcher');
-  assert.equal((await admit('ios', [LINK], never, root))?.code, 'LINK_WARM_UNSUPPORTED');
+  assert.deepEqual(await admit('ios', [LINK], never, root), {
+    code: 'LINK_WARM_UNSUPPORTED',
+    message:
+      "QaReN did not find the app's expo-dev-launcher package; on Expo SDK 55 and older the link may not reach the app; nothing was sent",
+  });
 });
 
 test('a failed command says fixed words, whatever its error and output hold', async () => {
@@ -638,6 +681,55 @@ test('the same alert with the app no longer in front refuses the line and names 
   assert.deepEqual(world.taps, []);
 });
 
+// Intent: after an Open link line QaReN answers only the question that names the app under test.
+test('a question the app itself causes at once is not answered for the link, and the next line declines it', async () => {
+  let open = true;
+  let looks = 0;
+  const actions: string[] = [];
+  const { ledger, world, link } = await walk(`1. ${line}\n2. Tap "Welcome"`, {
+    platform: 'ios',
+    screen: ({ sentAt }) => (sentAt.length && open ? JUMP() : showing('ios', 'Welcome')),
+    alertReply: () => {
+      looks += 1;
+      return OTHER_TITLE;
+    },
+    extra: {
+      hideDevMenu: async () => ({ ok: true, proven: true, executed: false }),
+      press: async (_ref, context) => {
+        context.authorize();
+        actions.push('press');
+        return { ok: true, proven: true };
+      },
+      dialog: async (action, context) => {
+        context.authorize();
+        actions.push(`dialog ${action}`);
+        open = false;
+        return { ok: true, proven: true };
+      },
+    },
+  });
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+  assert.deepEqual(link, { start: 'open', prompt: 'other' });
+  assert.equal(looks, 1, 'the link line does not wait out its 5 s behind that question');
+  assert.deepEqual(world.taps, []);
+  assert.deepEqual(actions, ['dialog dismiss', 'press']);
+});
+
+test('a question that opens the link in an app with another name is left alone and refuses the line', async () => {
+  const { ledger, world } = await walk(`1. ${line}`, {
+    platform: 'ios',
+    screen: ({ sentAt }) => (sentAt.length ? ELSEWHERE() : showing('ios', 'Welcome')),
+    alertReply: () => OTHER_TITLE,
+  });
+  assert.deepEqual(refusalOf(ledger), {
+    code: 'LINK_NOT_DELIVERED',
+    message:
+      'the system asked whether to open the link in an app with another name than the app under test, and QaReN left that question alone; QaReN sent the link once and does not send it again',
+  });
+  assert.deepEqual(world.taps, []);
+  assert.equal(world.sentAt.length, 1);
+});
+
 test('an alert that changed before the tap is asked again and gets one tap', async () => {
   let looks = 0;
   const { ledger, world, link } = await walk(`1. ${line}`, {
@@ -774,14 +866,20 @@ async function lateQuestion(
   plan: string,
   meets: Meets,
   opensAt: number,
-  alertReply: World['alertReply'] = () => recorded.ios.noAlert,
+  {
+    question = PROMPT,
+    alertReply = () => recorded.ios.noAlert,
+  }: {
+    question?: () => NativeObservation;
+    alertReply?: World['alertReply'];
+  } = {},
 ) {
   let prompt = false;
   let asked = false;
   const actions: string[] = [];
   const result = await walk(plan, {
     platform: 'ios',
-    screen: () => (prompt ? PROMPT() : showing('ios', 'Welcome')),
+    screen: () => (prompt ? question() : showing('ios', 'Welcome')),
     alertReply: (label, world) =>
       label === 'Cancel'
         ? { ...recorded.ios.tapped, data: { ...recorded.ios.tapped.data, tappedLabel: 'Cancel' } }
@@ -826,6 +924,30 @@ for (const meets of ['read', 'touch'] as const) {
     assert.equal(world.sentAt.length, 1);
   });
 
+  test(`a question the app itself causes that a later Tap meets at its ${meets} is declined and the plan goes on`, async () => {
+    const { ledger, world, actions } = await lateQuestion(
+      `1. ${line}\n2. Tap "Welcome"`,
+      meets,
+      2,
+      { question: JUMP },
+    );
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+    assert.deepEqual(world.taps, []);
+    assert.deepEqual(actions, [...withheld, 'dialog dismiss', 'press']);
+  });
+
+  test(`a question about the link in another app that a later Tap meets at its ${meets} is left alone and refuses`, async () => {
+    const { ledger, world, actions } = await lateQuestion(
+      `1. ${line}\n2. Tap "Welcome"`,
+      meets,
+      2,
+      { question: ELSEWHERE },
+    );
+    assert.equal(refusalOf(ledger)?.code, 'LINK_NOT_DELIVERED');
+    assert.deepEqual(world.taps, []);
+    assert.deepEqual(actions, withheld);
+  });
+
   test(`without a link line, an Open question met at a Tap's ${meets} is declined and the plan goes on`, async () => {
     const { ledger, world, actions } = await lateQuestion(
       '1. Wait for "Welcome"\n2. Tap "Welcome"',
@@ -857,9 +979,10 @@ for (const [ended, plan, meets, taps, before] of [
 ] as const)
   test(`once ${ended}, a new Open question is declined and the plan goes on`, async () => {
     const links = plan.split('Open link').length - 1;
-    const { ledger, world, actions } = await lateQuestion(plan, meets, 2, (_label, { sentAt }) =>
-      taps.length && sentAt.length === links ? recorded.ios.tapped : recorded.ios.noAlert,
-    );
+    const { ledger, world, actions } = await lateQuestion(plan, meets, 2, {
+      alertReply: (_label, { sentAt }) =>
+        taps.length && sentAt.length === links ? recorded.ios.tapped : recorded.ios.noAlert,
+    });
     assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
     assert.deepEqual(world.taps, taps);
     assert.deepEqual(actions, [...before, 'press', 'dialog dismiss', 'press']);

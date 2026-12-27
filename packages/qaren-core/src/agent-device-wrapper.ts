@@ -529,6 +529,7 @@ export function buildRunIOSArgs(
       return {
         command: 'systemAlertTap',
         text: cliArgs[1] ?? '',
+        ...(cliArgs[2] === undefined ? {} : { alertTitle: cliArgs[2] }),
         ...(bundleId ? { bundleId } : {}),
       };
     case 'verify-input': {

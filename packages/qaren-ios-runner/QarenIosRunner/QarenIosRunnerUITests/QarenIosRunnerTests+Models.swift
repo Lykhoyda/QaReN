@@ -40,6 +40,8 @@ struct Command: Codable {
   let commandId: String?
   let appBundleId: String?
   let text: String?
+  // The exact title of the only system alert that systemAlertTap may tap.
+  var alertTitle: String? = nil
   let delayMs: Int?
   let clearFirst: Bool?
   let action: String?

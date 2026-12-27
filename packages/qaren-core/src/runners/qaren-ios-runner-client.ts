@@ -204,6 +204,7 @@ const STRICT_LIVE_HIT_CAPABILITY = 'STRICT_LIVE_HIT_V1';
 const LIVE_HIT_PROBE_CAPABILITY = 'LIVE_HIT_PROBE_V1';
 const DRAG_END_HOLD_CAPABILITY = 'DRAG_END_HOLD_V1';
 const DOUBLE_TAP_CAPABILITY = 'DOUBLE_TAP_V1';
+const SYSTEM_ALERT_TITLE_CAPABILITY = 'SYSTEM_ALERT_TITLE_V1';
 const FAST_RUNNER_PROJECT = resolveNativeRunnerDir('qaren-ios-runner');
 
 // xcodebuild chunks can split handshake lines, so the parser retains incomplete lines.
@@ -2107,6 +2108,8 @@ export interface RunIOSArgs {
   x2?: number;
   y2?: number;
   text?: string;
+  /** systemAlertTap: the exact title of the only alert whose button may be tapped. */
+  alertTitle?: string;
   /** Exact-fill descriptor resolved afresh by the runner within one command. */
   exactIdentifier?: string;
   exactType?: string;
@@ -3071,6 +3074,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   if (args.x2 !== undefined) body.x2 = args.x2;
   if (args.y2 !== undefined) body.y2 = args.y2;
   if (args.text !== undefined) body.text = args.text;
+  if (args.alertTitle !== undefined) body.alertTitle = args.alertTitle;
   if (args.exactIdentifier !== undefined) body.exactIdentifier = args.exactIdentifier;
   if (args.exactType !== undefined) body.exactType = args.exactType;
   if (args.durationMs !== undefined) body.durationMs = args.durationMs;
@@ -3207,6 +3211,19 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       'RN_FAST_RUNNER_STALE: the active iOS runner cannot tap a system alert button by its label; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['SYSTEM_ALERT_TAP_V1'], dispatched: false, mutation: 'none' },
+    );
+  }
+
+  // An older runner ignores the title and would tap the button of any alert.
+  if (
+    args.command === 'systemAlertTap' &&
+    args.alertTitle !== undefined &&
+    !lastKnownCapabilities.includes(SYSTEM_ALERT_TITLE_CAPABILITY)
+  ) {
+    return failResult(
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot check the title of a system alert before it taps a button; nothing was tapped. Re-run, and if it repeats, update or reinstall the plugin.',
+      'RN_FAST_RUNNER_STALE',
+      { missingFeatures: [SYSTEM_ALERT_TITLE_CAPABILITY], dispatched: false, mutation: 'none' },
     );
   }
 

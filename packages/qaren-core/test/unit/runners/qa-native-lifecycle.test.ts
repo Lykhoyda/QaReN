@@ -122,7 +122,7 @@ class Harness {
   func readHitProbeWithReason(app: XCUIApplication, command: Command) -> (result: String, reason: String?) { ("unavailable", nil) }
   func observedProcessIdentifier(_ target: XCUIApplication) -> Int? { 7 }
   var alertTaps = 0
-  func systemAlertTap(label: String?) -> Response { alertTaps += 1; return Response(ok: true) }
+  func systemAlertTap(label: String?, title: String?) -> Response { alertTaps += 1; return Response(ok: true) }
   var refusalAfter: Int? = nil
   var refusalChecks = 0
   var attemptedChecks = 0

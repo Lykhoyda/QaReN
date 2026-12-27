@@ -99,7 +99,7 @@ extension QarenIosRunnerTests {
   }
 
   // Taps the SpringBoard button element itself; never a coordinate through the app, never app activation.
-  func systemAlertTap(label: String?) -> Response {
+  func systemAlertTap(label: String?, title: String? = nil) -> Response {
     #if os(macOS) || os(tvOS)
       return Response(ok: false, error: ErrorPayload(code: "UNSUPPORTED", message: "system alert taps are iOS-only", mutation: "none"))
     #else
@@ -114,6 +114,11 @@ extension QarenIosRunnerTests {
     guard let modal = firstBlockingSystemModal(in: springboard),
           let tapped = systemModalSignature(modal) else {
       return refuse("SYSTEM_ALERT_NOT_FOUND", "no readable blocking system alert is in front")
+    }
+    // Two questions can carry the same buttons, so a caller that names the title gets a tap on that question only.
+    // The check of the whole alert right before the tap keeps this title and the button on one question.
+    guard title == nil || title == tapped.title else {
+      return refuse("SYSTEM_ALERT_TITLE_MISMATCH", "the alert in front has another title")
     }
     let actions = actionableElements(in: modal, labelled: label)
     let labels = actions.map { $0.label }

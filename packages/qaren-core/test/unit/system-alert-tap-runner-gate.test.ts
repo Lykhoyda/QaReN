@@ -1,4 +1,5 @@
 // SYSTEM_ALERT_TAP_V1: a SpringBoard alert button is tapped by its label in the runner, never by an older runner.
+// SYSTEM_ALERT_TITLE_V1: a tap meant for one question never reaches a runner that would tap any alert.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -29,10 +30,37 @@ test('the system alert verb carries the exact chosen label to the runner command
   assert.ok((REQUIRED_IOS_FEATURES as readonly string[]).includes('SYSTEM_ALERT_TAP_V1'));
 });
 
-for (const capable of [false, true]) {
-  test(`a system alert tap ${capable ? 'reaches' : 'never reaches'} a runner ${capable ? 'with' : 'without'} SYSTEM_ALERT_TAP_V1`, async () => {
+test('the title of the one alert to tap goes with the label', () => {
+  assert.deepEqual(
+    buildRunIOSArgs(['system-alert-tap', 'Open', 'Open in “Shop”?'], 'dev.fixture'),
+    {
+      command: 'systemAlertTap',
+      text: 'Open',
+      alertTitle: 'Open in “Shop”?',
+      bundleId: 'dev.fixture',
+    },
+  );
+});
+
+const LABEL = { command: 'systemAlertTap', text: 'Allow' };
+const TITLED = {
+  command: 'systemAlertTap',
+  text: 'Open',
+  alertTitle: 'Open in “Shop”?',
+};
+for (const [args, capabilities, missing] of [
+  [LABEL, [], 'SYSTEM_ALERT_TAP_V1'],
+  [LABEL, ['SYSTEM_ALERT_TAP_V1'], undefined],
+  [TITLED, ['SYSTEM_ALERT_TAP_V1'], 'SYSTEM_ALERT_TITLE_V1'],
+  [TITLED, ['SYSTEM_ALERT_TAP_V1', 'SYSTEM_ALERT_TITLE_V1'], undefined],
+] as const) {
+  test(`${args.command} "${args.text}" ${
+    missing
+      ? `never reaches a runner without ${missing}`
+      : `reaches a runner with ${capabilities.join(' and ')}`
+  }`, async () => {
     _setFastRunnerStateForTest(state);
-    _setCapabilitiesForTest(capable ? ['EXACT_KEYBOARD_TARGET_GUARD', 'SYSTEM_ALERT_TAP_V1'] : []);
+    _setCapabilitiesForTest(['EXACT_KEYBOARD_TARGET_GUARD', ...capabilities]);
     const bodies: Record<string, unknown>[] = [];
     _setFetchForTest(async (_url, init) => {
       bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
@@ -42,17 +70,18 @@ for (const capable of [false, true]) {
       });
     });
     try {
-      const result = await runIOS({ command: 'systemAlertTap', text: 'Allow' } as never);
-      if (!capable) {
+      const result = await runIOS(args as never);
+      if (missing) {
         const envelope = JSON.parse(result.content[0]!.text);
         assert.equal(envelope.code, 'RN_FAST_RUNNER_STALE');
         assert.equal(envelope.meta.mutation, 'none');
+        assert.deepEqual(envelope.meta.missingFeatures, [missing]);
         assert.deepEqual(bodies, []);
         return;
       }
       assert.equal(bodies.length, 1);
-      assert.equal(bodies[0].command, 'systemAlertTap');
-      assert.equal(bodies[0].text, 'Allow');
+      const { command, text, alertTitle } = bodies[0];
+      assert.deepEqual({ command, text, alertTitle }, { alertTitle: undefined, ...args });
     } finally {
       _setFetchForTest(globalThis.fetch);
       _setFastRunnerStateForTest(null);

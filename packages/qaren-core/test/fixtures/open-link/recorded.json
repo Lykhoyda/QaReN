@@ -1,6 +1,49 @@
 {
-  "source": "Test App development build (Expo SDK 56), iPhone 17 simulator on iOS 27.2 and a Pixel 8 emulator",
+  "source": "Test App development build (Expo SDK 56), iPhone 17 simulator on iOS 27.2 and a Pixel 8 emulator; app names from copies of that app with made-up names",
   "ios": {
+    "appinfo": "{\n    ApplicationType = User;\n    Bundle = \"file:///device/rndevagenttest.app/\";\n    BundleContainer = \"file:///device/\";\n    CFBundleDisplayName = \"rn-dev-agent-test\";\n    CFBundleExecutable = rndevagenttest;\n    CFBundleIdentifier = \"com.rndevagent.testapp\";\n    CFBundleName = rndevagenttest;\n    CFBundleShortVersionString = \"1.0.0\";\n    CFBundleVersion = 1;\n    DataContainer = \"file:///device/data/\";\n    GroupContainers =     {\n    };\n    IsAppClip = 0;\n    IsDeveloperApp = 1;\n    IsFirstParty = 0;\n    IsHidden = 0;\n    IsRemovable = 1;\n    Path = \"/device/rndevagenttest.app\";\n    SBAppTags =     (\n    );\n}\n",
+    "names": [
+      {
+        "kind": "display name differs from bundle name",
+        "displayName": "    CFBundleDisplayName = \"QN Shown One\";",
+        "title": "Open in “QN Shown One”?"
+      },
+      {
+        "kind": "no display name",
+        "displayName": "    CFBundleDisplayName = \"QN Bundle Two\";",
+        "title": "Open in “QN Bundle Two”?"
+      },
+      {
+        "kind": "localized display name",
+        "displayName": "    CFBundleDisplayName = \"QN Local Three\";",
+        "title": "Open in “QN Local Three”?"
+      },
+      {
+        "kind": "quotes, an accent and an emoji",
+        "displayName": "    CFBundleDisplayName = \"QN \\U201cFour\\U201d & Caf\\U00e9 \\Ud83d\\Ude80\";",
+        "title": "Open in “QN “Four” & Café 🚀”?"
+      },
+      {
+        "kind": "no names at all",
+        "displayName": "    CFBundleDisplayName = \"n5-no-names\";",
+        "title": "Open in “n5-no-names”?"
+      },
+      {
+        "kind": "empty display name",
+        "displayName": "    CFBundleDisplayName = \"n6-empty-display\";",
+        "title": "Open in “n6-empty-display”?"
+      },
+      {
+        "kind": "leading, double and trailing spaces",
+        "displayName": "    CFBundleDisplayName = \" QN  Seven \";",
+        "title": "Open in “ QN  Seven ”?"
+      },
+      {
+        "kind": "one word, which simctl prints without quotes",
+        "displayName": "    CFBundleDisplayName = QNNine;",
+        "title": "Open in “QNNine”?"
+      }
+    ],
     "urlTypes": [
       {
         "CFBundleURLSchemes": [
