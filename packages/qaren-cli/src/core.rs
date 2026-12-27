@@ -1576,7 +1576,7 @@ fn overlay_checks<'de, D: serde::Deserializer<'de>>(
         }))
 }
 
-// A plain scroll that passed although every dispatched attempt left the screen unchanged; never an end-of-content proof.
+// A plain scroll that passed although no dispatched attempt is seen to move the list; never an end-of-content proof.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ScrollDetail {
@@ -1589,6 +1589,7 @@ pub struct ScrollDetail {
 pub enum ScrollStatus {
     NoVisibleChange,
     NoVisibleChangeContentRemains,
+    ListDidNotMove,
 }
 
 impl ScrollStatus {
@@ -1596,6 +1597,7 @@ impl ScrollStatus {
         match self {
             Self::NoVisibleChange => None,
             Self::NoVisibleChangeContentRemains => Some("two scrolls were dispatched inside the scroll view and nothing moved although content extends beyond it"),
+            Self::ListDidNotMove => Some("the screen changed but nothing inside the scroll view moved; a view over it may have taken the touch"),
         }
     }
 }

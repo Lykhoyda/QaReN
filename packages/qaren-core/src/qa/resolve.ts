@@ -14,7 +14,7 @@ import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
 import { hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
-import { inside, isRaised, mayLieOver, paintOrder } from './react-hit-test.js';
+import { inside, isRaised, letsTouchesThrough, mayLieOver, paintOrder } from './react-hit-test.js';
 import {
   type Element,
   type Screen,
@@ -2361,6 +2361,36 @@ export function containerBand(
   return { status: sameRect(band, result) ? 'clear' : 'overlay-cut', band: result };
 }
 
+// Only a presence capture matches elements to their React hosts. An ordinary one that also measured React's layout proves
+// a cover when one element and one host alone hold its testID and share its frame. A presence capture that matched none
+// has stricter evidence, so its answer stands.
+function layoutTakesTouches(element: Element, screen: Screen): boolean {
+  const evidence = screen.reactHostEvidence;
+  const { testID } = element;
+  // An ordinary reading lists the window beside its views, never above them, so the app's own frame gives the origin.
+  const origin = applicationFrame(screen);
+  if (
+    screen.coverage?.native === 'complete' ||
+    !evidence?.complete ||
+    !evidence.typography?.complete ||
+    testID === undefined ||
+    !origin
+  )
+    return false;
+  const hosts = evidence.hosts.flatMap((host, i) => (host.testID === testID ? [i] : []));
+  return (
+    hosts.length === 1 &&
+    screen.elements.filter((other) => other.testID === testID).length === 1 &&
+    sameFrame(evidence.typography.nodes[hosts[0]].rect, elementFrame(element), {
+      scale: 1,
+      x: origin.x,
+      y: origin.y,
+      tolerance: 0,
+    }) &&
+    !letsTouchesThrough(evidence, hosts[0])
+  );
+}
+
 function centreCorridor(
   container: Element,
   band: NonNullable<NativeNode['rect']>,
@@ -2374,7 +2404,11 @@ function centreCorridor(
   );
   // Only a cover whose own React host takes touches proves the drag blocked; otherwise dispatch and judge.
   if (centre.length)
-    return centre.some(({ element }) => touchPolicy(element) === 'opaque') ? undefined : 'unproven';
+    return centre.some(
+      ({ element }) => touchPolicy(element) === 'opaque' || layoutTakesTouches(element, screen),
+    )
+      ? undefined
+      : 'unproven';
   const overlays = covers.map(({ rect }) => rect);
   const padding = 4 * (screen.pointScale ?? 1);
   let radius = band.width / 2;

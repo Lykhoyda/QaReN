@@ -43,6 +43,7 @@ import {
   type FrameMatch,
   frameTiedButtons,
 } from './host-association.js';
+import { letsTouchesThrough } from './react-hit-test.js';
 
 export type Kind = 'button' | 'input' | 'switch' | 'link' | 'cell' | 'text' | 'image' | 'other';
 export type EvidenceStatus = 'supported' | 'unsupported' | 'unknown';
@@ -1502,14 +1503,12 @@ export function join(
     if (uniqueMatch && match?.hostIndex !== undefined && match.inputHostIndices)
       reactEntryHosts.set(element, { host: match.hostIndex, inputs: match.inputHostIndices });
     if (host && testID !== undefined && host.testID === testID) {
-      const hosts = reactHostEvidence!.hosts;
       // Association requires complete typography, so the host's ancestry is always known here.
-      const path = hostPath(reactHostEvidence!.typography!, hosts.indexOf(host));
-      const transparent =
-        host.pointerEvents === 'none' ||
-        host.pointerEvents === 'box-none' ||
-        !!path?.some((i) => hosts[i]?.pointerEvents === 'none');
-      touchPolicies.set(element, transparent ? 'transparent' : 'opaque');
+      const through = letsTouchesThrough(
+        reactHostEvidence!,
+        reactHostEvidence!.hosts.indexOf(host),
+      );
+      touchPolicies.set(element, through ? 'transparent' : 'opaque');
     }
     // Only a host anchored by this node's own unique testID proves its handler either way; text-content associations do not.
     const ownPress =

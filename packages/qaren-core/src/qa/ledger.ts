@@ -98,8 +98,11 @@ export interface LedgerRow {
     afterAction?: true;
     proof?: 'next-test-id-appeared';
   };
-  // A plain scroll that passed although two dispatched attempts left the screen unchanged.
-  scrollDetail?: { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 };
+  // A plain scroll that passed although nothing shows it moved the list: two dispatched attempts left the screen
+  // unchanged, or an attempt across an unproven cover changed only what lies outside the list.
+  scrollDetail?:
+    | { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 }
+    | { status: 'list_did_not_move'; attempts: 1 | 2 };
   // How long a step polled for its absent target (the first Tap or Fill after launch, or a Tap that follows a passed
   // Tap), or a failed literal check for its text.
   implicitWaitMs?: number;
