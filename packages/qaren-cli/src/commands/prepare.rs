@@ -7060,7 +7060,8 @@ fn run_finite_build_exit(
         return (Err(failure), false);
     }
     let package = ctx.record.candidate.project_root.join("package.json");
-    let before = matches!(spec.label.as_str(), "expo-run-ios" | "expo-prebuild")
+    let prebuild = matches!(spec.label.as_str(), "expo-prebuild" | "expo-prebuild-app");
+    let before = (prebuild || spec.label == "expo-run-ios")
         .then(|| crate::recipes::read_regular(&package))
         .flatten();
     let mut cleanup_attempted = false;
@@ -7070,9 +7071,8 @@ fn run_finite_build_exit(
         let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
     }
     // Only SDK 54 and older add missing scripts, and expo run:ios here needs SDK 56.
-    let adds_missing = spec.label == "expo-prebuild";
     if let Some(line) =
-        before.and_then(|before| crate::expo_setup::put_back(&package, &before, adds_missing))
+        before.and_then(|before| crate::expo_setup::put_back(&package, &before, prebuild))
     {
         ctx.notes.push(("expo_setup".into(), line));
     }
