@@ -6441,7 +6441,11 @@ async function walkBlockScoped(
       const message = linkAskedLate(sequence.linkUnasked);
       return {
         ...failed(item, attempt, message, fresh.screen, undefined),
-        refusal: refuseItem(item, { code: LINK_NOT_DELIVERED, message }),
+        refusal: refuseItem(item, {
+          code: LINK_NOT_DELIVERED,
+          message,
+          remedy: 'link-asked-late',
+        }),
       };
     }
     if (fresh.screen.front === 'dialog' && next?.kind === 'dialog') return undefined;

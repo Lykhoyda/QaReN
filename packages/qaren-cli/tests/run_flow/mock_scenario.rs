@@ -1563,6 +1563,9 @@ fn a_mocked_run_ends_an_open_link_line_as_any_run_does() {
             "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 1, plan 1 fail", "before the link line"),
         (Ios, LINK, app(changed("send", 1, "reloaded")),
             "refused, MOCK_SCENARIO_LOST, lost, line 1, sent, plan 1 fail", INSPECT),
+        // iOS asks about the link only at the Tap after it, which names no button of that question.
+        (Ios, "1. Open link \"myapp://orders/order-774411\"\n2. Tap \"Home\"", app(changed("read", 3, "link question")),
+            "refused, CORE_REFUSED, LINK_NOT_DELIVERED, confirmed, line 2, plan 1 pass, plan 2 fail", "with a dialog step in the plan"),
         // The scripted app has no Expo packages, and no device answers which links it takes.
         (Ios, LINK, json!({ "first": "match" }),
             "refused, CORE_REFUSED, LINK_WARM_UNSUPPORTED, requested", "Expo SDK 56 or newer"),
@@ -1624,6 +1627,10 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         (Ios, BOTH, unsent("TARGET_NOT_FOUND", ""), REJECTED, MATCH_CORE),
         (Ios, BOTH, unsent("CDP_NOT_CONNECTED", ""), REJECTED, MATCH_CORE),
         (Ios, BOTH, unsent("RN_FAST_RUNNER_DOWN", ""), REJECTED, MATCH_CORE),
+        // No link line passed before this step, and only iOS asks about a link.
+        (Ios, BOTH, unsent("LINK_NOT_DELIVERED", "link-asked-late"), REJECTED, MATCH_CORE),
+        (Android, "1. Open link \"myapp://orders/order-774411\"\n2. Tap \"Open\"",
+            unsent("LINK_NOT_DELIVERED", "link-asked-late"), REJECTED, MATCH_CORE),
         // Only on iOS does a wait scroll.
         (Android, "1. Tap \"Home\"\n2. Wait for \"Open\"", unsent("SCROLL_NAVIGATED", ""), REJECTED, MATCH_CORE),
     ];
@@ -1661,6 +1668,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         "stale-front",
         "walk-runner-down",
         "link-not-sent",
+        "link-asked-late",
     ];
     let advised = remedies.map(|remedy| unsent("NATIVE_CAPTURE_UNAVAILABLE", remedy));
     cases.extend(advised.map(|script| (Ios, BOTH, script, REJECTED, MATCH_CORE)));

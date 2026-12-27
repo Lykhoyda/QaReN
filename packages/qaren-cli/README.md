@@ -1349,6 +1349,7 @@ The other refusals (exit 4) are:
 | `LINK_WARM_UNSUPPORTED` | an iOS development build on Expo SDK 55 or older, or one whose Expo launcher version cannot be found; a link may not reach the open app there | no |
 | `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line, or none since a planned restart, found something in it | no |
 | `LINK_NOT_DELIVERED` | the command that opens the link failed, or the app was not in front afterwards | once, at most |
+| `LINK_NOT_DELIVERED` | on the later line that meets it: iOS asked about the link only after the link line had passed, or the app itself asked to open another app | once |
 
 A link can carry a token, so never put a live one in a plan. QaReN writes the link itself only
 as `myapp://…`. When the app shows a value of the link on screen, or another line of the plan

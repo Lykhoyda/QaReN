@@ -222,6 +222,7 @@ export const LINK_NOT_SENT_SINCE_RESTART = `${LINK_NOT_SENT}. Lines before the a
 export const LINK_COMMAND_FAILED =
   'QaReN ran the command that opens the link once, and it did not succeed; QaReN does not know whether the app received the link and does not send it again';
 export const LINK_PROMPT_OPEN = `the system still asked whether to open the link in the app, and QaReN could not answer it; ${SENT_ONCE}`;
+// The CLI picks its next step by these words too.
 export const linkAskedLate = (line: number): string =>
   `the system asked whether to open a link in an app only after the Open link line ${line} had passed, and QaReN did not allow it; ${SENT_ONCE}`;
 export const LINK_UNAVAILABLE = 'QaReN cannot open a link on this device; nothing was sent';

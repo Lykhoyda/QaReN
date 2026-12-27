@@ -552,6 +552,8 @@ impl Walk {
                 .then(|| acts.map(|step| step.act.as_str()).collect()),
             plan_undrawn: undrawn(false),
             login_undrawn: undrawn(true),
+            link_passed: steps(false)
+                .any(|step| step.act == "link" && !step.open && !step.failed),
         }
     }
 }

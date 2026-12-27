@@ -130,6 +130,9 @@ pub enum FailureCode {
 // The core's fixed words for an Open link line that sent nothing: the app drew no text in time.
 const LINK_NOT_SENT_REASON: &str = "so QaReN did not send the link";
 const LINK_NOT_SENT_NEXT: &str = "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing";
+// The core's fixed words for iOS's question about a link that first showed after the link line had passed.
+const LINK_ASKED_LATE_REASON: &str = "had passed, and QaReN did not allow it";
+const LINK_ASKED_LATE_NEXT: &str = "Re-run once, from the plan's starting state. If iOS asks again and it is the app itself that wants to open another app, answer that question with a dialog step in the plan.";
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
@@ -219,6 +222,8 @@ pub(crate) struct MockEnding<'a> {
     // The plan, or the saved login that step ran, ends in a drawing nothing proved.
     pub(crate) plan_undrawn: bool,
     pub(crate) login_undrawn: bool,
+    // An Open link line passed before that step.
+    pub(crate) link_passed: bool,
 }
 
 impl MockEnding<'_> {
@@ -252,6 +257,10 @@ impl MockEnding<'_> {
             | "METRO_ORIGIN_MISMATCH"
             | "PLAN_UNPARSEABLE" => opening,
             "LINK_WARM_UNSUPPORTED" => ios && opening,
+            // iOS may ask about a passed link only at a later step, which then ends with the late remedy.
+            "LINK_NOT_DELIVERED" if remedy == Some(MockRemedy::LinkAskedLate) => {
+                ios && self.link_passed
+            }
             "LINK_NOT_DELIVERED" => on("link"),
             "ACCESSIBILITY_UNAVAILABLE"
             | "ANDROID_RUNNER_BUILD_FAILED"
@@ -359,7 +368,9 @@ impl MockEnding<'_> {
                         ios && code == "DOUBLE_TAP_UNSUPPORTED"
                     }
                     Some(MockRemedy::StaleFront) => code.starts_with("ANDROID_WALK_"),
-                    Some(MockRemedy::LinkNotSent) => code == "LINK_NOT_DELIVERED",
+                    Some(MockRemedy::LinkNotSent | MockRemedy::LinkAskedLate) => {
+                        code == "LINK_NOT_DELIVERED"
+                    }
                     Some(MockRemedy::WalkRunnerDown) => {
                         !opening && matches!(code, "RN_ANDROID_RUNNER_DOWN" | "RN_FAST_RUNNER_DOWN")
                     }
@@ -378,6 +389,7 @@ pub(crate) enum MockRemedy {
     StaleFront,
     WalkRunnerDown,
     LinkNotSent,
+    LinkAskedLate,
 }
 
 // QaReN's own Android runner build, which ends before a mocked app is attached: what the CLI says of it
@@ -1340,7 +1352,7 @@ impl Failure {
                 "Nothing was tapped. Double tap needs an app control QaReN can locate on screen by its testID or label; a keyboard key or a text-only target cannot be double-tapped. Point the line at the app's own control, then re-run.",
             "DOUBLE_TAP_UNCONFIRMED" =>
                 "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
-            // An Open link line. The not-sent case is chosen by its fixed message in core_refusal_next_action_for.
+            // An Open link line. The not-sent and asked-late cases are chosen by their fixed messages in core_refusal_next_action_for.
             "LINK_SCHEME_NOT_REGISTERED" =>
                 "Nothing was sent. Check the link's scheme in the plan line; if it is right, build and install a version of the app that registers this scheme, then re-run.",
             "LINK_SCHEME_UNREADABLE" =>
@@ -1425,6 +1437,9 @@ impl Failure {
         }
         if code == "LINK_NOT_DELIVERED" && message.contains(LINK_NOT_SENT_REASON) {
             return LINK_NOT_SENT_NEXT;
+        }
+        if code == "LINK_NOT_DELIVERED" && message.contains(LINK_ASKED_LATE_REASON) {
+            return LINK_ASKED_LATE_NEXT;
         }
         if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
             return REQUEST_FAULT_OPTIONS_NEXT;
@@ -1515,6 +1530,7 @@ impl Failure {
             Some(MockRemedy::StaleFront) => return RUNNER_STALE_NEXT,
             Some(MockRemedy::WalkRunnerDown) => return Self::runner_down_next_action(code),
             Some(MockRemedy::LinkNotSent) => return LINK_NOT_SENT_NEXT,
+            Some(MockRemedy::LinkAskedLate) => return LINK_ASKED_LATE_NEXT,
             None => {}
         }
         match code {
@@ -2121,6 +2137,28 @@ mod link_next_action_tests {
             Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message),
             "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing"
         );
+    }
+
+    // Intent: a question QaReN already closed is never answered with "close what is in front".
+    #[test]
+    fn a_question_that_came_after_the_link_line_asks_for_a_dialog_step() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/src/qa/open-link.ts"
+        ))
+        .unwrap();
+        let message = source
+            .split("linkAskedLate =")
+            .nth(1)
+            .and_then(|rest| rest.split('`').nth(1))
+            .unwrap();
+        let next = Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message);
+        assert!(next.contains("Re-run once"), "{next}");
+        assert!(
+            next.contains("answer that question with a dialog step"),
+            "{next}"
+        );
+        assert!(!next.contains("Close anything"), "{next}");
     }
 }
 
