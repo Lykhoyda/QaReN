@@ -374,6 +374,15 @@ mod tests {
             plain(|p, now| p.row(&still, now)),
             "  ? plan line 20  (exact attempt 2) — unproven: no visible change after two scrolls; SCROLL_NO_VISIBLE_CHANGE, not proof that the end of the content was reached\n"
         );
+        still.attempt = 1;
+        still.scroll_detail = Some(crate::core::ScrollDetail {
+            status: crate::core::ScrollStatus::ListDidNotMove,
+            attempts: 1,
+        });
+        assert_eq!(
+            plain(|p, now| p.row(&still, now)),
+            "  ? plan line 20  (exact) — unproven: warning: the screen changed but nothing inside the scroll view moved; it may be at its end, or a view over it may have taken the touch\n"
+        );
     }
 
     #[test]

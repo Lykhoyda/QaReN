@@ -381,7 +381,7 @@ operations distinct even when line numbers match. Replay-to-walk retries retain
 the same identity. The latest event in sequence order determines the outcome,
 including recovery that resets the attempt number. Startup line zero is ignored.
 A `declared` row shows `·` and counts in neither side of the passed total.
-A plain Scroll that [changed nothing](#occluded-taps-and-focus) shows `? … unproven`, is
+A plain Scroll that [moved nothing](#occluded-taps-and-focus) shows `? … unproven`, is
 counted apart from the passed steps and adds `· 1 unproven Scroll step` to a PASS verdict.
 `--json` gives the step `unprovenScroll: true` and its `origin`, and the end event
 `unprovenScrolls`. When the terminal is too small to show all of that, the viewer switches
@@ -3803,12 +3803,15 @@ On iOS, a drag can change the screen while every view inside the list stays
 exactly where it was, for example when a see-through view over the list takes the
 touch. The step then passes with reason `SCROLL_LIST_DID_NOT_MOVE` and
 `scrollDetail: {"status":"list_did_not_move","attempts":1}`, or `2` when an
-earlier drag changed nothing. QaReN sends no further drag, and live progress and
-the report warn that nothing inside the scroll view moved. This does not depend
+earlier drag changed nothing. QaReN sends no further drag. The step is unproven in
+the same way as one that changed nothing on screen, described below, but its line
+reads `unproven: warning: the screen changed but nothing inside the scroll view
+moved` and the receipt lists it in `ledger.list_did_not_move_scrolls`. This does not depend
 on QaReN finding a cover, so a list already at its end also passes with the
 warning when something else on the screen changes. On iOS, when an app draws its
 own panel with a list over another list that is still there, QaReN can judge the
 list behind, and the step passes with the warning although the front list moved.
+That is a known limit: such a Scroll counts as unproven although it worked.
 The step never fails or is refused for it. It passes without the mark when
 a view inside the list appeared, went away or moved, when one without a testID
 changed its label, when nothing inside the list has a testID or label, when a
@@ -8110,7 +8113,7 @@ actions: reach that screen before this block or re-record it. Uncertain visibili
 retains its screen-evidence refusal instead.
 Previously saved blocks with this declaration walk once and save the leading wait.
 
-A plain Scroll that [changed nothing on screen](#occluded-taps-and-focus) does not keep its
+A plain Scroll that [stayed unproven](#occluded-taps-and-focus) does not keep its
 block from being saved. A replay scrolls and judges it again.
 
 Block IDs come from their `###` titles; a headingless block uses the plan's `#`

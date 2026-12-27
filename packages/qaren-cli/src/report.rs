@@ -100,6 +100,9 @@ pub struct LedgerSummary {
     // Plain scrolls that passed with no visible change; not proof the content ended.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_visible_change_scrolls: Vec<u64>,
+    // Plain scrolls that passed although nothing inside the list moved while the screen changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list_did_not_move_scrolls: Vec<u64>,
     // Lines whose Double tap the runner confirmed as two taps sent back to back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub double_taps: Vec<u64>,
@@ -193,11 +196,16 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl LedgerSummary {
+    // Every Scroll the verdict calls unproven, once per step, whatever left it unproven.
+    pub fn unproven_scrolls(&self) -> u64 {
+        (self.no_visible_change_scrolls.len() + self.list_did_not_move_scrolls.len()) as u64
+    }
+
     pub fn verdict_label(&self) -> String {
         qualified_verdict(
             &self.verdict,
             self.dev_overlay_warnings,
-            self.no_visible_change_scrolls.len() as u64,
+            self.unproven_scrolls(),
         )
     }
 
@@ -287,6 +295,16 @@ pub struct DialogEvidence {
     pub rect: crate::core::DialogRect,
 }
 
+fn unproven_scroll_lines(ledger: &Ledger, wanted: impl Fn(ScrollStatus) -> bool) -> Vec<u64> {
+    ledger
+        .steps
+        .iter()
+        .filter(|row| row.unproven_scroll())
+        .filter(|row| row.scroll_detail.is_some_and(|detail| wanted(detail.status)))
+        .map(|row| row.line)
+        .collect()
+}
+
 pub fn summarize(ledger: &Ledger) -> LedgerSummary {
     summarize_final(ledger, None)
 }
@@ -348,12 +366,12 @@ pub(crate) fn summarize_final(ledger: &Ledger, final_failure: Option<&Failure>) 
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect(),
-        no_visible_change_scrolls: ledger
-            .steps
-            .iter()
-            .filter(|row| row.unproven_scroll())
-            .map(|row| row.line)
-            .collect(),
+        no_visible_change_scrolls: unproven_scroll_lines(ledger, |status| {
+            status != ScrollStatus::ListDidNotMove
+        }),
+        list_did_not_move_scrolls: unproven_scroll_lines(ledger, |status| {
+            status == ScrollStatus::ListDidNotMove
+        }),
         double_taps: ledger
             .steps
             .iter()

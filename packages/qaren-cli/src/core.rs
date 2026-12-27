@@ -1624,7 +1624,11 @@ impl Row {
     // Typed stillness of a finished plain Scroll. The reason never counts: it is text, and may be withheld.
     pub fn still_scroll(&self) -> Option<ScrollDetail> {
         self.scroll_detail.filter(|detail| {
-            detail.attempts == 2
+            let attempts = match detail.status {
+                ScrollStatus::ListDidNotMove => 1..=2,
+                _ => 2..=2,
+            };
+            attempts.contains(&detail.attempts)
                 && self.line > 0
                 && self.kind == "step"
                 && matches!(self.outcome.as_str(), "pass" | "fail")
@@ -1654,7 +1658,11 @@ impl ScrollStatus {
             "SCROLL_NO_VISIBLE_CHANGE, not proof that the end of the content was reached".into(),
             |message| format!("warning: {message}"),
         );
-        format!("unproven: no visible change after two scrolls; {detail}")
+        match self {
+            // The screen did change here, so the words for an unchanged screen would be false.
+            Self::ListDidNotMove => format!("unproven: {detail}"),
+            _ => format!("unproven: no visible change after two scrolls; {detail}"),
+        }
     }
 
     pub fn warning(self) -> Option<&'static str> {

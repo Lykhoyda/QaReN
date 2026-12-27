@@ -139,17 +139,21 @@ fn closed_facts(root: &serde_json::Value) -> Vec<String> {
             facts.extend(["/failure/step".into(), "/failure/kind".into()]);
         }
     }
-    let scrolls = root
-        .pointer("/ledger/no_visible_change_scrolls")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|lines| {
+    let mut scrolls = false;
+    for list in [
+        "/ledger/no_visible_change_scrolls",
+        "/ledger/list_did_not_move_scrolls",
+    ] {
+        let lines = root.pointer(list).and_then(serde_json::Value::as_array);
+        if lines.is_some_and(|lines| {
             !lines.is_empty()
                 && lines
                     .iter()
                     .all(|line| line.as_u64().is_some_and(|n| n > 0))
-        });
-    if scrolls {
-        facts.push("/ledger/no_visible_change_scrolls".into());
+        }) {
+            scrolls = true;
+            facts.push(list.into());
+        }
     }
     let failed = text("/failure/code") == Some("PLAN_STEP_FAILED")
         && line("/failure/step").is_some()

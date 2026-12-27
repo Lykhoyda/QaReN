@@ -1,4 +1,4 @@
-// Intent of this file: a plain Scroll that changed nothing on screen stays a pass, but no report shows it as
+// Intent of this file: a plain Scroll that moved nothing stays a pass, but no report shows it as
 // proven (the chosen rule for unchanged plain Scroll steps: qualified PASS, later checks still run).
 use qaren::core::Ledger;
 use qaren::failure::{Failure, FailureCode};
@@ -217,6 +217,39 @@ fn a_still_scroll_with_more_content_keeps_its_warning() {
     }
 }
 
+// The screen did change here, so the words for an unchanged screen would be false.
+#[test]
+fn a_scroll_that_left_its_list_in_place_is_unproven_in_its_own_words() {
+    for attempts in [1, 2] {
+        let mut wire = wire();
+        wire["steps"][1]["scrollDetail"] =
+            json!({"status":"list_did_not_move","attempts":attempts});
+        let ledger = ledger(wire);
+        let summary = report::summarize(&ledger);
+        assert_eq!(summary.no_visible_change_scrolls, [25]);
+        assert_eq!(summary.list_did_not_move_scrolls, [21]);
+        let [local, comment, description] = reports(&ledger, None);
+        for report in [&local, &comment, &description] {
+            assert!(
+                report.contains("PASS · 2 unproven Scroll steps"),
+                "{report}"
+            );
+        }
+        for report in [&local, &comment] {
+            let line = line_of(report, "plan line 21");
+            assert!(line.starts_with("- ? plan line 21"), "{line}");
+            assert_eq!(line.matches("unproven: ").count(), 1, "{line}");
+            assert_eq!(
+                line.matches("the screen changed but nothing inside the scroll view moved")
+                    .count(),
+                1,
+                "{line}"
+            );
+            assert!(!line.contains("no visible change"), "{line}");
+        }
+    }
+}
+
 #[test]
 fn only_a_typed_still_pass_on_a_line_is_unproven() {
     for (key, value) in [
@@ -227,6 +260,14 @@ fn only_a_typed_still_pass_on_a_line_is_unproven() {
         (
             "scrollDetail",
             json!({"status":"no_visible_change","attempts":1}),
+        ),
+        (
+            "scrollDetail",
+            json!({"status":"list_did_not_move","attempts":0}),
+        ),
+        (
+            "scrollDetail",
+            json!({"status":"list_did_not_move","attempts":3}),
         ),
         ("scrollDetail", json!({"status":"reached_end","attempts":2})),
         (
@@ -239,14 +280,16 @@ fn only_a_typed_still_pass_on_a_line_is_unproven() {
         wire["steps"][1][key] = value.clone();
         let summary = report::summarize(&ledger(wire));
         assert_eq!(summary.no_visible_change_scrolls, [25], "{key} {value}");
+        assert!(summary.list_did_not_move_scrolls.is_empty(), "{key} {value}");
         assert_eq!(summary.verdict_label(), "PASS · 1 unproven Scroll step");
     }
 }
 
 // Every fixed word and name the stored facts are made of.
-const COLLISIONS: [&str; 16] = [
+const COLLISIONS: [&str; 18] = [
     "no_visible_change",
     "no_visible_change_content_remains",
+    "list_did_not_move",
     "scrollDetail",
     "status",
     "attempts",
@@ -256,6 +299,7 @@ const COLLISIONS: [&str; 16] = [
     "steps",
     "ledger",
     "no_visible_change_scrolls",
+    "list_did_not_move_scrolls",
     "failed_step",
     "failure",
     "step",
@@ -284,7 +328,11 @@ fn typed(ledger: &Ledger) -> Vec<Value> {
 // `qaren publish` renders from the stored file, so a word lost there turns an unproven step into a plain pass.
 #[test]
 fn a_run_input_that_spells_a_stored_fact_does_not_hide_an_unproven_scroll() {
-    for status in ["no_visible_change", "no_visible_change_content_remains"] {
+    for (status, unchanged, in_place) in [
+        ("no_visible_change", vec![21, 25], vec![]),
+        ("no_visible_change_content_remains", vec![21, 25], vec![]),
+        ("list_did_not_move", vec![25], vec![21]),
+    ] {
         for origin in ["plan", "support"] {
             for input in COLLISIONS {
                 let mut wire = wire();
@@ -307,7 +355,8 @@ fn a_run_input_that_spells_a_stored_fact_does_not_hide_an_unproven_scroll() {
                     let summary = after
                         .ledger
                         .unwrap_or_else(|| panic!("{input}: no summary"));
-                    assert_eq!(summary.no_visible_change_scrolls, [21, 25], "{input}");
+                    assert_eq!(summary.no_visible_change_scrolls, unchanged, "{input}");
+                    assert_eq!(summary.list_did_not_move_scrolls, in_place, "{input}");
                     assert_eq!(summary.steps, 5, "{input}");
                 });
                 let stored = under_input(input, || qaren::redact::durable_json(&before).unwrap());

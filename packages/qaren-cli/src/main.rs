@@ -994,7 +994,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             receipt
                 .ledger
                 .as_ref()
-                .map_or(0, |summary| summary.no_visible_change_scrolls.len() as u64)
+                .map_or(0, |summary| summary.unproven_scrolls())
         ),
         mock_label,
         receipt.run_id,

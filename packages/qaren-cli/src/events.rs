@@ -394,7 +394,7 @@ impl Events {
         let unproven = receipt
             .ledger
             .as_ref()
-            .map_or(0, |summary| summary.no_visible_change_scrolls.len());
+            .map_or(0, |summary| summary.unproven_scrolls());
         if unproven > 0 {
             payload["unprovenScrolls"] = unproven.into();
         }
@@ -726,6 +726,7 @@ mod tests {
             json!({"kind": "step", "origin": "support", "scrollDetail": detail, "reason": "private-canary"}),
             json!({"kind": "step", "origin": "plan"}),
             json!({"kind": "step", "origin": "plan", "scrollDetail": detail, "outcome": "fail"}),
+            json!({"kind": "step", "origin": "plan", "scrollDetail": {"status": "list_did_not_move", "attempts": 1}}),
         ] {
             events.row(&row(21, extra));
         }
@@ -733,7 +734,8 @@ mod tests {
         r.ledger = Some(
             serde_json::from_value(json!({
                 "verdict": "PASS", "path": "walk", "steps": 3, "jev_calls": 0, "jev_median_ms": 0,
-                "llm_turns": 0, "escapes": 0, "recoveries": 0, "no_visible_change_scrolls": [21, 21],
+                "llm_turns": 0, "escapes": 0, "recoveries": 0, "no_visible_change_scrolls": [21],
+                "list_did_not_move_scrolls": [21],
             }))
             .unwrap(),
         );
@@ -744,7 +746,8 @@ mod tests {
         assert_eq!(mark(0), (Some(&json!(true)), Some(&json!("support"))));
         assert_eq!(mark(1), (None, None));
         assert_eq!(mark(2), (None, Some(&json!("plan"))));
-        assert_eq!(sent[3]["unprovenScrolls"], 2);
+        assert_eq!(mark(3), (Some(&json!(true)), Some(&json!("plan"))));
+        assert_eq!(sent[4]["unprovenScrolls"], 2);
         assert!(!json!(sent).to_string().contains("private-canary"));
     }
 
