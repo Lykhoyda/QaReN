@@ -10914,7 +10914,9 @@ What stays unprotected:
 - A name that shows only between two screen reads, between the last read and the end of
   the clip, or between the failing read and its picture. In measured runs half of the gaps
   between reads were longer than 0.7 s on iOS and 0.6 s on Android, one in ten was longer
-  than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s.
+  than 3.4 s on iOS and 1.1 s on Android, and the longest were 7.5 s and 11.4 s. With
+  `check --pace`, a listed text that shows and goes only while QaReN holds a screen can be
+  in the clip unseen.
 - On iOS, a name that is drawn but missing from the phone's accessibility information: a Text
   with a different accessibility label, inside a parent with its own label, or hidden from
   accessibility. In check runs on Android 16, QaReN saw the name in each of these cases and
@@ -10925,7 +10927,9 @@ What stays unprotected:
 - A name inside a picture.
 - A name split over several views, such as one view per letter.
 - System banners, other apps, keyboard suggestions, and web pages whose text the phone does
-  not report. On Android also a text that shows dimmed behind the app's own open modal.
+  not report. On Android also a text that shows dimmed behind the app's own open modal. On
+  iOS and Android, a text that shows dimmed behind a system dialog, such as a permission
+  prompt.
 - Recordings and pictures in the run folder on your computer: the list stops publishing,
   not recording.
 - The config file, the plan file and the app's own logs.
@@ -10937,6 +10941,8 @@ What the list costs:
 - It can hold back too much. `Robin` also matches "Robinson".
 - A text on a screen that stays mounted under another one can count as seen, even when the
   clip never shows it.
+- A listed word that only a screen reader speaks, such as the name of a tab bar, also keeps
+  the clip back.
 - One screen read that does not finish keeps the clip back, even when no listed text was
   on screen.
 - A Wait or a block's start that runs out its time mostly ends in a screen read that QaReN
