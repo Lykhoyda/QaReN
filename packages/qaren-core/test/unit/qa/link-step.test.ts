@@ -683,6 +683,90 @@ test('an Open question that first shows on a later read gets one Cancel and refu
   assert.equal(world.sentAt.length, 1);
 });
 
+// Intent: a system prompt that opens late is declined once and the touch it stopped repeated, but that rule never
+// touches the link: its own Open question is answered with Open, and the link is not sent again.
+const INTERRUPTED = {
+  ok: false,
+  error:
+    'SYSTEM_ALERT_INTERRUPTION: a system prompt opened over the app and none of its buttons was pressed',
+  code: 'SYSTEM_ALERT_INTERRUPTION',
+  meta: { mutation: 'none' },
+};
+const PERMISSION = () =>
+  alert([
+    'Alert “rn-dev-agent-test” Would Like to Send You Notifications',
+    'Button Don’t Allow',
+    'Button Allow',
+  ]);
+
+test('the Open question of a link is answered with Open and never declined as a late prompt', async () => {
+  let open = false;
+  const declined: unknown[] = [];
+  const { ledger, world } = await walk(`1. ${line}\n2. Tap "Welcome"`, {
+    platform: 'ios',
+    screen: ({ sentAt, taps }) => {
+      open = sentAt.length > 0 && !taps.length;
+      return open ? PROMPT() : showing('ios', 'Welcome');
+    },
+    alertReply: () => recorded.ios.tapped,
+    extra: {
+      press: async (_ref, context) => {
+        context.authorize();
+        return { ok: true, proven: true };
+      },
+      dialog: async (action) => {
+        declined.push(action);
+        return { ok: true, proven: true };
+      },
+    },
+  });
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+  assert.deepEqual(world.taps, ['Open']);
+  assert.deepEqual(declined, []);
+  assert.equal(world.sentAt.length, 1);
+});
+
+for (const during of ['the link’s own look for its question', 'the next Tap'] as const)
+  test(`a late prompt during ${during} sends the link once`, async () => {
+    let prompt = false;
+    const actions: string[] = [];
+    const { ledger, world } = await walk(`1. ${line}\n2. Tap "Welcome"`, {
+      platform: 'ios',
+      screen: () => (prompt ? PERMISSION() : showing('ios', 'Welcome')),
+      alertReply: () => {
+        if (during === 'the next Tap') return recorded.ios.noAlert;
+        prompt = true;
+        return INTERRUPTED;
+      },
+      extra: {
+        hideDevMenu: async () => ({ ok: true, proven: true, executed: false }),
+        press: async (_ref, context) => {
+          context.authorize();
+          actions.push('press');
+          if (during === 'the next Tap' && actions.length === 1) {
+            prompt = true;
+            return { ok: false, proven: false, mutation: 'none', error: INTERRUPTED.error };
+          }
+          return { ok: true, proven: true };
+        },
+        dialog: async (action, context) => {
+          context.authorize();
+          actions.push(`dialog ${action}`);
+          prompt = false;
+          return { ok: true, proven: true };
+        },
+      },
+    });
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+    assert.equal(world.sentAt.length, 1);
+    assert.deepEqual(world.taps, []);
+    assert.deepEqual(actions, [
+      ...(during === 'the next Tap' ? ['press'] : []),
+      'dialog dismiss',
+      'press',
+    ]);
+  });
+
 test('a command that fails is not repeated and the row says the outcome is unknown', async () => {
   const { ledger, world } = await walk(`1. ${line}`, {
     platform: 'android',

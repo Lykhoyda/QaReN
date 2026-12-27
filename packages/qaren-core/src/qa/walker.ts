@@ -1567,7 +1567,13 @@ function storedIdentities(block: Block): string[] {
 }
 
 // check --pace waits before these.
-const PACED_STEPS: ReadonlySet<Item['kind']> = new Set(['press', 'scroll', 'back', 'dialog']);
+const PACED_STEPS: ReadonlySet<Item['kind']> = new Set([
+  'press',
+  'scroll',
+  'back',
+  'dialog',
+  'link',
+]);
 // A pass of one of these starts the pace time; the added ones change little on screen and never wait.
 const ACTING_STEPS: ReadonlySet<Item['kind']> = new Set([
   ...PACED_STEPS,

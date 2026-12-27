@@ -1878,8 +1878,8 @@ qaren check --plan-file plan.md --pace 4
 ```
 
 `--pace <seconds>` slows a check so a person at the device can follow it. Before
-each Tap, Double tap, Scroll, Swipe, Back or dialog step, QaReN waits until that
-many seconds have passed since the last step that acted or waited. It takes a
+each Tap, Double tap, Scroll, Swipe, Back, Open link or dialog step, QaReN waits until
+that many seconds have passed since the last step that acted or waited. It takes a
 whole number from 1 to 10. Without it a run goes as fast as before.
 
 - Checks run at once, and so do Fills; a Fill restarts the time for the step after

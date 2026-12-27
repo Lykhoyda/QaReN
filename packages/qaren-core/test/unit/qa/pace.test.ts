@@ -1,7 +1,7 @@
 import '../../helpers/private-tmp.ts';
 // Intent for this file: the approved behavior of `qaren check --pace <seconds>`. A run a person watches leaves each
-// screen up for at least that long before the next Tap, Double tap, Scroll, Swipe, Back or dialog step; checks and
-// Fills run at once, nothing waits before the first action or after the last line, and a walk without it is unchanged.
+// screen up for at least that long before the next Tap, Double tap, Scroll, Swipe, Back, Open link or dialog step;
+// checks and Fills run at once, nothing waits before the first action or after the last line, and a walk without it is unchanged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -161,6 +161,44 @@ test('Double tap, Scroll, Back and a dialog step each wait like a Tap', async ()
     await walk(`1. Tap "Open"\n2. ${line}\n`, on);
     assert.ok(on.at(what) - on.passed.get(1)! >= PACE, `${line} went out early`);
   }
+});
+
+// Intent: Open link is paced like a Tap. The stand-in only records when the link went out.
+const withLink = (extra: Partial<WalkerDeps>): Device => {
+  const on: Device = device(everything, {
+    ...extra,
+    linkSession: {
+      open: async () => {
+        on.sent.push({ what: 'link', at: on.deps.now() });
+        return 'none';
+      },
+      cancelPrompt: async () => assert.fail('no question was open'),
+    },
+  });
+  return on;
+};
+const LINK = 'Open link "myapp://orders"';
+
+test('Open link waits out the pace after the last passed Tap', async () => {
+  const on = withLink({ paceMs: PACE });
+  const ledger = await walk(`1. Tap "Open"\n2. ${LINK}\n`, on);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+  assert.ok(on.at('link') - on.passed.get(1)! >= PACE, 'the link went out early');
+  assert.equal(pacedOn(ledger, 2), on.sleeps[0].ms);
+});
+
+test('a Tap after Open link waits out the pace from the link line', async () => {
+  const on = withLink({ paceMs: PACE });
+  const ledger = await walk(`1. ${LINK}\n2. Tap "Next"\n`, on);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+  assert.ok(on.at('press @next') - on.passed.get(1)! >= PACE, 'the Tap went out early');
+});
+
+test('without the option a plan with Open link never sleeps', async () => {
+  const on = withLink({});
+  const ledger = await walk(`1. Tap "Open"\n2. ${LINK}\n3. Tap "Next"\n`, on);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+  assert.deepEqual(on.sleeps, []);
 });
 
 test('the time counts from a Wait that passed after the Tap', async () => {
