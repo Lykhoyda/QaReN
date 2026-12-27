@@ -7,11 +7,11 @@ import { test } from 'node:test';
 import {
   admitAndroidApp,
   androidProcessGuard,
-  appProcessIds,
   NativeCaptureError,
   postAdmissionSnapshots,
   type AndroidAdmission,
 } from '../../../dist/qa/capture.js';
+import { appProcessIds } from '../../../dist/domain/app-process.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
 import type { Ledger, WalkResult } from '../../../dist/qa/ledger.js';
 import { parsePlan } from '../../../dist/qa/plan.js';

@@ -1642,7 +1642,8 @@ version. An older or different runner pair refuses with
 Each read on the line is a pair: the app's process, one complete screen read,
 a separate read-only keyboard read of the app window the screen read found in
 focus, then the app's process again. Both process readings must be the same
-app process. The keyboard read counts only when the window list and the
+app process; a [short-lived child](#android-process-check) beside it does not
+count. The keyboard read counts only when the window list and the
 system input method agree; if another window, such as an app alert, has taken
 focus, the pair proves nothing: it refuses before a send and leaves the
 outcome uncertain after one. If the first pair proves the keyboard
@@ -2420,7 +2421,7 @@ with `CONTINUATION_UNPROVEN` (exit 4), and `failure.detail` names the reason:
 | --- | --- |
 | `no_app_record` | The source run is missing, unreadable, or recorded no app process. |
 | `source_not_finished` | The source run is still running. |
-| `app_identity_unknown` | QaReN could not read the process start time, then or now. |
+| `app_identity_unknown` | QaReN could not tell which process runs the app, or could not read its start time, then or now. On Android also when the app runs in two profiles at once. |
 | `other_device`, `other_app`, `other_metro_port`, `other_app_root` | This check targets something else than the source run. |
 | `source_changed` | The commit, lockfile or working tree differs from the source run. |
 | `app_not_running` | The app is not running. |
@@ -2437,13 +2438,17 @@ in-app helpers and clears the network data it captured in the first check. If
 the app's inspector does not reach the new Metro, admission refuses with its
 usual code and does not relaunch the app. A kept app that exits or runs as a
 different process before the walk starts, whether at the foreground, while
-QaReN waits for it to be ready or at the first screen, refuses with
-`CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running` when nothing
-runs the app any more) and records the continuation as lost. A process
-change later in the walk ends the continuation as lost at the first line where
-the app left the kept process, whatever the verdict. The step at that line, a
-Wait or a check included, fails with exit 1 and names `APP_PROCESS_CHANGED`,
-unless another refusal ends the walk first.
+QaReN waits for it to be ready, while the session opens or at the first screen,
+refuses with `CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running`
+when nothing runs the app any more) and records the continuation as lost. If
+QaReN cannot tell which process runs the kept app at the foreground, once the app
+is ready, at the first screen or, on Android, while the session opens, the reason
+is `app_identity_unknown` and `failure.evidence` says what it could not read;
+while it waits, it asks again instead. A process change later in the walk ends
+the continuation as lost at the first line where the app left the kept process,
+whatever the verdict. The step at that line, a Wait or a check included, fails
+with exit 1 and names `APP_PROCESS_CHANGED`, unless another refusal ends the
+walk first.
 
 On Android, QaReN brings the kept app to the front with the launcher intent,
 never the development client's link, and gives the walk no launch URL, since
@@ -2456,7 +2461,11 @@ process, so its in-memory state is gone: the check refuses with
 cannot read the count, records the continuation as lost and keeps the walk's
 own failure, if any, as evidence. An Android capture names no process, so
 QaReN reads the app's process id with `adb shell pidof` beside each capture and
-stops at the first change, as on iOS.
+stops at the first change, as on iOS. A process the app has just started carries
+the app's name for a moment, so `pidof` can list two ids for one healthy app.
+QaReN then looks again a second later and leaves out ids that have ended and
+children of the app. Once it knows the app's process, it only asks whether that
+process is still listed.
 
 `--relaunch-if-unproven` covers only the proof before launch. With it, a failed
 proof launches the app as a plain check would, and the walk's verdict stands.
@@ -8438,7 +8447,8 @@ When the process changed or stays unproven, no block that reaches that line or a
 Android can also end an app itself, for example after a permission is revoked or
 while another app is in front; the check fails then too. If the processes cannot be
 read when the walk is admitted, the whole walk stays unproven in the same way. A
-[`--continue-from`](#continue-a-check-on-the-kept-app) walk keeps its own, stricter process check.
+[`--continue-from`](#continue-a-check-on-the-kept-app) walk keeps its own, stricter process check,
+which leaves out the same child processes.
 In a [named mock scenario](#launch-in-a-named-mock-scenario) such a change refuses `MOCK_SCENARIO_LOST` instead, at the
 step that met it, and the video is withheld.
 

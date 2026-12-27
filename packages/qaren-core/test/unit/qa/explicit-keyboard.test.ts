@@ -15,6 +15,7 @@ import {
 } from '../../../dist/qa/blocks.js';
 import { HideEvidence, HideTransitionError } from '../../../dist/domain/keyboard-hide.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
+import { androidAppProcessId } from '../../../dist/handlers/device-session.js';
 import {
   admitPlannedKeyboardHide,
   androidKeyboardHideAdapter,
@@ -79,6 +80,8 @@ interface Device {
   focusMoves?: 'first-read' | 'after-blur';
   pids: number[];
   afterBlurPid?: () => number | undefined;
+  // What `pidof` and `ps` print to QaReN's own reader, in place of the ids above; its pause is run time.
+  adb?: (args: string[]) => string;
   blur: Blur;
   hide: HideReply;
   world: boolean;
@@ -509,10 +512,20 @@ async function run(
       deviceId: DEVICE,
       helperWorld,
       runtimeWorld: (screen: Screen) => worlds.get(screen),
-      appProcess: async (appId: string, deviceId: string) => {
+      appProcess: async (appId: string, deviceId: string, options: { known?: number }) => {
         assert.equal(appId, APP);
         assert.equal(deviceId, DEVICE);
         d.log.push('pid');
+        const { adb } = d;
+        if (adb)
+          return androidAppProcessId(appId, deviceId, {
+            ...options,
+            run: async (args) => ({ code: 0, stdout: adb(args), stderr: '' }),
+            pause: async (ms) => {
+              d.log.push('pause');
+              d.shift = (d.shift ?? 0) + ms;
+            },
+          });
         if (d.afterBlurPid && d.log.includes('blur')) return d.afterBlurPid();
         return d.pids.length > 1 ? d.pids.shift() : (d.pids[0] ?? 4242);
       },
@@ -1052,6 +1065,25 @@ test('an app process change before any send refuses; after a send it is uncertai
       'pid',
     ]);
   }
+});
+
+// Source: the report that Hide the keyboard refused a healthy Android app because a process it had just forked was
+// listed beside it. Ids and parents recorded on an API 34 emulator.
+test('a process the app has just forked does not stop Hide, and a restarted app still does', async () => {
+  const forked = (args: string[]) =>
+    args.includes('ps') ? '  PID  PPID\n 8195   349\n 8321  8195\n' : '8195 8321\n';
+  const healthy = await run(device({ adb: forked }));
+  assert.equal(healthy.verdict, 'PASS', JSON.stringify(healthy));
+  assert.equal(healthy.sends, 1);
+  // Only the first reading chooses the app: a second look beside every screen read would age it.
+  assert.equal(healthy.log.filter((entry) => entry === 'pause').length, 1);
+
+  const d = device();
+  d.adb = (args) => (d.log.includes('capture') ? '4813 4902\n' : forked(args));
+  const restarted = await run(d);
+  assert.equal(restarted.verdict, 'REFUSED', JSON.stringify(restarted));
+  assert.equal(restarted.code, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(restarted.sends, 0);
 });
 
 test('a capture that contradicts the focused keyboard state refuses with nothing sent', async () => {

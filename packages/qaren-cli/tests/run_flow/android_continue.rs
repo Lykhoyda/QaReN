@@ -90,6 +90,23 @@ impl Continue {
         (mock, receipt)
     }
 
+    // The decision on the kept app, then Metro and the launcher event that brings the app to the front.
+    fn until_foreground(&self) -> MockRunner {
+        let mut mock = self.until_decision();
+        self.kept(&mut mock);
+        script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_reverse_and_metro(
+            &mut mock,
+            Some(CmdOutput::success("")),
+            AndroidMetro::default(),
+        );
+        mock.expect_run(
+            "monkey --pct-syskeys 0 -p com.rndevagent.testapp",
+            CmdOutput::success(""),
+        );
+        mock
+    }
+
     fn record(&self) -> RunRecord {
         RunRecord::load(&self.req.runs_root, &run_id()).unwrap()
     }
@@ -287,6 +304,12 @@ fn killed(mock: &mut MockRunner) {
         CmdOutput::success(&format!("{BOOT_ID}\n")),
     );
     mock.expect_run("pidof com.rndevagent.testapp", CmdOutput::failed(1, ""));
+}
+
+fn teardown_before_the_walk(mock: &mut MockRunner) {
+    script_metro_teardown(mock, EMULATOR, None);
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    common::script_reverse_removed(mock);
 }
 
 fn walk_stdout(result: serde_json::Value) -> String {
@@ -539,6 +562,133 @@ fn a_continued_android_check_whose_kept_app_reloaded_is_refused_as_unproven() {
             assert_eq!(ledger["steps"].as_array().map(Vec::len), Some(2), "{case}");
         }
     }
+}
+
+// Source: the report that a continued check refused its healthy app without saying that QaReN could not tell which
+// process runs it.
+#[test]
+fn a_continued_android_check_says_when_the_core_could_not_tell_the_kept_process() {
+    let continued = continue_from_first_check(false);
+    let mut mock = continued.until_decision();
+    metro_counts(&mut mock, &continued.req.runs_root, NO_BUNDLE);
+    let cause = "QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): the app's processes could not be read";
+    let unread = serde_json::json!({
+        "verdict":"REFUSED","code":"CONTINUATION_UNPROVEN","message":cause,
+        "continuation":"app_identity_unknown"
+    });
+
+    let (mock, receipt) = continued.walked(mock, &walk_stdout(unread), 4);
+
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    let failure = refused(&receipt, Reason::AppIdentityUnknown);
+    assert!(
+        failure
+            .evidence
+            .iter()
+            .any(|seen| seen.as_str().ends_with(cause)),
+        "{failure:?}"
+    );
+    assert!(
+        failure.next_action.contains("Android: adb answers"),
+        "{failure:?}"
+    );
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, State::Lost);
+    assert_eq!(continuation.reason, Some(Reason::AppIdentityUnknown));
+    let summary = continuation.summary();
+    assert!(
+        summary.contains("could not tell which process"),
+        "{summary}"
+    );
+}
+
+// Source: the README's promise that a kept app lost before the walk is refused by its own reason: ended, replaced, or
+// a process QaReN could not read. The check reads it after bringing the app to the front, then once the app is ready.
+#[test]
+fn a_continued_android_check_whose_kept_app_is_lost_before_the_walk_names_what_it_read() {
+    const NO_ANSWER: &str = "gave no answer QaReN could use";
+    let answers: [(Reason, &dyn Fn(&mut MockRunner, &str)); 3] = [
+        (Reason::AppNotRunning, &|mock, _| killed(mock)),
+        (Reason::AppProcessChanged, &|mock, sha| {
+            script_android_app_identity_on(mock, 5120, 61_200, BOOT_ID, sha);
+        }),
+        (Reason::AppIdentityUnknown, &|mock, _| {
+            mock.expect_run(
+                "random/boot_id",
+                CmdOutput::failed(1, "error: device offline"),
+            );
+        }),
+    ];
+    for when in ["after QaReN brought it to the front", "once it was ready"] {
+        for (reason, answer) in &answers {
+            let case = format!("{reason} {when}");
+            let continued = continue_from_first_check(false);
+            let mut mock = continued.until_foreground();
+            if when == "once it was ready" {
+                continued.kept(&mut mock);
+                script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+            }
+            answer(&mut mock, &continued.apk_sha256);
+            teardown_before_the_walk(&mut mock);
+
+            let receipt = run(&mut mock, &continued.req);
+
+            assert_eq!(mock.remaining(), 0, "{case}: {:?}", labels(&mock));
+            let failure = refused(&receipt, *reason);
+            let evidence: Vec<&str> = failure
+                .evidence
+                .iter()
+                .map(|seen| seen.as_str())
+                .filter(|seen| seen.contains(NO_ANSWER))
+                .collect();
+            if *reason == Reason::AppIdentityUnknown {
+                assert_eq!(evidence.len(), 1, "{case}: {failure:?}");
+                assert!(evidence[0].contains(when), "{case}: {failure:?}");
+            } else {
+                assert!(evidence.is_empty(), "{case}: {failure:?}");
+            }
+            let continuation = receipt.continuation.as_ref().unwrap();
+            assert_eq!(continuation.state, State::Lost, "{case}");
+            assert_eq!(continuation.reason, Some(*reason), "{case}");
+            assert!(!continuation.lost_in_walk, "{case}");
+            assert_eq!(
+                continued.record().continuation.as_ref(),
+                Some(continuation),
+                "{case}"
+            );
+        }
+    }
+}
+
+// Source: the README's promise that a kept app that ends while QaReN waits for it to be ready is refused as not
+// running, not as replaced. The wait lists no process for its whole minute before it gives up.
+#[test]
+fn a_continued_android_check_whose_kept_app_ends_during_the_wait_says_it_is_not_running() {
+    let continued = continue_from_first_check(false);
+    let mut mock = continued.until_foreground();
+    continued.kept(&mut mock);
+    for _ in 0..13 {
+        script_android_app_tick(&mut mock, CmdOutput::failed(1, ""));
+    }
+    killed(&mut mock);
+    teardown_before_the_walk(&mut mock);
+
+    let receipt = run(&mut mock, &continued.req);
+
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    let failure = refused(&receipt, Reason::AppNotRunning);
+    assert!(
+        failure
+            .evidence
+            .iter()
+            .any(|seen| seen.as_str().contains("readiness probes saw the kept app")),
+        "{failure:?}"
+    );
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, State::Lost);
+    assert_eq!(continuation.reason, Some(Reason::AppNotRunning));
+    assert!(!continuation.lost_in_walk);
+    assert_eq!(continued.record().continuation.as_ref(), Some(continuation));
 }
 
 // D-R11 on a USB phone: a reload found only after the walk still decides the verdict before teardown, so the

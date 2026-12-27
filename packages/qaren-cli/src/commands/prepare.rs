@@ -5103,7 +5103,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             .is_some()
             .then(|| ios::launched_pid(&launched.stdout))
             .flatten();
-        require_kept_process(ctx, foregrounded)?;
+        require_kept_process(ctx, foregrounded, "after QaReN brought it to the front")?;
     }
     let t = ctx.mark("app_launch", t);
 
@@ -5111,7 +5111,14 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
     if let Err(seen) = wait_ready_until(ctx, deadline, Some(watch), None) {
         // This check did not launch the kept app, so readiness seeing it gone or replaced lost the continuation.
         if continuing && seen.code == FailureCode::AppExitedAtLaunch {
-            let mut lost = lose_kept_process(ctx)?;
+            use crate::continuation::{AppIdentity, Reason};
+            // The wait proved the kept process gone, so no answer here restores it; this read only tells an ended
+            // app from a replaced one.
+            let reason = match observe_kept_app(ctx) {
+                AppIdentity::NotRunning => Reason::AppNotRunning,
+                _ => Reason::AppProcessChanged,
+            };
+            let mut lost = lose_kept_process(ctx, reason)?;
             lost.evidence.push(crate::redact::OutputText::from_output(
                 "the readiness probes saw the kept app exit or run as another process",
             ));
@@ -5120,7 +5127,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         return Err(seen);
     }
     if continuing {
-        require_kept_process(ctx, None)?;
+        require_kept_process(ctx, None, "once it was ready")?;
     }
     ctx.mark("ready_probes", t);
     enter_substage(ctx, None);
@@ -5203,25 +5210,45 @@ fn observe_kept_app(ctx: &mut Ctx) -> crate::continuation::AppIdentity {
 }
 
 // After QaReN chose to continue, the app it foregrounds and waits on must still be the recorded process.
-fn require_kept_process(ctx: &mut Ctx, foregrounded: Option<i32>) -> Result<(), Failure> {
+fn require_kept_process(
+    ctx: &mut Ctx,
+    foregrounded: Option<i32>,
+    when: &str,
+) -> Result<(), Failure> {
+    use crate::continuation::{AppIdentity, Reason};
     let pending = ctx.continuation.clone().expect("continued check");
     let kept = pending.kept().expect("continued from a known process");
-    let same =
-        foregrounded.is_none_or(|pid| Some(pid) == kept.pid()) && &observe_kept_app(ctx) == kept;
-    if same {
-        return Ok(());
+    if foregrounded.is_some_and(|pid| Some(pid) != kept.pid()) {
+        return Err(lose_kept_process(ctx, Reason::AppProcessChanged)?);
     }
-    Err(lose_kept_process(ctx)?)
+    match observe_kept_app(ctx) {
+        running if &running == kept => Ok(()),
+        AppIdentity::Unknown => {
+            let mut lost = lose_kept_process(ctx, Reason::AppIdentityUnknown)?;
+            lost.evidence
+                .push(crate::redact::OutputText::from_output(&format!(
+                    "the read of the kept app's process {when} gave no answer QaReN could use"
+                )));
+            Err(lost)
+        }
+        AppIdentity::NotRunning => Err(lose_kept_process(ctx, Reason::AppNotRunning)?),
+        AppIdentity::Known(_) | AppIdentity::KnownAndroid(_) => {
+            Err(lose_kept_process(ctx, Reason::AppProcessChanged)?)
+        }
+    }
 }
 
 // Records a continuation lost before the walk ran on the kept app, and returns the refusal that says so.
-fn lose_kept_process(ctx: &mut Ctx) -> Result<Failure, Failure> {
+fn lose_kept_process(
+    ctx: &mut Ctx,
+    reason: crate::continuation::Reason,
+) -> Result<Failure, Failure> {
     if let Some(decided) = ctx.record.continuation.as_mut() {
-        decided.lose(false, None);
+        decided.lose_for(reason, false, None);
     }
     ctx.save()?;
     let pending = ctx.continuation.as_ref().expect("continued check");
-    Ok(pending.changed_after_continue("build"))
+    Ok(pending.lost_after_continue("build", reason))
 }
 
 // Installed-app mode: admit the build already on the device and launch it as installed.

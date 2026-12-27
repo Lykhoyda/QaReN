@@ -8,6 +8,7 @@ import {
   withCancellation,
 } from '../domain/cancellation.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
+import { appProcessIds, PROCESS_LOOK_MS } from '../domain/app-process.js';
 import { setPlayProtectPhase } from '../domain/play-protect-prompt.js';
 import type { TimingContext } from '../qa/timing.js';
 import { isMockWalk } from '../domain/mock-world.js';
@@ -168,17 +169,14 @@ export function buildAndroidPidofArgs(bundleId: string, deviceId?: string): stri
   return [...(deviceId ? ['-s', deviceId] : []), 'shell', 'pidof', bundleId];
 }
 
+export const APP_PROCESSES_UNREAD = "the app's processes could not be read";
+
+// A failed read rejects, as in the iOS probe: an adb that lost the device says nothing about the app.
 async function defaultAndroidProbe(bundleId: string, deviceId?: string): Promise<boolean> {
-  try {
-    const { stdout } = await execFile('adb', buildAndroidPidofArgs(bundleId, deviceId), {
-      timeout: 3000,
-      encoding: 'utf8',
-    });
-    return stdout.trim().length > 0;
-  } catch (error) {
-    if (isAbort(error)) throw error;
-    return false;
-  }
+  const read = await adbPidof(buildAndroidPidofArgs(bundleId, deviceId), performance.now() + 3000);
+  const answer = androidPidofAnswer(read);
+  if (answer === 'fault') throw new Error(APP_PROCESSES_UNREAD);
+  return answer === 'running';
 }
 
 export type AndroidPidofRead = {
@@ -222,7 +220,7 @@ async function adbPidof(args: string[], until = Infinity): Promise<AndroidPidofR
   }
 }
 
-// Unlike the liveness probe above, a failed read rejects, and "not running" needs two empty reads a second apart.
+// Unlike in the liveness probe above, "not running" needs two empty reads a second apart.
 export async function androidAppProcess(
   appId: string,
   serial: string,
@@ -245,34 +243,41 @@ export async function androidAppProcess(
   }
 }
 
-// The app's one process id, undefined when two empty reads a second apart show it is not running;
-// a failed read, or more than one id, rejects.
+// The app's one process id, undefined when two empty reads a second apart show it is not running. Several ids are
+// looked at again after a second, which leaves out a short-lived child; a failed read, or no single app process
+// then, rejects. A live app is in every answer, so with `known`, the process the caller compares with, one answer
+// is enough: `known` when it is listed, any other id when it is not.
 export async function androidAppProcessId(
   appId: string,
   serial: string,
-  run: (args: string[], until?: number) => Promise<AndroidPidofRead> = adbPidof,
-  pause: (ms: number) => Promise<void> = sleep,
-  until = Infinity,
+  {
+    known,
+    until = Infinity,
+    run = adbPidof,
+    pause = sleep,
+  }: {
+    known?: number;
+    until?: number;
+    run?: TimedAdbRead;
+    pause?: (ms: number) => Promise<void>;
+  } = {},
 ): Promise<number | undefined> {
-  if (
-    typeof appId !== 'string' ||
-    !/^[A-Za-z0-9._]+$/.test(appId) ||
-    typeof serial !== 'string' ||
-    !serial
-  )
-    throw new Error('the app process read needs an exact app id and adb serial');
-  const args = [...resolveAndroidLifecycleTarget(serial), 'shell', 'pidof', appId];
   for (let attempt = 1; ; attempt++) {
-    const read = await run(args, until);
-    const answer = androidPidofAnswer(read);
-    const pids = read.stdout.split(/\s+/).filter((token) => /^\d+$/.test(token));
-    if (answer === 'fault' || (answer === 'running' && pids.length !== 1))
-      throw new Error("the app's single process could not be read");
-    if (answer === 'running') return Number(pids[0]);
-    if (attempt === 2) return undefined;
+    const ids = await androidAppProcessIds(appId, serial, until, run);
+    if (known !== undefined && ids.includes(known)) return known;
+    if (ids.length === 1 || (known !== undefined && ids.length)) return ids[0];
+    if (!ids.length && attempt === 2) return undefined;
     // The pause and at least a moment to read after it.
-    timeLeft(1000, until - 1000);
-    await pause(1000);
+    timeLeft(PROCESS_LOOK_MS, until - PROCESS_LOOK_MS);
+    await pause(PROCESS_LOOK_MS);
+    if (!ids.length) continue;
+    const running = appProcessIds(ids, await androidProcessParents(ids, serial, until, run));
+    if (running.length === 1) return running[0];
+    throw new Error(
+      running.length
+        ? 'more than one process of the app is running, as when it is open in two profiles'
+        : "the app's process ended while it was read",
+    );
   }
 }
 
@@ -298,7 +303,7 @@ export async function androidAppProcessIds(
     until,
   );
   const answer = androidPidofAnswer(read);
-  if (answer === 'fault') throw new Error("the app's processes could not be read");
+  if (answer === 'fault') throw new Error(APP_PROCESSES_UNREAD);
   if (answer === 'none') return [];
   return read.stdout
     .split(/\s+/)
@@ -420,7 +425,7 @@ export function createDeviceSnapshotHandler(
     deps.isAppRunning ??
     ((platform: string, appId: string, deviceId: string) =>
       isAppRunning(platform, appId, undefined, deviceId).catch((error: unknown) => {
-        if (isAbort(error)) throw error;
+        if (isAbort(error) || platform === 'android') throw error;
         return false;
       }));
   const startAndroidRunnerFn =
@@ -520,7 +525,19 @@ export function createDeviceSnapshotHandler(
       // invalidates CDP sessions and can race Metro bundle loading.
       // A phone has no simctl: the CLI proved its app process, and the runner binds only that pid.
       if (args.attachOnly && !physical) {
-        const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
+        const running = await interruptible(() =>
+          isAppRunningFn(platform, appId, deviceId).catch((error: unknown) => {
+            if (isAbort(error) || platform !== 'android') throw error;
+            return undefined;
+          }),
+        );
+        if (running === undefined) {
+          return failResult(
+            `attachOnly=true but QaReN could not tell whether ${appId} is running on ${platform}: ${APP_PROCESSES_UNREAD}.`,
+            'NOT_CONNECTED',
+            { reason: 'app-processes-unread' },
+          );
+        }
         if (!running) {
           return failResult(
             `attachOnly=true but ${appId} is not running on ${platform}. Launch it manually or drop attachOnly.`,

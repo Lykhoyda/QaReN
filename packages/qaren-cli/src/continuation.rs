@@ -402,7 +402,7 @@ pub fn unproven_failure(
         }
         Reason::SourceNotFinished => "wait for the source run to finish, then re-run",
         Reason::AppIdentityUnknown => {
-            "re-run from an unsandboxed shell that can read the app's process start time, or re-run the journey without --continue-from"
+            "re-run where the app's process can be read (iOS: an unsandboxed shell; Android: adb answers, and one profile runs the app), or re-run the journey without --continue-from"
         }
         Reason::OtherDevice => "drop --device, or pass the source run's device",
         Reason::OtherApp | Reason::OtherAppRoot | Reason::OtherMetroPort => {
@@ -611,10 +611,6 @@ impl Pending {
         }
     }
 
-    pub fn changed_after_continue(&self, phase: &str) -> Failure {
-        self.lost_after_continue(phase, Reason::AppProcessChanged)
-    }
-
     pub fn lost_after_continue(&self, phase: &str, reason: Reason) -> Failure {
         unproven_failure(phase, &self.from_run, reason, false)
     }
@@ -695,6 +691,9 @@ impl Continuation {
             ),
             (State::Lost, _, None) if self.lost_in_walk => format!(
                 "continued from {from}, but the kept app process was gone or replaced during the walk at a line QaReN could not place: the walk did not stay on the kept app"
+            ),
+            (State::Lost, Some(Reason::AppIdentityUnknown), None) => format!(
+                "not continued from {from}: QaReN could not tell which process runs the kept app before the walk ran on it"
             ),
             (State::Lost, _, None) => format!(
                 "not continued from {from}: the kept app process was gone or replaced before the walk ran on it"
@@ -1267,7 +1266,7 @@ mod tests {
         assert_eq!(relaunched.state, State::Relaunched);
         assert_eq!(relaunched.reason, Some(Reason::AppNotRunning));
 
-        let changed = relaunching.changed_after_continue("attach");
+        let changed = relaunching.lost_after_continue("attach", Reason::AppProcessChanged);
         assert_eq!(changed.code, FailureCode::ContinuationUnproven);
         assert!(changed.detail.as_str().contains("(app_process_changed)"));
         assert!(
@@ -1306,6 +1305,9 @@ mod tests {
         assert!(with(State::Lost, Some(Reason::AppProcessChanged), Some(4)).contains("at line 4"));
         assert!(with(State::Lost, Some(Reason::AppProcessChanged), None)
             .starts_with("not continued from check-1"));
+        let unread = with(State::Lost, Some(Reason::AppIdentityUnknown), None);
+        assert!(unread.starts_with("not continued from check-1"));
+        assert!(!unread.contains("replaced"), "{unread}");
         assert!(
             with(State::Relaunched, Some(Reason::BuildChanged), None).contains("(build_changed)")
         );

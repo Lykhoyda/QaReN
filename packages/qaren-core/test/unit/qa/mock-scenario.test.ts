@@ -615,7 +615,7 @@ test("a look at the app's process takes no longer than its proof has left, and l
   clock.mock.restore();
   const looks = [
     (until: number) => iosAppProcessId(APP, 'synthetic-device', until),
-    (until: number) => androidAppProcessId(APP, 'emulator-5554', undefined, undefined, until),
+    (until: number) => androidAppProcessId(APP, 'emulator-5554', { until }),
   ];
   const { PATH } = process.env;
   process.env.PATH = dir;
@@ -644,9 +644,11 @@ test("a look at the app's process takes no longer than its proof has left, and l
     const empty = async () => ((reads += 1), { code: 1, stdout: '', stderr: '' });
     const pause = async (ms: number) => void pauses.push(ms);
     const until = performance.now() + left;
-    const found = await androidAppProcessId(APP, 'emulator-5554', empty, pause, until).catch(
-      (error) => error,
-    );
+    const found = await androidAppProcessId(APP, 'emulator-5554', {
+      run: empty,
+      pause,
+      until,
+    }).catch((error) => error);
     assert.equal(found instanceof NoTimeLeft, left === 1_000);
     assert.deepEqual([reads, pauses], expected);
   }

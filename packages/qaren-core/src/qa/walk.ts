@@ -91,6 +91,7 @@ import { withFixture } from './fixture/keys.js';
 import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { captureQaScreenshot } from './screenshot.js';
 import {
+  APP_PROCESSES_UNREAD,
   createDeviceSnapshotHandler,
   androidAppProcessId,
   androidAppProcessIds,
@@ -408,14 +409,16 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
 type AppProcessRead = (
   bundleId: string,
   deviceId: string,
-  until?: number,
+  options?: { known?: number; until?: number },
 ) => Promise<number | undefined>;
 
 // The closed reason a continued run's refusal carries beside its sentence, which strict inputs mask.
 function continuationOf(code: string, meta: unknown): { continuation?: ContinuationReason } {
   const reason = (meta as { continuation?: unknown } | undefined)?.continuation;
   return code === 'CONTINUATION_UNPROVEN' &&
-    (reason === 'app_process_changed' ||
+    (reason === 'app_not_running' ||
+      reason === 'app_process_changed' ||
+      reason === 'app_identity_unknown' ||
       reason === 'app_reloaded' ||
       reason === 'app_reload_unknown')
     ? { continuation: reason }
@@ -438,9 +441,8 @@ function keptAppNote<T extends { refusalNote(facts?: AdmissionRefusalFacts): str
 
 function platformAppProcessRead(platform: string): AppProcessRead {
   return platform === 'android'
-    ? (bundleId, deviceId, until) =>
-        androidAppProcessId(bundleId, deviceId, undefined, undefined, until)
-    : iosAppProcessId;
+    ? androidAppProcessId
+    : (bundleId, deviceId, { until } = {}) => iosAppProcessId(bundleId, deviceId, until);
 }
 
 type InstalledStartStage = 'driver-check' | 'process-read' | 'session-open' | 'bind' | 'proof-read';
@@ -1003,7 +1005,7 @@ export async function openSession(
   });
   const cdp = new CDPClient(target.metroPort);
   const getClient = (): CDPClient => cdp;
-  mock?.attach(cdp, (until) => appProcessId(appId, target.deviceId, until));
+  mock?.attach(cdp, (until) => appProcessId(appId, target.deviceId, { until }));
   const snapshot: Handler<{
     action: 'open' | 'close' | 'snapshot';
     appId?: string;
@@ -1123,6 +1125,20 @@ export async function openSession(
       `android-runner-build status=${prepared.status} seconds=${(prepared.ms / 1000).toFixed(1)} ended_at_ms=${now()}`,
     );
   };
+  const keptAppUnread = (cause: string): HandlerError =>
+    new HandlerError(
+      'CONTINUATION_UNPROVEN',
+      `QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): ${cause}`,
+      { continuation: 'app_identity_unknown' },
+    );
+  const keptAppLost = (pid: number, running?: number): HandlerError => {
+    const continuation = running === undefined ? 'app_not_running' : 'app_process_changed';
+    return new HandlerError(
+      'CONTINUATION_UNPROVEN',
+      `the app process is not the one the earlier run left running (${continuation}): expected pid ${pid}, found ${running ?? 'none'}`,
+      { continuation },
+    );
+  };
   // AI-523: the open's deadline; an iOS runner start is fitted inside it.
   const openDevice = async (deadline: number): Promise<void> => {
     deviceOpen = true;
@@ -1140,6 +1156,14 @@ export async function openSession(
       openDeadline: deadline,
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
+    }).catch((error: unknown) => {
+      // An attach-only Android open answers NOT_CONNECTED only for what its process read found. The iOS probe
+      // also calls a failed read "not running", so its answer names no reason.
+      const lost = continued && platform === 'android' && error instanceof HandlerError;
+      if (!lost || error.code !== 'NOT_CONNECTED') throw error;
+      throw error.meta?.reason === 'app-processes-unread'
+        ? keptAppUnread(APP_PROCESSES_UNREAD)
+        : keptAppLost(continued.pid);
     });
   };
   const open = !mock
@@ -1156,14 +1180,17 @@ export async function openSession(
   // The CLI proved the process before launch; the session open and admission must have kept it, and the
   // previous run's helper state must not leak into this walk.
   const admitContinued = async (pid: number): Promise<void> => {
-    const running = await interruptible(() => appProcessId(appId, target.deviceId));
+    let running: number | undefined;
+    try {
+      running = await interruptible(() => appProcessId(appId, target.deviceId, { known: pid }));
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      await close();
+      throw keptAppUnread(error instanceof Error ? error.message : String(error));
+    }
     if (running !== pid) {
       await close();
-      throw new HandlerError(
-        'CONTINUATION_UNPROVEN',
-        `the app process is not the one the earlier run left running (app_process_changed): expected pid ${pid}, found ${running ?? 'none'}`,
-        { continuation: 'app_process_changed' },
-      );
+      throw keptAppLost(pid, running);
     }
     const rebuilt = await cdp
       .resetHelpersForContinuedRun(Math.max(1, Math.min(5_000, remainingMs())))
@@ -1932,7 +1959,10 @@ export async function openSession(
       ? {
           appProcess: {
             expected: continued.pid,
-            read: () => stop.track(() => androidAppProcessId(appId, target.deviceId)),
+            read: () =>
+              stop.track(() =>
+                androidAppProcessId(appId, target.deviceId, { known: continued.pid }),
+              ),
           },
         }
       : {}),

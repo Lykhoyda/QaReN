@@ -611,7 +611,12 @@ function bundleRequestCount(path: string, read: ReadCount): number | undefined {
 
 // Why a continued run did not walk on the kept app: a closed word the CLI reads beside the refusal, since the
 // refusal's sentence is masked when the run holds strict inputs.
-export type ContinuationReason = 'app_process_changed' | 'app_reloaded' | 'app_reload_unknown';
+export type ContinuationReason =
+  | 'app_not_running'
+  | 'app_process_changed'
+  | 'app_identity_unknown'
+  | 'app_reloaded'
+  | 'app_reload_unknown';
 
 // A continued Android run's Metro is its own, so the kept app asked it for nothing before step 1 unless it reloaded:
 // a bundle request reloads its JavaScript in the same process. The refusal, or undefined when none came.

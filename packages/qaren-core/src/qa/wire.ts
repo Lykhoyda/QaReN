@@ -142,7 +142,12 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   stop?: 'cancel' | 'privacy' | 'teardown';
   lost?: true;
   // CONTINUATION_UNPROVEN only: the closed reason, which survives the masking of the message.
-  continuation?: 'app_process_changed' | 'app_reloaded' | 'app_reload_unknown';
+  continuation?:
+    | 'app_not_running'
+    | 'app_process_changed'
+    | 'app_identity_unknown'
+    | 'app_reloaded'
+    | 'app_reload_unknown';
 }
 
 // interaction and paceMs: the walk's confirmation that it ran under the mode and the pace the CLI asked for.
