@@ -4787,17 +4787,14 @@ async function walkBlockScoped(
     }
     return look ? 'looked' : undefined;
   };
-  // What covers the list a quoted Scroll until would drag, on an iOS screen that lists no list.
-  const listCovered = async (target: Target, screen: Screen): Promise<ListCover | undefined> => {
+  // What covers the list a quoted Scroll until would drag, on an iOS screen that lists no list. As listCover answers.
+  const listCovered = async (
+    target: Target,
+    screen: Screen,
+  ): Promise<ListCover | 'clear' | undefined> => {
     const reads = deps.coverReads;
-    if (
-      deps.platform !== 'ios' ||
-      !reads ||
-      target.quoted === undefined ||
-      screen.front !== 'app' ||
-      screen.elements.some(isScrollContainer)
-    )
-      return undefined;
+    if (deps.platform !== 'ios' || !reads || target.quoted === undefined) return undefined;
+    if (screen.elements.some(isScrollContainer)) return 'clear';
     const layout = await layoutRead(reads);
     return layout && listCover(target, screen, layout);
   };
@@ -8599,17 +8596,19 @@ async function walkBlockScoped(
               cover ? 'scroll_container_unreachable' : 'scroll_target_absent',
             );
           };
-          // When a cover over the list was first seen: a loading or closing view may leave by itself.
-          let coveredSince: number | undefined;
+          // The cover named over the list, and since when: a loading or closing view may leave by itself. It holds until a
+          // read shows it gone, since a drag would land on it.
+          let covered: { by: ListCover; since: number } | undefined;
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
-            const cover = await listCovered(item.until, observation.screen);
-            if (cover) {
-              coveredSince ??= deps.now();
-              const until = Math.min(coveredSince + WAIT_BUDGET_MS, deadline);
+            const over = await listCovered(item.until, observation.screen);
+            if (over === 'clear') covered = undefined;
+            else if (over) covered = { by: over, since: covered?.since ?? deps.now() };
+            if (covered) {
+              const until = Math.min(covered.since + WAIT_BUDGET_MS, deadline);
               if (deps.now() + WAIT_POLL_MS >= until) {
                 scrollBands.set(item.line, { status: 'unreachable' });
-                return unreached(coveredReason(cover, attempts), cover);
+                return unreached(coveredReason(covered.by, attempts), covered.by);
               }
               await pause(WAIT_POLL_MS);
               observation = await captureOnce(item, false, false, 'resolve', deadline);

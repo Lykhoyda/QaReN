@@ -28,16 +28,15 @@ interface Shown {
 const TARGET = 'profile-row-80';
 const DOWN = `1. Scroll down until "${TARGET}"`;
 
+const modelFree = scriptedJudge(() => assert.fail('a quoted line is model-free'));
+
 // Runs one line on an iPhone that shows [shown], and lists the drags the app got.
 async function walk(
   line: string,
   shown: Shown | ((drags: number, ms: number) => Shown),
   change?: (deps: WalkerDeps) => void,
 ) {
-  const { deps, rows, actions } = walker(
-    [],
-    scriptedJudge(() => assert.fail('a quoted line is model-free')),
-  );
+  const { deps, rows, actions } = walker([], modelFree);
   const now = () => (typeof shown === 'function' ? shown(actions.length, deps.now()) : shown);
   deps.platform = 'ios';
   deps.captureScreen = async () => {
@@ -283,6 +282,93 @@ for (const [name, first, dragged, expected] of LEAVES)
     );
     assert.deepEqual([outcome, refusal, drags], expected);
   });
+
+// A read that tells nothing is no sign that the cover left: the drag would press it closed.
+const UNTOLD: Record<
+  string,
+  (read: ReactHostEvidence, state: Recorded) => ReactHostEvidence | undefined
+> = {
+  'React does not answer': () => undefined,
+  'React leaves views out': (read) => ({ ...read, complete: false }),
+  "the cover's place among the views is unknown": (read, state) => {
+    delete read.hosts[at(state, 'qa-dim')].order;
+    return read;
+  },
+  "the list's place among the views is unknown": (read, state) => {
+    // It holds the list. The list itself is alone in its layer, so its place needs no order.
+    delete read.hosts[at(state, 'RNSScreenContentWrapper')].order;
+    return read;
+  },
+  'the list has no frame': (read, state) => {
+    delete read.typography!.nodes[at(state, 'RCTScrollView')].rect;
+    return read;
+  },
+};
+for (const [name, lose] of Object.entries(UNTOLD))
+  test(`a cover that the step has named still gets no drag when ${name}`, async () => {
+    const state = recorded('list');
+    overScreen('qa-dim')(state);
+    const covered = await under(state);
+    const untold = { ...covered, layout: lose(structuredClone(covered.layout!), state) };
+    const { drags, reason, ms } = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : untold));
+    assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+    assert.ok(ms <= 16_000, `gave up after ${ms} ms, not after the 15 s a cover gets to leave`);
+  });
+
+test('a cover that React shows gone gets the drags, also where iOS still lists no list', async () => {
+  const state = recorded('list');
+  const open = await under(state);
+  overScreen('loading')(state);
+  const covered = await under(state);
+  const { drags, cause } = await walk(DOWN, (_, ms) => (ms < 5_000 ? covered : open));
+  assert.deepEqual([drags.length, cause], [6, 'scroll_target_absent']);
+});
+
+test('a second cover gets 15 s of its own to leave', async () => {
+  const state = recorded('list');
+  const open = await under(state);
+  overScreen('loading')(state);
+  const covered = await under(state);
+  const shown = await uncovered(targetShown);
+  const { outcome, drags } = await walk(DOWN, (sent, ms) => {
+    if (sent) return ms < 26_000 ? covered : shown;
+    return ms < 13_000 ? covered : open;
+  });
+  assert.deepEqual([outcome, drags], ['pass', ['scroll down']]);
+});
+
+test("a dim is named also while Expo's floating button for the development menu shows", async () => {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  const shown = await under(state);
+  shown.screen.front = 'dev-fab';
+  const { drags, reason } = await walk(DOWN, shown);
+  assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+});
+
+test('a target described in words still gets the drags', async () => {
+  const state = recorded('list');
+  dialog('qa-dialog')(state);
+  const shown = await under(state, [1, 'Button', 'qa-close', [75, 480, 252, 44]]);
+  // The model reads only what is proven visible.
+  shown.screen.coverage = { native: 'complete', react: 'complete' };
+  for (const element of shown.screen.elements)
+    element.semantic = {
+      ...element.semantic!,
+      visibility: 'visible',
+      nativePresence: {
+        kind: element.kind,
+        labelSource: 'direct',
+        structural: element.kind !== 'button',
+      },
+    };
+  const { drags } = await walk('1. Scroll down until the last row', shown, (deps) => {
+    deps.judge = scriptedJudge((questions) =>
+      Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'noul', noul: 0.01 }])),
+    );
+  });
+  assert.equal(drags.length, 6);
+});
 
 test('a list that iOS lists is dragged without a read of what covers it', async () => {
   let reads = 0;

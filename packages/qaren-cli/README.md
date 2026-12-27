@@ -3916,7 +3916,9 @@ drags the list's own content moved, or that the list did not move. It fails the
 same way, after the drags already sent, when no sideways list is on screen, when
 the target could be in more than one, when the target is in the native tree but
 in no sideways list, when a later capture finds it in a different list, or when
-the list is covered or too narrow for a drag. On Android the native capture
+the list is covered or too narrow for a drag. On iOS, a step with a quoted target
+ends another way when a cover [hides every list](#scroll-until-under-a-cover).
+On Android the native capture
 holds only what is on screen, so an off-screen target is not in the native tree,
 even when React knows its ID: with two or more sideways lists on screen the step
 cannot tell which one to drag and fails before any drag. A screen with one sideways list works on both platforms, and
@@ -5750,7 +5752,9 @@ no scroll container, a quoted scroll-until therefore reads React's layout before
 each drag. If a view takes the touches on the middle of the list, the step sends no
 drag. It looks again every half second, for up to 15 s within the step's own time,
 because a loading or closing view may leave by itself; then it drags the list as
-usual. A cover that stays fails the step with `SCROLL_CONTAINER_UNREACHABLE`, cause
+usual, and a cover that comes later gets 15 s of its own. A layout read that fails
+or leaves something out does not count as the cover having left. A cover that stays
+fails the step with `SCROLL_CONTAINER_UNREACHABLE`, cause
 `scroll_container_unreachable` and `scrollBand.status: "unreachable"`. The message
 says what covers the list: a React Native `Modal`, a native sheet or a screen shown
 over this one, each with the first testID inside it; or a view, by its testID or else
@@ -5758,7 +5762,7 @@ by its frame. Close the cover in an earlier step, for example with a Tap on its
 close control. Whether the target is in the list is not known then, so the failure
 does not say that it is missing.
 
-The step keeps the centred window drag when the layout does not tell:
+The step keeps the centred window drag when no layout read has named a cover:
 
 - An [installed release build](#test-an-installed-release-build) has no React layout to
   read, and neither has a screen with 1,000 views or more or a read that takes over 1 s.
@@ -5770,7 +5774,10 @@ The step keeps the centred window drag when the layout does not tell:
 - A native sheet of another library than `react-native-screens` or
   `@lodev09/react-native-true-sheet`, unless React lays it out over the list.
 
-On a list that iOS still lists under a cover, the band rules above apply. A `Modal` that
+On a list that iOS still lists under a cover, the band rules above apply. The step also
+does not look for a cover while iOS lists any other scroll view, such as the pager around
+a page or a row of filter chips above the covered list. It drags that scroll view as
+before, and in a pager the drag can land on the cover. A `Modal` that
 opens after a drag, over a list that iOS listed before it, still refuses
 `SCROLL_NAVIGATED`. When the page in front has no list but a page kept behind it has one,
 a cover over both is named as covering that list.
