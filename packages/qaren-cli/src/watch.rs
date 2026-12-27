@@ -1,5 +1,5 @@
 use crate::events::Envelope;
-use crate::mock_scenario::MockSummary;
+use crate::mock_scenario::{MockConfirmation, MockSummary};
 use crate::report::{prose, term_safe};
 use crate::runrecord::{validate_run_id, PidLiveness, RunRecord, RunState};
 use serde::Serialize;
@@ -161,6 +161,7 @@ struct State {
     host_wait_events: Vec<Stage>,
     rows: BTreeMap<u64, Step>,
     commands: Vec<String>,
+    mock: Option<MockMark>,
     end: Option<Value>,
     first_ms: Option<u64>,
     now_ms: u64,
@@ -168,6 +169,37 @@ struct State {
     owner_dead: bool,
     terminal: bool,
     seq: u64,
+}
+
+// A mark this viewer cannot read still tells the run from an ordinary one.
+enum MockMark {
+    Read(MockSummary),
+    Unreadable,
+}
+
+impl MockMark {
+    fn of(p: &Value) -> Option<Self> {
+        let raw = p.get("mock").filter(|raw| !raw.is_null())?;
+        let read = serde_json::from_value::<MockSummary>(raw.clone()).ok();
+        Some(
+            read.filter(|mock| mock.mocked)
+                .map_or(Self::Unreadable, Self::Read),
+        )
+    }
+
+    fn note(&self, on: &mut Value) {
+        match self {
+            Self::Read(mock) => on["mock"] = json!(mock),
+            Self::Unreadable => on["mockInvalid"] = true.into(),
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            Self::Read(mock) => mock.verdict_label(),
+            Self::Unreadable => "UNQUALIFIED (malformed mock provenance)".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -216,6 +248,13 @@ impl State {
                 self.run_id = string(p, "runId");
                 self.verb = string(p, "verb");
                 self.platform = string(p, "platform");
+                self.mock = MockMark::of(p);
+            }
+            // The run confirms its scenario on this same announcement.
+            "admitted" => {
+                if let Some(MockMark::Read(mock)) = &mut self.mock {
+                    mock.confirmation = MockConfirmation::Confirmed;
+                }
             }
             "stage" => {
                 let name = string(p, "name");
@@ -335,11 +374,9 @@ impl State {
                 if let Some(count) = p["devOverlayWarnings"].as_u64().filter(|count| *count > 0) {
                     end["devOverlayWarnings"] = count.into();
                 }
-                if let Some(raw) = p.get("mock").filter(|raw| !raw.is_null()) {
-                    match serde_json::from_value::<MockSummary>(raw.clone()) {
-                        Ok(mock) if mock.mocked => end["mock"] = json!(mock),
-                        _ => end["mockInvalid"] = true.into(),
-                    }
+                if let Some(mark) = MockMark::of(p) {
+                    mark.note(&mut end);
+                    self.mock = Some(mark);
                 }
                 for key in ["failureCode", "failurePhase"] {
                     if p[key].is_string() {
@@ -530,9 +567,10 @@ fn step_line(s: &Step) -> String {
 }
 
 fn verdict_lines(s: &State) -> Vec<String> {
+    let mark = s.mock.as_ref().map(MockMark::line);
     if let Some(end) = &s.end {
-        if end["mockInvalid"].as_bool() == Some(true) {
-            return vec!["VERDICT UNQUALIFIED (malformed mock provenance)".to_string()];
+        if let Some(MockMark::Unreadable) = &s.mock {
+            return mark.iter().map(|line| format!("VERDICT {line}")).collect();
         }
         let code = end["failureCode"]
             .as_str()
@@ -547,8 +585,7 @@ fn verdict_lines(s: &State) -> Vec<String> {
         } else {
             String::new()
         };
-        let mock = serde_json::from_value::<MockSummary>(end["mock"].clone());
-        let mut out: Vec<String> = mock.iter().map(MockSummary::verdict_label).collect();
+        let mut out: Vec<String> = mark.into_iter().collect();
         out.push(format!(
             "VERDICT {}  (expected exit {}){code}  cleanup {}{dropped}",
             crate::report::dev_overlay_verdict(
@@ -560,7 +597,8 @@ fn verdict_lines(s: &State) -> Vec<String> {
         ));
         out
     } else if s.status() == Status::Incomplete {
-        vec!["ENDED WITHOUT FINAL EVENT (telemetry incomplete)".to_string()]
+        let ended = "ENDED WITHOUT FINAL EVENT (telemetry incomplete)".to_string();
+        mark.into_iter().chain([ended]).collect()
     } else {
         Vec::new()
     }
@@ -632,6 +670,10 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
         lines.push("   line  kind      result                  act  capture      jev".into());
     }
     let mut footer = Vec::new();
+    if let Some(mark) = s.mock.as_ref().filter(|_| s.status() == Status::Live) {
+        // One line, cut at its end: wrapped, it could push a stage out of a small terminal on every redraw.
+        footer.push(mark.line());
+    }
     // Words first on a line of their own: a narrow terminal cuts the end of a line, never the request's start.
     for step in s.rows.values() {
         if let Some(cue) = &step.cue {
@@ -646,12 +688,8 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
     if s.status() == Status::Live && !compact {
         footer.push("Step text appears when the run ends.".into());
     }
-    let mocked = s
-        .end
-        .as_ref()
-        .is_some_and(|end| end.get("mock").or(end.get("mockInvalid")).is_some());
     let ended = verdict_lines(s);
-    if mocked {
+    if s.mock.is_some() && !ended.is_empty() {
         // A cut line would lose the mark, so a mocked verdict wraps instead.
         let wrap = |line: &String| wrap_cells(line, (width as usize).saturating_sub(1));
         footer.extend(ended.iter().flat_map(wrap));
@@ -774,6 +812,11 @@ fn plain(s: &State, printed: &mut PlainState) -> Vec<String> {
     if printed.seen.insert("header".into()) {
         out.push(header(s));
     }
+    if let Some(mark) = &s.mock {
+        if printed.seen.insert("mock".into()) {
+            out.push(mark.line());
+        }
+    }
     for step in s.rows.values() {
         let key = format!("row:{}:{}", step.operation_id, step.attempt);
         let text_key = format!("text:{}:{}", step.operation_id, step.attempt);
@@ -865,10 +908,14 @@ fn plain(s: &State, printed: &mut PlainState) -> Vec<String> {
 }
 
 fn snapshot(s: &State) -> Value {
-    json!({"runId": s.run_id, "verb": s.verb, "platform": s.platform,
+    let mut view = json!({"runId": s.run_id, "verb": s.verb, "platform": s.platform,
         "state": match s.status() { Status::Live => "live", Status::Finished => "finished", Status::Incomplete => "incomplete" },
         "stages": STAGES.iter().filter(|(n, _)| !OPTIONAL.contains(n) || s.stages.contains_key(*n)).map(|(n, _)| s.stages.get(*n).map_or_else(|| json!({"name": n, "state": "unobserved"}), |stage| serde_json::to_value(stage).unwrap_or(Value::Null))).collect::<Vec<_>>(),
-        "steps": s.rows.values().collect::<Vec<_>>(), "end": s.end})
+        "steps": s.rows.values().collect::<Vec<_>>(), "end": s.end});
+    if let Some(mark) = &s.mock {
+        mark.note(&mut view);
+    }
+    view
 }
 
 fn regular_file(path: &Path) -> bool {
@@ -2119,6 +2166,81 @@ mod tests {
             assert_eq!((code, probes), (0, 0));
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // The approved design of named mock runs: every output says that the run was mocked, so also while
+    // it still runs, and after it died before its end event.
+    #[test]
+    fn a_mocked_run_says_so_from_its_opening_event() {
+        // As long as a scenario's name may be.
+        let name = "comments-roundtrips-after-an-offline-save-and-late-server-retry";
+        let mark = |mocked: bool, confirmation: &str| json!({"mocked": mocked, "scenario": name, "confirmation": confirmation});
+        let label =
+            |confirmation| format!("MOCKED · {name} · {confirmation} (not a real-server check)");
+        let unread = "UNQUALIFIED (malformed mock provenance)".to_string();
+        let (opening, admission) = (2, 19);
+        for (read, mocked, says, key, noted) in [
+            (
+                opening,
+                true,
+                label("requested"),
+                "mock",
+                mark(true, "requested"),
+            ),
+            (
+                admission,
+                true,
+                label("confirmed"),
+                "mock",
+                mark(true, "confirmed"),
+            ),
+            (opening, false, unread, "mockInvalid", true.into()),
+        ] {
+            let mut events = reuse_check_live();
+            let mut run: Value = serde_json::from_str(&events[1]).unwrap();
+            run["payload"]["mock"] = mark(mocked, "requested");
+            events[1] = run.to_string();
+            let mut state = folded(&events[..read]);
+
+            assert_eq!(snapshot(&state)["state"], "live");
+            assert_eq!(snapshot(&state)[key], noted);
+            assert_eq!(plain(&state, &mut PlainState::default())[1], says);
+            assert!(frame(&state, 140, 40).contains(&says));
+            // The smallest terminal cuts the mark's end and still shows every stage.
+            let small = frame(&state, 32, 18);
+            let start: String = says.chars().take(25).collect();
+            assert!(
+                small.iter().any(|line| line.starts_with(&start)),
+                "{small:?}"
+            );
+            assert!(small.len() < 18, "{small:?}");
+
+            state.owner_dead = true;
+            let ended = "ENDED WITHOUT FINAL EVENT (telemetry incomplete)";
+            assert_eq!(snapshot(&state)["state"], "incomplete");
+            assert_eq!(snapshot(&state)[key], noted);
+            let printed = plain(&state, &mut PlainState::default());
+            assert_eq!(printed.last().unwrap(), &format!("{says}\n{ended}"));
+            assert!(frame(&state, 32, 18)
+                .concat()
+                .ends_with(&format!("{says}{ended}")));
+        }
+    }
+
+    // The ask that made the live mark: an ordinary run shows nothing new.
+    #[test]
+    fn an_ordinary_run_never_speaks_of_mocks() {
+        let mut state = folded(&reuse_check_live());
+        for dead in [false, true] {
+            state.owner_dead = dead;
+            let shown = format!(
+                "{:?} {:?} {}",
+                frame(&state, 140, 40),
+                plain(&state, &mut PlainState::default()),
+                snapshot(&state)
+            );
+            assert!(!shown.to_lowercase().contains("mock"), "{shown}");
+        }
     }
 
     #[test]

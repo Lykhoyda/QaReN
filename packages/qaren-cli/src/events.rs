@@ -1,5 +1,6 @@
 use crate::client::Client;
 use crate::core::{PersonCue, Row, RowTiming, StepStart};
+use crate::mock_scenario::MockSummary;
 use crate::receipt::Receipt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -199,6 +200,7 @@ impl Events {
         platform: &str,
         client: &Client,
         flags: &[&'static str],
+        mock: Option<&MockSummary>,
     ) {
         let mut payload = json!({
             "runId": token(run_id),
@@ -215,6 +217,9 @@ impl Events {
         }
         if let Some(model) = &client.model {
             payload["model"] = token(model).into();
+        }
+        if let Some(mock) = mock {
+            payload["mock"] = json!(mock);
         }
         self.submit("run", payload);
     }
@@ -534,8 +539,15 @@ pub fn attach(path: &Path) {
     with(|e| e.attach(path));
 }
 
-pub fn run(run_id: &str, verb: &str, platform: &str, client: &Client, flags: &[&'static str]) {
-    with(|e| e.run(run_id, verb, platform, client, flags));
+pub fn run(
+    run_id: &str,
+    verb: &str,
+    platform: &str,
+    client: &Client,
+    flags: &[&'static str],
+    mock: Option<&MockSummary>,
+) {
+    with(|e| e.run(run_id, verb, platform, client, flags, mock));
 }
 
 // Progress is projected here, not in `Events`, so it works without a stream and never twice.
@@ -700,6 +712,7 @@ mod tests {
                     "ios",
                     &crate::client::detect(&crate::exec::MockRunner::new()),
                     &[],
+                    None,
                 );
                 attach(&path);
                 stage("preflight", StageState::Passed, None, None);
@@ -733,6 +746,7 @@ mod tests {
             "ios",
             &crate::client::detect(&crate::exec::MockRunner::new()),
             &[],
+            None,
         );
         ev.attach(&path);
         ev.stage("preflight", StageState::Passed, None, None);
@@ -832,6 +846,7 @@ mod tests {
                 "device",
                 "pr",
             ],
+            None,
         );
         ev.attach(&path);
         ev.finish();
@@ -1099,6 +1114,7 @@ mod tests {
             "ios",
             &crate::client::detect(&crate::exec::MockRunner::new()),
             &[],
+            None,
         );
         attach(&path);
         stage("preflight", StageState::Passed, None, None);
