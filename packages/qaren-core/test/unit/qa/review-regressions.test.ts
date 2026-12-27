@@ -489,7 +489,17 @@ test('review P2: swipe gestures normalize into the inverse content-scroll direct
 });
 
 test('review P2: auth/request rejection after good preflight is REFUSED/4 with line and call evidence', async () => {
-  for (const status of [400, 401, 403, 422]) {
+  const rejected = ['JEV_AUTH_FAILED', 'TYPESAFE_API_KEY is missing or rejected'] as const;
+  const invalid = [
+    'JEV_REQUEST_INVALID',
+    'the judgment request is invalid or exceeds its budget',
+  ] as const;
+  for (const [status, code, message] of [
+    [400, ...invalid],
+    [401, ...rejected],
+    [403, ...rejected],
+    [422, ...invalid],
+  ] as const) {
     let calls = 0;
     const judge = createJev({
       apiKey: 'hermetic-test-key',
@@ -521,10 +531,9 @@ test('review P2: auth/request rejection after good preflight is REFUSED/4 with l
     }, 'run');
     assert.equal(writer.result(payloadForWire), 4);
     const payload = JSON.parse(wire[0]).payload;
-    assert.equal(
-      payload.code,
-      status === 401 || status === 403 ? 'JEV_AUTH_FAILED' : 'JEV_REQUEST_INVALID',
-    );
+    assert.equal(payload.code, code);
+    // Source: the ask that this refusal prints its code once. The CLI puts the code before this message.
+    assert.equal(payload.message, message);
     assert.equal(payload.lease, 'test-lease');
     assert.equal(payload.jev.calls, 2);
   }

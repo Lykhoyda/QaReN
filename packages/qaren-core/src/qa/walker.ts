@@ -11408,10 +11408,7 @@ async function walkBlockScoped(
             ? {
                 code: error.code,
                 // The CLI prints the code before the message.
-                message:
-                  error.code === 'JEV_WITHHELD'
-                    ? error.message.slice(error.code.length + 2)
-                    : error.message,
+                message: error.message.slice(error.code.length + 2),
               }
             : undefined;
         if (
