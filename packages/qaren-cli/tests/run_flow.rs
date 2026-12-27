@@ -22813,8 +22813,8 @@ fn script_failing_head_npm_install_asking(mock: &mut MockRunner, origin: Option<
     mock.expect_run("ps", CmdOutput::success("qaren pr\n"));
     mock.expect_run("lsof", free_port());
     mock.expect_run(
-        "npm config get ignore-scripts os cpu",
-        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n"),
+        "npm config get ignore-scripts os cpu libc",
+        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"),
     );
     mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
     mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", exit);
@@ -23196,8 +23196,8 @@ fn a_pr_head_config_cannot_change_the_callers_package_manager_or_registry_grants
     mock.expect_run("ps", CmdOutput::success("qaren pr\n"));
     mock.expect_run("lsof", free_port());
     mock.expect_run(
-        "npm config get ignore-scripts os cpu",
-        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n"),
+        "npm config get ignore-scripts os cpu libc",
+        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"),
     );
     mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
     mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", 1);

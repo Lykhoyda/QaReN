@@ -10621,13 +10621,13 @@ fn script_npm_until_install(mock: &mut MockRunner, repo: &std::path::Path) {
     mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
 }
 
-// npm's ignore-scripts, os, cpu, dry-run and package-lock-only settings are read before the tree is judged, with
+// npm's ignore-scripts, os, cpu, libc, dry-run and package-lock-only settings are read before the tree is judged, with
 // the app's registry grants, as npm 11 prints them for an app that sets none but ignore-scripts; the unset platform
 // is then Node.js's own.
 fn script_npm_script_policy(mock: &mut MockRunner, answer: &str) {
     mock.expect_run(
-        "npm config get ignore-scripts os cpu",
-        CmdOutput::success(&format!("ignore-scripts={answer}\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n")),
+        "npm config get ignore-scripts os cpu libc",
+        CmdOutput::success(&format!("ignore-scripts={answer}\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n")),
     );
     mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
 }
@@ -10882,7 +10882,7 @@ fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
     std::fs::write(app.join("patches/pad-local+1.0.0.patch"), "--- a/index.js\n+++ b/index.js\n").unwrap();
     let (third, ran) = check(true);
     assert_eq!(ran, 1);
-    assert!(third.outcomes["npm_install"].contains("patches or npm's ignore-scripts, os or cpu setting changed after the last install"), "{:?}", third.outcomes);
+    assert!(third.outcomes["npm_install"].contains("patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install"), "{:?}", third.outcomes);
     let (_, ran) = check(false);
     assert_eq!(ran, 0);
 }
@@ -11200,15 +11200,15 @@ fn a_run_with_the_same_id_in_another_home_never_releases_the_install_lock_the_fi
 fn an_npm_app_whose_settings_npm_cannot_read_starts_no_install() {
     for (config, platform) in [
         (CmdOutput::failed(1, "npm error code ENOWORKSPACES"), None),
-        (CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n"), Some(CmdOutput::failed(1, ""))),
-        (CmdOutput::success("ignore-scripts=maybe\nos=linux\ncpu=arm64\ndry-run=false\npackage-lock-only=false\n"), None),
+        (CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"), Some(CmdOutput::failed(1, ""))),
+        (CmdOutput::success("ignore-scripts=maybe\nos=linux\ncpu=arm64\nlibc=musl\ndry-run=false\npackage-lock-only=false\n"), None),
     ] {
         let repo = npm_repo();
         let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
         let args = prepare_args(&scenario, false, None);
         let mut mock = MockRunner::new();
         script_npm_until_install(&mut mock, &repo);
-        mock.expect_run("npm config get ignore-scripts os cpu", config);
+        mock.expect_run("npm config get ignore-scripts os cpu libc", config);
         if let Some(platform) = platform {
             mock.expect_run("process.platform", platform);
         }
@@ -11239,8 +11239,8 @@ fn an_npm_app_whose_npm_would_not_install_refuses_and_leaves_its_tree_alone() {
             .collect::<Vec<_>>()
     };
     for (key, variable, modes, config) in [
-        ("dry-run", "npm_config_dry_run", "dry-run=true\npackage-lock-only=false\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=true\npackage-lock-only=false\n"),
-        ("package-lock-only", "npm_config_package_lock_only", "dry-run=false\npackage-lock-only=true\n", "ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=true\n"),
+        ("dry-run", "npm_config_dry_run", "dry-run=true\npackage-lock-only=false\n", "ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=true\npackage-lock-only=false\n"),
+        ("package-lock-only", "npm_config_package_lock_only", "dry-run=false\npackage-lock-only=true\n", "ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=true\n"),
     ] {
         for later in [false, true] {
             let case = format!("{key} later={later}");
@@ -11253,7 +11253,7 @@ fn an_npm_app_whose_npm_would_not_install_refuses_and_leaves_its_tree_alone() {
             let mut mock = MockRunner::new();
             if later {
                 script_npm_until_install(&mut mock, &repo);
-                mock.expect_run("npm config get ignore-scripts os cpu dry-run package-lock-only", CmdOutput::success(config));
+                mock.expect_run("npm config get ignore-scripts os cpu libc dry-run package-lock-only", CmdOutput::success(config));
                 mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
             } else {
                 mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
@@ -11800,6 +11800,6 @@ fn an_npm_tree_installed_with_scripts_ignored_is_reinstalled_with_its_postinstal
     std::fs::write(app.join(".npmrc"), "ignore-scripts=false\n").unwrap();
     let (changed, ran) = check(true);
     assert_eq!(ran, 1, "{:?}", changed.outcomes);
-    assert!(changed.outcomes["npm_install"].contains("npm's ignore-scripts, os or cpu setting"), "{:?}", changed.outcomes);
+    assert!(changed.outcomes["npm_install"].contains("npm's ignore-scripts, os, cpu or libc setting"), "{:?}", changed.outcomes);
     assert_eq!(std::fs::read_to_string(app.join("postinstall-ran")).unwrap(), "yes");
 }

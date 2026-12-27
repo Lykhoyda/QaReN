@@ -1262,7 +1262,7 @@ fn read_npm_settings(ctx: &mut Ctx, project_root: &Path) -> Result<crate::packag
         deps_refusal(
             FailureCode::DepsInstallFailed,
             format!("npm could not read its settings for this app ({why}), so npm ci was not started"),
-            "run `npm config get ignore-scripts os cpu dry-run package-lock-only` in the app folder, fix what it reports, then run the same command again",
+            "run `npm config get ignore-scripts os cpu libc dry-run package-lock-only` in the app folder, fix what it reports, then run the same command again",
         )
     };
     let spec = crate::package_manager::npm_settings_spec(project_root)
@@ -1285,7 +1285,7 @@ fn read_npm_settings(ctx: &mut Ctx, project_root: &Path) -> Result<crate::packag
         None
     };
     let settings = crate::package_manager::NpmSettings::parse(&config, platform.as_deref()).ok_or_else(|| {
-        unreadable("its ignore-scripts, os, cpu, dry-run or package-lock-only answer was not true, false or a platform".into())
+        unreadable("its ignore-scripts, os, cpu, libc, dry-run or package-lock-only answer was not true, false or a platform".into())
     })?;
     // Validation refused these modes before the run was recorded; one turned on since then fails the install with a
     // code every QaReN that reads this run knows.

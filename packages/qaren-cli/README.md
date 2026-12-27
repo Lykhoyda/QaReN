@@ -886,12 +886,15 @@ installer's group never lets the installer start, so `qaren cleanup` settles it 
 the next run installs once. A run or prewarm whose own process identity `ps` cannot
 read refuses `OWNERSHIP_UNPROVEN` before installing and leaves the lock alone.
 
-npm's `ignore-scripts`, `os` and `cpu` settings (with Node's own platform where `os`
-or `cpu` is unset) are part of what QaReN's last `npm ci` recorded, so a tree
-installed with scripts skipped, or for another platform, installs again. When
-`npm config get` cannot read them, or `dry-run` or `package-lock-only` is not
-plainly true or false, the run refuses `DEPS_INSTALL_FAILED` and starts no
-install. QaReN also asks npm for `dry-run` and `package-lock-only` earlier, while it
+npm's `ignore-scripts`, `os`, `cpu` and `libc` settings (with Node's own platform
+where one of the last three is unset) are part of what QaReN's last `npm ci`
+recorded, so a tree installed with scripts skipped, or for another platform,
+installs again. An optional package npm leaves out for the platform, and one that
+only such packages need, may be absent; any other package that is missing leads to
+an install. When `npm config get` cannot read them, or `dry-run` or
+`package-lock-only` is not plainly true or false, the run refuses
+`DEPS_INSTALL_FAILED` and starts no install.
+QaReN also asks npm for `dry-run` and `package-lock-only` earlier, while it
 validates the app in `qaren prepare` (its dry run included), `qaren check`, `qaren pr`
 and `qaren doctor`, and in `qaren prewarm` before it refuses an npm app as
 pnpm-only; `qaren check --dry-run` and `qaren pr --dry-run` stop before that read.
@@ -939,12 +942,12 @@ way; set to the empty string, it counts as set. `qaren doctor` gives each of the
 refusals in its npm row, before it runs npm.
 
 npm also takes a login from its own setting variables. No child of an npm app, npm
-included, inherits `npm_config__auth`, `npm_config_key` or `npm_config_//<host>/:_auth`,
-in any letter case. The first two names can be listed like any other variable; a name
-with `/` or `:` cannot. A private install that used the third fails until you move the
-login: put the value in a variable such as `REGISTRY_AUTH`, list that name in
-`registryAuthEnv`, and read it in the app's `.npmrc`, as in
-`//registry.example.com/:_auth=${REGISTRY_AUTH}`.
+included, inherits `npm_config__auth`, `npm_config_key` or any setting for one registry
+(`npm_config_//<host>/:…`, such as `:_auth`, `:keyfile` or `:certfile`), in any letter
+case. The first two names can be listed like any other variable; a name with `/` or `:`
+cannot. A private install that used one of those fails until you move the login: put the
+value in a variable such as `REGISTRY_AUTH`, list that name in `registryAuthEnv`, and
+read it in the app's `.npmrc`, as in `//registry.example.com/:_auth=${REGISTRY_AUTH}`.
 
 `qaren pr` selects the manager from the pull request's head only after its worktree
 proves to be exactly that head, and always with the caller's `.qaren/config.yaml`:

@@ -433,9 +433,17 @@ fn run_ok(spec: &CmdSpec) {
     assert!(out.ok(), "{}: {}", spec.rendered(), out.summary());
 }
 
-// A real npm app with one required package and one optional package for another operating system, both packed
-// locally, installed by real npm. Skipped with a note where npm is not on PATH.
+// A real npm app with one required package and one optional package for another operating system.
 fn npm_app() -> Option<(common::TempRepo, std::path::PathBuf)> {
+    npm_app_with(&[("other-os-local", OTHER_OS)], None)
+}
+
+const OTHER_OS: &str = "\"os\": [\"win32\", \"!darwin\", \"!linux\"]";
+
+// A real npm app with one required package and these optional ones, given by name and package.json fields, all packed
+// locally and installed by real npm. `helper` is a package the app itself does not ask for; `VENDOR` in the fields is
+// the folder that holds its archive. Skipped with a note where npm is not on PATH.
+fn npm_app_with(optional: &[(&str, &str)], helper: Option<&str>) -> Option<(common::TempRepo, std::path::PathBuf)> {
     let fixture = common::temp_dir("qaren-npm-inventory");
     if !RealRunner::new().run(&npm(&fixture, &fixture, &["--version"])).ok() {
         eprintln!("skipping: npm is not on PATH");
@@ -443,15 +451,13 @@ fn npm_app() -> Option<(common::TempRepo, std::path::PathBuf)> {
     }
     let app = fixture.join("app");
     std::fs::create_dir_all(app.join("vendor")).unwrap();
-    for (name, extra) in [
-        ("left-pad-local", "\"main\": \"index.js\""),
-        ("other-os-local", "\"os\": [\"win32\", \"!darwin\", \"!linux\"]"),
-    ] {
+    let main = "\"main\": \"index.js\"";
+    for (name, extra) in helper.map(|name| (name, main)).into_iter().chain([("left-pad-local", main)]).chain(optional.iter().copied()) {
         let src = fixture.join("src").join(name);
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(
             src.join("package.json"),
-            format!("{{\"name\": \"{name}\", \"version\": \"1.0.0\", {extra}}}\n"),
+            format!("{{\"name\": \"{name}\", \"version\": \"1.0.0\", {}}}\n", extra.replace("VENDOR", &app.join("vendor").to_string_lossy())),
         )
         .unwrap();
         std::fs::write(src.join("index.js"), "module.exports = 1;\n").unwrap();
@@ -462,11 +468,16 @@ fn npm_app() -> Option<(common::TempRepo, std::path::PathBuf)> {
             &["pack", "--silent", "--pack-destination", &vendor.to_string_lossy()],
         ));
     }
-    std::fs::write(
-        app.join("package.json"),
-        "{\n  \"name\": \"inventory-app\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": { \"left-pad-local\": \"file:vendor/left-pad-local-1.0.0.tgz\" },\n  \"optionalDependencies\": { \"other-os-local\": \"file:vendor/other-os-local-1.0.0.tgz\" }\n}\n",
-    )
-    .unwrap();
+    let archives = |names: &[&str]| {
+        names.iter().map(|name| (name.to_string(), format!("file:vendor/{name}-1.0.0.tgz").into())).collect::<serde_json::Map<_, _>>()
+    };
+    let manifest = serde_json::json!({
+        "name": "inventory-app",
+        "version": "1.0.0",
+        "dependencies": archives(&["left-pad-local"]),
+        "optionalDependencies": archives(&optional.iter().map(|(name, _)| *name).collect::<Vec<_>>()),
+    });
+    std::fs::write(app.join("package.json"), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
     run_ok(&npm(&fixture, &app, &["install", "--ignore-scripts"]));
     recorded_install(&app);
     Some((fixture, app))
@@ -477,7 +488,7 @@ fn npm_app() -> Option<(common::TempRepo, std::path::PathBuf)> {
 // Node.js on PATH, which the fixture's real npm ran with.
 fn here(ignore_scripts: &str) -> NpmSettings {
     let platform = common::node_platform();
-    NpmSettings::parse(&format!("ignore-scripts={ignore_scripts}\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n"), Some(&platform)).unwrap()
+    NpmSettings::parse(&format!("ignore-scripts={ignore_scripts}\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"), Some(&platform)).unwrap()
 }
 
 fn recorded_install(app: &Path) {
@@ -485,10 +496,7 @@ fn recorded_install(app: &Path) {
 }
 
 fn stale(app: &Path, why: &str) {
-    match npm_inventory(app, &here("false")) {
-        NpmInventory::Stale(reason) => assert!(reason.contains(why), "{why:?} not in {reason:?}"),
-        NpmInventory::Matches => panic!("expected a stale tree ({why}), got a match"),
-    }
+    stale_for(app, &here("false"), why);
 }
 
 fn edit_json(path: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
@@ -520,11 +528,78 @@ fn an_optional_package_npm_records_as_skipped_for_this_platform_is_reused_and_st
     });
     assert!(!app.join("node_modules/other-os-local").exists());
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
-    let windows = NpmSettings::parse("ignore-scripts=false\nos=win32\ncpu=null\ndry-run=false\npackage-lock-only=false\n", Some("darwin arm64\n")).unwrap();
+    let windows = NpmSettings::parse("ignore-scripts=false\nos=win32\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n", Some("darwin arm64\n")).unwrap();
     match npm_inventory(&app, &windows) {
         NpmInventory::Stale(reason) => assert!(reason.contains("node_modules/other-os-local is missing on disk"), "{reason}"),
         NpmInventory::Matches => panic!("a recorded package npm would install for Windows was taken as installed"),
     }
+}
+
+// npm's answers for an app that installs for this platform, with scripts allowed.
+fn installs_for(os: &str, cpu: &str, libc: &str) -> NpmSettings {
+    let config = format!("ignore-scripts=false\nos={os}\ncpu={cpu}\nlibc={libc}\ndry-run=false\npackage-lock-only=false\n");
+    NpmSettings::parse(&config, Some(&common::node_platform())).unwrap()
+}
+
+fn stale_for(app: &Path, settings: &NpmSettings, why: &str) {
+    match npm_inventory(app, settings) {
+        NpmInventory::Stale(reason) => assert!(reason.contains(why), "{why:?} not in {reason:?}"),
+        NpmInventory::Matches => panic!("expected a stale tree ({why}), got a match"),
+    }
+}
+
+// Bug: on Linux every run installed an Expo app again, because npm leaves out the optional packages built for the
+// other C library, such as lightningcss-linux-x64-musl, and only their `os` and `cpu` were compared. A package that
+// names a C library is left out off Linux too. Set for that C library, npm installs the package, so the tree is stale.
+#[test]
+fn an_optional_package_for_another_c_library_is_reused_without_it_and_stale_for_its_own() {
+    let Some((_fixture, app)) = npm_app_with(&[("other-libc-local", "\"libc\": [\"other-libc\"]")], None) else { return };
+    assert!(!app.join("node_modules/other-libc-local").exists());
+    assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
+    stale_for(&app, &installs_for("null", "null", "other-libc"), "node_modules/other-libc-local is ");
+
+    edit_json(&app.join("package-lock.json"), |lock| {
+        lock["packages"]["node_modules/other-libc-local"]["libc"] = serde_json::json!(["glibc"]);
+    });
+    let glibc = installs_for("linux", "x64", "glibc");
+    let musl = installs_for("linux", "x64", "musl");
+    record_npm_inputs(&app, &npm_inputs_digest(&app, &musl).unwrap()).unwrap();
+    assert_eq!(npm_inventory(&app, &musl), NpmInventory::Matches);
+    stale_for(&app, &glibc, "node_modules/other-libc-local is ");
+    stale_for(&app, &installs_for("linux", "x64", "other-libc"), "npm's ignore-scripts, os, cpu or libc setting changed");
+}
+
+// Bug: every run installed an app again when an optional package npm left out for the platform had dependencies of
+// its own, such as the WebAssembly build of sharp, because npm leaves those out as well. Only a package that nothing
+// else asks for may be absent that way.
+#[test]
+fn what_only_a_left_out_optional_package_needs_may_be_absent_and_nothing_else() {
+    let needs_helper = format!("{OTHER_OS}, \"dependencies\": {{\"helper-local\": \"file:VENDOR/helper-local-1.0.0.tgz\"}}");
+    let Some((_fixture, app)) = npm_app_with(&[("other-os-local", &needs_helper)], Some("helper-local")) else { return };
+    let lock: serde_json::Value = serde_json::from_slice(&std::fs::read(app.join("package-lock.json")).unwrap()).unwrap();
+    assert_eq!(lock["packages"]["node_modules/helper-local"]["optional"], true);
+    for left_out in ["other-os-local", "helper-local"] {
+        assert!(!app.join("node_modules").join(left_out).exists());
+    }
+    assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
+    stale_for(&app, &installs_for("win32", "null", "null"), "node_modules/helper-local is ");
+
+    // A package that is installed asks for it too, as a dependency, an optional one or a peer.
+    for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+        edit_json(&app.join("package-lock.json"), |lock| {
+            lock["packages"]["node_modules/left-pad-local"][field] = serde_json::json!({ "helper-local": "1.0.0" });
+        });
+        recorded_install(&app);
+        stale(&app, "node_modules/helper-local is ");
+        std::fs::write(app.join("package-lock.json"), serde_json::to_vec_pretty(&lock).unwrap()).unwrap();
+    }
+
+    // The package for the other system is on disk after all, as after `npm ci --force` with some npm versions.
+    let forced = app.join("node_modules/other-os-local");
+    std::fs::create_dir(&forced).unwrap();
+    std::fs::write(forced.join("package.json"), "{\"name\": \"other-os-local\", \"version\": \"1.0.0\"}\n").unwrap();
+    recorded_install(&app);
+    stale(&app, "node_modules/helper-local is ");
 }
 
 #[test]
@@ -568,7 +643,7 @@ fn a_patch_changed_after_the_install_is_stale() {
     std::fs::write(&patch, "--- a/index.js\n+++ b/index.js\n").unwrap();
     // A patch copied in with its original times looks older than the install; only its content tells.
     touch_long_ago(&[&patch, &app.join("patches")]);
-    stale(&app, "patches or npm's ignore-scripts, os or cpu setting changed after the last install");
+    stale(&app, "patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install");
 }
 
 // The installed record alone proves nothing: each of these leaves package-lock.json and
@@ -616,7 +691,7 @@ fn a_patch_deleted_after_the_install_is_stale() {
     recorded_install(&app);
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
     std::fs::remove_file(&patch).unwrap();
-    stale(&app, "patches or npm's ignore-scripts, os or cpu setting changed after the last install");
+    stale(&app, "patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install");
 }
 
 #[test]
@@ -675,11 +750,11 @@ fn a_removed_patches_folder_is_stale_even_with_its_patch_script_removed_too() {
     recorded_install(&app);
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
     std::fs::remove_dir_all(&patches).unwrap();
-    stale(&app, "patches or npm's ignore-scripts, os or cpu setting changed after the last install");
+    stale(&app, "patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install");
     edit_json(&app.join("package.json"), |package| {
         package.as_object_mut().unwrap().remove("scripts");
     });
-    stale(&app, "patches or npm's ignore-scripts, os or cpu setting changed after the last install");
+    stale(&app, "patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install");
 }
 
 // Bug: an app's `postinstall` helper changed after the install, and the next run tested the tree its old version left.
@@ -1123,13 +1198,17 @@ fn a_listed_registry_variable_never_reaches_an_npm_apps_own_code_whatever_its_na
     assert_eq!(saw, serde_json::json!({ "auth": null, "unlisted": "test", "home": true }));
 }
 
-// Intent: the automated security review's finding that npm reads a login from `npm_config_//host/:_auth`, a name that
-// does not look secret, so npm and every other program of an npm app inherited it. The same holds for its other
-// login settings; a setting that is no login still passes.
+// Intent: the automated security review's findings that npm reads a login from `npm_config_//host/:_auth`, and the
+// place of a client's private key from `npm_config_//host/:keyfile`, names that do not look secret, so npm and every
+// other program of an npm app inherited them. The same holds for its other login settings; a setting that is no login
+// still passes.
 #[test]
 fn a_login_in_an_npm_setting_variable_reaches_neither_an_npm_apps_own_code_nor_npm() {
     let logins = [
         ("npm_config_//registry.example.test/:_auth", "synthetic-login"),
+        ("npm_config_//registry.example.test/:keyfile", "/synthetic/client.key"),
+        ("NPM_CONFIG_//registry.example.test/npm/:certfile", "/synthetic/client.crt"),
+        ("npm_config_//registry.example.test/:username", "synthetic-login"),
         ("NPM_CONFIG__AUTH", "synthetic-login"),
         ("npm_config_key", "synthetic-login"),
         ("npm_config_registry", "https://synthetic.example.test/"),
@@ -1663,7 +1742,7 @@ fn an_optional_package_absent_for_this_platform_is_stale_once_npm_installs_for_i
     let Some((_fixture, app)) = npm_app() else { return };
     recorded_install(&app);
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
-    let windows = NpmSettings::parse("ignore-scripts=false\nos=win32\ncpu=null\ndry-run=false\npackage-lock-only=false\n", Some("darwin arm64\n")).unwrap();
+    let windows = NpmSettings::parse("ignore-scripts=false\nos=win32\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n", Some("darwin arm64\n")).unwrap();
     assert_eq!((windows.os.as_str(), windows.cpu.as_str()), ("win32", "arm64"));
     match npm_inventory(&app, &windows) {
         NpmInventory::Stale(reason) => assert!(reason.contains("node_modules/other-os-local is "), "{reason}"),
@@ -1675,7 +1754,7 @@ fn an_optional_package_absent_for_this_platform_is_stale_once_npm_installs_for_i
 // than true or false is not one.
 #[test]
 fn npm_settings_take_the_configured_platform_first_and_refuse_answers_npm_does_not_give() {
-    let config = "ignore-scripts=true\nos=null\ncpu=x64\ndry-run=false\npackage-lock-only=false\n";
+    let config = "ignore-scripts=true\nos=null\ncpu=x64\nlibc=null\ndry-run=false\npackage-lock-only=false\n";
     assert!(NpmSettings::needs_platform(config));
     assert_eq!(NpmSettings::parse(config, None), None);
     let settings = NpmSettings::parse(config, Some("darwin arm64\n")).unwrap();
@@ -1683,14 +1762,35 @@ fn npm_settings_take_the_configured_platform_first_and_refuse_answers_npm_does_n
         (settings.ignore_scripts.as_str(), settings.os.as_str(), settings.cpu.as_str()),
         ("true", "darwin", "x64")
     );
-    assert!(!NpmSettings::needs_platform("ignore-scripts=false\nos=linux\ncpu=arm64\ndry-run=false\npackage-lock-only=false\n"));
-    assert_eq!(NpmSettings::parse("ignore-scripts=maybe\nos=linux\ncpu=arm64\ndry-run=false\npackage-lock-only=false\n", None), None);
-    assert_eq!(NpmSettings::parse("os=linux\ncpu=arm64\n", None), None);
+    assert!(!NpmSettings::needs_platform("ignore-scripts=false\nos=linux\ncpu=arm64\nlibc=musl\ndry-run=false\npackage-lock-only=false\n"));
+    assert_eq!(NpmSettings::parse("ignore-scripts=maybe\nos=linux\ncpu=arm64\nlibc=musl\ndry-run=false\npackage-lock-only=false\n", None), None);
+    assert_eq!(NpmSettings::parse("os=linux\ncpu=arm64\nlibc=musl\n", None), None);
+    // Bug: npm 9 and older know no os or cpu setting and answer `undefined`, which was read as a platform, so every
+    // package for this one counted as left out. npm 10.2 answers that only for libc.
+    let npm9 = "ignore-scripts=false\nos=undefined\ncpu=undefined\nlibc=undefined\ndry-run=false\npackage-lock-only=false\n";
+    assert!(NpmSettings::needs_platform(npm9));
+    assert_eq!(NpmSettings::parse(npm9, None), None);
+    let settings = NpmSettings::parse(npm9, Some("linux x64 glibc\n")).unwrap();
+    assert_eq!((settings.os.as_str(), settings.cpu.as_str(), settings.libc.as_deref()), ("linux", "x64", Some("glibc")));
+    // The C library is npm's own setting first, then that of the Node.js that runs npm, which npm reads only when it
+    // installs for Linux. Without either npm has none.
+    let libc = |os: &str, libc: &str, node: &str| {
+        let config = format!("ignore-scripts=false\nos={os}\ncpu=x64\nlibc={libc}\ndry-run=false\npackage-lock-only=false\n");
+        assert_eq!(NpmSettings::needs_platform(&config), os == "null" || libc == "null", "{config}");
+        NpmSettings::parse(&config, Some(node)).unwrap().libc
+    };
+    assert_eq!(libc("null", "null", "linux x64 musl\n").as_deref(), Some("musl"));
+    assert_eq!(libc("linux", "null", "linux x64 glibc\n").as_deref(), Some("glibc"));
+    assert_eq!(libc("linux", "musl", "linux x64 glibc\n").as_deref(), Some("musl"));
+    assert_eq!(libc("null", "null", "linux x64\n"), None);
+    assert_eq!(libc("null", "null", "darwin arm64\n"), None);
+    assert_eq!(libc("win32", "null", "linux x64 glibc\n"), None);
+    assert_eq!(NpmSettings::parse("ignore-scripts=false\nos=linux\ncpu=arm64\ndry-run=false\npackage-lock-only=false\n", None), None);
     // npm prints dry-run and package-lock-only as set; only true and false are read, and either one on means
     // npm ci would not install.
     let modes = |dry: &str, lock: &str| {
         NpmSettings::parse(
-            &format!("ignore-scripts=false\nos=linux\ncpu=arm64\ndry-run={dry}\npackage-lock-only={lock}\n"),
+            &format!("ignore-scripts=false\nos=linux\ncpu=arm64\nlibc=musl\ndry-run={dry}\npackage-lock-only={lock}\n"),
             None,
         )
         .map(|s| s.skips_install)
@@ -1699,7 +1799,19 @@ fn npm_settings_take_the_configured_platform_first_and_refuse_answers_npm_does_n
     assert_eq!(modes("true", "false"), Some(Some("dry-run")));
     assert_eq!(modes("false", "true"), Some(Some("package-lock-only")));
     assert_eq!(modes("1", "false"), None);
-    assert_eq!(NpmSettings::parse("ignore-scripts=false\nos=linux\ncpu=arm64\ndry-run=false\n", None), None);
+    assert_eq!(NpmSettings::parse("ignore-scripts=false\nos=linux\ncpu=arm64\nlibc=musl\ndry-run=false\n", None), None);
+}
+
+// The platform the real Node.js on PATH answers with, compared with the one this test program was built for.
+#[test]
+fn the_real_node_names_its_system_processor_and_on_linux_its_c_library() {
+    let os = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+    let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let mut expected = vec![os, cpu];
+    if cfg!(target_os = "linux") {
+        expected.push(if cfg!(target_env = "musl") { "musl" } else { "glibc" });
+    }
+    assert_eq!(common::node_platform().split_whitespace().collect::<Vec<_>>(), expected);
 }
 
 // npm reads an `os` or `cpu` list of exactly `any` as every platform, so an optional package listed that way is
@@ -1723,7 +1835,7 @@ fn a_tree_recorded_under_one_ignore_scripts_setting_is_stale_under_the_other() {
     record_npm_inputs(&app, &npm_inputs_digest(&app, &here("true")).unwrap()).unwrap();
     assert_eq!(npm_inventory(&app, &here("true")), NpmInventory::Matches);
     match npm_inventory(&app, &here("false")) {
-        NpmInventory::Stale(reason) => assert!(reason.contains("npm's ignore-scripts, os or cpu setting"), "{reason}"),
+        NpmInventory::Stale(reason) => assert!(reason.contains("npm's ignore-scripts, os, cpu or libc setting"), "{reason}"),
         NpmInventory::Matches => panic!("a tree installed with scripts ignored was reused with scripts enabled"),
     }
 }

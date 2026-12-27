@@ -547,9 +547,9 @@ fn read_json(path: &Path) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&raw).map_err(|_| format!("{} is not valid JSON", path.display()))
 }
 
-// Whether npm leaves this optional package out on the platform npm installs for, which is npm's `os` and `cpu`
-// settings, or else the platform of the Node.js that runs npm.
-fn os_cpu_mismatch(entry: &serde_json::Value, settings: &NpmSettings) -> bool {
+// Whether npm leaves this optional package out on the platform npm installs for, which is npm's `os`, `cpu` and
+// `libc` settings, or else the platform of the Node.js that runs npm.
+fn platform_mismatch(entry: &serde_json::Value, settings: &NpmSettings) -> bool {
     let excludes = |field: &str, here: &str| {
         entry
             .get(field)
@@ -565,7 +565,53 @@ fn os_cpu_mismatch(entry: &serde_json::Value, settings: &NpmSettings) -> bool {
                 negated || (!positive.is_empty() && !positive.iter().any(|n| **n == here))
             })
     };
-    excludes("os", &settings.os) || excludes("cpu", &settings.cpu)
+    // Where npm knows no C library, as off Linux, it leaves out every package that names one.
+    let other_libc = match &settings.libc {
+        Some(here) => excludes("libc", here),
+        None => entry.get("libc").is_some(),
+    };
+    excludes("os", &settings.os) || excludes("cpu", &settings.cpu) || other_libc
+}
+
+// The lockfile's packages that may be absent on disk because npm leaves them out on this platform: an optional
+// package for another platform, and an optional package that only packages left out this way ask for.
+fn left_out<'a>(
+    project_root: &Path,
+    packages: &'a serde_json::Map<String, serde_json::Value>,
+    settings: &NpmSettings,
+) -> std::collections::BTreeSet<&'a str> {
+    let mut asked_by: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    for (path, entry) in packages {
+        for (from, fields) in [
+            (path.as_str(), &["dependencies", "devDependencies", "optionalDependencies"][..]),
+            (peer_folder(path), &["peerDependencies"][..]),
+        ] {
+            let names = fields.iter().filter_map(|field| entry.get(*field)?.as_object()).flat_map(|names| names.keys());
+            for at in names.filter_map(|name| placed(packages, from, name)) {
+                asked_by.entry(at).or_default().push(path);
+            }
+        }
+    }
+    let absent: Vec<(&str, &serde_json::Value)> = packages
+        .iter()
+        .filter(|(path, entry)| {
+            entry.get("optional").and_then(serde_json::Value::as_bool) == Some(true) && is_absent(&project_root.join(path))
+        })
+        .map(|(path, entry)| (path.as_str(), entry))
+        .collect();
+    let mut out: std::collections::BTreeSet<&str> =
+        absent.iter().filter(|(_, entry)| platform_mismatch(entry, settings)).map(|(path, _)| *path).collect();
+    loop {
+        let known = out.len();
+        for (path, _) in &absent {
+            if asked_by.get(path).is_some_and(|by| by.iter().all(|from| out.contains(from))) {
+                out.insert(path);
+            }
+        }
+        if out.len() == known {
+            return out;
+        }
+    }
 }
 
 // npm's effective settings that decide what `npm ci` leaves on disk: whether package scripts, such as a patch
@@ -575,16 +621,18 @@ pub struct NpmSettings {
     pub ignore_scripts: String,
     pub os: String,
     pub cpu: String,
+    // `glibc` or `musl`; None where npm knows no C library, as off Linux.
+    pub libc: Option<String>,
     // The setting that makes `npm ci` exit 0 without installing: `dry-run` leaves the old tree in place and
     // `package-lock-only` clears node_modules without filling it.
     pub skips_install: Option<&'static str>,
 }
 
 impl NpmSettings {
-    // `config` is `npm config get ignore-scripts os cpu dry-run package-lock-only` output, which prints each
-    // value as set, so only `true` and `false` count as read; `platform` is the `process.platform process.arch`
-    // of the Node.js that runs npm, needed only where npm's own `os` or `cpu` is unset. None when either answer
-    // cannot be read as npm's.
+    // `config` is `npm config get ignore-scripts os cpu libc dry-run package-lock-only` output, which prints each
+    // value as set, so only `true` and `false` count as read; `platform` is what `npm_platform_spec` prints for the
+    // Node.js that runs npm, needed only where one of npm's own three platform settings is unset. None when either
+    // answer cannot be read as npm's.
     pub fn parse(config: &str, platform: Option<&str>) -> Option<NpmSettings> {
         let value = |key: &str| {
             config
@@ -594,35 +642,43 @@ impl NpmSettings {
         };
         let ignore_scripts = value("ignore-scripts").filter(|v| matches!(*v, "true" | "false"))?;
         let mut host = platform.map(str::split_whitespace);
-        let (node_os, node_cpu) = match host.as_mut() {
-            Some(words) => (words.next(), words.next()),
-            None => (None, None),
-        };
+        let mut node = || host.as_mut()?.next();
+        let (node_os, node_cpu, node_libc) = (node(), node(), node());
+        let word = |chosen: &str| (!chosen.contains(char::is_whitespace)).then(|| chosen.to_string());
         let pick = |configured: Option<&str>, node: Option<&str>| {
-            let chosen = match configured? {
-                "null" | "" => node?,
-                set => set,
-            };
-            (!chosen.contains(char::is_whitespace)).then(|| chosen.to_string())
+            let configured = configured?;
+            word(if npm_unset(configured) { node? } else { configured })
         };
         let skips_install = npm_skips_install(config)?;
+        let os = pick(value("os"), node_os)?;
+        let libc = match value("libc")? {
+            unset if npm_unset(unset) => node_libc.filter(|_| os == "linux").map(str::to_string),
+            set => Some(word(set)?),
+        };
         Some(NpmSettings {
             ignore_scripts: ignore_scripts.into(),
-            os: pick(value("os"), node_os)?,
+            os,
             cpu: pick(value("cpu"), node_cpu)?,
+            libc,
             skips_install,
         })
     }
 
     // Whether the platform of the Node.js that runs npm is needed to complete these settings.
     pub fn needs_platform(config: &str) -> bool {
-        ["os", "cpu"].iter().any(|key| {
+        ["os", "cpu", "libc"].iter().any(|key| {
             config
                 .lines()
                 .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))
-                .is_none_or(|v| matches!(v.trim(), "null" | ""))
+                .is_none_or(|v| npm_unset(v.trim()))
         })
     }
+}
+
+// npm prints `null` for a platform setting nobody set, and `undefined` for one its version does not know: npm 9 knows
+// none of the three, npm 10.2 no `libc`.
+fn npm_unset(value: &str) -> bool {
+    matches!(value, "null" | "undefined" | "")
 }
 
 // npm's own record of the tree it installed (node_modules/.package-lock.json) proves nothing alone: the root
@@ -665,6 +721,7 @@ fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<()
             return Err(format!("package.json {field} differ from package-lock.json"));
         }
     }
+    let left_out = left_out(project_root, packages, settings);
     let mut wanted = std::collections::BTreeSet::new();
     for (path, entry) in packages {
         // Every package the root or an entry requires must have a lockfile entry where npm's layout looks for
@@ -678,14 +735,12 @@ fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<()
             return Err(format!("{path} is a local package, whose installed tree is not verified"));
         }
         check_locked_source(path, entry)?;
-        let have = installed.get(path);
-        let optional = entry.get("optional").and_then(serde_json::Value::as_bool) == Some(true);
-        let skipped = optional && os_cpu_mismatch(entry, settings);
-        match have {
-            None if skipped => continue,
+        // Some npm 11 releases, 11.4.2 among them, also record the packages they left out, with no folder on disk.
+        if left_out.contains(path.as_str()) {
+            continue;
+        }
+        match installed.get(path) {
             None => return Err(format!("{path} is not installed")),
-            // Some npm 11 releases, 11.4.2 among them, also record the packages they skipped, with no folder on disk.
-            Some(_) if skipped && is_absent(&project_root.join(path)) => continue,
             Some(have) => {
                 for field in ENTRY_FIELDS {
                     if entry.get(field) != have.get(field) {
@@ -721,7 +776,7 @@ fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<()
             }
         }
         Ok(_) => Err(
-            "package.json, package-lock.json, patches or npm's ignore-scripts, os or cpu setting changed after the last install".into(),
+            "package.json, package-lock.json, patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install".into(),
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
             "QaReN did not record the package.json, package-lock.json and patches this install used".into(),
@@ -786,6 +841,7 @@ pub fn npm_inputs_digest(project_root: &Path, settings: &NpmSettings) -> Result<
     feed("ignore-scripts", settings.ignore_scripts.as_bytes());
     feed("os", settings.os.as_bytes());
     feed("cpu", settings.cpu.as_bytes());
+    feed("libc", settings.libc.as_deref().unwrap_or_default().as_bytes());
     for name in ["package.json", NPM_LOCK] {
         let bytes = read_regular(&project_root.join(name)).map_err(|e| match e.kind() {
             std::io::ErrorKind::InvalidInput => format!("{name} is a link or not a regular file"),
@@ -845,7 +901,7 @@ fn placed<'a>(
     packages: &'a serde_json::Map<String, serde_json::Value>,
     from: &str,
     name: &str,
-) -> Option<&'a serde_json::Value> {
+) -> Option<&'a str> {
     let mut base = from.to_string();
     loop {
         let candidate = if base.is_empty() {
@@ -853,14 +909,20 @@ fn placed<'a>(
         } else {
             format!("{base}/node_modules/{name}")
         };
-        if let Some(entry) = packages.get(&candidate) {
-            return Some(entry);
+        if let Some((at, _)) = packages.get_key_value(&candidate) {
+            return Some(at);
         }
         if base.is_empty() {
             return None;
         }
         base = base.rfind("/node_modules/").map_or_else(String::new, |at| base[..at].to_string());
     }
+}
+
+// A peer must be shared with the consumer's parent, so a copy inside the consumer's own node_modules does not
+// satisfy it; the search for it starts at the folder that holds the consumer.
+fn peer_folder(path: &str) -> &str {
+    path.rfind("/node_modules/").map_or("", |at| &path[..at])
 }
 
 fn check_required(
@@ -876,8 +938,9 @@ fn check_required(
     };
     let who = if path.is_empty() { "the app" } else { path };
     // An optional package gets no pass here: npm records one it skips for another platform where it belongs, and
-    // only that entry's os and cpu prove the skip. npm installs peers, the root's included, unless their meta marks
-    // them optional; with legacy peer handling it skips them, and the tree then counts as stale and is reinstalled.
+    // only that entry's platform, or that of all who ask for it, proves the skip. npm installs peers, the root's
+    // included, unless their meta marks them optional; with legacy peer handling it skips them, and the tree then
+    // counts as stale and is reinstalled.
     let optional_peer = |name: &str| {
         entry
             .pointer(&format!("/peerDependenciesMeta/{}/optional", name.replace('~', "~0").replace('/', "~1")))
@@ -893,9 +956,6 @@ fn check_required(
             return Err(format!("{who} requires {name}, which package-lock.json does not place"));
         }
     }
-    // A peer must be shared with the consumer's parent, so a copy inside the consumer's own node_modules does not
-    // satisfy it; the search starts at the folder that holds the consumer.
-    let holder = path.rfind("/node_modules/").map_or("", |at| &path[..at]);
     let peers = entry
         .get("peerDependencies")
         .and_then(serde_json::Value::as_object)
@@ -903,7 +963,7 @@ fn check_required(
         .flat_map(|names| names.keys())
         .filter(|name| !optional_peer(name));
     for name in peers {
-        if placed(packages, holder, name).is_none() {
+        if placed(packages, peer_folder(path), name).is_none() {
             return Err(format!("{who} needs the peer {name}, which package-lock.json does not place where {who} can share it"));
         }
     }
@@ -1088,7 +1148,7 @@ fn npm_config_spec(project_root: &Path, keys: &[&str]) -> CmdSpec {
 
 // npm's effective install settings for the app, from every place npm reads its configuration.
 pub fn npm_settings_spec(project_root: &Path) -> CmdSpec {
-    npm_config_spec(project_root, &["ignore-scripts", "os", "cpu", "dry-run", "package-lock-only"])
+    npm_config_spec(project_root, &["ignore-scripts", "os", "cpu", "libc", "dry-run", "package-lock-only"])
 }
 
 // The two npm settings that make `npm ci` exit without installing, asked before anything is recorded or installed.
@@ -1114,9 +1174,21 @@ fn npm_skips_install(config: &str) -> Option<Option<&'static str>> {
     Some(skips)
 }
 
-// The platform of the Node.js that runs npm, which npm installs for where its own os or cpu setting is unset.
+// The platform of the Node.js that runs npm, which npm installs for where its own os, cpu or libc setting is unset:
+// the system, the processor and, on Linux where it is known, the C library. That last word is found the way npm finds
+// it, from /usr/bin/ldd and without that file from Node.js's own report, so both name the same packages.
 pub fn npm_platform_spec(project_root: &Path) -> CmdSpec {
-    CmdSpec::new("npm-platform", "node", &["-p", "process.platform + ' ' + process.arch"], 15).cwd(project_root)
+    let words = "process.platform + ' ' + process.arch + (process.platform === 'linux' ? ' ' + (() => { \
+        let ldd; \
+        try { ldd = require('fs').readFileSync('/usr/bin/ldd', 'utf8') } catch { \
+            process.report.excludeNetwork = true; \
+            const { header, sharedObjects } = process.report.getReport(); \
+            if (header.glibcVersionRuntime) return 'glibc'; \
+            return (sharedObjects || []).some((f) => f.includes('libc.musl-') || f.includes('ld-musl-')) ? 'musl' : '' \
+        } \
+        return ldd.includes('musl') ? 'musl' : ldd.includes('GNU C Library') ? 'glibc' : '' \
+    })() : '')";
+    CmdSpec::new("npm-platform", "node", &["-p", words], 15).cwd(project_root)
 }
 
 // The manager's configured node-options, which its own `exec` would apply.
@@ -1136,12 +1208,13 @@ pub fn node_options_spec(manager: Manager, project_root: &Path) -> CmdSpec {
 // ---- Registry variables ----
 
 // npm reads any `npm_config_` variable as a setting, a registry login included. The scrub knows `:_authToken` and
-// `:_password` by how they look, but not `_auth`, a whole login in one value, or `key`, a client's private key.
+// `:_password` by how they look, but not `_auth`, a whole login in one value, or `key`, a client's private key. All
+// that npm reads for one registry alone (`//host/:setting`) belongs to its login there, such as `keyfile`, the place
+// of that key.
 fn npm_login_variable(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.strip_prefix("npm_config_").is_some_and(|setting| {
-        matches!(setting, "_auth" | "key") || (setting.starts_with("//") && setting.ends_with(":_auth"))
-    })
+    name.strip_prefix("npm_config_")
+        .is_some_and(|setting| matches!(setting, "_auth" | "key") || setting.starts_with("//"))
 }
 
 // What no child of an npm app receives, except a listed name that is granted to it.

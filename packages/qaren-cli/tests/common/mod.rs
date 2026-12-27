@@ -904,7 +904,7 @@ pub fn tester_setting(name: &str) -> bool {
 // The platform of the Node.js on PATH, as npm's own process reads it, with none of the tester's settings.
 pub fn node_platform() -> String {
     let home = temp_dir("qaren-node-platform-home");
-    let probe = qaren::exec::CmdSpec::new("node-platform", "node", &["-p", "process.platform + ' ' + process.arch"], 30);
+    let probe = qaren::package_manager::npm_platform_spec(&home);
     let output = qaren::exec::Runner::run(&mut qaren::exec::RealRunner::new(), &isolated_manager(&probe, &home));
     assert!(output.ok(), "{}", output.summary());
     output.stdout
