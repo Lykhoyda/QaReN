@@ -1288,6 +1288,7 @@ async function runNativeVerifyInput(
   text: string,
   operationToken?: string,
   qaContext?: QaDispatchContext,
+  placeholderIsEmpty = false,
 ): Promise<{ verdict: NativeVerifyVerdict; stable: boolean }> {
   const result = await runNative(['verify-input', binding.inputRef, text], {
     qaContext,
@@ -1296,6 +1297,7 @@ async function runNativeVerifyInput(
       inputRef: binding.inputRef,
       secure: binding.secure,
       ...(operationToken ? { operationToken } : {}),
+      ...(placeholderIsEmpty ? { placeholderIsEmpty } : {}),
     },
   });
   if (result.isError) return { verdict: 'unavailable', stable: false };
@@ -1607,6 +1609,7 @@ async function exactFill(
         '',
         undefined,
         args.qaContext,
+        true,
       );
       args.qaContext?.check();
       if (stable && (verdict === 'exact' || verdict === 'ambiguous')) openPoint = args.openPoint;

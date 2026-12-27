@@ -774,6 +774,51 @@ for (const alwaysRetype of [false, true]) {
   });
 }
 
+// The bug: a Fill beside a raised bar asks whether its field is empty, and iOS reads an empty field as its placeholder.
+// The runner answers ambiguous, stable, and that ended the step as a lost field before its tap.
+test('a Fill at an open point types into a field that reads as its placeholder', async () => {
+  session();
+  const args = {
+    withheldTap: 'covered',
+    openPoint: { x: 50, y: 8 },
+    requireLiveHit: true as const,
+  };
+  const fill = async (stable: boolean) => {
+    const typed: Array<Record<string, unknown>> = [];
+    runner((body) => {
+      if (body.command === 'snapshot') return snapshot('Name', 'TextField', 'input');
+      if (body.command === 'type') typed.push(body);
+      if (body.command !== 'verifyInput') return { ok: true, data: { typed: true } };
+      return {
+        ok: true,
+        data: body.operationToken
+          ? { verifyVerdict: 'exact', verifyStable: true }
+          : body.text === ''
+            ? { verifyVerdict: 'ambiguous', verifyStable: stable }
+            : { verifyVerdict: 'mismatch', verifyStable: true },
+      };
+    });
+    const context = new QaDispatchContext(20000, () => 1);
+    const result = createDeviceFillHandler(() => {
+      throw new Error('no CDP');
+    })({ ref: 'input', text: 'hello', qaContext: context, ...args });
+    return { result, typed, context };
+  };
+
+  const empty = await fill(true);
+  assert.equal(JSON.parse((await empty.result).content[0].text).ok, true);
+  assert.deepEqual(
+    empty.typed.map(({ text, focusX, focusY, clearFirst }) => [text, focusX, focusY, clearFirst]),
+    [['hello', 50, 8, undefined]],
+  );
+
+  // Several inputs at the field's place are ambiguous too, and never stable.
+  const several = await fill(false);
+  await assert.rejects(several.result, /ACTION_CONTEXT_CHANGED/);
+  assert.deepEqual(several.typed, []);
+  assert.equal(several.context.authorizations, 0);
+});
+
 test('exact fill preparation cannot renew the original mutation deadline', async () => {
   session();
   let now = 1;

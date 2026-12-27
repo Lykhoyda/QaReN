@@ -2153,6 +2153,8 @@ export interface RunIOSArgs {
   _focusedProof?: (focusOnly?: boolean) => Promise<boolean>;
   replacementDeleteCount?: number;
   operationToken?: string;
+  /** verifyInput of an empty text: an input that reads as its placeholder keeps the QA context. */
+  _placeholderIsEmpty?: boolean;
   /** Independent CDP/helper readback; never serialized onto the runner wire. */
   _verifyExactReadback?: (
     expected: string,
@@ -3519,8 +3521,14 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       keyboardEvent('shown');
   }
   const recoveryMeta = recovery ? { transportRecovery: recovery } : {};
-  const verifyVerdict = (resp.data as { verifyVerdict?: unknown } | undefined)?.verifyVerdict;
-  if (resp.error?.reason !== 'focus-proof-refused')
+  const { verifyVerdict, verifyStable } = (resp.data ?? {}) as {
+    verifyVerdict?: unknown;
+    verifyStable?: unknown;
+  };
+  // Several inputs at the descriptor are ambiguous too, but the runner never calls that answer stable.
+  const readsAsPlaceholder =
+    args._placeholderIsEmpty && verifyVerdict === 'ambiguous' && verifyStable === true;
+  if (resp.error?.reason !== 'focus-proof-refused' && !readsAsPlaceholder)
     diagnoseRefusal('native-response', () =>
       // Interim moved-Fill rule: a lost verify verdict before any send is the runner finding no
       // single input at the bound descriptor, the same fact the wrapper's rebind refusal reports.
