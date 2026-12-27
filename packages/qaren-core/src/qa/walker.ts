@@ -11405,11 +11405,7 @@ async function walkBlockScoped(
         if (error instanceof JevError) resolvedBy = 'jev';
         const refusal =
           error instanceof JevError && error.isRefusal
-            ? {
-                code: error.code,
-                // The CLI prints the code before the message.
-                message: error.message.slice(error.code.length + 2),
-              }
+            ? { code: error.code, message: error.message }
             : undefined;
         if (
           tapOcclusion &&
@@ -12258,7 +12254,11 @@ export async function runPlan(
         ? {
             ...publication,
             code: refusal.code,
-            message: refusal.message,
+            // The CLI prints the code before this message, and a JevError's message starts with it. The cut waits until
+            // here because a step that a refused login interrupts reports the whole message as its reason.
+            message: refusal.code.startsWith('JEV_')
+              ? refusal.message.replace(`${refusal.code}: `, '')
+              : refusal.message,
             ...(refusal.remedy ? { remedy: refusal.remedy } : {}),
             ...(outcome?.pressEvidence ? { pressEvidence: outcome.pressEvidence } : {}),
             ...(refusal.refusedPlanLine === publication.failure?.step &&

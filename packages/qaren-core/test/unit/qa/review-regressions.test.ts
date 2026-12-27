@@ -539,6 +539,42 @@ test('review P2: auth/request rejection after good preflight is REFUSED/4 with l
   }
 });
 
+// Source: the ask that a Jev refusal prints its code once and keeps its reasons. The CLI puts the code before the
+// message, but the step a refused saved login interrupts has only its reason to name the code.
+test('a Jev refusal in a saved login names its code in the interrupted step and not in the message', async () => {
+  for (const [code, message] of [
+    ['JEV_AUTH_FAILED', 'TYPESAFE_API_KEY is missing or rejected'],
+    ['JEV_REQUEST_INVALID', 'the judgment request is invalid or exceeds its budget'],
+    [
+      'JEV_WITHHELD',
+      'the check this run continues saw private text, so no screen is sent to the judgment service; use literal steps',
+    ],
+  ] as const) {
+    const judge = scriptedJudge(() => {
+      throw new JevError(code);
+    });
+    const f = walker([screen([element('@login', 'Sign in')])], judge);
+    f.deps.hideDevMenu = async () => ({ ok: true, proven: true });
+    f.deps.login = {
+      marker: { text: 'Sign in' },
+      block: parsePlan('### Login\n✓ the login form is ready').blocks![0],
+    };
+    const refused = await runPlan(parsePlan('1. Tap "Save"').blocks!, f.deps);
+    assert.equal(refused.verdict, 'REFUSED');
+    assert.equal(refused.code, code);
+    assert.equal(refused.message, message);
+    assert.deepEqual(
+      refused.steps.map((row) => [row.origin, row.outcome]),
+      [
+        ['support', 'fail'],
+        ['plan', 'fail'],
+      ],
+    );
+    for (const reason of [...refused.steps.map((row) => row.reason), refused.failure?.seen])
+      assert.ok(reason?.startsWith(`${code}: ${message}`), reason);
+  }
+});
+
 test('runtime refusal preserves the current failing line and preflight calls even when screenshot capture fails', async () => {
   const judge = scriptedJudge(() => {
     throw new JevError('JEV_AUTH_FAILED');
