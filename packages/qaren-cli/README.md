@@ -4062,8 +4062,11 @@ floating inside a field's button, is no cover.
 These still get the tap: a cover that no `zIndex` raises, one that is hidden from
 accessibility, one that reaches the point only by its `hitSlop`, an SVG or a navigator's own
 view that is itself the raised one, and every cover in an installed release build, where React
-reports nothing. A tap goes out as before when the layout cannot be read within a second, or
-when the reading of every view fails.
+reports nothing. A raised cover that iOS does not list also gets the tap. That happened to a
+button, with and without a testID, drawn outside a view with no width and no height that stood in
+a view with no width. Where only the height was missing, iOS listed the button and no tap went
+out. A tap goes out as before when the layout cannot be read within a second, or when the reading
+of every view fails.
 
 The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
 screen, covered or not, and the run does not say so. One text that has no size is enough, and
