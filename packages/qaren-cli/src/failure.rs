@@ -300,6 +300,12 @@ impl MockEnding<'_> {
             "KEYBOARD_PLATFORM_UNSUPPORTED" => ios && (opening || hide),
             "DOUBLE_TAP_UNCONFIRMED" => ios && twice,
             "DOUBLE_TAP_UNSUPPORTED" => twice,
+            // Only a step that touches the screen can be stopped by a prompt that opens before the touch.
+            "SYSTEM_ALERT_UNREADABLE" => {
+                ios && (pressed
+                    || draw
+                    || ["fill", "scroll", "wait", "back", "dialog"].into_iter().any(on))
+            }
             "DRAW_AREA_TOO_SMALL"
             | "DRAW_NOT_REGISTERED"
             | "DRAW_PROOF_UNAVAILABLE"
