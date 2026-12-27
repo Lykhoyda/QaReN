@@ -228,7 +228,28 @@ test('a typed password part shown in other letter case is hidden from output onl
   }
 });
 
-// Intent: the receipt and the pull request comment read these codes from masked text, so no part of a value hides one.
+// Intent: every part of a typed value is hidden, also when that part is a name QaReN prints itself.
+test('a code or token that a typed value contains whole is hidden like any other part', () => {
+  for (const [secret, shown] of [
+    ['UNVERIFIED_FILL-x9', 'UNVERIFIED_FILL'],
+    ['unverified_fill-x9', 'UNVERIFIED_FILL'],
+    ['my-Text_Cut-77', 'TEXT_CUT'],
+    ['qaren_value_1-x9', 'QAREN_VALUE_1'],
+  ]) {
+    const privacy = new ObservedPrivacy([secret]);
+    privacy.concealFallback(secret, true);
+    privacy.didFill(secret);
+    for (const policy of ['model', 'durable', 'identifier'] as const)
+      assert.deepEqual(
+        matchPrivate(`Back ${shown} Step`, privacy.privateSet(), policy),
+        { text: `Back ${MASK} Step`, hit: true },
+        `${secret} ${policy}`,
+      );
+  }
+});
+
+// Intent: the receipt and the pull request comment read these codes from masked text, so a value that only shares
+// letters with one hides none.
 test('a code the CLI reads back stays whole beside a value that shares its letters', () => {
   const report = readFileSync(
     new URL('../../../../qaren-cli/src/report.rs', import.meta.url),

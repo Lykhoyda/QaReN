@@ -457,8 +457,9 @@ const whole = (pattern: string): string => `(?<![${WORD}])${pattern}(?![${WORD}]
 
 const TOKEN_NAME = 'QAREN_VALUE';
 // The receipt, the pull request comment and the draw proof read these codes back from masked text, so a
-// value that shares letters with one must not hide it. A closed list: a code-shaped pattern would also
-// let an app's own ANNA_SCHMIDT through.
+// value that only shares letters with one must not hide it. A value that contains the whole code does: an app
+// that shows the code then shows a part of that value. A closed list: a code-shaped pattern would also let an
+// app's own ANNA_SCHMIDT through.
 const READ_BACK_CODES = [
   'ANDROID_DEVICE_LOW_MEMORY',
   'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
@@ -642,7 +643,13 @@ export function matchPrivate(
       part.masked || !fragments.length
         ? part.text
         : part.text.replace(/\S+/gu, (match) => {
-            const shown = partsAnyCase ? foldCase(match.replace(OWN_WORDS, '\0')).text : match;
+            const shown = partsAnyCase
+              ? foldCase(
+                  match.replace(OWN_WORDS, (word) =>
+                    fragments.some((value) => value.includes(foldCase(word).text)) ? word : '\0',
+                  ),
+                ).text
+              : match;
             if (
               !fragments.some((value) => {
                 const digits = value.replace(new RegExp(DIGIT_GAP, 'gu'), '');
