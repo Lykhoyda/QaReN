@@ -546,6 +546,11 @@ test('a continued walk with private history asks Jev nothing and refuses a phras
   );
   assert.equal(refused.verdict, 'REFUSED');
   assert.equal((refused as { code?: string }).code, 'JEV_WITHHELD');
+  // Source: the ask that this refusal prints its code once. The CLI puts the code before this message.
+  assert.equal(
+    refused.message,
+    'the check this run continues saw private text, so no screen is sent to the judgment service; use literal steps',
+  );
   assert.ok(!JSON.stringify(refused).includes(LEARNED), JSON.stringify(refused));
   assert.equal(withheldJudge.calls.length, 0);
 });

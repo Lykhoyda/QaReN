@@ -489,7 +489,17 @@ test('review P2: swipe gestures normalize into the inverse content-scroll direct
 });
 
 test('review P2: auth/request rejection after good preflight is REFUSED/4 with line and call evidence', async () => {
-  for (const status of [400, 401, 403, 422]) {
+  const rejected = ['JEV_AUTH_FAILED', 'TYPESAFE_API_KEY is missing or rejected'] as const;
+  const invalid = [
+    'JEV_REQUEST_INVALID',
+    'the judgment request is invalid or exceeds its budget',
+  ] as const;
+  for (const [status, code, message] of [
+    [400, ...invalid],
+    [401, ...rejected],
+    [403, ...rejected],
+    [422, ...invalid],
+  ] as const) {
     let calls = 0;
     const judge = createJev({
       apiKey: 'hermetic-test-key',
@@ -521,12 +531,47 @@ test('review P2: auth/request rejection after good preflight is REFUSED/4 with l
     }, 'run');
     assert.equal(writer.result(payloadForWire), 4);
     const payload = JSON.parse(wire[0]).payload;
-    assert.equal(
-      payload.code,
-      status === 401 || status === 403 ? 'JEV_AUTH_FAILED' : 'JEV_REQUEST_INVALID',
-    );
+    assert.equal(payload.code, code);
+    // Source: the ask that this refusal prints its code once. The CLI puts the code before this message.
+    assert.equal(payload.message, message);
     assert.equal(payload.lease, 'test-lease');
     assert.equal(payload.jev.calls, 2);
+  }
+});
+
+// Source: the ask that a Jev refusal prints its code once and keeps its reasons. The CLI puts the code before the
+// message, but the step a refused saved login interrupts has only its reason to name the code.
+test('a Jev refusal in a saved login names its code in the interrupted step and not in the message', async () => {
+  for (const [code, message] of [
+    ['JEV_AUTH_FAILED', 'TYPESAFE_API_KEY is missing or rejected'],
+    ['JEV_REQUEST_INVALID', 'the judgment request is invalid or exceeds its budget'],
+    [
+      'JEV_WITHHELD',
+      'the check this run continues saw private text, so no screen is sent to the judgment service; use literal steps',
+    ],
+  ] as const) {
+    const judge = scriptedJudge(() => {
+      throw new JevError(code);
+    });
+    const f = walker([screen([element('@login', 'Sign in')])], judge);
+    f.deps.hideDevMenu = async () => ({ ok: true, proven: true });
+    f.deps.login = {
+      marker: { text: 'Sign in' },
+      block: parsePlan('### Login\n✓ the login form is ready').blocks![0],
+    };
+    const refused = await runPlan(parsePlan('1. Tap "Save"').blocks!, f.deps);
+    assert.equal(refused.verdict, 'REFUSED');
+    assert.equal(refused.code, code);
+    assert.equal(refused.message, message);
+    assert.deepEqual(
+      refused.steps.map((row) => [row.origin, row.outcome]),
+      [
+        ['support', 'fail'],
+        ['plan', 'fail'],
+      ],
+    );
+    for (const reason of [...refused.steps.map((row) => row.reason), refused.failure?.seen])
+      assert.ok(reason?.startsWith(`${code}: ${message}`), reason);
   }
 });
 
