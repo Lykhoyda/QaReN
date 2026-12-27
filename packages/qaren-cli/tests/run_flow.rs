@@ -2655,12 +2655,18 @@ fn finite_build_failures_never_install_or_walk_and_unproven_groups_retain_both_l
             mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
             mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
             mock.expect_run("otool -L", CmdOutput::success("test.app/binary:\n"));
-            mock.expect_run("nm", CmdOutput::success("_main\n"));
+            mock.expect_run("nm", CmdOutput::success(""));
         }
         let receipt = run(&mut mock, &req);
         assert_eq!(receipt.result, ReceiptResult::Failed, "{mode}");
         let failure = receipt.failure.unwrap();
         assert_eq!(failure.code, FailureCode::BuildFailed, "{mode}");
+        if mode == "unsupported_launcher" {
+            assert!(
+                failure.detail.contains("--initialUrl: binary has no Expo dev launcher code"),
+                "{failure:?}"
+            );
+        }
         // Xcode succeeded here, so its log holds no cause: the settings that choose the app do.
         if workspace && matches!(mode, "missing" | "ambiguous") {
             assert!(

@@ -1456,7 +1456,9 @@ fn ios_install_invalid_cached_bundle_preserves_rebuild_and_cleanup_advice() {
     let failure = receipt.failure.as_ref().unwrap();
     assert_eq!(failure.code, FailureCode::ArtifactInstallFailed);
     assert!(
-        failure.detail.contains("(artifact-invalid):"),
+        failure
+            .detail
+            .contains("(artifact-invalid): app bundle identity, simulator platform or launch scheme does not match"),
         "{failure:?}"
     );
     let expected = format!(
