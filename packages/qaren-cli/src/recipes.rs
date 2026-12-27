@@ -107,7 +107,7 @@ pub fn in_book(app_root: &Path, plan_file: &Path) -> bool {
             .is_some_and(|parent| parent == dir)
 }
 
-fn read_regular(path: &Path) -> Option<String> {
+pub(crate) fn read_regular(path: &Path) -> Option<String> {
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -289,7 +289,7 @@ pub fn render(plans: &[PlanEntry]) -> String {
         .collect()
 }
 
-fn temp_path(dir: &Path, stem: &str) -> PathBuf {
+pub(crate) fn temp_path(dir: &Path, stem: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     dir.join(format!(
         ".{stem}.{}.{}.tmp",
@@ -298,7 +298,7 @@ fn temp_path(dir: &Path, stem: &str) -> PathBuf {
     ))
 }
 
-fn write_new(path: &Path, bytes: &str) -> std::io::Result<()> {
+pub(crate) fn write_new(path: &Path, bytes: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
         .write(true)

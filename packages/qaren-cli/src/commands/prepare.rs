@@ -7058,11 +7058,22 @@ fn run_finite_build_exit(
     if let Err(failure) = claim_build_slot(ctx) {
         return (Err(failure), false);
     }
+    let package = ctx.record.candidate.project_root.join("package.json");
+    let before = matches!(spec.label.as_str(), "expo-run-ios" | "expo-prebuild")
+        .then(|| crate::recipes::read_regular(&package))
+        .flatten();
     let mut cleanup_attempted = false;
     let mut end = CommandEnd::NotStarted;
     let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted, &mut end);
     if result.is_err() && !cleanup_attempted {
         let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
+    }
+    // Only SDK 54 and older add missing scripts, and expo run:ios here needs SDK 56.
+    let adds_missing = spec.label == "expo-prebuild";
+    if let Some(line) =
+        before.and_then(|before| crate::expo_setup::put_back(&package, &before, adds_missing))
+    {
+        ctx.notes.push(("expo_setup".into(), line));
     }
     let released = release_build_slot(ctx);
     if let Err(failure) = &released {

@@ -4805,6 +4805,123 @@ fn a_cancel_during_the_build_stops_it_with_proof_and_releases_both_locks() {
     assert!(!req.lock_root.join("native-build-ios").exists());
 }
 
+const EXPO_SETUP_BEFORE: &str = include_str!("fixtures/expo-setup/default-59-before.json");
+const EXPO_SETUP_AFTER: &str = include_str!("fixtures/expo-setup/default-59-after.json");
+const EXPO_SETUP_PUT_BACK: &str = r#"Expo's native setup changed the "android" and "ios" scripts in package.json; QaReN put the file back as it was"#;
+
+// Writes Expo's edit of package.json while the command `label` runs.
+fn expo_setup_at(mock: &mut MockRunner, label: &'static str, package: &Path) {
+    let package = package.to_path_buf();
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == label {
+            std::fs::write(&package, EXPO_SETUP_AFTER).unwrap();
+        }
+    }));
+}
+
+fn script_expo_app_fingerprint(mock: &mut qaren::exec::MockRunner) {
+    common::script_expo_fingerprint(mock, "abcdef0123456789", common::XCODE_VERSION);
+}
+
+// Dependencies and the build plan of an app that declares Expo, up to its first iOS build.
+fn script_expo_app_until_build(mock: &mut MockRunner) {
+    common::script_ios_deps(mock);
+    script_non_dev_probe(mock);
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_expo_app_fingerprint(mock);
+    for package in ["expo-modules-core", "expo-modules-jsi"] {
+        mock.expect_run(package, CmdOutput::success("null"));
+    }
+    mock.expect_run("df", df_ok());
+}
+
+// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json.
+#[test]
+fn expo_setup_on_ios_is_put_back_and_named_in_a_passing_receipt() {
+    let (repo, app) = app_repo();
+    let package = app.join("package.json");
+    std::fs::write(&package, EXPO_SETUP_BEFORE).unwrap();
+    let mut mock = MockRunner::new();
+    expo_setup_at(&mut mock, "expo-run-ios", &package);
+    script_preflight(&mut mock, &repo);
+    script_expo_app_until_build(&mut mock);
+    script_check_build_with(&mut mock, "expo run:ios", |m| {
+        script_candidate_recheck(m);
+        m.expect_run("ls-files", CmdOutput::success(""));
+        script_expo_app_fingerprint(m);
+    });
+    script_ready_recheck_with(&mut mock, "", script_expo_app_fingerprint);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["expo_setup"], EXPO_SETUP_PUT_BACK);
+    assert_eq!(
+        std::fs::read_to_string(&package).unwrap(),
+        EXPO_SETUP_BEFORE
+    );
+}
+
+// Source: a failed first build must not leave Expo's edit behind either, and keeps its own failure.
+#[test]
+fn expo_setup_is_put_back_after_a_build_that_fails_times_out_or_is_cancelled() {
+    for (mode, code) in [
+        ("nonzero", FailureCode::BuildFailed),
+        ("timeout", FailureCode::BuildFailed),
+        ("cancel", FailureCode::RunCancelled),
+    ] {
+        let (repo, app) = app_repo();
+        let package = app.join("package.json");
+        std::fs::write(&package, EXPO_SETUP_BEFORE).unwrap();
+        let mut mock = MockRunner::new();
+        expo_setup_at(&mut mock, "expo-run-ios", &package);
+        script_preflight(&mut mock, &repo);
+        script_expo_app_until_build(&mut mock);
+        let exit = (mode == "nonzero").then_some(65);
+        mock.expect_spawn_piped("expo run:ios", 5000, "", exit);
+        mock.expect_run("ps", CmdOutput::success(LSTART));
+        mock.expect_run("ps", CmdOutput::success("qaren-build"));
+        if exit.is_none() {
+            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n5000 5000 S\n"));
+            mock.expect_run("ps -p 5000 -o lstart=", CmdOutput::success(LSTART));
+            mock.expect_run("ps -p 5000 -o stat=", CmdOutput::success("S"));
+            for signal in ["TERM", "KILL"] {
+                mock.expect_run("lstart=", CmdOutput::success(LSTART));
+                mock.expect_run("stat=", CmdOutput::success("S"));
+                mock.expect_run(
+                    &format!("/bin/kill -{signal} -- -5000"),
+                    CmdOutput::success(""),
+                );
+            }
+        }
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        if mode == "cancel" {
+            mock.cancel_after = Some(("-p 5000".into(), "received SIGINT".into()));
+        }
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+        assert_eq!(receipt.failure.as_ref().unwrap().code, code, "{mode}");
+        assert_eq!(mock.remaining(), 0, "{mode}");
+        assert_eq!(
+            receipt.outcomes.get("expo_setup").map(String::as_str),
+            Some(EXPO_SETUP_PUT_BACK),
+            "{mode}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&package).unwrap(),
+            EXPO_SETUP_BEFORE,
+            "{mode}"
+        );
+    }
+}
+
 #[test]
 fn a_cancel_between_phases_stops_before_the_next_phase_and_releases_the_lease() {
     let (repo, app) = app_repo();

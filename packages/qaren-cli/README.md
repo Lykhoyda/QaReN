@@ -9858,6 +9858,13 @@ record cannot be saved, the receipt does not link an older report. See the
 [publication refusal contract](#test-a-pull-request) before publishing; re-run
 against an unchanged candidate to obtain attributable evidence.
 
+Expo's native setup rewrites the `android` and `ios` scripts in the app's
+`package.json` from `expo start` to `expo run` when it creates `android/` or
+`ios/`. QaReN starts that setup, so when the file then holds exactly Expo's edit
+and nothing else, QaReN puts the earlier file back and says so in
+`outcomes.expo_setup`. Any other change to `package.json`, even one beside
+Expo's edit, stays in place and is drift.
+
 ## Test a pull request
 
 ```sh
