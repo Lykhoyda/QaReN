@@ -1939,12 +1939,18 @@ function emptyLayer(
     return false;
   const descendants = screen.elements.filter((other) => ancestorsOf(other).includes(element));
   if (!descendants.length) return type === 'Toolbar';
+  // iOS 27.2 wraps a native tab bar in a full-size view and a plain view of the bar's own size. The bar cuts the band by
+  // its own frame, so what lies wholly within that frame is no further cover; a bar that takes no touch would cut nothing.
+  const tabBars = descendants
+    .filter((other) => nativeTypeOf(other) === 'TabBar' && other.hittable && !other.offscreen)
+    .map(elementFrame);
   // Frames decide, not the off-screen flag, which follows a node's centre.
   return descendants.every((other) => {
     const frame = elementFrame(other);
     return (
       !!frame &&
-      (frame.x >= listClip.x + listClip.width - HOLDS_SLACK ||
+      (tabBars.some((bar) => holds(bar, frame)) ||
+        frame.x >= listClip.x + listClip.width - HOLDS_SLACK ||
         frame.x + frame.width <= listClip.x + HOLDS_SLACK ||
         frame.y >= listClip.y + listClip.height - HOLDS_SLACK ||
         frame.y + frame.height <= listClip.y + HOLDS_SLACK)
