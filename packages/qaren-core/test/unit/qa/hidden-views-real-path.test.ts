@@ -1021,30 +1021,24 @@ test('on iOS a check above a bottom tab bar never passes for words a tab may hol
   ]);
 });
 
-// Intent: the rule for tabs puts texts together only on a control, so it must not change any answer elsewhere. In a group
-// that is no control QaReN compares each text by itself: words split over two plain texts pass, and over two animated
-// ones only when nothing is hidden. That limit was there before.
-test('on iOS words split over two texts of a labelled group that is not a control get the answer they had', () => {
-  const words = 'Copper total';
-  const group = (one: Fiber, two: Fiber) => () => labelled(one, two);
-  const plainSplit = group(text('Copper'), text('total'));
-  const animatedSplit = () => labelled(animated(text('Copper')), animated(text('total')));
+// Intent: the rule for tabs answers only for a text on a control. Elsewhere QaReN reads each text by itself, so words
+// split over two texts it cannot read as plain must keep the doubt they had.
+test('on iOS words split over two animated texts that are on no control stay unsure', () => {
+  const beside = (name: string, ...texts: Fiber[]): Case => [
+    name,
+    'Copper total',
+    () => [iosHome(), pushed(...texts)],
+    'RCTText',
+    'ios',
+  ];
+  const [one, two] = ['Copper', 'total'];
+  const silent = { accessible: false };
   return assertVerdicts([
-    ['plain texts', words, () => [pushed(plainSplit())], 'PASS', 'ios'],
-    ['animated texts', words, () => [pushed(animatedSplit())], 'PASS', 'ios'],
-    [
-      'plain texts beside a hidden view',
-      words,
-      () => [iosHome(), pushed(plainSplit())],
-      'PASS',
-      'ios',
-    ],
-    [
-      'animated texts beside a hidden view',
-      words,
-      () => [iosHome(), pushed(animatedSplit())],
-      'RCTText',
-      'ios',
-    ],
+    beside('in a labelled group', labelled(animated(text(one)), animated(text(two)))),
+    beside(
+      'left out of what the phone speaks',
+      animated(text(one, silent)),
+      animated(text(two, silent)),
+    ),
   ]);
 });

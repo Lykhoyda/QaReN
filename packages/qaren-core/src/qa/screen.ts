@@ -616,7 +616,7 @@ const POINTER_EVENTS = ['auto', 'none', 'box-none', 'box-only'] as const;
 const HIDDEN_WORDS = ['match', 'clear', 'unread'] as const;
 
 export interface ReactHostEvidence {
-  // The quoted words this read compared hidden hosts with; set by the capture, never by the app.
+  // The quoted words behind every ReactHostObservation.words of this read; set by the capture, never by the app.
   wordsOf?: string;
   hosts: ReactHostObservation[];
   complete: boolean;

@@ -410,7 +410,7 @@ export const DECLARED_EDITS: EditList = {
       to:
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
-        '      var host = this[index], spent = textVisits, control;\n' +
+        '      var host = this[index], control;\n' +
         '      if (!host.hidden && !record.flat) {\n' +
         '        if (!/^u.*TT/.test(record.node.text.kind + record.hostType)) return;\n' +
         '        for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];\n' +
@@ -428,8 +428,8 @@ export const DECLARED_EDITS: EditList = {
         "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
         '        plain = true;\n' +
         '        totalChars = 0;\n' +
-        "        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(control || record, control).content : '';\n" +
-        '        if (control) textVisits = spent;\n' +
+        '        var text = control ? (control.all = control.all || blockText(control, control)).content\n' +
+        "          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';\n" +
         "        host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         '      } catch (_) {}\n' +

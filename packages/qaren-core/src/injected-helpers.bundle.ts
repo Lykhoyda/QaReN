@@ -813,7 +813,7 @@ export const INJECTED_HELPERS = `
 
     // Only a code leaves.
     function compare(record, index) {
-      var host = this[index], spent = textVisits, control;
+      var host = this[index], control;
       if (!host.hidden && !record.flat) {
         if (!/^u.*TT/.test(record.node.text.kind + record.hostType)) return;
         for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];
@@ -831,8 +831,8 @@ export const INJECTED_HELPERS = `
         } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));
         plain = true;
         totalChars = 0;
-        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(control || record, control).content : '';
-        if (control) textVisits = spent;
+        var text = control ? (control.all = control.all || blockText(control, control)).content
+          : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';
         host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';
       } catch (_) {}

@@ -3,8 +3,9 @@
 import { INPUT_HOST_TYPES } from './input-host-types.js';
 
 // The program describes a view as lines: its host type, each `own` prop, each `wrap` prop of every fiber between it
-// and its parent view, and, for `unread` alone, the folded words of a text it could not read as styled. A text run
-// outside any text adds no words: it may be what a person typed into the field around it.
+// and its parent view, and, for `unread` alone, the folded words of a text it could not read as styled, which for a shown
+// text are all words of the outermost control around it. A text run outside any text adds no words: it may be what a
+// person typed into the field around it.
 // A prop is its JSON, `[length]` for an object or array, or undefined. JSON escapes line breaks, so a line is one prop.
 const OWN = [
   'accessibilityLabel',

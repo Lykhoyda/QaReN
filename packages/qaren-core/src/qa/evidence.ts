@@ -246,8 +246,9 @@ export type AbsenceEvidence =
   | { verdict: 'absent' }
   | { verdict: 'present'; via: AbsenceMatch }
   | { verdict: 'unsure'; cause: AbsenceCause }
-  // Views whose words a complete read could not read: hidden ones, texts without a size, and shown ones the phone may
-  // leave out of its list, beside either of those or in a control whose text may hold the words.
+  // Views whose words a complete read could not read: hidden ones, texts without a size, on iOS views with a testID and
+  // no size, and shown ones the phone may leave out of its list, beside any of those or in a control whose text may
+  // hold the words.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
