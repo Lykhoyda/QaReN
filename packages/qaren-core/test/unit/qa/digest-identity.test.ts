@@ -190,7 +190,7 @@ test('one forwarded unmatched React control has unknown visibility and cannot au
   assert.ok('refuse' in result && result.refuse === 'SCREEN_EVIDENCE_INCOMPLETE');
   const f = walker([screen], judge);
   const ledger = await runPlan(parsePlan('1. Tap Load more').blocks!, f.deps);
-  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.verdict, 'REFUSED');
   assert.match(ledger.failure!.seen, /SCREEN_EVIDENCE_INCOMPLETE/);
   assert.deepEqual(f.actions, []);
   assert.equal(judge.requests.length, 0);

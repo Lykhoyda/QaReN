@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import WebSocket from 'ws';
 import { CDPClient } from '../../dist/cdp-client.js';
 import {
@@ -22,6 +22,22 @@ import { parseEnvelope } from '../helpers/result-helpers.js';
 const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
+
+// A deadline is read from one clock and ends work through another; with both here, no time passes
+// between a test's start and the operation it interrupts, however busy the computer is.
+function ownClock(t: TestContext): (ms: number) => void {
+  let now = 1000;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => now);
+  return (ms) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+  };
+}
+
+// Awaiting work that its deadline failed to end would hang the test run instead of failing it.
+const ended = <T>(work: Promise<T>): Promise<T> =>
+  Promise.race([work, flush().then(() => assert.fail('the deadline did not end the work'))]);
 
 for (const [failure, kind] of [
   [new CDPRequestTimeoutError('opaque'), 'timeout'],
@@ -164,7 +180,8 @@ for (const boundary of ['initialization', 'poll'] as const) {
 }
 
 for (const operation of ['read', 'evaluate'] as const) {
-  test(`overlay deadline during ${operation} refuses with its cause and blocks later effects`, async () => {
+  test(`overlay deadline during ${operation} refuses with its cause and blocks later effects`, async (t) => {
+    const advance = ownClock(t);
     const calls: string[] = [];
     let release!: () => void;
     const pending = clearDevOverlays({
@@ -186,7 +203,10 @@ for (const operation of ['read', 'evaluate'] as const) {
       },
       log() {},
     });
-    const env = parseEnvelope(await pending);
+    await flush();
+    assert.equal(calls.at(-1), operation === 'read' ? 'read' : 'hideDevMenuFab');
+    advance(30);
+    const env = parseEnvelope(await ended(pending));
     assert.equal(
       env.code,
       `DEV_MENU_HIDE_UNVERIFIED_${operation === 'read' ? 'READ_FAILED' : 'EVALUATE_TIMEOUT'}`,
@@ -296,10 +316,11 @@ for (const recovery of [false, true]) {
   });
 }
 
-test('reconnect shares the recovery deadline and cannot resume work after expiry', async () => {
+test('reconnect shares the recovery deadline and cannot resume work after expiry', async (t) => {
+  const advance = ownClock(t);
   let release!: () => void;
   let calls = 0;
-  const result = await recoverDevOverlays({
+  const pending = recoverDevOverlays({
     deadline: performance.now() + 30,
     reconnect: () =>
       new Promise<void>((resolve) => {
@@ -315,7 +336,9 @@ test('reconnect shares the recovery deadline and cannot resume work after expiry
     },
     log() {},
   });
-  assert.equal(parseEnvelope(result).code, 'DEV_MENU_HIDE_UNVERIFIED_READ_FAILED');
+  await flush();
+  advance(30);
+  assert.equal(parseEnvelope(await ended(pending)).code, 'DEV_MENU_HIDE_UNVERIFIED_READ_FAILED');
   release();
   await flush();
   assert.equal(calls, 0);

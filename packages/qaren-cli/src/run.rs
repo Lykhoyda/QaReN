@@ -25,7 +25,7 @@ use crate::receipt::{Receipt, ReceiptResult};
 use crate::reclaim;
 use crate::recipes;
 use crate::record::{self, VideoStatus};
-use crate::redact::OutputText;
+use crate::redact::{MachineIdentity, OutputText};
 use crate::report::{self, ReportInput};
 use crate::request_fixtures;
 use crate::required_app::RequiredApp;
@@ -38,6 +38,7 @@ use crate::scenario::{
     is_emulator_serial, is_usb_serial, is_wireless_serial, AndroidDeviceSpec, AndroidEmulatorSpec,
     BuildSpec, CandidateSpec, DepsSpec, IosSpec, MetroSpec, Platform, Scenario, SCENARIO_SCHEMA,
 };
+use crate::tested_on::{self, TestedDevice};
 use crate::timefmt;
 use crate::worktree;
 use serde_json::Value;
@@ -296,7 +297,11 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let started_ms = runner.now_epoch_ms();
     let os = runner.host_os();
     let host_start = crate::host_capacity::sample(runner, os);
-    let helpers = crate::device_helpers::stop_orphans(runner, os, !req.dry_run);
+    let machine = tested_on::machine_name(&*runner, &MachineIdentity::current());
+    let named = machine.as_ref().ok().cloned().flatten();
+    // A refused name stops no process either.
+    let helpers =
+        crate::device_helpers::stop_orphans(runner, os, !req.dry_run && machine.is_ok());
     let mut preflight_jev = None;
     let mut preflight_play_protect = None;
     // A PR worktree created before the run record owns it; removed here if the run never got that far.
@@ -309,6 +314,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
         runner,
         req,
         started_ms,
+        machine,
         &mut preflight_jev,
         &mut preflight_play_protect,
         &mut unowned_worktree,
@@ -356,6 +362,7 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
         receipt.outcomes.entry(name).or_insert(note);
     }
     receipt.preflight_jev = preflight_jev;
+    receipt.machine = named;
     crate::commands::finish_host(runner, &mut receipt, host_start, &helpers);
     receipt
 }
@@ -461,6 +468,7 @@ fn run_inner(
     runner: &mut dyn Runner,
     req: &RunRequest,
     started_ms: u64,
+    machine: Result<Option<String>, Failure>,
     preflight_jev: &mut Option<core::JevRollup>,
     preflight_play_protect: &mut Option<PlayProtectSummary>,
     unowned_worktree: &mut Option<(PathBuf, PathBuf)>,
@@ -468,6 +476,7 @@ fn run_inner(
     interaction: &mut Option<Resolved>,
 ) -> Result<Receipt, Failure> {
     events::stage("preflight", StageState::Running, None, None);
+    let machine = machine?;
     let physical_udid = req
         .device
         .as_deref()
@@ -780,6 +789,7 @@ fn run_inner(
         navigation_only.then(|| config.navigation_targets()),
         mock,
         inherited_history && req.platform == Platform::Android,
+        matches!(continued_from, Some(Ok(_))) && req.platform == Platform::Android,
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -1223,6 +1233,7 @@ fn run_inner(
         schema: RUN_SCHEMA.to_string(),
         run_id: run_id.clone(),
         created_at: timefmt::iso8601_utc(started_ms),
+        machine,
         scenario,
         scenario_path: req.config_path.clone(),
         scenario_sha256: sha256_hex(config_raw.as_bytes()),
@@ -2910,6 +2921,10 @@ fn run_inner(
                 .map(|(_, value)| value.clone())
         };
         let installed_app = note("installed_app_version").zip(note("installed_app_build"));
+        let report_device = match &ctx.record.machine {
+            Some(machine) => format!("{}, machine {machine}", device.name),
+            None => device.name.clone(),
+        };
         let report_input = ReportInput {
             video: published_video.as_ref(),
             installed_app: installed_app.as_ref().zip(interaction.as_ref()).map(
@@ -2923,7 +2938,7 @@ fn run_inner(
             run_id: &run_id,
             platform: platform_str(req.platform),
             app_id: &config.app_id,
-            device: &device.name,
+            device: &report_device,
             ledger: &outcome.ledger,
         };
         let choose_cancel = |late, result: &mut ReceiptResult, failure: &mut Option<Failure>| {
@@ -3020,6 +3035,8 @@ fn run_inner(
                 platform: platform_str(req.platform).to_string(),
                 app_id: config.app_id.clone(),
                 device: device.name.clone(),
+                tested_device: tested_device(&device),
+                machine: ctx.record.machine.clone(),
                 plan_sha256: sha256_hex(plan.as_bytes()),
                 plan_title: recipes::title(&plan),
                 video_reason: video.reason(),
@@ -3667,6 +3684,23 @@ fn reclaim_raw_capture(run_dir: &Path) -> Option<u64> {
         .ok()
         .filter(|m| m.is_file())?;
     std::fs::remove_file(&raw).ok().map(|()| meta.len())
+}
+
+fn tested_device(device: &Device) -> TestedDevice {
+    let (device_type, runtime) = match &device.ios {
+        Some(IosTarget::Simulator {
+            device_type,
+            runtime,
+        }) => (Some(device_type.clone()), Some(runtime.clone())),
+        _ => (None, None),
+    };
+    let android = device.android.as_ref();
+    TestedDevice {
+        device_type,
+        runtime,
+        api_level: android.map(|target| target.api_level),
+        emulator: android.is_some_and(|target| !target.physical),
+    }
 }
 
 // The run's own identifiers, kept privately in pr.json so publication can redact them as whole words.
@@ -6391,6 +6425,7 @@ fn preflight_inputs(
     navigation_targets: Option<&[String]>,
     mock: Option<&MockScenarioName>,
     private_history: bool,
+    continued: bool,
 ) -> Result<(Value, Option<RequiredApp>), Failure> {
     let unavailable = || {
         Failure::new(
@@ -6414,6 +6449,10 @@ fn preflight_inputs(
     // The run this one continues saw private text, so no plan line goes to Jev and the probe is never sent.
     if private_history {
         request["privateHistory"] = Value::Bool(true);
+    }
+    // The core refuses the restart line here: a kept app has no new process to wait for.
+    if continued {
+        request["continued"] = Value::Bool(true);
     }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {

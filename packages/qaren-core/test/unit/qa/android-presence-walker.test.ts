@@ -477,7 +477,8 @@ test('an Android phrase tap on a visible unique control refuses with the presenc
   const f = walker([], j);
   f.deps.captureScreen = capturing(coveredByChrome, undefined, requests);
   const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
-  assert.notEqual(result.verdict, 'PASS');
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.code, 'SCREEN_EVIDENCE_INCOMPLETE');
   // The real Test App's Home refuses with this gap: its hosts cannot anchor to not-hittable nodes.
   assert.match(
     result.failure?.seen ?? '',

@@ -55,6 +55,7 @@ fn render(
         None,
         &PrRun {
             tested_sha: &"a1b2c3d".repeat(6)[..40],
+            tested_on: None,
             tested_older_commit: older,
             video,
             video_continuity: &[],
@@ -167,6 +168,7 @@ fn the_verdict_is_structured() {
         None,
         &PrRun {
             tested_sha: &"a".repeat(40),
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::TooLarge,
             video_continuity: &[],
@@ -335,6 +337,7 @@ fn a_suspected_video_stall_is_noted_only_beside_an_available_eligible_video() {
     ] {
         let pr = PrRun {
             tested_sha: "a1b2c3d",
+            tested_on: None,
             tested_older_commit: false,
             video: &video,
             video_continuity: &stalls,
@@ -385,6 +388,7 @@ fn the_comment_says_a_single_video_frame_can_be_half_drawn_only_beside_an_attach
     ] {
         let pr = PrRun {
             tested_sha: "a1b2c3d",
+            tested_on: None,
             tested_older_commit: false,
             video: &video,
             video_continuity: &[],
@@ -449,6 +453,7 @@ fn comment(ledger: &Ledger, refusal: Option<&Failure>) -> String {
         refusal,
         &PrRun {
             tested_sha: &"a1b2c3d".repeat(6)[..40],
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::Available,
             video_continuity: &[],
@@ -743,6 +748,7 @@ fn the_comment_names_the_plan_and_cleans_its_title() {
             None,
             &PrRun {
                 tested_sha: "a1b2c3d",
+                tested_on: None,
                 tested_older_commit: false,
                 video: &VideoStatus::Available,
                 video_continuity: &[],
@@ -800,6 +806,7 @@ fn the_pull_request_says_when_the_text_reader_did_not_check_every_text() {
         };
         let pr = PrRun {
             tested_sha: "a1b2c3d",
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::Available,
             video_continuity: &[],
@@ -816,4 +823,94 @@ fn the_pull_request_says_when_the_text_reader_did_not_check_every_text() {
             assert!(!body.contains("reinstall") && !body.contains("step screenshots"), "{body}");
         }
     }
+}
+
+// An Android restart is proven after the lines it could not be excluded from have passed: the failure names the first
+// of them, so it stands on a line whose own row passed and before the last passed line.
+#[test]
+fn a_process_change_that_failed_an_earlier_line_stays_consistent() {
+    let row = |line: u64| {
+        serde_json::json!({"block": "plan", "line": line, "attempt": 1, "kind": "step",
+            "resolvedBy": "exact", "t": line * 100, "outcome": "pass", "text": "Tap"})
+    };
+    let ledger = ledger(serde_json::json!({
+        "verdict": "FAIL", "path": "walk", "publicationInterrupted": true, "admittedAtMs": 100_000,
+        "blocks": [{"key": "plan", "outcome": "fail", "source": "discovered"}],
+        "steps": [row(5), row(6), row(9)],
+        "jev": {"calls": 0, "medianMs": 0, "inputTokens": 0, "callDetails": []},
+        "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        "continuityEvents": [{"signal": "app-process-changed", "atMs": 106_000, "line": 6, "counted": true,
+            "detail": {"fromPid": 3139, "toPid": 4813}}],
+        "failure": {"step": 6,
+            "seen": "APP_PROCESS_CHANGED: the app restarted or crashed between line 6 and line 9. Check the app's crash log.",
+            "suggestion": "If the plan restarts the app on purpose, add `Wait for the app to restart` right after the step that does it."}
+    }));
+    let local = qaren::report::render(&input(&ledger));
+    assert!(
+        line_starting(&local, "Step 6:").contains("between line 6 and line 9"),
+        "{local}"
+    );
+    let suggestion = line_starting(&local, "Suggested plan edit:");
+    assert!(
+        suggestion.contains("Wait for the app to restart"),
+        "{suggestion}"
+    );
+    let body = comment(&ledger, None);
+    let failing = line_starting(&body, "**Failing step**");
+    assert!(failing.starts_with("**Failing step** 6: "), "{failing}");
+}
+
+// Plan 4.2 of the Android restart guard, rows S12, S15 and S17: the video line after the plan's own restart.
+// Ids are from the release build's own restart on an emulator.
+fn restarted_ledger(verdict: &str, events: serde_json::Value) -> Ledger {
+    ledger(serde_json::json!({
+        "verdict": verdict, "path": "walk", "publicationInterrupted": true, "admittedAtMs": 100_000,
+        "blocks": [], "steps": [],
+        "jev": {"calls": 0, "medianMs": 0, "inputTokens": 0, "callDetails": []},
+        "llmTurns": 0, "escapes": 0, "recoveries": 0, "continuityEvents": events
+    }))
+}
+
+fn video_line(events: serde_json::Value) -> String {
+    let video = VideoStatus::Unavailable {
+        code: qaren::record::VideoReason::Interrupted,
+        detail: "the app restarted".into(),
+    };
+    qaren::report::video_unavailable_line(&video, Some(&restarted_ledger("FAIL", events))).unwrap()
+}
+
+#[test]
+fn a_restart_the_plan_asked_for_is_named_without_blaming_the_app_or_qaren() {
+    let planned = serde_json::json!({"signal": "app-process-changed", "atMs": 109_000, "line": 3, "counted": true,
+        "detail": {"fromPid": 3139, "toPid": 4813, "planned": true}});
+    let launcher = serde_json::json!({"signal": "dev-client-picker", "atMs": 109_600, "line": 3, "counted": true});
+    let crash = serde_json::json!({"signal": "app-process-changed", "atMs": 131_000, "line": 6, "counted": true,
+        "detail": {"fromPid": 4813, "toPid": 5077}});
+    let unread = serde_json::json!({"signal": "app-process-unproven", "atMs": 102_000, "line": 2, "counted": true,
+        "detail": {"unresolved": true}});
+
+    for events in [
+        serde_json::json!([planned]),
+        serde_json::json!([planned, launcher]),
+    ] {
+        let line = video_line(events);
+        assert!(line.contains("the plan restarted the app at line 3 "), "{line}");
+        for wrong in ["crash log", "QaReN gap", "launcher", "picker"] {
+            assert!(!line.contains(wrong), "{line}");
+        }
+    }
+
+    let line = video_line(serde_json::json!([planned, launcher, crash]));
+    assert!(
+        line.contains("the app's process changed or stopped at 0:31 after admission (line 6)"),
+        "{line}"
+    );
+    assert!(line.contains("crash log"), "{line}");
+
+    // The older unread process is what the plan's restart cannot explain.
+    let line = video_line(serde_json::json!([unread, planned, launcher]));
+    assert!(
+        line.contains("QaReN could not read the app's process at 0:02 after admission (line 2)"),
+        "{line}"
+    );
 }

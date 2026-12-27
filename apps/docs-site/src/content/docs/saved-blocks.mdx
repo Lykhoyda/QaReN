@@ -119,5 +119,6 @@ default, so a pull request cannot downgrade an owner's secret slot.
 For development error overlays, follow the
 [step recovery contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#step-recovery),
 including its login replay limits.
-On iOS, a change of the app's process between captures, such as a crash or restart, fails the
-walk with `APP_PROCESS_CHANGED`.
+A change of the app's process during the walk, such as a crash or restart, fails the walk with
+`APP_PROCESS_CHANGED`. On Android no block from the first line where the app was not proven to be
+the same is saved.

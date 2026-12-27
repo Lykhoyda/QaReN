@@ -37,7 +37,8 @@ const node = (type: string, label: string | undefined, y: number, extra: Node = 
 });
 const CONTINUE = node('Button', 'Continue', 300, { identifier: 'login_continue' });
 
-// What the iOS runner sends for a screen, joined with what React Native reports for its input fields.
+// What the iOS runner sends for a screen, joined with what React Native reports for its input fields. React Native gives
+// every TextInput its own press handler.
 function ios(natives: Node[], fields: Node[] = [], keyboardVisible = false): Promise<Screen> {
   const base = nativeCapture();
   const nodes = [
@@ -62,7 +63,7 @@ function ios(natives: Node[], fields: Node[] = [], keyboardVisible = false): Pro
     react: async () => ({
       interactive: fields.map((field, i) => ({
         role: 'textinput',
-        capabilities: { press: false, fill: true },
+        capabilities: { press: true, fill: true },
         inputHostIndices: [i],
         hostIndex: i,
         ...field,
@@ -73,7 +74,7 @@ function ios(natives: Node[], fields: Node[] = [], keyboardVisible = false): Pro
         hosts: fields.map(({ testID }) => ({
           role: null,
           roleSource: 'none',
-          capabilities: { fill: true },
+          capabilities: { press: true, fill: true },
           ...(testID ? { testID } : {}),
         })),
       },
@@ -204,6 +205,73 @@ test('after a password only the app filled, no later screen reaches the judgment
     assert.equal(result.videoPublication, 'withheld-privacy');
     assert.equal(result.nonStrictPublication, 'withheld-secret');
     assert.equal(rows.at(-1)?.screenshot, undefined);
+  }
+});
+
+// Source: a Tap written in words ends refused, as the CLI README says, when a field's press capability is unknown, and a
+// password only the app filled is the reason named first. A field without a testID has no proven press.
+test('a Tap in words beside a password field refuses, and names a filled one first', async () => {
+  for (const { name, platform, login } of [
+    {
+      name: 'iOS',
+      platform: 'ios' as const,
+      login: (count: number) => iosLogin(count, null),
+    },
+    {
+      name: 'Android',
+      platform: 'android' as const,
+      login: async (count: number) => androidLogin(count),
+    },
+  ])
+    for (const [count, code, reason] of [
+      [PASSWORD.length, 'JEV_WITHHELD', /a secure field held a value this run did not type/u],
+      [
+        0,
+        'SCREEN_EVIDENCE_INCOMPLETE',
+        /^(React observations lack|an observation has unknown press).*; write the Tap with the control's label or testID in quotes/u,
+      ],
+    ] as const) {
+      const f = signIn({ login: await login(count), account: await iosAccount(), platform });
+      const result = await runPlan(parsePlan('1. Tap the continue button').blocks!, f.deps);
+      const where = `${name}, ${count} bullets: ${result.failure?.seen}`;
+      assert.equal(result.verdict, 'REFUSED', where);
+      assert.equal(result.code, code, where);
+      assert.match(result.message ?? '', reason, where);
+      assert.equal(result.refusedPlanLine, 1, where);
+      assert.equal(result.refusedLineSent, undefined, 'nothing was tapped');
+      assert.deepEqual(f.bodies, [], where);
+    }
+});
+
+// Source: the same README rule on real device reads, where a promo modal covers a Home screen whose buttons stay mounted.
+test('a Tap in words on a modal over a mounted screen refuses without a tap or a request', async () => {
+  for (const platform of ['ios', 'android'] as const) {
+    const { joinArgs: a } = JSON.parse(
+      readFileSync(
+        new URL(
+          `../../fixtures/${platform}-promo-modal/check-first-presence.json`,
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    );
+    const promo = join(
+      a.nodes,
+      a.digest,
+      a.front,
+      a.coverage,
+      a.reactHostEvidence,
+      a.nativePresence,
+      a.nativeAcquisition,
+    );
+    const { bodies, judge } = recorder();
+    const f = walker([promo], judge);
+    f.deps.platform = platform;
+    const result = await runPlan(parsePlan('1. Tap the close button').blocks!, f.deps);
+    assert.equal(result.verdict, 'REFUSED', platform);
+    assert.equal(result.code, 'SCREEN_EVIDENCE_INCOMPLETE', platform);
+    assert.match(result.message ?? '', /testID in quotes/u, platform);
+    assert.deepEqual([f.actions, bodies], [[], []], platform);
   }
 });
 

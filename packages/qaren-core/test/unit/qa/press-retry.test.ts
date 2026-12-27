@@ -13,7 +13,7 @@ import { pressRetryDetail } from '../../../dist/qa/press-retry.js';
 import { SETTLE_DEFAULT_BUDGET_MS } from '../../../dist/lifecycle/settle.js';
 import type { LedgerRow } from '../../../dist/qa/ledger.js';
 import { HandlerError } from '../../../dist/qa/adapt.js';
-import { attested } from './platform-presence-fixtures.ts';
+import { attested, permissionPromptReply, type PromptReply } from './platform-presence-fixtures.ts';
 import { capturePrivateScreen, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { join as joinScreen, type Screen } from '../../../dist/qa/screen.js';
@@ -350,7 +350,7 @@ for (const [name, pid, expected] of [
   ['iOS', 123, 'PASS'],
   ['Android', undefined, 'FAIL'],
 ] as const) {
-  test(`H5 a late ${name} Dialog requires positive process continuity and its own dispatch`, async () => {
+  test(`H5 a late ${name} Dialog with ${pid ? 'process continuity needs its own dispatch' : 'no process number and no known owner is refused'}`, async () => {
     const f = queued([
       () => ({ ...draft(), appProcessIdentifier: pid }),
       () => ({ ...draft(), appProcessIdentifier: pid }),
@@ -364,6 +364,89 @@ for (const [name, pid, expected] of [
     assert.equal(ledger.failure?.subreason, pid ? undefined : 'press-retry-evidence-unavailable');
   });
 }
+
+const readPrompt = (reply = permissionPromptReply()) =>
+  captureScreen({
+    now: () => 0,
+    native: async () => ({
+      ...reply,
+      ...attested(reply.nodes.map((node, index) => ({ ...node, ref: `@e${index}` }))),
+    }),
+    react: async () => ({}),
+  });
+const latePromptPlan = `${save}\n2. Accept the system dialog`;
+
+// The CLI README's rule for a planned Tap whose dialog appears only after the first readback, on Android.
+test('a late Android permission prompt hands over to the planned dialog step', async () => {
+  const shown = await readPrompt();
+  const f = queued([draft, draft, draft, () => shown], android);
+  f.deps.platform = 'android';
+  const ledger = await runPlan(plan(latePromptPlan), f.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.equal(ledger.steps[0].reason, late);
+  assert.deepEqual(f.sends, ['@old']);
+  assert.deepEqual(
+    f.actions.filter((action) => action !== 'shot'),
+    ['dialog accept'],
+  );
+  assert.deepEqual(
+    f.events.map(({ outcome, proofReads }) => [outcome, proofReads]),
+    [['passed-late', 2]],
+  );
+});
+
+for (const [name, reads] of [
+  ['seen once and then gone', (reply: PromptReply) => [reply, undefined]],
+  [
+    'whose words change between reads',
+    (reply: PromptReply) =>
+      // One more than the window reads: its last capture may be followed by a confirming one.
+      Array.from({ length: 9 }, (_, read) => {
+        const changed = structuredClone(reply);
+        changed.nodes.find((node) => node.identifier === 'permission_message')!.label += ` ${read}`;
+        return changed;
+      }),
+  ],
+  [
+    'hand-made with android as its owner',
+    (reply: PromptReply) => {
+      reply.nodes[0].packageName = 'android';
+      return [reply];
+    },
+  ],
+] as const) {
+  test(`a late Android prompt ${name} leaves the Tap uncertain`, async () => {
+    const late = await Promise.all(
+      reads(permissionPromptReply()).map((reply) => (reply ? readPrompt(reply) : draft())),
+    );
+    const f = queued([draft, draft, ...late.map((screen) => () => screen)], android);
+    f.deps.platform = 'android';
+    const ledger = await runPlan(plan(latePromptPlan), f.deps);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.equal(ledger.failure?.step, 1);
+    assert.match(ledger.failure!.seen, /^ACTION_OUTCOME_UNCERTAIN/);
+    assert.deepEqual(f.sends, ['@old']);
+    assert.deepEqual(f.actions, []);
+  });
+}
+
+test('a prompt owner never replaces a process number that either read carries', async () => {
+  const shown = await readPrompt();
+  const [, dialog] = plan(latePromptPlan)[0].items;
+  for (const [before, current, proofReads] of [
+    [undefined, undefined, 2],
+    [123, 123, 2],
+    [123, 456, 0],
+    [123, undefined, 0],
+    [undefined, 123, 0],
+  ]) {
+    const start = { ...draft(), appProcessIdentifier: before };
+    const evidence = new pressRetry.PressRetryEvidence(start, start, dialog, undefined, 'possible');
+    for (let read = 0; read < 2; read++)
+      evidence.admit({ ...shown, appProcessIdentifier: current });
+    assert.equal(evidence.proofReads, proofReads, `${before} then ${current}`);
+  }
+});
 
 test('H5 expiry is exclusive and a single Review read cannot prove progress', async () => {
   const f = queued([draft, draft, review, draft]);

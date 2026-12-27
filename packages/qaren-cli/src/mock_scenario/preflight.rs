@@ -27,6 +27,16 @@ QaReN acts on one quoted target and would ignore the other words in this line
 quote the one control or text, as in Tap "Save", Wait for "Welcome" to appear or starts on: "Home", and remove the other words; when several controls share the text, quote the testID of the one meant; put each further or repeated action on its own numbered line
 keyboard action needs one explicit Enter or Done
 use Keyboard Enter or Keyboard Done
+the app restart line must read exactly Wait for the app to restart
+write only Wait for the app to restart, with no time limit, quotes or other words; QaReN sets the time limit itself
+Wait for the app to restart must stand directly after a Tap, a dialog step, a Wait or a ✓ check
+put the line directly after the step that restarts the app: a Tap, Accept the dialog, Dismiss the dialog, a Wait, a person step or a ✓ check, in the same block or as the first line of the next one
+Wait for the app to restart works only on Android
+remove the line, or run the plan on Android; an app that restarts during an iOS check fails it
+Wait for the app to restart cannot run with --continue-from, which keeps the running app process
+run the plan as a check of its own, without --continue-from, or remove the line and the step that restarts the app
+Wait for the app to restart cannot run with --mock-scenario, which keeps the app process that confirmed the scenario
+run the plan without --mock-scenario, or remove the line and the step that restarts the app
 another block is already named
 give each block a distinct heading
 distinct block titles produce the same action ID

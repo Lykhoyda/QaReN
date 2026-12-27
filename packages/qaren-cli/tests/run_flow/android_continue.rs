@@ -768,3 +768,67 @@ fn a_continued_android_check_with_private_history_sends_no_plan_line_to_jev() {
         assert_eq!(mock.private_inputs[1], sent, "{case}");
     }
 }
+
+// Source: the review of the Android restart guard. A continued check keeps one app process, so the restart line could
+// only fail after the step that restarts the app was sent: the check refuses it before it borrows a device.
+#[test]
+fn a_continued_android_check_refuses_the_restart_line_before_any_device_work() {
+    const INVENTORY: &str = r#"{"ok":true,"inputProtocol":1,"requiredInputs":[]}"#;
+    let continued = continue_from_first_check(false);
+    std::fs::write(
+        &continued.req.plan_file,
+        "1. Tap \"Restart\"\n2. Wait for the app to restart\n",
+    )
+    .unwrap();
+    let until_preflight = |reply: CmdOutput| {
+        let mut mock = android_mock();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(INVENTORY));
+        mock.expect_run("walk.js --preflight-stdin", reply);
+        mock
+    };
+    // The bytes the CLI sends, then the built core's reply to exactly those bytes.
+    let mut mock = until_preflight(CmdOutput::failed(4, "{}"));
+    run(&mut mock, &continued.req);
+    let spec = mock
+        .calls
+        .iter()
+        .filter(|call| call.rendered().contains("--preflight-stdin"))
+        .nth(1)
+        .unwrap()
+        .clone();
+    let (exit, reply, stderr) = real_core_preflight(
+        &continued.repo.join("home"),
+        &spec,
+        &mock.private_inputs[1].clone(),
+    );
+    assert_eq!(exit, Some(4), "{reply} {stderr}");
+
+    let mut output = CmdOutput::success(&reply.to_string());
+    output.exit_code = exit;
+    let mut mock = until_preflight(output);
+    let receipt = run(&mut mock, &continued.req);
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{}",
+        receipt.to_json()
+    );
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanUnparseable);
+    assert!(
+        failure
+            .detail
+            .as_str()
+            .contains("line 2: Wait for the app to restart cannot run with --continue-from"),
+        "{failure:?}"
+    );
+    assert!(
+        failure
+            .next_action
+            .as_str()
+            .contains("without --continue-from"),
+        "{failure:?}"
+    );
+    assert_eq!(mock.remaining(), 0);
+}

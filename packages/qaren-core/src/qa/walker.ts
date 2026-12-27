@@ -289,6 +289,7 @@ import {
   unavailableJudge,
   INTERRUPTION_QUESTION,
   checkVerdict,
+  unreadSecureWithheld,
 } from './questions.js';
 import {
   type InterruptionDiagnostic,
@@ -379,6 +380,8 @@ import {
   emitCaptureDiagnostics,
   emitQuotedTargetDiagnostic,
   NativeCaptureError,
+  type AndroidProcessGuard,
+  type ProcessStanding,
 } from './capture.js';
 import {
   QaDispatchContext,
@@ -409,6 +412,7 @@ import {
   NATIVE_PRESENCE_BUDGET_MS,
   PERSON_WAIT_MAX_MS,
   PHRASE_WAIT_BUDGET_MS,
+  RESTART_WAIT_MS,
   WAIT_BUDGET_MS,
   type ObservationTiming,
   observeTiming,
@@ -434,6 +438,7 @@ import {
   REACT_GAPS,
   buildLedger,
   screenshotName,
+  REACT_COVERAGE_LOST_MESSAGE,
 } from './ledger.js';
 import type { CoverUnproven, InterruptionReceipt } from './ledger.js';
 import {
@@ -675,6 +680,11 @@ export interface WalkerDeps {
   // The app process every capture must still belong to, set by the first capture unless known. iOS reads it from
   // the capture; Android, whose capture has none, with read beside each capture, never onto the screen.
   appProcess?: { expected?: number; read?(): Promise<number | undefined> };
+  // Android, except a continued walk: whether the app still runs as the processes the walk was admitted with.
+  processGuard?: AndroidProcessGuard;
+  // Wait for the app to restart: how long the new process may take to show its screen, and the Metro a development
+  // build must connect to again. Without metroPort the app is a release build, which has no debugger connection.
+  appRestart?: { readyMs: number; metroPort?: number };
   hideDevMenu?(): Promise<ActResult>;
   // A configured login wall; an absent block means it was missing or unreadable.
   login?: { marker: LoginMarker; block?: Block };
@@ -726,6 +736,8 @@ interface Observation {
   screen: Screen;
   timing: ObservationTiming;
   platformPresence: boolean;
+  // How long the process read after this capture took; it never counts against the step's time.
+  askedMs?: number;
 }
 
 // The Fill ladder steps to rung 3 only inside this budget from the item's start.
@@ -1264,6 +1276,9 @@ const SENT_NOTHING_REFUSALS: ReadonlySet<string> = new Set([
   IOS_OWNER_PROMPT_REFUSAL.code,
 ]);
 
+const QUOTE_THE_TARGET =
+  "write the Tap with the control's label or testID in quotes, which needs no judgment";
+
 // Fixed text only: a literal failure repeats the plan's own literal and no app text.
 const NEAR_MISS: Record<LiteralNearMiss, string> = {
   'not-visible':
@@ -1567,6 +1582,8 @@ async function walkBlockScoped(
   // The iOS system prompt whose button this item first chose, and the first reply that tapped nothing. From then on
   // the item presses that button through the runner's proof or fails: no later read may send an ordinary press.
   let promptPress: { title?: string; label: string; refusal?: string } | undefined;
+  // The item's own Tap or dialog answer may have reached the app; a scroll that only cleared its target has not.
+  let actionSent = false;
   let pressReadbackStarted = false;
   let pressOutcomeRead = false;
   let pressSelector: Selector | undefined;
@@ -1725,6 +1742,13 @@ async function walkBlockScoped(
       ...extra,
     });
   };
+  // Where the process guard holds the walk's process, it alone records the change, at the first unproven line.
+  const appProcessLost = (signal: 'app-process-changed' | 'app-process-gone'): void => {
+    if (deps.processGuard?.lost()) return;
+    markContinuity(sequence, { signal, line: lossLine() });
+  };
+  const stepEnd = (until = Infinity): number =>
+    Math.min(until, itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
   const assertNotCancelled = (): void => {
     cancellationSignal();
     if (deps.cancelled?.()) throw new QaDispatchError('RUN_CANCELLED');
@@ -1832,6 +1856,7 @@ async function walkBlockScoped(
       } catch (error) {
         if (isAbort(error)) throw error;
         if (error instanceof AppProcessGoneError) throw processChanged();
+        if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') throw processChanged();
         // The runner refuses to read an app that is no longer in front, so a kept app that died fails the capture
         // before the guard below reads its pid; an unchanged or unreadable pid leaves the capture's own error.
         const kept = deps.appProcess;
@@ -1854,6 +1879,10 @@ async function walkBlockScoped(
       const privacyStarted = deps.timing ? deps.now() : 0;
       privacy.observe(latest);
       recordMediaLatch(privacy, sequence, deps, line);
+      // The read beside the capture is not the screen's age: a slow one must not expire a good screen.
+      const capturedAt = deps.processGuard ? deps.now() : undefined;
+      if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') throw processChanged();
+      const askedMs = capturedAt === undefined ? 0 : deps.now() - capturedAt;
       guardAppProcess(
         deps.appProcess,
         deps.appProcess?.read
@@ -1881,8 +1910,8 @@ async function walkBlockScoped(
           ms: deps.now() - privacyStarted,
         });
       assertActive();
-      if (until !== undefined && deps.now() >= until) throw new CaptureDeadline();
-      const timing = admitObservation(readStartedAt, deps.now());
+      if (until !== undefined && (capturedAt ?? deps.now()) >= until) throw new CaptureDeadline();
+      const timing = admitObservation(readStartedAt, capturedAt ?? deps.now());
       if (timing) captured.set(latest, { at: timing.completedAt, id });
       if (!timing)
         throw new ResolutionError({
@@ -1910,7 +1939,13 @@ async function walkBlockScoped(
         });
       admitted = true;
       newest = latest;
-      const observation = { screen: latest, timing, id, platformPresence };
+      const observation = {
+        screen: latest,
+        timing,
+        id,
+        platformPresence,
+        ...(askedMs ? { askedMs } : {}),
+      };
       if (consumed && step === consumed.item) consumed.lastAdmitted = observation;
       lineRead = observation;
       literalReportRead = latest;
@@ -1934,7 +1969,7 @@ async function walkBlockScoped(
           reason: DEV_ERROR_REFUSALS.ACTION_UNCERTAIN,
         });
       if (error instanceof ResolutionError && error.code === 'APP_PROCESS_CHANGED')
-        markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+        appProcessLost('app-process-changed');
       throw error;
     } finally {
       if (deps.timing) {
@@ -1982,8 +2017,8 @@ async function walkBlockScoped(
       throw error;
     }
   };
-  // The one bounded platform-presence recapture for cover evidence an ordinary capture cannot carry;
-  // a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
+  // The one bounded platform-presence recapture before a scroll, for evidence an ordinary capture cannot
+  // carry; a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
   const presenceRecapture = async (
     item: Exclude<Item, { kind: 'check' }>,
     until?: number,
@@ -1991,6 +2026,11 @@ async function walkBlockScoped(
     try {
       return await captureOnce(item, false, false, 'provenance', until);
     } catch (error) {
+      if (error instanceof NativeSnapshotIncomplete) {
+        // The scroll goes on, but nothing proves a private input was not on screen.
+        sequence.captureUnknown = true;
+        return undefined;
+      }
       if (
         error instanceof CaptureDeadline ||
         (error instanceof ResolutionError && error.code === 'SCREEN_EVIDENCE_INCOMPLETE')
@@ -2352,9 +2392,10 @@ async function walkBlockScoped(
     }
     return { frames };
   };
+  const judgedAt = (observation: Observation): number => deps.now() - (observation.askedMs ?? 0);
   const usable = (observation: Observation, item: Item, deadline = Infinity): void => {
     assertActive();
-    const now = deps.now();
+    const now = judgedAt(observation);
     if (!observationUsable(observation.timing, now, deadline)) {
       metric('expiry', observation, { outcome: 'failed' });
       const itemExpired = now >= deadline;
@@ -2503,6 +2544,7 @@ async function walkBlockScoped(
       override authorize(): void {
         if (spent?.pressAuthorized) this.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
         super.authorize();
+        deps.processGuard?.sent();
         if (spent && plannedPress) spent.pressAuthorized = true;
         history?.mark('dispatch', {
           stage: 'accepted',
@@ -2734,8 +2776,13 @@ async function walkBlockScoped(
         markContinuity(sequence, { signal: 'dev-overlay', line, detail: { front: screen.front } });
       privacy.observe(screen);
       recordMediaLatch(privacy, sequence, deps, line);
+      const completedAt = deps.now();
+      if ((await deps.processGuard?.check(stepEnd(until))) === 'changed') {
+        appProcessLost('app-process-changed');
+        throw processChanged();
+      }
       assertActive();
-      const timing = admitObservation(startedAt, deps.now());
+      const timing = admitObservation(startedAt, completedAt);
       if (!timing) throw new CaptureDeadline();
       captured.set(screen, { at: timing.completedAt, id });
       newest = screen;
@@ -2810,8 +2857,7 @@ async function walkBlockScoped(
     };
     if (result.kind === 'uncertain') {
       const processChanged = result.processChanged === true;
-      if (processChanged)
-        markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+      if (processChanged) appProcessLost('app-process-changed');
       const seen = processChanged ? `${HIDE_UNCERTAIN}; APP_PROCESS_CHANGED` : HIDE_UNCERTAIN;
       const outcome = ended(seen, {
         subreason: processChanged ? 'app-process-changed' : result.reason,
@@ -2830,6 +2876,131 @@ async function walkBlockScoped(
     };
     const outcome = ended(refusal.message, { refusal: refuseItem(item, refusal) });
     return { ...outcome, failure: { ...outcome.failure, cause: 'keyboard_hide' } };
+  };
+  // Wait for the app to restart: judged by the app's processes first, then by its screen. It sends nothing, and no
+  // recovery or login runs in it: they could start the app themselves and then pass it.
+  const awaitRestart = async (
+    item: Item & { kind: 'app-restart' },
+  ): Promise<WalkOutcome | undefined> => {
+    const ended = (
+      seen: string,
+      screenshot?: string,
+      refusal?: { code: string; message: string },
+    ): WalkOutcome => {
+      emit({
+        ...base(item, 1),
+        ...(screenshot ? { screenshot } : {}),
+        outcome: 'fail',
+        reason: seen,
+      });
+      return {
+        block: { key: block.slug, outcome: 'fail', source: 'discovered' },
+        rows,
+        ...(privateFills.length ? { privateFills } : {}),
+        ...(recoveries ? { recoveries } : {}),
+        failure: { step: item.line, seen, ...(screenshot ? { screenshot } : {}) },
+        ...(refusal ? { refusal: refuseItem(item, refusal) } : {}),
+      };
+    };
+    // What the plan's earlier steps left for the next one belonged to the old process.
+    sequence.plannedPress = undefined;
+    sequence.tapWait = undefined;
+    const guard = deps.processGuard;
+    const answer = (await guard?.restart(deps.walkDeadlineMs)) ?? 'unproven';
+    assertActive();
+    if (answer === 'kept') return ended(RESTART_KEPT);
+    if (answer === 'unproven') return ended(RESTART_UNPROVEN);
+    if (answer === 'ended')
+      return ended(
+        `the app's process ended, and QaReN could not prove a new one within ${RESTART_LIMIT}. ${ANDROID_PROCESS_ADVICE}`,
+      );
+    const readyBy = Math.min(
+      deps.now() + (deps.appRestart?.readyMs ?? 0),
+      deps.walkDeadlineMs ?? Infinity,
+    );
+    const metroPort = deps.appRestart?.metroPort;
+    let shown: Screen | undefined;
+    let unread: unknown;
+    for (;;) {
+      const id = ++sequence.observation;
+      latestObservation = id;
+      const startedAt = deps.now();
+      try {
+        // Not the wrapper that records React gaps: the connection is expected to be lost here, and only what this
+        // line ends on counts.
+        const screen = await scoped(() =>
+          deps.captureScreen({ observation: id, budgetMs: Math.max(0, readyBy - startedAt) }),
+        );
+        unread = undefined;
+        shown = latest = newest = screen;
+        captured.set(screen, { at: startedAt, id });
+        privacy.observe(screen);
+        recordMediaLatch(privacy, sequence, deps, line);
+      } catch (error) {
+        if (isAbort(error)) throw error;
+        if (!(error instanceof CaptureDeadline)) unread = error;
+      }
+      assertActive();
+      if ((await guard!.running()) === false) {
+        return ended(
+          `APP_PROCESS_CHANGED: the app's new process ended before the app was ready again. ${ANDROID_PROCESS_ADVICE}`,
+        );
+      }
+      const connected = metroPort === undefined || shown?.captureCoverage?.react === 'complete';
+      if (!unread && shown && showsContent(shown) && connected) {
+        sequence.launchWait = true;
+        const shot = await shoot(item);
+        emit({
+          ...base(item, 1),
+          ...(shot ? { screenshot: shot } : {}),
+          reason: 'The app restarted and shows its screen again',
+          outcome: 'pass',
+        });
+        return undefined;
+      }
+      const left = readyBy - deps.now();
+      if (left <= 0) break;
+      await pause(Math.min(WAIT_POLL_MS, left));
+    }
+    if (unread) {
+      const covering = await coveringFront();
+      if (covering) return ended(`${RESTART_NO_CONTENT}; ${covering.message}`);
+      if (
+        unread instanceof NativeCaptureError ||
+        unread instanceof NativeSnapshotIncomplete ||
+        unread instanceof PrivateInputCaptureError
+      ) {
+        sequence.captureUnknown = true;
+        return captureRefusal(item, 1, unread);
+      }
+      throw unread;
+    }
+    const shot = shown && (await shoot(item));
+    if (shown?.front === 'picker') return ended(RESTART_LAUNCHER, shot);
+    if (shown && shown.front !== 'app')
+      return ended(
+        `${RESTART_NO_CONTENT}; ${SETTLE_ENDED_BY[shown.front]} is in front of it`,
+        shot,
+      );
+    if (shown?.renderError) return ended(new RenderError().message, shot);
+    if (!shown || !showsContent(shown)) return ended(RESTART_NO_CONTENT, shot);
+    const message = `${REACT_COVERAGE_LOST_MESSAGE} After its restart the app must load from this run's Metro at http://127.0.0.1:${metroPort}.`;
+    return ended(message, shot, { code: 'REACT_COVERAGE_LOST', message });
+  };
+  // Whether the plan's next line expects this step to restart the app; that line alone then judges it.
+  const leftToRestart = (item: Item): boolean =>
+    deps.platform === 'android' &&
+    (item.kind === 'press' || item.kind === 'dialog') &&
+    !opts.login &&
+    (block.items[block.items.indexOf(item) + 1] ?? opts.nextBlockItem?.())?.kind === 'app-restart';
+  const passToRestart = (item: Item, attempt: number): void => {
+    emit({
+      ...base(item, attempt),
+      ...(item.kind === 'press' ? stored(pressSelector) : {}),
+      outcome: 'pass',
+      unverifiedPress: true,
+      reason: LEFT_TO_RESTART,
+    });
   };
   // Authored Sign or Draw on: its own line outcome. Strokes go out once; no recovery, retry or
   // replay ladder sends them again.
@@ -3080,7 +3251,8 @@ async function walkBlockScoped(
     });
   };
   // A covered iOS refusal whose ordinary capture could not tie React hosts to native nodes takes the
-  // one presence recapture; whatever it fails to prove stays unproven and never adds a refusal.
+  // one presence recapture; whatever it fails to prove stays unproven and never adds a refusal. An
+  // incomplete read here withholds no media, so it does not go through presenceRecapture.
   const proveCover = async (
     item: Exclude<Item, { kind: 'check' }>,
     until?: number,
@@ -3091,7 +3263,7 @@ async function walkBlockScoped(
       return;
     let proven: Observation | undefined;
     try {
-      proven = await presenceRecapture(item, until);
+      proven = await captureOnce(item, false, false, 'provenance', until);
     } catch (error) {
       if (isAbort(error)) throw error;
     }
@@ -4592,7 +4764,7 @@ async function walkBlockScoped(
       wrapper?: Element;
     }> => {
       let decision = initial;
-      while (deps.now() < deadline) {
+      while (judgedAt(observation) < deadline) {
         checkObservation?.(observation.screen);
         if (overlayRows.get(item.line)?.observation !== observation.id)
           overlayRows.delete(item.line);
@@ -6109,7 +6281,7 @@ async function walkBlockScoped(
       proof,
     ).catch((error: unknown) => {
       if (error instanceof AppProcessGoneError) {
-        markContinuity(sequence, { signal: 'app-process-gone', line: lossLine() });
+        appProcessLost('app-process-gone');
         throw processChanged();
       }
       throw error;
@@ -6619,7 +6791,7 @@ async function walkBlockScoped(
         const observedPid = observation.screen.appProcessIdentifier;
         const beforePid = before.screen.appProcessIdentifier;
         if (beforePid && observedPid && beforePid !== observedPid) {
-          markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+          appProcessLost('app-process-changed');
           throw processChanged();
         }
         readsAdmitted++;
@@ -6818,6 +6990,7 @@ async function walkBlockScoped(
     pressDispatch = undefined;
     pressMayHaveActed = false;
     promptPress = undefined;
+    actionSent = false;
     pressReadbackStarted = false;
     mutationStarted = false;
     itemAuthorizations = sequence.authorizations ?? 0;
@@ -6940,6 +7113,11 @@ async function walkBlockScoped(
         if (outcome) return outcome;
         continue items;
       }
+      if (item.kind === 'app-restart') {
+        const outcome = await awaitRestart(item);
+        if (outcome) return outcome;
+        continue items;
+      }
       if (item.kind === 'draw') {
         let outcome: WalkOutcome | undefined;
         try {
@@ -7052,7 +7230,7 @@ async function walkBlockScoped(
               }
               if (runner === 'down') return refuseRunnerDown(item);
               if (runner === 'app-changed') {
-                markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+                appProcessLost('app-process-changed');
                 return fieldFailed(processChanged().message);
               }
             }
@@ -8460,6 +8638,13 @@ async function walkBlockScoped(
                     });
                   }
                   if (!fallback || item.kind !== 'fill') {
+                    // With the gap closed, this Tap would still end at the withheld judgment: name that first.
+                    if (
+                      item.kind === 'press' &&
+                      decided.refuse === 'SCREEN_EVIDENCE_INCOMPLETE' &&
+                      unreadSecure()
+                    )
+                      throw unreadSecureWithheld();
                     // After a withheld drag, a refused rebinding says why nothing was scrolled.
                     const reason = withheldDrag
                       ? decided.reason.replace(
@@ -9294,7 +9479,7 @@ async function walkBlockScoped(
                   verticalScroll(item.direction),
                   deps.platform,
                 );
-                if (plainBand.unproven) {
+                if (plainBand.unproven && !scrollPresenceRead) {
                   const proven = await presenceRecapture(item);
                   if (proven) {
                     plainBand = plainScrollBand(
@@ -9304,6 +9489,12 @@ async function walkBlockScoped(
                     );
                     before = proven;
                     if (before.screen.front === 'dialog') throw dialogInFront();
+                  } else {
+                    // An incomplete iOS reply also clears the window size and keyboard edge the
+                    // drag is built from. Only another read restores them.
+                    scrollPresenceRead = true;
+                    before = await captureBeforeDispatch();
+                    continue;
                   }
                 }
                 const {
@@ -9370,6 +9561,7 @@ async function walkBlockScoped(
                   refusal: refuseItem(item, {
                     code: DOUBLE_TAP_UNSUPPORTED,
                     message: DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
+                    remedy: 'double-prompt',
                   }),
                 };
                 break;
@@ -9495,7 +9687,9 @@ async function walkBlockScoped(
                         element,
                         element && focusIdentityOf(before.screen, element),
                       )
-                  : undefined,
+                  : () => {
+                      actionSent = true;
+                    },
               );
               // Only the runner's whole proof passes a Tap on a system prompt. It ends here otherwise, so neither a
               // changed screen nor the next line's marker can pass it later.
@@ -9937,6 +10131,10 @@ async function walkBlockScoped(
             }
           }
           if (outcome || typedUnverified || again) break;
+          if (leftToRestart(item) && pressDisposition(act!) !== 'none') {
+            passToRestart(item, attempt);
+            break;
+          }
           if (item.kind === 'press') pressReadbackStarted = true;
           const readback = () =>
             captureOnce(item, false, false, before.platformPresence ? 'provenance' : 'resolve');
@@ -10492,6 +10690,17 @@ async function walkBlockScoped(
         continue items;
       } catch (caught) {
         if (isAbort(caught) || mockWorldLost()) throw caught;
+        // The restart can cut off the answer to the very step that caused it.
+        if (
+          caught instanceof QaDispatchError &&
+          caught.code === 'ACTION_OUTCOME_UNCERTAIN' &&
+          actionSent &&
+          leftToRestart(item) &&
+          !deps.cancelled?.()
+        ) {
+          passToRestart(item, currentAttempt);
+          continue items;
+        }
         if (consumed) {
           // A stop ends a consumed item through cancellation, never through its runner, front or movement handling.
           assertActive();
@@ -10981,7 +11190,7 @@ async function walkBlockScoped(
           }
           if (runner === 'down') return refuseRunnerDown(item);
           if (runner === 'app-changed') {
-            markContinuity(sequence, { signal: 'app-process-changed', line: lossLine() });
+            appProcessLost('app-process-changed');
             error = processChanged();
           }
         }
@@ -11122,17 +11331,25 @@ async function walkBlockScoped(
           else if (item.kind === 'press' || item.kind === 'fill')
             sequence.launchWait = launchWait.stored ? launchWait : { startedAt, stored: { item } };
         }
+        // Only a Tap in words is decided on press capabilities. The same code from a capture, such as the
+        // read after a press, is not this decision and keeps ending as a failed step.
+        const undecidedTap =
+          error instanceof ResolutionError &&
+          error.code === 'SCREEN_EVIDENCE_INCOMPLETE' &&
+          error === ordinaryTapRefusal?.error;
         const resolutionRefusal =
           error instanceof ResolutionError &&
-          (error.code === 'APP_PROCESS_UNKNOWN' ||
+          (undecidedTap ||
+            error.code === 'APP_PROCESS_UNKNOWN' ||
             error.code === 'SCROLL_NAVIGATED' ||
             SENT_NOTHING_REFUSALS.has(error.code) ||
             error.code.startsWith('DEV_REDBOX_'))
             ? {
                 code: error.code,
                 // The receipt adds the code itself; an overlay refusal's message must not repeat it.
-                message:
-                  error.code.startsWith('DEV_REDBOX_') || SENT_NOTHING_REFUSALS.has(error.code)
+                message: undecidedTap
+                  ? `${error.message.slice(error.code.length + 2)}; ${QUOTE_THE_TARGET}`
+                  : error.code.startsWith('DEV_REDBOX_') || SENT_NOTHING_REFUSALS.has(error.code)
                     ? error.message.slice(error.code.length + 2)
                     : error.message,
               }
@@ -11352,6 +11569,55 @@ const processChanged = (): ResolutionError =>
     refuse: 'APP_PROCESS_CHANGED',
     reason: 'the app restarted or crashed during the run',
   });
+
+// For a Tap or dialog step directly in front of the restart line, whose own effect is never read.
+const LEFT_TO_RESTART =
+  'UNVERIFIED_PRESS: the step was sent; the next line, Wait for the app to restart, judges what it did';
+const RESTART_LIMIT = `the ${RESTART_WAIT_MS / 1000} s this line allows`;
+const RESTART_KEPT = `the app's process did not change within ${RESTART_LIMIT}, so the app did not restart; a reload of its JavaScript alone needs no restart line`;
+const RESTART_UNPROVEN =
+  "the restart is not proven: QaReN could not read the app's process, so it cannot tell whether the app restarted";
+const RESTART_LAUNCHER =
+  'The app restarted, but the Expo dev launcher is in front instead of the app. QaReN does not open the app again itself. On Expo SDK 56 the Android dev launcher does not reopen the last app after a restart. Run this plan on an installed release build with `--installed-app`, or use Expo SDK 57 or later.';
+const RESTART_NO_CONTENT = 'the app restarted but showed no content';
+const RESTART_MOVE_SUGGESTION =
+  'The app restarted before the plan reached `Wait for the app to restart`. Put that line directly after the step that restarts the app.';
+
+// A blank splash screen has views but nothing a user could read or use.
+const showsContent = (screen: Screen): boolean =>
+  screen.front === 'app' &&
+  !screen.renderError &&
+  (screen.captureCoverage?.native ?? screen.coverage?.native) === 'complete' &&
+  (screen.visibleText.some((text) => text.trim() !== '') ||
+    screen.elements.some(
+      (element) =>
+        !element.offscreen &&
+        !element.hiddenInView &&
+        ['button', 'input', 'switch', 'link', 'cell'].includes(element.kind),
+    ));
+
+const ANDROID_PROCESS_ADVICE =
+  "Check the app's crash log. Android can also end an app itself, for example after a permission is revoked or while another app is in front.";
+const RESTART_LINE_SUGGESTION =
+  'If the plan restarts the app on purpose, add `Wait for the app to restart` right after the step that does it.';
+
+// Android's process change, at the first line the process was not proven at; later lines ran in that gap too.
+export function androidProcessFailure(
+  { line, through, atRestart }: ProcessStanding,
+  fallbackLine: number,
+  suggestion = RESTART_LINE_SUGGESTION,
+): LedgerFailure {
+  const step = line ?? fallbackLine;
+  const when =
+    through !== undefined && through > step
+      ? `between line ${step} and line ${through}`
+      : 'during the run';
+  return {
+    step,
+    seen: `APP_PROCESS_CHANGED: the app restarted or crashed ${when}. ${ANDROID_PROCESS_ADVICE}`,
+    ...(atRestart ? {} : { suggestion }),
+  };
+}
 
 const processUnknown = (): ResolutionError =>
   new ResolutionError({
@@ -11696,7 +11962,7 @@ export async function runPlan(
           ? 'replay'
           : 'walk';
     // Saved after the last block, so an earlier block cannot keep a value a later fill made private.
-    const pending: { index: number; write: () => BlockResult }[] = [];
+    const pending: { index: number; block: Block; write: () => BlockResult }[] = [];
     // The slug stays the operational file name (blocksWritten); a display copy that hits is withheld whole.
     const display = (slug: string): string => {
       const values = privacy.privateSet('persisted');
@@ -11733,8 +11999,48 @@ export async function runPlan(
           (currentInputs()?.hasStrictInputs ? INPUT_SCREEN_TEXT_WITHHELD : undefined),
       );
     };
-    const finish = (outcome?: WalkOutcome): WalkResult => {
+    // Before any block or result is written: an open process gap gets its last read, and what it proves replaces the
+    // walk's own result. A cancelled run and a privacy refusal keep theirs.
+    const settleProcess = async (outcome?: WalkOutcome): Promise<WalkOutcome | undefined> => {
+      if (!deps.processGuard) return outcome;
+      const standing = await deps.processGuard.settle();
+      if (standing.state === 'same') return outcome;
+      const changedAt = standing.line ?? blocks[0]?.items[0]?.line ?? 0;
+      const from = Math.min(changedAt, standing.since ?? changedAt);
+      for (let at = pending.length - 1; at >= 0; at--) {
+        const { index, block } = pending[at];
+        if (block.items.every((item) => item.line < from)) continue;
+        pending.splice(at, 1);
+        results[index] = {
+          ...results[index],
+          saved: false,
+          unsavable: `line ${from}: the app's process was not proven to be the same from here on`,
+        };
+      }
+      if (
+        standing.state !== 'changed' ||
+        standing.reported ||
+        outcome?.refusal?.code === 'PRIVATE_INPUT_CAPTURE_UNKNOWN'
+      )
+        return outcome;
+      const next = blocks
+        .flatMap((block) => block.items)
+        .find((item) => item.line > changedAt && item.kind !== 'wait' && item.kind !== 'check');
+      const failure = androidProcessFailure(
+        standing,
+        changedAt,
+        next?.kind === 'app-restart' ? RESTART_MOVE_SUGGESTION : undefined,
+      );
+      const index =
+        blocks.filter((block) => (block.items[0]?.line ?? Infinity) <= changedAt).length - 1;
+      const { key, source } = results[index] ?? { key: 'app-process', source: 'discovered' };
+      const block: BlockResult = { key, outcome: 'fail', source };
+      if (results[index]) results[index] = block;
+      return { block, rows: [], failure };
+    };
+    const finish = async (walked?: WalkOutcome): Promise<WalkResult> => {
       throwIfInputPrivacyRefused();
+      const outcome = deps.cancelled?.() ? walked : await settleProcess(walked);
       if (!deps.cancelled?.()) {
         cancellationSignal();
         for (const { index, write } of pending.splice(0)) results[index] = write();
@@ -11853,6 +12159,7 @@ export async function runPlan(
     ): BlockResult => {
       pending.push({
         index: results.length,
+        block,
         write: () => write(block, rows, source, store, privateFills),
       });
       return { key: block.slug, outcome: 'pass', source };
@@ -11866,6 +12173,17 @@ export async function runPlan(
     ): BlockResult => {
       const result = withPrivateFills({ key: block.slug, outcome: 'pass', source }, privateFills);
       if (result.saved === false) return result;
+      const sent = block.items.at(-1);
+      const following = blocks.slice(blocks.indexOf(block) + 1).find(({ items }) => items.length);
+      if (
+        (sent?.kind === 'press' || sent?.kind === 'dialog') &&
+        following?.items[0].kind === 'app-restart'
+      )
+        return {
+          ...result,
+          saved: false,
+          unsavable: `line ${sent.line}: only the restart line after this block judges this step`,
+        };
       if (steps.some((row) => row.reactCoverage === 'lost'))
         return { ...result, saved: false, unsavable: 'React coverage was lost during the walk' };
       const serialized = serializeBlock(

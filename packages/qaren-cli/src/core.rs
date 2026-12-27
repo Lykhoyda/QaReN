@@ -1871,6 +1871,14 @@ pub struct ContinuityEvent {
 }
 
 impl ContinuityEvent {
+    pub fn planned(&self) -> bool {
+        self.signal == ContinuitySignal::AppProcessChanged
+            && self
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail["planned"] == Value::Bool(true))
+    }
+
     pub fn owner(&self) -> &'static str {
         match self.signal {
             ContinuitySignal::AppNotRunning | ContinuitySignal::AppProcessChanged | ContinuitySignal::AppProcessGone => "app",
@@ -1970,11 +1978,30 @@ impl Ledger {
         })
     }
 
+    /// The event that explains a withheld video. A restart the plan asked for yields to an app event it did not
+    /// ask for, but explains whatever follows it, such as the dev launcher the restarted app stopped at.
     pub fn first_counted(&self) -> Option<&ContinuityEvent> {
+        let planned = self
+            .continuity_events
+            .iter()
+            .filter(|event| event.counted && event.planned())
+            .min_by_key(|event| event.at_ms);
+        let Some(planned) = planned else {
+            return self.first_unplanned(u64::MAX);
+        };
+        self.continuity_events
+            .iter()
+            .filter(|event| event.counted && !event.planned() && event.owner() == "app")
+            .min_by_key(|event| event.at_ms)
+            .or_else(|| self.first_unplanned(planned.at_ms))
+            .or(Some(planned))
+    }
+
+    fn first_unplanned(&self, before_ms: u64) -> Option<&ContinuityEvent> {
         let first = self
             .continuity_events
             .iter()
-            .filter(|event| event.counted)
+            .filter(|event| event.counted && !event.planned() && event.at_ms < before_ms)
             .min_by_key(|event| event.at_ms)?;
         if matches!(
             first.signal,
@@ -1988,7 +2015,9 @@ impl Ledger {
                 .iter()
                 .filter(|event| {
                     event.counted
+                        && !event.planned()
                         && event.at_ms >= first.at_ms
+                        && event.at_ms < before_ms
                         && matches!(
                             event.signal,
                             ContinuitySignal::AppNotRunning

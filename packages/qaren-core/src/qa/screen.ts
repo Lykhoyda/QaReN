@@ -106,6 +106,9 @@ export interface Screen {
   labelText?: string[];
   unresolvedText?: string[];
   front: Front;
+  // Android only: the dialog in front is a window of Android's permission controller. It names the window's
+  // owner, not which app or action asked.
+  permissionControllerFront?: true;
   // Present whenever an error overlay is captured, even behind an alert; its text is never reported.
   devError?: DevErrorOverlay;
   semanticUnassociatedReact?: number;
@@ -523,6 +526,8 @@ export interface NativeNode {
   label?: string;
   identifier?: string;
   type?: string;
+  // Android only: the package that owns the node; on an Alert root, the owner of the dialog's window.
+  packageName?: string;
   hittable?: boolean;
   enabled?: boolean;
   selected?: boolean;

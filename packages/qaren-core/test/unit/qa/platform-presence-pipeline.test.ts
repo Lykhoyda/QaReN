@@ -213,15 +213,15 @@ test('unknown native observations refuse instead of authorizing absence, polling
   const screen = await capture(source);
   assert.equal(screen.coverage?.native, 'complete');
   assert.equal(screen.elements[1].semantic?.visibility, 'unknown');
-  for (const line of [
-    'Wait for the save control',
-    'Scroll down until the save control',
-    'Tap the save control',
-  ]) {
+  for (const [line, verdict] of [
+    ['Wait for the save control', 'FAIL'],
+    ['Scroll down until the save control', 'FAIL'],
+    ['Tap the save control', 'REFUSED'],
+  ] as const) {
     const judge = scriptedJudge(() => assert.fail('unknown platform presence cannot reach Jev'));
     const f = walker([screen], judge);
     const result = await runPlan(parsePlan(`1. ${line}`).blocks!, f.deps);
-    assert.equal(result.verdict, 'FAIL');
+    assert.equal(result.verdict, verdict, line);
     assert.match(result.failure!.seen, /SCREEN_EVIDENCE_INCOMPLETE/);
     assert.deepEqual(f.actions, []);
   }

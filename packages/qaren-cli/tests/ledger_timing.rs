@@ -705,3 +705,26 @@ fn the_report_counts_drawn_text_with_its_causes() {
         assert!(report.contains(line), "{report}");
     }
 }
+
+// A crash that lands in the Expo dev launcher: the core dates the process event where its gap opened, before the
+// launcher event the crash caused, so the report names the app and not a QaReN gap.
+#[test]
+fn a_crash_that_lands_in_the_dev_launcher_is_owned_by_the_app() {
+    let mut raw = ledger(json!([]), serde_json::Value::Null);
+    raw["admittedAtMs"] = json!(100_000);
+    raw["continuityEvents"] = json!([
+        {"signal":"app-process-changed","atMs":111_000,"counted":true,"line":7,"detail":{"fromPid":3139,"toPid":4924}},
+        {"signal":"dev-client-picker","atMs":112_000,"counted":true,"line":7}
+    ]);
+    let parsed: Ledger = serde_json::from_value(raw).unwrap();
+    let status = qaren::record::VideoStatus::unavailable(
+        "app continuity was interrupted after admission".into(),
+    );
+    let line = qaren::report::video_unavailable_line(&status, Some(&parsed)).unwrap();
+    assert!(line.contains("owner: app"), "{line}");
+    assert!(
+        line.contains("the app's process changed or stopped at 0:11 after admission (line 7)"),
+        "{line}"
+    );
+    assert!(!line.contains("this is a QaReN gap"), "{line}");
+}

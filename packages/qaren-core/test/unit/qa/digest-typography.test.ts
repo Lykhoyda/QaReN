@@ -1008,7 +1008,9 @@ test('post-await revalidation rejects even an equivalent alternate root', async 
   assert.equal(evidence.nodes[0].rect, undefined);
 });
 
-test('style work is bounded across blocks, not just within each flattened array', async () => {
+test('style work is bounded across blocks, not just within each flattened array', async (t) => {
+  // On a busy computer the capture's own deadline would cut the walk before the style bound does.
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const style = Array.from({ length: 126 }, () => ({ fontSize: 18 }));
   const evidence = await typography(
     composite(Array.from({ length: 100 }, () => text('a', { style }))),

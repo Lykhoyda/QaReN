@@ -1170,7 +1170,10 @@ function refusal(api: { beginQaCapture: (typography?: boolean) => Record<string,
   return plain(reply.diagnostic) as Record<string, unknown>;
 }
 
-test('typography-incomplete refusals name the first fixed site without app strings', () => {
+test('typography-incomplete refusals name the first fixed site without app strings', (t) => {
+  // On a busy computer the capture's own deadline would be the first site named.
+  // The late capture below sets its own clock to reach it.
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const overlay = setup({}, 'RCTView');
   // The overlay walk follows the root fiber's siblings; the digest walks only its children.
   link(composite('Shell'), [

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { GitHub } from '../src/github.ts';
+import { Polling } from '../src/requests.ts';
 import { head, Mac } from './harness.ts';
 
 test('a labelled pull request gets one report from the planned command, and loses the label', async (t) => {
@@ -87,17 +89,28 @@ test('a request that arrives while another job runs waits for it and then runs',
 
 // A label must be noticed within 30 seconds, however long GitHub takes to answer.
 test('a slow answer from GitHub does not delay the next look', async (t) => {
-  const mac = new Mac(t, { pollSeconds: 1 });
-  mac.change((world) => (world.lookMs = 800));
-  mac.start();
-  const looks = new Set<string>();
-  await mac.until('five looks', () => {
-    const at = mac.state()?.lastPollAt;
-    return looks.add(at ?? '').size > 5;
-  });
-  const times = [...looks].filter(Boolean).map((at) => Date.parse(at));
-  const apart = (times.at(-1)! - times[0]!) / (times.length - 1);
-  assert.ok(apart < 1500, `${apart} ms apart`);
+  // Only the test moves this clock: a real one also counts the time a busy computer takes.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const looks: number[] = [];
+  class SlowGitHub extends GitHub {
+    override async labelled() {
+      looks.push(Date.now());
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      return [];
+    }
+  }
+  const stop = new AbortController();
+  const watching = new Polling(new SlowGitHub('owner/app', async () => ({})), 1).watch(
+    { requests() {}, failed: assert.ifError },
+    stop.signal,
+  );
+  while (Date.now() < 4900) {
+    t.mock.timers.tick(100);
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(looks, [0, 1000, 2000, 3000, 4000]);
+  stop.abort();
+  await watching;
 });
 
 test('a state file that cannot be written for a while loses no request', async (t) => {
@@ -469,7 +482,17 @@ test('tools started by the station see none of its other environment', async (t)
   await mac.untilStage(12, 'done');
   const [line] = mac.events('environment ');
   assert.match(line!, /QAREN_HOME/);
+  assert.doesNotMatch(line!, /QAREN_MACHINE_NAME/);
   assert.doesNotMatch(line!, /UNRELATED_TOKEN/);
+});
+
+// Intent: the report says which of the owner's machines ran the check, by the name the station was given.
+test('a run is told the machine name of the station', async (t) => {
+  const mac = new Mac(t, { machine: 'mac-1' });
+  mac.label(12, head('a'));
+  mac.start();
+  await mac.untilStage(12, 'done');
+  assert.deepEqual(mac.events('machine '), ['machine mac-1']);
 });
 
 // Intent: only people who may push to the repository can have code run on the station's Mac, and a

@@ -244,6 +244,20 @@ fn a_mocked_check_the_app_could_not_honor_asks_for_no_device() {
             );
         }
     });
+    // A plan that restarts the app would leave the one process that holds the scenario.
+    let step = "Fill \"note\" with input NOTE\n2. Tap \"Restart\"\n3. Wait for the app to restart";
+    let restarts = [
+        (&ANDROID[..], "run the plan without --mock-scenario"),
+        (&[][..], "run the plan on Android"),
+    ];
+    common::each(&restarts, |(args, next)| {
+        let receipt = ended(&app(step, "", ""), args, "PLAN_UNPARSEABLE", step);
+        let advice = receipt["failure"]["next_action"].as_str().unwrap();
+        assert!(
+            advice.contains("at line 8") && advice.contains(next),
+            "{advice}"
+        );
+    });
     // A check that cannot even find its own folders still says it was mocked.
     let args = [&CHECK[..], &MOCKED].concat();
     let (exit, stdout, stderr) = qaren(&app(LITERAL, "", ""), Path::new("relative"), &args);

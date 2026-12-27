@@ -628,7 +628,7 @@ mod tests {
             "selector":{"id":"save"},"kept":{"typed":2,"observed":[1]},"caseNormalized":{"chars":1},
             "entryMismatch":{"len":1,"exp":2,"prefix":1,"suffix":0,"caseEq":false},
             "dialog":{"label":"OK","rect":RECT},"method":"keyboard","keyboardCleared":"js",
-            "retryCause":"DEV_REDBOX","devError":{"variant":"redbox","dismissal":1},
+            "firstTouchTaken":true,"retryCause":"DEV_REDBOX","devError":{"variant":"redbox","dismissal":1},
             "scrollDetail":{"status":"no_visible_change","attempts":2},"scrollBand":{"status":"clear"},
             "groundProof":{"status":"no-witness"},"implicitWaitMs":9,
             "interruption":{"considered":true,"outcome":"vetoed"},"overlayChecks":[],
@@ -639,7 +639,7 @@ mod tests {
             .replace("RECT", rect);
         let row: serde_json::Value = serde_json::from_str(&row).unwrap();
         // Every key of the core's ledger row but `requestFault`, which no mocked row may carry.
-        assert_eq!(row.as_object().unwrap().len(), 43);
+        assert_eq!(row.as_object().unwrap().len(), 44);
         let core = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../qaren-core/dist/qa/walker.js"

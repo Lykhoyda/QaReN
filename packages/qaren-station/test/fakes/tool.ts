@@ -386,6 +386,7 @@ async function qaren(): Promise<number> {
     }
     case 'pr':
       note(root, `environment ${Object.keys(process.env).sort().join(',')}`);
+      note(root, `machine ${process.env.QAREN_MACHINE_NAME}`);
       note(root, `locale ${process.env.LC_ALL ?? process.env.LANG}`);
       note(root, `qaren ${args.join(' ')}`);
       return pr();

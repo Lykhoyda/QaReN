@@ -295,6 +295,24 @@ fn e4_run_start_helper_stop_records_typed_outcome_without_private_facts() {
     );
 }
 
+// Intent: a refused machine name ends the run before anything on the computer is changed, and an orphaned
+// helper of an earlier run is only named.
+#[test]
+fn a_refused_machine_name_leaves_an_orphaned_helper_running() {
+    let (mut mock, req, _repo) = refusing();
+    mock.processes = Some(helpers());
+    mock.inner
+        .environment
+        .insert("QAREN_MACHINE_NAME".into(), "team/mac".into());
+    let receipt = run(&mut mock, &req);
+    assert_eq!(
+        receipt.failure.as_ref().unwrap().code,
+        FailureCode::MachineNameInvalid
+    );
+    assert_eq!(receipt.device_helpers[0].pid, 4242);
+    assert!(mock.calls.iter().all(|c| c.label != "device-helper-signal"));
+}
+
 #[test]
 fn e4_a_clean_or_unreadable_process_list_adds_no_note() {
     for processes in [Some(String::new()), None] {

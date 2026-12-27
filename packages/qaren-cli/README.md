@@ -1042,6 +1042,14 @@ alerts are open as before, or after which more than one closed, fails with
 subreason `app-alert-not-closed` and is never sent again. A Tap on a button of
 an alert with two or more buttons keeps the `UNVERIFIED_PRESS` rule.
 
+Once the runner has found the front one of identical stacked alerts, it allows
+one second to find the button there again. If it cannot, it sends no tap, and its
+reply refuses `LIVE_HIT_UNPROVEN` with the reason, such as `deadline` when the time
+ran out, or `unavailable` for a Tap on an alert's only button. Outside
+[navigation-only mode](#navigation-only-mode), `qaren check` does not show that
+reason: the Tap fails with `ACTION_OUTCOME_UNCERTAIN` and says `The original action
+was never sent.`
+
 `Dismiss the alert` and `Accept the alert` answer an app alert only when it
 has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
 `Done` or `Continue`. They press it once under the same rules as the Tap, and
@@ -1392,6 +1400,74 @@ evidence without repeating Hide. Older receipts can still say
 them. A cancelled run still ends as `RUN_CANCELLED`. A saved block stores the line with
 the comment `# qaren: keyboard-hide` and replays it only on Android. A
 [login block](#saved-blocks) never holds it.
+
+### Restart the app on Android
+
+An Android check fails when the app crashes or restarts partway (see the
+[process check](#android-process-check)). When the plan restarts the app on
+purpose, for example with a button that applies a new language, put the exact line
+`Wait for the app to restart` directly after the step that does it:
+
+```markdown
+1. Tap "Restart now"
+2. Wait for the app to restart
+3. Wait for "Home"
+```
+
+The line works on Android only, with and without `--installed-app`. It takes no time
+limit and no other wording. It may follow a Tap, `Accept the dialog`, `Dismiss the
+dialog`, a Wait (a [person step](#ask-a-person-to-act) included) or a `✓` check, in the
+same block or as the first line of the next one. Any other wording or place, and an iOS
+plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work. So does a
+check that [continues on the kept app](#continue-a-check-on-the-kept-app), also with
+`--relaunch-if-unproven`, because it must stay on one app process: run such a plan as a
+check of its own. A check [in a named mock scenario](#launch-in-a-named-mock-scenario)
+refuses the line the same way, because the scenario lives only in the app process that
+confirmed it: run such a plan without `--mock-scenario`.
+
+**What it proves.** The old process ended, exactly one new process runs the app, and the
+app shows a screen of its own again. On a development build React must also be connected to
+this run's Metro. The new process must appear within 30 seconds; its screen may take as
+long as the app may take to attach, 120 seconds by default.
+
+**What it does not do.** QaReN never opens the app at this line; it only reads the screen
+until the app is back. It cannot tell a crash at that moment from a restart that was meant.
+The video of such a check is never published, and the report says that the plan restarted
+the app. A Tap or dialog step directly before the line passes once it was sent, and its
+row is marked as not verified, because only the restart line judges it. A block that holds
+the line, or whose last step is such a Tap or dialog step, is not saved. If the app
+restarts during a Wait or check that stands before the line, that step fails: move the line
+directly after the step that restarts the app.
+
+| The line ends because | Result |
+|---|---|
+| the old process is still there after 30 seconds, as after a reload of the JavaScript alone | the check fails: the process did not change; such a reload needs no restart line |
+| the old process ended, and no single new one was proven in 30 seconds | the check fails and says so |
+| the processes could not be read, now or when the walk was admitted | the check fails: the restart is not proven |
+| the new process ended before its screen showed | the check fails with `APP_PROCESS_CHANGED` |
+| no text or control of the app showed in time | the check fails: the app restarted but showed no content |
+| the Expo dev launcher is in front at the limit | the check fails and names the launcher |
+| the app shows, but React is not connected to this run's Metro | refuses `REACT_COVERAGE_LOST` with the Metro address the app must load from |
+
+**Where the app comes back.** That is up to the app and its build:
+
+| Build | After the app's own restart | The line |
+|---|---|---|
+| installed release build (`--installed-app`) | Android starts the app again | passes |
+| development build, Expo SDK 51 to 55, or 57 and later | the dev launcher reopens the last address, which is this run's Metro | passes |
+| development build, Expo SDK 56, no default address | the dev launcher stays in front | fails and names the launcher |
+| development build, Expo SDK 56, default address equal to this run's Metro | the dev launcher loads that address | passes |
+| development build with the default address of another Metro (on SDK 56; later SDKs use it only when the last address does not answer) | the dev launcher, or the app from the other Metro | fails and names the launcher, or refuses `REACT_COVERAGE_LOST` |
+| development build with `launchMode: "launcher"`, or with the launcher's own switch for reopening the last app turned off | the dev launcher stays in front | fails and names the launcher |
+
+On Expo SDK 56 the Android dev launcher does not reopen the last app after a restart. Expo
+repaired this for SDK 57. On SDK 56, in this order:
+
+1. Run the plan on an installed release build with `--installed-app`.
+2. Use Expo SDK 57 or later.
+3. Set `defaultLaunchURL` in the `expo-dev-client` plugin to
+   `http://127.0.0.1:<metroPort>` and build again. QaReN's default `metroPort` is 8791, not
+   Expo's 8081. The address then also applies when the app is started outside QaReN.
 
 ### Draw and sign
 
@@ -2084,9 +2160,9 @@ QaReN waits for it to be ready or at the first screen, refuses with
 `CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running` when nothing
 runs the app any more) and records the continuation as lost. A process
 change later in the walk ends the continuation as lost at the first line where
-the app left the kept process, whatever the verdict. The walk refuses with
-`APP_PROCESS_CHANGED`, a field or press step reports the change as an ordinary
-failure, or another refusal ends the walk first.
+the app left the kept process, whatever the verdict. The step at that line, a
+Wait or a check included, fails with exit 1 and names `APP_PROCESS_CHANGED`,
+unless another refusal ends the walk first.
 
 On Android, QaReN brings the kept app to the front with the launcher intent,
 never the development client's link, and gives the walk no launch URL, since
@@ -2284,6 +2360,7 @@ one, at most twice in a run and only to the same process and JavaScript.
 | --- | --- | --- |
 | `MOCK_SCENARIO_UNSUPPORTED` | A physical device, `--installed-app`, `--continue-from`, or an Android run with no booted emulator to borrow | Use a development build on an iOS simulator or a booted Android emulator |
 | `MOCK_REQUEST_FAULT_CONFLICT` | The plan has a `Fail`, `Delay` or `Answer` [request line](#fail-or-delay-an-app-request); refused before a device is chosen | Remove those lines, or run the plan without a scenario |
+| `PLAN_UNPARSEABLE` | The plan has a [restart line](#restart-the-app-on-android); refused before a device is chosen | Run the plan without a scenario, or remove the line and the step that restarts the app |
 | `MOCK_PROTOCOL_UNAVAILABLE` | The CLI and its screen runtime do not match, or the system gave no random value | Follow `next_action`: reinstall QaReN, or restore the random source |
 | `MOCK_SCENARIO_PROCESS_UNPROVEN` | The app process could not be proven before the walk | Find out why the app exited or restarted while starting |
 | `MOCK_SCENARIO_UNCONFIRMED` | The marker was absent, wrong or unreadable | Check that the app has the scenario and publishes the marker on every JavaScript start |
@@ -3026,15 +3103,23 @@ post-action settle budget) and within the remaining run budget. Unlike a capture
 inside the window, it never passes the Tap on an unplanned system dialog: that
 ends the Tap as described below. The marker can be a newly visible literal Check or
 quoted Wait, an eligible exact native testID for a quoted Tap or Fill, or a
-stable planned system dialog with positive app-process continuity. The next
-item takes its own observation and runs independently. A proven Tap, or a Tap
-that could have taken effect and whose first readback already shows a new
-system dialog, does not enter this window; that dialog reaches the next item's
-interruption handling. A Tap on a button of an iOS system prompt never enters this
+stable planned system dialog. On iOS the dialog also needs positive app-process
+continuity. On Android 10 and later the window in front must belong to Android's
+own permission controller, which shows the permission prompts. Its other windows
+count too, such as the Permission manager page and the default-app request. When
+one of them opens this late, a Tap without effect can pass. A next step that
+cannot answer that window fails on its own line. One that can, such as a dismiss
+step on the default-app request, passes. Any other planned Android dialog that
+appears this late, and any on Android 9 or older, leaves the Tap uncertain.
+The next item takes its own observation and runs independently.
+A proven Tap, or a Tap that could have taken
+effect and whose first readback already shows a new system dialog, does not
+enter this window; that dialog reaches the next item's interruption handling.
+A Tap on a button of an iOS system prompt never enters this
 window either: it passes only on [the runner's proof](#ios-prompt-tap).
-When the Tap could have taken effect, an unplanned
-system dialog that first appears during the window ends it the same way: the
-Tap passes without another send. In a saved login block replayed by
+When the Tap could have taken effect, an unplanned system dialog that first
+appears during the window ends it the same way: the Tap passes without another
+send. In a saved login block replayed by
 [recovery](#step-recovery), the step that recovery retries is the next item for
 the block's last Tap.
 
@@ -3237,9 +3322,11 @@ only match), `covered`, `front blocked` (another window was in front or over the
 touched area),
 `not hittable`, or `unproven` when the check itself could not be completed.
 Resolution, frame comparison and hit testing share one 300 ms deadline, or one
-second for a strict Tap, which is refused when its check gives no answer.
+second for a strict Tap, which is refused when its check gives no answer, and for
+a target in the front one of [identical stacked alerts](#app-owned-native-alerts-on-ios),
+where a Tap whose button is not found again is refused too.
 Missing retained identity, a generation mismatch, zero or ambiguous live
-matches, and failed or over-budget checks leave the check unavailable and
+matches, and failed or over-budget checks otherwise leave the check unavailable and
 permit ordinary dispatch as before; the [strict overlay path](#covered-target-recovery)
 instead requires a proven live hit. Such an ordinary tap's reply names why the
 check was unavailable (`expired`, `no-identity`, `absent`, `ambiguous`,
@@ -3351,10 +3438,14 @@ refuses before dispatch with `SCROLL_CONTAINER_UNREACHABLE`, cause
 suggesting a scroll-until target or removing the step. A cover that stays
 unproven, including when that capture is incomplete, never refuses on that
 cover's account: the drag uses the container's clip with proven touch-taking
-covers excluded, and the result decides the step. A complete presence capture
+covers excluded, and the result decides the step. Without a complete presence
+capture QaReN reads the screen once more and scrolls on that read, with no
+further presence capture for that attempt. A capture refused as
+`NATIVE_SNAPSHOT_INCOMPLETE` leaves the later screenshots and the video
+[withheld](#why-were-my-screenshots-withheld). A complete presence capture
 replaces the pre-scroll observation and recalculates the band, even if a cover
-stays unproven; a system dialog in that capture blocks dispatch. A side rail that
-leaves the centre clear still permits a drag.
+stays unproven. A system dialog in the read the drag would use blocks dispatch.
+A side rail that leaves the centre clear still permits a drag.
 Incomplete native captures, a missing application/window frame, no captured
 container, or an empty container frame keep the viewport gesture with
 `scrollBand.status: "no-geometry"`; a band too small for the handler's actual
@@ -3550,6 +3641,8 @@ app's process running, the outcome is known: the step is a plain
 launcher (<home package>)" (the receipt detail is `line <n>: ` followed by it),
 and its next action is "Back on this screen closes the app. Close it with its
 own control in the plan, or fix the app's Back handling."
+When the app's process is gone, the walk fails `APP_PROCESS_CHANGED` instead (see
+[process check](#android-process-check)).
 This is the app's Back handling, for example a main activity that moves its
 task to the background on Back; a plan step after it cannot run. Such a failure
 is matched as a repeat like other step failures. Any other window in front
@@ -5431,7 +5524,8 @@ starting line. `videoPublication` retains the strict verdict;
 `nonStrictPublication` supplies the separate non-strict verdict. A walk refused
 after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
-If a Wait or a [drawn-text confirming read](#drawn-text-on-ios) absorbs an incomplete
+If a Wait, a [drawn-text confirming read](#drawn-text-on-ios) or the one presence
+capture that decides whether to scroll absorbs an incomplete
 native read, or a confirming read cannot tell whether a private input is on screen,
 or the reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence)
 fails for any reason, subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
@@ -5517,7 +5611,13 @@ control and input roles contribute interactive-role evidence; heading, image,
 press handler still establishes press capability regardless of role. A React role alone
 does not grant press capability; a proven host press handler or native button,
 switch or link does. Unknown capability or missing positive platform presence
-refuses with `SCREEN_EVIDENCE_INCOMPLETE` rather than guessing a target.
+refuses with `SCREEN_EVIDENCE_INCOMPLETE` rather than guessing a target. Examples are a
+button or text field without a testID, a text field with a testID but no `onChangeText`,
+and a modal over a screen whose buttons stay mounted. A Tap refused this way ends the
+run as `CORE_REFUSED` with exit code 4, and its message says to put the control's label
+or testID in quotes. When a
+[secure field holds a value the run did not type](#secure-values-the-run-did-not-type),
+the refusal names `JEV_WITHHELD` instead, because no judgment could follow.
 The [screen projection](../qaren-core/src/qa/screen.ts) owns this policy.
 
 The native snapshot is the privacy boundary before walking a screen. Capture
@@ -5533,8 +5633,10 @@ The privacy boundary is unchanged: an incomplete native snapshot is never walked
 or masked. A Wait re-reads on its normal poll cadence within its existing deadline;
 if a complete read recovers but the quoted target stays absent, the Wait retains
 `TARGET_NOT_FOUND` with the observed screen, even if a later recovery capture is
-incomplete. Other steps refuse incomplete native evidence after any eligible capture
-retries described below. React-side incomplete capture
+incomplete. The one presence capture before a scroll is optional: when it is
+incomplete, the step decides on a complete ordinary read. Other steps refuse
+incomplete native evidence after any eligible capture retries described below.
+React-side incomplete capture
 and generic private-capture failures retain `PRIVATE_INPUT_CAPTURE_UNKNOWN`.
 
 A required private capture re-reads a canonical empty snapshot (`nodes=[]`,
@@ -5639,8 +5741,10 @@ same app process on both sides of a restart is recorded as an uncounted
 `runner-recovery` continuity event; a different or missing app process, read
 after a restart or after a failed start, or on iOS read before a restart and
 differing from the last capture, is `APP_PROCESS_CHANGED` rather than
-runner-down, and a failed start records no `runner-recovery` event; on Android,
-a restart whose app process could not be read is counted as an interruption. A
+runner-down, and a failed start records no `runner-recovery` event. On Android
+the walk's next [process reading](#android-process-check) settles a restart whose
+app process could not be read; with `--continue-from` it is counted as an
+interruption. A
 step that has sent anything is never sent again. If the screen read after a
 send fails, the walker does not request another runner restart. Ordinary read
 retries and native timeout handling still apply, including iOS relaunch during
@@ -7795,6 +7899,43 @@ captures (a crash or restart), or a snapshot or platform-presence capture report
 refuses `APP_PROCESS_UNKNOWN`; a runner built from an older checkout needs a rebuild
 (`RN_RUNNER_BUILD=local`).
 
+<a id="android-process-check"></a>
+On Android a capture names no process, so QaReN asks for it beside each capture
+with `adb shell pidof <app id>` on the run's device. A call may take one second at
+most and never longer than the step has left. Its time does not make the captured
+screen older, but it is part of the step's time: slow calls can leave a Wait fewer
+looks at the screen. When the walk is admitted, QaReN notes the process or processes
+that run the app; a short-lived child process that carries the app's name is left
+out, and an app open in two profiles keeps both. From then on:
+
+- While every noted process is still there, nothing happens.
+- When none is there any more, or two readings one second apart find nothing, the
+  app crashed or restarted. The walk fails with exit 1 and `APP_PROCESS_CHANGED`,
+  and the video is not published. The failure stands on the first line the app was
+  not proven to be the same at. If later lines ran before QaReN could tell, it
+  names the range, such as `between line 6 and line 9`.
+- When a reading fails, or only one of two profiles is left, the next reading
+  decides. If the walk ends without one, QaReN reads again for up to about 6
+  seconds. If that settles nothing either, the verdict stands, an
+  `app-process-unproven` event names the first unproven line, and the video is not
+  published.
+
+A plan that restarts the app on purpose says so with
+[`Wait for the app to restart`](#restart-the-app-on-android); from that line on the new
+process is the one noted.
+
+When the process changed or stays unproven, no block that reaches that line or a later one is saved.
+Android can also end an app itself, for example after a permission is revoked or
+while another app is in front; the check fails then too. If the processes cannot be
+read when the walk is admitted, the whole walk stays unproven in the same way. A
+[`--continue-from`](#continue-a-check-on-the-kept-app) walk keeps its own, stricter process check.
+In a [named mock scenario](#launch-in-a-named-mock-scenario) such a change refuses `MOCK_SCENARIO_LOST` instead, at the
+step that met it, and the video is withheld.
+
+If nothing runs under the app's package name because the app sets
+`android:process`, the video is never published. If only a service runs under that
+name, the service's normal end reads as a crash.
+
 ### iOS runner
 
 The simulator shows `QaReN` (host) and `QaReN-Runner` (test runner); both remain
@@ -9650,7 +9791,7 @@ and recorder retirement. Cleanup recovers the raw media; it does not encode a
 video or upgrade the original publication verdict.
 
 `qaren publish` posts one comment: the structured PASS/FAIL/REFUSED verdict and refusal code, the
-tested commit, an eligible available video, the plan's title and its walked lines
+tested commit with [what it was tested on](#name-the-machine-in-the-report), an eligible available video, the plan's title and its walked lines
 with ✓/✗, an available failing screenshot and collapsed run details. The failing-step
 detail uses a fixed summary or an omission notice. Plan lines come only
 from the walk's own rows, never from the raw plan file, so typed values stay out.
@@ -9741,6 +9882,23 @@ posting a second one. If the upload is still running after that, the retry fails
 and asks you to stop that `gh pr comment` process. Both files remain after
 release; their existence does not mean publication is active. Do not delete
 either to bypass contention.
+
+### Name the machine in the report
+
+The comment's tested line says what the run read about its device, for example
+``Tested: commit `abc1234` on iOS, iPhone 17 Pro, iOS 27.1`` or
+``Tested: commit `abc1234` on Android, API 35 emulator``. The model comes from the simulator's
+device type, not from its name. A fact the run could not read, or that does not have its usual
+form, is left out.
+
+When several machines run your checks, set `QAREN_MACHINE_NAME` to a name you choose for each,
+such as `mac-1`. The line then ends with `by mac-1`; the local report, the receipt, `run.json`
+and `pr.json` carry the name as `machine`. The name has 1 to 32 lowercase letters, digits or
+hyphens and starts with a letter or digit. `qaren check` and `qaren pr` refuse any other value,
+and this computer's own host name (with or without its domain) or user name, with
+`MACHINE_NAME_INVALID` (exit 4) before a device or GitHub is touched. Unset or empty, no machine
+is named. The name is public in the comment, so choose one that says nothing private.
+Reports of runs from an earlier version still publish, with the platform alone.
 
 ### Video publication
 
@@ -9857,7 +10015,8 @@ overlay and the retry passes. A pre-plan login does not reset these interruption
 
 [Runner recovery](#check-a-plan) or a runner leak does not alone interrupt publication when a
 snapshot proves the same app process is still in the foreground, either in that
-observation or a later one. A missing process read can likewise resolve on later
+observation or a later one. On Android the [process check](#android-process-check)
+gives that proof. A missing process read can likewise resolve on later
 same-process proof. If the walk ends without the required proof, the copy is
 withheld and the report names QaReN as the owner rather than claiming an app
 restart. Proven app-stop, process-change and launcher evidence still interrupt
@@ -9880,7 +10039,8 @@ cause when non-strict video is eligible. A kept video's report names the first
 retained runner recovery inside its publication window; the runner frames remain
 in the copy. Displayed offsets are measured after admission and mark observation
 completion, rather than the start of runner frames or a position in the trimmed
-video.
+video. Android's process events are the exception: their offset marks the first
+capture or action after which the app's process was no longer proven.
 
 For `withheld-privacy`, the pull request comment adds only the closed cause code,
 for example `(generic-value)`; it omits line numbers, qualifiers and counts.
@@ -10250,6 +10410,27 @@ dynamic or template-literal arguments, escaped literals and other unsupported
 syntax make the fingerprint **incomplete**, forbidding cached reuse (visible
 in decision evidence). Unresolvable local refs and `workspace:` dependencies
 in any of those sections also make it incomplete.
+
+**Local Expo modules (Android).** Expo links the packages in an app's `modules/`
+folder without a `package.json` entry. When the app declares `expo`, the Android
+fingerprint therefore hashes them too. It reads the folder from
+`expo.autolinking.android.nativeModulesDir` or `expo.autolinking.nativeModulesDir`
+in `package.json` when either is set and that folder exists, also when it lies
+beside the app in the same worktree. A folder there counts as a module when it holds
+`expo-module.config.json`, `unimodule.json`, `react-native.config.js`,
+`react-native.config.ts` or `android/`, so plain JavaScript feature folders change
+nothing. Every file of a module counts, except:
+
+- build outputs, dot folders, `node_modules` and `Pods`;
+- Swift, Objective-C and podspec files outside `android/`;
+- JavaScript and TypeScript outside `android/`, which Metro serves. Codegen specs
+  (`Native*`, `*NativeComponent*`) and `react-native.config.*` still count.
+
+The same rules hold behind a link, in a submodule or nested repository and in a
+modules folder that Git ignores; there, files that Git ignores count too. A module
+or modules folder outside the worktree makes the fingerprint incomplete. Modules
+that Expo finds only through `expo.autolinking.searchPaths` are not hashed. On iOS,
+QaReN relies on Expo's own fingerprint for local modules.
 
 The import and ambient `process` scans ignore comments, quoted-string content
 and template text when the scanner can identify them confidently; expressions

@@ -671,6 +671,29 @@ fn a_mocked_check_accepts_the_pace_its_core_confirms() {
     assert!(detail.contains("did not confirm the --pace"), "{detail}");
 }
 
+// Source: the approved Android restart guard, which names the first line the process was not proven at. A mocked
+// run instead ends at the line that met the change, as its lost scenario; its ledger keeps the guard's finding.
+#[test]
+fn an_android_restart_ends_a_mocked_run_as_its_lost_scenario() {
+    let change = json!([
+        { "at": "read", "n": 1, "to": "process unread" },
+        { "at": "read", "n": 2, "to": "restarted" },
+    ]);
+    let plan = "✓ \"Home\"\n1. Tap \"Home\"";
+    let seen = mocked(Platform::Android, plan, &Walk::Played(app(change)));
+    let ended = "refused, MOCK_SCENARIO_LOST, lost, line 2, plan 1 pass, plan 2 fail";
+    assert_eq!(seen.ended(), ended, "{}", seen.receipt["failure"]);
+    assert!(seen.advice().contains(WORLD_CHANGED), "{}", seen.advice());
+    let changed = &seen.ledger["continuityEvents"][0];
+    assert_eq!(changed["signal"], "app-process-changed");
+    assert_eq!(
+        (&changed["line"], &changed["counted"]),
+        (&json!(1), &json!(true))
+    );
+    // Without an admission time no part of the recording can be published.
+    assert_eq!(seen.ledger["admittedAtMs"], Value::Null);
+}
+
 #[test]
 fn a_step_ends_the_run_by_what_it_really_did() {
     use Platform::{Android, Ios};
@@ -823,7 +846,16 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         "1. Double tap \"OK\"",
         shows(json!([alert])),
         "refused, CORE_REFUSED, DOUBLE_TAP_UNSUPPORTED, confirmed, line 1, plan 1 fail",
-        "Write Tap with the button's label instead",
+        "An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead",
+    );
+    let prompt = "“rn-dev-agent-test” Would Like to Send You Notifications";
+    let buttons = json!([{ "deny": "Don’t Allow", "allow": "Allow" }]);
+    ends(
+        Ios,
+        "1. Double tap \"Allow\"",
+        with(shows(buttons), "prompt", prompt.into()),
+        "refused, CORE_REFUSED, DOUBLE_TAP_UNSUPPORTED, confirmed, line 1, plan 1 fail",
+        "A system prompt closes on the first tap, so a second tap would land on the app beneath it. Write Tap with the button's label instead",
     );
     ends(
         Ios,
@@ -840,15 +872,17 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         "# 1. Double tap \"Log in\"\n- doubleTapOn: { text: \"Log in\" }\n",
         json!([{ "login-screen": "Log in" }]),
     );
-    // Only iOS tells an alert from another control.
-    let alerted = json!({ "type": "result", "set": { "remedy": "double-alert" } });
-    ends(
-        Android,
-        HOME,
-        forged(doubled.clone(), alerted),
-        "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 fail, plan 1 fail",
-        MATCH_CORE,
-    );
+    // Only iOS tells an alert or a system prompt from another control.
+    for remedy in ["double-alert", "double-prompt"] {
+        let advised = json!({ "type": "result", "set": { "remedy": remedy } });
+        ends(
+            Android,
+            HOME,
+            forged(doubled.clone(), advised),
+            "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, support 1 fail, plan 1 fail",
+            MATCH_CORE,
+        );
+    }
     ends(
         Android,
         HOME,
@@ -915,6 +949,24 @@ fn a_step_ends_the_run_by_what_it_really_did() {
 
     // The model is asked nothing more once the app shows a password this run did not type.
     let filled = json!({ "type": "SecureTextField", "label": "Password", "value": "••••" });
+    // Source: a Tap in words ends refused, as the README says, when a field's press capability is unknown, and a
+    // password this run did not type is the reason named first.
+    for platform in [Ios, Android] {
+        ends(
+            platform,
+            "1. Tap the save button",
+            shows(json!([{ "email": email, "save": "Save" }])),
+            "refused, CORE_REFUSED, SCREEN_EVIDENCE_INCOMPLETE, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
+            "resolve the refusal, then re-run",
+        );
+        ends(
+            platform,
+            "1. Tap the save button",
+            shows(json!([{ "password": filled, "save": "Save" }])),
+            "refused, CORE_REFUSED, JEV_WITHHELD, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
+            "resolve the refusal, then re-run",
+        );
+    }
     ends(
         Ios,
         "✓ the saved item is shown",
@@ -1504,6 +1556,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
     let remedies = [
         "login-draw",
         "double-alert",
+        "double-prompt",
         "stale-front",
         "walk-runner-down",
     ];

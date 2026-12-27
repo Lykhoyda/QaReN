@@ -20,7 +20,7 @@ import {
   type WalkerDeps,
 } from '../../../dist/qa/walker.js';
 import type { Ledger } from '../../../dist/qa/ledger.js';
-import { element, screen, scriptedJudge } from './judgment-fixtures.ts';
+import { element, inMock, screen, scriptedJudge } from './judgment-fixtures.ts';
 
 const DENY = 'Don’t Allow';
 const NOTIFICATIONS = '“rn-dev-agent-test” Would Like to Send You Notifications';
@@ -330,15 +330,20 @@ for (const code of ['RN_FAST_RUNNER_STALE', 'SYSTEM_ALERT_BUTTON_AMBIGUOUS']) {
 }
 
 test('a Double tap on a prompt button is refused before anything is sent', async () => {
-  const f = device(until(denied()));
-  const outcome = await walk(f, '1. Double tap "Allow"\n');
-  assert.deepEqual(outcome.failure?.step, 1);
-  assert.equal(outcome.refusal?.code, 'DOUBLE_TAP_UNSUPPORTED');
-  assert.equal(
-    outcome.refusal?.message,
-    "a system prompt's buttons take a single press; nothing was sent.",
-  );
-  assert.deepEqual(f.state.sent, []);
+  const doubled = async () => {
+    const f = device(until(denied()));
+    const outcome = await walk(f, '1. Double tap "Allow"\n');
+    assert.equal(outcome.failure?.step, 1);
+    assert.deepEqual(f.state.sent, []);
+    return outcome.refusal;
+  };
+  const refusal = {
+    code: 'DOUBLE_TAP_UNSUPPORTED',
+    message: "a system prompt's buttons take a single press; nothing was sent.",
+  };
+  assert.deepEqual(await doubled(), refusal);
+  // A mocked run's advice is picked from this word, never from the message.
+  assert.deepEqual(await inMock(doubled), { ...refusal, remedy: 'double-prompt' });
 });
 
 test("the prompt's title is not a button: the step fails and nothing answers the prompt", async () => {

@@ -139,8 +139,11 @@ export const unavailableJudge: Judge = {
   },
 };
 
-const UNREAD_SECURE_WITHHELD =
-  'a secure field held a value this run did not type, so no screen is sent to the judgment service; use literal steps';
+export const unreadSecureWithheld = (): JevError =>
+  new JevError(
+    'JEV_WITHHELD',
+    'a secure field held a value this run did not type, so no screen is sent to the judgment service; use literal steps',
+  );
 
 // `withheld` is read at each question, since any observation of the walk can show the field.
 export function guardedJudge(judge: Judge, withheld: () => boolean): Judge {
@@ -152,7 +155,7 @@ export function guardedJudge(judge: Judge, withheld: () => boolean): Judge {
       return judge.elapsedMs;
     },
     async ask(...question) {
-      if (withheld()) throw new JevError('JEV_WITHHELD', UNREAD_SECURE_WITHHELD);
+      if (withheld()) throw unreadSecureWithheld();
       return judge.ask(...question);
     },
   };

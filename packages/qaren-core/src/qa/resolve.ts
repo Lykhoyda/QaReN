@@ -506,6 +506,7 @@ export function stepTarget(step: Step): Target | undefined {
     step.kind === 'echo' ||
     step.kind === 'keyboard-enter' ||
     step.kind === 'keyboard-hide' ||
+    step.kind === 'app-restart' ||
     step.kind === 'request-fault'
     ? undefined
     : step.kind === 'scroll'
