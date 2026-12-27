@@ -3621,7 +3621,7 @@ async function walkBlockScoped(
       proven = await captureOnce(item, false, false, 'provenance', until);
     } catch (error) {
       if (isAbort(error)) throw error;
-      // The refusal stands, but nothing proves a private input was not on screen.
+      // The step goes on without the proof, but nothing shows that no private input was on screen.
       if (error instanceof NativeSnapshotIncomplete || error instanceof PrivateInputCaptureError)
         sequence.captureUnknown = true;
     }
