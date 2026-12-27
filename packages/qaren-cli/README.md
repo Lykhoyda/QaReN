@@ -1310,9 +1310,16 @@ cannot stand directly after a link line, because the link must open in the same 
 QaReN sends the link once and never again. On iOS it answers the system's `Open in "App"?`
 question with Open. It knows that question only in English: on a simulator in another
 language the line can pass while the question is still open, and the next line then meets it.
-The line passes when the app is then in front in the same process. The
-system does not report whether the app used the link, so check the screen it opens on the next
-line; when that line fails, `next_action` names the link line as a possible cause.
+The line passes once QaReN then sees the app in front in the same process; an app that leaves
+a moment later is met by the next line. The system does not report whether the app used the
+link, so check the screen it opens on the next line.
+
+When that next line fails (exit 1), `next_action` names the link line as a possible cause, unless
+it already names another one, such as an app alert in front, a control behind the keyboard or
+a duplicate testID. When the run refuses there instead (exit 4), for example because the home
+screen or another app came in front on Android, `next_action` gives the advice for that refusal
+and does not name the link; only `BLOCK_START_MISSING` also names it. The link can still be the
+cause, so check what the app does with it.
 
 These lines refuse with `PLAN_UNPARSEABLE` before a device is leased: an `http` or `https`
 link, a link outside quotes, a link that controls the Expo development build, more than 2,048
