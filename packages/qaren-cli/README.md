@@ -4747,23 +4747,30 @@ the screen shows:
   sheet of `react-native-screens`, while an element or a view QaReN cannot read, such as a
   text or a native header, is shown outside it. When the whole screen behind it is hidden
   from accessibility, the check can pass;
+- a text on a control, such as a `TouchableOpacity`, that QaReN cannot read as plain, when the text
+  of that control holds the words in other letter case, accents or spaces, such as `Saved` in
+  "Unsaved changes", or is more than QaReN reads, such as a whole page in one control;
 - an alert or action sheet of the app, whatever stands behind it.
+
+It also stays unsure while the phone lists no view of the page, neither by its testID nor by its
+whole text, at the size React gives. That is so while a share sheet or another screen that native
+code opened is in front, and on a page without a testID or plain text that the phone lists.
 
 The check also stays unsure when the phone lists a view whose spoken value holds the words, such
 as a progress bar or a switch that the app draws itself. The phone lists a native switch with the
 value `1` or `0`, so a check that `1` or `0` is not on screen stays unsure beside it.
 
 The phone lists an open `Modal` on its own, so for what it holds, the views around it do not
-count. QaReN cannot tell when native code of the app has opened a screen of its own, such as a
-share sheet. The phone then lists only that screen. So the check can still pass for words of the
-page behind it, also for words that a person can still see above an open share sheet: animated
-text and the label of an icon. The same happens on a page where every view has a size.
+count.
 
-Beside a view without a size, the check can still pass for words that are there in three more
-cases:
+On a page where every view with a testID has a size, the check can still pass while a share sheet
+is open, also for words that a person can still see above it: animated text and the label of an
+icon.
 
-- words behind a text that is itself marked as modal, or beside it on the same control, such as
-  the label of an icon, when that text is on a control and has a style QaReN cannot read;
+Beside a view without a size, the check can still pass for words split over two texts side by
+side, as on other pages, and in three more cases for words that are there:
+
+- words behind a screen that native code opened, when the phone still lists a view of the page;
 - words that a plain view holds only as its spoken value and does not draw, when that view is
   not marked accessible, nothing else is shown outside an open sheet and the page behind the
   sheet is hidden from accessibility;
@@ -4773,7 +4780,8 @@ cases:
 On Android a view with a testID and no size leaves React's text not read
 completely.
 The comparison sends no words of a view, and the message gives only how many views
-could not be read and their native types. The answer for a text field can tell QaReN that
+could not be read and their native types, with `alert` for an open alert and `page` for a page
+of which the phone lists no view. The answer for a text field can tell QaReN that
 the field is not empty. For a field in plain sight the app gives one only on iOS and only
 beside a view with a testID and no size. One rule holds for every such view,
 whatever else is on the screen. The check stays

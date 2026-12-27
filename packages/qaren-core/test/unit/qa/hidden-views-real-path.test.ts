@@ -1041,7 +1041,9 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
 
 // Intent: beside a pull-to-refresh control with a testID the check passed for words that stood behind a hand-made dialog
 // or a native sheet, where iOS may leave them out of its list; before, that control kept every such check unsure. The
-// marks are the props React Native 0.85 and react-native-screens 4 hand their native views.
+// marks are the props React Native 0.85 and react-native-screens 4 hand their native views. On an iOS 26.5 simulator it
+// also passed for words in sight above an open share sheet, of whose page the phone listed nothing, and for words behind
+// a button's text that was itself marked as modal. QaReN cannot tell that mark from "Saved" in "Unsaved changes".
 test('on iOS a view that takes what stands behind it off the list keeps the check unsure beside a view with a testID and no size', () => {
   const dialog = (props: Props = { accessibilityViewIsModal: true }) =>
     host('RCTView', {}, [host('RCTView', props, [text('Small card')])]);
@@ -1057,6 +1059,24 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       ['Button', 'Keep', '', [82, 460, 238, 44]],
     ],
   };
+  const shareSheet: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'Reminders',
+    nodes: [
+      ['Cell', 'Reminders', 'shareCell', [33, 618, 70, 92]],
+      ['StaticText', 'Reminders', 'cellTitleLabel', [38, 694, 60, 15]],
+      ['Cell', 'Copy', 'actionGroupCell', [33, 742, 70, 92]],
+      ['StaticText', 'Copy', 'cellTitleLabel', [54, 818, 29, 15]],
+    ],
+  };
+  const underShareSheet = (name: string, words: string, ...more: Fiber[]): Case => [
+    name,
+    words,
+    () => [pushed(list(refreshControl()), ...more)],
+    'page',
+    'ios',
+    shareSheet,
+  ];
   const nowhere = (name: string, expected: string, ...more: Fiber[]) =>
     besideControl(name, 'Report saved', expected, ...more);
   // As React Navigation shows a filter sheet: it hides the whole screen behind the sheet from accessibility.
@@ -1113,6 +1133,29 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       'RCTText',
       animated(text('Wait', { accessibilityViewIsModal: true })),
     ),
+    besideControl(
+      'an icon beside a text marked as modal on the same control',
+      'Card declined',
+      'RCTText',
+      touchableOpacity(
+        { accessible: false },
+        text('Please wait', { accessibilityViewIsModal: true }),
+        icon(),
+      ),
+    ),
+    besideControl(
+      'a longer word on a control',
+      'Saved',
+      'RCTText',
+      touchableOpacity({}, text('Unsaved changes')),
+    ),
+    underShareSheet('an icon above a share sheet', 'Card declined', icon()),
+    underShareSheet(
+      'an animated text above a share sheet',
+      'Copper total',
+      animated(text('Copper total')),
+    ),
+    underShareSheet('words that are nowhere while a share sheet is open', 'Report saved'),
     nowhere('a native sheet', 'RNSModalScreen', sheet('RNSModalScreen', 'formSheet')),
     nowhere('a contained native modal', 'RNSScreen', sheet('RNSScreen', 'containedModal')),
     nowhere('a pushed native screen', 'PASS', sheet('RNSScreen', 'push')),
@@ -1150,6 +1193,14 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       'PASS',
       'ios',
       iosAlert,
+    ],
+    [
+      'a share sheet while every view with a testID has a size',
+      'Report saved',
+      () => [iosHome(), pushed()],
+      'PASS',
+      'ios',
+      shareSheet,
     ],
   ]);
 });
@@ -1205,8 +1256,8 @@ test('on iOS words that are nowhere still pass beside what the phone lists or do
     ),
     besideControl('an icon in plain sight', 'Copper total', 'PASS', icon()),
     besideControl(
-      'a longer word on a control in plain sight',
-      'Saved',
+      'other words on a control in plain sight',
+      'Card declined',
       'PASS',
       touchableOpacity({}, text('Unsaved changes')),
     ),

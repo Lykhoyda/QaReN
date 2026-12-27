@@ -250,7 +250,8 @@ export type AbsenceEvidence =
   | { verdict: 'unsure'; cause: AbsenceCause }
   // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
   // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
-  // those or in a control whose text may hold the words. The type 'alert' is an alert of the app in front of them.
+  // those or in a control whose text may hold the words. Two types name no view: 'alert' is an alert of the app in
+  // front of them, 'page' a page of which iOS lists no view.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
@@ -381,7 +382,8 @@ const ownWindows = (typography: HostTypography, index: number): number[] =>
 // Android drops a window from its list while another one in front takes every touch: an alert, a picker, a popup menu,
 // a sheet. No fact in the read names the window left, so React's own views show whether theirs is listed: one shown
 // view found there by testID or whole text, at its own size. The name alone proves nothing, since Android's alert has
-// ids such as "message". Returns, per view found, the windows it may stand in.
+// ids such as "message". Returns, per view found, the windows it may stand in. iOS lists only a share sheet, or another
+// screen that native code opened, while one is in front, so there no view found means that the page is not listed.
 function listedIn(
   screen: Screen,
   { hosts }: NonNullable<Screen['reactHostEvidence']>,
@@ -466,7 +468,8 @@ const labelledAroundControl = (
 //   is drawn, and a text the app can report settles as in a hidden view.
 // - all that stands outside a view marked as modal, or outside a native modal screen or sheet. For such a view the app
 //   answers 'unread', and one shown element or unreadable view outside it is enough: nobody works out what it covers.
-//   A view around it counts too, such as a native tab. For a text on a control 'unread' speaks of its own words.
+//   A view around it counts too, such as a native tab. A text on a control also gets 'unread' when its control holds
+//   the words in other letter case, such as "Saved" in "Unsaved changes", and nothing tells the two apart.
 // - an element inside another element, though iOS 26.5 lists a button or a labelled icon there, or behind a modal.
 // The phone lists an open modal apart, so nothing around the modal counts.
 const doubtedBesideFlat = (
@@ -486,12 +489,10 @@ const doubtedBesideFlat = (
   // React Native marks every text accessible, and an element speaks for the texts in it.
   const speaks = (at: number): boolean => (text ? isLabelled(nodes[at]) : element(at));
   const path = hostPath(typography, index) ?? [];
-  const onControl = text && path.some((at) => hosts[at].capabilities.press);
   const outside = (at: number): boolean =>
     hosts[at].hidden !== true && !hostPath(typography, at)?.includes(index);
   if (
     hosts[index].words === 'unread' &&
-    !(onControl && unreadable(node)) &&
     nodes.some((n, at) => (element(at) || unreadable(n)) && outside(at))
   )
     return true;
@@ -517,7 +518,7 @@ const tabScreens = (typography: HostTypography, host: number): number =>
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
 // On iOS the same answer settles a shown text on a control that the app cannot report as plain.
 // Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread, with 'alert'
-// for an alert of the app.
+// for an alert of the app and 'page' for a page that iOS does not list.
 function hiddenReactCarrier(
   screen: Screen,
   text: string,
@@ -599,6 +600,8 @@ function hiddenReactCarrier(
   if (!evidence.complete || !readWhole(typography)) return 'unread';
   // Behind the app's own alert too the phone may leave out more than it lists.
   if (flat && appAlertInFront(screen)) open.unshift('alert');
+  // With none of its views listed, the page may still be in sight, such as above a share sheet.
+  else if (flat && listedIn(screen, evidence, typography).length === 0) open.unshift('page');
   return answered || open.length === 0 ? open : 'unread';
 }
 
