@@ -660,6 +660,19 @@ for (const [code, message, mutation, lost] of [
   });
 }
 
+// Intent: a fill withheld for a late system prompt keeps the runner's code, so the walk can repeat it.
+for (const code of ['SYSTEM_ALERT_INTERRUPTION', 'SYSTEM_ALERT_UNREADABLE'] as const) {
+  const withheld = () => failResult(`${code}: fixed words`, code, { mutation: 'none' });
+  test(`a named fill withheld for a late prompt keeps ${code}`, async () => {
+    const { result } = await withFillSeam({ fill: withheld }, () =>
+      performExactFill({ alwaysRetype: true, ref: '@e3', text: 'value' }, null, NATIVE_ONLY),
+    );
+    const env = envelope(result as never);
+    assert.equal(env.code, code);
+    assert.equal(env.meta.mutation, 'none');
+  });
+}
+
 test('gh-581: a named input gone from the bind snapshot names the lost binding', async () => {
   const { result, calls } = await withFillSeam(
     { snapshot: () => NODES.filter((node) => node.identifier !== 'last-name') },

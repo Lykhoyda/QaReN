@@ -684,6 +684,8 @@ fn clean_for_run(value: &Value, allow_mock_phase: bool) -> Option<Value> {
                 "NO_TEXT_INPUT_TARGET",
                 "TEXT_ENTRY_UNVERIFIED",
                 "RUN_CANCELLED",
+                "SYSTEM_ALERT_INTERRUPTION",
+                "SYSTEM_ALERT_UNREADABLE",
                 "OTHER",
             ]),
             "code" => Some(CODES),
@@ -1046,6 +1048,8 @@ mod tests {
             "NO_TEXT_INPUT_TARGET",
             "TEXT_ENTRY_UNVERIFIED",
             "RUN_CANCELLED",
+            "SYSTEM_ALERT_INTERRUPTION",
+            "SYSTEM_ALERT_UNREADABLE",
             "OTHER",
         ] {
             let mut valid = event.clone();

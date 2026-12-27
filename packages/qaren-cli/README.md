@@ -1275,7 +1275,9 @@ the row then reads `2 taps sent back to back` and the ledger row carries
 `taps: 2`, and the receipt's `ledger.double_taps` lists the line. A changed
 screen never stands in for that read-back, because one tap on a guarded control
 looks the same as two. Without it the line refuses (exit 4) and is never sent
-again, so a double tap is never repeated and never becomes a single tap:
+again, so a double tap is never repeated and never becomes a single tap. The one
+exception is an iOS system prompt that opens before the first tap: neither tap was
+sent, so QaReN [declines the prompt and runs the step again](#ios-late-prompt).
 
 | Code | When | Taps sent |
 |---|---|---|
@@ -3610,6 +3612,25 @@ returns the same code. A blocked single-gesture command reports mutation `none`;
 a multi-gesture command reports mutation `possible` because earlier gestures
 may already have run. Take a fresh snapshot of the alert and explicitly tap
 the intended button.
+
+<a id="ios-late-prompt"></a>
+
+A system prompt can also open on an iOS simulator after QaReN's last read and just
+before a touch. The runner then presses none of its buttons and sends no further
+gesture of that command. It replies `SYSTEM_ALERT_INTERRUPTION`, with mutation
+`none` only when every gesture the command started was withheld. After `none`,
+[step recovery](#step-recovery) declines the prompt and the step runs again, at most
+twice in one step and only for different prompts. After `possible`, nothing is
+repeated. A prompt that shows no button QaReN can press within two seconds, such as
+one another process draws, refuses the run with `SYSTEM_ALERT_UNREADABLE`. To grant
+the permission instead, write `Allow the permission prompt` directly after the step
+that makes the app ask. When the prompt interrupts a later step, only a dialog line
+right after that step keeps the prompt open, and the interrupted step still fails;
+`Tap "Allow"` as the next line does not keep it. Recovery knows English decline
+labels only, so a prompt in another language stays unanswered and the step fails with
+`DIALOG_BUTTON_NOT_FOUND`. A `Double tap` interrupted between its taps refuses with
+`DOUBLE_TAP_UNCONFIRMED`; it, `Sign` and `Draw on` end the step without a repeat. A prompt that opens in the instant between
+XCTest's own check and the touch can still receive that touch.
 
 Any button of an app alert or action sheet closes it, so its closure alone
 never proves which button ran. An unproven press on a button inside an app

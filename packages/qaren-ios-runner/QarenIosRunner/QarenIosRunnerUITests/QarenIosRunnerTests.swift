@@ -100,6 +100,10 @@ class QarenIosRunnerTests: XCTestCase {
   var containedIssues = 0
   var gestureIssueRaised = false
   var inGesture = false
+  // A system prompt this command left untouched; once it is set, the command sends no further gesture.
+  var claimedPrompt: XCUIElement?
+  var ledger = GestureLedger()
+  private var endedRetries = false
   var lastExactTypeTarget: RecordedExactTypeTarget?
   // System uptime when activateTarget last activated the target app.
   var lastTargetActivatedAt: TimeInterval?
@@ -166,6 +170,11 @@ class QarenIosRunnerTests: XCTestCase {
     addUIInterruptionMonitor(withDescription: "qaren-ios-runner target app alert") { [weak self] element in
       guard let self else { return false }
       guard self.isTargetAppAlert(element) else {
+        if self.claimsSystemPrompt(element) {
+          self.claimedPrompt = element
+          self.ledger.claim()
+          return true
+        }
         // A later XCTest handler may press a button that this reader cannot observe.
         self.gate.decline()
         return false
@@ -179,8 +188,31 @@ class QarenIosRunnerTests: XCTestCase {
   override func record(_ issue: XCTIssue) {
     guard servingCommands else { return super.record(issue) }
     containedIssues += 1
-    if inGesture { gestureIssueRaised = true }
+    if inGesture {
+      gestureIssueRaised = true
+      ledger.issue(at: ProcessInfo.processInfo.systemUptime)
+      if claimedPrompt != nil { endGestureRetries() }
+    }
     NSLog("RN_FAST_RUNNER_ISSUE_CONTAINED=%ld", issue.type.rawValue)
+  }
+
+  // XCTest asks for its own property before it tries a failed gesture again, and sets it when it handles an issue
+  // itself. Containing the issue skips that, so a claimed gesture would be tried twice more, and a prompt that
+  // closed in between would let the touch through.
+  private func endGestureRetries() {
+    let supported = responds(to: NSSelectorFromString("setShouldHaltWhenReceivesControl:"))
+    if supported, !endedRetries {
+      setValue(true, forKey: "shouldHaltWhenReceivesControl")
+      endedRetries = true
+    }
+    NSLog("RN_FAST_RUNNER_GESTURE_RETRIES_ENDED=%d", supported ? 1 : 0)
+  }
+
+  // Left on, it makes XCTest refuse every later gesture. Callers use no `defer`: an Objective-C exception skips it.
+  func allowGestures() {
+    guard endedRetries else { return }
+    setValue(false, forKey: "shouldHaltWhenReceivesControl")
+    endedRetries = false
   }
 
   @discardableResult
@@ -194,11 +226,15 @@ class QarenIosRunnerTests: XCTestCase {
 
   @discardableResult
   func gesture(_ kind: ReaderPrimitive, _ body: () -> Void) -> Bool {
-    monitorGesture { _ = nativeAction(kind, body) }
+    monitorGesture(touch: kind != .text) { _ = nativeAction(kind, body) }
   }
 
+  // Typing passes touch false: no test shows that XCTest withholds keys, so typing never counts as withheld.
   @discardableResult
-  func monitorGesture(_ body: () -> Void) -> Bool {
+  func monitorGesture(touch: Bool = true, _ body: () -> Void) -> Bool {
+    // While commands are served XCTest's issues are contained, so the command's code runs on after a claimed
+    // prompt and would send its next gesture to that prompt.
+    if claimedPrompt != nil { return true }
 #if RN_FAST_RUNNER_TEST_FAULTS
     if let fault = beforeNextGesture {
       beforeNextGesture = nil
@@ -207,9 +243,37 @@ class QarenIosRunnerTests: XCTestCase {
 #endif
     let before = containedIssues
     inGesture = true
+    ledger.begin(touch: touch)
     body()
+    allowGestures()
+    ledger.end(at: ProcessInfo.processInfo.systemUptime)
     inGesture = false
     return containedIssues != before
+  }
+
+  private func claimsSystemPrompt(_ element: XCUIElement) -> Bool {
+    var kind = SystemAlertInterruption.Kind.other
+    _ = RunnerObjCExceptionCatcher.catchException({
+      switch element.elementType {
+      case .alert: kind = .alert
+      case .sheet: kind = .sheet
+      default: break
+      }
+    })
+    return SystemAlertInterruption.claims(
+      isPhysical: RunnerEnv.isPhysical(), inGesture: inGesture, kind: kind,
+      isAppOwned: kind == .sheet && isTargetAppSheet(element)
+    )
+  }
+
+  func isTargetAppSheet(_ element: XCUIElement) -> Bool {
+    var owned = false
+    _ = RunnerObjCExceptionCatcher.catchException({
+      guard element.elementType == .sheet else { return }
+      let frame = element.frame
+      owned = (self.currentApp ?? self.app).sheets.allElementsBoundByIndex.contains { $0.frame == frame }
+    })
+    return owned
   }
 
   func isTargetAppAlert(_ element: XCUIElement) -> Bool {

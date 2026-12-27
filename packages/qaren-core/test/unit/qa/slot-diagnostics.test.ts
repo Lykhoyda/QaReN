@@ -427,6 +427,8 @@ test('T5: timing diagnostics retain closed dispatch fields and drop invalid valu
     'OUTSIDE_APP_WINDOW',
     'NO_TEXT_INPUT_TARGET',
     'TEXT_ENTRY_UNVERIFIED',
+    'SYSTEM_ALERT_INTERRUPTION',
+    'SYSTEM_ALERT_UNREADABLE',
     'RUN_CANCELLED',
     'OTHER',
   ])

@@ -305,6 +305,12 @@ impl MockEnding<'_> {
             "KEYBOARD_PLATFORM_UNSUPPORTED" => ios && (opening || hide),
             "DOUBLE_TAP_UNCONFIRMED" => ios && twice,
             "DOUBLE_TAP_UNSUPPORTED" => twice,
+            // Only a step that touches the screen can be stopped by a prompt that opens before the touch.
+            "SYSTEM_ALERT_UNREADABLE" => {
+                ios && (pressed
+                    || draw
+                    || ["fill", "scroll", "wait", "back", "dialog"].into_iter().any(on))
+            }
             "DRAW_AREA_TOO_SMALL"
             | "DRAW_NOT_REGISTERED"
             | "DRAW_PROOF_UNAVAILABLE"
@@ -1309,6 +1315,8 @@ impl Failure {
                 "remove the plan lines navigation-only mode does not run, then re-run",
             "NAVIGATION_ONLY_DIALOG" =>
                 "answer the dialog on the device by hand, then re-run",
+            "SYSTEM_ALERT_UNREADABLE" =>
+                "the touch the prompt stopped was not sent, but earlier touches may have changed the app; look at the prompt on the simulator, answer it there, then re-run; if it repeats, report the code with the run id",
             "INTERACTION_POLICY_VIOLATION" =>
                 "report the code and run ID; this is a QaReN defect",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
@@ -1888,6 +1896,20 @@ mod double_tap_next_action_tests {
         assert!(
             unconfirmed.contains("may have received one tap"),
             "{unconfirmed}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod system_prompt_next_action_tests {
+    use super::*;
+
+    // Intent: a prompt QaReN cannot answer names the prompt and the person's step, not the general advice.
+    #[test]
+    fn an_unreadable_prompt_claims_only_the_stopped_touch_and_says_to_answer_it_on_the_simulator() {
+        assert_eq!(
+            Failure::core_refusal_next_action("SYSTEM_ALERT_UNREADABLE"),
+            "the touch the prompt stopped was not sent, but earlier touches may have changed the app; look at the prompt on the simulator, answer it there, then re-run; if it repeats, report the code with the run id"
         );
     }
 }

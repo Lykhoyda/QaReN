@@ -944,6 +944,21 @@ fn a_step_ends_the_run_by_what_it_really_did() {
         "pass, confirmed, plan 1 pass",
         "",
     );
+    // Source: a prompt with no button QaReN can press ends the run with its own code and advice, mocked or not.
+    let unreadable = json!({ "ok": false, "mutation": "none",
+        "error": "SYSTEM_ALERT_UNREADABLE: a system prompt shows no button QaReN can press; no gesture was performed." });
+    for (plan, action) in [
+        ("1. Tap \"Home\"", "press"),
+        ("1. Scroll down", "scroll"),
+    ] {
+        ends(
+            Ios,
+            plan,
+            answers(action, unreadable.clone()),
+            "refused, CORE_REFUSED, SYSTEM_ALERT_UNREADABLE, confirmed, line 1, plan 1 fail",
+            "look at the prompt on the simulator, answer it there",
+        );
+    }
     // A tap whose only effect would be a selection the app does not report.
     ends(
         Ios,
@@ -1593,6 +1608,7 @@ fn a_mocked_refusal_takes_its_advice_from_a_closed_cause() {
         (Android, "KEYBOARD_HIDE_UNAVAILABLE"),
         (Android, "PRESS_NOT_REGISTERED"),
         (Android, "RUNNER_INSTALL_BLOCKED"),
+        (Android, "SYSTEM_ALERT_UNREADABLE"),
         (Android, "SYSTEM_DIALOG_INTERRUPTED"),
     ];
     cases.extend(

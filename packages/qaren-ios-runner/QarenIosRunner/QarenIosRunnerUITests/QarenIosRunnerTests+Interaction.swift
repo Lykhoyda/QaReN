@@ -675,6 +675,52 @@ extension QarenIosRunnerTests {
     ))
   }
 
+  // Fixed words only: a prompt's title and labels never leave the runner in a refusal.
+  func systemAlertInterruptionResponse(claimed: XCUIElement) -> Response {
+    let started = ProcessInfo.processInfo.systemUptime
+    let outcome = SystemAlertInterruption.waitUntilUsable(
+      timeout: 2.0, poll: 0.1,
+      now: { ProcessInfo.processInfo.systemUptime },
+      sleep: { self.sleepFor($0) },
+      look: { self.lookAtClaimedPrompt(claimed) }
+    )
+    let mutation = ledger.mutation
+    NSLog(
+      "RN_FAST_RUNNER_SYSTEM_PROMPT_LEFT outcome=%@ mutation=%@ waitedMs=%d",
+      outcome.rawValue, mutation, Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+    )
+    if outcome == .appOwned { return Self.appAlertInterruptionResponse(singleGesture: mutation == "none") }
+    if outcome == .unusable, mutation == "none" {
+      return Response(ok: false, error: ErrorPayload(
+        code: "SYSTEM_ALERT_UNREADABLE",
+        message: "SYSTEM_ALERT_UNREADABLE: a system prompt is open over the app and shows no button QaReN can press; no gesture was performed.",
+        mutation: mutation
+      ))
+    }
+    let sent = mutation == "none" ? "no gesture was performed" : "a gesture of this command may have run"
+    return Response(ok: false, error: ErrorPayload(
+      code: "SYSTEM_ALERT_INTERRUPTION",
+      message: "SYSTEM_ALERT_INTERRUPTION: a system prompt opened over the app and none of its buttons was pressed; \(sent).",
+      mutation: mutation
+    ))
+  }
+
+  private func lookAtClaimedPrompt(_ claimed: XCUIElement) -> SystemAlertInterruption.Look {
+    var usable = false
+    _ = RunnerObjCExceptionCatcher.catchException({ usable = self.systemPromptShowsUsableButton() })
+    if usable { return .usable }
+    // Existence comes first: reading the type or frame of an element that is gone costs XCTest about two seconds.
+    var exists: Bool?
+    let unread = RunnerObjCExceptionCatcher.catchException({ exists = claimed.exists })
+    if exists == true, isTargetAppAlert(claimed) || isTargetAppSheet(claimed) { return .appOwned }
+    if exists == true || unread != nil { return .present }
+    var shown = false
+    let unreadSpringboard = RunnerObjCExceptionCatcher.catchException({
+      shown = self.springboard.alerts.count > 0 || self.springboard.sheets.count > 0
+    })
+    return shown || unreadSpringboard != nil ? .present : .absent
+  }
+
   static let movedDispatchMessage =
     "TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch; no tap or typing was performed. Refresh the snapshot and retry."
 
