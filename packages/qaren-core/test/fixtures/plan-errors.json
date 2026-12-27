@@ -167,31 +167,391 @@
     "name": "Open on a web link instead of a control at launch",
     "plan": "### Open a web link first\n1. Open \"https://example.com/qaren-open-repro\"",
     "line": 2,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "reason": "QaReN has no step that opens a web link; a Tap or Wait on a quoted web link only looks for that text on screen",
     "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
   {
-    "name": "Open link is not a supported step",
-    "plan": "1. Open link \"myapp://open?x=1\"",
+    "name": "Tap on a link with a space in it",
+    "plan": "1. Tap \"myapp://a b\"",
     "line": 1,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
-    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Wait for a custom scheme link",
+    "plan": "1. Wait for \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link on a web address",
+    "plan": "1. Open link \"https://example.com/reminder\"",
+    "line": 1,
+    "reason": "Open link opens only the app's own link scheme, never http or https",
+    "nextAction": "use a link with the app's own scheme, or reach that screen with the taps a user makes in the app",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link on the development client host",
+    "plan": "1. Open link \"exp+my-app://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081\"",
+    "line": 1,
+    "reason": "Open link does not send links that control the development build",
+    "nextAction": "use a link that opens a screen of the app",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a launcher parameter",
+    "plan": "1. Open link \"myapp://home?x=1&__expo_url=y\"",
+    "line": 1,
+    "reason": "Open link does not send links that control the development build",
+    "nextAction": "use a link that opens a screen of the app",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link that is too long",
+    "plan": "1. Open link \"myapp://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+    "line": 1,
+    "reason": "Open link takes a link of at most 2048 characters",
+    "nextAction": "shorten the link to the parts this case tests",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a single quote",
+    "plan": "1. Open link \"myapp://a'b\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a space",
+    "plan": "1. Open link \"myapp://a b\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a double quote inside curly quotes",
+    "plan": "1. Open link “myapp://a?x=1\"&token=hidden”",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with an opening curly quote",
+    "plan": "1. Open link \"myapp://a?x=1“&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a closing curly quote",
+    "plan": "1. Open link \"myapp://a?x=1”&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a tab",
+    "plan": "1. Open link \"myapp://a\tb\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "Open link with a closing curly single quote",
+    "plan": "1. Open link \"myapp://a?x=1’&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with an opening curly single quote",
+    "plan": "1. Open link \"myapp://a?x=1‘&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a low quote",
+    "plan": "1. Open link \"myapp://a?x=1„&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with an opening angle quote",
+    "plan": "1. Open link \"myapp://a?x=1«&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a closing angle quote",
+    "plan": "1. Open link \"myapp://a?x=1»&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a full-width quote",
+    "plan": "1. Open link \"myapp://a?x=1＂&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without white space, control characters or quotation marks",
+    "nextAction": "percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show",
+    "plan": "1. Open link \"myapp://a?x=1\u200b&token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link without characters that do not show",
+    "nextAction": "type the link again by hand; a copied link can bring a character that does not show",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link in angle brackets",
+    "plan": "1. Open link \"<myapp://a?token=hidden>\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show before its scheme",
+    "plan": "1. Open link \"\u200bmyapp://a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show inside its scheme",
+    "plan": "1. Open link \"my\u200bapp://a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after its scheme",
+    "plan": "1. Open link \"myapp:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with no slash after its scheme",
+    "plan": "1. Open link \"myapp:a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash and no quotes",
+    "plan": "1. Open link myapp:/a?token=hidden",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with a character that does not show before its slashes",
+    "plan": "1. Open link \"myapp:\u200b//a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after a scheme with dots",
+    "plan": "1. Open link \"com.example.app:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after a scheme with a digit",
+    "plan": "1. Open link \"app2:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash after a scheme with a plus sign",
+    "plan": "1. Open link \"exp+my-app:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in single quotes",
+    "plan": "1. Open link 'myapp:/a?token=hidden'",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in curly single quotes",
+    "plan": "1. Open link ‘myapp:/a?token=hidden’",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in angle quotes",
+    "plan": "1. Open link «myapp:/a?token=hidden»",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in angle brackets",
+    "plan": "1. Open link <myapp:/a?token=hidden>",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash in quoted angle brackets",
+    "plan": "1. Open link \"<myapp:/a?token=hidden>\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash and a colon before the quotes",
+    "plan": "1. Open link: \"myapp:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link with one slash and a word before the quotes",
+    "plan": "1. Open link to \"myapp:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Close the app and open link with one slash after a scheme with dots",
+    "plan": "1. Close the app and open link \"com.example.app:/a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link takes a link with :// after its scheme",
+    "nextAction": "write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link on text that holds a web address",
+    "plan": "1. Open link \"Visit https://example.com/hidden\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link on text that starts with a web address",
+    "plan": "1. Open link \"https://example.com/hidden opens\"",
+    "line": 1,
+    "reason": "Open link takes nothing but the link itself between the quotes",
+    "nextAction": "type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link behind Markdown marks with a right link",
+    "plan": "1. **Open link** \"myapp://a?token=hidden\"",
+    "line": 1,
+    "reason": "Open link must stand alone on its line, without marks or other words",
+    "nextAction": "write Open link \"<link>\" on a line of its own",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Open link behind Markdown marks on a web address",
+    "plan": "1. **Open link** \"https://example.com/hidden\"",
+    "line": 1,
+    "reason": "Open link opens only the app's own link scheme, never http or https",
+    "nextAction": "use a link with the app's own scheme, or reach that screen with the taps a user makes in the app",
+    "notInDiagnostic": "hidden"
+  },
+  {
+    "name": "Close the app and open link",
+    "plan": "1. Close the app and open link \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "this version opens a link only with the app open",
+    "nextAction": "use Open link \"<link>\" while the app is open, or test the start from a link by hand",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "An unquoted app link in a step",
+    "plan": "1. Go to myapp://open?x=1",
+    "line": 1,
+    "reason": "an app link in a step must stand in quotes",
+    "nextAction": "write Open link \"<link>\" on a line of its own, with the whole link in quotes",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "A title that repeats the link of a step",
+    "plan": "# Return to myapp://open?x=1\n## QA\n1. Open link \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "this text repeats the whole link of an Open link line, and QaReN prints it",
+    "nextAction": "quote only the part of the link that the screen shows",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "A heading that repeats the link of a step",
+    "plan": "### Return to myapp://open?x=1\n1. Open link \"myapp://open?x=1\"",
+    "line": 1,
+    "reason": "this text repeats the whole link of an Open link line, and QaReN prints it",
+    "nextAction": "quote only the part of the link that the screen shows",
+    "notInDiagnostic": "://"
+  },
+  {
+    "name": "A check that repeats the link of a step",
+    "plan": "1. Open link \"myapp://open?x=1\"\n✓ \"myapp://open?x=1\"",
+    "line": 2,
+    "reason": "this text repeats the whole link of an Open link line, and QaReN prints it",
+    "nextAction": "quote only the part of the link that the screen shows",
     "notInDiagnostic": "://"
   },
   {
     "name": "Double tap on a link",
     "plan": "1. Double tap \"myapp://home\"",
     "line": 1,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
-    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
   {
     "name": "Wait for the link suggested after a launch miss",
     "plan": "1. Wait for \"https://example.com/qaren-open-repro\" to appear",
     "line": 1,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
+    "reason": "QaReN has no step that opens a web link; a Tap or Wait on a quoted web link only looks for that text on screen",
     "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
@@ -199,8 +559,8 @@
     "name": "starts on with a custom scheme link",
     "plan": "### Return from the reminder\nstarts on: \"exp+my-app://home\"\n1. Tap \"A\"",
     "line": 2,
-    "reason": "QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen",
-    "nextAction": "remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID",
+    "reason": "a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link",
+    "nextAction": "to open the link, write Open link \"<link>\" on a line of its own; to tap a control that shows the link, quote its testID",
     "notInDiagnostic": "://"
   },
   {

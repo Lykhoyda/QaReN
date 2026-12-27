@@ -410,7 +410,8 @@ terminal record. Live events exclude plan and screen text, reasons, selectors,
 refs, block names and screenshots; cleanup exposes only allowlisted resource
 names and status kinds. The one exception is a
 [person step](#ask-a-person-to-act): its start carries the quoted request and the
-time limit, with any value of three or more characters that the plan types shown as `•••`. The view shows them under
+time limit, with any value of three or more characters that the plan types or an
+[Open link line](#open-an-app-link) carries shown as `•••`. The view shows them under
 `YOUR TURN` while the step waits, `--plain` prints them once, and `--json` adds them
 to the step as `cue`.
 
@@ -696,7 +697,8 @@ text and user-supplied block names.
 
 Even saved plans now refuse a Tap (including `Open`), Double tap or Wait on a whole
 quoted `scheme://` link, or a `starts on:` link with or without quotes; use in-app taps
-or quote the control's testID instead of its displayed link. Saved plans also refuse a line
+or quote the control's testID instead of its displayed link. To open one of the app's own
+links, use an [Open link line](#open-an-app-link). Saved plans also refuse a line
 whose words beyond the quoted target QaReN would ignore; see
 [one quoted target per line](#one-quoted-target-per-line).
 
@@ -1289,6 +1291,87 @@ A passed block saves the line as `doubleTapOn` with the target's stored identity
 and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
 `doubleTapOn` under any other line, is an invalid block and is walked again.
 
+### Open an app link
+
+`Open link "<scheme>://…"` asks the system to open a link in the app while the app is open,
+on an iOS simulator or on Android. The first release with this line is 2.7.0; 2.6.0 reads it
+as a Tap and finds nothing to tap. The line is matched exactly and asks no
+[Jev](#check-a-plan) question. Use it when the link is what the case tests, never to skip a
+journey.
+
+QaReN sends the link once the app shows text. If the app shows a loading screen with text
+first, put a Wait for the ready screen before the link line. On a screen with no text, such as
+a map or a camera, QaReN waits 15 s and then sends the link only if an earlier line found
+something in the app, for example `Wait for "<testID>"`. On Android, after
+[`Wait for the app to restart`](#restart-the-app-on-android), only a line after the restart
+counts: put such a Wait between the restart line and the link line. The restart line itself
+cannot stand directly after a link line, because the link must open in the same process.
+
+QaReN sends the link once and never again. On iOS it answers the system's `Open in "App"?`
+question with Open. It knows that question only in English: on a simulator in another
+language the line can pass while the question is still open, and the next line then meets it.
+QaReN finds the question by its Open button and does not check which app it names. If iOS does
+not ask about the plan's own link and the app reacts to it by opening another app within about
+5 s, QaReN can approve opening that other app. When such a question first shows after the
+line has passed, QaReN presses Cancel once and the line that meets it refuses with
+`LINK_NOT_DELIVERED` and names the link line, unless a dialog step answers it; this holds until
+the plan answers one or the next link line passes, also for a question the app itself causes.
+
+The line passes once QaReN then sees the app in front in the same process; an app that leaves
+a moment later is met by the next line. The system does not report whether the app used the
+link, so check the screen it opens on the next line.
+
+When that next line fails (exit 1), `next_action` names the link line as a possible cause, unless
+it already names another one, such as an app alert in front, a control behind the keyboard or
+a duplicate testID. When the run refuses there instead (exit 4), for example because the home
+screen or another app came in front on Android, `next_action` gives the advice for that refusal
+and does not name the link; only `BLOCK_START_MISSING` also names it. The link can still be the
+cause, so check what the app does with it.
+
+These lines refuse with `PLAN_UNPARSEABLE` before a device is leased: an `http` or `https`
+link, a link outside quotes, a link that controls the Expo development build, more than 2,048
+characters, white space, a control character, a character that does not show or a
+quotation mark of any style in the link, anything before the link inside the quotes, such
+as `<`, Markdown marks or other words around the step, and `Close the app and open link "…"`, which this version does not run. A title,
+heading or other line that repeats the whole link refuses too, because QaReN prints those.
+A link needs `://`: `Open link "myapp:/orders"` and `Open link "myapp:orders?id=42"` refuse
+too, while a label such as `Open link "Note: open"` or `Open link "myapp:orders"`, with a
+space, or with no slash or question mark, after the colon, stays a Tap. To tap a control whose
+text holds a link, such as `Visit https://example.com`, quote its testID. A physical iPhone
+and [navigation-only mode](#navigation-only-mode) refuse the line.
+
+The other refusals (exit 4) are:
+
+| Code | When | Link sent |
+|---|---|---|
+| `LINK_SCHEME_NOT_REGISTERED` | the installed app does not take this link; on Android that includes an app that takes it only from other apps and not from a browser, or only with certain values after `?` or `#`, because QaReN asks about the link without them | no |
+| `LINK_SCHEME_UNREADABLE` | QaReN could not read which links the installed app handles | no |
+| `LINK_WARM_UNSUPPORTED` | an iOS development build on Expo SDK 55 or older, or one whose Expo launcher version cannot be found; a link may not reach the open app there | no |
+| `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line, or none since a planned restart, found something in it | no |
+| `LINK_NOT_DELIVERED` | the command that opens the link failed, or the app was not in front afterwards | once, at most |
+| `LINK_NOT_DELIVERED` | on the later line that meets it: iOS asked about the link only after the link line had passed, or the app itself asked to open another app | once |
+
+A link can carry a token, so never put a live one in a plan. QaReN writes the link itself only
+as `myapp://…`. When the app shows a value of the link on screen, or another line of the plan
+repeats it, results, reports, run files and [requests to a person](#ask-a-person-to-act) show `•••` and Jev questions a placeholder, as for the text of a literal Fill. That
+covers every value after an `=` sign and each path part that holds more than letters and
+hyphens, such as `4821`, raw and percent-decoded. It has these limits:
+
+- A common value is hidden everywhere: with `?from=email`, the word `email` reads `•••`.
+- Values of one or two characters stay readable, and so does a path part made only of letters
+  and hyphens, such as `orders` or a person's name.
+- A value the app changes, such as one it shows in capitals or cuts short, stays readable.
+- Video and screenshots are not masked. Under the default `video: non-strict` they can show
+  the values; under [`strict`](#video-publication) and with `--installed-app` they are
+  withheld once a hidden value is on screen.
+- A check that [continues](#continue-a-check-on-the-kept-app) from such a run withholds screen
+  text and pictures as `continued-private`, as after a typed literal.
+- A later block that holds one of the values in its title, a line, a check or a stored testID is
+  not saved (`contains a protected plan-typed value`), so it is walked each time.
+
+The plan file and the app's own Metro output can still hold the whole link. A plan with an
+Open link line is not saved, and neither is a block that contains one.
+
 ### Fail or delay an app request
 
 A plan step can shape the app's own network requests, so a retry message or a
@@ -1799,8 +1882,8 @@ qaren check --plan-file plan.md --pace 4
 ```
 
 `--pace <seconds>` slows a check so a person at the device can follow it. Before
-each Tap, Double tap, Scroll, Swipe, Back or dialog step, QaReN waits until that
-many seconds have passed since the last step that acted or waited. It takes a
+each Tap, Double tap, Scroll, Swipe, Back, Open link or dialog step, QaReN waits until
+that many seconds have passed since the last step that acted or waited. It takes a
 whole number from 1 to 10. Without it a run goes as fast as before.
 
 - Checks run at once, and so do Fills; a Fill restarts the time for the step after
@@ -2102,7 +2185,8 @@ deadline, apart from time QaReN spends restarting its own runner, and a
 
 - Quote a target that only the next screen shows. If it is already there when the step
   begins, the step passes and its row says that the target was already on screen.
-- The request is shown as written, except that a value of three or more characters that the plan types appears as `•••`,
+- The request is shown as written, except that a value of three or more characters that the plan types or an
+  [Open link line](#open-an-app-link) carries appears as `•••`,
   also with other digit spacing. Do not put personal data in it.
 - Keep a phone unlocked while it waits, and have the person stay in the app. If the tap
   opens a system prompt on a physical iPhone, the run still ends with
@@ -2397,8 +2481,8 @@ ended without the walk's own PASS or FAIL result, such as a refusal or a walk
 deadline, counts its inputs as `secret`, since it cannot show none was promoted.
 
 The second check cannot mask other private text the source run learned, such as
-a typed literal, a secure field's value or a value an editable field showed,
-because it never saw those values. Runtime input values, the bullets iOS or
+a typed literal, a value of an Open link line, a secure field's value or a value an
+editable field showed, because it never saw those values. Runtime input values, the bullets iOS or
 Android reports for a secure field the run typed into, and text a field reads
 equal to its own placeholder while the field is shown to be empty do not count;
 the first check still masks them. Bullets of [a secure value the run did not type](#secure-values-the-run-did-not-type)
@@ -5949,8 +6033,8 @@ Re-reads on both ordinary and platform-presence routes, including readiness prob
 and snapshot transport, stop waiting at that deadline.
 A required private ordinary capture with no caller budget also re-reads a nonempty,
 untruncated snapshot whose only incomplete cause is `dropped=<n>`, within that shared
-deadline. A Tap or Fill's target poll (the launch wait and the after-Tap wait) also
-re-reads this cause, inside the same retry window, ending no later than 500 ms before
+deadline. A Tap or Fill's target poll (the launch wait and the wait after a Tap or
+Open link line) also re-reads this cause, inside the same retry window, ending no later than 500 ms before
 that read's share of the wait runs out, so drops that outlast it refuse with these
 counts before the wait ends. Wait polls and platform-presence captures keep one
 native read for this cause. Each dropped-snapshot re-read emits a
@@ -6019,7 +6103,7 @@ ordinary runner start, without the stale-artifact rebuild, after force-stopping 
 untracked runner's packages on the device—when reaped, `forceReinstall` reinstalls
 the runner APKs without touching the app), reads the app's process again, and
 starts the step again on fresh reads, with its time budgets, including a first
-step's launch allowance or the wait a passed Tap armed, resumed where they
+step's launch allowance or the wait a passed Tap or Open link line armed, resumed where they
 stood. A saved Android first Tap that waits for its stored selector after launch
 (see [Step recovery](#step-recovery)) is the exception: from the start of that
 wait the port is not asked, so a runner that stops answering ends that step with
@@ -8348,7 +8432,7 @@ added meanwhile are kept, so concurrent iOS and Android runs both keep their mar
 The receipt's `recipe` field reports `{outcome, path?, reason?}` and stderr prints
 `plan: <outcome> <path or reason>`; neither changes the result or exit code. Outcomes are `saved`,
 `unchanged`, `flagged`, `cleared`, `not_saved` (`disabled`, `pull request run`, a privacy reason,
-`contains a runtime input value`, `contains an Answer step`, `unsafe .qaren/plans`, `could not write`, `too many variants`)
+`contains a runtime input value`, `contains an Answer step`, `contains an Open link step`, `unsafe .qaren/plans`, `could not write`, `too many variants`)
 and `not_marked` (`disabled`, `local changes`, `not the default-branch commit`,
 `default branch unknown`, `not a definite step failure`, `changed during the run`, `could not write`). A
 draft run that does not pass has no `recipe` field. Set `savePlans: false` in `.qaren/config.yaml` to turn off saving and
@@ -8391,7 +8475,9 @@ last longer than the retry window end the step with
 `NATIVE_SNAPSHOT_INCOMPLETE` and the node, dropped and read counts.
 A target that never appears fails
 `TARGET_NOT_FOUND_AFTER_LAUNCH`, with the screen-change count from the presence
-read when it saw any, and a suggestion to insert a `Wait for` the target before
+read when it saw any (when an [Open link line](#open-an-app-link) passed before the step,
+`TARGET_NOT_FOUND` with a reason that names "the link at line N" and the ordinary
+not-found suggestion instead), and a suggestion to insert a `Wait for` the target before
 that line, or move an earlier wait to an element that renders with it. A link-shaped
 target, such as a Fill placeholder of `https://`, gets the ordinary not-found suggestion
 instead. See [row timing](#row-timing) for the measured wait duration.
@@ -8453,9 +8539,10 @@ receives nothing. When the wait ends without the stored target, the step fails
 [saved login](#late-login-screens) before the plan line acts again. Such a step
 therefore fails up to 15 s after it started when its target never appears.
 
-Every top-level Tap that passes arms the same wait for the next top-level Tap,
-because the screen a Tap opens can still be loading when that Tap looks for its
-target. That Tap consumes the allowance even when its target is already present.
+Every top-level Tap or [Open link line](#open-an-app-link) that passes arms the same
+wait for the next top-level Tap, because the screen it opens can still be loading
+when that Tap looks for its target. That Tap consumes the allowance even when
+its target is already present.
 The steps between them leave it: a Wait, check, scroll, Back or dialog step, and
 also a Fill, which neither takes this allowance nor arms it. When the launch
 allowance is also armed for that Tap, for example after a login replay, the
@@ -8490,7 +8577,8 @@ differences.
   surface in front is not polled. When a poll capture is admitted with anything
   but the app in front, such as a system dialog, the wait ends: the step fails
   `TARGET_NOT_FOUND` and its reason includes "another surface was in front of the
-  app while the step waited for it after the Tap at line N". The same end
+  app while the step waited for it after the Tap at line N", or "the link at line
+  N" when an Open link line armed the wait. The same end
   applies when a poll read is refused for a development error overlay with
   `DEV_REDBOX_NO_SAFE_DISMISS`; an overlay refused with
   `DEV_REDBOX_ACTION_UNCERTAIN` (after anything was sent for this step, a
@@ -8516,7 +8604,8 @@ differences.
   `TARGET_NOT_FOUND`: the surface one above, and, when the deadline passes
   without a usable match, one whose reason includes "the step did not find it
   within its 15 s allowance after the Tap at line N", where N is the line of the
-  Tap that armed the wait. Other clauses can follow either, and the whole reason
+  Tap that armed the wait, or "the link at line N" for an Open link line. Other
+  clauses can follow either, and the whole reason
   passes through the same masking as every reason. The second sentence states
   the allowance, not that the target was absent on every read. `screen`,
   `suggestion` and `subreason` are present only under the conditions of any
@@ -8691,7 +8780,7 @@ for recording eligibility.
 <a id="late-login-screens"></a>
 An app can show its login screen after recovery has looked at the step, for example while it
 restores a session. A step that is still waiting then starts the saved login when its wait ends.
-This covers the launch wait, the wait a passed Tap arms and a literal check's wait below. When
+This covers the launch wait, the wait a passed Tap or Open link line arms and a literal check's wait below. When
 such a wait runs out without its target, and its last completed read has the app in front with
 `loginMarker` on it, recovery runs once more on a fresh read. If the login screen is still
 there, the login block replays and the step runs again, with a new launch allowance for a Tap or
@@ -9315,12 +9404,12 @@ after an authorized dispatch; captures after a dispatch refused before
 authorization remain in `captureMs`.
 
 The optional row-level `implicitWaitMs` records elapsed polling time for the
-[first-target launch wait or the wait a passed Tap arms](#step-recovery),
+[first-target launch wait or the wait a passed Tap or Open link line arms](#step-recovery),
 including provenance enrichment of the accepted capture, and for a failed
 literal check's [wait for its text](#step-recovery). It is omitted when no such
 wait ran and retains a measured zero, which includes an allowance that was
-already over when the wait began. A Tap row does not say whether the launch or
-a passed Tap armed its wait: after a login replay a later step can hold the
+already over when the wait began. A Tap row does not say whether the launch, a
+passed Tap or an Open link line armed its wait: after a login replay a later step can hold the
 launch allowance again.
 It is separate from `timing`, can remain on subsequent attempt
 rows for the same step, and must not be added to the timing partition or summed

@@ -13,8 +13,32 @@ use std::path::Path;
 
 // Everything the core may say about a plan line it cannot run, each reason followed by its repair. The
 // CLI repeats these words and no others; `mock_plan_repair_parity` holds them to the core's own map.
-const REPAIRS: &str = r#"QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen
+const REPAIRS: &str = r#"a Tap or Wait on a quoted link only looks for that text on screen; it does not open the link
+to open the link, write Open link "<link>" on a line of its own; to tap a control that shows the link, quote its testID
+QaReN has no step that opens a web link; a Tap or Wait on a quoted web link only looks for that text on screen
 remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID
+an app link in a step must stand in quotes
+write Open link "<link>" on a line of its own, with the whole link in quotes
+this text repeats the whole link of an Open link line, and QaReN prints it
+quote only the part of the link that the screen shows
+Open link opens only the app's own link scheme, never http or https
+use a link with the app's own scheme, or reach that screen with the taps a user makes in the app
+Open link does not send links that control the development build
+use a link that opens a screen of the app
+Open link takes a link of at most 2048 characters
+shorten the link to the parts this case tests
+Open link takes a link without white space, control characters or quotation marks
+percent-encode the character, such as %20 for a space, %27 for a single quote or %22 for a double quote
+Open link takes a link without characters that do not show
+type the link again by hand; a copied link can bring a character that does not show
+Open link takes nothing but the link itself between the quotes
+type the link again by hand, so that its scheme follows the opening quote; a copied link can bring an angle bracket or a character that does not show; to tap a control that shows this text, quote its testID
+Open link takes a link with :// after its scheme
+write the link as <scheme>://<path>; to tap a control that shows this text, quote its testID
+Open link must stand alone on its line, without marks or other words
+write Open link "<link>" on a line of its own
+this version opens a link only with the app open
+use Open link "<link>" while the app is open, or test the start from a link by hand
 QaReN has no optional or conditional steps; every plan line runs
 remove the condition; if the control shows on every run, keep the step as a plain line, otherwise leave it out or start the app in a state where it never shows
 a Wait waits for its target to appear, never for it to go away
@@ -392,6 +416,7 @@ fn item_fits(item: &Value, platform: Platform, inventory: &Value) -> Option<bool
         "echo" => ("input", true),
         "draw" => ("style target", true),
         "field" => ("target", true),
+        "link" => ("url", true),
         "check" => (
             "absent? literal text",
             !has("absent") || item["literal"] == true,
@@ -413,6 +438,7 @@ fn item_fits(item: &Value, platform: Platform, inventory: &Value) -> Option<bool
             "target" | "until" => target_fits(value),
             "input" => inventory["requiredInputs"].as_array()?.contains(value),
             "text" => value.is_string(),
+            "url" => word.contains("://"),
             "literal" => value.is_boolean(),
             "sensitivity" => word == "non-secret",
             "direction" => matches!(word, "up" | "down" | "left" | "right"),

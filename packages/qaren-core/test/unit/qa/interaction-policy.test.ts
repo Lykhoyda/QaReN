@@ -73,6 +73,8 @@ for (const [line, reason] of [
   ['Hide the keyboard', 'navigation-only mode runs no keyboard step'],
   ['Accept the dialog', 'navigation-only mode answers no dialog'],
   ['Sign "tab-home"', 'navigation-only mode does not run this kind of step'],
+  // A link reaches the app outside the listed targets.
+  ['Open link "rndatest://deeplink"', 'navigation-only mode does not run this kind of step'],
   [
     'Ask the person to "open the Orders tab" and wait for "Order history"',
     'navigation-only mode asks no person to act',
@@ -147,8 +149,8 @@ test('the preflight refuses the mode on Android and any malformed list', async (
 });
 
 const items = (markdown: string): Item[] => parsePlan(markdown).blocks![0].items;
-const [tap, unlisted, scroll, back, wait, literal, fill] = items(
-  '1. Tap "tab-home"\n2. Tap "Save"\n3. Scroll down\n4. Go back\n5. Wait for "Tasks"\n✓ "Tasks"\n6. Type "milk" into "task-input"',
+const [tap, unlisted, scroll, back, wait, literal, fill, link] = items(
+  '1. Tap "tab-home"\n2. Tap "Save"\n3. Scroll down\n4. Go back\n5. Wait for "Tasks"\n✓ "Tasks"\n6. Type "milk" into "task-input"\n7. Open link "rndatest://deeplink"',
 );
 const replayed: Item = { ...tap, declared: { quoted: 'tab-home', phrase: 'tab-home' } };
 
@@ -162,6 +164,7 @@ const ADMITTED: [string, Item, string[]][] = [
   ['a wait', wait, ['dismiss-keyboard']],
   ['a check', literal, ['dismiss-keyboard']],
   ['typing', fill, []],
+  ['a link', link, []],
 ];
 
 for (const [name, item, admitted] of ADMITTED)

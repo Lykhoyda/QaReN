@@ -948,6 +948,27 @@ pub enum RowOrigin {
     Support,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkReceipt {
+    pub start: LinkStart,
+    pub prompt: LinkPrompt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkStart {
+    Open,
+}
+
+// other: an alert that was not the link's own question was in front, and QaReN tapped nothing on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkPrompt {
+    Answered,
+    None,
+    Other,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -1050,6 +1071,13 @@ pub struct Row {
         deserialize_with = "passive"
     )]
     pub request_fault: Option<RequestFaultRule>,
+    // A passed Open link line: what QaReN did, never what the app did with the link.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub link: Option<LinkReceipt>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

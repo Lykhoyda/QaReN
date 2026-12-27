@@ -1,6 +1,7 @@
 // Stands in for xcodebuild and adb where QaReN starts its own runner, as the process it starts. Each
 // start is written down and serves the runner's health under the identity it was started with, or ends
-// as the script says. Any other command fails.
+// as the script says. It also stands in for the commands that ask which links the app takes and that open
+// one, and writes down each link opened. Any other command fails.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -24,6 +25,13 @@ if (command.endsWith(' pidof com.example.synthetic')) answer('41');
 if (/^xcrun simctl spawn \S+ launchctl list$/.test(command))
   answer('41\t0\tUIKitApplication:com.example.synthetic[1]');
 if (/ install -r \S.*\.apk$/.test(command)) answer('Success');
+if (command.includes(' get_app_container ')) answer(dir);
+if (command.startsWith('plutil ')) answer('[{"CFBundleURLSchemes":["myapp"]}]');
+if (command.includes(' resolve-activity ')) answer('  packageName=com.example.synthetic');
+if (/ (simctl openurl|shell am start) /.test(command)) {
+  appendFileSync(join(dir, 'links'), 'opened\n');
+  answer('');
+}
 const forward = / forward tcp:(\d+) tcp:\d+$/.exec(command);
 if (forward) {
   // Walks run side by side here, so the port each of them asks for first is taken; the next it asks

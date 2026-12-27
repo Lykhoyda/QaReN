@@ -23,6 +23,7 @@ import {
 } from '../../../dist/qa/capture.js';
 import { parseInputPreflight } from '../../../dist/qa/input-preflight.js';
 import { currentInputs, withInputs } from '../../../dist/qa/inputs.js';
+import type { LinkSend, LinkSession } from '../../../dist/qa/link-session.js';
 import {
   mockedProcessGuard,
   mockSession,
@@ -71,7 +72,9 @@ export interface Script {
   react?: Record<string, unknown>;
   // What the device answers to an action instead of having carried it out, by the action's name. One
   // it answers with mutation none never reached the app.
-  replies?: Record<string, Partial<ActResult>>;
+  replies?: Record<string, Partial<ActResult> & { tappedLabel?: string; alertClosed?: boolean }>;
+  // walkApp: how the command that opens a link ended; without one it went through and no prompt came.
+  linkSend?: LinkSend;
   // walkApp: the saved login block. Whoever starts this process puts it in the app's corpus and pins it
   // in the request; its screen is the one holding the test ID login-screen.
   login?: string;
@@ -105,6 +108,8 @@ type Change =
   | 'cancelled'
   | 'private'
   | 'thrown'
+  // walkApp: iOS asks whether to open a link, until QaReN answers with Cancel.
+  | 'link question'
   | 'process unread'
   | 'runner stopped';
 
@@ -125,6 +130,7 @@ if (script.starts) process.env.PATH = join(process.env.QAREN_NATIVE_RUNNER_ROOT!
 const event = (name: string): void => void process.stderr.write(`EVENT ${name}\n`);
 const app = {
   pid: 41,
+  linkQuestion: false,
   // walkApp on Android: the read of the app's processes beside each screen read fails.
   unread: false,
   current: true,
@@ -140,6 +146,7 @@ async function reached(at: keyof typeof count): Promise<void> {
   for (const to of changes.flatMap((c) => (c.at === at && c.n === count[at] ? c.to : []))) {
     event(`app ${to}`);
     if (to === 'reloaded') await app.reload();
+    if (to === 'link question') app.linkQuestion = true;
     if (to === 'process unread') app.unread = true;
     if (to === 'restarted') Object.assign(app, { pid: 42, unread: false });
     if (to === 'disconnected') await app.disconnect();
@@ -160,10 +167,13 @@ async function reached(at: keyof typeof count): Promise<void> {
 // What the platform reports of the screen the app shows now.
 function shownNodes(): NativeNode[] {
   const screens = script.screens ?? [{ save: 'Save' }, { save: 'Saved' }];
-  const shown = Object.entries(screens[Math.min(count.send, screens.length - 1)]);
+  const asked = { cancel: 'Cancel', open: 'Open' };
+  const shown = Object.entries(
+    app.linkQuestion ? asked : screens[Math.min(count.send, screens.length - 1)],
+  );
   const node = { enabled: true, hittable: true };
   const box = (y: number, height: number) => ({ rect: { x: 0, y, width: 400, height } });
-  const { prompt } = script;
+  const prompt = app.linkQuestion ? 'Open in “Test App”?' : script.prompt;
   const root = prompt ? { type: 'Alert', label: prompt } : { type: 'Application' };
   return [
     { ...node, ref: 'e0', index: 0, depth: 0, ...root, ...box(0, 800) },
@@ -540,6 +550,17 @@ async function walkApp(
     scroll: send('scroll'),
     back: send('back'),
     hideDevMenu: send('hide-dev-menu'),
+    linkSession: {
+      open: async () => {
+        event('runner link');
+        await reached('send');
+        return script.linkSend ?? 'none';
+      },
+      cancelPrompt: async () => {
+        event('runner cancel');
+        app.linkQuestion = false;
+      },
+    } satisfies LinkSession,
     ...(login ? { login: { marker: request.loginMarker!, block: login } } : {}),
   });
   const close = async () => {

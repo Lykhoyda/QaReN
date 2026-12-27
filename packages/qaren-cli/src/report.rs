@@ -488,6 +488,17 @@ fn walked<'a>(input: &'a ReportInput<'_>) -> impl Iterator<Item = &'a Row> {
     input.ledger.steps.iter().filter(|row| row.line != 0)
 }
 
+fn link_sentence(row: &Row) -> Option<String> {
+    let link = row.link.filter(|_| row.outcome == "pass")?;
+    let start = match link.start {
+        crate::core::LinkStart::Open => "the app was open",
+    };
+    Some(format!(
+        "QaReN asked the system to open the link (line {}); {start}. The system does not report whether the app used the link.",
+        row.line
+    ))
+}
+
 fn row_line(row: &Row) -> String {
     row_line_with(row, &prose)
 }
@@ -819,13 +830,16 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
     }
     if let Some(pace_ms) = input.ledger.pace_ms {
         out.push_str(&format!(
-            "Asked for with --pace: before each tap, scroll, swipe, Back or dialog step of the plan, wait until {} s have passed since the last step that acted or waited.\n\n",
+            "Asked for with --pace: before each tap, scroll, swipe, Back, Open link or dialog step of the plan, wait until {} s have passed since the last step that acted or waited.\n\n",
             pace_ms / 1000
         ));
     }
     out.push_str("## What was walked\n\n");
     for row in walked(input) {
         out.push_str(&row_line(row));
+        if let Some(sentence) = link_sentence(row) {
+            out.push_str(&format!("  {sentence}\n"));
+        }
         if let Some(cause) = row.screenshot_withheld {
             out.push_str(&format!("  screenshot withheld ({})\n", cause.as_str()));
         }
@@ -2075,6 +2089,37 @@ mod tests {
         assert!(report.contains("## Request faults"), "{report}");
         assert!(
             report.contains("line 3: 2 of 2 requests failed with a network error"),
+            "{report}"
+        );
+    }
+
+    // Intent of the Open link step: the report says what QaReN did with a link and claims nothing about the app.
+    #[test]
+    fn the_report_says_that_a_passed_link_line_only_asked_the_system() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [],
+            "steps": [{ "block": "b", "line": 7, "attempt": 1, "kind": "step", "resolvedBy": "exact",
+                "t": 0, "outcome": "pass", "text": "1. Open link \"rndatest://…\"",
+                "link": { "start": "open", "prompt": "answered" } }],
+            "jev": { "calls": 0, "medianMs": 0 },
+            "llmTurns": 0, "escapes": 0, "recoveries": 0
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&ledger).unwrap()["steps"][0]["link"],
+            serde_json::json!({ "start": "open", "prompt": "answered" })
+        );
+        let report = render(&ReportInput {
+            installed_app: None,
+            video: None,
+            run_id: "check-test",
+            platform: "ios",
+            app_id: "com.example",
+            device: "test-device",
+            ledger: &ledger,
+        });
+        assert!(
+            report.contains("QaReN asked the system to open the link (line 7); the app was open. The system does not report whether the app used the link."),
             "{report}"
         );
     }

@@ -13,6 +13,7 @@ import type { PressEvidence } from './selection-press.js';
 import type { MediaLatch, WithholdCause } from './privacy.js';
 import type { DrawnCause } from './rendered-text.js';
 import type { Item } from './plan.js';
+import type { LinkPrompt } from './link-session.js';
 import type { RequestFaultRuleSummary, RequestFaultSummary } from './request-faults.js';
 import type { InterruptionDiagnostic, InterruptionScreenClass } from './recover.js';
 // A declared row retains the plan line without recording a screen observation.
@@ -75,6 +76,8 @@ export interface LedgerRow {
   timing?: RowTiming;
   // A fault step's rule as armed; the result line's requestFaults carries its match count.
   requestFault?: Omit<RequestFaultRuleSummary, 'matched'>;
+  // A passed Open link line: how the app stood when the link was sent, and what QaReN did with the system's question.
+  link?: { start: 'open'; prompt: LinkPrompt };
   selector?: Selector;
   // Typed and held character counts of an unverified fill, kept out of the masked reason.
   kept?: { typed: number; observed: number[] };
@@ -167,7 +170,9 @@ export type Remedy =
   | 'double-alert'
   | 'double-prompt'
   | 'stale-front'
-  | 'walk-runner-down';
+  | 'walk-runner-down'
+  | 'link-not-sent'
+  | 'link-asked-late';
 
 export interface RefusalCause {
   code: string;

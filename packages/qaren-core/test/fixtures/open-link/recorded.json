@@ -1,0 +1,49 @@
+{
+  "source": "Test App development build (Expo SDK 56), iPhone 17 simulator on iOS 27.2 and a Pixel 8 emulator",
+  "ios": {
+    "urlTypes": [
+      {
+        "CFBundleURLSchemes": [
+          "rndatest",
+          "com.rndevagent.testapp"
+        ]
+      },
+      {
+        "CFBundleURLSchemes": [
+          "exp+rn-dev-agent-test"
+        ]
+      }
+    ],
+    "promptNodes": [
+      "Alert Open in “rn-dev-agent-test”?",
+      "Button Cancel",
+      "Button Open"
+    ],
+    "tapped": {
+      "ok": true,
+      "data": {
+        "alertClosed": true,
+        "message": "tapped",
+        "tappedLabel": "Open",
+        "tappedRect": {
+          "height": 48,
+          "x": 205,
+          "y": 450,
+          "width": 140
+        }
+      }
+    },
+    "noAlert": {
+      "ok": false,
+      "error": "SYSTEM_ALERT_NOT_FOUND: no readable blocking system alert is in front; nothing was tapped",
+      "code": "SYSTEM_ALERT_NOT_FOUND",
+      "meta": {
+        "mutation": "none"
+      }
+    }
+  },
+  "android": {
+    "resolved": "priority=0 preferredOrder=0 match=0x208000 specificIndex=-1 isDefault=true\nActivityInfo:\n  name=com.rndevagent.testapp.MainActivity\n  packageName=com.rndevagent.testapp\n",
+    "unresolved": "No activity found\n"
+  }
+}

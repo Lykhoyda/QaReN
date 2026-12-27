@@ -380,7 +380,7 @@ test('starts on is a leading literal wait for a testID or visible text', () => {
 test('punctuation after a quoted starts on link cannot turn it into a runnable wait', () => {
   const parsed = parsePlan('starts on: "myapp://home".\n1. Tap "Settings"');
   assert.equal(parsed.refused?.[0].line, 1);
-  assert.match(parsed.refused[0].reason, /no step that opens a link/);
+  assert.match(parsed.refused[0].reason, /does not open the link/);
 });
 
 test('starts on cannot replace the steps or appear after them', () => {
@@ -941,4 +941,42 @@ test('quoted and misplaced retype labels stay target text', () => {
     assert.equal(step.alwaysRetype, undefined);
     assert.ok(step.target.phrase.includes('(always retype)'));
   }
+});
+
+// Intent for the Open link cases: a plan line that opens the app's own link.
+test('Open link takes the app link as its author wrote it, with or without a final period', () => {
+  for (const [line, url] of [
+    ['Open link "rndatest://deeplink?id=1"', 'rndatest://deeplink?id=1'],
+    ['Open link "rndatest://deeplink?id=1".', 'rndatest://deeplink?id=1'],
+    ['open the link “rndatest://deeplink?id=1&token=a”', 'rndatest://deeplink?id=1&token=a'],
+    ['Open link " rndatest://deeplink "', 'rndatest://deeplink'],
+    ['Open link "rndatest://"', 'rndatest://'],
+  ])
+    assert.deepEqual(parseStep(line), { kind: 'link', url }, line);
+});
+
+test('a control named like a link stays a Tap', () => {
+  for (const [line, quoted] of [
+    ['Open link "View terms"', 'View terms'],
+    ['Open "Settings"', 'Settings'],
+    ['Open link "myapp:path"', 'myapp:path'],
+    ['Open link "Note: open"', 'Note: open'],
+    ['Open link "Note: on/off"', 'Note: on/off'],
+    ['Open link "Q:What is this?"', 'Q:What is this?'],
+    ['Tap "https://example.com opens"', 'https://example.com opens'],
+    ['Tap "Open link https://example.com"', 'Open link https://example.com'],
+  ]) {
+    const step = parseStep(line);
+    assert.ok(step && 'kind' in step && step.kind === 'press', line);
+    assert.equal(step.target.quoted, quoted);
+  }
+});
+
+test('only text that repeats the whole link stops a plan with an Open link line', () => {
+  for (const plan of [
+    '1. Open link "rndatest://deeplink?id=1"\n✓ "id=1"\n2. Open link "rndatest://deeplink?id=1"',
+    '1. Open link "rndatest://"\n✓ "rndatest://"',
+    'Notes on rndatest://a\n## QA\n1. Open link "rndatest://a"',
+  ])
+    assert.equal(parsePlan(plan).refused, undefined, plan);
 });

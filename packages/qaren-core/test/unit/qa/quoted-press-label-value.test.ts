@@ -211,7 +211,7 @@ test('D4 a launch timeout retains its launch-specific code and advice', async ()
   assert.match(result.failure?.seen ?? '', /^TARGET_NOT_FOUND_AFTER_LAUNCH:/);
   assert.equal(
     result.failure?.suggestion,
-    `insert Wait for "${VALUE}" before line 1; the first screen had not rendered it yet`,
+    `insert Wait for "${VALUE}" before line 1; the screen had not rendered it yet`,
   );
   assert.deepEqual(f.actions, []);
 });

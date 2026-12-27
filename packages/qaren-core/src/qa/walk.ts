@@ -21,6 +21,7 @@ import {
   androidKeyboardHideAdapter,
   planHasKeyboardHide,
 } from './keyboard-hide-session.js';
+import { admitPlannedLinks, createLinkSession, planHasLinkStep } from './link-session.js';
 import { validateReactHostEvidence, type Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
@@ -1364,12 +1365,30 @@ export async function openSession(
   cancellationSignal();
   if (continued) await admitContinued(continued.pid);
   // A plan holding Hide the keyboard admits the feature here, before the walk's first QA read.
-  if (
-    platform === 'android' &&
-    planHasKeyboardHide(readPreparedPlan(request.plan, request.prepared) ?? [])
-  ) {
+  const planned = readPreparedPlan(request.plan, request.prepared) ?? [];
+  if (platform === 'android' && planHasKeyboardHide(planned)) {
     const refused = await stop.track(() =>
       admitPlannedKeyboardHide(appId, target.deviceId, Math.min(5_000, remainingMs())),
+    );
+    if (refused) {
+      await close();
+      throw new HandlerError(refused.code, refused.message);
+    }
+  }
+  // A phone's plan holds no link line: the read-only and navigation-only plan checks refuse it.
+  if (planHasLinkStep(planned)) {
+    const refused = await stop.track(() =>
+      admitPlannedLinks(
+        {
+          platform,
+          appId,
+          deviceId: target.deviceId,
+          appRoot: request.appRoot,
+          installed,
+        },
+        planned,
+        Math.min(5_000, remainingMs()),
+      ),
     );
     if (refused) {
       await close();
@@ -1892,6 +1911,22 @@ export async function openSession(
           },
         }
       : {}),
+    ...(physical
+      ? {}
+      : {
+          linkSession: createLinkSession(
+            { platform, appId, deviceId: target.deviceId },
+            {
+              track: (operation) => stop.track(operation),
+              ...(mock ? { prove: () => mock.prove() } : {}),
+              ...(platform === 'android'
+                ? {
+                    appProcess: () => stop.track(() => androidAppProcessId(appId, target.deviceId)),
+                  }
+                : {}),
+            },
+          ),
+        }),
     // Android's capture carries no process: a continued walk reads it beside each capture, for this guard only.
     ...(platform === 'android' && !installed && continued
       ? {

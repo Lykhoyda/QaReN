@@ -1,6 +1,7 @@
 import type { ToolResult } from '../utils.js';
 import type { ToolErrorCode } from '../types.js';
-import type { QaDispatchContext } from '../domain/qa-dispatch.js';
+import { isAbort } from '../domain/cancellation.js';
+import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
 import { okResult, failResult, warnResult } from '../utils.js';
 import { extractMutationDisposition, fetchSnapshotNodes } from './device-interact.js';
 import type { SnapshotFetchResult } from './device-interact.js';
@@ -170,6 +171,54 @@ async function tapNamedButton(
   if (proof.tappedLabel !== label || !isRect(proof.tappedRect)) return unproven(why.unnamed);
   if (proof.alertClosed !== true) return unproven(why.open);
   return { tapped: true, matchedLabel: label, tappedRect: proof.tappedRect };
+}
+
+// closed: tapped, and the alert left. open: tapped or perhaps tapped, and the alert was not seen to leave.
+// unread: no usable answer, or the alert changed before the tap; the caller may ask again.
+export type SystemAlertAnswer = 'closed' | 'open' | 'no-alert' | 'no-button' | 'unread';
+
+export function systemAlertAnswer(result: ToolResult, label: string): SystemAlertAnswer {
+  if (!result.isError) {
+    const proof = tapProof(result);
+    if (proof.tappedLabel !== label) return 'unread';
+    return proof.alertClosed === true ? 'closed' : 'open';
+  }
+  let code: unknown;
+  try {
+    code = (JSON.parse(result.content[0]?.text ?? '{}') as { code?: unknown }).code;
+  } catch {
+    return 'unread';
+  }
+  switch (code) {
+    case 'SYSTEM_ALERT_NOT_FOUND':
+      return 'no-alert';
+    case 'SYSTEM_ALERT_BUTTON_NOT_FOUND':
+    case 'SYSTEM_ALERT_BUTTON_AMBIGUOUS':
+      return 'no-button';
+    case 'SYSTEM_ALERT_TAP_FAILED':
+      return 'open';
+    default:
+      return 'unread';
+  }
+}
+
+// Settle stays off: after a tap it takes an ordinary snapshot, which brings the app to the front.
+export async function tapSystemAlertOnce(
+  label: string,
+  qaContext: QaDispatchContext,
+  run: typeof runNative = runNative,
+): Promise<SystemAlertAnswer> {
+  try {
+    const result = await run(['system-alert-tap', label], {
+      qaContext,
+      settle: { enabled: false },
+    });
+    return systemAlertAnswer(result, label);
+  } catch (error) {
+    if (isAbort(error) || (error instanceof QaDispatchError && error.code === 'RUN_CANCELLED'))
+      throw error;
+    return 'unread';
+  }
 }
 
 // System dialogs above the app require the native runner; QA snapshot uncertainty never permits fallback.

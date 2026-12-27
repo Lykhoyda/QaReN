@@ -5871,7 +5871,7 @@ fn a_pace_is_sent_confirmed_and_named_or_the_run_is_refused() {
         .unwrap();
         // The walk may not have kept it, so the report says only what was asked.
         assert!(
-            report.contains("Asked for with --pace: before each tap, scroll, swipe, Back or dialog step of the plan, wait until 4 s have passed"),
+            report.contains("Asked for with --pace: before each tap, scroll, swipe, Back, Open link or dialog step of the plan, wait until 4 s have passed"),
             "{report}"
         );
     }

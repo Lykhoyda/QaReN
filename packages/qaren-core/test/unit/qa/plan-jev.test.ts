@@ -396,6 +396,36 @@ test('a value a refused line types later stays out of the question about another
   assert.equal(request.includes('hunter2'), false);
 });
 
+// Intent: the README promise that a model question shows a placeholder for a value of an Open link line.
+test('a link value stays out of the question about another line', async () => {
+  for (const link of ['myapp://orders?token=abc123', 'myapp://orders/abc123'])
+    for (const plan of [
+      `1. Open link "${link}"\n2. Visit the abc123 card`,
+      `1. Visit the abc123 card\n2. Open link "${link}"`,
+    ]) {
+      const judge = scriptedJudge((questions) =>
+        Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'press')])),
+      );
+      await parsePlanWithJev(plan, judge);
+      const request = JSON.stringify(judge.requests);
+      assert.match(request, /Visit the/, plan);
+      assert.equal(request.includes('abc123'), false, plan);
+    }
+});
+
+// Intent: the same promise for results, where a refused line is quoted, with the model asked and without it.
+test('a refused line does not repeat a link value', async () => {
+  const plan = '1. Open link "myapp://orders?token=abc123"\n2. Visit the abc123 card';
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'unsupported')])),
+  );
+  for (const parsed of [parsePlan(plan), await parsePlanWithJev(plan, judge)])
+    assert.deepEqual(
+      parsed.refused?.map(({ line, text }) => [line, text.replace(/^2\. /, '')]),
+      [[2, 'Visit the ••• card']],
+    );
+});
+
 test('parser and preflight refusals project planned values in heading text and reasons', async () => {
   const canary = 'hunter-canary-77';
   for (const [fill, extra] of [
@@ -506,4 +536,69 @@ test('installed-app preflight refuses every line that needs the model, at its ow
   ]);
   const quoted = await preflightPlan('1. Tap "A"\n✓ "Done"', throwingJudge(), { quotedOnly: true });
   assert.ok(quoted.ok && quoted.jevRequired === false && quoted.jev.calls === 0);
+});
+
+// Intent: the Open link step. The model must never read an app link, nor turn one into a Tap.
+test('a step with an unquoted app link is refused before any model question', async () => {
+  const judge = scriptedJudge(() => assert.fail('no question may be asked'));
+  const plan = '1. Go to rndatest://x?token=abc123\n2. Visit the account tile';
+  const result = await preflightPlan(plan, judge);
+  assert.ok(!result.ok && result.code === 'PLAN_UNPARSEABLE', JSON.stringify(result));
+  assert.deepEqual(
+    result.refused?.map(({ line, reason }) => [line, reason]),
+    [[1, 'an app link in a step must stand in quotes']],
+  );
+  assert.ok((await parsePlanWithJev(plan, judge)).refused);
+  assert.equal(judge.requests.length, 0);
+});
+
+test('an Open link line with marks or words around it never shows its link to the model', async () => {
+  const judge = scriptedJudge(() => assert.fail('no question may be asked'));
+  const check = async (step: string, reason: string) => {
+    const result = await preflightPlan(`1. ${step}\n2. Visit the account tile`, judge);
+    assert.ok(!result.ok && result.code === 'PLAN_UNPARSEABLE', step);
+    assert.deepEqual(
+      result.refused?.map((line) => [line.line, line.reason]),
+      [[1, reason]],
+      step,
+    );
+    assert.ok(!JSON.stringify(result).includes('abc123'), step);
+  };
+  const oneSlash = 'rndatest:/x?token=abc123';
+  for (const link of [`"${oneSlash}"`, oneSlash])
+    for (const step of [
+      `**Open link** ${link}`,
+      `**Open link:** ${link}`,
+      `**Open link ${link}**`,
+      `*Open link* ${link}`,
+      `_Open link_ ${link}`,
+      `__Open link__ ${link}`,
+      `~~Open link~~ ${link}`,
+      `\`Open link\` ${link}`,
+      `<b>Open link</b> ${link}`,
+      `- Open link ${link}`,
+      `[ ] Open link ${link}`,
+      `Please open link ${link}`,
+      `Then open link ${link}`,
+    ])
+      await check(step, 'Open link takes a link with :// after its scheme');
+  for (const step of [
+    '**Open link** "rndatest://x?token=abc123"',
+    'Then open link “rndatest://x?token=abc123”',
+  ])
+    await check(step, 'Open link must stand alone on its line, without marks or other words');
+  assert.equal(judge.requests.length, 0);
+});
+
+test('the model cannot turn a quoted app link behind an unknown verb into a Tap', async () => {
+  const judge = scriptedJudge((questions) =>
+    'preflight' in questions
+      ? { preflight: { type: 'noul', noul: 0.99 } }
+      : Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'press')])),
+  );
+  const result = await preflightPlan('1. Launch "rndatest://x?token=abc123"', judge);
+  assert.ok(!result.ok && result.code === 'PLAN_UNPARSEABLE', JSON.stringify(result));
+  assert.match(result.refused?.[0].reason ?? '', /does not open the link/);
+  assert.equal(judge.requests.length, 2);
+  assert.ok(!JSON.stringify([judge.requests, result]).includes('rndatest://'));
 });

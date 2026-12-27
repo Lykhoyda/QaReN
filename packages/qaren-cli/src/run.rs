@@ -2639,7 +2639,7 @@ fn run_inner(
             hints.push(hint);
         }
         let boundary = |core: &dyn Fn() -> Failure| {
-            walk_failure(
+            let failure = walk_failure(
                 outcome.failure.clone(),
                 core,
                 outcome.ledger.failure.as_ref(),
@@ -2650,7 +2650,8 @@ fn run_inner(
                     (true, false) => Some(INSTALLED_APP_STEP),
                     (false, false) => None,
                 },
-            )
+            );
+            with_link_note(failure, &outcome.ledger)
         };
         let (mut result, mut failure) = match &outcome.verdict {
             Verdict::Pass => (ReceiptResult::Pass, None),
@@ -4050,6 +4051,19 @@ mod block_start_tests {
             "KEYBOARD_RUNNER_PAIR_REQUIRED",
             "KEYBOARD_HIDE_UNAVAILABLE",
             "ACTION_CONTEXT_CHANGED",
+        ] {
+            assert_eq!(refusal_code(code), FailureCode::CoreRefused, "{code}");
+        }
+    }
+
+    // Intent of the Open link step: an Open link refusal is a refusal of the run (exit 4), never a failed step.
+    #[test]
+    fn open_link_refusals_stay_core_refusals() {
+        for code in [
+            "LINK_NOT_DELIVERED",
+            "LINK_SCHEME_NOT_REGISTERED",
+            "LINK_SCHEME_UNREADABLE",
+            "LINK_WARM_UNSUPPORTED",
         ] {
             assert_eq!(refusal_code(code), FailureCode::CoreRefused, "{code}");
         }
@@ -5799,6 +5813,48 @@ fn walk_failure(
     failure
 }
 
+// The line right after a passed Open link line failed: an app can drop a link that reaches it while it loads,
+// and no system reports that. The verdict and its own next action stay.
+fn with_link_note(mut failure: Failure, ledger: &core::Ledger) -> Failure {
+    let named = failure.subreason.as_deref().is_some_and(|subreason| {
+        [
+            "duplicate-id",
+            "app-alert-in-front",
+            "keyboard-covered",
+            "text-cut",
+            PREVIOUS_PLAN_PRESS,
+        ]
+        .contains(&subreason)
+            || crate::failure::uncertain_words_for(subreason, failure.step_cause).is_some()
+    });
+    let missed = matches!(
+        failure.code,
+        FailureCode::PlanStepFailed | FailureCode::BlockStartMissing
+    );
+    let Some(seen) = ledger.failure.as_ref().filter(|_| missed && !named) else {
+        return failure;
+    };
+    let before = ledger.steps.iter().rev().find(|row| {
+        row.line != 0 && row.line != seen.step && row.origin != Some(core::RowOrigin::Support)
+    });
+    let Some(line) = before
+        .filter(|row| row.outcome == "pass" && row.link.is_some())
+        .map(|row| row.line)
+    else {
+        return failure;
+    };
+    let base = failure.next_action.as_str().trim_end();
+    let stop = if base.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    failure.next_action = OutputText::from_output(&format!(
+        "{base}{stop} The app may have ignored the link on line {line}. An app can drop a link that arrives while it is still loading. If line {line} ran on a loading screen, put Wait for \"<text or testID of the ready screen>\" before it and re-run. Otherwise check the app's link handling."
+    ));
+    failure
+}
+
 // What the run's own cleanup still has to do, read before finish_receipt consumes the record.
 struct Owed {
     held: bool,
@@ -7289,6 +7345,58 @@ mod last_screen_tests {
             .next_action
             .starts_with("same failure, plan unchanged: run check-20261030T081500Z"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Intent of the Open link step: a link that the app dropped shows only at the next line, so that line's advice names it.
+    #[test]
+    fn a_line_that_fails_right_after_a_passed_link_line_names_the_link() {
+        const NOTE: &str = "The app may have ignored the link on line 2. An app can drop a link that arrives while it is still loading. If line 2 ran on a loading screen, put Wait for \"<text or testID of the ready screen>\" before it and re-run. Otherwise check the app's link handling.";
+        let row = |line: u64, outcome: &str| {
+            json!({ "block": "b", "origin": "plan", "line": line, "attempt": 1, "kind": "step",
+                "resolvedBy": "exact", "t": 0, "outcome": outcome })
+        };
+        let link = || {
+            let mut row = row(2, "pass");
+            row["link"] = json!({ "start": "open", "prompt": "none" });
+            row
+        };
+        let advice = |steps: Vec<Value>, step: u64, subreason: &str, code: FailureCode| {
+            let ledger: core::Ledger = serde_json::from_value(json!({
+                "verdict": "FAIL", "path": "walk", "blocks": [], "steps": steps,
+                "jev": { "calls": 0, "medianMs": 0 },
+                "llmTurns": 0, "escapes": 0, "recoveries": 0,
+                "failure": { "step": step, "seen": "TARGET_WAIT_TIMEOUT: not observed", "subreason": subreason }
+            }))
+            .unwrap();
+            let core = || Failure::new("walk", code, "line failed", "read the report, then re-run");
+            let failure = walk_failure(
+                None,
+                &core,
+                ledger.failure.as_ref(),
+                Path::new("/nonexistent-qaren-runs"),
+                &record("check-20261030T090000Z", "abc"),
+                None,
+            );
+            with_link_note(failure, &ledger).next_action.to_string()
+        };
+        let failed = FailureCode::PlanStepFailed;
+        assert_eq!(
+            advice(vec![link(), row(3, "fail"), row(3, "fail")], 3, "absent", failed),
+            format!("read the report, then re-run. {NOTE}")
+        );
+        let start = advice(vec![link(), row(4, "fail")], 4, "absent", FailureCode::BlockStartMissing);
+        assert!(start.ends_with(NOTE), "{start}");
+        for steps in [
+            vec![link(), row(3, "pass"), row(4, "fail")],
+            vec![row(1, "pass"), row(4, "fail")],
+        ] {
+            let other = advice(steps, 4, "absent", failed);
+            assert!(!other.contains("ignored the link"), "{other}");
+        }
+        for subreason in ["duplicate-id", "app-alert-in-front", "previous-plan-press"] {
+            let named = advice(vec![link(), row(3, "fail")], 3, subreason, failed);
+            assert!(!named.contains("ignored the link"), "{subreason}: {named}");
+        }
     }
 
     #[test]

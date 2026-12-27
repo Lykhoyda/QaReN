@@ -735,12 +735,16 @@ function runnerTools(app: string, ends: Script['starts']): NodeJS.ProcessEnv {
     ['bin/xcodebuild', tool],
     ['bin/xcrun', tool],
     ['bin/adb', tool],
+    ['bin/plutil', tool],
+    ['../node_modules/expo-dev-client/package.json', '{}'],
+    ['../node_modules/expo-dev-launcher/package.json', '{"version":"56.0.0"}'],
     ['qaren-ios-runner/QarenIosRunner/QarenIosRunner.xcodeproj', ''],
     ['qaren-ios-runner/build/DerivedData/Build/Products/runner.xctestrun', ''],
     ['qaren-android-runner/gradlew', '#!/bin/sh\n'],
     [`${android}/debug/app-debug.apk`, 'app'],
     [`${android}/androidTest/debug/app-debug-androidTest.apk`, 'test'],
     ['starts', ''],
+    ['links', ''],
   ]) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), body, { mode: 0o755 });
@@ -805,6 +809,7 @@ async function mockWalk(
     output: stdout + stderr,
     runnerStarts:
       script.starts && readFileSync(join(dir, 'runners/starts'), 'utf8').match(/start/g)?.length,
+    links: script.starts && readFileSync(join(dir, 'runners/links'), 'utf8').split('\n').length - 1,
   };
 }
 
@@ -1006,6 +1011,35 @@ test('the app is proven again before every send, and one that restarted or lost 
     assert.deepEqual([exit, result.code], [4, 'MOCK_SCENARIO_LOST']);
     assert.equal(events.filter((event) => event === 'debugger attached').length, 1);
   }
+});
+
+// The README's promise for a mocked run, on the real link session: the app is proven before every action and
+// never started. A link would start an app that has ended, and start it without its scenario. adb still names
+// the old process here, as it does when the app restarts right after QaReN has asked it.
+async function mockedLink(platform: Platform, alertClosed: boolean, change?: Script['change']) {
+  const replies = { 'system-alert-tap': { tappedLabel: 'Open', alertClosed } };
+  // The commands that open a link take only an exact simulator.
+  const target = platform === 'ios' ? { deviceId: SIMULATOR } : {};
+  const script: Script = { first: 'match', starts: [], replies, change };
+  const walk = await mockWalk('1. Open link "myapp://orders/7"', script, platform, { target });
+  const taps = walk.events.filter((event) => event === 'runner system-alert-tap').length;
+  return { ended: [walk.result.code, walk.said, walk.links, taps], result: walk.result };
+}
+
+for (const platform of PLATFORMS)
+  test(`${platform}: a mocked link goes once to the proven app and never to one that restarted`, async () => {
+    const [same, restarted] = await Promise.all([
+      mockedLink(platform, true),
+      mockedLink(platform, true, { at: 'read', n: 1, to: 'restarted' }),
+    ]);
+    const passed = [undefined, ['plan 1 pass sent'], 1, platform === 'ios' ? 1 : 0];
+    assert.deepEqual(same.ended, passed, JSON.stringify(same.result));
+    assert.deepEqual(restarted.ended, ['MOCK_SCENARIO_LOST', ['plan 1 fail unsent'], 0, 0]);
+  });
+
+test('a mocked app that restarts while iOS asks about the link gets no second tap', async () => {
+  const { ended } = await mockedLink('ios', false, { at: 'send', n: 1, to: 'restarted' });
+  assert.deepEqual(ended, ['MOCK_SCENARIO_LOST', ['plan 1 fail sent'], 1, 1]);
 });
 
 const LOGIN: Script = {

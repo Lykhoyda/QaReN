@@ -16,6 +16,7 @@ import {
   planJevLines,
   planWithheldLines,
   planNeedsJev,
+  planLinkRefusals,
   planAppLineFaults,
   planPersonLines,
   planRequestFixtures,
@@ -113,6 +114,8 @@ export async function preflightPlan(
       jevRequired: false,
     };
   }
+  const links = planLinkRefusals(markdown);
+  if (links.length > 0) return unparseable(links, judge);
   try {
     const question = { type: 'noul' as const, instructions: 'The readiness marker is ready.' };
     const answers = await judge.ask({ readiness: 'ready' }, { preflight: question }, 'preflight');

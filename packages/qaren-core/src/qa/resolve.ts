@@ -507,7 +507,8 @@ export function stepTarget(step: Step): Target | undefined {
     step.kind === 'keyboard-enter' ||
     step.kind === 'keyboard-hide' ||
     step.kind === 'app-restart' ||
-    step.kind === 'request-fault'
+    step.kind === 'request-fault' ||
+    step.kind === 'link'
     ? undefined
     : step.kind === 'scroll'
       ? step.until
@@ -2658,13 +2659,13 @@ function targetNameMismatch(chosen: Element, phrase: string): string | undefined
   const observedName = new Set(
     [chosen.label, chosen.testID, chosen.placeholder].flatMap((name) => nameTokens(name ?? '')),
   );
-  const missing = [...new Set(nameTokens(phrase))].filter(
+  const missing = nameTokens(phrase).some(
     (word) => !GENERIC_TARGET_WORDS.has(word) && !observedName.has(word),
   );
-  if (!observedName.size || missing.length)
-    return missing.length
-      ? `the selected candidate's observed name does not contain "${missing.join(' ')}"`
-      : 'the selected candidate has no observed name';
+  // The words stay out of the reason: split and in lower case, a value of the plan no longer matches its mask.
+  if (missing)
+    return "the selected candidate's observed name does not contain every word of the target";
+  if (!observedName.size) return 'the selected candidate has no observed name';
 }
 
 function offscreenTarget(candidates: Element[], phrase: string): Resolution {

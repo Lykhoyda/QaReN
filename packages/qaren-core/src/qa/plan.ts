@@ -3,8 +3,30 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ACTION_ID_MAX_LEN } from '../domain/path-safety.js';
 import { type Judge, type Questions, confidentChoice, isRecord } from './questions.js';
-import { MASK, maskValues, matchPrivate, modelMask, projectPlanLine } from './privacy.js';
+import {
+  MASK,
+  maskValues,
+  matchPrivate,
+  modelMask,
+  planLineBody,
+  projectPlanLine,
+} from './privacy.js';
 import { NAVIGATION_ONLY_REPAIRS } from './interaction-policy.js';
+import {
+  LINK_REPAIRS,
+  LINK_REPEATED,
+  LINK_TARGET,
+  LINK_UNQUOTED,
+  WEB_LINK_TARGET,
+  isLinkRefusal,
+  isLinkTarget,
+  isWebLink,
+  linkLineRefusal,
+  linkValues,
+  namesUnquotedLink,
+  misspeltLink,
+  repeatsLink,
+} from './open-link.js';
 import {
   PERSON_WAIT_BUDGET_MS,
   PERSON_WAIT_MAX_MS,
@@ -62,6 +84,8 @@ export type Step =
   | { kind: 'echo'; input: string }
   | { kind: 'draw'; style: DrawStyle; target: Target }
   | { kind: 'request-fault'; fault: RequestFault }
+  // closed: the line starts the app from its link; no version runs it yet, so parseStep refuses it.
+  | { kind: 'link'; url: string; closed?: true }
   | { kind: 'field'; target: Target };
 
 export interface Check {
@@ -141,8 +165,6 @@ const APP_LINE_UNCOMPARED =
   'this version of the qaren command does not compare the installed app with the requires app line';
 const HORIZONTAL_NEEDS_UNTIL = 'horizontal scroll needs an until target';
 const KEYBOARD_REPAIR = 'keyboard action needs one explicit Enter or Done';
-const LINK_TARGET =
-  'QaReN has no step that opens a link yet; a Tap or Wait on a quoted link only looks for that text on screen';
 const OPTIONAL_STEP = 'QaReN has no optional or conditional steps; every plan line runs';
 const WAIT_FOR_ABSENCE = 'a Wait waits for its target to appear, never for it to go away';
 const WAIT_FOR_END = 'a Wait waits for its target to appear, never for it to finish or end';
@@ -153,15 +175,9 @@ const IGNORED_WORDS =
 const CONDITION =
   /\bif\s+(?:(?:it|they|this|that)(?:'s|’s|\s+is|\s+are)?\s+|(?:is|are)\s+)?(?:appears?|visible|present|shown|shows)\b/i;
 const OPTIONAL_NOTE = /\(\s*optional\s*\)/i;
-const LINK = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*$/;
-
-// A label can mention a link. Only a whole quoted target counts, including a bare scheme prefix.
-export const isLinkTarget = (quoted: string | undefined): boolean =>
-  quoted !== undefined && LINK.test(quoted.trim());
 
 export const PLAN_REPAIRS: Readonly<Record<string, string>> = {
-  [LINK_TARGET]:
-    'remove the link line and reach that screen with the taps a user makes in the app; to tap a control that shows the link, quote its testID',
+  ...LINK_REPAIRS,
   [OPTIONAL_STEP]:
     'remove the condition; if the control shows on every run, keep the step as a plain line, otherwise leave it out or start the app in a state where it never shows',
   [WAIT_FOR_ABSENCE]:
@@ -626,12 +642,41 @@ function ignoredWords(rest: string, step: Step): string | undefined {
   return ENDS.test(words) || ENDED.test(words.slice(first)) ? WAIT_FOR_END : IGNORED_WORDS;
 }
 
+// A label can mention a link. Only a whole quoted target counts, including a bare scheme prefix.
+const linkTargetRefusal = (quoted: string | undefined): string | undefined =>
+  !isLinkTarget(quoted) ? undefined : isWebLink(quoted!) ? WEB_LINK_TARGET : LINK_TARGET;
+
+const OPEN_LINK = new RegExp(
+  String.raw`^(close\s+(?:the\s+)?app\s+and\s+)?open\s+(?:the\s+)?link\s+("[^"]+"|“[^”]+”)${LINE_END}`,
+  'i',
+);
+
+function parseOpenLink(text: string): Extract<Step, { kind: 'link' }> | null {
+  const line = OPEN_LINK.exec(text);
+  const url = line && firstQuoted(line[2])!.trim();
+  if (!line || !url || !isLinkTarget(url)) return null;
+  return { kind: 'link', url, ...(line[1] ? { closed: true } : {}) };
+}
+
 export function parseStep(rest: string): Grammar {
   const step = parseStepDeclaration(rest);
   if ((!step || 'kind' in step) && conditional(rest, step)) return { refuse: OPTIONAL_STEP };
-  if (!step || 'refuse' in step) return step;
-  if ((step.kind === 'press' || step.kind === 'wait') && isLinkTarget(step.target.quoted))
-    return { refuse: LINK_TARGET };
+  if (step && 'refuse' in step) return step;
+  if (step?.kind === 'link') {
+    const refusal = linkLineRefusal(step);
+    return refusal ? { refuse: refusal } : step;
+  }
+  // Such a line would go to the model, which would then read the link.
+  const target =
+    step && ('target' in step ? step.target : 'until' in step ? step.until : undefined);
+  if (target?.quoted === undefined && namesUnquotedLink(rest)) return { refuse: LINK_UNQUOTED };
+  const misspelt = misspeltLink(rest);
+  if (misspelt) return { refuse: linkTargetRefusal(target?.quoted) ?? misspelt };
+  if (!step) return null;
+  if (step.kind === 'press' || step.kind === 'wait') {
+    const link = linkTargetRefusal(step.target.quoted);
+    if (link) return { refuse: link };
+  }
   const ignored = ignoredWords(rest, step);
   return ignored ? { refuse: ignored } : step;
 }
@@ -664,6 +709,8 @@ export function parseStepDeclaration(rest: string): Grammar {
       ? { kind: 'echo', input: named[1] }
       : { refuse: 'expect input needs a declared input name and "on screen"' };
   }
+  const link = parseOpenLink(rest.trim());
+  if (link) return link;
   if (BACK.test(rest)) return { kind: 'back' };
   const draw = parseDrawStep(rest.trim());
   if (draw) return draw;
@@ -1050,7 +1097,7 @@ function laterTyping(text: string): { lead: string; typed: string } | undefined 
 
 // A second problem (such as an empty block) can repeat a private link outside a quoted target.
 function refusalSource(text: string): string {
-  if (text.includes('://')) return '';
+  if (text.includes('://') || misspeltLink(planLineBody(text))) return '';
   const later = laterTyping(text);
   return later ? `${later.lead.trimEnd()} ${MASK}`.trimStart() : text;
 }
@@ -1083,11 +1130,19 @@ function projectRefusals(
   });
 }
 
+// What a line types or its link carries. No refusal, request to a person or model question repeats it.
+const itemValues = (item: Step | Check): string[] =>
+  item.kind === 'link'
+    ? linkValues(item.url)
+    : item.kind === 'fill' && item.text !== undefined
+      ? [item.text]
+      : [];
+
 function scanPlan(
   markdown: string,
   resolved: ReadonlyMap<number, Step | Check>,
   pending?: RefusedLine[],
-  fillValues?: string[],
+  planValues?: string[],
   encountered?: Item[],
   inventory = false,
 ): ParsedPlan {
@@ -1155,8 +1210,9 @@ function scanPlan(
         continue;
       }
       const target = startsOnTarget(startsOn[1]);
-      if (isLinkTarget(target.quoted)) {
-        refused.push({ line, text, reason: LINK_TARGET });
+      const link = linkTargetRefusal(target.quoted);
+      if (link) {
+        refused.push({ line, text, reason: link });
         continue;
       }
       if (
@@ -1225,7 +1281,6 @@ function scanPlan(
     } else if ('refuse' in step) {
       refused.push({ line, text, reason: step.refuse });
     } else {
-      if (step.kind === 'fill' && step.text !== undefined) fillValues?.push(step.text);
       block.items.push({ ...step, line, raw: text, source: fallback ? 'jev' : 'grammar' });
     }
   }
@@ -1239,6 +1294,19 @@ function scanPlan(
     if (!before || !['press', 'dialog', 'wait', 'check'].includes(before.kind))
       refused.push({ line: item.line, text: item.raw, reason: RESTART_PLACE });
   });
+  const links = items.flatMap((item) => (item.kind === 'link' ? [item.url] : []));
+  if (links.length > 0) {
+    const refusedLines = new Set(refused.map(({ line }) => line));
+    const linkLines = new Set(items.flatMap((item) => (item.kind === 'link' ? [item.line] : [])));
+    // The title can stand above the ## QA section.
+    const titleAt = visible.findIndex((text) => /^#\s+/.test(text));
+    visible.forEach((text, index) => {
+      const line = index + 1;
+      if (index !== titleAt && (index < start || index >= end)) return;
+      if (linkLines.has(line) || refusedLines.has(line) || !repeatsLink(text, links)) return;
+      refused.push({ line, text, reason: LINK_REPEATED });
+    });
+  }
   // Which words of a refused Fill are the value is unknown, and it may stand without quotes, so refusals and
   // model questions mask everything after the verb. A line still open for the model keeps its words there.
   const refusedFillValues = refused.flatMap(({ line, text }) => {
@@ -1247,17 +1315,12 @@ function scanPlan(
     const later = pending?.some((open) => open.line === line) ? undefined : laterTyping(text);
     return later ? [later.typed, ...quotedValues(later.typed)] : [];
   });
-  fillValues?.push(...refusedFillValues);
-  const typed = [
-    ...items.flatMap((item) =>
-      item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
-    ),
-    ...refusedFillValues,
-  ];
-  // The request is shown live and kept in the event stream, so it never repeats a value the plan types.
+  const values = [...items.flatMap(itemValues), ...refusedFillValues];
+  planValues?.push(...values);
+  // The request is shown live and kept in the event stream, so it never repeats a value of the plan.
   for (const item of items)
     if (item.kind === 'wait' && item.person !== undefined)
-      item.person = maskValues(item.person, typed);
+      item.person = maskValues(item.person, values);
   encountered?.push(...items);
   const declarations = new Map<string, string | undefined>();
   for (const item of blocks.flatMap((b) => b.items)) {
@@ -1286,7 +1349,7 @@ function scanPlan(
         ? refused.map((entry) => ({ ...entry, text: refusalSource(entry.text) }))
         : projectRefusals(
             refused,
-            typed,
+            values,
             blocks.map((block) => block.title),
           ),
     };
@@ -1357,6 +1420,10 @@ function explicitDialog(text: string): Step | { refuse: string } {
 
 function fallbackItem(text: string, kind: string): Step | Check | { refuse: string } {
   const target = { phrase: text };
+  if (kind === 'press' || kind === 'wait') {
+    const link = quotedValues(text).map(linkTargetRefusal).find(Boolean);
+    if (link) return { refuse: link };
+  }
   switch (kind) {
     case 'wait':
       return statesLimit(text) ? { refuse: WAIT_LIMIT_FORM } : { kind, target };
@@ -1395,13 +1462,25 @@ function fallbackItem(text: string, kind: string): Step | Check | { refuse: stri
   }
 }
 
-export async function parsePlanWithJev(markdown: string, judge: Judge): Promise<ParsedPlan> {
+// Every refusal the plan's words settle, when one concerns a link: such a plan is refused before any model question.
+export function planLinkRefusals(markdown: string): RefusedLine[] {
   const pending: RefusedLine[] = [];
-  const fillValues: string[] = [];
-  const parsed = scanPlan(markdown, new Map(), pending, fillValues);
+  const open = (line: number): boolean => pending.some((entry) => entry.line === line);
+  const refused = (scanPlan(markdown, new Map(), pending).refused ?? []).filter(
+    (entry) => !open(entry.line),
+  );
+  return refused.some((entry) => isLinkRefusal(entry.reason)) ? refused : [];
+}
+
+export async function parsePlanWithJev(markdown: string, judge: Judge): Promise<ParsedPlan> {
+  const links = planLinkRefusals(markdown);
+  if (links.length) return { refused: links };
+  const pending: RefusedLine[] = [];
+  const planValues: string[] = [];
+  const parsed = scanPlan(markdown, new Map(), pending, planValues);
   if (!pending.length) return parsed;
   const mask = modelMask(
-    [...fillValues, ...pending.flatMap(({ text }) => quotedValues(text))],
+    [...planValues, ...pending.flatMap(({ text }) => quotedValues(text))],
     pending.map(({ text }) => text),
   );
   const questions: Questions = Object.fromEntries(
@@ -1437,12 +1516,7 @@ export async function parsePlanWithJev(markdown: string, judge: Judge): Promise<
       [...(result.refused ?? []).filter((r) => !failedLines.has(r.line)), ...refused].sort(
         (a, b) => a.line - b.line,
       ),
-      [
-        ...fillValues,
-        ...[...resolved.values()].flatMap((item) =>
-          item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
-        ),
-      ],
+      [...planValues, ...[...resolved.values()].flatMap(itemValues)],
     ),
   };
 }

@@ -676,6 +676,7 @@ fn clean_for_run(value: &Value, allow_mock_phase: bool) -> Option<Value> {
                 "blur",
                 "keyboard-hide",
                 "draw",
+                "open-link",
             ]),
             "resultCode" => Some(&[
                 "KEYBOARD_DISMISS_FAILED",

@@ -419,6 +419,51 @@ for (const hooks of ['production hooks', 'no recovery hooks'] as const) {
   });
 }
 
+// Intent: a saved step that misses after an Open link line is about the screen the link opened, not the launch.
+for (const [platform, front] of [
+  ['android', 'app'],
+  ['android', 'system'],
+  ['ios', 'app'],
+] as const)
+  test(`${platform}, ${front} in front: a saved first Tap that misses after a link names the link line`, async () => {
+    const arm: Arm = { ...ID_ARM, name: `id ${platform}`, platform };
+    const { dir, yaml } = await store(arm);
+    const app = device((t) => ({ ...view([home]), front: t > 3_000 ? front : 'app' }), {
+      platform,
+      extra: {
+        linkSession: {
+          appProcess: async () => 4242,
+          open: async () => 'none',
+          cancelPrompt: async () => {},
+        },
+      },
+    });
+    const plan = arm.plan.replace(
+      '\n### ',
+      '\n### Open the link\n1. Open link "myapp://a"\n\n### ',
+    );
+    const ledger = (await runPlan(blocks(plan), app.deps, [], STORE(dir, platform))) as Ledger;
+    // Only Android waits inside the replay; iOS falls back to the plan line with the stored target.
+    assert.equal(
+      ledger.blocks.find((block) => block.key === SLUG)?.source,
+      platform === 'ios' ? 'patched' : 'replayed',
+    );
+    assert.deepEqual(app.w.sends, []);
+    assert.match(
+      ledger.failure?.seen ?? '',
+      front === 'app'
+        ? /^TARGET_NOT_FOUND_AFTER_LAUNCH: the saved step's stored test id was not found within its 15 s allowance after the link at line 4/
+        : /^TARGET_NOT_FOUND: another surface was in front of the app while the saved step waited for its stored target after the link at line 4/,
+      JSON.stringify(ledger),
+    );
+    if (front === 'app')
+      assert.equal(
+        ledger.failure?.suggestion,
+        `insert Wait for "${platform === 'ios' ? 'Profile' : 'profile-a'}" before line 8; the screen had not rendered it yet`,
+      );
+    assert.equal(readFileSync(actionFile(dir), 'utf8'), yaml);
+  });
+
 test('AI-867 R2 frozen clock: the poll count alone bounds the wait at 31 polls', async () => {
   const app = device(() => view([home]), { frozen: true });
   const { ledger, yaml, after } = await consume(ID_ARM, app);

@@ -394,7 +394,7 @@ export function isHiddenInPlaceSuggestion(suggestion: string | undefined): boole
 export function launchMissSuggestion(quoted: string, line: number, waitLine?: number): string {
   const insert = `insert Wait for "${quoted}" before line ${line}`;
   return waitLine === undefined
-    ? `${insert}; the first screen had not rendered it yet`
+    ? `${insert}; the screen had not rendered it yet`
     : `${insert}, or move line ${waitLine}'s wait to an element that renders with it`;
 }
 
