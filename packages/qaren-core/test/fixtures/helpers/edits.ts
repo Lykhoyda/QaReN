@@ -411,13 +411,13 @@ export const DECLARED_EDITS: EditList = {
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
         '      var host = this[index], control;\n' +
-        '      if (!host.hidden && !record.flat) {\n' +
-        '        if (!/^u.*TT/.test(record.node.text.kind + record.hostType)) return;\n' +
-        '        for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];\n' +
-        '        if (!control) return;\n' +
-        '      }\n' +
         "      host.words = 'unread';\n" +
         '      try {\n' +
+        '        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;\n' +
+        '        if (!host.hidden && !record.flat) {\n' +
+        '          if (/^u.*TT/.test(record.node.text.kind + record.hostType)) for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];\n' +
+        '          if (!control) return delete host.words;\n' +
+        '        }\n' +
         '        var said = record.hostType, fiber = record.fiber, paths = asked.own;\n' +
         '        do {\n' +
         '          paths.forEach(function(path) {\n' +

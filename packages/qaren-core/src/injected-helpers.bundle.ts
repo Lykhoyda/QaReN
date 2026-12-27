@@ -814,13 +814,13 @@ export const INJECTED_HELPERS = `
     // Only a code leaves.
     function compare(record, index) {
       var host = this[index], control;
-      if (!host.hidden && !record.flat) {
-        if (!/^u.*TT/.test(record.node.text.kind + record.hostType)) return;
-        for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];
-        if (!control) return;
-      }
       host.words = 'unread';
       try {
+        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;
+        if (!host.hidden && !record.flat) {
+          if (/^u.*TT/.test(record.node.text.kind + record.hostType)) for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];
+          if (!control) return delete host.words;
+        }
         var said = record.hostType, fiber = record.fiber, paths = asked.own;
         do {
           paths.forEach(function(path) {

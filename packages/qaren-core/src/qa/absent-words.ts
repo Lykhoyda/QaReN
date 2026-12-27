@@ -33,6 +33,9 @@ const OWN = [
 type OwnProp = (typeof OWN)[number];
 const SPOKEN = OWN.slice(0, 8);
 const WRAP = ['animatedProps', 'accessibilityLabel'];
+// On iOS a shown view with one of these marks can take what stands behind it out of the phone's list: a view marked as
+// modal, a native modal screen or sheet. The program answers 'unread' for it, whatever words it holds.
+const FRONT = ['aria-modal', 'accessibilityViewIsModal', 'stackPresentation'];
 
 const LINE = '(?:[^\\n]*\\n)';
 const END = '(?![^\\n])';
@@ -120,6 +123,8 @@ export function absentWordsRequest(words: string): string {
     words: scriptLiteral(words),
     own: scriptLiteral(OWN.map((prop) => prop.split('.'))),
     wrap: scriptLiteral(WRAP.map((prop) => [prop])),
+    front: scriptLiteral(FRONT),
+    over: '/true|modal|sheet/i',
     match: `RegExp(${scriptLiteral(`^${any(match)}`)})`,
     unread: `RegExp(${scriptLiteral(`^${any(unread)}`)})`,
   };

@@ -593,7 +593,8 @@ export interface ReactHostObservation {
   readOnly?: true;
   hidden?: true;
   // Compared in the app against ReactHostEvidence.wordsOf: the own words of a host that is hidden or has no size, or, for
-  // a shown text the app cannot report as plain, all text of the outermost control around it.
+  // a shown text the app cannot report as plain, all text of the outermost control around it. Always 'unread' on a shown
+  // host that may take what stands behind it out of the phone's list, such as a view marked as modal.
   words?: (typeof HIDDEN_WORDS)[number];
   // A control's text, as the app reports it, against ReactHostEvidence.wordsOf. Set by markDrawnWords, never by the app.
   drawsWords?: 'match' | 'unread';

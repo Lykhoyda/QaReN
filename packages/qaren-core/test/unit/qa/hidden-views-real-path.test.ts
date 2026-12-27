@@ -110,7 +110,8 @@ type Tree = () => Fiber[];
 // What the phone lists: its texts and views in one window, in pixels. A window of the app may stand alone there.
 interface Listed {
   window: Rect;
-  scale: number;
+  // Android alone sends one.
+  scale?: number;
   anchor: string;
   nodes: Array<[type: string, label: string, identifier: string, rect: Rect]>;
 }
@@ -145,12 +146,17 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
     const native = nativeCapture();
     const [app, front] = native.nodes;
     const box = ([x, y, width, height]: Rect) => ({ x, y, width, height });
+    // An iOS alert opens once the Wait is done: a Wait never passes behind one.
+    const absent = (options as { absent?: string })?.absent;
+    const shownNodes = (listed?.nodes ?? []).filter(
+      ([type]) => absent !== undefined || type !== 'Element(7)',
+    );
     const nodes = (
       listed
         ? [
             { ...app, rect: { x: 0, y: 0, width: 1080, height: 2400 } },
             { ...front, type: 'Window', identifier: '', label: '', rect: box(listed.window) },
-            ...listed.nodes.map(([type, label, identifier, rect], at) => ({
+            ...shownNodes.map(([type, label, identifier, rect], at) => ({
               ...front,
               ref: `@n${at}`,
               parentIndex: 1,
@@ -186,14 +192,14 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
           ...native,
           presenceCapture: undefined,
           nodes,
-          ...(listed ? { pointScale: listed.scale } : {}),
+          ...(listed?.scale ? { pointScale: listed.scale } : {}),
           snapshotVerdict: { ...native.snapshotVerdict, nodeCount: nodes.length },
         }) as never,
       react: () =>
         captureQaReact(
           client as never,
           options?.platformPresence === true || options?.typography === true,
-          (options as { absent?: string })?.absent,
+          absent,
         ),
     });
   };
@@ -925,6 +931,12 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
       button(NO_HEIGHT, host('RCTView', {}, [], ICON)),
     ),
     besideControl(
+      'an icon button without a height of its own, its icon hidden from accessibility',
+      'Card declined',
+      'RCTView',
+      button(NO_HEIGHT, host('RCTView', { accessibilityElementsHidden: true }, [], ICON)),
+    ),
+    besideControl(
       'a spoken value in a view without a height',
       'forty',
       'RCTView',
@@ -994,6 +1006,87 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
   ]);
 });
 
+// Intent: beside a pull-to-refresh control with a testID the check passed for words that stood behind a hand-made dialog
+// or a native sheet, where iOS may leave them out of its list; before, that control kept every such check unsure. The
+// marks are the props React Native 0.85 and react-native-screens 4 hand their native views.
+test('on iOS a view that takes what stands behind it off the list keeps the check unsure beside a view with a testID and no size', () => {
+  const dialog = (props: Props = { accessibilityViewIsModal: true }) =>
+    host('RCTView', {}, [host('RCTView', props, [text('Small card')])]);
+  const sheet = (type: string, stackPresentation: string) =>
+    host('RNSScreenStack', {}, [host(type, { stackPresentation }, [text('Small card')])]);
+  // QaReN's iOS runner sends an alert of the app as type 7.
+  const iosAlert: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['Element(7)', 'Discard draft?', '', [66, 360, 270, 154]],
+      ['Button', 'Keep', '', [82, 460, 238, 44]],
+    ],
+  };
+  const nowhere = (name: string, expected: string, ...more: Fiber[]) =>
+    besideControl(name, 'Report saved', expected, ...more);
+  return assertVerdicts([
+    besideControl('an icon behind a dialog', 'Card declined', 'RCTView', icon(), dialog()),
+    besideControl(
+      'an animated text behind a dialog',
+      'Copper total',
+      'RCTView',
+      animated(text('Copper total')),
+      dialog(),
+    ),
+    besideControl(
+      'a text in capitals behind a dialog',
+      'COPPER TOTAL',
+      'RCTView',
+      uppercase(),
+      dialog(),
+    ),
+    besideControl(
+      'a web page behind a dialog',
+      'Copper total',
+      'RCTView',
+      host('RNCWebView'),
+      dialog(),
+    ),
+    nowhere('a dialog marked by aria-modal', 'RCTView', dialog({ 'aria-modal': true })),
+    nowhere(
+      'a dialog without a height, with a testID',
+      'RCTView',
+      host('RCTView', { testID: 'dialog', accessibilityViewIsModal: true }, [], NO_HEIGHT),
+    ),
+    [
+      'an icon behind an alert',
+      'Card declined',
+      () => [pushed(list(refreshControl()), icon())],
+      'react',
+      'ios',
+      iosAlert,
+    ],
+    nowhere('a text marked as modal', 'RCTText', text('Wait', { accessibilityViewIsModal: true })),
+    nowhere('a native sheet', 'RNSModalScreen', sheet('RNSModalScreen', 'formSheet')),
+    nowhere('a contained native modal', 'RNSScreen', sheet('RNSScreen', 'containedModal')),
+    nowhere('a pushed native screen', 'PASS', sheet('RNSScreen', 'push')),
+    nowhere('a dialog that lost its mark', 'PASS', dialog({ accessibilityViewIsModal: false })),
+    nowhere('a dialog on a hidden screen', 'PASS', hidden(dialog())),
+    [
+      'a dialog while every view with a testID has a size',
+      'Report saved',
+      () => [iosHome(), pushed(dialog())],
+      'PASS',
+      'ios',
+    ],
+    [
+      'an alert while every view with a testID has a size',
+      'Report saved',
+      () => [iosHome(), pushed()],
+      'PASS',
+      'ios',
+      iosAlert,
+    ],
+  ]);
+});
+
 // Intent: the doubt above must cost no ordinary screen its answer. The Test App keeps a closed bottom sheet, a labelled
 // view without a height and with nothing in it; the other screens are common ones on which the check passed before.
 test('on iOS words that are nowhere still pass beside what the phone lists or does not draw', () => {
@@ -1004,6 +1097,18 @@ test('on iOS words that are nowhere still pass beside what the phone lists or do
       'Card declined',
       'PASS',
       flat({ accessible: true, accessibilityLabel: 'Bottom sheet' }),
+    ),
+    besideControl(
+      'views that say nothing in a view without a height',
+      'Card declined',
+      'PASS',
+      flat({}, host('RCTView', {}, [host('RNSVGPath')])),
+    ),
+    besideControl(
+      'a labelled view that clips what it holds',
+      'Copper total',
+      'PASS',
+      flat({ ...DECLINED, style: { overflow: 'hidden' } }, host('RCTView')),
     ),
     besideControl(
       'an empty container in a view without a height',

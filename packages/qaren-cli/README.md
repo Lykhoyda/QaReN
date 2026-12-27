@@ -4720,17 +4720,26 @@ does not, or it cannot be read. A text laid out with no width or no height is
 compared the same way, and so is, on iOS, a view with a testID and no width or
 height, such as a pull-to-refresh control at rest. The phone can leave a view that is
 drawn out of its list, so beside a view with a testID and no size the check has one more
-rule on iOS. It stays unsure, even when the words are nowhere, while the screen shows:
+rule on iOS. Here an element is a control, another accessible view, or a view with a
+label or a spoken value. The check stays unsure, even when the words are nowhere, while
+the screen shows:
 
 - a view of a kind QaReN does not know, such as SVG text, but not a web page in plain
   sight;
-- a view with a size of its own inside one without, unless the outer view clips it;
-- a view with a label or a spoken value, or one QaReN cannot read, inside any view without
-  a size, also one that clips what it holds;
-- a view with a label or a spoken value inside another such view or behind a modal.
+- an element without a size that holds a view with one and does not clip it, such as a
+  button around an icon with an absolute position, also when the icon is hidden from
+  accessibility;
+- a text with a size inside a view without one, unless that view clips it;
+- an element, or a view QaReN cannot read, inside any view without a size, also one that
+  clips what it holds;
+- an element inside another element or behind an open `Modal`;
+- a view marked as modal (`accessibilityViewIsModal` or `aria-modal`), a modal screen or
+  sheet of `react-native-screens`, or an alert or action sheet of the app, whatever stands
+  behind it.
 
-The phone lists an open modal on its own, so a view the modal was opened from does not
-count.
+The phone lists an open `Modal` on its own, so for what it holds, the views around it do not
+count. QaReN cannot tell when native code of the app has opened a screen of its own, such as a
+share sheet, so the check can still pass for words behind one.
 
 On Android a view with a testID and no size leaves React's text not read
 completely.
@@ -4773,8 +4782,8 @@ another window of the app, such as an alert, a date picker, a popup menu or a
 native sheet: the phone then lists only that window, and QaReN trusts the list
 only when it shows, at the same size, a testID or a whole text of the screen the
 words would be on. A screen with neither stays unsure too. The check can still pass for words split over two plain
-texts or two controls, for words an animation sets natively, behind a view marked as modal, behind a native sheet on
-iOS, and on Android behind a window that repeats a testID or text of the screen
+texts or two controls, for words an animation sets natively, on iOS behind a view marked as modal or a native sheet
+while every view with a testID has a size, and on Android behind a window that repeats a testID or text of the screen
 beneath at the same size, behind a native sheet whose window has the sheet's own
 testID and size, and behind a dialog of the app's native code that holds a second
 React root. In installed-app mode it is always missed. Text in a `display: none`

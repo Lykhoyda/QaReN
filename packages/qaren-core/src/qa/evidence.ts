@@ -452,11 +452,16 @@ const labelledAroundControl = (
   return path.slice(control + 1).some((at) => isLabelled(typography.nodes[at]));
 };
 // On iOS, beside a view with a testID and no size, one rule: a shown view that may hold the words and that the phone may
-// leave out of its list keeps the check unsure. The phone leaves out:
+// leave out of its list keeps the check unsure. The app reports no element's label or value, and the phone may leave out:
 // - a kind QaReN does not know, such as SVG text. A web page it lists.
-// - what stands inside a view without a size. Where that view clips, nothing in it is drawn, and it counts like a hidden
-//   one: only what the app cannot report.
-// - an element inside another element or behind a modal. The app reports neither its label nor its value.
+// - an element without a size that still shows what it holds, such as a button around an icon with an absolute position.
+//   The icon may be hidden from accessibility, so the element answers for it.
+// - an element, a text or a view QaReN cannot read, inside a view without a size. Where that view clips, nothing in it
+//   is drawn, and a text the app can report settles as in a hidden view.
+// - all that stands behind a view marked as modal, or behind a native modal screen or sheet. For such a view the app
+//   answers 'unread', and nobody works out what it covers.
+// - an element inside another element or behind a modal. iOS 26.5 lists a button in a button; a labelled icon and a
+//   spoken value there have not been read on a device.
 // The phone lists an open modal apart, so nothing around the modal counts.
 const doubtedBesideFlat = (
   typography: HostTypography,
@@ -467,6 +472,7 @@ const doubtedBesideFlat = (
   const node = nodes[index];
   const type = node.hostType ?? '';
   const text = isText(type);
+  if (hosts[index].words === 'unread') return true;
   if (!text && !isRead(type) && type !== 'RNCWebView') return true;
   // React Native marks every text accessible, and an element speaks for the texts in it.
   const speaks = (at: number): boolean =>
@@ -477,7 +483,11 @@ const doubtedBesideFlat = (
   const around = path.slice(1, modal < 0 ? undefined : modal);
   const flat = around.filter((at) => sizeless(nodes[at]));
   if (flat.length > 0 && (speaks(index) || unreadable(node))) return true;
-  if (!sizeless(node) && flat.some((at) => hosts[at].clips !== true)) return true;
+  if (text && !sizeless(node) && flat.some((at) => hosts[at].clips !== true)) return true;
+  const drawsInside = (): boolean =>
+    hosts[index].clips !== true &&
+    nodes.some((n, at) => !sizeless(n) && hostPath(typography, at)?.includes(index));
+  if (sizeless(node) && speaks(index) && drawsInside()) return true;
   return speaks(index) && (around.some(speaks) || outsideModal(typography, hosts, path, false));
 };
 // UIKit adds a tab of its own, with a word of its own, beyond five.
@@ -569,6 +579,8 @@ function hiddenReactCarrier(
   }
   // A view found above is proof even in a read cut short; finding none is not.
   if (!evidence.complete || !readWhole(typography)) return 'unread';
+  // Behind the app's own alert too the phone may leave out more than it lists.
+  if (flat && appAlertInFront(screen)) return 'unread';
   return answered || open.length === 0 ? open : 'unread';
 }
 
