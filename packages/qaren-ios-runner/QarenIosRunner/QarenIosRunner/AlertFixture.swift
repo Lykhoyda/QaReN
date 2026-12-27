@@ -57,11 +57,17 @@ enum AlertFixture {
 }
 
 // Its place at the top stays outside the open alert, so a second touch at the same point meets the alert as an
-// interruption. An open alert proves that the first touch arrived.
+// interruption. Its value counts the presses that arrived.
 struct AlertFixtureTopControl: View {
+  @State private var presses = 0
+
   var body: some View {
-    Button("Open alert from the top") { AlertFixture.present { _ in } }
-      .accessibilityIdentifier("alert-fixture-open-top")
+    Button("Open alert from the top") {
+      presses += 1
+      AlertFixture.present { _ in }
+    }
+    .accessibilityIdentifier("alert-fixture-open-top")
+    .accessibilityValue("\(presses)")
   }
 }
 

@@ -90,10 +90,13 @@ final class AppAlertTapRegressionTest: QarenIosRunnerTests {
     app.launch()
     currentApp = app
     currentBundleId = nil
-    let open = app.buttons["alert-fixture-open-top"].frame
-    let response = try serve(#"{"command":"tap","doubleTap":true,"x":\#(open.midX),"y":\#(open.midY)}"#)
-    XCTAssertEqual(app.alerts.count, 1, "the first tap should open the alert, and the second should not reach the app")
-    XCTAssertFalse(app.alerts.firstMatch.frame.contains(CGPoint(x: open.midX, y: open.midY)))
+    let button = app.buttons["alert-fixture-open-top"]
+    let point = CGPoint(x: button.frame.midX, y: button.frame.midY)
+    let response = try serve(#"{"command":"tap","doubleTap":true,"x":\#(point.x),"y":\#(point.y)}"#)
+    let alert = app.alerts.firstMatch
+    XCTAssertFalse(alert.frame.contains(point), "the second tap should meet the alert as an interruption")
+    alert.buttons["Keep editing"].tap()
+    XCTAssertEqual(button.value as? String, "1", "only the first tap should reach the app")
     XCTAssertFalse(response.ok)
     XCTAssertEqual(response.error?.mutation, "possible")
 #endif
