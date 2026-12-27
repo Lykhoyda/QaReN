@@ -162,6 +162,12 @@ fn building_the_app_changes_none_of_its_native_inputs() {
         };
         let app = app("app", autolinking);
         write_module(&app.root.join(dir));
+        write(
+            &app.root
+                .join(dir)
+                .join("meter-gradle-plugin/build.gradle.kts"),
+            "plugins { `java-gradle-plugin` }\n",
+        );
         if let Some(target) = link {
             std::fs::create_dir_all(app.root.join("modules")).unwrap();
             std::os::unix::fs::symlink(target, app.root.join("modules/meter")).unwrap();
@@ -174,6 +180,21 @@ fn building_the_app_changes_none_of_its_native_inputs() {
             ),
             (format!("{dir}/android/.cxx/Debug/build.ninja"), false),
             ("android/app/.cxx/Debug/build.ninja".to_string(), false),
+            (
+                format!("{dir}/meter-gradle-plugin/.gradle/9.3.1/fileHashes/fileHashes.lock"),
+                false,
+            ),
+            (
+                format!("{dir}/meter-gradle-plugin/.kotlin/errors/errors-1766812345678.log"),
+                false,
+            ),
+            (
+                format!(
+                    "{dir}/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt"
+                ),
+                true,
+            ),
+            (format!("{dir}/.gradle/notes.md"), true),
             (format!("{dir}/{MODULE_KT}"), true),
             (format!("{dir}/{BUILD_PACKAGE_KT}"), true),
             (format!("{dir}/build/withMeter.js"), true),

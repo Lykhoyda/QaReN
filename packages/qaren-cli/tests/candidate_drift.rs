@@ -408,6 +408,16 @@ fn checkout_with_local_modules() -> common::TempRepo {
         write(&module.join("android").join(script), "// a library\n");
         write(&module.join("android").join(SOURCE_KT), "package expo\n");
     }
+    // Each module also brings its own Gradle plugin: one build with only a build script, as in Expo's own packages, and
+    // one with only a settings script at its top.
+    for file in [
+        "modules/meter/meter-gradle-plugin/build.gradle.kts",
+        "modules/meter/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt",
+        "native-src/link/link-gradle-plugin/settings.gradle.kts",
+        "native-src/link/link-gradle-plugin/plugin/build.gradle.kts",
+    ] {
+        write(&app.join(file), "// the plugin\n");
+    }
     std::os::unix::fs::symlink("../native-src/link", app.join("modules/link")).unwrap();
     git(&repo, &["init", "-q"]);
     commit_all(&repo);
@@ -416,7 +426,8 @@ fn checkout_with_local_modules() -> common::TempRepo {
 
 const SOURCE_KT: &str = "src/main/java/expo/modules/build/Info.kt";
 
-// Paths Gradle wrote for these two modules in a real check, the second one compiling C++.
+// Paths Gradle wrote for these two modules in a real check, the second one compiling C++, and the ones it and Kotlin
+// write for a build of their own: Kotlin leaves its log there after a compiler error.
 fn gradle_builds_the_modules(repo: &Path, contents: &str) {
     let app = repo.join("test-app");
     for file in [
@@ -424,6 +435,11 @@ fn gradle_builds_the_modules(repo: &Path, contents: &str) {
         "modules/meter/android/build/intermediates/runtime_library_classes_jar/debug/bundleLibRuntimeToJarDebug/classes.jar",
         "native-src/link/android/build/intermediates/compile_library_classes_jar/debug/bundleLibCompileToJarDebug/classes.jar",
         "native-src/link/android/.cxx/Debug/4h2p2n6i/arm64-v8a/build.ninja",
+        "modules/meter/meter-gradle-plugin/build/libs/meter-gradle-plugin.jar",
+        "modules/meter/meter-gradle-plugin/.gradle/9.3.1/fileHashes/fileHashes.lock",
+        "modules/meter/meter-gradle-plugin/.kotlin/errors/errors-1766812345678.log",
+        "native-src/link/link-gradle-plugin/.gradle/buildOutputCleanup/buildOutputCleanup.lock",
+        "native-src/link/link-gradle-plugin/.kotlin/errors/errors-1766812345678.log",
     ] {
         write(&app.join(file), contents);
     }
@@ -492,7 +508,7 @@ fn gradle_output_of_local_modules_is_no_drift_and_no_local_change() {
 #[test]
 fn a_persons_file_changed_beside_gradle_output_is_still_drift() {
     type Edit = fn(&Path);
-    let cases: [(&str, Edit, &str); 6] = [
+    let cases: [(&str, Edit, &str); 10] = [
         (
             "a source package named build",
             |app| write(&app.join("modules/meter/android").join(SOURCE_KT), "edited"),
@@ -517,6 +533,36 @@ fn a_persons_file_changed_beside_gradle_output_is_still_drift() {
             "an android/build folder that no build script stands beside",
             |app| write(&app.join("docs/android/build/notes.md"), "edited"),
             r#""test-app/docs/android/build/notes.md""#,
+        ),
+        (
+            "the source of the module's own Gradle plugin",
+            |app| {
+                write(
+                    &app.join("modules/meter/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt"),
+                    "edited",
+                )
+            },
+            r#""test-app/modules/meter/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt""#,
+        ),
+        (
+            "a .gradle folder that no Gradle script stands beside",
+            |app| write(&app.join("docs/.gradle/notes.md"), "edited"),
+            r#""test-app/docs/.gradle/notes.md""#,
+        ),
+        (
+            "a .kotlin folder that no Gradle script stands beside",
+            |app| write(&app.join("docs/.kotlin/notes.md"), "edited"),
+            r#""test-app/docs/.kotlin/notes.md""#,
+        ),
+        (
+            "a JavaScript build beside nothing but a settings script",
+            |app| {
+                write(
+                    &app.join("native-src/link/link-gradle-plugin/build/index.js"),
+                    "edited",
+                )
+            },
+            r#""test-app/native-src/link/link-gradle-plugin/build/index.js""#,
         ),
         (
             "a file named build beside a build script",

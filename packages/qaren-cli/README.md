@@ -9541,10 +9541,14 @@ synced queries; tracked or modified files and directory entries of that name
 remain changes. This also excludes an untracked file or symlink deliberately
 named like a cookie, without any Git ignore configuration.
 Gradle's output is excluded too, tracked or not: everything inside a `build` or
-`.cxx` folder that lies beside a `build.gradle` or `build.gradle.kts`. An Android
-build writes there for every local Expo module, and the `.gitignore` Expo creates
-covers only the app's own `/ios` and `/android`. A source package or a JavaScript
-build named `build` has no build script beside it, so its files still count.
+`.cxx` folder that lies beside a `build.gradle` or `build.gradle.kts`, and inside a
+`.gradle` or `.kotlin` folder that lies beside one of those or beside a
+`settings.gradle` or `settings.gradle.kts`. An Android build writes there for every
+local Expo module, and for the Gradle plugin a module brings. Of all this, the
+`.gitignore` Expo creates covers only `.kotlin/` and the app's own `/android`. A
+source package or a JavaScript build named `build` has no build script beside it, so
+its files still count. The cost is that QaReN does not notice an edit to a file you
+committed inside one of these excluded folders.
 Changes outside these exclusions, including a nested app's `.qaren/config.yaml`,
 other files or folders under its `.qaren/playbooks`, or source files, and
 renames crossing the excluded boundary remain candidate changes.
@@ -10346,7 +10350,7 @@ entry points, and the native
 surfaces (`package.json`, `*.podspec`, `expo-module.config.json`, `ios/`,
 `android/`) of `file:`/`link:` local dependencies inside the worktree, enumerated
 from `dependencies`, `devDependencies` and `optionalDependencies`.
-That list leaves out Gradle's output beside a build script, as
+That list leaves out Gradle's output, as
 [candidate provenance](#candidate-provenance) describes it, also for a module kept
 under `plugins/`.
 Registry package plugins named in `app.json` and bare imports in traced modules are
@@ -10519,7 +10523,10 @@ available at plan time, an unavailable recheck gets one more evaluation attempt.
 If still unavailable, the run fails with `BUILD_FAILED` and a closed detail saying
 the app config could not be evaluated again after the build, including the cause.
 Changed parts fail as `CANDIDATE_DRIFTED`, which names the changed file, or the
-part when no file of the [candidate](#candidate-provenance) changed. Receipt notes
+part when no file of the [candidate](#candidate-provenance) changed. Expo's
+fingerprint does not leave out the build output of a module's own Gradle plugin when
+the plugin's folder has a name that does not end in `-gradle-plugin`, so building that
+plugin can still end the run this way, even when Git ignores the output. Receipt notes
 include `expo_fingerprint_ms` for the plan-time evaluations.
 
 An incomplete fingerprint over an existing generated native directory requires a
