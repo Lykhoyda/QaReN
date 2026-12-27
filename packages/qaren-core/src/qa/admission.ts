@@ -612,6 +612,7 @@ function bundleRequestCount(path: string, read: ReadCount): number | undefined {
 // Why a continued run did not walk on the kept app: a closed word the CLI reads beside the refusal, since the
 // refusal's sentence is masked when the run holds strict inputs.
 export type ContinuationReason =
+  | 'app_not_running'
   | 'app_process_changed'
   | 'app_identity_unknown'
   | 'app_reloaded'

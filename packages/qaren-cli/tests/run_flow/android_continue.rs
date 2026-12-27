@@ -579,6 +579,77 @@ fn a_continued_android_check_says_when_the_core_could_not_tell_the_kept_process(
     );
 }
 
+// Source: the README's promise that a kept app lost before the walk is refused by its own reason: ended, replaced, or
+// a process QaReN could not read. The check reads it after bringing the app to the front, then once the app is ready.
+#[test]
+fn a_continued_android_check_whose_kept_app_is_lost_before_the_walk_names_what_it_read() {
+    const NO_ANSWER: &str = "gave no answer QaReN could use";
+    let answers: [(Reason, &dyn Fn(&mut MockRunner, &str)); 3] = [
+        (Reason::AppNotRunning, &|mock, _| killed(mock)),
+        (Reason::AppProcessChanged, &|mock, sha| {
+            script_android_app_identity_on(mock, 5120, 61_200, BOOT_ID, sha);
+        }),
+        (Reason::AppIdentityUnknown, &|mock, _| {
+            mock.expect_run(
+                "random/boot_id",
+                CmdOutput::failed(1, "error: device offline"),
+            );
+        }),
+    ];
+    for when in ["after QaReN brought it to the front", "once it was ready"] {
+        for (reason, answer) in &answers {
+            let case = format!("{reason} {when}");
+            let continued = continue_from_first_check(false);
+            let mut mock = continued.until_decision();
+            continued.kept(&mut mock);
+            script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+            script_android_reverse_and_metro(
+                &mut mock,
+                Some(CmdOutput::success("")),
+                AndroidMetro::default(),
+            );
+            mock.expect_run(
+                "monkey --pct-syskeys 0 -p com.rndevagent.testapp",
+                CmdOutput::success(""),
+            );
+            if when == "once it was ready" {
+                continued.kept(&mut mock);
+                script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+            }
+            answer(&mut mock, &continued.apk_sha256);
+            script_metro_teardown(&mut mock, EMULATOR, None);
+            mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+            common::script_reverse_removed(&mut mock);
+
+            let receipt = run(&mut mock, &continued.req);
+
+            assert_eq!(mock.remaining(), 0, "{case}: {:?}", labels(&mock));
+            let failure = refused(&receipt, *reason);
+            let evidence: Vec<&str> = failure
+                .evidence
+                .iter()
+                .map(|seen| seen.as_str())
+                .filter(|seen| seen.contains(NO_ANSWER))
+                .collect();
+            if *reason == Reason::AppIdentityUnknown {
+                assert_eq!(evidence.len(), 1, "{case}: {failure:?}");
+                assert!(evidence[0].contains(when), "{case}: {failure:?}");
+            } else {
+                assert!(evidence.is_empty(), "{case}: {failure:?}");
+            }
+            let continuation = receipt.continuation.as_ref().unwrap();
+            assert_eq!(continuation.state, State::Lost, "{case}");
+            assert_eq!(continuation.reason, Some(*reason), "{case}");
+            assert!(!continuation.lost_in_walk, "{case}");
+            assert_eq!(
+                continued.record().continuation.as_ref(),
+                Some(continuation),
+                "{case}"
+            );
+        }
+    }
+}
+
 // D-R11 on a USB phone: a reload found only after the walk still decides the verdict before teardown, so the
 // nonpassing check removes the runner pair a passing phone check keeps.
 #[test]

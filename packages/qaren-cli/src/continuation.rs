@@ -607,10 +607,6 @@ impl Pending {
         }
     }
 
-    pub fn changed_after_continue(&self, phase: &str) -> Failure {
-        self.lost_after_continue(phase, Reason::AppProcessChanged)
-    }
-
     pub fn lost_after_continue(&self, phase: &str, reason: Reason) -> Failure {
         unproven_failure(phase, &self.from_run, reason, false)
     }
@@ -1247,7 +1243,7 @@ mod tests {
         assert_eq!(relaunched.state, State::Relaunched);
         assert_eq!(relaunched.reason, Some(Reason::AppNotRunning));
 
-        let changed = relaunching.changed_after_continue("attach");
+        let changed = relaunching.lost_after_continue("attach", Reason::AppProcessChanged);
         assert_eq!(changed.code, FailureCode::ContinuationUnproven);
         assert!(changed.detail.as_str().contains("(app_process_changed)"));
         assert!(

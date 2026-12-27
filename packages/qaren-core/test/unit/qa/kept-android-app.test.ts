@@ -151,6 +151,7 @@ test('a kept Android app is admitted beside a process it forked, and refused by 
   assert.equal(openKept(t, 'echo 41 57').error.message, PAST_ADMISSION);
   for (const [adb, reason, message] of [
     ['echo 57 60', 'app_process_changed', /expected pid 41, found 57$/],
+    ['exit 1', 'app_not_running', /expected pid 41, found none$/],
     [
       'echo "error: device offline" >&2; exit 1',
       'app_identity_unknown',
@@ -170,6 +171,7 @@ test('a kept Android app is admitted beside a process it forked, and refused by 
 test('a continued run’s refusal carries its closed reason when strict inputs mask the sentence', () => {
   const locate = (rel: string) => new URL(rel, import.meta.url).href;
   for (const reason of [
+    'app_not_running',
     'app_process_changed',
     'app_identity_unknown',
     'app_reloaded',

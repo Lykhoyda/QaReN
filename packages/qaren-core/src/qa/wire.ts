@@ -141,6 +141,7 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   lost?: true;
   // CONTINUATION_UNPROVEN only: the closed reason, which survives the masking of the message.
   continuation?:
+    | 'app_not_running'
     | 'app_process_changed'
     | 'app_identity_unknown'
     | 'app_reloaded'

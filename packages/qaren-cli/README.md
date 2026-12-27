@@ -2125,7 +2125,7 @@ different process before the walk starts, whether at the foreground, while
 QaReN waits for it to be ready or at the first screen, refuses with
 `CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running` when nothing
 runs the app any more) and records the continuation as lost. If QaReN cannot
-tell which process runs the kept app just before the walk, the reason is
+tell which process runs the kept app at one of those moments, the reason is
 `app_identity_unknown` and `failure.evidence` says what it could not read. A process
 change later in the walk ends the continuation as lost at the first line where
 the app left the kept process, whatever the verdict. The step at that line, a

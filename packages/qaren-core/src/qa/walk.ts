@@ -414,7 +414,8 @@ type AppProcessRead = (
 function continuationOf(code: string, meta: unknown): { continuation?: ContinuationReason } {
   const reason = (meta as { continuation?: unknown } | undefined)?.continuation;
   return code === 'CONTINUATION_UNPROVEN' &&
-    (reason === 'app_process_changed' ||
+    (reason === 'app_not_running' ||
+      reason === 'app_process_changed' ||
       reason === 'app_identity_unknown' ||
       reason === 'app_reloaded' ||
       reason === 'app_reload_unknown')
@@ -1169,10 +1170,11 @@ export async function openSession(
     }
     if (running !== pid) {
       await close();
+      const continuation = running === undefined ? 'app_not_running' : 'app_process_changed';
       throw new HandlerError(
         'CONTINUATION_UNPROVEN',
-        `the app process is not the one the earlier run left running (app_process_changed): expected pid ${pid}, found ${running ?? 'none'}`,
-        { continuation: 'app_process_changed' },
+        `the app process is not the one the earlier run left running (${continuation}): expected pid ${pid}, found ${running ?? 'none'}`,
+        { continuation },
       );
     }
     const rebuilt = await cdp
