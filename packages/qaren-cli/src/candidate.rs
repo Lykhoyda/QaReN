@@ -390,6 +390,15 @@ fn run_git(
     Err(format!("git {name} failed{place}: {}", output.summary()))
 }
 
+// Git sets these for a hook or a `git rebase --exec` command, and they win over `-C`: a command in a repository inside
+// the checkout would answer for the checkout's own.
+fn for_nested_repository(spec: CmdSpec) -> CmdSpec {
+    spec.env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+}
+
 // Git lists a repository inside the checkout, such as a submodule, as one folder, whatever changed in it. Its own
 // listing joins the checkout's here, so a file in it is left out, compared and named like any other.
 fn read_worktree(
@@ -420,7 +429,7 @@ fn read_worktree(
         );
         if !folder.is_empty() {
             // Git may otherwise rewrite the index in that repository's .git, which can lie in a folder the build reads.
-            status = status.env("GIT_OPTIONAL_LOCKS", "0");
+            status = for_nested_repository(status).env("GIT_OPTIONAL_LOCKS", "0");
         }
         let listed = run_git(runner, &status, "status --porcelain=v1 -z", &folder)?;
         let listed =
@@ -502,7 +511,7 @@ fn repository_change(
         });
     }
     let path = entry.path.strip_prefix(folder).unwrap_or(entry.path);
-    let status = CmdSpec::new(
+    let mut status = CmdSpec::new(
         "git-submodule-state",
         "git",
         &[
@@ -519,9 +528,19 @@ fn repository_change(
     )
     .env("GIT_LITERAL_PATHSPECS", "1")
     .env("GIT_OPTIONAL_LOCKS", "0");
+    if !folder.is_empty() {
+        status = for_nested_repository(status);
+    }
     let listed = run_git(runner, &status, "status --porcelain=v2 -z", folder)?;
+    // Header lines may come first: a person's `status.showStash` setting adds one.
+    let record = listed.split('\0').find(|line| !line.starts_with('#'));
     // <record type> SP <status> SP S<C: moved><M: tracked changes><U: untracked files> SP ...
-    let flags = listed.split(' ').nth(2).unwrap_or_default();
+    let Some(flags) = record.and_then(|record| record.split(' ').nth(2)) else {
+        return Err(format!(
+            "git status --porcelain=v2 -z did not answer for {}",
+            failure_file_phrase(entry.path, None)
+        ));
+    };
     Ok(RepositoryChange {
         moved: flags.contains('C'),
         listing: match (flags.contains('M'), flags.contains('U')) {
@@ -534,7 +553,7 @@ fn repository_change(
 
 fn head_commit(runner: &mut dyn Runner, repo_root: &Path, path: &str) -> Result<String, String> {
     let repository = repo_root.join(path);
-    let head = runner.run(&CmdSpec::new(
+    let head = runner.run(&for_nested_repository(CmdSpec::new(
         "git-submodule-head",
         "git",
         &[
@@ -546,7 +565,7 @@ fn head_commit(runner: &mut dyn Runner, repo_root: &Path, path: &str) -> Result<
             "HEAD",
         ],
         20,
-    ));
+    )));
     // Git answers this way, without a message, before the repository's first commit.
     if head.exit_code == Some(1) && head.stderr.is_empty() {
         return Ok("none".to_string());

@@ -946,7 +946,7 @@ fn local_changes_in_a_module_repository_are_compared_and_named_like_the_apps_own
     let edit: Step = |repo| write(&repo.join(METER).join("index.ts"), "edited");
     let build: Step = |repo| gradle_builds_the_meter(repo, "built");
     // The last column holds the paths below the module that the failure names, and none for no change.
-    let cases: [(&str, Step, Step, &[&str]); 11] = [
+    let cases: [(&str, Step, Step, &[&str]); 12] = [
         (
             "an edited and an untracked file that stay as they are",
             |repo| {
@@ -979,6 +979,17 @@ fn local_changes_in_a_module_repository_are_compared_and_named_like_the_apps_own
         (
             "an edited file edited again",
             |repo| write(&repo.join(METER).join("index.ts"), "first edit"),
+            edit,
+            &["/index.ts"],
+        ),
+        (
+            "an edit where Git also counts the person's stashes",
+            |repo| {
+                write(&repo.join("test-app/package.json"), "stashed");
+                let name = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+                git(repo, &[&name[..], &["stash", "-q"]].concat());
+                git(repo, &["config", "status.showStash", "true"]);
+            },
             edit,
             &["/index.ts"],
         ),
@@ -1048,6 +1059,69 @@ fn local_changes_in_a_module_repository_are_compared_and_named_like_the_apps_own
                 "{case}: {detail}"
             );
         }
+    }
+}
+
+// Runs each command as a process does that Git started for a hook in this checkout.
+struct StartedByGit {
+    inner: RealRunner,
+    git_dir: String,
+}
+
+impl Runner for StartedByGit {
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        let spec = spec.clone().env("GIT_DIR", &self.git_dir);
+        self.inner.execute(&spec, interruptible)
+    }
+    fn spawn_group_unchecked(
+        &mut self,
+        _: &CmdSpec,
+        _: &Path,
+    ) -> std::io::Result<qaren::exec::Spawned> {
+        unreachable!()
+    }
+    fn spawn_piped_unchecked(
+        &mut self,
+        _: &CmdSpec,
+        _: &Path,
+    ) -> std::io::Result<qaren::exec::PipedChild> {
+        unreachable!()
+    }
+    fn sleep(&mut self, d: std::time::Duration) {
+        self.inner.sleep(d);
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.inner.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.inner.commands_executed()
+    }
+}
+
+// Intent: a check names the file in a submodule that changed during the run, also when Git started the check, as in a
+// hook, and so named its own repository to every command below.
+#[test]
+fn a_check_that_git_started_still_reads_each_module_repository_itself() {
+    type Step = fn(&Path, &str);
+    let edit_inner: Step = |repo, text| write(&repo.join(METER).join("cpp/json/json.hpp"), text);
+    let steps = [
+        (edit_inner, "/cpp/json/json.hpp"),
+        (commit_in_the_meter as Step, ""),
+    ];
+    for (step, named) in steps {
+        let repo = checkout_with_module_repository(true);
+        step(&repo, "changed before the run");
+        let mut runner = StartedByGit {
+            inner: RealRunner::new(),
+            git_dir: repo.join(".git").to_string_lossy().into_owned(),
+        };
+        let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+        let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
+        assert_eq!(verify_unchanged_with(&mut runner, &baseline, false), Ok(()));
+        step(&repo, "changed during the run");
+        let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
+        let named = format!("contents changed: {:?}; ", format!("{METER}{named}"));
+        assert!(detail.contains(&named), "{detail}");
     }
 }
 
