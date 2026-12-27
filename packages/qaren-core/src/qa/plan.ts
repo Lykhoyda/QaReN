@@ -22,6 +22,7 @@ import {
   isLinkTarget,
   isWebLink,
   linkLineRefusal,
+  linkValues,
   namesUnquotedLink,
   misspeltLink,
   repeatsLink,
@@ -1129,11 +1130,19 @@ function projectRefusals(
   });
 }
 
+// What a line types or its link carries. No refusal, request to a person or model question repeats it.
+const itemValues = (item: Step | Check): string[] =>
+  item.kind === 'link'
+    ? linkValues(item.url)
+    : item.kind === 'fill' && item.text !== undefined
+      ? [item.text]
+      : [];
+
 function scanPlan(
   markdown: string,
   resolved: ReadonlyMap<number, Step | Check>,
   pending?: RefusedLine[],
-  fillValues?: string[],
+  planValues?: string[],
   encountered?: Item[],
   inventory = false,
 ): ParsedPlan {
@@ -1272,7 +1281,6 @@ function scanPlan(
     } else if ('refuse' in step) {
       refused.push({ line, text, reason: step.refuse });
     } else {
-      if (step.kind === 'fill' && step.text !== undefined) fillValues?.push(step.text);
       block.items.push({ ...step, line, raw: text, source: fallback ? 'jev' : 'grammar' });
     }
   }
@@ -1307,17 +1315,12 @@ function scanPlan(
     const later = pending?.some((open) => open.line === line) ? undefined : laterTyping(text);
     return later ? [later.typed, ...quotedValues(later.typed)] : [];
   });
-  fillValues?.push(...refusedFillValues);
-  const typed = [
-    ...items.flatMap((item) =>
-      item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
-    ),
-    ...refusedFillValues,
-  ];
-  // The request is shown live and kept in the event stream, so it never repeats a value the plan types.
+  const values = [...items.flatMap(itemValues), ...refusedFillValues];
+  planValues?.push(...values);
+  // The request is shown live and kept in the event stream, so it never repeats a value of the plan.
   for (const item of items)
     if (item.kind === 'wait' && item.person !== undefined)
-      item.person = maskValues(item.person, typed);
+      item.person = maskValues(item.person, values);
   encountered?.push(...items);
   const declarations = new Map<string, string | undefined>();
   for (const item of blocks.flatMap((b) => b.items)) {
@@ -1346,7 +1349,7 @@ function scanPlan(
         ? refused.map((entry) => ({ ...entry, text: refusalSource(entry.text) }))
         : projectRefusals(
             refused,
-            typed,
+            values,
             blocks.map((block) => block.title),
           ),
     };
@@ -1473,11 +1476,11 @@ export async function parsePlanWithJev(markdown: string, judge: Judge): Promise<
   const links = planLinkRefusals(markdown);
   if (links.length) return { refused: links };
   const pending: RefusedLine[] = [];
-  const fillValues: string[] = [];
-  const parsed = scanPlan(markdown, new Map(), pending, fillValues);
+  const planValues: string[] = [];
+  const parsed = scanPlan(markdown, new Map(), pending, planValues);
   if (!pending.length) return parsed;
   const mask = modelMask(
-    [...fillValues, ...pending.flatMap(({ text }) => quotedValues(text))],
+    [...planValues, ...pending.flatMap(({ text }) => quotedValues(text))],
     pending.map(({ text }) => text),
   );
   const questions: Questions = Object.fromEntries(
@@ -1513,12 +1516,7 @@ export async function parsePlanWithJev(markdown: string, judge: Judge): Promise<
       [...(result.refused ?? []).filter((r) => !failedLines.has(r.line)), ...refused].sort(
         (a, b) => a.line - b.line,
       ),
-      [
-        ...fillValues,
-        ...[...resolved.values()].flatMap((item) =>
-          item.kind === 'fill' && item.text !== undefined ? [item.text] : [],
-        ),
-      ],
+      [...planValues, ...[...resolved.values()].flatMap(itemValues)],
     ),
   };
 }

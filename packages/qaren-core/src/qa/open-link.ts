@@ -41,12 +41,23 @@ export function linkValues(url: string): string[] {
   const collect = (text: string): void => {
     if (read.has(text)) return;
     read.add(text);
-    for (const part of text.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').split(/[/?#&;]/)) {
+    const body = text.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '');
+    // Each part, and whether it stood after an = sign.
+    const parts = new Map<string, boolean>();
+    for (const part of body.split(/[/?#&;]/)) {
       const at = part.indexOf('=');
       const value = part.slice(at + 1);
+      parts.set(value, at >= 0 || parts.get(value) === true);
+    }
+    // A slash, question mark or semicolon may stand in a query value unescaped, so the whole value counts too.
+    for (const part of body.split(/[#&]/)) {
+      const at = part.indexOf('=');
+      if (at >= 0) parts.set(part.slice(at + 1), true);
+    }
+    for (const [value, afterSign] of parts) {
       for (const form of unescaped(value)) {
         if ([...form.trim()].length < MIN_VALUE_LENGTH) continue;
-        if (at >= 0 || !/^[\p{L}\p{M}-]+$/u.test(form)) values.add(form.trim());
+        if (afterSign || !/^[\p{L}\p{M}-]+$/u.test(form)) values.add(form.trim());
         // A value can be a link or a query of its own, and the app may show one part of it.
         if (form !== text && /[/?#&;=]/.test(form)) collect(form);
       }

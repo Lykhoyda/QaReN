@@ -1307,7 +1307,9 @@ counts: put such a Wait between the restart line and the link line. The restart 
 cannot stand directly after a link line, because the link must open in the same process.
 
 QaReN sends the link once and never again. On iOS it answers the system's `Open in "App"?`
-question with Open. The line passes when the app is then in front in the same process. The
+question with Open. It knows that question only in English: on a simulator in another
+language the line can pass while the question is still open, and the next line then meets it.
+The line passes when the app is then in front in the same process. The
 system does not report whether the app used the link, so check the screen it opens on the next
 line; when that line fails, `next_action` names the link line as a possible cause.
 
@@ -1327,7 +1329,7 @@ The other refusals (exit 4) are:
 
 | Code | When | Link sent |
 |---|---|---|
-| `LINK_SCHEME_NOT_REGISTERED` | the installed app does not take this link; on Android that includes an app that takes it only from other apps and not from a browser | no |
+| `LINK_SCHEME_NOT_REGISTERED` | the installed app does not take this link; on Android that includes an app that takes it only from other apps and not from a browser, or only with certain values after `?` or `#`, because QaReN asks about the link without them | no |
 | `LINK_SCHEME_UNREADABLE` | QaReN could not read which links the installed app handles | no |
 | `LINK_WARM_UNSUPPORTED` | an iOS development build on Expo SDK 55 or older, or one whose Expo launcher version cannot be found; a link may not reach the open app there | no |
 | `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line, or none since a planned restart, found something in it | no |

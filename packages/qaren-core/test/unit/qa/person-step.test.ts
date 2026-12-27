@@ -54,6 +54,15 @@ const plan = (line: string): Block[] => {
   return parsed.blocks;
 };
 
+// Intent: the README promise that QaReN's output hides a value of an Open link line. The request is shown live.
+test('the request to a person does not repeat a link value', () => {
+  const parsed = parsePlan(
+    '1. Open link "myapp://orders?token=abc123"\n2. Ask the person to "open the abc123 card" and wait for "Order"',
+  );
+  const step = parsed.blocks?.[0].items[1];
+  assert.equal(step?.kind === 'wait' && step.person, 'open the ••• card');
+});
+
 test('a person step keeps its words, its target and its own limit', () => {
   const cases: [string, number][] = [
     [LINE, 60_000],

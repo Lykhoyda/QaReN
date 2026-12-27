@@ -411,6 +411,8 @@ test('the values of a link are what follows an = sign and the path parts that ar
     ],
     ['myapp://a?x=%E0%A4', ['%E0%A4']],
     ['myapp://a?d=one=two', ['one=two', 'two']],
+    ['myapp://orders?token=abc/def', ['abc', 'abc/def']],
+    ['myapp://orders?token=abc;def&page=2', ['abc', 'abc;def']],
     ['myapp://orders/7', []],
     ['myapp://', []],
   ] as const)

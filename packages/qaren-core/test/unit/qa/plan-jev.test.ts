@@ -396,6 +396,36 @@ test('a value a refused line types later stays out of the question about another
   assert.equal(request.includes('hunter2'), false);
 });
 
+// Intent: the README promise that a model question shows a placeholder for a value of an Open link line.
+test('a link value stays out of the question about another line', async () => {
+  for (const link of ['myapp://orders?token=abc123', 'myapp://orders/abc123'])
+    for (const plan of [
+      `1. Open link "${link}"\n2. Visit the abc123 card`,
+      `1. Visit the abc123 card\n2. Open link "${link}"`,
+    ]) {
+      const judge = scriptedJudge((questions) =>
+        Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'press')])),
+      );
+      await parsePlanWithJev(plan, judge);
+      const request = JSON.stringify(judge.requests);
+      assert.match(request, /Visit the/, plan);
+      assert.equal(request.includes('abc123'), false, plan);
+    }
+});
+
+// Intent: the same promise for results, where a refused line is quoted, with the model asked and without it.
+test('a refused line does not repeat a link value', async () => {
+  const plan = '1. Open link "myapp://orders?token=abc123"\n2. Visit the abc123 card';
+  const judge = scriptedJudge((questions) =>
+    Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q, 'unsupported')])),
+  );
+  for (const parsed of [parsePlan(plan), await parsePlanWithJev(plan, judge)])
+    assert.deepEqual(
+      parsed.refused?.map(({ line, text }) => [line, text.replace(/^2\. /, '')]),
+      [[2, 'Visit the ••• card']],
+    );
+});
+
 test('parser and preflight refusals project planned values in heading text and reasons', async () => {
   const canary = 'hunter-canary-77';
   for (const [fill, extra] of [
