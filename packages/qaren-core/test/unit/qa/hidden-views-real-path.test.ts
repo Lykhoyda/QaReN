@@ -1039,6 +1039,60 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
   ]);
 });
 
+// Intent: beside a pull-to-refresh control with a testID the check passed for "Copper total" in sight, drawn as two texts
+// in a labelled group, because no single text holds it; before, that control kept every such check unsure. QaReN does
+// not know where the app draws each text, so their order settles nothing.
+test('on iOS words split over texts keep the check unsure beside a view with a testID and no size', () => {
+  const group = (...texts: string[]) => labelled(...texts.map((words) => text(words)));
+  const split = (name: string, words: string, expected: string, ...texts: string[]) =>
+    besideControl(name, words, expected, group(...texts));
+  const total: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['StaticText', 'total', '', [90, 160, 60, 20]],
+    ],
+  };
+  return assertVerdicts([
+    split('two texts', 'Copper total', 'RCTText', 'Copper ', 'total'),
+    split(
+      'two texts drawn in the other order',
+      'Copper total',
+      'RCTText',
+      'total due',
+      'Pure Copper',
+    ),
+    split('three texts', 'Copper total due', 'RCTText', 'due', 'Copper', 'total'),
+    split('a line break inside one text', 'Copper total', 'RCTText', 'Copper\ntotal'),
+    [
+      'a text and one that only the phone lists',
+      'Copper total',
+      () => [pushed(list(refreshControl()), text('Copper'), animated(text('total')))],
+      'RCTText',
+      'ios',
+      total,
+    ],
+    split('only the first of the words', 'Copper total', 'PASS', 'Copper', 'amount'),
+    split('only the last of the words', 'Copper total', 'PASS', 'Silver', 'total'),
+    split('the words with another one between them', 'Copper total due', 'PASS', 'Copper', 'due'),
+    besideControl(
+      'two texts, one of them hidden from accessibility',
+      'Copper total',
+      'PASS',
+      hidden(text('Copper')),
+      group('total'),
+    ),
+    [
+      'two texts while every view with a testID has a size',
+      'Copper total',
+      () => [iosHome(), pushed(group('Copper', 'total'))],
+      'PASS',
+      'ios',
+    ],
+  ]);
+});
+
 // Intent: beside a pull-to-refresh control with a testID the check passed for words that stood behind a hand-made dialog
 // or a native sheet, where iOS may leave them out of its list; before, that control kept every such check unsure. The
 // marks are the props React Native 0.85 and react-native-screens 4 hand their native views. On an iOS 26.5 simulator it

@@ -251,7 +251,8 @@ export type AbsenceEvidence =
   // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
   // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
   // those or in a control whose text may hold the words. Two types name no view: 'alert' is an alert of the app in
-  // front of them, 'page' a page of which iOS lists no view.
+  // front of them, 'page' a page of which iOS lists no view. 'RCTText' also stands for texts that may show the words
+  // only together.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
@@ -507,6 +508,21 @@ const doubtedBesideFlat = (
   if (sizeless(node) && speaks(index) && drawsInside()) return true;
   return speaks(index) && (around.some(speaks) || outsideModal(typography, hosts, path, false));
 };
+// Whether texts beside each other may show the words: the end of one, whole ones, then the start of another. An app can
+// draw its texts in another order than it holds them, and a space as a gap, so neither counts.
+function spreadOver(texts: string[], text: string): boolean {
+  const [words, ...parts] = [text, ...texts].map((t) => t.replace(/\s+/g, ''));
+  // How many letters of the words have been shown where one text may end.
+  const ends: number[] = [];
+  for (let at = 1; at < words.length; at++)
+    if (
+      parts.some(
+        (p) => p.endsWith(words.slice(0, at)) || ends.some((from) => words.slice(from, at) === p),
+      )
+    )
+      ends.push(at);
+  return parts.some((p) => p.includes(words) || ends.some((at) => p.startsWith(words.slice(at))));
+}
 // UIKit adds a tab of its own, with a word of its own, beyond five.
 const tabScreens = (typography: HostTypography, host: number): number =>
   typography.nodes.filter((n) => n.parentHostIndex === host && n.hostType === 'RNSTabsScreenIOS')
@@ -602,6 +618,16 @@ function hiddenReactCarrier(
   if (flat && appAlertInFront(screen)) open.unshift('alert');
   // With none of its views listed, the page may still be in sight, such as above a share sheet.
   else if (flat && listedIn(screen, evidence, typography).length === 0) open.unshift('page');
+  // Either list alone may miss a part: React's an animated text, the phone's a text in a labelled group.
+  if (flat && open.length === 0) {
+    const shown = [
+      ...typography.nodes.flatMap(({ text: own }, at) =>
+        own.kind === 'block' && evidence.hosts[at].hidden !== true ? own.content : [],
+      ),
+      ...screen.elements.flatMap((e) => (e.ref.startsWith('react:') ? [] : (e.label ?? []))),
+    ];
+    if (spreadOver(shown, text)) open.push('RCTText');
+  }
   return answered || open.length === 0 ? open : 'unread';
 }
 
