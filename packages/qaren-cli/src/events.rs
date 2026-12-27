@@ -416,7 +416,10 @@ impl Sink {
         if self.broken {
             return;
         }
-        if self.file.is_none() && self.pending.len() >= BEFORE_ATTACH {
+        // Only this event says that a run which never reaches its end was mocked, and a long preflight
+        // can fill the buffer before it.
+        let names_the_run = envelope.event == "run";
+        if self.file.is_none() && self.pending.len() >= BEFORE_ATTACH && !names_the_run {
             shared.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -619,6 +622,7 @@ pub fn finish() {
 mod tests {
     use super::*;
     use crate::failure::{Failure, FailureCode};
+    use crate::mock_scenario::MockScenarioName;
     use crate::receipt::{Receipt, ReceiptResult};
 
     fn temp(name: &str) -> crate::test_tmp::TestDir {
@@ -948,6 +952,39 @@ mod tests {
         assert_eq!(
             got.len() as u64 - 1 + last.payload["droppedEvents"].as_u64().unwrap(),
             5000
+        );
+    }
+
+    // Intent: a mocked check says so while it runs and when it dies, also after a preflight that waited
+    // minutes for a freshly started emulator, reading it every two seconds.
+    #[test]
+    fn a_long_preflight_never_costs_the_event_that_names_the_run() {
+        let dir = temp("long-preflight");
+        let path = dir.join("events.jsonl");
+        let (mut ev, gate, writer) = Events::stalled();
+        gate.send(()).unwrap();
+        for _ in 0..300 {
+            ev.cmd("adb-dumpsys-power", Edge::Start, None, None);
+        }
+        // The buffer holds 256, and the writer has to have met the rest before the run gets its folder.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while ev.shared.dropped.load(Ordering::Relaxed) < 44 {
+            assert!(Instant::now() < deadline, "the writer took nothing");
+            std::thread::yield_now();
+        }
+        let client = crate::client::detect(&crate::exec::MockRunner::new());
+        let mock = MockScenarioName::parse("empty-list").map(MockSummary::requested);
+        ev.run("check-1", "check", "android", &client, &[], mock.ok().as_ref());
+        ev.attach(&path);
+        ev.finish();
+        writer.join().unwrap();
+        let got = lines(&path);
+        assert_eq!(got.len(), 257);
+        let run = got.last().unwrap();
+        assert_eq!(run.event, "run");
+        assert_eq!(
+            run.payload["mock"],
+            json!({"mocked": true, "scenario": "empty-list", "confirmation": "requested"})
         );
     }
 
