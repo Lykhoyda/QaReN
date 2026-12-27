@@ -551,19 +551,19 @@ fn read_json(path: &Path) -> Result<serde_json::Value, String> {
 // `libc` settings, or else the platform of the Node.js that runs npm.
 fn platform_mismatch(entry: &serde_json::Value, settings: &NpmSettings) -> bool {
     let excludes = |field: &str, here: &str| {
-        entry
-            .get(field)
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|list| {
-                let names: Vec<&str> = list.iter().filter_map(serde_json::Value::as_str).collect();
-                // npm reads a list of exactly `any` as every platform.
-                if names == ["any"] {
-                    return false;
-                }
-                let negated = names.iter().any(|n| *n == format!("!{here}"));
-                let positive: Vec<&&str> = names.iter().filter(|n| !n.starts_with('!')).collect();
-                negated || (!positive.is_empty() && !positive.iter().any(|n| **n == here))
-            })
+        // npm takes one word for a list of one, and its lockfile keeps the word as the package wrote it.
+        let names: Vec<&str> = match entry.get(field) {
+            Some(serde_json::Value::String(one)) => vec![one],
+            Some(serde_json::Value::Array(list)) => list.iter().filter_map(serde_json::Value::as_str).collect(),
+            _ => return false,
+        };
+        // npm reads a list of exactly `any` as every platform.
+        if names == ["any"] {
+            return false;
+        }
+        let negated = names.iter().any(|n| *n == format!("!{here}"));
+        let positive: Vec<&&str> = names.iter().filter(|n| !n.starts_with('!')).collect();
+        negated || (!positive.is_empty() && !positive.iter().any(|n| **n == here))
     };
     // Where npm knows no C library, as off Linux, it leaves out every package that names one.
     let other_libc = match &settings.libc {
@@ -690,6 +690,35 @@ pub fn npm_inventory(project_root: &Path, settings: &NpmSettings) -> NpmInventor
         Ok(()) => NpmInventory::Matches,
         Err(why) => NpmInventory::Stale(why),
     }
+}
+
+// The inventory compares records, not every file, and a commit can bring both: a pull request's own node_modules, or a
+// branch that changes a committed one. So a tree Git tracks any part of is never reused. By folder identity, not by
+// name: on some file systems a path in another letter case, the app folder's included, is the same folder. There one
+// non-ASCII letter also counts as an s, so the query says module and not modules.
+pub fn modules_outside_git(runner: &mut dyn Runner, project_root: &Path) -> Result<(), String> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+    let unknown = |why: &str| format!("QaReN cannot tell whether Git tracks files in node_modules ({why})");
+    let identity = |path: &Path| std::fs::symlink_metadata(project_root.join(path)).map(|meta| (meta.dev(), meta.ino()));
+    let modules = identity(Path::new("node_modules")).map_err(|e| unknown(&e.kind().to_string()))?;
+    let listed = runner.run(
+        &CmdSpec::new("git-ls-files-modules", "git", &["ls-files", "-z", "--", ":(top,icase)*node_module*"], 20).cwd(project_root),
+    );
+    if !listed.ok() {
+        return Err(unknown("git ls-files failed"));
+    }
+    let tracked: std::collections::BTreeSet<&Path> =
+        listed.stdout.split_terminator('\0').flat_map(|path| Path::new(path).ancestors()).collect();
+    for path in tracked {
+        match identity(path) {
+            Ok(found) if found != modules => {}
+            Ok(_) => return Err("Git tracks files in it, so a commit can have changed what is installed".into()),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(unknown(&e.kind().to_string())),
+        }
+    }
+    Ok(())
 }
 
 fn npm_inventory_inner(project_root: &Path, settings: &NpmSettings) -> Result<(), String> {

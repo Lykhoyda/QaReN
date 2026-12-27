@@ -857,7 +857,11 @@ other package is on disk, every package the app or another package requires has 
 lockfile entry where npm looks for it, every entry records where it came from (and,
 for a registry download, its integrity), and QaReN's own last `npm ci` recorded the
 same `package.json`, `package-lock.json` and `patches` folder contents. A tree that
-npm installed outside QaReN therefore installs once more. An app with a script that
+npm installed outside QaReN therefore installs once more. None of this compares every
+file inside a package, and a commit, such as a pull request's, can bring changed files
+with matching records. So an app that has any part of `node_modules` in Git installs on
+every run, and one that differs after `npm ci` from what is committed refuses as
+[candidate drift](#candidate-provenance). An app with a script that
 `npm ci` runs, such as `postinstall`, `prepare` or `dependencies`, installs on every
 run unless that script runs only `patch-package` or `husky`, or npm's `ignore-scripts` is on:
 QaReN cannot tell which files such a script reads. Inside a package QaReN checks only

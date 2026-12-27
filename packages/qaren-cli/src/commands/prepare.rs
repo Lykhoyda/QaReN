@@ -1596,7 +1596,16 @@ fn install_npm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
     }
     let settings = read_npm_settings(ctx, &project_root)?;
     ensure_running(ctx.runner, "deps")?;
-    match crate::package_manager::npm_inventory(&project_root, &settings) {
+    let inventory = match crate::package_manager::npm_inventory(&project_root, &settings) {
+        crate::package_manager::NpmInventory::Matches => {
+            match crate::package_manager::modules_outside_git(ctx.runner, &project_root) {
+                Ok(()) => crate::package_manager::NpmInventory::Matches,
+                Err(why) => crate::package_manager::NpmInventory::Stale(why),
+            }
+        }
+        stale => stale,
+    };
+    match inventory {
         crate::package_manager::NpmInventory::Matches => {
             ctx.notes.push((
                 "npm_install".into(),

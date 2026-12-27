@@ -10843,13 +10843,14 @@ fn local_npm_repo() -> Option<common::TempRepo> {
 }
 
 // The reuse a later run relies on is written by the run's own successful `npm ci`: the next unchanged run starts
-// no installer, and a changed patch brings exactly one more install.
+// no installer, and a changed patch brings exactly one more install. A tree Git tracks is never reused, because a
+// pull request can commit one with matching records and changed code.
 #[test]
 fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
     let Some(repo) = local_npm_repo() else { return };
     let app = repo.join("test-app");
     let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
-    let check = |installs: bool| {
+    let check = |tracked: Option<&str>, installs: bool| {
         let mut mock = MockRunner::new();
         mock.real_piped = Some((
             "npm-install".into(),
@@ -10857,6 +10858,9 @@ fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
         ));
         script_npm_until_install(&mut mock, &repo);
         script_npm_script_policy(&mut mock, "false");
+        if let Some(listed) = tracked {
+            mock.expect_run("git ls-files -z -- :(top,icase)*node_module*", CmdOutput::success(listed));
+        }
         if installs {
             mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
             mock.expect_run("ps", CmdOutput::success("qaren-build"));
@@ -10871,19 +10875,25 @@ fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
         std::fs::remove_dir_all(RunRecord::run_dir(&repo, &receipt.run_id)).unwrap();
         (receipt, ran)
     };
-    let (first, ran) = check(true);
+    let (first, ran) = check(None, true);
     assert_eq!(ran, 1);
     assert_eq!(first.outcomes["npm_install_outcome"], "npm ci replaced node_modules", "{:?}", first.outcomes);
     assert!(app.join("node_modules/pad-local/package.json").is_file());
-    let (second, ran) = check(false);
+    let (second, ran) = check(Some(""), false);
     assert_eq!(ran, 0, "{:?}", second.outcomes);
     assert!(second.outcomes["npm_install"].starts_with("skipped:"), "{:?}", second.outcomes);
+    let (committed, ran) = check(Some("node_modules/pad-local/index.js\0"), true);
+    assert_eq!(ran, 1, "{:?}", committed.outcomes);
+    assert_eq!(
+        committed.outcomes["npm_install"],
+        "npm ci will replace node_modules: Git tracks files in it, so a commit can have changed what is installed"
+    );
     std::fs::create_dir_all(app.join("patches")).unwrap();
     std::fs::write(app.join("patches/pad-local+1.0.0.patch"), "--- a/index.js\n+++ b/index.js\n").unwrap();
-    let (third, ran) = check(true);
+    let (third, ran) = check(None, true);
     assert_eq!(ran, 1);
     assert!(third.outcomes["npm_install"].contains("patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install"), "{:?}", third.outcomes);
-    let (_, ran) = check(false);
+    let (_, ran) = check(Some(""), false);
     assert_eq!(ran, 0);
 }
 
@@ -11782,6 +11792,8 @@ fn an_npm_tree_installed_with_scripts_ignored_is_reinstalled_with_its_postinstal
             mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
             mock.expect_run("ps", CmdOutput::success("qaren-build"));
             mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        } else {
+            mock.expect_run("git ls-files", CmdOutput::success(""));
         }
         let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
         assert_eq!(receipt.failure.as_ref().map(|f| f.code), Some(FailureCode::IosBuildCapabilityUnavailable));

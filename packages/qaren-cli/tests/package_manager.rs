@@ -7,8 +7,8 @@ mod common;
 use qaren::exec::{CmdOutput, CmdSpec, MockRunner, RealRunner, Runner};
 use qaren::failure::FailureCode;
 use qaren::package_manager::{
-    check_registry_auth, lockfile_sha256, npm_inputs_digest, npm_install_spec, npm_inventory, record_npm_inputs, select,
-    Manager, NpmInventory, NpmSettings,
+    check_registry_auth, lockfile_sha256, modules_outside_git, npm_inputs_digest, npm_install_spec, npm_inventory,
+    record_npm_inputs, select, Manager, NpmInventory, NpmSettings,
 };
 use std::path::Path;
 use std::process::Command;
@@ -366,7 +366,7 @@ fn another_tool_in_package_json_refuses() {
     );
 }
 
-fn git(repo: &Path, args: &[&str]) {
+fn git(repo: &Path, args: &[&str]) -> String {
     let output = RealRunner::new().run(
         &CmdSpec::new("git", "git", args, 20)
             .cwd(repo)
@@ -376,6 +376,7 @@ fn git(repo: &Path, args: &[&str]) {
             .env("GIT_COMMITTER_EMAIL", "qaren-test@example.invalid"),
     );
     assert!(output.ok(), "{}", output.summary());
+    output.stdout
 }
 
 // The receipt and exit code a person sees: a refusal exits 4, a candidate fault exits 1.
@@ -558,15 +559,42 @@ fn an_optional_package_for_another_c_library_is_reused_without_it_and_stale_for_
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
     stale_for(&app, &installs_for("null", "null", "other-libc"), "node_modules/other-libc-local is ");
 
-    edit_json(&app.join("package-lock.json"), |lock| {
-        lock["packages"]["node_modules/other-libc-local"]["libc"] = serde_json::json!(["glibc"]);
-    });
     let glibc = installs_for("linux", "x64", "glibc");
     let musl = installs_for("linux", "x64", "musl");
-    record_npm_inputs(&app, &npm_inputs_digest(&app, &musl).unwrap()).unwrap();
-    assert_eq!(npm_inventory(&app, &musl), NpmInventory::Matches);
-    stale_for(&app, &glibc, "node_modules/other-libc-local is ");
-    stale_for(&app, &installs_for("linux", "x64", "other-libc"), "npm's ignore-scripts, os, cpu or libc setting changed");
+    for names in [serde_json::json!(["glibc"]), serde_json::json!("glibc")] {
+        edit_json(&app.join("package-lock.json"), |lock| {
+            lock["packages"]["node_modules/other-libc-local"]["libc"] = names;
+        });
+        record_npm_inputs(&app, &npm_inputs_digest(&app, &musl).unwrap()).unwrap();
+        assert_eq!(npm_inventory(&app, &musl), NpmInventory::Matches);
+        stale_for(&app, &glibc, "node_modules/other-libc-local is ");
+        stale_for(&app, &installs_for("linux", "x64", "other-libc"), "npm's ignore-scripts, os, cpu or libc setting changed");
+    }
+}
+
+// Bug: every run installed an app again when an optional package names its platform in one word, `"os": "win32"`, and
+// not in a list. npm keeps the word as written in the lockfile and reads it as a list of one.
+#[test]
+fn an_optional_package_that_names_its_platform_in_one_word_is_judged_as_npm_judges_it() {
+    let left_out = [("other-os-local", "\"os\": \"win32\""), ("other-cpu-local", "\"cpu\": \"mips\"")];
+    let installed = [("any-os-local", "\"os\": \"any\""), ("not-windows-local", "\"os\": \"!win32\"")];
+    let Some((_fixture, app)) = npm_app_with(&[left_out, installed].concat(), None) else { return };
+    let lock: serde_json::Value = serde_json::from_slice(&std::fs::read(app.join("package-lock.json")).unwrap()).unwrap();
+    assert_eq!(lock["packages"]["node_modules/other-os-local"]["os"], "win32");
+    for (name, _) in left_out {
+        assert!(!app.join("node_modules").join(name).exists(), "{name}");
+    }
+    assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
+    stale_for(&app, &installs_for("win32", "null", "null"), "node_modules/other-os-local is ");
+    stale_for(&app, &installs_for("null", "mips", "null"), "node_modules/other-cpu-local is ");
+
+    for (name, _) in installed {
+        let folder = app.join("node_modules").join(name);
+        let aside = app.join(name);
+        std::fs::rename(&folder, &aside).unwrap();
+        stale(&app, &format!("node_modules/{name} is missing on disk"));
+        std::fs::rename(&aside, &folder).unwrap();
+    }
 }
 
 // Bug: every run installed an app again when an optional package npm left out for the platform had dependencies of
@@ -600,6 +628,46 @@ fn what_only_a_left_out_optional_package_needs_may_be_absent_and_nothing_else() 
     std::fs::write(forced.join("package.json"), "{\"name\": \"other-os-local\", \"version\": \"1.0.0\"}\n").unwrap();
     recorded_install(&app);
     stale(&app, "node_modules/helper-local is ");
+}
+
+// Bug: a pull request could commit its own node_modules with matching records and changed code, and a fresh checkout of
+// it was then tested without npm ci. The inventory cannot see changed code, so a tree Git tracks any part of is not
+// reused, under any spelling the disk takes for the same folder.
+#[test]
+fn a_tree_that_git_tracks_any_part_of_is_not_reused() {
+    let Some((fixture, app)) = npm_app() else { return };
+    let repo: &Path = &fixture;
+    let outside = |app: &Path| modules_outside_git(&mut RealRunner::new(), app);
+    assert!(outside(&app).unwrap_err().contains("git ls-files failed"), "the app is in no repository");
+    git(repo, &["init", "-q"]);
+    std::fs::write(app.join(".gitignore"), "node_modules\n").unwrap();
+    git(repo, &["add", "app"]);
+    assert_eq!(outside(&app), Ok(()));
+
+    // One changed file of a package is enough: QaReN's own record stays untracked, as after a run on a branch that
+    // already committed the packages.
+    let changed = "app/node_modules/left-pad-local/index.js";
+    std::fs::write(fixture.join(changed), "module.exports = 'changed';\n").unwrap();
+    git(repo, &["add", "-f", changed]);
+    assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
+    let tracked = "Git tracks files in it, so a commit can have changed what is installed";
+    assert_eq!(outside(&app), Err(tracked.into()));
+
+    // The whole committed tree, in a fresh checkout.
+    git(repo, &["add", "-f", "app"]);
+    git(repo, &["commit", "-q", "--no-gpg-sign", "-m", "packages"]);
+    let checkout = fixture.join("checkout");
+    git(repo, &["worktree", "add", "-q", "--detach", &checkout.to_string_lossy()]);
+    assert_eq!(npm_inventory(&checkout.join("app"), &here("false")), NpmInventory::Matches);
+    assert_eq!(outside(&checkout.join("app")), Err(tracked.into()));
+
+    let blob = git(repo, &["rev-parse", &format!("HEAD:{changed}")]);
+    for folder in ["app/NODE_MODULES", "app/node_module\u{17f}", "APP/node_modules", "app/node_modules-old", "other/node_modules"] {
+        git(repo, &["read-tree", "--empty"]);
+        git(repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{},{folder}/left-pad-local/index.js", blob.trim())]);
+        let same_folder = fixture.join(folder).exists();
+        assert_eq!(outside(&app), if same_folder { Err(tracked.into()) } else { Ok(()) }, "{folder}");
+    }
 }
 
 #[test]
