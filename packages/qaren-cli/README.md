@@ -2398,6 +2398,8 @@ The receipt's `outcomes` gains these keys:
   once more, and the trimmed copy is then measured from that second start; when
   that fails too, the status names the cause, for example
   `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
+  When nothing could be recorded, as here or below API 34, the status keeps that
+  reason even if the app also restarted.
 - `video_held_frame`: in two cases. The recorder writes a frame only when the screen
   changes, so a screen that stays still can leave no frame in the trimmed copy's
   window. When the recording ended before the copy's start, the whole copy shows the
@@ -2437,8 +2439,8 @@ The receipt's `outcomes` gains these keys:
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
   [media policy](#video-publication)'s privacy verdict for that file alone
-  (`eligible`, or a withheld value with its reason and `keep this file local`),
-  not permission from `qaren publish`.
+  (`eligible`, or a withheld value with the reason that `report.md` gives and
+  `keep this file local`), not permission from `qaren publish`.
 - `video_next_step`: when there is no video, what to change: shorten or split the
   plan, install ffmpeg and ffprobe, record runs with runtime inputs (this requires non-strict rules, a TEST-PII-only
   inventory, and private output mode off; a standard run uses non-strict rules with

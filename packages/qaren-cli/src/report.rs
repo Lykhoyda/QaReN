@@ -920,7 +920,7 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             &input.ledger.video_publication.clone().unwrap_or_default(),
             status,
         ),
-        RunVideo::Check(video) => Some(video.report_line(input.ledger)),
+        RunVideo::Check(video) => Some(video.report_line()),
     });
     if let Some(line) = video {
         out.push_str(&format!("- {}\n", prose(&line)));

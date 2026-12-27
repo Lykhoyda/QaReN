@@ -13,6 +13,7 @@ pub(super) fn video_lines(run_dir: &Path) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
 struct Said {
     video: &'static str,
     // The receipt's file and its verdict, for a video that was kept.
@@ -21,6 +22,7 @@ struct Said {
     report: &'static str,
 }
 
+const STRICT: &str = "video: strict\n";
 const FILE: &str = "media/video-published.mp4";
 const INTERRUPTED: &str = "unavailable(app continuity was interrupted after admission)";
 
@@ -53,6 +55,13 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
     let changed = |line: u8, after_ms: u64, detail: serde_json::Value| serde_json::json!({"signal":"app-process-changed","line":line,"atMs":after_ms,"counted":true,"detail":detail});
     let unread = |line: u8, after_ms: u64| serde_json::json!({"signal":"app-process-unproven","line":line,"atMs":after_ms,"counted":true,"detail":{"unresolved":true}});
     let input_value = serde_json::json!({"reason":"input-value","line":5});
+    let secure_field = serde_json::json!({"reason":"secure-field","line":7});
+    let protected = Said {
+        video: "available",
+        kept: Some("withheld-privacy: a protected field or value was on screen in the published window (secure-field); keep this file local"),
+        next_step: None,
+        report: "- Video available: media/video-published.mp4; keep this file local: a protected field or value was on screen in the published window (secure-field).",
+    };
     let planned = "to get a video, record a check whose plan does not restart the app";
     let gap = "this is a QaReN gap; include the run id in feedback";
     let crash_log = "check the app's crash log";
@@ -61,11 +70,11 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         ReceiptResult::Fail,
         ReceiptResult::Refused,
     );
-    for (name, result, (strict, non_strict), cause, event, said) in [
+    for (name, result, (rules, strict, non_strict), cause, event, said) in [
         (
             "nothing to hide",
             pass,
-            ("eligible", Some("eligible")),
+            (STRICT, "eligible", Some("eligible")),
             None,
             None,
             Said {
@@ -78,20 +87,36 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         (
             "a typed value on screen",
             pass,
-            ("withheld-privacy", Some("eligible")),
+            (STRICT, "withheld-privacy", Some("eligible")),
             Some(&input_value),
             None,
             Said {
                 video: "available",
-                kept: Some("withheld-privacy: screenshot privacy disallowed capture during the walk; keep this file local"),
+                kept: Some("withheld-privacy: screenshot privacy disallowed capture during the walk (input-value); keep this file local"),
                 next_step: None,
                 report: "- Video available: media/video-published.mp4; keep this file local: screenshot privacy disallowed capture during the walk (input-value).",
             },
         ),
         (
+            "a password field on screen under non-strict rules",
+            pass,
+            ("video: non-strict\n", "withheld-privacy", Some("withheld-secret")),
+            Some(&secure_field),
+            None,
+            protected,
+        ),
+        (
+            "a password typed by the plan, without a video key",
+            fail,
+            ("", "withheld-fill", Some("withheld-secret")),
+            Some(&secure_field),
+            None,
+            protected,
+        ),
+        (
             "no privacy verdict",
             fail,
-            ("unknown", None),
+            (STRICT, "unknown", None),
             None,
             None,
             Said {
@@ -104,7 +129,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         (
             "a crash without a privacy verdict",
             fail,
-            ("unknown", None),
+            (STRICT, "unknown", None),
             None,
             Some(changed(8, 9_360, serde_json::json!({"fromPid":4940}))),
             Said {
@@ -117,7 +142,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         (
             "a restart by the plan with a typed value on screen",
             pass,
-            ("withheld-privacy", Some("eligible")),
+            (STRICT, "withheld-privacy", Some("eligible")),
             Some(&input_value),
             Some(changed(9, 14_144, serde_json::json!({"fromPid":8213,"planned":true,"toPid":9501}))),
             Said {
@@ -130,7 +155,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         (
             "an unread process",
             pass,
-            ("eligible", Some("eligible")),
+            (STRICT, "eligible", Some("eligible")),
             None,
             Some(unread(8, 10_667)),
             Said {
@@ -143,7 +168,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         (
             "an unread process with a typed value on screen",
             fail,
-            ("withheld-privacy", Some("eligible")),
+            (STRICT, "withheld-privacy", Some("eligible")),
             Some(&input_value),
             Some(unread(6, 15_911)),
             Said {
@@ -157,7 +182,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         (
             "a refusal after a restart",
             refused,
-            ("eligible", Some("eligible")),
+            (STRICT, "eligible", Some("eligible")),
             None,
             Some(changed(5, 9_000, serde_json::json!({"fromPid":17639,"toPid":18197}))),
             Said {
@@ -170,7 +195,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         (
             "a refusal while the app kept running",
             refused,
-            ("eligible", Some("eligible")),
+            (STRICT, "eligible", Some("eligible")),
             None,
             None,
             Said {
@@ -184,7 +209,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         let (repo, app) = app_repo();
         let mut req = android_request(&repo, &app);
         let config = std::fs::read_to_string(&req.config_path).unwrap();
-        std::fs::write(&req.config_path, format!("{config}video: strict\n")).unwrap();
+        std::fs::write(&req.config_path, format!("{config}{rules}")).unwrap();
         req.record = true;
         // A failed or refused walk then ends with the same cleanup as a passed one.
         req.hold = Some(false);
@@ -203,7 +228,8 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
                 .collect();
             let ledger = &mut messages.last_mut().unwrap()["payload"];
             let fields = ledger.as_object_mut().unwrap();
-            fields.insert("videoPolicy".into(), "strict".into());
+            let policy = if rules == STRICT { "strict" } else { "non-strict" };
+            fields.insert("videoPolicy".into(), policy.into());
             fields.insert("videoPublication".into(), strict.into());
             match non_strict {
                 Some(verdict) => fields.insert("nonStrictPublication".into(), verdict.into()),
@@ -248,6 +274,74 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         assert_eq!(run_dir.join(FILE).is_file(), said.kept.is_some(), "{name}");
         assert_eq!(video_lines(&run_dir), [said.report], "{name}");
     }
+}
+
+/// A passed walk during which the app's process also changed.
+fn restarted_walk(admitted: u64, after_ms: u64, line: u8, detail: serde_json::Value) -> String {
+    let mut messages: Vec<serde_json::Value> = recorded_check_stdout(admitted)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = &mut messages.last_mut().unwrap()["payload"];
+    result["publicationInterrupted"] = true.into();
+    result["continuityEvents"] = serde_json::json!([{"signal":"app-process-changed","line":line,"atMs":admitted + after_ms,"counted":true,"detail":detail}]);
+    messages.iter().map(|message| format!("{message}\n")).collect()
+}
+
+fn assert_nothing_recorded(runner: &mut RecordedCheck, req: &RunRequest, why: &str, code: &str, step: &str) {
+    let receipt = run(runner, req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(runner.0.remaining(), 0, "{:?}", labels(&runner.0));
+    assert_eq!(receipt.outcomes["video"], format!("unavailable({why})"));
+    assert_eq!(receipt.outcomes["videoReason"], code);
+    assert_eq!(receipt.outcomes["video_next_step"], step);
+    let line = format!("- Video unavailable: {}. Next step: {step}", why.replace('<', "\\<"));
+    assert_eq!(video_lines(&req.runs_root.join(run_id())), [line]);
+}
+
+// Intent, of this test and the next: offline QA of this change found checks that could record nothing and whose app
+// also restarted. They named the restart; the next step was a plan without one, which would still have given no video.
+#[test]
+fn a_check_below_api_34_says_so_although_its_plan_restarts_the_app() {
+    let (repo, app) = app_repo();
+    let mut req = android_request(&repo, &app);
+    req.record = true;
+    let mut runner = RecordedCheck(android_mock(), false, false, None);
+    let detail = serde_json::json!({"fromPid":8213,"planned":true,"toPid":9501});
+    script_recorded_android_check(&mut runner.0, &repo, 33, 0, |admitted| {
+        restarted_walk(admitted, 14_144, 1, detail)
+    });
+    assert_nothing_recorded(
+        &mut runner,
+        &req,
+        "Android API <34 stops screen recording at 180 s",
+        "android-unsupported",
+        "use an emulator with API 34 or later to record",
+    );
+}
+
+#[test]
+fn a_check_whose_recorder_did_not_start_says_so_although_its_app_restarted() {
+    let (repo, app) = app_repo();
+    let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
+    let mock = &mut runner.0;
+    script_preflight(mock, &repo);
+    script_provision(mock);
+    script_drift_status(mock);
+    mock.expect_spawn_failure("recordVideo", "recorder spawn failure");
+    script_host_probe(mock, UDID, hosts_absent());
+    let detail = serde_json::json!({"fromPid":17639,"toPid":18197});
+    let stdout = restarted_walk(mock.now_epoch_ms() + 4_100, 9_000, 2, detail);
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    script_core_identity(mock);
+    script_teardown(mock);
+    assert_nothing_recorded(
+        &mut runner,
+        &record_request(&repo, &app),
+        "recorder did not spawn",
+        "recorder-failed",
+        "run the check again; the run's verdict is not affected",
+    );
 }
 
 // Intent: a refused walk's result lost the restart of its app, so the pull request run said that no app frame was
