@@ -167,8 +167,8 @@ test('separate unmatched React controls sharing a testID still refuse before ask
   const judge = scriptedJudge(() => assert.fail('duplicate refs must not reach Jev'));
   const f = walker([screen], judge);
   const ledger = await runPlan(parsePlan('1. Tap Save').blocks!, f.deps);
-  assert.equal(ledger.verdict, 'FAIL');
-  assert.match(ledger.failure!.seen, /AMBIGUOUS_REFS/);
+  assert.equal(ledger.verdict, 'REFUSED');
+  assert.equal(ledger.code, 'AMBIGUOUS_REFS');
   assert.deepEqual(f.actions, []);
   assert.equal(judge.requests.length, 0);
 });

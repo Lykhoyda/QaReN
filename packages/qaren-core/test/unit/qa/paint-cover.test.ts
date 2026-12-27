@@ -70,6 +70,24 @@ test('a cover of two React views with one frame is noted, though iOS lists it on
   assert.deepEqual(await steps(state), ['look', 'suspect']);
 });
 
+// The bug: a passed Wait on an open note was named as covered by content that its folded panel cuts off.
+test('a view that its parent cuts off beside the note is no cover', async () => {
+  const state = recorded('plain-cover');
+  const cover = state.hosts.findIndex(([, , testID]) => testID === NOTE) + 1;
+  const [parent, , , [x, y, width], facts] = state.hosts[cover] as [
+    number,
+    string,
+    null,
+    Frame,
+    object,
+  ];
+  const panel = state.hosts.push([parent, 'RCTView', null, [x, y, width, 4], { ...facts }]) - 1;
+  state.hosts[cover][0] = panel;
+  assert.deepEqual(await steps(state), ['look', 'suspect'], 'content that runs out of its parent');
+  state.hosts[panel][4].clips = true;
+  assert.deepEqual(await steps(state), ['clear', 'clear']);
+});
+
 test('the title of a navigation bar, which React does not list, is judged by the view that holds it', async () => {
   assert.deepEqual(await steps(recorded('milk-and-bread'), titleOf), ['clear', 'clear']);
 });

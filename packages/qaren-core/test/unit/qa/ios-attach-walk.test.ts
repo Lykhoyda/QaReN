@@ -23,15 +23,14 @@ const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 const APP = 'com.example.synthetic';
 const UDID = '5A4DB0C5-0000-4000-8000-00000000F4CE';
 
-// Stops with the test: a wait that outlived the test's timeout would keep the whole test run from ending.
-async function until(t: TestContext, seen: () => boolean): Promise<void> {
-  while (!seen()) await delay(100, undefined, { signal: t.signal });
-}
-
 async function walk(
   t: TestContext,
-  // `answers`: the page also takes a debugger connection; otherwise Metro closes each one.
-  { kept = false, page }: { kept?: boolean; page?: 'listed' | 'answers' } = {},
+  // `answers`: the page also takes a debugger connection. `answers a restart`: it leaves each one open and unanswered
+  // until the app has been started again. Otherwise Metro closes each one.
+  {
+    kept = false,
+    page,
+  }: { kept?: boolean; page?: 'listed' | 'answers' | 'answers a restart' } = {},
   mockScenario?: WireRequest['mockScenario'],
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'qaren-app-end-'));
@@ -81,7 +80,9 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
   const debuggers = new WebSocketServer({ noServer: true });
   metro.on('upgrade', (request, socket, head) => {
     connections++;
-    if (page !== 'answers') return void socket.destroy();
+    if (page === 'answers a restart') {
+      if (!existsSync(launches)) return void t.after(() => socket.destroy());
+    } else if (page !== 'answers') return void socket.destroy();
     debuggers.handleUpgrade(request, socket, head, (client) =>
       client.on('message', (data) => {
         const { id, params } = JSON.parse(String(data));
@@ -147,7 +148,16 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
   let log = '';
   child.stdout.on('data', (bytes) => (stdout += bytes));
   child.stderr.on('data', (bytes) => (log += bytes));
-  const closed = once(child, 'close');
+  let over = false;
+  const closed = once(child, 'close').finally(() => (over = true));
+  // Stops with the test: a wait that outlived the test's timeout would keep the whole test run from ending.
+  // Stops with the walk too, whose log then says why it ended.
+  const until = async (seen: () => boolean): Promise<void> => {
+    while (!seen()) {
+      assert.equal(over, false, `the walk has ended:\n${log}${stdout}`);
+      await delay(100, undefined, { signal: t.signal });
+    }
+  };
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await closed;
@@ -166,9 +176,10 @@ if [ -e "${driver}" ]; then echo "502 /opt/maestro/bin/maestro --device ${UDID} 
   );
   return {
     appPid,
+    until,
     async end(): Promise<number> {
       // An end before the watch has read the process is noted without its process ID.
-      await until(t, () => existsSync(read));
+      await until(() => existsSync(read));
       app.kill('SIGKILL');
       return Date.now();
     },
@@ -204,7 +215,7 @@ test(
     const run = await walk(t);
     const firstPid = run.appPid();
     const endedAt = await run.end();
-    await until(t, run.launched);
+    await run.until(run.launched);
     await delay(1_500);
     const secondEnd = Date.now();
     process.kill(run.appPid(), 'SIGKILL');
@@ -231,7 +242,7 @@ test(
   async (t) => {
     const run = await walk(t, { page: 'answers' });
     await run.end();
-    await until(t, () => run.log().includes('ios start: restart sent'));
+    await run.until(() => run.log().includes('ios start: restart sent'));
     // The driver check before the restart answers for the next 5 s too.
     await delay(5_500);
     await run.startDriver();
@@ -248,7 +259,7 @@ test(
   async (t) => {
     const run = await walk(t);
     await run.end();
-    await until(t, () => run.log().includes('ios start: restart sent'));
+    await run.until(() => run.log().includes('ios start: restart sent'));
     run.cancel();
     const { result } = await run.result();
     assert.equal(result.code, 'RUN_CANCELLED');
@@ -260,7 +271,7 @@ test('an ended mocked app starts again in its scenario', { timeout: 40_000 }, as
   const nonce = '0'.repeat(32);
   const run = await walk(t, {}, { v: 1, name: 'one', nonce });
   await run.end();
-  await until(t, () => run.log().includes('ios start: restart sent'));
+  await run.until(() => run.log().includes('ios start: restart sent'));
   run.cancel();
   const { result, log } = await run.result();
   assert.equal(result.attachRestart?.by, 'relaunch');
@@ -285,24 +296,42 @@ test(
   async (t) => {
     const run = await walk(t, { page: 'listed' });
     const holds = (): number => run.log().split('ios start: holding the debugger').length - 1;
-    await until(t, () => holds() > 0);
+    await run.until(() => holds() > 0);
     await delay(2_000);
     assert.equal(run.connections(), 0, run.log());
     await run.registered(1);
-    await until(t, () => run.connections() > 0);
+    await run.until(() => run.connections() > 0);
     assert.match(
       run.log(),
       /ios start: the hold ended at \d+ ms: loaded\n(.*\n)*?.*ios start: debugger connect at \d+ ms/,
     );
 
     await run.end();
-    await until(t, () => holds() > 1);
+    await run.until(() => holds() > 1);
     const before = run.connections();
     await delay(2_000);
     assert.equal(run.connections(), before, run.log());
     assert.equal(run.launches().length, 1);
     await run.registered(2);
-    await until(t, () => run.connections() > before);
+    await run.until(() => run.connections() > before);
+  },
+);
+
+// An interrupted connection must leave the next one free to start. No connection opens before the restart here, so the
+// app ends while one is opening. Only an end in the 0.5 s after the walk has given one up, at 1.5 s, interrupts none.
+test(
+  'an app that ends while the debugger connection opens is started again and connected',
+  { timeout: 40_000 },
+  async (t) => {
+    const run = await walk(t, { page: 'answers a restart' });
+    await run.registered(1);
+    await run.until(() => run.connections() > 0);
+    await run.end();
+    await run.until(() => run.log().includes('ios start: restart sent'));
+    await run.registered(2);
+    // The session opens only once the app has answered over the debugger.
+    await run.until(() => run.log().includes('ios start: opening the session'));
+    assert.equal(run.launches().length, 1);
   },
 );
 
@@ -311,7 +340,7 @@ test(
   { timeout: 40_000 },
   async (t) => {
     const run = await walk(t, { kept: true, page: 'listed' });
-    await until(t, () => run.connections() > 0);
+    await run.until(() => run.connections() > 0);
     assert.doesNotMatch(run.log(), /hold/);
   },
 );

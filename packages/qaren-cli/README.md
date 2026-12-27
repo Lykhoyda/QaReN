@@ -359,7 +359,8 @@ The `run` event records the QaReN package version, the build commit from
 `QAREN_BUILD_COMMIT` when set at compile time, the harness claimed by its own
 environment markers, all matching harness markers, opt-in flag names, and
 `PI_MODEL` only when Pi is the selected harness.
-Flag values and harness session keys are never recorded. Every identity string
+Harness session keys are never recorded, nor are flag values, except the scenario name of
+[`--mock-scenario`](#launch-in-a-named-mock-scenario), which the event keeps as `mock`. Every identity string
 passes through a 64-character identifier filter; this bounds its shape rather
 than anonymising it. Markers can be inherited or spoofed, so multiple markers
 make attribution ambiguous. A failed `steps` stage preserves the core's specific
@@ -379,6 +380,14 @@ Each plan line streams a value-free start (operation identity, line and kind)
 before it runs, so its TTY and JSON row shows as running until its outcome
 arrives; a started line that never reports before the run ends is shown as
 unfinished.
+
+A check started with `--mock-scenario` is marked from its `run` event on, also when it ends without a
+final event. The TTY view keeps the
+[`MOCKED` line](#results-saved-plans-and-privacy) under the steps, cut at the terminal's width while the
+run is live, and above the verdict once it ends. `--plain` prints it under the header and again above the
+verdict, and `--json` has it as a top-level `mock`. Until the end event, `requested` means that the app has
+not confirmed the scenario yet, and `confirmed` that it had when the walk began. A mark the viewer cannot
+read shows as `UNQUALIFIED (malformed mock provenance)`, in JSON as `mockInvalid`.
 
 On a TTY, the view redraws every 250 ms; Ctrl-C exits only the viewer.
 The owner's identity is checked at most every two seconds and never after the
@@ -1419,9 +1428,11 @@ limit and no other wording. It may follow a Tap, `Accept the dialog`, `Dismiss t
 dialog`, a Wait (a [person step](#ask-a-person-to-act) included) or a `✓` check, in the
 same block or as the first line of the next one. Any other wording or place, and an iOS
 plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work. So does a
-check that [continues on the kept app](#continue-a-check-on-the-kept-app), also with
-`--relaunch-if-unproven`, because it must stay on one app process: run such a plan as a
-check of its own. A check [in a named mock scenario](#launch-in-a-named-mock-scenario)
+check that [continues on the kept app](#continue-a-check-on-the-kept-app), because it must
+stay on one app process: run such a plan as a check of its own. `--relaunch-if-unproven`
+changes that in one case only: when the source run cannot be read, for example because its
+files are gone or it was cancelled, there is no kept app to continue on, so QaReN launches
+the app afresh and accepts the line. A check [in a named mock scenario](#launch-in-a-named-mock-scenario)
 refuses the line the same way, because the scenario lives only in the app process that
 confirmed it: run such a plan without `--mock-scenario`.
 
@@ -1432,12 +1443,12 @@ long as the app may take to attach, 120 seconds by default.
 
 **What it does not do.** QaReN never opens the app at this line; it only reads the screen
 until the app is back. It cannot tell a crash at that moment from a restart that was meant.
-The video of such a check is never published, and the report says that the plan restarted
-the app. A Tap or dialog step directly before the line passes once it was sent, and its
-row is marked as not verified, because only the restart line judges it. A block that holds
-the line, or whose last step is such a Tap or dialog step, is not saved. If the app
-restarts during a Wait or check that stands before the line, that step fails: move the line
-directly after the step that restarts the app.
+A recorded run of such a plan has no video to share, and the report of a recorded
+`qaren check` says that the plan restarted the app. A Tap or dialog step directly before the
+line passes once it was sent, and its row is marked as not verified, because only the
+restart line judges it. A block that holds the line, or whose last step is such a Tap or
+dialog step, is not saved. If the app restarts during a Wait or check that stands before
+the line, that step fails: move the line directly after the step that restarts the app.
 
 | The line ends because | Result |
 |---|---|
@@ -2378,7 +2389,7 @@ The JSON receipt, `run.json`, `ledger.json`, `qaren status` and
 `confirmation`: `requested` (never confirmed), `confirmed` or `lost`. The report,
 the terminal summary and `qaren watch` say
 `MOCKED · empty-list · confirmed (not a real-server check)`, also on a failure or
-refusal. An ordinary run has no `mock`.
+refusal; `qaren watch` [says it while the check runs](#watch-a-run) too. An ordinary run has no `mock`.
 
 A mocked check neither replays nor saves blocks, except that a configured
 `loginBlock` still runs. It leaves `.qaren/plans/` alone, compares a repeated
@@ -2393,6 +2404,11 @@ follows the usual screenshot, video and [runtime input](#runtime-inputs) rules.
 The marker is the app's own statement: it does not prove that the mocks are
 right, or that no request left the app before they started.
 
+The text of `logs/core.log` is withheld. When a passed iOS Wait is marked
+[`unchecked`](#absence-checks), `logs/core-diagnostics.jsonl` keeps which reading failed,
+without app text. The file as a whole can hold app text: a failed Wait or scroll-until adds
+[labels and testIDs of nearby elements](#plan-checks-and-screen-evidence), as in any check.
+
 ### Record a check
 
 `qaren check` records no video by default. Once a check reaches the walk, its
@@ -2405,7 +2421,9 @@ typed or saw private text says
 with or without `--record`, and its receipt adds `videoReason`
 `private-history-withheld` and `video_next_step` (record the journey in one
 check, without `--continue-from`). A check refused earlier (preflight, build)
-carries no video line.
+carries no video line. `report.md` says the same in one line: `Video not recorded`,
+`Video unavailable` with the reason and the next step, or `Video available` with the
+file's name and, when the privacy verdict keeps it local, why.
 `qaren check --record` records the walk through the same recorder, start rules,
 encode and trimmed copy as `qaren pr`, including the runtime-input rule and the
 Android API 34 requirement. `--record` on `qaren pr` changes nothing, because `pr`
@@ -2436,6 +2454,8 @@ The receipt's `outcomes` gains these keys:
   once more, and the trimmed copy is then measured from that second start; when
   that fails too, the status names the cause, for example
   `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
+  When nothing could be recorded, as here or below API 34, the status keeps that
+  reason even if the app also restarted.
 - `video_held_frame`: in two cases. The recorder writes a frame only when the screen
   changes, so a screen that stays still can leave no frame in the trimmed copy's
   window. When the recording ended before the copy's start, the whole copy shows the
@@ -2475,14 +2495,17 @@ The receipt's `outcomes` gains these keys:
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
   [media policy](#video-publication)'s privacy verdict for that file alone
-  (`eligible`, or a withheld value with its reason and `keep this file local`),
-  not permission from `qaren publish`.
+  (`eligible`, or a withheld value with the reason that `report.md` gives and
+  `keep this file local`), not permission from `qaren publish`.
 - `video_next_step`: when there is no video, what to change: shorten or split the
   plan, install ffmpeg and ffprobe, record runs with runtime inputs (this requires non-strict rules, a TEST-PII-only
   inventory, and private output mode off; a standard run uses non-strict rules with
   no video key or with video: non-strict; keep real secrets classified as SECRET), use an API 34+ emulator, add a step
-  after the login that changes the screen, or rerun with `--record`. When the privacy
-  verdict would keep a video of such a login run local, it names that cause first.
+  after the login that changes the screen, or run the check again. When the privacy
+  verdict would keep a video of such a login run local, it names that cause first. When the
+  app's process changed or could not be read (`videoReason` `interrupted`), it follows from
+  what happened: read the app's crash log, record a plan that does not restart the app, or
+  report the gap to QaReN; `report.md` names the event and its plan line.
 
 The stderr summary prints the `video:` and `video file:` lines. Recording adds a
 recorder process and an encode and trim after the walk (each ffmpeg step is
@@ -3866,6 +3889,58 @@ list, nothing listed before its window counts, such as the app screen behind a m
 or below that band's centre scrolls down; one above it scrolls up. Sticky overlays
 can narrow the band even without a keyboard or when the clip is entirely above it.
 
+<a id="ios-raised-covers"></a>
+
+The iOS runner calls a target hittable while any part of it shows, but its tap lands on
+the middle. In a development build, when the screen has a view raised with a `zIndex`,
+QaReN therefore reads React's layout just before it sends a Tap, or the tap a Fill makes on
+its field (about a tenth of a second). A view over the middle takes the tap when a `zIndex`
+of its own, or of a plain view that holds it, [draws it over the
+target](#react-native-drawing-order), its `pointerEvents` take touches, no parent cuts it
+off there and iOS lists it. QaReN then sends nothing and goes on as after the runner's own
+`FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
+the cover. A field reached through the button around it gets no scroll. A covered field that
+holds the text already passes under the [already-set rules](#fill-ladder), because it needs no
+tap. One that only has the focus is refused, because the runner taps its right end before it
+clears and types.
+
+An empty field can still get its text when a wide bar with a testID covers its middle and leaves
+a strip of it free, at least 4 points high. The tap then goes to the middle of that strip, once
+the live hit read calls the field hittable and React's layout shows no view over that point,
+raised or not. One kind of view is not counted there: a view with the same frame as one that
+holds the field, unless it is an image or a blur, or a `zIndex` raises it and iOS lists it. The
+runner is not asked to clear the field, so it sends no second tap. No such tap goes to a field
+that reads as holding text, that has moved away from under the point, or that is reached through
+the button around it. None is sent for a Tap, and none where the layout cannot answer for the
+strip. A field whose text equals its own placeholder reads as empty, so the new text is added to
+it and the read-back does not match. The [Fill ladder](#fill-ladder) can then set the exact text
+through the field's change handler; without that, the step fails.
+
+An ordinary reading leaves out a view that has neither a testID nor words, so for one
+of those QaReN reads every view (about half a second): once before each tap, once more after
+a scroll, and once more before it refuses without a scroll. A target that moves by itself
+gets no further reading. A view that only repeats the target's own press, such as a label
+floating inside a field's button, is no cover.
+
+These still get the tap: a cover that no `zIndex` raises, one that is hidden from
+accessibility, one that reaches the point only by its `hitSlop`, an SVG or a navigator's own
+view that is itself the raised one, and every cover in an installed release build, where React
+reports nothing. A tap goes out as before when the layout cannot be read within a second, or
+when the reading of every view fails.
+
+The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
+screen, covered or not, and the run does not say so. One view with a testID, or one text, that
+has no size is enough, and so is a second React root. A cover on a sheet also takes the tap when
+the sheet is at half height, or holds no testID that iOS and React both list once. The [limits
+of a passed Wait's check](#ios-wait-cover-check) say where such views were seen.
+
+When a check fails or is incomplete after the step has already found a cover over its target,
+that cover still holds the tap until a complete check shows it gone or a scroll moves the
+target.
+
+The [raised-view regressions](../qaren-core/test/unit/qa/raised-cover-walker.test.ts) pin the
+cases above but not every limit.
+
 After an iOS Tap or Fill returns `FOCUS_TARGET_OCCLUDED` with mutation `none`
 and the keyboard is proven hidden, the walker checks the cover before sending
 that recovery drag. If native presence is missing, it takes one bounded presence
@@ -3895,11 +3970,12 @@ was sent, or a step that runs out of time, keeps that refusal instead of `TARGET
 <a id="free-ground-proof"></a>
 
 A real screen holds empty full-screen views outside the list (screens lower in
-the stack, navigation containers, a second window), and these alone can leave no
+the stack, navigation containers, a second window, the empty `Toolbar` that iOS
+27.2 lists over each screen of a native stack), and these alone can leave no
 free band. On a presence read with the keyboard proven hidden, the walker then
-sets aside *plain layers*: views of native type `Other`, not windows, outside
-the list's ancestry and content, whose frame holds the whole starting band and
-under which every view is again such a view. Anything else stays solid and keeps
+sets aside *plain layers*: views of native type `Other` or `Toolbar`, not windows,
+outside the list's ancestry and content, whose frame holds the whole starting band
+and under which every view is again such a view. Anything else stays solid and keeps
 today's band and refusal with no further read. Without the plain layers, the
 remaining band must host a drag and overlap neither the named cover nor any
 other view outside the list. Then up to four named elements of the list lying
@@ -4080,8 +4156,9 @@ See the [occlusion regressions](../qaren-core/test/unit/qa/occlusion-walker.test
 Fills use strict native value verification first. An eligible iOS field can skip
 typing under the [already-set rules](#fill-ladder). Otherwise a strict fill replaces
 the field's content: the bound input is cleared before typing, and verification
-expects exactly the plan text. For keyboard fallback's replacement request and
-read-back policy, see below.
+expects exactly the plan text. Only a field that reads as empty and is tapped at
+[the strip a bar leaves free](#ios-raised-covers) is not cleared first. For keyboard
+fallback's replacement request and read-back policy, see below.
 Rebinding an input without a testID requires its original label and native type,
 except for the guarded [unnamed placeholder pairing](#check-a-plan).
 The same frame alone cannot substitute a different input.
@@ -5077,6 +5154,8 @@ geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
 
+<a id="ios-wait-cover-check"></a>
+
 After a quoted Wait passes on iOS in a development build, QaReN reads React's
 layout once (about a tenth of a second). When it shows a view over the middle of
 the element, QaReN also reads every view (about half a second). If a view iOS lists
@@ -5108,12 +5187,9 @@ has these limits:
     types in one of those places still gets a note.
   - A view with exactly the frame of a view beneath it that iOS does not list, such as an
     empty view under the element, or an inner view that fills the element.
-- React reports the whole frame of content that a parent with `overflow: 'hidden'` cuts
-  off. Only what a scroll view cuts off is left out. So an open element gets a wrong note
-  when iOS lists such content and its hidden part would reach over the middle: a half
-  folded panel below the element, or a small box at its edge with wider content. The
-  content of a panel folded to no height gives no such note, because iOS does not list it.
-  A text in such a panel takes the check away, as told below.
+- React reports the whole frame of content that its parent cuts off. What a scroll view or
+  a parent with `overflow: 'hidden'` cuts off is left out. A text in a panel folded to no
+  height takes the check away, as told below.
 - A described Wait (no quotes), a text no single element carries, a Wait answered by
   a system dialog and an installed app are not checked. Their rows carry no field.
 - React also lays out pages iOS does not list, such as a pager's hidden page. Where
@@ -5147,6 +5223,19 @@ has these limits:
   a note; an element that leaves gives `unchecked`.
 - Each checked Wait delays the next step by about 0.1 s, or by about 0.6 s when every
   view is read. A later step can therefore miss a view that shows only briefly.
+
+To see why a Wait came out `unchecked`, read its `metric` rows by `line`. The reading
+of React's layout writes a `cover-layout` row and the reading of every view a
+`cover-reading` row, each with `outcome` `ok` or `failed` and its time in `ms`. A
+`failed` row names the reading that failed. Rows that all say `ok` mean the readings
+worked but could not place the element, as in the limits above; no row means the Wait's
+own reading had already listed every view. An ordinary check writes them to
+`logs/core.log`. A check that uses runtime inputs or runs in a
+[named mock scenario](#launch-in-a-named-mock-scenario) writes them to
+`logs/core-diagnostics.jsonl` instead. Two other kinds of check withhold the log and keep
+the rows nowhere, so a missing row says nothing there: one with an
+[`Answer` line](#answer-an-app-request-from-a-file) or continued from such a check, and one
+with a `QAREN_INPUT_` variable set that it does not use.
 
 Quoted and phrase target resolution scrolls up when the target's centre lies at
 or above the top of its effective trusted clipping viewport, and down otherwise;
@@ -5618,9 +5707,11 @@ does not grant press capability; a proven host press handler or native button,
 switch or link does. Unknown capability or missing positive platform presence
 refuses with `SCREEN_EVIDENCE_INCOMPLETE` rather than guessing a target. Examples are a
 button or text field without a testID, a text field with a testID but no `onChangeText`,
-and a modal over a screen whose buttons stay mounted. A Tap refused this way ends the
-run as `CORE_REFUSED` with exit code 4, and its message says to put the control's label
-or testID in quotes. When a
+and a modal over a screen whose buttons stay mounted. When React controls that QaReN
+cannot match to native ones share a testID, such as two text fields with the same testID
+and no `onChangeText`, the refusal is `AMBIGUOUS_REFS` instead. A Tap refused either way
+ends the run as `CORE_REFUSED` with exit code 4, and its message says to put the control's
+label or testID in quotes. When a
 [secure field holds a value the run did not type](#secure-values-the-run-did-not-type),
 the refusal names `JEV_WITHHELD` instead, because no judgment could follow.
 The [screen projection](../qaren-core/src/qa/screen.ts) owns this policy.
@@ -6750,9 +6841,14 @@ other verdict, such as another signer, no space or a newer version, is about the
 device and keeps the stored APK.
 
 iOS artifact verification requires an Expo Dev Launcher image supporting
-`--initialUrl` and refuses bundles containing `main.jsbundle`. Symbol and string
+`--initialUrl` and refuses bundles containing `main.jsbundle`. QaReN reads the
+launcher from the app's executable or debug dylib, or, when one of them links
+`EXDevLauncher.framework` as Expo SDK 59 builds do, from that framework inside the
+bundle. The framework must hold the launcher's code: the empty one that Expo ships
+for Release builds is refused. Symbol and string
 probes filter output before capture, allowing large debug images without raising
-the 16 MiB capture limit; failed probes or missing required evidence still refuse.
+the 16 MiB capture limit; failed probes or missing required evidence still refuse,
+and `failure.detail` names the file QaReN read and what was missing or failed.
 The verification contract is owned by [`src/adapters/ios.rs`](src/adapters/ios.rs).
 
 Once the run record is saved, `check` and `pr` attempt ownership-gated resource
@@ -8879,7 +8975,8 @@ request](#test-a-pull-request).
 
 For runs using runtime inputs, see the [runtime-input diagnostics](#runtime-inputs)
 for the retained event file and field limits. The `core.log` details below apply
-to runs without runtime inputs.
+to runs without runtime inputs, an `Answer` line or a set `QAREN_INPUT_` variable, and
+outside a named mock scenario, which [withholds that log](#results-saved-plans-and-privacy).
 
 Every walker dispatch timing event records its `action`. A `COMPLETED` event
 means the handler returned, not that it succeeded: `ok` records the returned
@@ -8927,7 +9024,8 @@ gives the touch to another view with its own native node, in the order
 [React Native draws them](#react-native-drawing-order): `pointerEvents` none
 views are skipped and box-none views pass the touch to their children. The step
 row's `coveredBy` then records that view's ref, kind and frame, with a label only from
-QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>".
+QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>". When that
+read names no view, a tap withheld for a [raised view](#ios-raised-covers) names that one.
 The cover remains through clearance until a new target observation replaces it.
 When the evidence cannot prove a cover, or the touch reaches the target's own
 lineage, covered-target refusals add "no cover named (<gap>)", including native
@@ -9586,6 +9684,15 @@ are excluded because watchman creates and removes them in the watch root during
 synced queries; tracked or modified files and directory entries of that name
 remain changes. This also excludes an untracked file or symlink deliberately
 named like a cookie, without any Git ignore configuration.
+Gradle's output is excluded too, tracked or not: everything inside a `build` or
+`.cxx` folder that lies beside a `build.gradle` or `build.gradle.kts`, and inside a
+`.gradle` or `.kotlin` folder that lies beside one of those or beside a
+`settings.gradle` or `settings.gradle.kts`. An Android build writes there for every
+local Expo module, and for the Gradle plugin a module brings. Of all this, the
+`.gitignore` Expo creates covers only `.kotlin/` and the app's own `/android`. A
+source package or a JavaScript build named `build` has no build script beside it, so
+its files still count. The cost is that QaReN does not notice an edit to a file of
+your own inside one of these excluded folders, whether you committed it or not.
 Changes outside these exclusions, including a nested app's `.qaren/config.yaml`,
 other files or folders under its `.qaren/playbooks`, or source files, and
 renames crossing the excluded boundary remain candidate changes.
@@ -9927,9 +10034,9 @@ configured video mode.
 
 Both policies mask SECRET runtime inputs in text output and apply the same readback restrictions to those inputs. When a capture contains a secure field, QaReN leaves its screen element's value unset, uses the private values it has learned to mask matching text in output, skips the row screenshot and withholds video publication for that window. Strict rules withhold subsequent row screenshots for the rest of the run. Under non-strict rules, a successful login replay before the first passing plan row restarts the screenshot window from the latest capture. A local recording can contain the screen, including content shown between captures. A runtime input displayed in a non-secure field can be marked `(test-pii)` only if it is test data; that annotation cannot exempt secure fields or code rows. Non-strict rules apply by default or by explicit declaration. Neither establishes that the app contains only test data: an undeclared secret prefilled into a non-secure field, real personal data, or a value visible only between captures can appear in published media. QaReN does not mask media regions or identify the backend. Use a matching CLI and runtime. CLIs that predate the video key reject configs containing it. Removing the key returns to dev mode (non-strict); declare video: strict for privacy mode.
 
-For non-strict privacy withholding, the report and PR comment name the protected
-cause. They offer the `(test-pii)` hint when a SECRET input is observed in a readable,
-non-secure field and no disqualifying protected cause occurs in the publication
+For non-strict privacy withholding, the report of a recorded run and the PR comment name
+the protected cause. They offer the `(test-pii)` hint when a SECRET input is observed in
+a readable, non-secure field and no disqualifying protected cause occurs in the publication
 window. Secure fields, code rows, protected concealed fills and handler-detected
 private fills suppress that hint, even when runtime-input classification came first.
 An unused SECRET input still withholds video without the hint.
@@ -10387,6 +10494,9 @@ entry points, and the native
 surfaces (`package.json`, `*.podspec`, `expo-module.config.json`, `ios/`,
 `android/`) of `file:`/`link:` local dependencies inside the worktree, enumerated
 from `dependencies`, `devDependencies` and `optionalDependencies`.
+That list leaves out Gradle's output, as
+[candidate provenance](#candidate-provenance) describes it, also for a module kept
+under `plugins/`.
 Registry package plugins named in `app.json` and bare imports in traced modules are
 bound by the lockfile plus the `version` of the package Node resolution finds
 in `node_modules` from the project root up to the worktree root (pnpm symlinks
@@ -10557,7 +10667,11 @@ available at plan time, an unavailable recheck gets one more evaluation attempt.
 If still unavailable, the run fails with `BUILD_FAILED` and a closed detail saying
 the app config could not be evaluated again after the build, including the cause.
 Changed parts fail as `CANDIDATE_DRIFTED`, which names the changed file, or the
-part when no file of the [candidate](#candidate-provenance) changed. Receipt notes
+part when no file of the [candidate](#candidate-provenance) changed. Expo's
+fingerprint does not leave out the build output of a module's own Gradle plugin when
+the plugin's folder has a name that does not end in `-gradle-plugin`, nor any file
+that Kotlin leaves in a module's `.kotlin` folder. Either can still end the run this
+way, even when Git ignores the files. Kotlin normally leaves no file there. Receipt notes
 include `expo_fingerprint_ms` for the plan-time evaluations.
 
 An incomplete fingerprint over an existing generated native directory requires a

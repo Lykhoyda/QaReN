@@ -383,6 +383,7 @@ pub fn porcelain_without_qaren_state(
             && !entry.paths().all(|path| {
                 let path_ref = Path::new(path);
                 is_qaren_state_path(path)
+                    || is_gradle_output_path(repo_root, path_ref)
                     || actions.as_deref().is_some_and(|actions| {
                         path_ref == actions
                             || path_ref.parent() == Some(actions)
@@ -406,6 +407,31 @@ pub fn porcelain_without_qaren_state(
 
 fn is_qaren_state_path(path: &str) -> bool {
     path == ".qaren" || path.starts_with(".qaren/")
+}
+
+// The run's own Android build writes here, between the baseline and the comparison. Only the Gradle script beside the
+// folder tells Gradle's output from a source package or a JavaScript build that is also named `build`.
+pub(crate) fn is_gradle_output_path(repo_root: &Path, path: &Path) -> bool {
+    // Gradle makes folders, so an entry that is itself named `build` is a person's file, link or repository.
+    path.ancestors().skip(1).any(|folder| {
+        let scripts: &[&str] = match folder.file_name().and_then(|name| name.to_str()) {
+            Some("build" | ".cxx") => &["build.gradle", "build.gradle.kts"],
+            // These lie at the top of a whole build, such as the Gradle plugin a module brings, and that folder may hold
+            // no build script.
+            Some(".gradle" | ".kotlin") => &[
+                "build.gradle",
+                "build.gradle.kts",
+                "settings.gradle",
+                "settings.gradle.kts",
+            ],
+            _ => return false,
+        };
+        folder.parent().is_some_and(|project| {
+            scripts
+                .iter()
+                .any(|script| repo_root.join(project).join(script).is_file())
+        })
+    })
 }
 
 // Only file-level untracked integration outputs belong to the session.

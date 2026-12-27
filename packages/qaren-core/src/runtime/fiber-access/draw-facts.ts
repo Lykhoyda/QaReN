@@ -39,13 +39,15 @@ export interface DrawFacts {
   zIndex: number | null;
   positionStatic: boolean;
   ownLayer: boolean;
+  clips: boolean;
 }
 
 /**
  * What decides where React Native draws a host among the views around it. [ownLayer] follows the stacking context rule
  * of React Native 0.85's ViewShadowNode: such a view keeps every zIndex inside it, and any other View is flattened, so a
  * zIndex inside it sorts among the views outside it. A zIndex and pointerEvents make a layer as well; the evidence
- * carries both, so they are left out here. Null when a zIndex is no number; throws when a fact cannot be read.
+ * carries both, so they are left out here. [clips] says that nothing it holds shows, or takes a touch, outside its frame.
+ * Null when a zIndex is no number; throws when a fact cannot be read.
  */
 export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
   const props = qaData(fiber, 'memoizedProps', true);
@@ -56,18 +58,20 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
   const zIndex = style('zIndex');
   if (zIndex != null && !Number.isFinite(zIndex)) return null;
   const raised = zIndex == null ? null : (zIndex as number);
+  const overflow = style('overflow');
+  const clips = overflow === 'hidden' || overflow === 'scroll';
   // Before Fabric, iOS drops a zIndex's fraction and Android rounds it, so it is passed on as written.
-  if (beforeFabric(fiber)) return { zIndex: raised, positionStatic: false, ownLayer: true };
+  if (beforeFabric(fiber)) return { zIndex: raised, positionStatic: false, ownLayer: true, clips };
   const positionStatic = style('position') === 'static';
   // Never drawn as a view, so neither its zIndex nor anything else makes it a layer.
-  if (style('display') === 'contents') return { zIndex: null, positionStatic, ownLayer: false };
+  if (style('display') === 'contents')
+    return { zIndex: null, positionStatic, ownLayer: false, clips: false };
   // React Native takes a value that is no number as the default, null included.
   const numberStyle = (key: string, usual: number) => {
     const value = style(key);
     return typeof value === 'number' ? value : usual;
   };
   const opacity = numberStyle('opacity', 1);
-  const overflow = style('overflow');
   const shadow = style('shadowColor');
   const other = (value: unknown, usual: string) => value != null && value !== usual;
   const nativeID = prop('nativeID');
@@ -79,8 +83,7 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
     opacity > 1 ||
     hasFunctionOrEntry(style('transform')) ||
     style('display') === 'none' ||
-    overflow === 'hidden' ||
-    overflow === 'scroll' ||
+    clips ||
     (shadow != null && !(typeof shadow === 'string' && CLEAR_COLOR.test(shadow.trim()))) ||
     prop('accessibilityElementsHidden') === true ||
     prop('accessibilityViewIsModal') === true ||
@@ -97,5 +100,5 @@ export function qaDrawFacts(fiber: FiberLike): DrawFacts | null {
     ) ||
     parentKeepsChildren(fiber);
   // The renderer keeps zIndex as a C++ int, which drops the fraction toward zero: 1.9 is 1 and -1.9 is -1.
-  return { zIndex: raised && Math.trunc(raised), positionStatic, ownLayer };
+  return { zIndex: raised && Math.trunc(raised), positionStatic, ownLayer, clips };
 }

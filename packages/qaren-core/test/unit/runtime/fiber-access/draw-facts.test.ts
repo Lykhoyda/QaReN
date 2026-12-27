@@ -140,5 +140,16 @@ test('before the Fabric renderer every View has its own layer and a static one i
     memoizedProps: { style: { position: 'static', zIndex: 3 } },
     stateNode: { _nativeTag: 7, viewConfig: { uiViewClassName: 'RCTView', validAttributes: {} } },
   };
-  assert.deepEqual(qaDrawFacts(old), { zIndex: 3, positionStatic: false, ownLayer: true });
+  const facts = { zIndex: 3, positionStatic: false, ownLayer: true };
+  assert.deepEqual(qaDrawFacts(old), { ...facts, clips: false });
+  const style = { position: 'static', zIndex: 3, overflow: 'hidden' };
+  assert.deepEqual(qaDrawFacts({ ...old, memoizedProps: { style } }), { ...facts, clips: true });
+});
+
+// A Tap must keep passing on a button under a closed dropdown: raised, but cut off by a holder of no height.
+test('a View says when it cuts off what it holds: overflow hidden or scroll', () => {
+  const clips = (style: Props) => qaDrawFacts(fabric(devFreeze({ style })))?.clips;
+  for (const overflow of ['hidden', 'scroll']) assert.equal(clips({ overflow }), true, overflow);
+  for (const style of [{}, { overflow: 'visible' }, { overflow: 'hidden', display: 'contents' }])
+    assert.equal(clips(style), false, JSON.stringify(style));
 });

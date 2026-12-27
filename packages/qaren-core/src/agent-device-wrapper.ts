@@ -729,6 +729,7 @@ function decorateExactTargetIOS(
   if (exact.focusY !== undefined) ios.focusY = exact.focusY;
   if (exact.focusWaitMs !== undefined) ios.focusWaitMs = exact.focusWaitMs;
   if (exact.operationToken !== undefined) ios.operationToken = exact.operationToken;
+  if (exact.placeholderIsEmpty) ios._placeholderIsEmpty = true;
   return null;
 }
 
@@ -2042,6 +2043,8 @@ export interface ExactTargetOpts {
   /** Secure input (from the binding snapshot) — Android's verify classifier needs it. */
   secure?: boolean;
   operationToken?: string;
+  /** iOS verify-input of an empty text: an input that reads as its placeholder is empty, not lost. */
+  placeholderIsEmpty?: boolean;
 }
 
 // Every runner this command may start is one repair of a named mock walk's session.

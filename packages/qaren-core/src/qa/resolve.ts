@@ -14,7 +14,7 @@ import type { Selector } from './ledger.js';
 import type { FieldCover, FieldView } from './field-presence.js';
 import type { BlockPlatform } from './blocks.js';
 import { hostPath, MODAL_HOST_TYPES, sameFrame } from './host-association.js';
-import { inside, mayLieOver, paintOrder } from './react-hit-test.js';
+import { inside, isRaised, mayLieOver, paintOrder } from './react-hit-test.js';
 import {
   type Element,
   type Screen,
@@ -1371,7 +1371,7 @@ function modalFrames(
   return { modalOf, placeOf, shown, origins, shrunk };
 }
 
-// The app's React views drawn after an element's own at a point; undefined without a paint order. [own] is false when
+// The app's React views drawn after an element's own at a point; undefined without a paint order. [own] is empty when
 // React lists no view for the element or for what holds it on iOS, so every view there may be the later one.
 function laterViews(
   element: Element,
@@ -1382,7 +1382,7 @@ function laterViews(
   x: number,
   y: number,
 ):
-  | { own: boolean; later: LaterView[]; unplaced: boolean; shrunk: boolean; aroundFrames: Rect[] }
+  | { own: number[]; later: LaterView[]; unplaced: boolean; shrunk: boolean; aroundFrames: Rect[] }
   | undefined {
   const typography = evidence?.typography;
   const paint = evidence?.complete && typography?.complete ? paintOrder(evidence) : undefined;
@@ -1430,13 +1430,13 @@ function laterViews(
   const last = Math.max(-1, ...own.map((host) => place.get(host)!));
   const lineage = (host: number) => hostPath(typography, host) ?? [];
   const around = new Set(own.flatMap((host) => lineage(host).filter((held) => held !== host)));
-  // iOS cuts what a scroll view holds at the scroll view's frame, and React's layout does not say so.
+  // iOS cuts what such a view holds at the view's own frame, and React's layout does not say so.
   const cut = (host: number) =>
     lineage(host).some(
       (holder) =>
         holder !== host &&
         !around.has(holder) &&
-        typography.nodes[holder].hostType === 'RCTScrollView' &&
+        (typography.nodes[holder].hostType === 'RCTScrollView' || evidence.hosts[holder].clips) &&
         !!frames[holder] &&
         !at(holder),
     );
@@ -1455,7 +1455,7 @@ function laterViews(
       !(place.get(held)! < last),
   );
   return {
-    own: own.length > 0,
+    own,
     later: later.map((host) => ({
       host,
       type: typography.nodes[host].hostType ?? '',
@@ -1472,12 +1472,14 @@ function laterViews(
 /**
  * Whether another view may be drawn over the middle of an element on iOS. With [layout], a read of React alone, it
  * answers `clear`, or `look` when only a reading of every view can tell; without it the screen is such a reading.
- * `suspect` proves no cover: nothing here says what a view paints. `unchecked` means the order could not be told.
+ * `suspect` proves no cover: nothing here says what a view paints. `unchecked` means the order could not be told. [at]
+ * asks about another point than the middle.
  */
 export function paintCover(
   element: Element,
   screen: Screen,
   layout?: ReactHostEvidence,
+  at?: Point,
 ): PaintCover {
   if (insideAlert(element)) return 'clear';
   const app = applicationFrame(screen);
@@ -1490,8 +1492,8 @@ export function paintCover(
     screen,
     !layout,
     app,
-    frame.x + frame.width / 2,
-    frame.y + frame.height / 2,
+    at?.x ?? frame.x + frame.width / 2,
+    at?.y ?? frame.y + frame.height / 2,
   );
   if (!drawn) return 'unchecked';
   const shared = (view: LaterView) =>
@@ -1511,10 +1513,122 @@ export function paintCover(
   const answers = left.map((view): PaintCover => {
     if (shared(view) || view.around) return 'suspect';
     if (!listed(view)) return 'clear';
-    return drawn.own ? 'suspect' : 'unchecked';
+    return drawn.own.length ? 'suspect' : 'unchecked';
   });
   if (answers.includes('suspect')) return 'suspect';
   return drawn.unplaced || answers.includes('unchecked') ? 'unchecked' : 'clear';
+}
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface RaisedCover {
+  owner: Element;
+  frame: Rect;
+}
+
+/**
+ * The view that takes a tap at the middle of an element on iOS because a zIndex raises it over the element, as the row
+ * iOS lists for it. [layout] as for paintCover: `look` when only a reading of every view can tell. `clear` when the read
+ * shows no such view, although one that iOS lists nowhere, or that no zIndex raises, may still take the tap. No answer
+ * when the read is incomplete or does not hold the element. [at] as for paintCover.
+ */
+export function raisedCover(
+  element: Element,
+  screen: Screen,
+  layout?: ReactHostEvidence,
+  at?: Point,
+): RaisedCover | 'look' | 'clear' | undefined {
+  const evidence = layout ?? screen.reactHostEvidence;
+  const typography = evidence?.typography;
+  const app = applicationFrame(screen);
+  const frame = elementFrame(element);
+  if (insideAlert(element) || !evidence || !typography || !app || !frame) return undefined;
+  const x = at?.x ?? frame.x + frame.width / 2;
+  const y = at?.y ?? frame.y + frame.height / 2;
+  const drawn = laterViews(element, evidence, screen, !layout, app, x, y);
+  if (!drawn?.own.length) return undefined;
+  const { hosts } = evidence;
+  const lineage = (host: number) => hostPath(typography, host) ?? [];
+  const around = new Set(drawn.own.flatMap(lineage));
+  const presserOf = (host: number, passed?: 'fill') =>
+    lineage(host).find(
+      (at) => hosts[at].capabilities.press && !(passed && hosts[at].capabilities.fill),
+    );
+  // A tap on such a view does what the tap on the element would, as on a label floating inside a field's own button.
+  const pressers = new Set(drawn.own.map((host) => presserOf(host, 'fill')));
+  const samePresser = (host: number) => {
+    const presser = presserOf(host);
+    return presser !== undefined && pressers.has(presser);
+  };
+  const takesTouch = (host: number) =>
+    lineage(host).every((at) => {
+      const { pointerEvents } = hosts[at];
+      return pointerEvents !== 'none' && pointerEvents !== (at === host ? 'box-none' : 'box-only');
+    });
+  const covers = drawn.later.filter(
+    ({ host, type, around: holds }) =>
+      !holds &&
+      // Navigation containers and drawings let touches through in ways the evidence does not tell.
+      !type.startsWith('RNS') &&
+      takesTouch(host) &&
+      lineage(host).some((at) => !around.has(at) && isRaised(evidence, at)) &&
+      !samePresser(host),
+  );
+  const rows = iosRows(screen);
+  const rowOf = ({ host, frame: shown, beneath }: LaterView): Element | undefined => {
+    const { testID } = hosts[host];
+    const near = rows.filter((row) => {
+      const rowFrame = elementFrame(row);
+      return !!rowFrame && !row.offscreen && nearRect(rowFrame, shown);
+    });
+    if (testID !== undefined) return near.find((row) => row.testID === testID);
+    // The rule of paintCover: iOS shows an unnamed view when it lists the frame more often than the views beneath need.
+    if (near.length <= beneath) return undefined;
+    return near
+      .filter(
+        (row) =>
+          row !== element &&
+          !ancestorsOf(row).includes(element) &&
+          !ancestorsOf(element).includes(row),
+      )
+      .at(-1);
+  };
+  for (const view of [...covers].reverse()) {
+    const owner = rowOf(view);
+    if (owner) return { owner, frame: elementFrame(owner)! };
+  }
+  // An ordinary reading leaves out the views that have neither a name nor words.
+  const unlisted = ({ host }: LaterView) => hosts[host].testID === undefined && !hosts[host].hidden;
+  if (layout && covers.some(unlisted)) return 'look';
+  return drawn.unplaced ? undefined : 'clear';
+}
+
+// A thinner part could lie under the bar by the rounding of its frame alone.
+const OPEN_PART_MIN = 4;
+
+/**
+ * A point of an element whose middle a bar covers: the middle of the part the bar leaves free. Only where [layout]
+ * shows no view drawn over it, raised or not: unlike the runner's own hit point, a tap sent there avoids nothing. A
+ * view with the frame of one that holds the element, though, counts only as an image or a blur, or when a zIndex raises
+ * it and iOS lists it.
+ */
+export function openPoint(
+  element: Element,
+  screen: Screen,
+  layout: ReactHostEvidence,
+): Point | undefined {
+  const frame = elementFrame(element);
+  const band = clearanceBand(element, screen);
+  const part = frame && band && clip(frame, band);
+  if (!part || part.width < OPEN_PART_MIN || part.height < OPEN_PART_MIN) return undefined;
+  const at = { x: part.x + part.width / 2, y: part.y + part.height / 2 };
+  return raisedCover(element, screen, layout, at) === 'clear' &&
+    paintCover(element, screen, layout, at) === 'clear'
+    ? at
+    : undefined;
 }
 
 // A native frame longer than its clip along an axis, and the part of it the clip shows. Along such an axis it
@@ -2474,13 +2588,16 @@ const holds = (outer: NativeNode['rect'], inner: Rect): boolean =>
   outer.y + outer.height >= inner.y + inner.height - HOLDS_SLACK;
 
 // Plain layers on a list's band, by native facts only: views outside the list's lineage, not windows,
-// of native type Other, holding the whole band, under which every view anywhere is again such a view.
+// of native type Other or Toolbar, holding the whole band, under which every view anywhere is again
+// such a view. iOS 27.2 lists an empty full-screen Toolbar over each screen of a native stack.
 // Anything else is solid: a touch area can reach past a frame, and a wrapper passing touches to its
 // children does not treat a touch the same everywhere.
 export function plainLayersOn(container: Element, band: Rect, screen: Screen): Element[] {
   const lineage = ancestorsOf(container);
   const fullBand = (element: Element) =>
-    nativeTypeOf(element) === 'Other' && !isWindow(element) && holds(elementFrame(element), band);
+    ['Other', 'Toolbar'].includes(nativeTypeOf(element) ?? '') &&
+    !isWindow(element) &&
+    holds(elementFrame(element), band);
   return screen.elements.filter(
     (layer) =>
       layer !== container &&

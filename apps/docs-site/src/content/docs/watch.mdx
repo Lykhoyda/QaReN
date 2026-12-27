@@ -38,7 +38,7 @@ dialog step. Checks and typing are not delayed. See
 - Each step's outcome and its act, capture and [Jev timings](../jev/#receipts-and-timings), including steps that ran during
   login recovery.
 - Recording, and the verdict with the exit code `qaren check` will return.
-- `MOCKED`, the scenario and `requested`, `confirmed` or `lost` for a check started with `--mock-scenario`, whose verdict is not a check of a real server.
+- `MOCKED`, the scenario and `requested`, `confirmed` or `lost` for a check started with `--mock-scenario`, whose verdict is not a check of a real server. The mark is there from the start of the run, and stays when the run ends without a final event.
 
 Step text and reasons appear only once the run has ended, taken from the final
 privacy-projected ledger. For what live events retain, see the CLI guide's

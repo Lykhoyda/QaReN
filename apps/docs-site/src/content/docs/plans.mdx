@@ -123,7 +123,8 @@ requirements, see the
 
 On Android a check fails when the app restarts partway, unless `Wait for the app to restart` stands
 directly after the step that restarts it. A check with `--mock-scenario` or `--continue-from` refuses
-that line, because it must stay on one app process. For what the line proves and on which builds
+that line, because it must stay on one app process. With `--relaunch-if-unproven`, a check that continues
+from a run QaReN cannot read launches the app afresh and accepts the line. For what the line proves and on which builds
 the app comes back, see the
 [restart line contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#restart-the-app-on-android).
 

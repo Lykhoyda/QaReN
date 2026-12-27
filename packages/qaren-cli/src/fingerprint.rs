@@ -1,4 +1,4 @@
-use crate::candidate::sha256_hex;
+use crate::candidate::{is_gradle_output_path, sha256_hex};
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1121,6 +1121,8 @@ pub fn compute(
         .stdout
         .split('\0')
         .filter(|entry| !entry.is_empty())
+        // The build itself writes these, and this fingerprint must read the same before and after it.
+        .filter(|entry| !is_gradle_output_path(repo_root, Path::new(entry)))
         .collect();
     // Git lists neither a folder that is empty, is ignored or lies behind a link or in another repository, nor
     // anything in it.

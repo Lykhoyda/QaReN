@@ -288,6 +288,8 @@ impl MockEnding<'_> {
             | "TARGET_MOVED_BEFORE_DISPATCH" => read_back,
             // A Tap in words needs every control's press capability, on either platform.
             "SCREEN_EVIDENCE_INCOMPLETE" => read_back || on("press"),
+            // The same Tap, where React items share a testID.
+            "AMBIGUOUS_REFS" => on("press") || twice,
             "ACTION_CONTEXT_CHANGED" => read_back || (android && (opening || hide)),
             "SYSTEM_DIALOG_INTERRUPTED" => read_back || (android && opening),
             "PRESS_NOT_REGISTERED" => pressed,

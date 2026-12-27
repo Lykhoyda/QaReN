@@ -147,6 +147,67 @@ fn an_edit_that_cannot_reach_the_apk_keeps_the_build() {
     }
 }
 
+// Intent: a check that builds an app with a local Expo module gives the app's verdict when Git does not ignore the
+// module's build output, wherever the module lies. Every file Git lists under plugins/ or in a committed android/ is an
+// input of the app itself, so there only the rule for Gradle's output keeps the build from changing its own inputs.
+#[test]
+fn building_the_app_changes_none_of_its_native_inputs() {
+    for (dir, link) in [
+        ("plugins/meter", Some("../plugins/meter")),
+        ("plugins/native/meter", None),
+    ] {
+        let autolinking = match link {
+            Some(_) => serde_json::json!({}),
+            None => serde_json::json!({"nativeModulesDir": "plugins/native"}),
+        };
+        let app = app("app", autolinking);
+        write_module(&app.root.join(dir));
+        write(
+            &app.root
+                .join(dir)
+                .join("meter-gradle-plugin/build.gradle.kts"),
+            "plugins { `java-gradle-plugin` }\n",
+        );
+        if let Some(target) = link {
+            std::fs::create_dir_all(app.root.join("modules")).unwrap();
+            std::os::unix::fs::symlink(target, app.root.join("modules/meter")).unwrap();
+        }
+        write(&app.root.join("android/app/build.gradle"), "// the app\n");
+        for (file, rebuilds) in [
+            (
+                format!("{dir}/android/build/outputs/aar/meter-debug.aar"),
+                false,
+            ),
+            (format!("{dir}/android/.cxx/Debug/build.ninja"), false),
+            ("android/app/.cxx/Debug/build.ninja".to_string(), false),
+            (
+                format!("{dir}/meter-gradle-plugin/.gradle/9.3.1/fileHashes/fileHashes.lock"),
+                false,
+            ),
+            (
+                format!("{dir}/meter-gradle-plugin/.kotlin/errors/errors-1766812345678.log"),
+                false,
+            ),
+            (
+                format!(
+                    "{dir}/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt"
+                ),
+                true,
+            ),
+            (format!("{dir}/.gradle/notes.md"), true),
+            (format!("{dir}/{MODULE_KT}"), true),
+            (format!("{dir}/{BUILD_PACKAGE_KT}"), true),
+            (format!("{dir}/build/withMeter.js"), true),
+        ] {
+            assert_eq!(
+                app.rebuilds_after_edit(&app.root.join(&file)),
+                rebuilds,
+                "{file}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_native_edit_rebuilds_wherever_expo_looks_for_local_modules() {
     for (name, app_dir, autolinking, module) in [

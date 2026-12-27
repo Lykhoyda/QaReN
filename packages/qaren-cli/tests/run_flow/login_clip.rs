@@ -116,7 +116,7 @@ fn checked(
         }
         Platform::Android => {
             let mut runner = RecordedCheck(android_mock(), false, false, Some(raw.to_path_buf()));
-            script_recorded_android_check(&mut runner.0, &repo, 34, stdout);
+            script_recorded_android_check(&mut runner.0, &repo, 34, 0, stdout);
             (runner, android_request(&repo, &app))
         }
     };

@@ -2,6 +2,7 @@ use crate::adapters::{android, ios};
 use crate::buildplan::{BuildDecision, BuildPlan};
 use crate::cancel::ensure_running;
 use crate::candidate::{self, sha256_hex};
+use crate::check_video::CheckVideo;
 use crate::commands::cleanup::{
     cleanup_core, cleanup_process_group, release_lease_outcome, retained_lease_outcome,
     unclean_legs, Outcome,
@@ -26,7 +27,7 @@ use crate::reclaim;
 use crate::recipes;
 use crate::record::{self, VideoStatus};
 use crate::redact::{MachineIdentity, OutputText};
-use crate::report::{self, ReportInput};
+use crate::report::{self, ReportInput, RunVideo};
 use crate::request_fixtures;
 use crate::required_app::RequiredApp;
 use crate::runrecord::{
@@ -1832,32 +1833,11 @@ fn run_inner(
             }
         }
         // Any exit after this point carries the check's video statement; the normal path replaces it.
-        if pr_state.is_none() {
-            let provisional = match &video {
-                _ if req.installed_app => {
-                    "not recorded: installed-app mode makes no recording".to_string()
-                }
-                Some(status)
-                    if matches!(
-                        status.reason(),
-                        Some(
-                            record::VideoReason::PrivateHistoryWithheld
-                                | record::VideoReason::RequestFixtureWithheld
-                        )
-                    ) =>
-                {
-                    status.to_string()
-                }
-                _ if !req.record => {
-                    "not recorded; pass --record to qaren check to record this walk".to_string()
-                }
-                Some(status) => status.to_string(),
-                None => "unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)".to_string(),
-            };
-            ctx.notes.push(("video".to_string(), provisional));
-            if let Some(status) = video.as_ref().filter(|_| !req.installed_app) {
-                video_reason_notes(&mut ctx.notes, status);
-            }
+        let mut check_video = pr_state
+            .is_none()
+            .then(|| CheckVideo::before_walk(req.installed_app, req.record, video.as_ref()));
+        if let Some(check_video) = &check_video {
+            check_video.note(&mut ctx.notes);
         }
         let recording_ready = ctx.runner.now_epoch_ms();
         if req.platform == Platform::Ios && physical.is_none() && resolved_inputs.has_inputs() {
@@ -2895,8 +2875,11 @@ fn run_inner(
             video_continuity = continuity;
             tested_older_commit = older;
             published_video = Some(video);
-        } else if req.record && ctx.runner.cancellation().is_none() {
-            // A cancelled run refuses the encoder's commands, so the provisional note stays.
+        } else if check_video == Some(CheckVideo::Unfinalized)
+            && ctx.runner.cancellation().is_none()
+        {
+            // A cancelled run refuses the encoder's commands, so the provisional note stays. When no recorder ran, the
+            // reason from before the walk stays too: a restart of the app is not why the video is missing.
             let (video, _) = finish_video(
                 &mut ctx,
                 &run_dir,
@@ -2907,13 +2890,9 @@ fn run_inner(
                 recording_ready,
                 core_request.t0,
             );
-            check_video_notes(
-                &mut ctx.notes,
-                &run_dir,
-                &video,
-                config.video,
-                &outcome.ledger,
-            );
+            let finished = CheckVideo::finished(video, &run_dir, &outcome.ledger);
+            finished.note(&mut ctx.notes);
+            check_video = Some(finished);
         }
 
         let note = |key: &str| {
@@ -2928,7 +2907,10 @@ fn run_inner(
             None => device.name.clone(),
         };
         let report_input = ReportInput {
-            video: published_video.as_ref(),
+            video: published_video
+                .as_ref()
+                .map(RunVideo::PullRequest)
+                .or(check_video.as_ref().map(RunVideo::Check)),
             installed_app: installed_app.as_ref().zip(interaction.as_ref()).map(
                 |((version, build), interaction)| report::InstalledAppReport {
                     version,
@@ -3610,7 +3592,7 @@ fn finish_pr_video(
     if let Some(line) = report::video_outcome_line(
         &outcome.ledger,
         &outcome.ledger.video_publication.clone().unwrap_or_default(),
-        Some(&video),
+        &video,
     ) {
         ctx.notes.push(("video_summary".into(), line));
     }
@@ -3626,57 +3608,6 @@ fn finish_pr_video(
             .push(("pr_head_recheck".to_string(), f.detail.to_string())),
     }
     (video, continuity, tested_older_commit)
-}
-
-// A check names only the trimmed copy, and the declared policy's privacy verdict for that file alone.
-fn check_video_notes(
-    notes: &mut Vec<(String, String)>,
-    run_dir: &Path,
-    video: &VideoStatus,
-    policy: record::VideoPolicy,
-    ledger: &core::Ledger,
-) {
-    notes.retain(|(key, _)| key != "video");
-    notes.push(("video".to_string(), video.to_string()));
-    video_reason_notes(notes, video);
-    if video.reason() == Some(record::VideoReason::NoFrameAfterLogin) {
-        let verdict = ledger.video_publication.clone().unwrap_or_default();
-        let step = notes.iter_mut().find(|(key, _)| key == "video_next_step");
-        // A recorded frame alone would give a video that these rules keep local.
-        if let Some(((_, step), withheld)) = step.zip(report::video_withholding(ledger, &verdict)) {
-            *step = format!("first resolve what keeps a video of this run local: {withheld} Then: {step}");
-        }
-    }
-    let published = record::published_video_path(run_dir);
-    if let (VideoStatus::Available, Ok(file)) = (video, published.strip_prefix(run_dir)) {
-        if published.is_file() {
-            notes.push(("video_file".to_string(), file.display().to_string()));
-            let verdict = policy.publication(
-                &ledger.video_publication.clone().unwrap_or_default(),
-                ledger.non_strict_publication.as_ref(),
-            );
-            let name = serde_json::to_value(&verdict)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_string))
-                .unwrap_or_default();
-            let verdict = match verdict.withholding_reason() {
-                None => name,
-                Some(reason) => format!("{name}: {reason}; keep this file local"),
-            };
-            notes.push(("video_policy_verdict".to_string(), verdict));
-        }
-    }
-}
-
-// The typed no-recording reason and its next step, replacing any earlier statement.
-fn video_reason_notes(notes: &mut Vec<(String, String)>, video: &VideoStatus) {
-    notes.retain(|(key, _)| key != "videoReason" && key != "video_next_step");
-    if let Some(code) = video.reason() {
-        notes.push(("videoReason".into(), code.as_str().into()));
-    }
-    if let Some(step) = record::video_next_step(video) {
-        notes.push(("video_next_step".to_string(), step.to_string()));
-    }
 }
 
 // The raw capture in this run's own directory is redundant once a playable video.mp4 replaces it.
@@ -5658,12 +5589,14 @@ fn start_events(runner: &dyn Runner, req: &RunRequest, run_id: &str, run_dir: &P
     .into_iter()
     .filter_map(|(enabled, name)| enabled.then_some(name))
     .collect();
+    let mock = req.mock_scenario.clone().map(MockSummary::requested);
     events::run(
         run_id,
         verb(req),
         platform_str(req.platform),
         &client,
         &flags,
+        mock.as_ref(),
     );
     events::attach(&run_dir.join("logs").join("events.jsonl"));
     crate::progress::watch_hint(run_id);

@@ -11,6 +11,7 @@ interface Facts {
   zIndex?: number;
   positionStatic?: true;
   ownLayer?: true;
+  clips?: true;
   order?: number;
   hidden?: true;
 }

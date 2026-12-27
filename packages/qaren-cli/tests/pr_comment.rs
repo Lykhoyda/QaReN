@@ -4,7 +4,7 @@ use qaren::core::Ledger;
 use qaren::failure::{Failure, FailureCode};
 use qaren::record::{VideoPublication, VideoStatus};
 use qaren::redact::MachineIdentity;
-use qaren::report::{render_pr_comment, render_pr_description, PrRun, ReportInput};
+use qaren::report::{render_pr_comment, render_pr_description, PrRun, ReportInput, RunVideo};
 
 const UDID: &str = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
 
@@ -238,7 +238,7 @@ fn non_strict_secret_causes_get_specific_wording_and_eligible_inputs_get_the_esc
         assert!(body.contains(&sentence), "{body}");
         let local = qaren::report::render(&ReportInput {
             installed_app: None,
-            video: None,
+            video: Some(RunVideo::PullRequest(&VideoStatus::Available)),
             run_id: "check-policy",
             platform: "ios",
             app_id: "com.test",
@@ -261,7 +261,7 @@ fn non_strict_secret_causes_get_specific_wording_and_eligible_inputs_get_the_esc
             );
             let local = qaren::report::render(&ReportInput {
                 installed_app: None,
-                video: None,
+                video: Some(RunVideo::PullRequest(&VideoStatus::Available)),
                 run_id: "check-policy",
                 platform: "ios",
                 app_id: "com.test",

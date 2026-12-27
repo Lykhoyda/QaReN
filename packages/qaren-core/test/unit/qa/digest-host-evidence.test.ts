@@ -588,6 +588,20 @@ test('a host says when it is a layer of its own: collapsable false or an opacity
   );
 });
 
+// A Tap must not be refused for a raised view that its holder cuts off, and React's layout does not say what is cut.
+test('a host says when it cuts off what it holds: overflow hidden or scroll', () => {
+  const result = digest([
+    { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ overflow: 'hidden' }) }) },
+    { hostType: 'RCTView', props: { style: [{ overflow: 'visible' }, { overflow: 'scroll' }] } },
+    { hostType: 'RCTView', props: { style: { overflow: 'visible' } } },
+    { hostType: 'RCTView' },
+  ]);
+  assert.deepEqual(
+    result.hostEvidence.hosts.map(({ clips }) => clips),
+    [true, true, undefined, undefined],
+  );
+});
+
 test("a dev renderer's frozen props still yield touch facts and an order for every host", () => {
   // RN dev renderers deep-freeze host prop values into bound identity accessors; a strict read refuses them.
   const result = digest([

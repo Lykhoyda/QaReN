@@ -387,6 +387,221 @@ fn an_ordinary_file_beside_a_very_large_one_is_still_compared_by_content() {
     }
 }
 
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+// An app with two local Expo modules, one in modules/ and one linked there from another folder of the app. Its
+// .gitignore is the one Expo writes: only the native folders at the app's root.
+fn checkout_with_local_modules() -> common::TempRepo {
+    let repo = common::temp_repo();
+    let app = repo.join("test-app");
+    write(&app.join(".gitignore"), "node_modules/\n/ios\n/android\n");
+    for (module, script) in [
+        ("modules/meter", "build.gradle"),
+        ("native-src/link", "build.gradle.kts"),
+    ] {
+        let module = app.join(module);
+        write(&module.join("expo-module.config.json"), "{}\n");
+        write(&module.join("index.ts"), "export {};\n");
+        write(&module.join("android").join(script), "// a library\n");
+        write(&module.join("android").join(SOURCE_KT), "package expo\n");
+    }
+    // Each module also brings its own Gradle plugin: one build with only a build script, as in Expo's own packages, and
+    // one with only a settings script at its top.
+    for file in [
+        "modules/meter/meter-gradle-plugin/build.gradle.kts",
+        "modules/meter/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt",
+        "native-src/link/link-gradle-plugin/settings.gradle.kts",
+        "native-src/link/link-gradle-plugin/plugin/build.gradle.kts",
+    ] {
+        write(&app.join(file), "// the plugin\n");
+    }
+    std::os::unix::fs::symlink("../native-src/link", app.join("modules/link")).unwrap();
+    git(&repo, &["init", "-q"]);
+    commit_all(&repo);
+    repo
+}
+
+const SOURCE_KT: &str = "src/main/java/expo/modules/build/Info.kt";
+
+// Paths Gradle wrote for these two modules in a real check, the second one compiling C++, and the ones it and Kotlin
+// write for a build of their own: Kotlin leaves its log there after a compiler error.
+fn gradle_builds_the_modules(repo: &Path, contents: &str) {
+    let app = repo.join("test-app");
+    for file in [
+        "modules/meter/android/build/generated/source/buildConfig/debug/expo/modules/meter/BuildConfig.java",
+        "modules/meter/android/build/intermediates/runtime_library_classes_jar/debug/bundleLibRuntimeToJarDebug/classes.jar",
+        "native-src/link/android/build/intermediates/compile_library_classes_jar/debug/bundleLibCompileToJarDebug/classes.jar",
+        "native-src/link/android/.cxx/Debug/4h2p2n6i/arm64-v8a/build.ninja",
+        "modules/meter/meter-gradle-plugin/build/libs/meter-gradle-plugin.jar",
+        "modules/meter/meter-gradle-plugin/.gradle/9.3.1/fileHashes/fileHashes.lock",
+        "modules/meter/meter-gradle-plugin/.kotlin/errors/errors-1766812345678.log",
+        "native-src/link/link-gradle-plugin/.gradle/buildOutputCleanup/buildOutputCleanup.lock",
+        "native-src/link/link-gradle-plugin/.kotlin/errors/errors-1766812345678.log",
+    ] {
+        write(&app.join(file), contents);
+    }
+}
+
+// Intent: a check that builds an app with a local Expo module gives the app's verdict when Git does not ignore the
+// module's build output, for a module in modules/ and for one linked from another folder of the app.
+#[test]
+fn gradle_output_of_local_modules_is_no_drift_and_no_local_change() {
+    type Step = fn(&Path);
+    let nothing: Step = |_| {};
+    let cases: [(&str, Step, Step); 4] = [
+        ("a first build", nothing, |repo| {
+            gradle_builds_the_modules(repo, "built")
+        }),
+        (
+            "a rebuild over output Git lists as untracked",
+            |repo| gradle_builds_the_modules(repo, "built"),
+            |repo| gradle_builds_the_modules(repo, "rebuilt"),
+        ),
+        (
+            "a rebuild over output committed by accident",
+            |repo| {
+                gradle_builds_the_modules(repo, "built");
+                write(
+                    &repo.join("test-app/modules/meter/android/build/tmp/stale"),
+                    "",
+                );
+                commit_all(repo);
+            },
+            |repo| {
+                gradle_builds_the_modules(repo, "rebuilt");
+                std::fs::remove_file(repo.join("test-app/modules/meter/android/build/tmp/stale"))
+                    .unwrap();
+            },
+        ),
+        ("a C++ dependency that CMake clones", nothing, |repo| {
+            let clone = repo.join(
+                "test-app/native-src/link/android/.cxx/Debug/4h2p2n6i/arm64-v8a/_deps/json-src",
+            );
+            write(&clone.join("json.hpp"), "");
+            git(&clone, &["init", "-q"]);
+        }),
+    ];
+    let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+    for (case, before, build) in cases {
+        let repo = checkout_with_local_modules();
+        before(&repo);
+        let mut runner = RealRunner::new();
+        let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
+        assert!(!baseline.git_dirty, "{case}");
+        build(&repo);
+        assert_eq!(
+            verify_unchanged_with(&mut runner, &baseline, false),
+            Ok(()),
+            "{case}"
+        );
+        assert!(
+            !resolve(&mut runner, &scenario, &repo).unwrap().git_dirty,
+            "{case}: the next check must not report local changes"
+        );
+    }
+}
+
+// Intent: leaving out Gradle's output must not hide a person's own files, whatever their folder is named.
+#[test]
+fn a_persons_file_changed_beside_gradle_output_is_still_drift() {
+    type Edit = fn(&Path);
+    let cases: [(&str, Edit, &str); 10] = [
+        (
+            "a source package named build",
+            |app| write(&app.join("modules/meter/android").join(SOURCE_KT), "edited"),
+            r#""test-app/modules/meter/android/src/main/java/expo/modules/build/Info.kt""#,
+        ),
+        (
+            "the module's own JavaScript build",
+            |app| write(&app.join("modules/meter/build/index.js"), "edited"),
+            r#""test-app/modules/meter/build/index.js""#,
+        ),
+        (
+            "the build script",
+            |app| {
+                write(
+                    &app.join("native-src/link/android/build.gradle.kts"),
+                    "edited",
+                )
+            },
+            r#""test-app/native-src/link/android/build.gradle.kts""#,
+        ),
+        (
+            "an android/build folder that no build script stands beside",
+            |app| write(&app.join("docs/android/build/notes.md"), "edited"),
+            r#""test-app/docs/android/build/notes.md""#,
+        ),
+        (
+            "the source of the module's own Gradle plugin",
+            |app| {
+                write(
+                    &app.join("modules/meter/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt"),
+                    "edited",
+                )
+            },
+            r#""test-app/modules/meter/meter-gradle-plugin/src/main/kotlin/expo/modules/meter/MeterPlugin.kt""#,
+        ),
+        (
+            "a .gradle folder that no Gradle script stands beside",
+            |app| write(&app.join("docs/.gradle/notes.md"), "edited"),
+            r#""test-app/docs/.gradle/notes.md""#,
+        ),
+        (
+            "a .kotlin folder that no Gradle script stands beside",
+            |app| write(&app.join("docs/.kotlin/notes.md"), "edited"),
+            r#""test-app/docs/.kotlin/notes.md""#,
+        ),
+        (
+            "a JavaScript build beside nothing but a settings script",
+            |app| {
+                write(
+                    &app.join("native-src/link/link-gradle-plugin/build/index.js"),
+                    "edited",
+                )
+            },
+            r#""test-app/native-src/link/link-gradle-plugin/build/index.js""#,
+        ),
+        (
+            "a file named build beside a build script",
+            |app| {
+                std::fs::remove_dir_all(app.join("modules/meter/android/build")).unwrap();
+                write(&app.join("modules/meter/android/build"), "edited");
+            },
+            r#""test-app/modules/meter/android/build""#,
+        ),
+        (
+            "a source file moved into the output",
+            |app| {
+                git(
+                    app,
+                    &[
+                        "mv",
+                        "modules/meter/index.ts",
+                        "modules/meter/android/build/index.ts",
+                    ],
+                )
+            },
+            r#""test-app/modules/meter/android/build/index.ts", "test-app/modules/meter/index.ts""#,
+        ),
+    ];
+    let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+    for (case, edit, named) in cases {
+        let repo = checkout_with_local_modules();
+        let mut runner = RealRunner::new();
+        let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
+        gradle_builds_the_modules(&repo, "built");
+        edit(&repo.join("test-app"));
+        let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
+        assert!(
+            detail.contains(&format!("cleanliness changed: {named}; ")),
+            "{case}: {detail}"
+        );
+    }
+}
+
 // Intent: when a run fails because the checkout changed, the failure names the file that changed.
 #[test]
 fn drift_names_each_file_that_changed_and_no_other() {

@@ -157,8 +157,8 @@ import { createJev } from './jev.js';
 import { isRecord, withheldJudge } from './questions.js';
 import {
   createTimingObserver,
-  INPUT_FREE_DIAGNOSTIC_STAGES,
   formatTimingEvent,
+  keptWithoutInputs,
   observeDispatchPhases,
   observeTiming,
   type TimingContext,
@@ -996,10 +996,7 @@ export async function openSession(
       ['type-call', 'type-readback', 'relayout-retap', 'settle', 'keyboard'].includes(event.stage)
     )
       event = { ...event, line: currentLine };
-    if (
-      currentInputs()?.hasInputs ||
-      INPUT_FREE_DIAGNOSTIC_STAGES.some((stage) => stage === event.stage)
-    )
+    if (currentInputs()?.hasInputs || keptWithoutInputs(event.stage, mock !== undefined))
       diagnostic({ kind: 'metric', ...event });
     else process.stderr.write(redactApiKey(formatTimingEvent(event)));
   });
@@ -1736,8 +1733,9 @@ export async function openSession(
           return screen;
         }),
       ),
-    // Reads made after a Wait's verdict. They bypass captureReact, which reports a reconnect once, to whoever asks first,
-    // and the snapshot record, which can withhold the run's video.
+    // Side reads for a Wait that has passed, and of the layout for a Tap or Fill about to be sent. They bypass
+    // captureReact, which reports a reconnect once, to whoever asks first, and the snapshot record, which can withhold
+    // the run's video.
     ...(platform === 'ios' && !installed
       ? {
           coverReads: {
@@ -1797,6 +1795,8 @@ export async function openSession(
             alwaysRetype,
             requireLiveHit: options?.requireLiveHit,
             placeholderIdentity: options?.placeholder,
+            withheldTap: options?.withheldTap,
+            openPoint: options?.openPoint,
             qaTiming: { now, observe: timing },
           }),
         true,

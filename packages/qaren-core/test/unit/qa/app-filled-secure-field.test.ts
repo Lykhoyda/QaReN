@@ -71,19 +71,22 @@ function ios(natives: Node[], fields: Node[] = [], keyboardVisible = false): Pro
       verdict: { state: 'ok', path: 'interactive', complete: true },
       hostEvidence: {
         complete: true,
-        hosts: fields.map(({ testID }) => ({
-          role: null,
-          roleSource: 'none',
-          capabilities: { press: true, fill: true },
-          ...(testID ? { testID } : {}),
-        })),
+        // An entry that names a host shares the one an earlier entry brought.
+        hosts: fields
+          .filter(({ hostIndex }) => hostIndex === undefined)
+          .map(({ testID }) => ({
+            role: null,
+            roleSource: 'none',
+            capabilities: { press: true, fill: true },
+            ...(testID ? { testID } : {}),
+          })),
       },
     }),
   } as never);
 }
 
 // Android reports an input's text, hint or bullets as the node's label, and never a separate value.
-function android(natives: Node[]): Screen {
+function android(natives: Node[], fields: Node[] = []): Screen {
   const nodes = natives.map((native, index) => ({
     ref: `@e${index + 1}`,
     index,
@@ -93,7 +96,7 @@ function android(natives: Node[]): Screen {
     ...native,
   }));
   return applyNativePrivateInputs(
-    join(nodes as never, [], 'app', { native: 'complete', react: 'complete' }),
+    join(nodes as never, fields as never, 'app', { native: 'complete', react: 'complete' }),
     nodes as never,
   );
 }
@@ -243,19 +246,100 @@ test('a Tap in words beside a password field refuses, and names a filled one fir
     }
 });
 
-// Source: the same README rule on real device reads, where a promo modal covers a Home screen whose buttons stay mounted.
-test('a Tap in words on a modal over a mounted screen refuses without a tap or a request', async () => {
-  for (const platform of ['ios', 'android'] as const) {
-    const { joinArgs: a } = JSON.parse(
-      readFileSync(
-        new URL(
-          `../../fixtures/${platform}-promo-modal/check-first-presence.json`,
-          import.meta.url,
+// Two text fields that share a testID and have no onChangeText, as React Native 0.85.3 renders them and QaReN's reader
+// lists them: each input, and apart from it the press handler of the same host.
+const TWIN_LABELS = ['Email', 'Second email'];
+const twinInputs = TWIN_LABELS.map((label) => ({
+  testID: 'f_email',
+  label,
+  capabilities: { press: false, fill: true },
+}));
+const twinHandlers = TWIN_LABELS.map((label, hostIndex) => ({
+  role: 'button',
+  testID: 'f_email',
+  label,
+  capabilities: { press: true, fill: false },
+  inputHostIndices: [hostIndex],
+  hostIndex,
+}));
+const twinNatives = (type: string) =>
+  TWIN_LABELS.map((label, i) => node(type, label, 160 + i * 60, { identifier: 'f_email' }));
+
+// Source: the ask that a Tap in words ends refused, with the advice to quote its target, when React items share a testID,
+// and names a password only the app filled first. The advice must hold, so the quoted Tap runs on the same screen.
+test('a Tap in words where React items share a testID refuses, names a filled password first, and works in quotes', async () => {
+  const cases = [
+    {
+      platform: 'ios' as const,
+      login: (count: number) =>
+        ios(
+          [
+            ...twinNatives('TextField'),
+            node('SecureTextField', 'Password', 100, {
+              identifier: 'login_password',
+              value: count ? bullets(count) : undefined,
+              secure: true,
+            }),
+            CONTINUE,
+          ],
+          [...twinInputs, NAMED, ...twinHandlers],
         ),
-        'utf8',
-      ),
+    },
+    {
+      platform: 'android' as const,
+      login: async (count: number) =>
+        android(
+          [
+            ...twinNatives('android.widget.EditText'),
+            node('android.widget.EditText', count ? bullets(count) : 'Password', 100, {
+              identifier: 'login_password',
+              secure: true,
+            }),
+            node('android.widget.Button', 'Continue', 300, { identifier: 'login_continue' }),
+          ],
+          [...twinInputs.map((input) => ({ role: 'textinput', ...input })), ...twinHandlers],
+        ),
+    },
+  ];
+  for (const { platform, login } of cases)
+    for (const [count, code, reason] of [
+      [PASSWORD.length, 'JEV_WITHHELD', /a secure field held a value this run did not type/u],
+      [
+        0,
+        'AMBIGUOUS_REFS',
+        /^screen references are not unique; write the Tap with the control's label or testID in quotes/u,
+      ],
+    ] as const) {
+      const shown = { login: await login(count), account: await iosAccount(), platform };
+      const f = signIn(shown);
+      const result = await runPlan(parsePlan('1. Tap the continue button').blocks!, f.deps);
+      const where = `${platform}, ${count} bullets: ${result.failure?.seen}`;
+      assert.equal(result.verdict, 'REFUSED', where);
+      assert.equal(result.code, code, where);
+      assert.match(result.message ?? '', reason, where);
+      assert.equal(result.refusedPlanLine, 1, where);
+      assert.equal(result.refusedLineSent, undefined, 'nothing was tapped');
+      assert.deepEqual(f.bodies, [], where);
+
+      const quoted = signIn(shown);
+      const tapped = await runPlan(parsePlan('1. Tap "Continue"').blocks!, quoted.deps);
+      assert.equal(tapped.verdict, 'PASS', `${platform}, ${count} bullets, in quotes`);
+    }
+});
+
+// Source: the same README rule on real device reads, where a promo modal covers a Home screen whose buttons stay mounted.
+// Behind the action sheet, two pairs of mounted items share a testID.
+test('a Tap in words on a modal over a mounted screen refuses without a tap or a request', async () => {
+  for (const [platform, read, code] of [
+    ['ios', 'ios-promo-modal/check-first-presence', 'SCREEN_EVIDENCE_INCOMPLETE'],
+    ['android', 'android-promo-modal/check-first-presence', 'SCREEN_EVIDENCE_INCOMPLETE'],
+    ['ios', 'ios-k3b-action-sheet/tap-first-presence', 'AMBIGUOUS_REFS'],
+  ] as const) {
+    const saved = JSON.parse(
+      readFileSync(new URL(`../../fixtures/${read}.json`, import.meta.url), 'utf8'),
     );
-    const promo = join(
+    const a = saved.joinArgs ?? saved;
+    const covered = join(
       a.nodes,
       a.digest,
       a.front,
@@ -265,13 +349,13 @@ test('a Tap in words on a modal over a mounted screen refuses without a tap or a
       a.nativeAcquisition,
     );
     const { bodies, judge } = recorder();
-    const f = walker([promo], judge);
+    const f = walker([covered], judge);
     f.deps.platform = platform;
     const result = await runPlan(parsePlan('1. Tap the close button').blocks!, f.deps);
-    assert.equal(result.verdict, 'REFUSED', platform);
-    assert.equal(result.code, 'SCREEN_EVIDENCE_INCOMPLETE', platform);
-    assert.match(result.message ?? '', /testID in quotes/u, platform);
-    assert.deepEqual([f.actions, bodies], [[], []], platform);
+    assert.equal(result.verdict, 'REFUSED', read);
+    assert.equal(result.code, code, read);
+    assert.match(result.message ?? '', /testID in quotes/u, read);
+    assert.deepEqual([f.actions, bodies], [[], []], read);
   }
 });
 

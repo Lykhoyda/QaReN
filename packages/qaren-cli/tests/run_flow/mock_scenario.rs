@@ -356,8 +356,7 @@ impl Seen {
         names.join(" ")
     }
 
-    // The video setting, whether strict and other rules let a video out, the kinds of media withheld
-    // and whether the report tells of a withheld video.
+    // The video setting, whether strict and other rules let a video out and the kinds of media withheld.
     fn media(&self) -> String {
         let keys = ["videoPolicy", "videoPublication", "nonStrictPublication"];
         let mut media: Vec<&str> = keys
@@ -366,17 +365,6 @@ impl Seen {
             .collect();
         let kinds = self.ledger["mediaWithheld"].as_object();
         media.extend(kinds.into_iter().flatten().map(|(kind, _)| kind.as_str()));
-        let report = &self
-            .told
-            .iter()
-            .find(|(name, _)| name == "report.md")
-            .unwrap()
-            .1;
-        media.extend(
-            report
-                .contains("\n- Video withheld: ")
-                .then_some("no video"),
-        );
         media.join(", ")
     }
 
@@ -552,6 +540,45 @@ fn a_saved_broken_plan_passes_mocked_after_the_app_proves_the_scenario() {
     );
 }
 
+// A mocked run withholds its core log, so the diagnostics file alone can say why a passed iOS Wait is marked
+// unchecked: here React refuses to give this app's layout.
+#[test]
+fn a_mocked_ios_run_keeps_which_reading_left_its_wait_unchecked() {
+    const LABEL: &str = "Save order 12";
+    let script = json!({ "first": "match", "screens": [{ "save": LABEL }] });
+    let plan = format!("1. Wait for \"{LABEL}\"");
+    let seen = mocked(Platform::Ios, &plan, &Walk::Played(script));
+    assert_eq!(seen.ended(), "pass, confirmed, plan 1 pass");
+    let steps = seen.ledger["steps"].as_array().unwrap();
+    let wait = steps.iter().find(|row| row["line"] == 1).unwrap();
+    assert_eq!(wait["coverUnproven"], "unchecked");
+
+    let mut readings = seen.diagnostics.clone();
+    readings.retain(|row| row["kind"] == "metric");
+    for reading in &mut readings {
+        for measured in ["at", "ms", "observation"] {
+            let value = reading.as_object_mut().unwrap().remove(measured);
+            assert!(value.is_some_and(|value| value.is_u64()), "{measured}");
+        }
+    }
+    assert_eq!(
+        readings,
+        [
+            json!({ "kind": "metric", "stage": "cover-layout", "edge": "point",
+            "outcome": "failed", "line": 1 })
+        ]
+    );
+    // Both are in the run's other files, so the diagnostics file had them to leak.
+    for private in [NAME, LABEL] {
+        let holding = seen.surfaces(private);
+        assert!(holding.contains("ledger.json"), "{private}: {holding}");
+        assert!(
+            !holding.contains("core-diagnostics"),
+            "{private}: {holding}"
+        );
+    }
+}
+
 #[test]
 fn a_mocked_check_ends_as_its_walk_ended() {
     let popup = json!([{ "offer": "Not now" }, { "home": "Home" }, { "home": "Open" }]);
@@ -692,8 +719,9 @@ fn an_android_restart_ends_a_mocked_run_as_its_lost_scenario() {
         (&changed["line"], &changed["counted"]),
         (&json!(1), &json!(true))
     );
-    // Without an admission time no part of the recording can be published.
+    // Without an admission time no part of the recording can be published; the restart is why, so the CLI keeps that too.
     assert_eq!(seen.ledger["admittedAtMs"], Value::Null);
+    assert_eq!(seen.ledger["publicationInterrupted"], true);
 }
 
 #[test]
@@ -966,6 +994,22 @@ fn a_step_ends_the_run_by_what_it_really_did() {
             "1. Tap the save button",
             shows(json!([{ "password": filled, "save": "Save" }])),
             "refused, CORE_REFUSED, JEV_WITHHELD, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
+            "resolve the refusal, then re-run",
+        );
+    }
+    // Source: the ask that such a Tap also ends refused where React items share a testID, here two rows that only
+    // React knows of. Android refuses a Double tap before the walk.
+    let rows = json!({ "interactive": [{ "role": "button", "testID": "row" }, { "role": "button", "testID": "row" }] });
+    for (platform, plan) in [
+        (Ios, "1. Tap the save button"),
+        (Android, "1. Tap the save button"),
+        (Ios, "1. Double tap the save button"),
+    ] {
+        ends(
+            platform,
+            plan,
+            with(shows(json!([{ "save": "Save" }])), "react", rows.clone()),
+            "refused, CORE_REFUSED, AMBIGUOUS_REFS, confirmed, line 1, plan 1 fail, asked 1 for 10 in 20: preflight",
             "resolve the refusal, then re-run",
         );
     }
@@ -1740,7 +1784,7 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
             "refused, MOCK_SCENARIO_UNCONFIRMED, requested, invalid, attempts=1",
             ENABLE_HOOK,
             "overlay-settled",
-            Some("unknown, no video"),
+            Some("unknown"),
         ),
         (
             torn("json"),
@@ -1748,7 +1792,7 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
             "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
             INSPECT,
             ADMITTED,
-            Some("no video"),
+            Some(""),
         ),
         (
             torn("end"),
@@ -1756,7 +1800,7 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
             "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
             INSPECT,
             ADMITTED,
-            Some("no video"),
+            Some(""),
         ),
         (
             Walk::Unlaunched(launch),
@@ -1793,7 +1837,10 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
         assert_eq!(reported.collect::<Vec<_>>().join(" "), *phases, "{case}");
         if walked {
             let media = cut.unwrap_or(media[cell % 3]);
-            assert_eq!(seen.media(), format!("{policy}, {media}"), "{case}");
+            let media: Vec<&str> = [policy, media].into_iter().filter(|kept| !kept.is_empty()).collect();
+            assert_eq!(seen.media(), media.join(", "), "{case}");
+            // These runs record nothing, so whatever was withheld, the report names no withheld video.
+            assert_eq!(seen.surfaces(&format!("- Video {NOT_RECORDED}\n")), "report.md", "{case}");
         }
         if *looked_for != SAVED {
             // The label the app showed instead stays readable, unless a secret input hides the screen.
@@ -1811,7 +1858,7 @@ fn a_mocked_run_leaves_only_this_without_a_video_setting() {
         [
             "eligible, eligible",
             "withheld-fill, eligible",
-            "withheld-fill, withheld-secret, screenshots, video, no video",
+            "withheld-fill, withheld-secret, screenshots, video",
         ],
     );
 }
@@ -1824,7 +1871,7 @@ fn a_mocked_run_leaves_only_this_when_non_strict() {
         [
             "eligible, eligible",
             "withheld-fill, eligible",
-            "withheld-fill, withheld-secret, screenshots, video, no video",
+            "withheld-fill, withheld-secret, screenshots, video",
         ],
     );
 }
@@ -1836,8 +1883,8 @@ fn a_mocked_run_leaves_only_this_when_strict() {
         "strict",
         [
             "eligible, eligible",
-            "withheld-fill, eligible, screenshots, no video",
-            "withheld-fill, withheld-secret, screenshots, no video",
+            "withheld-fill, eligible, screenshots",
+            "withheld-fill, withheld-secret, screenshots",
         ],
     );
 }

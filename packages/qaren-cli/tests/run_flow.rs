@@ -16,6 +16,8 @@ mod android_native_cap;
 mod app_end;
 #[path = "run_flow/app_file.rs"]
 mod app_file;
+#[path = "run_flow/check_video.rs"]
+mod check_video;
 mod common;
 #[path = "run_flow/host_memory_wait.rs"]
 mod host_memory_wait;
@@ -1523,6 +1525,11 @@ fn a_check_inheriting_private_history_records_no_video() {
             "{case}"
         );
         let run_dir = req.runs_root.join(run_id());
+        assert_eq!(
+            check_video::video_lines(&run_dir),
+            ["- Video unavailable: inherited private history withholds recording. Next step: A check continuing from a run that typed or saw private text records no video. Record the journey in one check, without --continue-from."],
+            "{case}"
+        );
         assert!(!run_dir.join("media").exists(), "{case}");
         assert!(
             RunRecord::load(&req.runs_root, &run_id())
@@ -1609,6 +1616,10 @@ fn a_run_with_a_request_fixture_sends_it_privately_and_records_nothing() {
         let run_dir = req.runs_root.join(run_id());
         assert!(!run_dir.join("media").exists());
         assert_no_file_holds(&run_dir, "PRIVATE-MARKER");
+        assert_eq!(
+            check_video::video_lines(&run_dir),
+            ["- Video unavailable: request fixtures withhold recording. Next step: Use a separate run without request fixtures for visual evidence."]
+        );
         let report = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
         assert!(
             report.contains("line 1: 1 of 1 GET request matched fixture held.json (200); rules cleared in the app"),
@@ -2645,12 +2656,18 @@ fn finite_build_failures_never_install_or_walk_and_unproven_groups_retain_both_l
             mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
             mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
             mock.expect_run("otool -L", CmdOutput::success("test.app/binary:\n"));
-            mock.expect_run("nm", CmdOutput::success("_main\n"));
+            mock.expect_run("nm", CmdOutput::success(""));
         }
         let receipt = run(&mut mock, &req);
         assert_eq!(receipt.result, ReceiptResult::Failed, "{mode}");
         let failure = receipt.failure.unwrap();
         assert_eq!(failure.code, FailureCode::BuildFailed, "{mode}");
+        if mode == "unsupported_launcher" {
+            assert!(
+                failure.detail.contains("--initialUrl: binary has no Expo dev launcher code"),
+                "{failure:?}"
+            );
+        }
         // Xcode succeeded here, so its log holds no cause: the settings that choose the app do.
         if workspace && matches!(mode, "missing" | "ambiguous") {
             assert!(
@@ -14945,6 +14962,37 @@ impl Runner for Encoding {
     }
 }
 
+/// The public comment of a pull request run that ended with this run directory's pr.json and ledger.json.
+fn pr_run_comment(run_dir: &Path) -> String {
+    let read = |file: &str| std::fs::read(run_dir.join(file)).unwrap();
+    let pr: qaren::publish::PrRunRecord = serde_json::from_slice(&read("pr.json")).unwrap();
+    let ledger: qaren::core::Ledger = serde_json::from_slice(&read("ledger.json")).unwrap();
+    qaren::report::render_pr_comment(
+        &qaren::report::ReportInput {
+            installed_app: None,
+            video: Some(qaren::report::RunVideo::PullRequest(&pr.video)),
+            run_id: &run_id(),
+            platform: &pr.platform,
+            app_id: &pr.app_id,
+            device: &pr.device,
+            ledger: &ledger,
+        },
+        None,
+        &qaren::report::PrRun {
+            tested_sha: &pr.head_ref_oid,
+            tested_on: None,
+            tested_older_commit: false,
+            video: &pr.video,
+            video_continuity: &[],
+            screenshot: None,
+            plan_sha256: &pr.plan_sha256,
+            plan_title: None,
+            video_publication: &pr.video_publication,
+        },
+        &qaren::redact::MachineIdentity::default(),
+    )
+}
+
 // R8: only this run's own raw capture is reclaimed, and only once a playable encode replaces it.
 #[test]
 fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
@@ -15289,34 +15337,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             }
             let run_dir = repo.join("runs").join(run_id());
             let local = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
-            let ledger: qaren::core::Ledger =
-                serde_json::from_slice(&std::fs::read(run_dir.join("ledger.json")).unwrap())
-                    .unwrap();
-            let comment = qaren::report::render_pr_comment(
-                &qaren::report::ReportInput {
-                    installed_app: None,
-                    video: Some(&pr.video),
-                    run_id: &run_id(),
-                    platform: &pr.platform,
-                    app_id: &pr.app_id,
-                    device: &pr.device,
-                    ledger: &ledger,
-                },
-                None,
-                &qaren::report::PrRun {
-                    tested_sha: &pr.head_ref_oid,
-                    tested_on: None,
-                    tested_older_commit: false,
-                    video: &pr.video,
-                    video_continuity: &[],
-                    screenshot: None,
-                    plan_sha256: &pr.plan_sha256,
-                    plan_title: None,
-                    video_publication: &pr.video_publication,
-                },
-                &qaren::redact::MachineIdentity::default(),
-            );
-            for output in [local, comment] {
+            for output in [local, pr_run_comment(&run_dir)] {
                 assert!(
                     output.contains(&receipt.outcomes["video_summary"]),
                     "{output}"
@@ -19676,7 +19697,9 @@ fn a_check_without_record_records_nothing_and_says_so() {
     for key in ["video_file", "video_policy_verdict", "video_next_step"] {
         assert!(!receipt.outcomes.contains_key(key), "{key}");
     }
-    assert!(!repo.join("runs").join(run_id()).join("media").exists());
+    let run_dir = repo.join("runs").join(run_id());
+    assert_eq!(check_video::video_lines(&run_dir), [format!("- Video {NOT_RECORDED}")]);
+    assert!(!run_dir.join("media").exists());
 }
 
 fn recorded_ios_check(
@@ -19798,7 +19821,7 @@ fn a_recorded_check_whose_trim_fails_names_no_file_and_no_verdict() {
     assert!(!receipt.outcomes.contains_key("video_policy_verdict"));
     assert_eq!(
         receipt.outcomes["video_next_step"],
-        "rerun with --record; the run's verdict is not affected"
+        "run the check again; the run's verdict is not affected"
     );
     assert!(repo
         .join("runs")
@@ -19822,7 +19845,7 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
         "failure":{"step":2,"seen":"no Tasks","kind":"step"}
     });
     let failing = envelope(2, "admitted", "{}") + "\n" + &envelope(3, "result", &failed.to_string()) + "\n";
-    let change_the_screen = "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then rerun with --record";
+    let change_the_screen = "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then run the check again";
     for (name, stdout, exit, result, last_row, login, private) in [
         ("failing check", failing, 1, ReceiptResult::Fail, 32_230, false, None),
         ("passing check", pass_stdout(), 0, ReceiptResult::Pass, 17_100, false, None),
@@ -19944,6 +19967,11 @@ fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
                 None => change_the_screen.to_string(),
             };
             assert_eq!(receipt.outcomes["video_next_step"], next_step, "{name}");
+            assert_eq!(
+                check_video::video_lines(&repo.join("runs").join(run_id())),
+                [format!("- Video unavailable: no frame was found between the login and the last line. Next step: {next_step}")],
+                "{name}"
+            );
             assert!(!receipt.outcomes.contains_key("video_held_frame"), "{name}");
             assert_eq!(
                 receipt.outcomes["video_frame_not_held"],
@@ -20040,11 +20068,12 @@ fn a_recorded_check_cancelled_after_the_walk_keeps_the_provisional_video_note() 
         "unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)"
     );
     assert!(!receipt.outcomes.contains_key("video_next_step"));
-    assert!(repo
-        .join("runs")
-        .join(run_id())
-        .join("media/raw.mov")
-        .is_file());
+    let run_dir = repo.join("runs").join(run_id());
+    assert_eq!(
+        check_video::video_lines(&run_dir),
+        ["- Video unavailable: recording started; the run ended before it was finalized; the raw capture is kept in media/"]
+    );
+    assert!(run_dir.join("media/raw.mov").is_file());
 }
 
 // R5
@@ -20072,7 +20101,7 @@ fn a_recorded_check_whose_recorder_cannot_start_keeps_its_verdict() {
     );
     assert_eq!(
         receipt.outcomes["video_next_step"],
-        "rerun with --record; the run's verdict is not affected"
+        "run the check again; the run's verdict is not affected"
     );
     assert!(!receipt.outcomes.contains_key("video_file"));
 }
@@ -20129,7 +20158,7 @@ fn a_failed_recorded_ios_check_stops_the_recorder_before_holding() {
     assert_eq!(receipt.outcomes["video"], "unavailable(ffmpeg)");
     assert_eq!(
         receipt.outcomes["video_next_step"],
-        "install ffmpeg and ffprobe, then rerun with --record; the raw capture is kept in media/"
+        "install ffmpeg and ffprobe, then run the check again; the raw capture is kept in media/"
     );
     let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
     assert!(record.resources.recorder.is_none());
@@ -20426,11 +20455,12 @@ fn record_leaves_the_core_request_unchanged() {
     assert_eq!(with, without);
 }
 
-// Everything a recorded Android check runs before its encode; `walk` gets the admission time and gives the core's lines.
-fn script_recorded_android_check(
+// Everything a recorded Android check runs until its walk is over; `walk` gets the admission time and gives the core's lines.
+fn script_recorded_android_walk(
     mock: &mut MockRunner,
     repo: &Path,
     api: u16,
+    exit: i32,
     walk: impl FnOnce(u64) -> String,
 ) {
     script_android_preflight_api(mock, repo, ONE_EMULATOR, EMULATOR, &[], &[], api);
@@ -20457,11 +20487,22 @@ fn script_recorded_android_check(
         mock.expect_run("shell pgrep -f", CmdOutput::success("42\n"));
     }
     let stdout = walk(mock.now_epoch_ms() + 4_100);
-    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
     script_core_identity(mock);
     script_drift_status(mock);
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
     mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+}
+
+// The same until its encode, with a clean stop and pull of the recording.
+fn script_recorded_android_check(
+    mock: &mut MockRunner,
+    repo: &Path,
+    api: u16,
+    exit: i32,
+    walk: impl FnOnce(u64) -> String,
+) {
+    script_recorded_android_walk(mock, repo, api, exit, walk);
     if api >= 34 {
         mock.expect_run(
             "adb version",
@@ -20488,7 +20529,7 @@ fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
         req.record = true;
         let mut runner = RecordedCheck(android_mock(), false, false, None);
         let mock = &mut runner.0;
-        script_recorded_android_check(mock, &repo, api, recorded_check_stdout);
+        script_recorded_android_check(mock, &repo, api, 0, recorded_check_stdout);
         if api >= 34 {
             script_encode(mock, CmdOutput::success(""));
         }

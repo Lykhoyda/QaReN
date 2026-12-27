@@ -74,11 +74,22 @@ export const TIMING_STAGES = [
   'overflow',
 ] as const;
 export type TimingStage = (typeof TIMING_STAGES)[number];
-export const INPUT_FREE_DIAGNOSTIC_STAGES = [
+const INPUT_FREE_DIAGNOSTIC_STAGES = [
   'native-reread',
   'manifest-probe',
   'dev-client-relaunch',
 ] as const satisfies readonly TimingStage[];
+// An ordinary run has these in core.log, which a mocked run withholds. Nothing else says which reading failed
+// when a passed Wait is marked unchecked.
+const MOCK_DIAGNOSTIC_STAGES = [
+  'cover-layout',
+  'cover-reading',
+] as const satisfies readonly TimingStage[];
+
+// Whether a run without inputs sends this stage to the diagnostics file it keeps.
+export const keptWithoutInputs = (stage: unknown, mocked: boolean): boolean =>
+  INPUT_FREE_DIAGNOSTIC_STAGES.some((kept) => kept === stage) ||
+  (mocked && MOCK_DIAGNOSTIC_STAGES.some((kept) => kept === stage));
 const NATIVE_READINESS_REASONS = [
   'alive',
   'dead',

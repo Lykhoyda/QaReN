@@ -15,6 +15,7 @@ pub mod build_timings;
 pub mod buildplan;
 pub mod cancel;
 pub mod candidate;
+pub mod check_video;
 pub mod client;
 pub mod commands;
 pub mod config;
