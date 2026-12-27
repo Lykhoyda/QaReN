@@ -90,6 +90,7 @@ import { withFixture } from './fixture/keys.js';
 import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { captureQaScreenshot } from './screenshot.js';
 import {
+  APP_PROCESSES_UNREAD,
   createDeviceSnapshotHandler,
   androidAppProcessId,
   androidAppProcessIds,
@@ -1123,6 +1124,12 @@ export async function openSession(
       `android-runner-build status=${prepared.status} seconds=${(prepared.ms / 1000).toFixed(1)} ended_at_ms=${now()}`,
     );
   };
+  const keptAppUnread = (cause: string): HandlerError =>
+    new HandlerError(
+      'CONTINUATION_UNPROVEN',
+      `QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): ${cause}`,
+      { continuation: 'app_identity_unknown' },
+    );
   // AI-523: the open's deadline; an iOS runner start is fitted inside it.
   const openDevice = async (deadline: number): Promise<void> => {
     deviceOpen = true;
@@ -1140,6 +1147,14 @@ export async function openSession(
       openDeadline: deadline,
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
+    }).catch((error: unknown) => {
+      if (
+        continued &&
+        error instanceof HandlerError &&
+        error.meta?.reason === 'app-processes-unread'
+      )
+        throw keptAppUnread(APP_PROCESSES_UNREAD);
+      throw error;
     });
   };
   const open = !mock
@@ -1162,11 +1177,7 @@ export async function openSession(
     } catch (error) {
       if (isAbort(error)) throw error;
       await close();
-      throw new HandlerError(
-        'CONTINUATION_UNPROVEN',
-        `QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): ${error instanceof Error ? error.message : String(error)}`,
-        { continuation: 'app_identity_unknown' },
-      );
+      throw keptAppUnread(error instanceof Error ? error.message : String(error));
     }
     if (running !== pid) {
       await close();

@@ -169,17 +169,14 @@ export function buildAndroidPidofArgs(bundleId: string, deviceId?: string): stri
   return [...(deviceId ? ['-s', deviceId] : []), 'shell', 'pidof', bundleId];
 }
 
+export const APP_PROCESSES_UNREAD = "the app's processes could not be read";
+
+// A failed read rejects, as in the iOS probe: an adb that lost the device says nothing about the app.
 async function defaultAndroidProbe(bundleId: string, deviceId?: string): Promise<boolean> {
-  try {
-    const { stdout } = await execFile('adb', buildAndroidPidofArgs(bundleId, deviceId), {
-      timeout: 3000,
-      encoding: 'utf8',
-    });
-    return stdout.trim().length > 0;
-  } catch (error) {
-    if (isAbort(error)) throw error;
-    return false;
-  }
+  const read = await adbPidof(buildAndroidPidofArgs(bundleId, deviceId), performance.now() + 3000);
+  const answer = androidPidofAnswer(read);
+  if (answer === 'fault') throw new Error(APP_PROCESSES_UNREAD);
+  return answer === 'running';
 }
 
 export type AndroidPidofRead = {
@@ -223,7 +220,7 @@ async function adbPidof(args: string[], until = Infinity): Promise<AndroidPidofR
   }
 }
 
-// Unlike the liveness probe above, a failed read rejects, and "not running" needs two empty reads a second apart.
+// Unlike in the liveness probe above, "not running" needs two empty reads a second apart.
 export async function androidAppProcess(
   appId: string,
   serial: string,
@@ -306,7 +303,7 @@ export async function androidAppProcessIds(
     until,
   );
   const answer = androidPidofAnswer(read);
-  if (answer === 'fault') throw new Error("the app's processes could not be read");
+  if (answer === 'fault') throw new Error(APP_PROCESSES_UNREAD);
   if (answer === 'none') return [];
   return read.stdout
     .split(/\s+/)
@@ -428,7 +425,7 @@ export function createDeviceSnapshotHandler(
     deps.isAppRunning ??
     ((platform: string, appId: string, deviceId: string) =>
       isAppRunning(platform, appId, undefined, deviceId).catch((error: unknown) => {
-        if (isAbort(error)) throw error;
+        if (isAbort(error) || platform === 'android') throw error;
         return false;
       }));
   const startAndroidRunnerFn =
@@ -528,7 +525,19 @@ export function createDeviceSnapshotHandler(
       // invalidates CDP sessions and can race Metro bundle loading.
       // A phone has no simctl: the CLI proved its app process, and the runner binds only that pid.
       if (args.attachOnly && !physical) {
-        const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
+        const running = await interruptible(() =>
+          isAppRunningFn(platform, appId, deviceId).catch((error: unknown) => {
+            if (isAbort(error) || platform !== 'android') throw error;
+            return undefined;
+          }),
+        );
+        if (running === undefined) {
+          return failResult(
+            `attachOnly=true but QaReN could not tell whether ${appId} is running on ${platform}: ${APP_PROCESSES_UNREAD}.`,
+            'NOT_CONNECTED',
+            { reason: 'app-processes-unread' },
+          );
+        }
         if (!running) {
           return failResult(
             `attachOnly=true but ${appId} is not running on ${platform}. Launch it manually or drop attachOnly.`,
