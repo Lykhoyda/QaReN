@@ -226,7 +226,7 @@ export const DECLARED_EDITS: EditList = {
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 118;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 119;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -449,7 +449,7 @@ export const DECLARED_EDITS: EditList = {
         '          if (privateInputs) capture.accepted',
       count: 1,
     },
-    // Version 118: only a text without a size cuts the read short; the app takes such a view with a testID as measured.
+    // Version 119: only a text without a size cuts the read short; the app takes such a view with a testID as measured.
     {
       from: '              if (measured.requiredMeasurement && (width === 0 || height === 0)) evidence.complete = false;\n',
       to: "              if (measured.flat = measured.requiredMeasurement && !(width && height)) measured.hostType !== 'RCTText' ? flat = 1 : asked || (evidence.complete = false);\n",
