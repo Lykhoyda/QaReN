@@ -1130,6 +1130,14 @@ export async function openSession(
       `QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): ${cause}`,
       { continuation: 'app_identity_unknown' },
     );
+  const keptAppLost = (pid: number, running?: number): HandlerError => {
+    const continuation = running === undefined ? 'app_not_running' : 'app_process_changed';
+    return new HandlerError(
+      'CONTINUATION_UNPROVEN',
+      `the app process is not the one the earlier run left running (${continuation}): expected pid ${pid}, found ${running ?? 'none'}`,
+      { continuation },
+    );
+  };
   // AI-523: the open's deadline; an iOS runner start is fitted inside it.
   const openDevice = async (deadline: number): Promise<void> => {
     deviceOpen = true;
@@ -1148,13 +1156,13 @@ export async function openSession(
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
     }).catch((error: unknown) => {
-      if (
-        continued &&
-        error instanceof HandlerError &&
-        error.meta?.reason === 'app-processes-unread'
-      )
-        throw keptAppUnread(APP_PROCESSES_UNREAD);
-      throw error;
+      // An attach-only Android open answers NOT_CONNECTED only for what its process read found. The iOS probe
+      // also calls a failed read "not running", so its answer names no reason.
+      const lost = continued && platform === 'android' && error instanceof HandlerError;
+      if (!lost || error.code !== 'NOT_CONNECTED') throw error;
+      throw error.meta?.reason === 'app-processes-unread'
+        ? keptAppUnread(APP_PROCESSES_UNREAD)
+        : keptAppLost(continued.pid);
     });
   };
   const open = !mock
@@ -1181,12 +1189,7 @@ export async function openSession(
     }
     if (running !== pid) {
       await close();
-      const continuation = running === undefined ? 'app_not_running' : 'app_process_changed';
-      throw new HandlerError(
-        'CONTINUATION_UNPROVEN',
-        `the app process is not the one the earlier run left running (${continuation}): expected pid ${pid}, found ${running ?? 'none'}`,
-        { continuation },
-      );
+      throw keptAppLost(pid, running);
     }
     const rebuilt = await cdp
       .resetHelpersForContinuedRun(Math.max(1, Math.min(5_000, remainingMs())))

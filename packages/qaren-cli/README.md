@@ -2122,17 +2122,17 @@ in-app helpers and clears the network data it captured in the first check. If
 the app's inspector does not reach the new Metro, admission refuses with its
 usual code and does not relaunch the app. A kept app that exits or runs as a
 different process before the walk starts, whether at the foreground, while
-QaReN waits for it to be ready or at the first screen, refuses with
-`CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running` when nothing
-runs the app any more) and records the continuation as lost. If QaReN cannot
-tell which process runs the kept app at the foreground, once the app is ready,
-while the session opens or at the first screen, the reason is
+QaReN waits for it to be ready, while the session opens or at the first screen,
+refuses with `CONTINUATION_UNPROVEN` (`app_process_changed`, or `app_not_running`
+when nothing runs the app any more) and records the continuation as lost. If
+QaReN cannot tell which process runs the kept app at the foreground, once the app
+is ready, while the session opens or at the first screen, the reason is
 `app_identity_unknown` and `failure.evidence` says what it could not read; while
-it waits, it asks again instead. A process
-change later in the walk ends the continuation as lost at the first line where
-the app left the kept process, whatever the verdict. The step at that line, a
-Wait or a check included, fails with exit 1 and names `APP_PROCESS_CHANGED`,
-unless another refusal ends the walk first.
+it waits, it asks again instead. A process change later in the walk ends the
+continuation as lost at the first line where the app left the kept process,
+whatever the verdict. The step at that line, a Wait or a check included, fails
+with exit 1 and names `APP_PROCESS_CHANGED`, unless another refusal ends the
+walk first.
 
 On Android, QaReN brings the kept app to the front with the launcher intent,
 never the development client's link, and gives the walk no launch URL, since

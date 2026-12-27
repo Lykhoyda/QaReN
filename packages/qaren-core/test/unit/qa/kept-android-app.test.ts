@@ -55,11 +55,12 @@ test('a kept Android app that asked this run’s Metro for any bundle is refused
 
 // Opens a session on a kept app whose pid is 41, up to its first overlay check, in a process of its own where the
 // shell script `adb` answers every process read. Returns how that ended and each call to the snapshot handler, which
-// is QaReN's own with `realOpen` and otherwise a stand-in that opens at once.
+// is QaReN's own with `realOpen` and otherwise a stand-in that opens at once. With `mocked` it is a first check in a
+// mocked scenario instead, whose own process reads all answer 41.
 function openKept(
   t: TestContext,
   adb: string,
-  { realOpen = false } = {},
+  { realOpen = false, mocked = false } = {},
 ): {
   error: { message: string; code?: string; meta?: unknown };
   sent: { action: string; attachOnly?: boolean; qaReadOnly?: boolean }[];
@@ -103,13 +104,17 @@ function openKept(
     CDPClient.prototype.disconnect = async () => {};
     CDPClient.prototype.resetHelpersForContinuedRun = async () => true;
     const {openSession} = await import(${JSON.stringify(moduleUrl('qa/walk'))});
+    const {MockSession} = await import(${JSON.stringify(moduleUrl('qa/mock-scenario'))});
+    const {withMockWorld} = await import(${JSON.stringify(moduleUrl('domain/mock-world'))});
     const {ObservedPrivacy} = await import(${JSON.stringify(moduleUrl('qa/privacy'))});
     const sent = [];
     const {createDeviceSnapshotHandler} = await import(${JSON.stringify(moduleUrl('handlers/device-session'))});
     const handle = ${realOpen} ? createDeviceSnapshotHandler() : async () => okResult({nodes: []});
     const snapshots = () => async (args) => { sent.push(args); return handle(args); };
-    const request = {runId: 'synthetic-kept', t0: Date.now(), walkBudgetMs: 8000, attachBudgetMs: 8000, platform: 'android', appId: 'com.example.synthetic', continued: {pid: 41, bundleRequests: ${JSON.stringify(counted)}}, target: {deviceId: 'synthetic-android', deviceName: 'Synthetic Android', metroPort: 8081, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(root)}}};
-    const error = await openSession(request, () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined, async () => 'loaded', snapshots, undefined, undefined, undefined, async () => ({status: 'deferred', ms: 0})).then(() => { throw new Error('the session must not open'); }, (reason) => reason);
+    const scenario = {v: 1, name: 'synthetic', nonce: '0123456789abcdef0123456789abcdef'};
+    const request = {runId: 'synthetic-kept', t0: Date.now(), walkBudgetMs: 8000, attachBudgetMs: 8000, platform: 'android', appId: 'com.example.synthetic', ...(${mocked} ? {mockScenario: scenario} : {continued: {pid: 41, bundleRequests: ${JSON.stringify(counted)}}}), target: {deviceId: 'synthetic-android', deviceName: 'Synthetic Android', metroPort: 8081, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(root)}}};
+    const open = () => openSession(request, () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined, async () => 'loaded', snapshots, undefined, ${mocked} ? async () => 41 : undefined, undefined, async () => ({status: 'deferred', ms: 0}));
+    const error = await (${mocked} ? withMockWorld(new MockSession(scenario), open) : open()).then(() => { throw new Error('the session must not open'); }, (reason) => reason);
     process.stdout.write('OPENED ' + JSON.stringify({error: {message: error.message, code: error.code, meta: error.meta}, sent}) + '\\n');
   `;
   const child = spawnSync(
@@ -171,23 +176,28 @@ test('a kept Android app is admitted beside a process it forked, and refused by 
 });
 
 // Source: the device check that dropped its emulator's adb connection while the session opened on a kept app that was
-// running. QaReN answered that the app was not running. An empty answer still means that.
-test('a kept Android app whose process the session open cannot read is not called stopped', (t) => {
-  const unread = openKept(t, 'echo "error: device offline" >&2; exit 1', { realOpen: true });
-  assert.equal(unread.error.code, 'CONTINUATION_UNPROVEN', JSON.stringify(unread.error));
-  assert.deepEqual(unread.error.meta, { continuation: 'app_identity_unknown' });
-  assert.match(
-    unread.error.message,
-    /which process runs the kept app .*: the app's processes could not be read$/,
-  );
-  const stopped = openKept(t, 'exit 1', { realOpen: true });
-  assert.equal(stopped.error.code, 'NOT_CONNECTED', JSON.stringify(stopped.error));
-  assert.match(
-    stopped.error.message,
-    /^attachOnly=true but com\.example\.synthetic is not running/,
-  );
-  for (const { sent } of [unread, stopped])
-    assert.equal(sent.filter(({ action }) => action === 'open').length, 1, JSON.stringify(sent));
+// running. QaReN answered that the app was not running, and that the check had continued. An app that did end there is
+// lost as well, and a mocked first check, which opens on a running app too, keeps its own answer.
+test('a kept Android app lost while the session opens is refused by what the open could read', (t) => {
+  for (const [adb, reason, message] of [
+    [
+      'echo "error: device offline" >&2; exit 1',
+      'app_identity_unknown',
+      /which process runs the kept app .*: the app's processes could not be read$/,
+    ],
+    ['exit 1', 'app_not_running', /\(app_not_running\): expected pid 41, found none$/],
+  ] as const) {
+    const { error, sent } = openKept(t, adb, { realOpen: true });
+    assert.equal(error.code, 'CONTINUATION_UNPROVEN', JSON.stringify(error));
+    assert.deepEqual(error.meta, { continuation: reason });
+    assert.match(error.message, message);
+    assert.equal(sent[0]?.action, 'open', JSON.stringify(sent));
+  }
+  assert.deepEqual(openKept(t, 'exit 1', { realOpen: true, mocked: true }).error, {
+    code: 'NOT_CONNECTED',
+    message:
+      'attachOnly=true but com.example.synthetic is not running on android. Launch it manually or drop attachOnly.',
+  });
 });
 
 // A run with a secret input masks every refusal sentence, so the CLI tells app_reloaded from app_reload_unknown and
