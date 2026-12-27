@@ -1331,18 +1331,12 @@ test('on iOS a listed spoken value beside a view with a testID and no size keeps
       accessibilityLabel: 'Upload',
       accessibilityValue: { ...NO_VALUE, text: '3 of 8 photos sent' },
     });
-  const REPLY = { testID: 'reply', value: '', placeholder: 'Write a reply...' };
+  const UNNAMED = { value: '', placeholder: 'Write a reply...' };
+  const REPLY = { testID: 'reply', ...UNNAMED };
   const reply = () =>
     fiber(0, { displayName: 'TextInput' }, REPLY, [
       host('RCTSinglelineTextInputView', { ...REPLY, text: '' }),
     ]);
-  const listedReply = (value: string): Listed['nodes'][number] => [
-    'TextField',
-    '',
-    'reply',
-    [10, 20, 200, 40],
-    value,
-  ];
   const listing = (...nodes: Listed['nodes']): Listed => ({
     window: [0, 0, 402, 874],
     anchor: 'note-screen',
@@ -1357,14 +1351,14 @@ test('on iOS a listed spoken value beside a view with a testID and no size keeps
     words: string,
     expected: string,
     view: () => Fiber,
-    node: Listed['nodes'][number],
+    ...nodes: Listed['nodes']
   ): Case => [
     name,
     words,
     () => [pushed(list(refreshControl()), view())],
     expected,
     'ios',
-    listing(node),
+    listing(...nodes),
   ];
   const listedBar: Listed['nodes'][number] = [
     'Other',
@@ -1390,25 +1384,55 @@ test('on iOS a listed spoken value beside a view with a testID and no size keeps
     [10, 20, 200, 40],
     'Paused until Monday',
   ];
+  // A settings row beside its real switch, which has the same label and no testID.
+  const LABEL = { accessibilityLabel: 'Alerts' };
+  const row = () =>
+    host('RCTView', {}, [
+      host('RCTView', {
+        ...LABEL,
+        accessible: true,
+        accessibilityValue: { ...NO_VALUE, text: 'Paused until Monday' },
+      }),
+      fiber(
+        0,
+        { displayName: 'Switch' },
+        { ...LABEL, value: true, onValueChange: () => undefined },
+        [host('RCTSwitch', { ...LABEL, value: true })],
+      ),
+    ]);
+  const listedRow: Listed['nodes'] = [
+    ['Other', 'Alerts', '', [10, 20, 200, 40], 'Paused until Monday'],
+    ['Switch', 'Alerts', '', [150, 20, 50, 40], '1'],
+  ];
   return assertVerdicts([
     beside('the value of a drawn switch', 'Paused until', 'mounted', alerts, listedAlerts),
     beside('a drawn switch with another value', 'Card declined', 'PASS', alerts, listedAlerts),
     beside('the value of a progress bar', '3 of 8 photos', 'mounted', bar, listedBar),
     beside('a progress bar with another value', 'Card declined', 'PASS', bar, listedBar),
     beside(
-      'a field that React holds as empty but the phone does not',
-      'Card declined',
+      'the value of a row that shares its label',
+      'Paused until',
       'mounted',
-      reply,
-      listedReply('Hello'),
+      row,
+      ...listedRow,
     ),
-    // iOS 27.2 lists an empty field's placeholder as its value. The app compared the placeholder.
     beside(
-      'an empty field listed with its own placeholder',
+      'a field that React holds as empty but the phone lists with other words',
       'Card declined',
       'PASS',
       reply,
-      listedReply('Write a reply...'),
+      ['TextField', '', 'reply', [10, 20, 200, 40], 'Hello'],
+    ),
+    // iOS 27.2 lists an empty field's placeholder as its value.
+    beside(
+      'an empty field listed with its placeholder and nothing else',
+      'Card declined',
+      'PASS',
+      () =>
+        fiber(0, { displayName: 'TextInput' }, UNNAMED, [
+          host('RCTSinglelineTextInputView', { ...UNNAMED, text: '' }),
+        ]),
+      ['TextField', '', '', [10, 20, 200, 40], 'Write a reply...'],
     ),
   ]);
 });

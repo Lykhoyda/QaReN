@@ -592,10 +592,8 @@ function hiddenReactCarrier(
     )
       open.push(type);
   }
-  // iOS lists the value a view speaks, such as a progress bar's. A field's is typed text, never compared, or on iOS 27.2
-  // the field's own placeholder, which the app compared.
-  const says = (e: Element) =>
-    e.kind === 'input' ? e.value && e.value !== e.placeholder : listedValues.get(e)?.includes(text);
+  // iOS lists the value a view speaks, such as a progress bar's. Only a field's is among the screen's texts.
+  const says = (e: Element) => listedValues.get(e)?.includes(text);
   if (flat && open.length === 0 && screen.elements.some(says)) return 'carrier';
   // A view found above is proof even in a read cut short; finding none is not.
   if (!evidence.complete || !readWhole(typography)) return 'unread';

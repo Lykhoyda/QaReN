@@ -4728,8 +4728,8 @@ the screen shows:
   list words that a page draws on a canvas or marks `aria-hidden`;
 - a text field, a native header, a native tab, a pull-to-refresh control or a switch whose own
   words, such as a placeholder, a title or a spoken value, hold the quoted ones or cannot be
-  read. A field counts as read only when React holds it as empty: typed text is never
-  compared;
+  read. A field counts as read only when React holds it as empty: the app never compares
+  typed text;
 - an element without a size that holds a view with one and does not clip it, such as a
   button around an icon with an absolute position, also when the icon is hidden from
   accessibility;
@@ -4744,8 +4744,8 @@ the screen shows:
 - an alert or action sheet of the app, whatever stands behind it.
 
 The check also stays unsure when the phone lists a view whose spoken value holds the words, such
-as a progress bar or a switch that the app draws itself, and when it lists a text field with a
-value other than the field's own placeholder.
+as a progress bar or a switch that the app draws itself. The phone lists a native switch with the
+value `1` or `0`, so a check that `1` or `0` is not on screen stays unsure beside it.
 
 The phone lists an open `Modal` on its own, so for what it holds, the views around it do not
 count. QaReN cannot tell when native code of the app has opened a screen of its own, such as a
