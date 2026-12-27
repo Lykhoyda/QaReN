@@ -14901,6 +14901,37 @@ impl Runner for Encoding {
     }
 }
 
+/// The public comment of a pull request run that ended with this run directory's pr.json and ledger.json.
+fn pr_run_comment(run_dir: &Path) -> String {
+    let read = |file: &str| std::fs::read(run_dir.join(file)).unwrap();
+    let pr: qaren::publish::PrRunRecord = serde_json::from_slice(&read("pr.json")).unwrap();
+    let ledger: qaren::core::Ledger = serde_json::from_slice(&read("ledger.json")).unwrap();
+    qaren::report::render_pr_comment(
+        &qaren::report::ReportInput {
+            installed_app: None,
+            video: Some(qaren::report::RunVideo::PullRequest(&pr.video)),
+            run_id: &run_id(),
+            platform: &pr.platform,
+            app_id: &pr.app_id,
+            device: &pr.device,
+            ledger: &ledger,
+        },
+        None,
+        &qaren::report::PrRun {
+            tested_sha: &pr.head_ref_oid,
+            tested_on: None,
+            tested_older_commit: false,
+            video: &pr.video,
+            video_continuity: &[],
+            screenshot: None,
+            plan_sha256: &pr.plan_sha256,
+            plan_title: None,
+            video_publication: &pr.video_publication,
+        },
+        &qaren::redact::MachineIdentity::default(),
+    )
+}
+
 // R8: only this run's own raw capture is reclaimed, and only once a playable encode replaces it.
 #[test]
 fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
@@ -15245,34 +15276,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             }
             let run_dir = repo.join("runs").join(run_id());
             let local = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
-            let ledger: qaren::core::Ledger =
-                serde_json::from_slice(&std::fs::read(run_dir.join("ledger.json")).unwrap())
-                    .unwrap();
-            let comment = qaren::report::render_pr_comment(
-                &qaren::report::ReportInput {
-                    installed_app: None,
-                    video: Some(qaren::report::RunVideo::PullRequest(&pr.video)),
-                    run_id: &run_id(),
-                    platform: &pr.platform,
-                    app_id: &pr.app_id,
-                    device: &pr.device,
-                    ledger: &ledger,
-                },
-                None,
-                &qaren::report::PrRun {
-                    tested_sha: &pr.head_ref_oid,
-                    tested_on: None,
-                    tested_older_commit: false,
-                    video: &pr.video,
-                    video_continuity: &[],
-                    screenshot: None,
-                    plan_sha256: &pr.plan_sha256,
-                    plan_title: None,
-                    video_publication: &pr.video_publication,
-                },
-                &qaren::redact::MachineIdentity::default(),
-            );
-            for output in [local, comment] {
+            for output in [local, pr_run_comment(&run_dir)] {
                 assert!(
                     output.contains(&receipt.outcomes["video_summary"]),
                     "{output}"

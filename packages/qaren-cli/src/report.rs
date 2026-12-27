@@ -1591,7 +1591,7 @@ fn continuity_location(ledger: &Ledger, event: &crate::core::ContinuityEvent) ->
     match (at, event.line) {
         (Some(at), Some(line)) => format!("{at} (line {line})"),
         (Some(at), None) => at,
-        // A refused walk's result carries no admission time.
+        // refusal_ledger leaves out the core's admission time; with it, a refused walk's video would be prepared.
         (None, Some(line)) => format!("line {line}"),
         (None, None) => "an unrecorded time after admission".into(),
     }

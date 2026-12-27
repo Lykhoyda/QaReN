@@ -140,13 +140,11 @@ impl CheckVideo {
             }
             Self::Available { file: None, .. } => "Video available".into(),
             Self::Available {
-                file: Some(file),
-                verdict,
+                file: Some(file), ..
             } => {
                 let mut line = format!("Video available: {file}");
-                if verdict.withholding_reason().is_some() {
-                    let strict = ledger.video_publication.clone().unwrap_or_default();
-                    let why = report::video_withholding(ledger, &strict).unwrap_or_default();
+                let strict = ledger.video_publication.clone().unwrap_or_default();
+                if let Some(why) = report::video_withholding(ledger, &strict) {
                     line.push_str(&format!("; keep this file local: {why}"));
                 }
                 line

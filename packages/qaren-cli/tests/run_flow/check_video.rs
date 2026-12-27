@@ -24,6 +24,28 @@ struct Said {
 const FILE: &str = "media/video-published.mp4";
 const INTERRUPTED: &str = "unavailable(app continuity was interrupted after admission)";
 
+/// Turns the messages of a passed walk into those of one that failed (exit 1) or was refused (exit 4) at line 2.
+fn end_at_line_2(messages: &mut [serde_json::Value], exit: i32) {
+    for message in messages.iter_mut() {
+        if message["type"] == "row" && message["payload"]["line"] == 2 {
+            message["payload"]["outcome"] = "fail".into();
+        }
+    }
+    let seen = "the walk stopped at \"Tasks\"";
+    let result = &mut messages.last_mut().unwrap()["payload"];
+    result["failure"] = serde_json::json!({"step":2,"seen":seen,"kind":"step"});
+    result["steps"][1]["outcome"] = "fail".into();
+    result["blocks"][0]["outcome"] = "fail".into();
+    if exit == 1 {
+        result["verdict"] = "FAIL".into();
+    } else {
+        result["verdict"] = "REFUSED".into();
+        result["code"] = "APP_PROCESS_CHANGED".into();
+        result["message"] = seen.into();
+        result["refusedPlanLine"] = 2.into();
+    }
+}
+
 // The media verdicts, the interruption and the event of each case are readings from recorded checks of the Test App on
 // an Android emulator; an event's time counts from admission.
 #[test]
@@ -131,7 +153,7 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
                 report: "- Video unavailable: app continuity was interrupted after admission; QaReN could not read the app's process at 0:15 after admission (line 6) (signal: app-process-unproven, owner: qaren); times mark observation completion. Next step: this is a QaReN gap; include the run id in feedback",
             },
         ),
-        // A refused walk's result carries no admission time, so its video has no start either.
+        // The CLI does not take over the admission time of a refused walk, so its event has a line only.
         (
             "a refusal after a restart",
             refused,
@@ -200,26 +222,8 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
                 event["atMs"] = (admitted + event["atMs"].as_u64().unwrap()).into();
                 fields.insert("continuityEvents".into(), serde_json::json!([event]));
             }
-            let seen = "the walk stopped at \"Tasks\"";
             if exit != 0 {
-                fields.insert("failure".into(), serde_json::json!({"step":2,"seen":seen,"kind":"step"}));
-                fields["steps"][1]["outcome"] = "fail".into();
-                fields["blocks"][0]["outcome"] = "fail".into();
-            }
-            if exit == 1 {
-                fields.insert("verdict".into(), "FAIL".into());
-            }
-            if exit == 4 {
-                fields.insert("verdict".into(), "REFUSED".into());
-                fields.insert("code".into(), "APP_PROCESS_CHANGED".into());
-                fields.insert("message".into(), seen.into());
-                fields.insert("refusedPlanLine".into(), 2.into());
-                fields.remove("admittedAtMs");
-            }
-            for message in &mut messages {
-                if exit != 0 && message["type"] == "row" && message["payload"]["line"] == 2 {
-                    message["payload"]["outcome"] = "fail".into();
-                }
+                end_at_line_2(&mut messages, exit);
             }
             messages.iter().map(|message| format!("{message}\n")).collect()
         });
@@ -244,4 +248,83 @@ fn a_recorded_check_says_the_same_about_its_video_in_the_receipt_and_the_report(
         assert_eq!(run_dir.join(FILE).is_file(), said.kept.is_some(), "{name}");
         assert_eq!(video_lines(&run_dir), [said.report], "{name}");
     }
+}
+
+// Intent: a refused walk's result lost the restart of its app, so the pull request run said that no app frame was
+// recorded. The true reason belongs in its receipt, its report and its public comment.
+#[test]
+fn a_refused_pull_request_walk_names_the_restart_of_its_app() {
+    let (repo, app) = app_repo();
+    let req = pr_request(&repo, &app);
+    let run_dir = req.runs_root.join(run_id());
+    let mut runner = Encoding(
+        PrRunner {
+            inner: MockRunner::new(),
+            app: app.clone(),
+            recorder_persisted_before_spawn: None,
+            fail_core_spawn: false,
+            planted_worktree_config: None,
+            worktree_config_planted: false,
+            fail_host_checkpoint: false,
+        },
+        None,
+        0,
+        false,
+    );
+    let mock = &mut runner.0.inner;
+    let admitted = mock.now_epoch_ms() + 4_100;
+    let mut messages: Vec<serde_json::Value> = recorded_check_stdout(admitted)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = &mut messages.last_mut().unwrap()["payload"];
+    result["videoPublication"] = "eligible".into();
+    result["publicationInterrupted"] = true.into();
+    result["continuityEvents"] = serde_json::json!([{"signal":"app-process-changed","line":2,"atMs":admitted + 9_000,"counted":true}]);
+    end_at_line_2(&mut messages, 4);
+    let stdout: String = messages
+        .iter()
+        .map(|message| format!("{message}\n"))
+        .collect();
+    script_pr_preflight(mock, &repo, &run_dir.join("wt"));
+    script_pr_provision(mock);
+    script_pr_provenance_recheck(mock);
+    script_drift_status(mock);
+    script_recorder_start(mock);
+    script_host_probe(mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(4));
+    script_core_identity(mock);
+    script_drift_status(mock);
+    script_pr_provenance_recheck(mock);
+    script_recorder_stop(mock);
+    script_pr_teardown_after_drift(mock);
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+    mock.expect_run("which ffmpeg", CmdOutput::success("/opt/ffmpeg\n"));
+    mock.expect_run("ffmpeg", CmdOutput::success(""));
+    mock.expect_run("ffprobe", CmdOutput::success("40.5\n"));
+    mock.expect_run(
+        "gh pr view https://github.com/o/r/pull/12",
+        pr_view_json(PR_HEAD),
+    );
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Refused,
+        "{:?}",
+        receipt.failure
+    );
+    assert_eq!(
+        runner.0.inner.remaining(),
+        0,
+        "{:?}",
+        labels(&runner.0.inner)
+    );
+    let said = "Video not published: app continuity was interrupted after admission; the app's process changed or stopped at line 2 (signal: app-process-changed, owner: app); check the app's crash log";
+    assert_eq!(receipt.outcomes["video_summary"], said);
+    assert_eq!(video_lines(&run_dir), [format!("- {said}")]);
+    let comment = pr_run_comment(&run_dir);
+    assert!(comment.contains(said), "{comment}");
 }
