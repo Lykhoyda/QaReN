@@ -452,7 +452,8 @@ fn watched_inputs(
 }
 
 // Gradle gets only the Kotlin files of a watched folder. Xcode gets the folder itself, so it also copies images, JSON
-// and other files into the app, where native code can read them. Of those, only what Metro serves is left out.
+// and other files into the app, where native code can read them. Only the kinds native iOS code has no use for are
+// left out.
 fn is_watched_input(inside: &str, platform: &str) -> bool {
     let file = inside.rsplit_once('/').map_or(inside, |(_, file)| file);
     match platform {
@@ -1716,7 +1717,8 @@ pub fn expo_fingerprint_spec(label: &str, project_root: &Path, args: &[&str]) ->
 
 struct ExpoFingerprint {
     hash: String,
-    // Folders named by the evaluated config, which stay out of every message and record.
+    // Folders named by the evaluated config. One reaches a message only within the path of a file it holds in the
+    // worktree, so one outside the worktree, or one that holds the app, goes unnamed.
     watched: Vec<String>,
 }
 
