@@ -4178,7 +4178,9 @@ edge and no cover is named. An overlay cutting only the band's top edge does
 not disable this path; an overlay setting its bottom edge does. QaReN first
 attempts one bounded native-presence recapture to check for a cover, then
 rechecks eligibility on fresh evidence;
-unavailable presence alone does not prevent this clearance. It uses the existing
+unavailable presence alone does not prevent this clearance. After an incomplete one the
+Tap can still pass, but later [screenshots and the video are
+withheld](#why-were-my-screenshots-withheld). The clearance uses the existing
 per-item keyboard-dismissal allowance, waits for the same target to settle and
 rebinds it before resuming the Tap. Blurring the field can trigger app validation
 or navigation before the press. The keyboard must be proven hidden after a
@@ -5935,7 +5937,8 @@ The read does not run, and `drawnCause` says why:
   [withheld screenshots](#why-were-my-screenshots-withheld). A confirming read that comes
   back incomplete, or cannot tell whether a private input is on screen, keeps the check's
   pass but ends screenshots and drawn-text reads for the rest of the run, and the run's
-  video is withheld;
+  video is withheld. The other incomplete readings listed there end them too, so a later
+  check can pass on text that is drawn cut off;
 - when the text or its element is private (`private-literal`, `private-element`), or
   only an input field's value holds it;
 - when the text reader is missing, still starting or failing (`reader-missing`,
@@ -6041,12 +6044,12 @@ after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
 If a Wait, a [drawn-text confirming read](#drawn-text-on-ios), the one presence
 capture that decides whether to scroll, the [cover check](#covered-target-recovery) of a
-refused iOS Tap or Fill, or an iOS reading of every view for a Tap, Fill, Wait or
-`Expect field` line absorbs an incomplete
+refused iOS Tap or Fill or of an iOS Tap just above the open keyboard, or an iOS reading
+of every view for a Tap, Fill, Wait or `Expect field` line absorbs an incomplete
 native read, or a confirming read or that cover check cannot tell whether a private input is on screen,
 or the reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence)
 fails for any reason, subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
-completes and the Wait or check passes or fails. This applies under every video policy.
+completes and the Wait or check passes or fails. With them ends the [drawn-text read](#drawn-text-on-ios), so a later text check no longer fails with `TEXT_CUT`. This applies under every video policy.
 These cases and any refusal before admission report
 `videoPublication: unknown` with no `nonStrictPublication`,
 which withholds video in either mode.
@@ -6154,7 +6157,8 @@ if a complete read recovers but the quoted target stays absent, the Wait retains
 `TARGET_NOT_FOUND` with the observed screen, even if a later recovery capture is
 incomplete. The one presence capture before a scroll is optional: when it is
 incomplete, the step decides on a complete ordinary read. So are the cover check of a
-refused iOS Tap or Fill and an iOS reading of every view: the step goes on without them.
+refused iOS Tap or Fill, or of an iOS Tap just above the open keyboard, and an iOS reading
+of every view: the step goes on without them.
 [Later screenshots and the video are withheld](#why-were-my-screenshots-withheld) after
 any of these. Other steps refuse
 incomplete native evidence after any eligible capture retries described below.
