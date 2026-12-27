@@ -3674,16 +3674,20 @@ selection remains. Scroll-until and container clipping rules are unchanged.
 For descendant-motion evidence on a selected list that does not report itself
 unable to scroll, a same-frame container that reports it cannot scroll is
 ignored rather than making the list's movement ambiguous.
-On iOS, a drag across a cover that stayed unproven can change the screen while
-every view inside the list stays exactly where it was. The step then passes with
-reason `SCROLL_LIST_DID_NOT_MOVE` and
+On iOS, a drag can change the screen while every view inside the list stays
+exactly where it was, for example when a see-through view over the list takes the
+touch. The step then passes with reason `SCROLL_LIST_DID_NOT_MOVE` and
 `scrollDetail: {"status":"list_did_not_move","attempts":1}`, or `2` when an
 earlier drag changed nothing. QaReN sends no further drag, and live progress and
-the report warn that a view over the scroll view may have taken the touch. This
-is not proof that it did: a list already at its end stays in place too, so the
-step never fails for it. The step passes without the mark when the list's own
-content changed, when nothing inside the list has a testID or label, when iOS
-does not list the cover, and on Android.
+the report warn that nothing inside the scroll view moved. This does not depend
+on QaReN finding a cover, so a list already at its end also passes with the
+warning when something else on the screen changes. The step never fails or is
+refused for it. It passes without the mark when a view inside the list appeared,
+went away or moved, when one without a testID changed its label, when nothing
+inside the list has a testID or label, when a screen reading was incomplete or
+gave QaReN no single list to drag, and on Android. A step carries one scroll note
+at most: `list_did_not_move` wins as soon as one drag changed the screen, and the
+notes below apply only when neither drag did.
 When the first scroll leaves the screen unchanged, QaReN scrolls once more under the same operation
 id; if both scrolls dispatched cleanly with complete native app captures
 before and after each attempt and neither changed the screen,

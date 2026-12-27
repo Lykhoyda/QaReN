@@ -38,10 +38,22 @@ interface AppState {
   reactOnlyButton?: true;
 }
 
-const recorded = (name: string) =>
-  JSON.parse(
-    readFileSync(new URL(`../../fixtures/ios-hidden-card/${name}.json`, import.meta.url), 'utf8'),
-  ).joinArgs;
+const fixture = (path: string) =>
+  JSON.parse(readFileSync(new URL(`../../fixtures/${path}.json`, import.meta.url), 'utf8'))
+    .joinArgs;
+const recorded = (name: string) => fixture(`ios-hidden-card/${name}`);
+const screenOf = (args: any): Screen => ({
+  ...join(
+    args.nodes,
+    args.digest,
+    args.front,
+    args.coverage,
+    args.reactHostEvidence,
+    args.nativePresence,
+    args.nativeAcquisition,
+  ),
+  captureCoverage: { native: args.nativeAcquisition, react: args.coverage.react },
+});
 // Below the header, as the app's own content is.
 const LAYER = { x: 0, y: 116, width: 402, height: 758 };
 
@@ -115,22 +127,23 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
     args.reactHostEvidence = undefined;
     args.coverage.react = 'unknown';
   }
-  return {
-    ...join(
-      nodes,
-      args.digest,
-      args.front,
-      args.coverage,
-      args.reactHostEvidence,
-      args.nativePresence,
-      args.nativeAcquisition,
-    ),
-    captureCoverage: { native: args.nativeAcquisition, react: args.coverage.react },
-  };
+  return screenOf(args);
+}
+
+// One real reading of another screen, where iOS 26.5 lists the full-screen layer before the list it is drawn over. The
+// drag that was sent there changed these two texts and nothing else.
+function listedFirst({ presses }: AppState): Screen {
+  const args = fixture('ios-26-5/scroll-under-layer-ordinary');
+  for (const node of args.nodes)
+    if (presses && node.label)
+      node.label = node.label
+        .replace('Reading time: 3', 'Reading time: 5')
+        .replace('cover touches 0', `cover touches ${presses}`);
+  return screenOf(args);
 }
 
 // Walks one `Scroll down` against that app. `drag` is what the app does with it, `cutOff` ends every second read early,
-// and `late` lets every read of React's layout run out of time.
+// `late` lets every read of React's layout run out of time, and `ordinary` replaces the ordinary reading.
 async function scroll(
   layers: Layer[],
   {
@@ -138,11 +151,13 @@ async function scroll(
     cutOff = false,
     late = false,
     reactOnlyButton,
+    ordinary = (app) => reading(app, 'ordinary'),
   }: {
     drag: (app: AppState) => void;
     cutOff?: boolean;
     late?: boolean;
     reactOnlyButton?: true;
+    ordinary?: (app: AppState) => Screen;
   },
 ) {
   const app: AppState = { scrolled: 0, presses: 0, layers, reactOnlyButton };
@@ -166,7 +181,7 @@ async function scroll(
         4_400,
       );
     if (options?.typography) return reading(app, late ? 'late' : 'layout');
-    return reading(app, options?.platformPresence ? 'presence' : 'ordinary');
+    return options?.platformPresence ? reading(app, 'presence') : ordinary(app);
   };
   f.deps.coverReads = {
     layout: async () => {
@@ -218,14 +233,41 @@ for (const cutOff of [false, true]) {
   });
 }
 
-test('the mark counts both drags when only the second one changed the screen', async () => {
-  let sent = 0;
-  const { drags, row } = await scroll([{}], { drag: (app) => void (app.presses = sent++) });
-  assert.equal(drags, 2);
-  assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 2 });
+test('a layer that iOS lists before the list it covers gets one drag and a marked pass', async () => {
+  const { drags, result, row } = await scroll([], { drag: layerTakesIt, ordinary: listedFirst });
+  assert.equal(drags, 1);
+  assert.equal(result.block.outcome, 'pass');
+  assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 1 });
 });
 
-// plain-scroll.test.ts owns the same three layers after a complete second read.
+// A list at its end reads the same: it stays in place while something else on the screen changes.
+test('a list with nothing over it that stays in place beside other movement passes with the mark', async () => {
+  const { drags, result, row } = await scroll([], { drag: layerTakesIt });
+  assert.equal(drags, 1);
+  assert.equal(result.block.outcome, 'pass');
+  assert.equal(row.outcome, 'pass');
+  assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 1 });
+});
+
+for (const [name, layers] of [
+  ['under a layer', [{}]],
+  ['with nothing over the list', []],
+] as const)
+  test(`only the mark is noted when just the second drag changed the screen ${name}`, async () => {
+    let sent = 0;
+    const { drags, result } = await scroll([...layers], {
+      drag: (app) => void (app.presses = sent++),
+    });
+    assert.equal(drags, 2);
+    assert.equal(result.block.outcome, 'pass');
+    assert.deepEqual(
+      result.rows.flatMap((row) => row.scrollDetail ?? []),
+      [{ status: 'list_did_not_move', attempts: 2 }],
+    );
+  });
+
+// After a complete second read, plain-scroll.test.ts owns the layer that takes touches, the box-none one and the one
+// under a none parent.
 test('a layer with a testID that takes touches is refused before any drag after a second read cut short', async () => {
   const { drags, result } = await scroll([TAGGED], { drag: layerTakesIt, cutOff: true });
   assert.equal(drags, 0);
@@ -269,13 +311,6 @@ test("a late read of React's layout never makes an unchanged screen look changed
   assert.equal(result.block.outcome, 'pass');
   // The recorded list goes on below its lower edge.
   assert.deepEqual(row.scrollDetail, { status: 'no_visible_change_content_remains', attempts: 2 });
-});
-
-test('a list with nothing over it passes unmarked when only the text above it changes', async () => {
-  const { drags, result, row } = await scroll([], { drag: layerTakesIt });
-  assert.equal(drags, 1);
-  assert.equal(result.block.outcome, 'pass');
-  assert.equal(row.scrollDetail, undefined);
 });
 
 for (const mode of ['ordinary', 'presence'] as const) {

@@ -1597,7 +1597,7 @@ impl ScrollStatus {
         match self {
             Self::NoVisibleChange => None,
             Self::NoVisibleChangeContentRemains => Some("two scrolls were dispatched inside the scroll view and nothing moved although content extends beyond it"),
-            Self::ListDidNotMove => Some("the screen changed but nothing inside the scroll view moved; a view over it may have taken the touch"),
+            Self::ListDidNotMove => Some("the screen changed but nothing inside the scroll view moved; it may be at its end, or a view over it may have taken the touch"),
         }
     }
 }

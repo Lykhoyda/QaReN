@@ -988,7 +988,7 @@ function sentSoFar(
 export const SCROLL_NO_VISIBLE_CHANGE =
   'SCROLL_NO_VISIBLE_CHANGE: two scrolls were dispatched and the screen did not change; this is not proof that the end of the content was reached';
 const SCROLL_LIST_DID_NOT_MOVE =
-  'SCROLL_LIST_DID_NOT_MOVE: the scroll was dispatched and the screen changed, but nothing inside the scroll view moved; a view over it may have taken the touch';
+  'SCROLL_LIST_DID_NOT_MOVE: the scroll was dispatched and the screen changed, but nothing inside the scroll view moved; it may be at its end, or a view over it may have taken the touch';
 export const KEYBOARD_READY_MS = 1_500;
 export const KEYBOARD_READY_CAPTURES = 3;
 export const SCROLL_SETTLE_READBACKS = 3;
@@ -10698,12 +10698,13 @@ async function walkBlockScoped(
                 if (motion === 'still-overflow') overflowScrolls += 1;
               } else if (
                 deps.platform === 'ios' &&
-                plainBand?.unproven &&
-                plainBand.container &&
+                plainBand?.container &&
                 listStayed(plainBand.container, before.screen, after.screen)
               ) {
-                // Never a failure, as a list at its end stays too, and never a second drag, which
-                // would press the same view again.
+                // Not only under a known cover: iOS can list a view before the list it is drawn
+                // over, and only views listed after the list count as covers. Never a failure, as a
+                // list at its end stays too, and never a second drag, which would press the same
+                // view again.
                 emit({
                   ...base(item, attempt),
                   ...(shot ? { screenshot: shot } : {}),

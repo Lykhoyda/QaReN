@@ -99,7 +99,7 @@ export interface LedgerRow {
     proof?: 'next-test-id-appeared';
   };
   // A plain scroll that passed although nothing shows it moved the list: two dispatched attempts left the screen
-  // unchanged, or an attempt across an unproven cover changed only what lies outside the list.
+  // unchanged, or an attempt on iOS changed the screen and left every view inside the list in place.
   scrollDetail?:
     | { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 }
     | { status: 'list_did_not_move'; attempts: 1 | 2 };
