@@ -1646,3 +1646,43 @@ fn a_listed_text_is_masked_in_a_kept_log_and_short_names_leave_other_words_reada
     assert_eq!(read.path, "walk");
     assert_eq!(read.listed, ledger.listed);
 }
+
+// Source: AI-799. A failed `npm ci` sends the reader to npm-install.log, and a package's own script can print a listed
+// name there, on either stream. The stand-in npm runs behind the same gate as a real install.
+#[test]
+fn a_listed_text_in_the_output_of_npm_ci_is_masked_in_the_log_a_failed_install_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::temp_repo();
+    let npm = dir.join("npm");
+    std::fs::write(
+        &npm,
+        "#!/bin/sh\nprintf 'greeting Robin\\n'\nprintf 'npm error seed for ROBIN failed\\n' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let install = qaren::package_manager::npm_install_spec(&dir, 30, &[]).env("PATH", &path);
+    let log = dir.join("npm-install.log");
+    let scope = Arc::new(
+        qaren::redact::InputValues::from_entries([]).with_listed(vec!["Robin".into()]),
+    );
+    qaren::redact::with_input_scope(scope, || {
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let gated = qaren::commands::prepare::gated_build(&install, false);
+        let mut child = runner.spawn_piped(&gated, &log).unwrap();
+        child.stdin.write_all(b"start\n").unwrap();
+        let mut exit = None;
+        until(|| {
+            exit = child.handle.try_wait().unwrap();
+            exit.is_some()
+        });
+        assert_eq!(exit, Some(1));
+        drop(child);
+        runner.flush_logs().unwrap();
+    });
+    let stored = std::fs::read_to_string(&log).unwrap();
+    assert!(stored.contains("greeting [REDACTED_INPUT]"), "{stored}");
+    assert!(stored.contains("npm error seed for [REDACTED_INPUT] failed"), "{stored}");
+    assert!(!stored.to_lowercase().contains("robin"), "{stored}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
