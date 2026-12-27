@@ -1423,6 +1423,7 @@ pub fn expo_fingerprint_spec(label: &str, project_root: &Path, args: &[&str]) ->
     let mut full = vec!["exec", "node"];
     full.extend_from_slice(args);
     CmdSpec::new(label, "pnpm", &full, EXPO_FINGERPRINT_SECONDS)
+        .without_pnpm_install()
         .cwd(project_root)
         .env_remove("CI")
         .env("EXPO_NO_TELEMETRY", "1")

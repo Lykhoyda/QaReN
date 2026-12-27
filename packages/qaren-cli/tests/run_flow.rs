@@ -4819,6 +4819,27 @@ fn expo_setup_at(mock: &mut MockRunner, label: &'static str, package: &Path) {
     }));
 }
 
+// pnpm 11+ installs again before `exec` once package.json is newer than its last install, unless verifyDepsBeforeRun is false.
+fn assert_no_pnpm_exec_installs(mock: &MockRunner, reached: &[&str]) {
+    let off = ("pnpm_config_verify_deps_before_run", "false");
+    let execs: Vec<_> = mock
+        .calls
+        .iter()
+        .filter(|spec| {
+            let words = spec.rendered();
+            words.contains("pnpm ") && words.contains(" exec ")
+        })
+        .map(|spec| {
+            let mut env = spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+            (spec.label.as_str(), env.any(|pair| pair == off))
+        })
+        .collect();
+    for label in reached {
+        assert!(execs.iter().any(|(l, _)| l == label), "{label}: {execs:?}");
+    }
+    assert!(execs.iter().all(|(_, kept)| *kept), "{execs:?}");
+}
+
 fn script_expo_app_fingerprint(mock: &mut qaren::exec::MockRunner) {
     common::script_expo_fingerprint(mock, "abcdef0123456789", common::XCODE_VERSION);
 }
@@ -4835,7 +4856,8 @@ fn script_expo_app_until_build(mock: &mut MockRunner) {
     mock.expect_run("df", df_ok());
 }
 
-// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json.
+// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json,
+// nor on pnpm writing pnpm-lock.yaml again because that file was put back.
 #[test]
 fn expo_setup_on_ios_is_put_back_and_named_in_a_passing_receipt() {
     let (repo, app) = app_repo();
@@ -4862,6 +4884,7 @@ fn expo_setup_on_ios_is_put_back_and_named_in_a_passing_receipt() {
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
     assert_eq!(mock.remaining(), 0);
     assert_eq!(receipt.outcomes["expo_setup"], EXPO_SETUP_PUT_BACK);
+    assert_no_pnpm_exec_installs(&mock, &["expo-run-ios", "expo-fingerprint", "expo-start"]);
     assert_eq!(
         std::fs::read_to_string(&package).unwrap(),
         EXPO_SETUP_BEFORE

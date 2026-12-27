@@ -111,6 +111,12 @@ impl CmdSpec {
         self
     }
 
+    // pnpm 11+ installs before `exec` when package.json looks newer than its last install, without the frozen lockfile:
+    // that can rewrite pnpm-lock.yaml. Only the deps stage installs.
+    pub(crate) fn without_pnpm_install(self) -> Self {
+        self.env("pnpm_config_verify_deps_before_run", "false")
+    }
+
     // Removed after `env`, so neither the spec nor the inherited environment can supply it.
     pub fn env_remove(mut self, key: &str) -> Self {
         self.unset.push(key.to_string());

@@ -535,7 +535,8 @@ fn expo_setup_seen_by_gradle(
     seen
 }
 
-// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json.
+// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json,
+// nor on pnpm writing pnpm-lock.yaml again because that file was put back.
 #[test]
 fn expo_setup_on_android_is_put_back_before_gradle_starts() {
     let check = Check::new();
@@ -557,6 +558,7 @@ fn expo_setup_on_android_is_put_back_before_gradle_starts() {
     assert_eq!(mock.remaining(), 0);
     assert_eq!(*at_gradle.lock().unwrap(), EXPO_SETUP_BEFORE);
     assert_eq!(receipt.outcomes["expo_setup"], EXPO_SETUP_PUT_BACK);
+    assert_no_pnpm_exec_installs(&mock, &["expo-prebuild", "expo-start"]);
     assert_eq!(
         std::fs::read_to_string(&package).unwrap(),
         EXPO_SETUP_BEFORE

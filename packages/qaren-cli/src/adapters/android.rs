@@ -1972,6 +1972,7 @@ pub fn build_spec(
     } else {
         CmdSpec::new("expo-run-android", "pnpm", &expo, deadline_seconds)
     }
+    .without_pnpm_install()
     .cwd(project_root)
     .env("CI", "1")
     .env("EXPO_NO_TELEMETRY", "1")

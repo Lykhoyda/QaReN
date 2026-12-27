@@ -83,8 +83,7 @@ printf "qaren-pnpm-group-ok\n"'"#;
         .private_terminal()
         .cwd(project_root)
         .env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
-        // pnpm 11+ installs before `exec`; the probe must leave node_modules to the deps stage.
-        .env("pnpm_config_verify_deps_before_run", "false")
+        .without_pnpm_install()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

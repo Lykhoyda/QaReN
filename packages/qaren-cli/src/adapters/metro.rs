@@ -39,6 +39,7 @@ pub fn start_spec(
         args.push("--localhost");
     }
     let mut spec = CmdSpec::new("expo-start", "pnpm", &args, 0)
+        .without_pnpm_install()
         .cwd(project_root)
         .env_remove("CI")
         .env("EXPO_NO_TELEMETRY", "1")

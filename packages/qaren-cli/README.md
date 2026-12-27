@@ -9900,8 +9900,10 @@ is relative or inside the checkout, and modules linked from outside
 the checkout so restored modules keep the same store identity. pnpm 11 reads
 `nodeLinker` from `pnpm-workspace.yaml`, not `.npmrc`.
 See [pnpm's layout settings](https://pnpm.io/settings#nodeLinker).
-The preflight pnpm process-group probe runs with `verifyDepsBeforeRun` off, so
-it never installs dependencies before restore.
+Every `pnpm exec` that QaReN starts runs with `verifyDepsBeforeRun` off. The
+preflight process-group probe therefore never installs dependencies before restore,
+and no later step installs again without the frozen lockfile, which could rewrite
+`pnpm-lock.yaml` during the run.
 
 The cache key binds the lockfile bytes, repository and app path,
 full root, app, and lockfile workspace package manifests, whether a root `package.json` exists,
