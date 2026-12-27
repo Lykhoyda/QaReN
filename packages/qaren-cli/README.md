@@ -1314,9 +1314,10 @@ QaReN answers only the question that names the app under test, and its iOS runne
 whole title in the command that taps. The name is the one iOS shows for the installed app, as
 `simctl appinfo` prints it, so a localized name works too. When iOS asks about an app with
 another name, for example because two installed apps take the same link, QaReN leaves the
-question alone and the line refuses with `LINK_NOT_DELIVERED`. Two apps with the same name look
-alike to it. Any other system question, also one with an Open button, is left to the next line,
-which treats it like any other system prompt.
+question alone and the line refuses with `LINK_NOT_DELIVERED`. iOS keeps that question on screen
+even after the other app is removed, so press Cancel on it as well before the next run. Two apps
+with the same name look alike to QaReN. Any other system question, also one with an Open button, is
+left to the next line, which treats it like any other system prompt.
 
 When the link's own question first shows after the line has passed, QaReN presses Cancel once,
 and the line that meets it refuses with `LINK_NOT_DELIVERED` and names the link line, unless a

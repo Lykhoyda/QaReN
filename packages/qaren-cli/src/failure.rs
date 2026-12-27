@@ -132,10 +132,10 @@ const LINK_NOT_SENT_REASON: &str = "so QaReN did not send the link";
 const LINK_NOT_SENT_NEXT: &str = "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing";
 // The core's fixed words for iOS's question about opening the plan's link in another app.
 const LINK_OTHER_APP_REASON: &str = "whether to open the link in an app with another name";
-const LINK_OTHER_APP_NEXT: &str = "Another app on the simulator takes the same link, and the question about it is still open. Remove that app from the simulator, then re-run.";
+const LINK_OTHER_APP_NEXT: &str = "Another app on the simulator takes the same link. Press Cancel on the question about it, because iOS keeps that question on screen even after the app is gone. Remove that app from the simulator, then re-run.";
 // The core's fixed words for iOS's question about a link that first showed after the link line had passed.
 const LINK_ASKED_LATE_REASON: &str = "had passed, and QaReN did not allow it";
-const LINK_ASKED_LATE_NEXT: &str = "Re-run once, from the plan's starting state. If iOS asks late again, answer that question with a dialog step in the plan. If it names an app other than the one under test, remove that app from the simulator instead.";
+const LINK_ASKED_LATE_NEXT: &str = "If the question names an app other than the one under test, press Cancel on it and remove that app from the simulator. Re-run once, from the plan's starting state. If iOS asks late again, answer that question with a dialog step in the plan.";
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
@@ -2150,9 +2150,10 @@ mod link_next_action_tests {
         );
     }
 
-    // Intent: QaReN leaves a question about another app alone, so its refusal says which app is in the way.
+    // Intent: the next step works. iOS keeps the question that QaReN left alone on screen, also after
+    // that app is removed, and the next run then stops at its start.
     #[test]
-    fn a_question_about_another_app_asks_to_remove_that_app() {
+    fn a_question_about_another_app_asks_to_cancel_it_and_remove_that_app() {
         let source = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../qaren-core/src/qa/open-link.ts"
@@ -2164,6 +2165,7 @@ mod link_next_action_tests {
             .and_then(|rest| rest.split('`').nth(1))
             .unwrap();
         let next = Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message);
+        assert!(next.contains("Press Cancel on the question"), "{next}");
         assert!(next.contains("Remove that app from the simulator"), "{next}");
     }
 
@@ -2186,6 +2188,8 @@ mod link_next_action_tests {
             next.contains("answer that question with a dialog step"),
             "{next}"
         );
+        // One that names another app is still open here too.
+        assert!(next.contains("press Cancel on it and remove that app"), "{next}");
         assert!(!next.contains("Close anything"), "{next}");
     }
 }
