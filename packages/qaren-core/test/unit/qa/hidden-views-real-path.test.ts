@@ -871,62 +871,172 @@ test('on iOS a view with a testID and no height settles for words that are nowhe
 
 // Intent: the rule above must bring no wrong pass. On an iPhone simulator an icon and an icon button, drawn 28 by 28
 // points in a view of height 0, with or without a testID, were missing from the phone's list, and a check that their
-// label is not on screen passed. The app reports neither a label nor a spoken value, so the check must stay unsure.
-test('on iOS what speaks inside a view without a size keeps the check unsure beside one with a testID', () => {
-  const ICON: Rect = [20, 160, 28, 28];
-  const DECLINED = { accessible: true, accessibilityLabel: 'Card declined' };
-  const icon = () => host('RCTView', { ...DECLINED, accessibilityRole: 'image' }, [], ICON);
-  const button = () =>
-    host(
-      'RCTView',
-      { ...DECLINED, accessibilityRole: 'button', accessibilityValue: NO_VALUE },
-      [host('RCTView')],
-      ICON,
-    );
-  const within = (name: string, words: string, expected: string, inside: Fiber): Case => [
-    `${name}, in the view with the testID`,
-    words,
-    () => [pushed(strip(inside))],
-    expected,
-    'ios',
-  ];
-  const beside = (name: string, words: string, expected: string, ...inside: Fiber[]): Case => [
-    `${name}, in a view without a testID`,
-    words,
-    () => [pushed(list(refreshControl()), host('RCTView', {}, inside, NO_HEIGHT))],
-    expected,
-    'ios',
-  ];
+// label is not on screen passed. So did a check for SVG text in plain sight beside a pull-to-refresh control. The app
+// reports no label, no spoken value and no SVG text, so the check must stay unsure.
+const DECLINED = { accessible: true, accessibilityLabel: 'Card declined' };
+const ICON: Rect = [20, 160, 28, 28];
+const icon = (props: Props = {}) =>
+  host('RCTView', { ...DECLINED, accessibilityRole: 'image', ...props }, [], ICON);
+const pressableAt = (rect: Rect, props: Props, ...children: Fiber[]) =>
+  host('RCTView', { accessibilityValue: NO_VALUE, ...props }, children, rect);
+const button = (rect: Rect, ...children: Fiber[]) =>
+  pressableAt(rect, { ...DECLINED, accessibilityRole: 'button' }, ...children);
+const flat = (props: Props, ...inside: Fiber[]) => host('RCTView', props, inside, NO_HEIGHT);
+const besideControl = (name: string, words: string, expected: string, ...more: Fiber[]): Case => [
+  name,
+  words,
+  () => [pushed(list(refreshControl()), ...more)],
+  expected,
+  'ios',
+];
+
+test('on iOS what the phone may leave out of its list keeps the check unsure beside a view with a testID and no size', () => {
   return assertVerdicts([
-    within('an icon', 'Card declined', 'RCTView', icon()),
-    within('an icon button', 'Card declined', 'RCTView', button()),
-    beside('an icon', 'Card declined', 'RCTView', icon()),
-    beside('an icon button', 'Card declined', 'RCTView', button()),
-    beside(
-      'a label on a view that is no element',
+    [
+      'an icon in the view with the testID',
+      'Card declined',
+      () => [pushed(strip(icon()))],
+      'RCTView',
+      'ios',
+    ],
+    [
+      'an icon button in the view with the testID',
+      'Card declined',
+      () => [pushed(strip(button(ICON, host('RCTView'))))],
+      'RCTView',
+      'ios',
+    ],
+    besideControl(
+      'an icon in a view without a testID',
       'Card declined',
       'RCTView',
-      host('RCTView', { accessibilityLabel: 'Card declined' }),
+      flat({}, icon()),
     ),
-    beside(
-      'a spoken value',
+    besideControl(
+      'an icon button in a view without a testID',
+      'Card declined',
+      'RCTView',
+      flat({}, button(ICON, host('RCTView'))),
+    ),
+    besideControl(
+      'an icon button without a height of its own',
+      'Card declined',
+      'RCTView',
+      button(NO_HEIGHT, host('RCTView', {}, [], ICON)),
+    ),
+    besideControl(
+      'a spoken value in a view without a height',
       'forty',
       'RCTView',
-      host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } }),
+      flat({}, host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } })),
     ),
-    beside('an animated text', 'Copper total', 'RCTText', animated(text('Copper total'))),
-    beside('a text in capitals', 'COPPER TOTAL', 'RCTText', uppercase()),
-    beside('words split over two texts', 'Copper total', 'RCTText', text('Copper'), text('total')),
-    beside(
-      'views that say nothing',
+    besideControl(
+      'an animated text in a view without a height',
       'Copper total',
-      'PASS',
-      host('RCTView', {}, [host('RNSVGPath')]),
+      'RCTText',
+      flat({}, animated(text('Copper total'))),
     ),
+    besideControl(
+      'a text in capitals in a view without a height',
+      'COPPER TOTAL',
+      'RCTText',
+      flat({}, uppercase()),
+    ),
+    besideControl(
+      'words split over two texts in a view without a height',
+      'Copper total',
+      'RCTText',
+      flat({}, text('Copper'), text('total')),
+    ),
+    besideControl(
+      'SVG text in plain sight',
+      'Copper total',
+      'RNSVGText, RNSVGTSpan',
+      host('RNSVGSvgView', {}, [
+        host('RNSVGText', {}, [host('RNSVGTSpan', { content: 'Copper total' })]),
+      ]),
+    ),
+    besideControl(
+      'an icon inside a labelled card',
+      'Card declined',
+      'RCTView',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [icon()]),
+    ),
+    besideControl(
+      'a label on a plain view inside a labelled card',
+      'Card declined',
+      'RCTView',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
+        host('RCTView', { accessibilityLabel: 'Card declined' }),
+      ]),
+    ),
+    besideControl(
+      'a spoken value inside a labelled card',
+      'forty',
+      'RCTView',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
+        host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } }),
+      ]),
+    ),
+    besideControl('an icon behind an open modal', 'Card declined', 'RCTView', icon(), modal()),
+    besideControl(
+      'a label in a closed panel',
+      'Card declined',
+      'RCTView',
+      flat({ style: { overflow: 'hidden' } }, icon()),
+    ),
+    besideControl(
+      'an animated text in a closed panel',
+      'Copper total',
+      'RCTText',
+      flat({ style: { overflow: 'hidden' } }, animated(text('Copper total'))),
+    ),
+  ]);
+});
+
+// Intent: the doubt above must cost no ordinary screen its answer. The Test App keeps a closed bottom sheet, a labelled
+// view without a height and with nothing in it; the other screens are common ones on which the check passed before.
+test('on iOS words that are nowhere still pass beside what the phone lists or does not draw', () => {
+  const spoken = { accessible: true };
+  return assertVerdicts([
+    besideControl(
+      'a closed bottom sheet',
+      'Card declined',
+      'PASS',
+      flat({ accessible: true, accessibilityLabel: 'Bottom sheet' }),
+    ),
+    besideControl(
+      'an empty container in a view without a height',
+      'Card declined',
+      'PASS',
+      flat({}, flat({})),
+    ),
+    besideControl(
+      'a closed panel with plain texts',
+      'Card declined',
+      'PASS',
+      flat({ style: { overflow: 'hidden' } }, text('Delivery', spoken), text('Tomorrow', spoken)),
+    ),
+    besideControl(
+      'a modal opened from a view without a height',
+      'Card declined',
+      'PASS',
+      flat(
+        {},
+        host('RCTModalHostView', {}, [
+          host('RCTView', {}, [
+            text('Delete this note', spoken),
+            pressableAt([20, 160, 200, 40], { ...spoken, accessibilityLabel: 'Keep' }),
+          ]),
+        ]),
+      ),
+    ),
+    besideControl('a web page in plain sight', 'Card declined', 'PASS', host('RNCWebView')),
+    besideControl('an icon in plain sight', 'Copper total', 'PASS', icon()),
     [
       'no view with a testID lacks a size',
       'Copper total',
-      () => [iosHome(), pushed(host('RCTView', {}, [icon()], NO_HEIGHT))],
+      () => [iosHome(), pushed(flat({}, icon()))],
       'PASS',
       'ios',
     ],

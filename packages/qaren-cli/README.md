@@ -4718,11 +4718,21 @@ hidden. QaReN compares the quoted words with the text and labels of those
 hidden views inside the app and gets one answer per view: it carries them, it
 does not, or it cannot be read. A text laid out with no width or no height is
 compared the same way, and so is, on iOS, a view with a testID and no width or
-height, such as a pull-to-refresh control at rest. What stands inside such a view can
-still be drawn while the phone leaves it out of its list. The check therefore stays
-unsure on that screen when this or any other view without a size holds a text, an icon
-or button with a label or a value, or a view QaReN cannot read, even when the words
-are nowhere. On Android a view with a testID and no size leaves React's text not read
+height, such as a pull-to-refresh control at rest. The phone can leave a view that is
+drawn out of its list, so beside a view with a testID and no size the check has one more
+rule on iOS. It stays unsure, even when the words are nowhere, while the screen shows:
+
+- a view of a kind QaReN does not know, such as SVG text, but not a web page in plain
+  sight;
+- a view with a size of its own inside one without, unless the outer view clips it;
+- a view with a label or a spoken value, or one QaReN cannot read, inside any view without
+  a size, also one that clips what it holds;
+- a view with a label or a spoken value inside another such view or behind a modal.
+
+The phone lists an open modal on its own, so a view the modal was opened from does not
+count.
+
+On Android a view with a testID and no size leaves React's text not read
 completely.
 The comparison sends no words of a view, and the message gives only how many views
 could not be read and their native types. One rule holds for every such view,
