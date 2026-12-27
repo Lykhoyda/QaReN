@@ -3681,13 +3681,16 @@ touch. The step then passes with reason `SCROLL_LIST_DID_NOT_MOVE` and
 earlier drag changed nothing. QaReN sends no further drag, and live progress and
 the report warn that nothing inside the scroll view moved. This does not depend
 on QaReN finding a cover, so a list already at its end also passes with the
-warning when something else on the screen changes. The step never fails or is
-refused for it. It passes without the mark when a view inside the list appeared,
-went away or moved, when one without a testID changed its label, when nothing
-inside the list has a testID or label, when a screen reading was incomplete or
-gave QaReN no single list to drag, and on Android. A step carries one scroll note
-at most: `list_did_not_move` wins as soon as one drag changed the screen, and the
-notes below apply only when neither drag did.
+warning when something else on the screen changes. On iOS 26.5, when an app draws
+its own panel with a list over another list that is still there, QaReN can judge
+the list behind, and the step passes with the warning although the front list
+moved. The step never fails or is refused for it. It passes without the mark when
+a view inside the list appeared, went away or moved, when one without a testID
+changed its label, when nothing inside the list has a testID or label, when a
+screen reading was incomplete or gave QaReN no single list to drag, and on
+Android. A step carries one scroll note at most: `list_did_not_move` wins as soon
+as one drag changed the screen, and the notes below apply only when neither drag
+did.
 When the first scroll leaves the screen unchanged, QaReN scrolls once more under the same operation
 id; if both scrolls dispatched cleanly with complete native app captures
 before and after each attempt and neither changed the screen,
