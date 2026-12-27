@@ -5656,9 +5656,11 @@ does not grant press capability; a proven host press handler or native button,
 switch or link does. Unknown capability or missing positive platform presence
 refuses with `SCREEN_EVIDENCE_INCOMPLETE` rather than guessing a target. Examples are a
 button or text field without a testID, a text field with a testID but no `onChangeText`,
-and a modal over a screen whose buttons stay mounted. A Tap refused this way ends the
-run as `CORE_REFUSED` with exit code 4, and its message says to put the control's label
-or testID in quotes. When a
+and a modal over a screen whose buttons stay mounted. When React controls that QaReN
+cannot match to native ones share a testID, such as two text fields with the same testID
+and no `onChangeText`, the refusal is `AMBIGUOUS_REFS` instead. A Tap refused either way
+ends the run as `CORE_REFUSED` with exit code 4, and its message says to put the control's
+label or testID in quotes. When a
 [secure field holds a value the run did not type](#secure-values-the-run-did-not-type),
 the refusal names `JEV_WITHHELD` instead, because no judgment could follow.
 The [screen projection](../qaren-core/src/qa/screen.ts) owns this policy.
