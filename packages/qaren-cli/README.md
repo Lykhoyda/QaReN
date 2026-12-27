@@ -4743,6 +4743,15 @@ The phone lists an open `Modal` on its own, so for what it holds, the views arou
 count. QaReN cannot tell when native code of the app has opened a screen of its own, such as a
 share sheet, so the check can still pass for words behind one.
 
+Beside a view without a size, the check can still pass for words that are there in two more
+cases:
+
+- words behind a text that is itself marked as modal, when that text is on a control and has
+  a style QaReN cannot read;
+- words a switch only speaks as its value and does not draw, when the switch is the only
+  element shown outside an open sheet and the page behind the sheet is hidden from
+  accessibility.
+
 On Android a view with a testID and no size leaves React's text not read
 completely.
 The comparison sends no words of a view, and the message gives only how many views
