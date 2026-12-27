@@ -1,3 +1,4 @@
+use crate::check_video::CheckVideo;
 use crate::commands::prepare::FailureCodeStr;
 use crate::core::{CoverUnproven, DrawnCause, DrawnTextSummary, Ledger, Row};
 use crate::failure::{Failure, FailureCode, ScreenNow};
@@ -423,8 +424,15 @@ pub struct ReportInput<'a> {
     pub app_id: &'a str,
     pub device: &'a str,
     pub ledger: &'a Ledger,
-    pub video: Option<&'a VideoStatus>,
+    pub video: Option<RunVideo<'a>>,
     pub installed_app: Option<InstalledAppReport<'a>>,
+}
+
+// A pull request run states its video in the words of its receipt and its comment; a check in those of its receipt.
+#[derive(Clone, Copy)]
+pub enum RunVideo<'a> {
+    PullRequest(&'a VideoStatus),
+    Check(&'a CheckVideo),
 }
 
 #[derive(Clone, Copy)]
@@ -906,11 +914,15 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         "- {}\n",
         prose(&video_policy_text(input.ledger, input.ledger.video_policy_source.as_deref()))
     ));
-    if let Some(line) = video_outcome_line(
-        input.ledger,
-        &input.ledger.video_publication.clone().unwrap_or_default(),
-        input.video,
-    ) {
+    let video = input.video.and_then(|video| match video {
+        RunVideo::PullRequest(status) => video_outcome_line(
+            input.ledger,
+            &input.ledger.video_publication.clone().unwrap_or_default(),
+            status,
+        ),
+        RunVideo::Check(video) => Some(video.report_line()),
+    });
+    if let Some(line) = video {
         out.push_str(&format!("- {}\n", prose(&line)));
     }
     if let Some(entry) = input
@@ -1388,55 +1400,85 @@ fn public_video_unavailable_line(video: &VideoStatus, ledger: &Ledger) -> Option
     video_unavailable_line(&fixed, Some(ledger))
 }
 
-// Shared across the local report, run receipt, and publication surfaces.
+pub(crate) struct Interruption {
+    pub cause: String,
+    pub planned: bool,
+    pub next: &'static str,
+}
+
+// The counted event that ended the app's continuity; None for a run from before QaReN recorded these events.
+pub(crate) fn interruption(ledger: &Ledger) -> Option<Interruption> {
+    const QAREN_GAP: &str = "this is a QaReN gap; include the run id in feedback";
+    let event = ledger.first_counted()?;
+    let at = continuity_location(ledger, event);
+    if event.planned() {
+        let place = event.line.map_or(at, |line| format!("line {line}"));
+        return Some(Interruption {
+            cause: format!(
+                "the plan restarted the app at {place} (signal: app-process-changed, owner: app)"
+            ),
+            planned: true,
+            next: "QaReN publishes only a video of one unbroken app process",
+        });
+    }
+    let (cause, next) = match event.owner() {
+        "app" => (
+            format!("the app's process changed or stopped at {at}"),
+            "check the app's crash log",
+        ),
+        "dev-client" => {
+            let front = match event.signal {
+                crate::core::ContinuitySignal::DevClientPicker => "picker",
+                crate::core::ContinuitySignal::FirstRunTutorial => "first-run tutorial",
+                _ => match event
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail["front"].as_str())
+                {
+                    Some("dev-fab") => "dev button",
+                    Some("dev-menu") => "dev menu",
+                    Some("dev-redbox") => "error overlay",
+                    Some("picker") => "picker",
+                    _ => "overlay",
+                },
+            };
+            (
+                format!("the dev client's {front} came to the front at {at}"),
+                QAREN_GAP,
+            )
+        }
+        _ => {
+            let cause = match event.signal {
+                crate::core::ContinuitySignal::RunnerRecovery | crate::core::ContinuitySignal::RunnerLeak =>
+                    format!("QaReN's runner restarted at {at} and QaReN could not confirm the app's process afterwards"),
+                crate::core::ContinuitySignal::AppProcessUnproven => format!("QaReN could not read the app's process at {at}"),
+                _ => format!("QaReN recorded an unrecognized continuity signal at {at}"),
+            };
+            (cause, QAREN_GAP)
+        }
+    };
+    let signal = serde_json::to_value(event.signal).unwrap_or_default();
+    let timing = if admission_offset_ms(ledger, event).is_some() {
+        "; times mark observation completion"
+    } else {
+        ""
+    };
+    Some(Interruption {
+        cause: format!(
+            "{cause} (signal: {}, owner: {}){timing}",
+            signal.as_str().unwrap_or("unknown"),
+            event.owner()
+        ),
+        planned: false,
+        next,
+    })
+}
+
+// Shared across the pull request run's report, its receipt, and publication surfaces.
 pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> Option<String> {
     if video.reason() == Some(VideoReason::Interrupted) {
-        if let Some((ledger, event)) =
-            ledger.and_then(|ledger| ledger.first_counted().map(|event| (ledger, event)))
-        {
-            let at = continuity_location(ledger, event);
-            if event.planned() {
-                let place = event.line.map_or(at, |line| format!("line {line}"));
-                return Some(format!("Video not published: app continuity was interrupted after admission; the plan restarted the app at {place} (signal: app-process-changed, owner: app); QaReN publishes only a video of one unbroken app process"));
-            }
-            let (cause, next) = match event.owner() {
-                "app" => (
-                    format!("the app's process changed or stopped at {at}"),
-                    "check the app's crash log",
-                ),
-                "dev-client" => {
-                    let front = match event.signal {
-                        crate::core::ContinuitySignal::DevClientPicker => "picker",
-                        crate::core::ContinuitySignal::FirstRunTutorial => "first-run tutorial",
-                        _ => match event
-                            .detail
-                            .as_ref()
-                            .and_then(|detail| detail["front"].as_str())
-                        {
-                            Some("dev-fab") => "dev button",
-                            Some("dev-menu") => "dev menu",
-                            Some("dev-redbox") => "error overlay",
-                            Some("picker") => "picker",
-                            _ => "overlay",
-                        },
-                    };
-                    (
-                        format!("the dev client's {front} came to the front at {at}"),
-                        "this is a QaReN gap; include the run id in feedback",
-                    )
-                }
-                _ => {
-                    let cause = match event.signal {
-                        crate::core::ContinuitySignal::RunnerRecovery | crate::core::ContinuitySignal::RunnerLeak =>
-                            format!("QaReN's runner restarted at {at} and QaReN could not confirm the app's process afterwards"),
-                        crate::core::ContinuitySignal::AppProcessUnproven => format!("QaReN could not read the app's process at {at}"),
-                        _ => format!("QaReN recorded an unrecognized continuity signal at {at}"),
-                    };
-                    (cause, "this is a QaReN gap; include the run id in feedback")
-                }
-            };
-            let signal = serde_json::to_value(event.signal).unwrap_or_default();
-            return Some(format!("Video not published: app continuity was interrupted after admission; {cause} (signal: {}, owner: {}); times mark observation completion; {next}", signal.as_str().unwrap_or("unknown"), event.owner()));
+        if let Some(Interruption { cause, next, .. }) = ledger.and_then(interruption) {
+            return Some(format!("Video not published: app continuity was interrupted after admission; {cause}; {next}"));
         }
     }
     let (detail, next) = match video {
@@ -1530,25 +1572,28 @@ pub fn public_video_outcome_line(
 pub fn video_outcome_line(
     ledger: &Ledger,
     strict: &VideoPublication,
-    video: Option<&VideoStatus>,
+    video: &VideoStatus,
 ) -> Option<String> {
-    match video_withholding(ledger, strict) {
-        Some(reason) => Some(format!("Video withheld: {reason}")),
-        None => video.and_then(|video| {
+    video_withholding(ledger, strict)
+        .map(|reason| format!("Video withheld: {reason}"))
+        .or_else(|| {
             video_unavailable_line(video, Some(ledger)).or_else(|| runner_recovery_line(ledger))
-        }),
-    }
+        })
+}
+
+fn admission_offset_ms(ledger: &Ledger, event: &crate::core::ContinuityEvent) -> Option<u64> {
+    event.at_ms.checked_sub(ledger.admitted_at_ms?)
 }
 
 fn continuity_location(ledger: &Ledger, event: &crate::core::ContinuityEvent) -> String {
-    let at = ledger
-        .admitted_at_ms
-        .and_then(|admitted| event.at_ms.checked_sub(admitted))
-        .map(|ms| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60))
-        .unwrap_or_else(|| "an unrecorded offset".into());
-    match event.line {
-        Some(line) => format!("{at} after admission (line {line})"),
-        None => format!("{at} after admission"),
+    let at = admission_offset_ms(ledger, event)
+        .map(|ms| format!("{}:{:02} after admission", ms / 60_000, ms / 1000 % 60));
+    match (at, event.line) {
+        (Some(at), Some(line)) => format!("{at} (line {line})"),
+        (Some(at), None) => at,
+        // refusal_ledger leaves out the core's admission time; with it, a refused walk's video would be prepared.
+        (None, Some(line)) => format!("line {line}"),
+        (None, None) => "an unrecorded time after admission".into(),
     }
 }
 
@@ -1911,14 +1956,14 @@ mod tests {
             let strict = ledger.video_publication.clone().unwrap_or_default();
             let input = ReportInput {
                 installed_app: None,
-                video: Some(&video),
+                video: Some(RunVideo::PullRequest(&video)),
                 run_id: "check-test",
                 platform: "ios",
                 app_id: "com.example",
                 device: "test-device",
                 ledger: &ledger,
             };
-            let summary = video_outcome_line(&ledger, &strict, Some(&video)).unwrap();
+            let summary = video_outcome_line(&ledger, &strict, &video).unwrap();
             assert!(summary.starts_with("Video withheld: "), "{summary}");
             let report = render(&input);
             let comment = render_pr_comment(
@@ -1951,7 +1996,7 @@ mod tests {
         .unwrap();
         let video = VideoStatus::unavailable("no admitted app frame was recorded".into());
         let summary =
-            video_outcome_line(&ledger, &VideoPublication::Eligible, Some(&video)).unwrap();
+            video_outcome_line(&ledger, &VideoPublication::Eligible, &video).unwrap();
         assert!(
             summary.starts_with("Video not published: no admitted app frame was recorded;"),
             "{summary}"

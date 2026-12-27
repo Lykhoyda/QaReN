@@ -205,7 +205,7 @@ fn kept_video_explains_runner_frames_only_inside_the_publication_window() {
         let note = qaren::report::video_outcome_line(
             &parsed,
             &qaren::record::VideoPublication::Eligible,
-            Some(&qaren::record::VideoStatus::Available),
+            &qaren::record::VideoStatus::Available,
         );
         assert_eq!(note.is_some(), expected);
         if let Some(note) = note {

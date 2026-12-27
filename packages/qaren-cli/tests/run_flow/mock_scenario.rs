@@ -355,8 +355,7 @@ impl Seen {
         names.join(" ")
     }
 
-    // The video setting, whether strict and other rules let a video out, the kinds of media withheld
-    // and whether the report tells of a withheld video.
+    // The video setting, whether strict and other rules let a video out and the kinds of media withheld.
     fn media(&self) -> String {
         let keys = ["videoPolicy", "videoPublication", "nonStrictPublication"];
         let mut media: Vec<&str> = keys
@@ -365,17 +364,6 @@ impl Seen {
             .collect();
         let kinds = self.ledger["mediaWithheld"].as_object();
         media.extend(kinds.into_iter().flatten().map(|(kind, _)| kind.as_str()));
-        let report = &self
-            .told
-            .iter()
-            .find(|(name, _)| name == "report.md")
-            .unwrap()
-            .1;
-        media.extend(
-            report
-                .contains("\n- Video withheld: ")
-                .then_some("no video"),
-        );
         media.join(", ")
     }
 
@@ -697,8 +685,9 @@ fn an_android_restart_ends_a_mocked_run_as_its_lost_scenario() {
         (&changed["line"], &changed["counted"]),
         (&json!(1), &json!(true))
     );
-    // Without an admission time no part of the recording can be published.
+    // Without an admission time no part of the recording can be published; the restart is why, so the CLI keeps that too.
     assert_eq!(seen.ledger["admittedAtMs"], Value::Null);
+    assert_eq!(seen.ledger["publicationInterrupted"], true);
 }
 
 #[test]
@@ -1745,7 +1734,7 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
             "refused, MOCK_SCENARIO_UNCONFIRMED, requested, invalid, attempts=1",
             ENABLE_HOOK,
             "overlay-settled",
-            Some("unknown, no video"),
+            Some("unknown"),
         ),
         (
             torn("json"),
@@ -1753,7 +1742,7 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
             "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
             INSPECT,
             ADMITTED,
-            Some("no video"),
+            Some(""),
         ),
         (
             torn("end"),
@@ -1761,7 +1750,7 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
             "refused, MOCK_PROTOCOL_UNAVAILABLE, confirmed, plan 1 pass, plan 2 pass, plan 3 pass",
             INSPECT,
             ADMITTED,
-            Some("no video"),
+            Some(""),
         ),
         (
             Walk::Unlaunched(launch),
@@ -1798,7 +1787,10 @@ fn leaves(video: Option<&str>, policy: &str, media: [&str; 3]) {
         assert_eq!(reported.collect::<Vec<_>>().join(" "), *phases, "{case}");
         if walked {
             let media = cut.unwrap_or(media[cell % 3]);
-            assert_eq!(seen.media(), format!("{policy}, {media}"), "{case}");
+            let media: Vec<&str> = [policy, media].into_iter().filter(|kept| !kept.is_empty()).collect();
+            assert_eq!(seen.media(), media.join(", "), "{case}");
+            // These runs record nothing, so whatever was withheld, the report names no withheld video.
+            assert_eq!(seen.surfaces(&format!("- Video {NOT_RECORDED}\n")), "report.md", "{case}");
         }
         if *looked_for != SAVED {
             // The label the app showed instead stays readable, unless a secret input hides the screen.
@@ -1816,7 +1808,7 @@ fn a_mocked_run_leaves_only_this_without_a_video_setting() {
         [
             "eligible, eligible",
             "withheld-fill, eligible",
-            "withheld-fill, withheld-secret, screenshots, video, no video",
+            "withheld-fill, withheld-secret, screenshots, video",
         ],
     );
 }
@@ -1829,7 +1821,7 @@ fn a_mocked_run_leaves_only_this_when_non_strict() {
         [
             "eligible, eligible",
             "withheld-fill, eligible",
-            "withheld-fill, withheld-secret, screenshots, video, no video",
+            "withheld-fill, withheld-secret, screenshots, video",
         ],
     );
 }
@@ -1841,8 +1833,8 @@ fn a_mocked_run_leaves_only_this_when_strict() {
         "strict",
         [
             "eligible, eligible",
-            "withheld-fill, eligible, screenshots, no video",
-            "withheld-fill, withheld-secret, screenshots, no video",
+            "withheld-fill, eligible, screenshots",
+            "withheld-fill, withheld-secret, screenshots",
         ],
     );
 }

@@ -1419,9 +1419,11 @@ limit and no other wording. It may follow a Tap, `Accept the dialog`, `Dismiss t
 dialog`, a Wait (a [person step](#ask-a-person-to-act) included) or a `✓` check, in the
 same block or as the first line of the next one. Any other wording or place, and an iOS
 plan that holds the line, refuse with `PLAN_UNPARSEABLE` before device work. So does a
-check that [continues on the kept app](#continue-a-check-on-the-kept-app), also with
-`--relaunch-if-unproven`, because it must stay on one app process: run such a plan as a
-check of its own. A check [in a named mock scenario](#launch-in-a-named-mock-scenario)
+check that [continues on the kept app](#continue-a-check-on-the-kept-app), because it must
+stay on one app process: run such a plan as a check of its own. `--relaunch-if-unproven`
+changes that in one case only: when the source run cannot be read, for example because its
+files are gone or it was cancelled, there is no kept app to continue on, so QaReN launches
+the app afresh and accepts the line. A check [in a named mock scenario](#launch-in-a-named-mock-scenario)
 refuses the line the same way, because the scenario lives only in the app process that
 confirmed it: run such a plan without `--mock-scenario`.
 
@@ -1432,12 +1434,12 @@ long as the app may take to attach, 120 seconds by default.
 
 **What it does not do.** QaReN never opens the app at this line; it only reads the screen
 until the app is back. It cannot tell a crash at that moment from a restart that was meant.
-The video of such a check is never published, and the report says that the plan restarted
-the app. A Tap or dialog step directly before the line passes once it was sent, and its
-row is marked as not verified, because only the restart line judges it. A block that holds
-the line, or whose last step is such a Tap or dialog step, is not saved. If the app
-restarts during a Wait or check that stands before the line, that step fails: move the line
-directly after the step that restarts the app.
+A recorded run of such a plan has no video to share, and the report of a recorded
+`qaren check` says that the plan restarted the app. A Tap or dialog step directly before the
+line passes once it was sent, and its row is marked as not verified, because only the
+restart line judges it. A block that holds the line, or whose last step is such a Tap or
+dialog step, is not saved. If the app restarts during a Wait or check that stands before
+the line, that step fails: move the line directly after the step that restarts the app.
 
 | The line ends because | Result |
 |---|---|
@@ -2368,7 +2370,9 @@ typed or saw private text says
 with or without `--record`, and its receipt adds `videoReason`
 `private-history-withheld` and `video_next_step` (record the journey in one
 check, without `--continue-from`). A check refused earlier (preflight, build)
-carries no video line.
+carries no video line. `report.md` says the same in one line: `Video not recorded`,
+`Video unavailable` with the reason and the next step, or `Video available` with the
+file's name and, when the privacy verdict keeps it local, why.
 `qaren check --record` records the walk through the same recorder, start rules,
 encode and trimmed copy as `qaren pr`, including the runtime-input rule and the
 Android API 34 requirement. `--record` on `qaren pr` changes nothing, because `pr`
@@ -2399,6 +2403,8 @@ The receipt's `outcomes` gains these keys:
   once more, and the trimmed copy is then measured from that second start; when
   that fails too, the status names the cause, for example
   `unavailable(recording did not start after 2 attempts: the recorder exited before it reported recording (stop: removed))`.
+  When nothing could be recorded, as here or below API 34, the status keeps that
+  reason even if the app also restarted.
 - `video_held_frame`: in two cases. The recorder writes a frame only when the screen
   changes, so a screen that stays still can leave no frame in the trimmed copy's
   window. When the recording ended before the copy's start, the whole copy shows the
@@ -2438,14 +2444,17 @@ The receipt's `outcomes` gains these keys:
   and that file exists.
 - `video_policy_verdict`: present only with `video_file`. It is the effective
   [media policy](#video-publication)'s privacy verdict for that file alone
-  (`eligible`, or a withheld value with its reason and `keep this file local`),
-  not permission from `qaren publish`.
+  (`eligible`, or a withheld value with the reason that `report.md` gives and
+  `keep this file local`), not permission from `qaren publish`.
 - `video_next_step`: when there is no video, what to change: shorten or split the
   plan, install ffmpeg and ffprobe, record runs with runtime inputs (this requires non-strict rules, a TEST-PII-only
   inventory, and private output mode off; a standard run uses non-strict rules with
   no video key or with video: non-strict; keep real secrets classified as SECRET), use an API 34+ emulator, add a step
-  after the login that changes the screen, or rerun with `--record`. When the privacy
-  verdict would keep a video of such a login run local, it names that cause first.
+  after the login that changes the screen, or run the check again. When the privacy
+  verdict would keep a video of such a login run local, it names that cause first. When the
+  app's process changed or could not be read (`videoReason` `interrupted`), it follows from
+  what happened: read the app's crash log, record a plan that does not restart the app, or
+  report the gap to QaReN; `report.md` names the event and its plan line.
 
 The stderr summary prints the `video:` and `video file:` lines. Recording adds a
 recorder process and an encode and trim after the walk (each ffmpeg step is
@@ -9900,9 +9909,9 @@ configured video mode.
 
 Both policies mask SECRET runtime inputs in text output and apply the same readback restrictions to those inputs. When a capture contains a secure field, QaReN leaves its screen element's value unset, uses the private values it has learned to mask matching text in output, skips the row screenshot and withholds video publication for that window. Strict rules withhold subsequent row screenshots for the rest of the run. Under non-strict rules, a successful login replay before the first passing plan row restarts the screenshot window from the latest capture. A local recording can contain the screen, including content shown between captures. A runtime input displayed in a non-secure field can be marked `(test-pii)` only if it is test data; that annotation cannot exempt secure fields or code rows. Non-strict rules apply by default or by explicit declaration. Neither establishes that the app contains only test data: an undeclared secret prefilled into a non-secure field, real personal data, or a value visible only between captures can appear in published media. QaReN does not mask media regions or identify the backend. Use a matching CLI and runtime. CLIs that predate the video key reject configs containing it. Removing the key returns to dev mode (non-strict); declare video: strict for privacy mode.
 
-For non-strict privacy withholding, the report and PR comment name the protected
-cause. They offer the `(test-pii)` hint when a SECRET input is observed in a readable,
-non-secure field and no disqualifying protected cause occurs in the publication
+For non-strict privacy withholding, the report of a recorded run and the PR comment name
+the protected cause. They offer the `(test-pii)` hint when a SECRET input is observed in
+a readable, non-secure field and no disqualifying protected cause occurs in the publication
 window. Secure fields, code rows, protected concealed fills and handler-detected
 private fills suppress that hint, even when runtime-input classification came first.
 An unused SECRET input still withholds video without the hint.

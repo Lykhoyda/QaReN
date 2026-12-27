@@ -476,10 +476,14 @@ fn installed_app_forces_strict_media_rules_and_names_the_mode_to_the_core() {
         assert_eq!(payload["appSource"], "installed");
         assert_eq!(receipt.outcomes["video_policy"], "strict");
         assert_eq!(receipt.outcomes["video_policy_source"], "installed-app mode");
-        assert!(
-            !receipt.outcomes["video"].contains("--record"),
-            "{}",
-            receipt.outcomes["video"]
+        // Screenshots are taken here, so their privacy cause stays; there is no video for it to withhold.
+        assert_eq!(
+            receipt.outcomes["video"],
+            "not recorded: installed-app mode makes no recording"
+        );
+        assert_eq!(
+            check_video::video_lines(Path::new(&receipt.artifacts["report"]).parent().unwrap()),
+            ["- Video not recorded: installed-app mode makes no recording"]
         );
         assert_eq!(receipt.outcomes["media_withheld"], "generic-value/other@line 2");
         assert!(!receipt.hints.iter().any(|hint| hint.code == "MEDIA_WITHHELD_GENERIC_VALUE"));
