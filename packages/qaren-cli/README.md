@@ -3653,18 +3653,19 @@ up to one second. The layout proves that a cover takes touches when one captured
 element and one React host alone carry its testID, both have the same frame, and
 neither the host nor a `none` parent lets touches through. A layout that fails or
 comes too late proves nothing, and the drag goes out.
-On iOS, QaReN refuses only for a layer that iOS lists after the list, and iOS
-lists the views in one parent by their top edge. To know which result to expect,
-compare the top edge of the layer with that of the view beside it, in the same
-parent, that is the list or holds it:
+On iOS, QaReN refuses only for a layer that iOS lists after the list. iOS lists
+the views in one parent by their top edge and, at the same top edge, by their
+left edge. To know which result to expect, compare the layer with the view beside
+it, in the same parent, that is the list or holds it:
 
 - The layer starts above that view, for example because it also covers a header
-  over the list. QaReN does not refuse, not even when the layer has a testID. It
-  drags once, and when the layer takes the touch, the step passes with the
-  warning described below.
-- The layer starts level with that view or lower. QaReN refuses before the drag
-  when the layer has a testID, covers the middle of the list and is proven to
-  take touches. Otherwise it drags once, as above.
+  over the list, or level with it but further left, such as a full-width layer
+  over a list with side margins. QaReN does not refuse, not even when the layer
+  has a testID. It drags once, and when the layer takes the touch, the step
+  passes with the warning described below.
+- The layer starts lower than that view or has exactly its frame. QaReN refuses
+  before the drag when the layer has a testID, covers the middle of the list and
+  is proven to take touches. Otherwise it drags once, as above.
 
 A capture refused as
 `NATIVE_SNAPSHOT_INCOMPLETE` leaves the later screenshots and the video
@@ -3695,10 +3696,10 @@ touch. The step then passes with reason `SCROLL_LIST_DID_NOT_MOVE` and
 earlier drag changed nothing. QaReN sends no further drag, and live progress and
 the report warn that nothing inside the scroll view moved. This does not depend
 on QaReN finding a cover, so a list already at its end also passes with the
-warning when something else on the screen changes. On iOS 26.5, when an app draws
-its own panel with a list over another list that is still there, QaReN can judge
-the list behind, and the step passes with the warning although the front list
-moved. The step never fails or is refused for it. It passes without the mark when
+warning when something else on the screen changes. On iOS, when an app draws its
+own panel with a list over another list that is still there, QaReN can judge the
+list behind, and the step passes with the warning although the front list moved.
+The step never fails or is refused for it. It passes without the mark when
 a view inside the list appeared, went away or moved, when one without a testID
 changed its label, when nothing inside the list has a testID or label, when a
 screen reading was incomplete or gave QaReN no single list to drag, and on

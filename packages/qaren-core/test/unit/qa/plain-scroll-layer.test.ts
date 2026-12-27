@@ -67,8 +67,8 @@ const renumber = (nodes: any[]) => {
     if (node.parentIndex !== undefined) node.parentIndex = place.get(node.parentIndex);
   }
 };
-// Where the view that holds the list is. iOS lists the views in one parent by their top edge and, at the same edge, by
-// their drawing order, so `reading` lists a layer after the list only when it starts no higher than this.
+// Where the view that holds the list is. iOS lists the views in one parent by their top edge, then by their left edge and,
+// at one frame, by their drawing order. This view fills the screen's width, so `reading` compares the top edges alone.
 const LAYER = { x: 0, y: 224.66666412353516, width: 402, height: 649.3333129882813 };
 
 // One real iOS reading of that screen, changed only where the app state differs from the recorded one. `late` is an
