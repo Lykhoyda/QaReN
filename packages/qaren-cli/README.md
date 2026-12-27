@@ -1310,6 +1310,10 @@ cannot stand directly after a link line, because the link must open in the same 
 QaReN sends the link once and never again. On iOS it answers the system's `Open in "App"?`
 question with Open. It knows that question only in English: on a simulator in another
 language the line can pass while the question is still open, and the next line then meets it.
+QaReN finds the question by its Open button and does not check which app it names. If iOS does
+not ask about the plan's own link and the app reacts to it by opening another app within about
+5 s, QaReN can approve opening that other app.
+
 The line passes once QaReN then sees the app in front in the same process; an app that leaves
 a moment later is met by the next line. The system does not report whether the app used the
 link, so check the screen it opens on the next line.
