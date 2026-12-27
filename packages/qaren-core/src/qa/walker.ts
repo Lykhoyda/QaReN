@@ -3309,8 +3309,10 @@ async function walkBlockScoped(
       try {
         // Not the wrapper that records React gaps: the connection is expected to be lost here, and only what this
         // line ends on counts.
-        const screen = await scoped(() =>
-          deps.captureScreen({ observation: id, budgetMs: Math.max(0, readyBy - startedAt) }),
+        const screen = await watched(() =>
+          scoped(() =>
+            deps.captureScreen({ observation: id, budgetMs: Math.max(0, readyBy - startedAt) }),
+          ),
         );
         unread = undefined;
         shown = latest = newest = screen;
