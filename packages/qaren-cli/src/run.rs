@@ -2110,10 +2110,10 @@ fn run_inner(
             };
         }
         // A core that dropped the pace would pass a walk nobody could follow.
-        if outcome.failure.is_none()
+        let pace_unconfirmed = outcome.failure.is_none()
             && !matches!(outcome.verdict, Verdict::Refused { .. })
-            && outcome.ledger.pace_ms != req.pace_ms
-        {
+            && outcome.ledger.pace_ms != req.pace_ms;
+        if pace_unconfirmed {
             let message = "the core did not confirm the --pace this run asked for";
             outcome.ledger.verdict = "REFUSED".to_string();
             outcome.verdict = Verdict::Refused {
@@ -2659,7 +2659,9 @@ fn run_inner(
                         "prove",
                         refusal_code(code),
                         format!("{code}: {message}"),
-                        if let Some(facts) = mocked {
+                        if pace_unconfirmed {
+                            CORE_MISMATCH_NEXT_ACTION
+                        } else if let Some(facts) = mocked {
                             Failure::mock_refusal_next_action(
                                 code,
                                 facts.remedy,
@@ -6394,12 +6396,15 @@ fn physical_plan_refusal(value: &Value) -> Option<Failure> {
     ))
 }
 
+const CORE_MISMATCH_NEXT_ACTION: &str =
+    "run qaren update so the command and its core match; with QAREN_RUNTIME set, build that core again; then re-run";
+
 fn core_without_required_app() -> Failure {
     Failure::new(
         "preflight",
         FailureCode::CoreRefused,
         "QaReN's core is older than this command: it did not say whether the plan names an app version, so a wrong build could pass",
-        "run qaren update so the command and its core match; with QAREN_RUNTIME set, build that core again; then re-run",
+        CORE_MISMATCH_NEXT_ACTION,
     )
 }
 

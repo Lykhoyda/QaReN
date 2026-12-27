@@ -5702,6 +5702,7 @@ fn a_pace_is_sent_confirmed_and_named_or_the_run_is_refused() {
             let failure = receipt.failure.as_ref().unwrap();
             assert_eq!(failure.code, FailureCode::CoreRefused);
             assert!(failure.detail.contains("did not confirm the --pace"));
+            assert!(failure.next_action.contains("run qaren update"));
         }
         assert_eq!(receipt.pace_ms, Some(4_000));
         let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();

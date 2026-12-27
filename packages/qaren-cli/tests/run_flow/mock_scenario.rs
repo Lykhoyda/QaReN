@@ -669,6 +669,8 @@ fn a_mocked_check_accepts_the_pace_its_core_confirms() {
     assert_eq!(seen.receipt["result"], "refused");
     let detail = seen.receipt["failure"]["detail"].as_str().unwrap();
     assert!(detail.contains("did not confirm the --pace"), "{detail}");
+    let advice = seen.advice();
+    assert!(advice.contains("run qaren update"), "{advice}");
 }
 
 // Source: the approved Android restart guard, which names the first line the process was not proven at. A mocked

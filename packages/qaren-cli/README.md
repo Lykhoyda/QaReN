@@ -1613,12 +1613,15 @@ many seconds have passed since the last step that acted or waited. It takes a
 whole number from 1 to 10. Without it a run goes as fast as before.
 
 - Checks run at once, and so do Fills; a Fill restarts the time for the step after
-  it. A Wait line restarts it too, once an action has passed. The time carries from
+  it. A Wait line restarts it too, once an action has passed; so does Android's
+  [`Wait for the app to restart`](#restart-the-app-on-android). The time carries from
   one block to the next, and saved blocks are paced like the plan's own lines.
 - Nothing waits before the first action or after the last line. A saved sign-in and
   QaReN's own recovery steps run at full speed.
 - The step reads the screen again after the wait and still has its whole time to
-  find its target.
+  find its target. One exception, the same as without the option: a Tap whose
+  target is absent fails at once when QaReN cannot read the screen completely, such
+  as while the app reloads its JavaScript. See [Step recovery](#step-recovery).
 - On iOS, when a Fill left the keyboard open and the next Tap needs it closed, the
   keyboard stays open through the wait and closes just before the Tap.
 - The time counts from the moment the last step passed, not from the moment the next
@@ -1634,7 +1637,9 @@ whole number from 1 to 10. Without it a run goes as fast as before.
 
 `run.json`, the receipt (`pace_ms`), `ledger.json` (`paceMs`) and `report.md` name
 the pace, and the report says beside a step how long it waited. The verdict rules do
-not change. A run whose walk did not confirm the pace is refused with `CORE_REFUSED`.
+not change. A run whose walk did not confirm the pace, as with an older core, is
+refused with `CORE_REFUSED` after the walk; run `qaren update`, or build the core
+that `QAREN_RUNTIME` names again.
 Any other value is a usage error (exit 2) before a run is created, as is `--pace` on
 any verb but `check`. Do not use it in CI, where it only adds time.
 

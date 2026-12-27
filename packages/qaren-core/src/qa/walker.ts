@@ -1495,6 +1495,9 @@ const ACTING_STEPS: ReadonlySet<Item['kind']> = new Set([
   'draw',
 ]);
 
+// A pass of one of these restarts the pace time once an action has passed.
+const WAITING_STEPS: ReadonlySet<Item['kind']> = new Set(['wait', 'app-restart']);
+
 async function walkBlockScoped(
   block: Block,
   deps: WalkerDeps,
@@ -3651,7 +3654,7 @@ async function walkBlockScoped(
       const kind = block.items.find((item) => item.line === row.line)?.kind;
       if (
         kind &&
-        (ACTING_STEPS.has(kind) || (kind === 'wait' && sequence.screenSince !== undefined))
+        (ACTING_STEPS.has(kind) || (WAITING_STEPS.has(kind) && sequence.screenSince !== undefined))
       )
         sequence.screenSince = deps.now();
     }
