@@ -1042,6 +1042,14 @@ alerts are open as before, or after which more than one closed, fails with
 subreason `app-alert-not-closed` and is never sent again. A Tap on a button of
 an alert with two or more buttons keeps the `UNVERIFIED_PRESS` rule.
 
+Once the runner has found the front one of identical stacked alerts, it allows
+one second to find the button there again. If it cannot, it sends no tap, and its
+reply refuses `LIVE_HIT_UNPROVEN` with the reason, such as `deadline` when the time
+ran out, or `unavailable` for a Tap on an alert's only button. Outside
+[navigation-only mode](#navigation-only-mode), `qaren check` does not show that
+reason: the Tap fails with `ACTION_OUTCOME_UNCERTAIN` and says `The original action
+was never sent.`
+
 `Dismiss the alert` and `Accept the alert` answer an app alert only when it
 has one button and that button's label is `OK`, `Close`, `Dismiss`, `Got it`,
 `Done` or `Continue`. They press it once under the same rules as the Tap, and
@@ -3277,9 +3285,11 @@ only match), `covered`, `front blocked` (another window was in front or over the
 touched area),
 `not hittable`, or `unproven` when the check itself could not be completed.
 Resolution, frame comparison and hit testing share one 300 ms deadline, or one
-second for a strict Tap, which is refused when its check gives no answer.
+second for a strict Tap, which is refused when its check gives no answer, and for
+a target in the front one of [identical stacked alerts](#app-owned-native-alerts-on-ios),
+where a Tap whose button is not found again is refused too.
 Missing retained identity, a generation mismatch, zero or ambiguous live
-matches, and failed or over-budget checks leave the check unavailable and
+matches, and failed or over-budget checks otherwise leave the check unavailable and
 permit ordinary dispatch as before; the [strict overlay path](#covered-target-recovery)
 instead requires a proven live hit. Such an ordinary tap's reply names why the
 check was unavailable (`expired`, `no-identity`, `absent`, `ambiguous`,
