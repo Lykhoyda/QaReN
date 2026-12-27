@@ -1158,7 +1158,10 @@ pub fn registry_auth_names(project_root: &Path) -> Result<Vec<String>, Failure> 
 
 // A pull request that receives no registry variable but whose .npmrc needs one: its install would fail later without
 // saying why.
-pub fn check_withheld_registry_auth(project_root: &Path) -> Result<(), Failure> {
+pub fn check_withheld_registry_auth(
+    project_root: &Path,
+    outside: &crate::worktree::Outside,
+) -> Result<(), Failure> {
     let names = registry_auth_names(project_root)?;
     let Some(name) = names.first() else {
         return Ok(());
@@ -1167,9 +1170,10 @@ pub fn check_withheld_registry_auth(project_root: &Path) -> Result<(), Failure> 
         "validate",
         FailureCode::RegistryAuthWithheld,
         format!(
-            "the app's .npmrc reads registry auth from ${{{name}}}, and this pull request comes from a fork, or from a repository that origin does not name; QaReN gives its npm install no registry variable, because its own .npmrc can send one to any server"
+            "the app's .npmrc reads registry auth from ${{{name}}}, and {}; QaReN gives its npm install no registry variable, because its own .npmrc can send one to any server",
+            outside.why
         ),
-        "review the pull request's changes, push its commit to a branch of origin's repository, open a pull request from that branch, then run qaren pr on the new pull request",
+        outside.next.as_str(),
     ))
 }
 

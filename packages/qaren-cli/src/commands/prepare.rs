@@ -183,7 +183,13 @@ impl<'a> Ctx<'a> {
             })
         {
             let cleanup = format!("qaren cleanup {} --json", self.record.run_id);
-            let next = if matches!(
+            // A borrowed simulator counts as owned, so without this a check or pr would lose the cause of a failed npm
+            // install. A pnpm install's next step stays the cleanup command it was.
+            let npm_install = failure.code == FailureCode::DepsInstallFailed
+                && self.record.candidate.manager() == Manager::Npm;
+            let next = if npm_install && failure.next_action.contains(&cleanup) {
+                failure.next_action.to_string()
+            } else if npm_install || matches!(
                 failure.code,
                 FailureCode::ManifestNotWarm
                     | FailureCode::MetroBindIpv6Only

@@ -85,14 +85,67 @@ pub fn fetch_head(runner: &mut dyn Runner, repo_root: &Path, pr: &PrInfo) -> Res
     Ok(())
 }
 
-// Whether origin names the repository the pull request belongs to. gh answers for whatever address it is given, and a
-// stranger's repository can hold a fork's commit under the same number as a pull request of its own. An SSH host alias
-// is the user's own word, so only the owner and the repository count.
-pub fn origin_is_repo_of(runner: &mut dyn Runner, repo_root: &Path, pr: &PrInfo) -> bool {
-    let owner_and_name = |repo: Option<String>| Some(repo?.split_once('/')?.1.to_ascii_lowercase());
-    let expected = owner_and_name(pr.repo());
-    let origin = git(runner, "git-origin-url", repo_root, &["remote", "get-url", "origin"], 20);
-    origin.ok() && expected.is_some() && owner_and_name(crate::publish::remote_repo(origin.stdout.trim())) == expected
+#[derive(Debug, Clone, Copy)]
+pub struct PullRequest<'a> {
+    // The caller's checkout it was fetched in.
+    pub checkout: &'a Path,
+    // The number, branch or address the person gave.
+    pub target: &'a str,
+    pub info: &'a PrInfo,
+}
+
+// Why a pull request counts as from outside the repository origin names, and the person's next step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outside {
+    pub why: String,
+    pub next: String,
+}
+
+const FORK_STEPS: &str = "review the pull request's changes, push its commit to a branch of origin's repository, open a pull request from that branch, then run qaren pr on the new pull request";
+
+// None only for a pull request of the repository origin names. gh asks the server in the address the person gave, and
+// that server's answer can claim any repository and any commit, so its host must be origin's before the answer counts.
+// An SSH host alias is a name only the person's own computer knows: a full address never matches it, a number does.
+pub fn outside_origin(runner: &mut dyn Runner, pr: &PullRequest) -> Option<Outside> {
+    if pr.info.is_cross_repository {
+        return Some(Outside {
+            why: "this pull request comes from a fork".into(),
+            next: FORK_STEPS.into(),
+        });
+    }
+    // These words reach the person's terminal, so only the characters of a plain address do.
+    let plain = |text: &&str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/:".contains(&b));
+    let origin = git(runner, "git-origin-url", pr.checkout, &["remote", "get-url", "origin"], 20);
+    let origin = origin.ok().then(|| crate::publish::remote_repo(origin.stdout.trim())).flatten();
+    let Some((origin_host, origin_name)) = origin.as_deref().and_then(|repo| repo.split_once('/')) else {
+        return Some(Outside {
+            why: "QaReN cannot read an owner and a repository in origin's address".into(),
+            next: format!("if this pull request is your own repository's, set origin to that repository's address, such as git@github.com:owner/app.git, and run the same command again; otherwise {FORK_STEPS}"),
+        });
+    };
+    // gh reads a server only from an address, which holds a colon; a number holds none.
+    if pr.target.contains(':') {
+        let host = pr.target.split_once("://").and_then(|(_, rest)| rest.split(['/', '?', '#']).next());
+        if !host.is_some_and(|host| host.eq_ignore_ascii_case(origin_host)) {
+            return Some(Outside {
+                why: match host.filter(plain) {
+                    Some(host) => format!("the address you gave is on {host}, and origin is on {origin_host}"),
+                    None => "QaReN cannot read a server in the address you gave".into(),
+                },
+                next: format!("if this pull request is your own repository's, run qaren pr {} instead, which asks for this checkout's own repository; otherwise {FORK_STEPS}", pr.info.number),
+            });
+        }
+    }
+    let repo = pr.info.repo().map(|repo| repo.to_ascii_lowercase());
+    let repo = repo.as_deref();
+    if repo.and_then(|repo| repo.split_once('/')).is_some_and(|(_, name)| name == origin_name) {
+        return None;
+    }
+    let repo = repo.filter(plain).unwrap_or("another repository");
+    Some(Outside {
+        why: format!("this pull request belongs to {repo}, and origin names {origin_host}/{origin_name}"),
+        next: format!("if {repo} is your own repository, for example after a rename, set origin to its address and run the same command again; otherwise {FORK_STEPS}"),
+    })
 }
 
 pub fn add_prepared(

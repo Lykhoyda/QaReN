@@ -875,7 +875,7 @@ pub fn resolve_for_app(
         app_root,
         ..Resolve::default()
     };
-    resolve_with(runner, scenario, scenario_dir, options).map(|(candidate, _)| candidate)
+    resolve_with(runner, scenario, scenario_dir, options).map(|resolved| resolved.candidate)
 }
 
 // How `resolve_with` reads the app beyond its Git provenance.
@@ -885,9 +885,8 @@ pub struct Resolve<'a> {
     pub app_root: Option<&'a Path>,
     // The app config's `packageManager` key; without it the app's lockfile and package.json decide.
     pub declared: Option<crate::package_manager::Manager>,
-    // The pull request under test, and the caller's checkout it was fetched in: the worktree must be exactly its head
-    // before any package file is read.
-    pub pull_request: Option<(&'a Path, &'a crate::github::PrInfo)>,
+    // The pull request under test: the worktree must be exactly its head before any package file is read.
+    pub pull_request: Option<crate::worktree::PullRequest<'a>>,
     // Installed-app mode installs and builds nothing, so it reads no registry or install settings.
     pub provenance_only: bool,
 }
@@ -1022,14 +1021,21 @@ pub(crate) fn check_head_manager_inputs(
     Ok(())
 }
 
-// With the candidate come the listed registry variables its install, that install's settings read and its Expo prebuild
-// may receive.
+#[derive(Debug)]
+pub struct Resolved {
+    pub candidate: Candidate,
+    // The listed registry variables its install, that install's settings read and its Expo prebuild may receive.
+    pub granted: Vec<String>,
+    // Why they receive none, when the app's config lists some.
+    pub withheld: Option<crate::worktree::Outside>,
+}
+
 pub fn resolve_with(
     runner: &mut dyn Runner,
     scenario: &Scenario,
     scenario_dir: &Path,
     options: Resolve,
-) -> Result<(Candidate, Vec<String>), Failure> {
+) -> Result<Resolved, Failure> {
     let Resolve {
         app_root,
         declared,
@@ -1151,7 +1157,7 @@ pub fn resolve_with(
     // A pull request's checkout is compared with its pinned head before its package files are read. A clean status at
     // that head proves its tracked files; it cannot see an ignored or sparse-checkout-omitted manager input, which
     // `check_head_manager_inputs` proves before this runs.
-    if let Some(pinned) = pull_request.map(|(_, pr)| pr.head_ref_oid.as_str()) {
+    if let Some(pinned) = pull_request.map(|pr| pr.info.head_ref_oid.as_str()) {
         let state = porcelain_without_qaren_state(
             &porcelain.stdout,
             &repo_root,
@@ -1183,21 +1189,22 @@ pub fn resolve_with(
     // The .npmrc of a pull request picks the server npm sends a token to, and its package scripts can read one, so an npm
     // app receives none for a pull request from outside the repository, which anyone can open. Origin is asked only when
     // an npm install could need a registry variable, so every other run keeps its commands.
-    let outside = manager == crate::package_manager::Manager::Npm
-        && match pull_request {
-            None => false,
-            Some((_, pr)) if pr.is_cross_repository => true,
-            Some((checkout, pr)) => {
-                !provenance_only
-                    && (!listed.is_empty() || !crate::package_manager::registry_auth_names(&project_root)?.is_empty())
-                    && !crate::worktree::origin_is_repo_of(runner, checkout, pr)
-            }
-        };
-    let granted = if outside { Vec::new() } else { listed.clone() };
+    let outside = match pull_request {
+        Some(pr)
+            if manager == crate::package_manager::Manager::Npm
+                && (pr.info.is_cross_repository
+                    || !provenance_only
+                        && (!listed.is_empty()
+                            || !crate::package_manager::registry_auth_names(&project_root)?.is_empty())) =>
+        {
+            crate::worktree::outside_origin(runner, &pr)
+        }
+        _ => None,
+    };
     // Installed-app provenance reads no registry or install settings: nothing installs.
     if !provenance_only {
-        if outside {
-            crate::package_manager::check_withheld_registry_auth(&project_root)?;
+        if let Some(outside) = &outside {
+            crate::package_manager::check_withheld_registry_auth(&project_root, outside)?;
         } else {
             crate::package_manager::check_registry_auth(
                 runner,
@@ -1270,7 +1277,11 @@ pub fn resolve_with(
         worktree_fingerprint: Some(fingerprint),
         package_manager: manager.recorded(),
     };
-    Ok((candidate, granted))
+    Ok(Resolved {
+        candidate,
+        granted: if outside.is_some() { Vec::new() } else { listed.clone() },
+        withheld: outside.filter(|_| !listed.is_empty()),
+    })
 }
 
 #[cfg(test)]

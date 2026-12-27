@@ -1181,11 +1181,12 @@ fn a_pnpm_apps_fork_still_installs_with_the_listed_registry_variables() {
         mock.expect_run("rev-parse HEAD", CmdOutput::success(&format!("{HEAD}\n")));
         mock.expect_run("status --porcelain", CmdOutput::success(""));
         let options = qaren::candidate::Resolve {
-            pull_request: Some((&app.repo, &pr)),
+            pull_request: Some(qaren::worktree::PullRequest { checkout: &app.repo, target: "12", info: &pr }),
             ..Default::default()
         };
-        let (_, granted) = qaren::candidate::resolve_with(&mut mock, &scenario, &app.repo, options).unwrap();
-        assert_eq!(granted, ["REGISTRY_AUTH"], "fork: {fork}");
+        let resolved = qaren::candidate::resolve_with(&mut mock, &scenario, &app.repo, options).unwrap();
+        assert_eq!(resolved.granted, ["REGISTRY_AUTH"], "fork: {fork}");
+        assert_eq!(resolved.withheld, None, "fork: {fork}");
         assert_eq!(mock.remaining(), 0);
     }
 }
@@ -1641,7 +1642,7 @@ fn an_installed_app_run_resolves_its_candidate_without_registry_or_npm_probes() 
     };
     let provenance = || {
         let (cand, mock) = resolve(true);
-        assert_eq!(cand.unwrap().0.manager(), Manager::Npm);
+        assert_eq!(cand.unwrap().candidate.manager(), Manager::Npm);
         assert_eq!(mock.remaining(), 0);
         assert!(mock.calls.iter().all(|c| c.program == "git"), "{:?}", mock.calls);
     };

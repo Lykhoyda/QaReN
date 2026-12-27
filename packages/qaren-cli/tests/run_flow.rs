@@ -22790,7 +22790,7 @@ fn head_npm_runner_from(
 }
 
 fn script_failing_head_npm_install(mock: &mut MockRunner) {
-    script_failing_head_npm_install_asking(mock, None);
+    script_failing_head_npm_install_asking(mock, None, 1);
 }
 
 fn script_clean_head(mock: &mut MockRunner, origin: Option<&str>) {
@@ -22802,7 +22802,7 @@ fn script_clean_head(mock: &mut MockRunner, origin: Option<&str>) {
 
 // From a clean worktree to an `npm ci` that fails, and the worktree's removal. `origin` is the address git answers with
 // when the run asks for it.
-fn script_failing_head_npm_install_asking(mock: &mut MockRunner, origin: Option<&str>) {
+fn script_failing_head_npm_install_asking(mock: &mut MockRunner, origin: Option<&str>, exit: i32) {
     script_clean_head(mock, origin);
     mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
     for tool in NPM_IOS_TOOLS {
@@ -22817,7 +22817,7 @@ fn script_failing_head_npm_install_asking(mock: &mut MockRunner, origin: Option<
         CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\ndry-run=false\npackage-lock-only=false\n"),
     );
     mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
-    mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", 1);
+    mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", exit);
     mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
     mock.expect_run("ps", CmdOutput::success("qaren-build"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
@@ -22864,10 +22864,36 @@ fn a_pr_whose_head_uses_npm_installs_with_npm_ci_in_its_worktree_and_skips_the_p
     assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
 }
 
-// An npm head whose caller lists REGISTRY_AUTH, of pull request 12 in github.com/o/r.
-fn npm_pr_listing_registry_auth(repo: &Path, app: &Path, fork: bool) -> (PrRunner, RunRequest) {
+// Intent: the README's promise that a failed `npm ci` names its cause in the next step. A run that borrows a simulator
+// showed only its cleanup command there. Exit -1 is how a command that a signal ended reads.
+#[test]
+fn a_pull_request_run_whose_npm_install_fails_names_the_cause_and_its_cleanup_command_once() {
+    for (exit, next) in [
+        (1, "qaren cleanup check-20260202T024000Z --json; then read npm's own error in npm-install.log"),
+        (-1, "the installer did not finish cleanly; run qaren cleanup check-20260202T024000Z --json, then run the same command again"),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+        let mut req = pr_request(&repo, &app);
+        req.runs_root = repo.join(".qaren/runs");
+        let wt = req.runs_root.join(run_id()).join("wt");
+        let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+        script_failing_head_npm_install_asking(&mut runner.inner, None, exit);
+
+        let failure = run(&mut runner, &req).failure.unwrap();
+
+        assert_eq!(runner.inner.remaining(), 0, "{exit}: {:?}", labels(&runner.inner));
+        assert!(failure.next_action.starts_with(next), "{exit}: {}", failure.next_action);
+        assert_eq!(failure.next_action.matches("qaren cleanup").count(), 1, "{exit}: {}", failure.next_action);
+    }
+}
+
+// An npm head whose caller lists REGISTRY_AUTH and asks for `target`. gh always answers with pull request 12 of
+// github.com/o/r.
+fn npm_pr_listing_registry_auth(repo: &Path, app: &Path, target: &str, fork: bool) -> (PrRunner, RunRequest) {
     std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
     let mut req = pr_request(repo, app);
+    req.pr.as_mut().unwrap().target = target.into();
     let config = std::fs::read_to_string(&req.config_path).unwrap();
     std::fs::write(&req.config_path, config + "registryAuthEnv: [REGISTRY_AUTH]\n").unwrap();
     req.runs_root = repo.join(".qaren/runs");
@@ -22876,25 +22902,34 @@ fn npm_pr_listing_registry_auth(repo: &Path, app: &Path, fork: bool) -> (PrRunne
     (runner, req)
 }
 
+const PR_ADDRESS: &str = "https://github.com/o/r/pull/12";
+const PR_ADDRESS_ELSEWHERE: &str = "https://github.example.net/o/r/pull/12";
+
 // Intent: the automated security review's finding that `npm ci` for a pull request gave the listed registry variables
-// to files the pull request wrote, whose .npmrc picks the server they go to. A fork's install gets none, nor does that
-// of a pull request in a repository origin does not name, and none reaches it by inheritance either; the repository's
-// own pull request still installs with them, also where origin uses an SSH host alias.
+// to files the pull request wrote, whose .npmrc picks the server they go to. Only the repository's own pull request
+// installs with them, also where origin uses an SSH host alias. A fork's install gets none, nor does that of another
+// repository's pull request, or of an address on another server, whose answer can claim to be the repository. None
+// reaches such an install by inheritance either, and when it fails, its next step names what was withheld and why.
 #[test]
 fn a_listed_registry_variable_reaches_npm_for_the_repositorys_own_pull_request_and_never_for_a_fork() {
-    for (fork, origin, granted) in [
-        (false, Some("git@work-alias:O/r.git"), vec!["REGISTRY_AUTH".to_string()]),
-        (false, Some("https://github.com/someone/r.git"), vec![]),
-        (true, None, vec![]),
+    const ORIGIN: Option<&str> = Some("https://github.com/o/r.git");
+    for (target, fork, origin, withheld) in [
+        ("12", false, Some("git@work-alias:O/r.git"), None),
+        (PR_ADDRESS, false, ORIGIN, None),
+        ("12", false, Some("https://github.com/someone/r.git"), Some("belongs to github.com/o/r")),
+        (PR_ADDRESS_ELSEWHERE, false, ORIGIN, Some("the address you gave is on github.example.net")),
+        ("12", true, None, Some("comes from a fork")),
     ] {
         let (repo, app) = app_repo();
-        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, fork);
-        script_failing_head_npm_install_asking(&mut runner.inner, origin);
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, target, fork);
+        script_failing_head_npm_install_asking(&mut runner.inner, origin, 1);
 
         let receipt = run(&mut runner, &req);
 
-        assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
-        assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DepsInstallFailed);
+        let case = format!("target: {target}, fork: {fork}, origin: {origin:?}");
+        assert_eq!(runner.inner.remaining(), 0, "{case}: {:?}", labels(&runner.inner));
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{case}");
         let grants: Vec<_> = runner
             .inner
             .calls
@@ -22902,19 +22937,53 @@ fn a_listed_registry_variable_reaches_npm_for_the_repositorys_own_pull_request_a
             .filter(|c| c.args.iter().any(|arg| arg == "ci") || c.args.iter().any(|arg| arg == "ignore-scripts"))
             .map(|c| c.registry_auth_env.clone())
             .collect();
-        assert_eq!(grants, [granted.clone(), granted], "fork: {fork}, origin: {origin:?}");
-        assert_eq!(runner.inner.kept, ["REGISTRY_AUTH"], "fork: {fork}, origin: {origin:?}");
+        let granted = if withheld.is_some() { vec![] } else { vec!["REGISTRY_AUTH".to_string()] };
+        assert_eq!(grants, [granted.clone(), granted], "{case}");
+        assert_eq!(runner.inner.kept, ["REGISTRY_AUTH"], "{case}");
+        let told = failure.next_action.split_once("none of the variables registryAuthEnv lists");
+        assert_eq!(told.is_some(), withheld.is_some(), "{case}: {}", failure.next_action);
+        let noted = receipt.outcomes.get("registry_auth");
+        assert_eq!(noted.is_some(), withheld.is_some(), "{case}: {noted:?}");
+        if let (Some((_, told)), Some(noted), Some(why)) = (told, noted, withheld) {
+            assert!(told.contains(why), "{case}: {told}");
+            assert!(noted.contains(why), "{case}: {noted}");
+        }
     }
 }
 
-// Intent: the same finding: a fork, or a pull request of another repository, that needs a registry token is refused
-// before npm runs, and told why and what to do instead.
+// Intent: the same finding, and the project's rule to refuse with the real cause and a next step: a pull request that
+// gets no registry variable but needs one is refused before npm runs. A fork is told to become a branch; a pull request
+// that may be the repository's own is told first what makes the same command work.
 #[test]
-fn a_fork_whose_npmrc_needs_a_registry_variable_is_refused_with_the_reason_and_the_way_out() {
-    for (fork, origin) in [(true, None), (false, Some("https://github.com/someone/r.git"))] {
+fn a_pull_request_from_outside_that_needs_a_registry_variable_is_refused_with_its_cause_and_a_way_out() {
+    const BRANCH: &str = "review the pull request's changes, push its commit to a branch of origin's repository";
+    for (target, fork, origin, why, first) in [
+        ("12", true, None, "this pull request comes from a fork", BRANCH),
+        (
+            "12",
+            false,
+            Some("https://github.com/o/old-name.git"),
+            "this pull request belongs to github.com/o/r, and origin names github.com/o/old-name",
+            "if github.com/o/r is your own repository, for example after a rename, set origin to its address",
+        ),
+        (
+            "12",
+            false,
+            Some("work-alias:o/r.git"),
+            "QaReN cannot read an owner and a repository in origin's address",
+            "if this pull request is your own repository's, set origin to that repository's address, such as git@github.com:owner/app.git",
+        ),
+        (
+            PR_ADDRESS,
+            false,
+            Some("git@work-alias:o/r.git"),
+            "the address you gave is on github.com, and origin is on work-alias",
+            "if this pull request is your own repository's, run qaren pr 12 instead",
+        ),
+    ] {
         let (repo, app) = app_repo();
         std::fs::write(app.join(HEAD_NPMRC_FIXTURE), "//registry.example.test/:_authToken=${REGISTRY_AUTH}\n").unwrap();
-        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, fork);
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, target, fork);
         let mock = &mut runner.inner;
         script_clean_head(mock, origin);
         mock.expect_run("du -sk", CmdOutput::success("4\n"));
@@ -22927,16 +22996,9 @@ fn a_fork_whose_npmrc_needs_a_registry_variable_is_refused_with_the_reason_and_t
         let failure = receipt.failure.as_ref().unwrap();
         assert_eq!((failure.phase.as_str(), failure.code), ("validate", FailureCode::RegistryAuthWithheld));
         assert!(failure.detail.contains("${REGISTRY_AUTH}"), "{}", failure.detail);
-        assert!(
-            failure.detail.contains("comes from a fork, or from a repository that origin does not name"),
-            "{}",
-            failure.detail
-        );
-        assert!(
-            failure.next_action.contains("push its commit to a branch of origin's repository"),
-            "{}",
-            failure.next_action
-        );
+        assert!(failure.detail.contains(why), "{}", failure.detail);
+        assert!(failure.next_action.starts_with(first), "{}", failure.next_action);
+        assert!(failure.next_action.contains(BRANCH), "{}", failure.next_action);
         assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
         assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
     }

@@ -185,6 +185,8 @@ struct PrState {
     // selected. They differ when --config names an app below the folder the run started in.
     project_rel: String,
     app_rel: String,
+    // Why its npm install receives none of the listed registry variables.
+    withheld: Option<worktree::Outside>,
 }
 
 pub(crate) struct Device {
@@ -618,6 +620,7 @@ fn run_inner(
             repo_root,
             project_rel,
             app_rel,
+            withheld: None,
         });
         serde_json::json!({ "kind": "git", "content": content })
     } else {
@@ -940,6 +943,7 @@ fn run_inner(
             repo_root,
             project_rel,
             app_rel,
+            withheld,
         } = pr;
         let claim = claim_run_dir(&req.runs_root, &run_id)?;
         run_id = claim.run_id.clone();
@@ -968,6 +972,7 @@ fn run_inner(
             repo_root,
             project_rel,
             app_rel,
+            withheld,
         });
     }
     // In `qaren pr` this is the app's folder in the worktree, so blocks are read, replayed and saved there.
@@ -998,7 +1003,7 @@ fn run_inner(
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
     let mut scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
-    let (cand, granted) = candidate::resolve_with(
+    let resolved = candidate::resolve_with(
         runner,
         &scenario,
         &project_root,
@@ -1008,11 +1013,19 @@ fn run_inner(
                 .package_manager
                 .as_deref()
                 .and_then(crate::package_manager::Manager::parse),
-            pull_request: pr_state.as_ref().map(|pr| (pr.repo_root.as_path(), &pr.info)),
+            pull_request: pr_state.as_ref().zip(req.pr.as_ref()).map(|(pr, asked)| worktree::PullRequest {
+                checkout: &pr.repo_root,
+                target: &asked.target,
+                info: &pr.info,
+            }),
             provenance_only: req.installed_app,
         },
     )?;
-    scenario.deps.registry_auth_env = granted;
+    let cand = resolved.candidate;
+    scenario.deps.registry_auth_env = resolved.granted;
+    if let Some(pr) = &mut pr_state {
+        pr.withheld = resolved.withheld;
+    }
     let continuation = match (continued_from, &req.continuation) {
         (Some(source), Some(request)) => Some(crate::continuation::Pending {
             from_run: request.from_run.clone(),
@@ -4498,7 +4511,23 @@ fn install_run_deps(
     if let Some(pr) = pr {
         crate::deps_cache::restore(ctx, &pr.repo_root, config.deps_cache != Some(false))?;
     }
-    prepare::install_deps(ctx, lock_root)?;
+    let withheld = pr.and_then(|pr| pr.withheld.as_ref());
+    if let Some(outside) = withheld {
+        ctx.notes.push((
+            "registry_auth".into(),
+            format!("npm received none of the variables registryAuthEnv lists: {}", outside.why),
+        ));
+    }
+    prepare::install_deps(ctx, lock_root).map_err(|mut failure| {
+        // The app's own .npmrc reads none here, or the run had refused; the person's own, or a package script, still can.
+        if let Some(outside) = withheld.filter(|_| failure.code == FailureCode::DepsInstallFailed) {
+            failure.next_action = crate::redact::OutputText::from_output(&format!(
+                "{}. QaReN gave npm none of the variables registryAuthEnv lists, because {}. If the install needs one: {}",
+                failure.next_action, outside.why, outside.next
+            ));
+        }
+        failure
+    })?;
     if pr.is_some() {
         crate::deps_cache::stage(ctx)?;
     }

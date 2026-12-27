@@ -951,18 +951,25 @@ proves to be exactly that head, and always with the caller's `.qaren/config.yaml
 the head's own `packageManager` and `registryAuthEnv` are never read.
 
 An npm app's pull request receives the listed registry variables only when it comes from
-a branch of the repository that `origin` names. A fork, or a pull request of any other
-repository, receives none but the six that reach every child, because its own `.npmrc`
-chooses the server npm sends a token to, and its package scripts can read one. When such
-an `.npmrc` reads registry auth from any `${NAME}`, the run refuses with
-`REGISTRY_AUTH_WITHHELD` (exit code 4) before it runs npm. To test such a change,
-review it, push its commit to a branch of the repository, open a pull request from that
-branch and run `qaren pr` on the new pull request. QaReN reads `origin` as an address
-such as `https://github.com/owner/app.git` or `git@github.com:owner/app.git` and
-compares the owner and the name, so after a rename point it at the new address. A pnpm
-app's install receives its usual names and the listed ones for a fork too. None of this
-is a sandbox: the code of every pull request you test runs as you and can read what you
-can, so review it first.
+a branch of the repository that `origin` names. Any other receives none but the six that
+reach every child, because its own `.npmrc` chooses the server npm sends a token to, and
+its package scripts can read one: a fork, a pull request of another repository, and one
+you name by an address whose server is not `origin`'s, since that server answers whose
+pull request it is. When such an `.npmrc` reads registry auth from any `${NAME}`, the
+run refuses with `REGISTRY_AUTH_WITHHELD` (exit code 4) before it runs npm. When only
+your own `~/.npmrc` or a package script needs a variable, the install can fail instead;
+its next step then says that QaReN gave npm none, and `outcomes.registry_auth` in the
+receipt says why.
+
+To test a fork's change, review it, push its commit to a branch of the repository, open
+a pull request from that branch and run `qaren pr` on the new pull request. When the
+pull request is your own repository's, correct what QaReN compares. It reads `origin` as
+an address such as `https://github.com/owner/app.git` or `git@github.com:owner/app.git`,
+so after a rename set `origin` to the new address. When `origin` uses an SSH host alias,
+name the pull request by its number, not by its address. A pnpm app's install receives
+its usual names and the listed ones for a fork too. None of this is a sandbox: the code
+of every pull request you test runs as you and can read what you can, so review it
+first.
 
 For every pull request, a `package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
 `yarn.lock` or `pnpm-lock.yaml` present in the worktree but not committed at the head,
