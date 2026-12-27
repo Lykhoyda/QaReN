@@ -42,6 +42,8 @@ async function run(
     verdict?: string;
     // The runner's answer when it is asked whether the field is empty.
     empty?: string;
+    // Where the reading that binds the field finds it, when it has moved since the one before.
+    movedTo?: { x: number; y: number };
     stable?: boolean;
     secure?: boolean;
     platform?: 'ios' | 'android';
@@ -141,8 +143,9 @@ async function run(
   _setRunAgentDeviceForTest(async (command: string[], opts: Call['opts']) => {
     calls.push({ command, opts });
     if (command[0] === 'snapshot') {
-      updateRefMapFromFlat([node], { snapshotGeneration: 8, keyboardVisible: true });
-      return okResult({ nodes: [node] });
+      const bound = { ...node, rect: { ...node.rect, ...options.movedTo } };
+      updateRefMapFromFlat([bound], { snapshotGeneration: 8, keyboardVisible: true });
+      return okResult({ nodes: [bound] });
     }
     if (command[0] === 'verify-input') {
       if (options.nativeClient)
@@ -303,7 +306,7 @@ test('a Fill whose tap is withheld skips an equal value and otherwise refuses be
 // The bug: a Fill was refused although a strip of its empty field lay free beside the raised view. The runner clears a
 // field by a tap at its right end, which that view may cover, so it must not be asked to.
 test('a withheld Fill taps an empty field at its open point, and asks the runner for no clear', async () => {
-  const args = { withheldTap: 'covered', openPoint: { x: 46, y: 653.5 }, requireLiveHit: true };
+  const args = { withheldTap: 'covered', openPoint: { x: 46, y: 106.5 }, requireLiveHit: true };
   for (const options of [
     { verdict: 'mismatch', empty: 'exact' },
     // iOS reports the placeholder of an empty field as its value.
@@ -318,13 +321,13 @@ test('a withheld Fill taps an empty field at its open point, and asks the runner
         opts.exactTarget?.focusX,
         opts.exactTarget?.focusY,
       ]),
-      [[['fill', '@e1', TEXT], 46, 653.5]],
+      [[['fill', '@e1', TEXT], 46, 106.5]],
     );
   }
 });
 
 test('a withheld Fill with an open point is refused unless its field is proven empty', async () => {
-  const args = { withheldTap: 'covered', openPoint: { x: 46, y: 653.5 } };
+  const args = { withheldTap: 'covered', openPoint: { x: 46, y: 106.5 } };
   for (const options of [
     { verdict: 'mismatch', empty: 'mismatch', args },
     { verdict: 'mismatch', empty: 'unreadable', args },
@@ -337,6 +340,33 @@ test('a withheld Fill with an open point is refused unless its field is proven e
     assert.equal(env.meta.mutation, 'none');
     assert.equal(fills(calls).length, 0);
   }
+});
+
+// The bug: the point was measured on one reading and the field was bound on a newer one. When a list moved in between,
+// the runner tapped what then lay at the point.
+test('a withheld Fill is refused when its field no longer lies under the open point', async () => {
+  const args = { withheldTap: 'covered', openPoint: { x: 46, y: 106.5 } };
+  // The field is 320 wide and 40 high: above, below, left and right of the point.
+  for (const movedTo of [
+    { x: 20, y: 66 },
+    { x: 20, y: 107 },
+    { x: -275, y: 100 },
+    { x: 47, y: 100 },
+  ]) {
+    const { env, calls } = await run({ verdict: 'mismatch', empty: 'exact', movedTo, args });
+    assert.equal(env.code, 'FOCUS_TARGET_OCCLUDED', JSON.stringify(movedTo));
+    assert.equal(env.error, 'covered');
+    assert.equal(env.meta.mutation, 'none');
+    assert.equal(fills(calls).length, 0);
+  }
+  const near = await run({
+    verdict: 'mismatch',
+    empty: 'exact',
+    movedTo: { x: 24, y: 96 },
+    args,
+  });
+  assert.equal(near.env.ok, true);
+  assert.equal(fills(near.calls).length, 1);
 });
 
 for (const options of [

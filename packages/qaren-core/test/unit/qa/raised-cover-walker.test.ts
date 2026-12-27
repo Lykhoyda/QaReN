@@ -362,7 +362,7 @@ test('a scrolled target is looked at again, so an unnamed raised view over its n
 });
 
 // The bug: a Fill was refused under a raised bar over the middle of its empty field, although a tap on the strip the bar
-// leaves free reaches the field. That tap may go out only where nothing at all lies over the point it touches.
+// leaves free reaches the field. That tap may go out only where React's layout shows no view over the point it touches.
 const NOTES = '1. Fill "profile-notes-input" with "Milk"';
 const BAR: Frame = [0, 500, 402, 291];
 const barReads = async (bar = BAR, edit?: (state: Recorded) => void): Promise<Reads> => {

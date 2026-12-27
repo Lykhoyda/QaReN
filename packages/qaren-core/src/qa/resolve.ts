@@ -1610,7 +1610,9 @@ const OPEN_PART_MIN = 4;
 
 /**
  * A point of an element whose middle a bar covers: the middle of the part the bar leaves free. Only where [layout]
- * shows no view at all drawn over it, raised or not: unlike the runner's own hit point, a tap sent there avoids nothing.
+ * shows no view drawn over it, raised or not: unlike the runner's own hit point, a tap sent there avoids nothing. A
+ * view with the frame of one that holds the element, though, counts only as an image or a blur, or when a zIndex raises
+ * it and iOS lists it.
  */
 export function openPoint(
   element: Element,

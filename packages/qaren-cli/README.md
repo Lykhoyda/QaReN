@@ -3621,10 +3621,14 @@ clears and types.
 
 An empty field can still get its text when a wide bar with a testID covers its middle and leaves
 a strip of it free, at least 4 points high. The tap then goes to the middle of that strip, once
-the live hit read calls the field hittable and React's layout shows no other view over that
-point, raised or not. The runner is not asked to clear the field, so it sends no second tap. No
-such tap goes to a field with text in it or one reached through the button around it, none is
-sent for a Tap, and none where the layout cannot answer for the strip.
+the live hit read calls the field hittable and React's layout shows no view over that point,
+raised or not. One kind of view is not counted there: a view with the same frame as one that
+holds the field, unless it is an image or a blur, or a `zIndex` raises it and iOS lists it. The
+runner is not asked to clear the field, so it sends no second tap. No such tap goes to a field
+that reads as holding text, that has moved away from under the point, or that is reached through
+the button around it. None is sent for a Tap, and none where the layout cannot answer for the
+strip. A field whose text equals its own placeholder reads as empty. The new text is then added
+to it, and the step fails at the read-back.
 
 An ordinary reading leaves out a view that has neither a testID nor words, so for one
 of those QaReN reads every view (about half a second): once before each tap, once more after
@@ -3866,8 +3870,9 @@ See the [occlusion regressions](../qaren-core/test/unit/qa/occlusion-walker.test
 Fills use strict native value verification first. An eligible iOS field can skip
 typing under the [already-set rules](#fill-ladder). Otherwise a strict fill replaces
 the field's content: the bound input is cleared before typing, and verification
-expects exactly the plan text. For keyboard fallback's replacement request and
-read-back policy, see below.
+expects exactly the plan text. Only a field that reads as empty and is tapped at
+[the strip a bar leaves free](#ios-raised-covers) is not cleared first. For keyboard
+fallback's replacement request and read-back policy, see below.
 Rebinding an input without a testID requires its original label and native type,
 except for the guarded [unnamed placeholder pairing](#check-a-plan).
 The same frame alone cannot substitute a different input.
