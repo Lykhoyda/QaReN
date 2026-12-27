@@ -100,13 +100,13 @@ What the clip runs:
 
 - An Apple silicon Mac with full Xcode and an iOS simulator runtime. On x86_64 Linux with glibc 2.35 or newer, QaReN checks Android only and installs from source; see [Run QaReN in Linux CI](apps/docs-site/src/content/docs/linux-ci.mdx).
 - Node 24 or newer, with Corepack. If Corepack is missing, `qaren doctor` issues a warning.
-- `pnpm` on your `PATH`. See [launcher compatibility](packages/qaren-cli/README.md#doctor).
-- An Expo app that uses `expo-dev-client` and pnpm. The app must have a `pnpm-lock.yaml` file.
+- The app's package manager, pnpm or npm, on your `PATH`. See [package managers](packages/qaren-cli/README.md#package-managers) and, for pnpm, [launcher compatibility](packages/qaren-cli/README.md#doctor).
+- An Expo app that uses `expo-dev-client`, with its own `pnpm-lock.yaml` or `package-lock.json` beside its `package.json`.
 - Claude Code, Codex or Cursor. Other agents are untested.
 
 Android runs also need `ANDROID_HOME` with the Android SDK platform-tools (`adb`), plus a JDK on `PATH`. See the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
 
-QaReN does not work with projects that use only `yarn` or only `npm`, or with bare React Native apps.
+QaReN does not work with projects that use only `yarn`, with npm monorepos (an app without its own lockfile), or with bare React Native apps.
 
 Full testing runs on an iOS simulator, an Android emulator, and one USB Android phone. On a physical iPhone, QaReN can run read-only checks of an already-installed app with `qaren check --installed-app --device <UDID> --team <TEAMID>` and `qaren doctor --device <UDID>`. It never installs or terminates the app under test there, and signing needs an Apple team.
 
@@ -124,9 +124,10 @@ Open Claude Code, Codex or Cursor in your app and paste this prompt.
 Set up QaReN in this app, from the app root, for my current host
 (Claude Code, Codex or Cursor).
 
-Check that this is an Apple silicon Mac and a pnpm Expo app using
-expo-dev-client with pnpm-lock.yaml. Install missing Node 24 or newer,
-Corepack and pnpm using user-writable locations. Check that full Xcode
+Check that this is an Apple silicon Mac and an Expo app using
+expo-dev-client with its own pnpm-lock.yaml or package-lock.json.
+Install missing Node 24 or newer, Corepack and the app's package
+manager using user-writable locations. Check that full Xcode
 and an iOS simulator runtime are installed and ready. If a prerequisite
 needs administrator access, a license agreement or a manual download,
 stop and tell me the exact step I need to complete. Do not use sudo.

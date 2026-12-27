@@ -34,6 +34,11 @@ pull request's head in the run directory's `wt/` instead of your working tree; s
   already names another head, the run refuses with `PR_HEAD_MOVED` before it fetches anything. A
   push right after that lookup can still be fetched, but ends in `PR_WORKTREE_FAILED` before it is
   checked out.
+- For an npm app, the registry variables in `registryAuthEnv` reach a pull request from a branch
+  of the repository `origin` names, never one from a fork or another repository. Such a pull
+  request whose `.npmrc` needs one refuses with
+  [`REGISTRY_AUTH_WITHHELD`](../troubleshooting/). A pull request's code still runs as you, so
+  review it before you test it.
 - Blocks the walk saved are copied to the run's `blocks/` directory before the worktree is
   removed.
 - Teardown removes the worktree only after the run's build, core, Metro, recorder and runner

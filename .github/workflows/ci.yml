@@ -579,9 +579,126 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  metro-bind-npm:
+    name: Metro bind smoke for an npm app (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # As in metro-bind: only a single-use hosted runner ends a dev server that a killed run leaves.
+      - name: Hosted runner only
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 1
+        run: |
+          echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: this job starts a dev server and relies on a single-use GitHub-hosted runner to end what a cancelled or killed run leaves; this runner is not one; next: run it on the hosted ubuntu-latest label"
+          exit 1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — Phase 134.5 SHA pin
+        timeout-minutes: 3
+        # Package installs and app code run in this job, so the checkout keeps no credentials for them to read.
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0 — Phase 134.5 SHA pin
+        timeout-minutes: 3
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 3
+      # The port and listener reads are lsof's, as on a Mac.
+      - name: Install lsof
+        timeout-minutes: 3
+        run: command -v lsof || { sudo apt-get update && sudo apt-get install -y lsof; }
+      # Outside the checkout: the shared app.json and exactly one package.json and lockfile.
+      - name: Make the npm app
+        timeout-minutes: 2
+        run: |
+          fixtures=packages/qaren-cli/tests/fixtures
+          for dir in "$RUNNER_TEMP/app" "$RUNNER_TEMP/drift"; do
+            mkdir -p "$dir"
+            cp "$fixtures/metro-smoke-app/app.json" "$dir/"
+            cp -R "$fixtures/metro-smoke-app-managers/npm/." "$dir/"
+          done
+          {
+            echo "QAREN_METRO_SMOKE_APP=$RUNNER_TEMP/app"
+            echo "QAREN_METRO_SMOKE_OUT=$RUNNER_TEMP/metro-smoke"
+          } >> "$GITHUB_ENV"
+      - name: Versions
+        timeout-minutes: 2
+        run: |
+          echo "image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          node --version
+          cargo --version
+          lsof -v 2>&1 | sed -n 's/^ *revision: */lsof /p'
+          npm --version
+      # A dependency in package.json that the lockfile lacks: npm ci, the install QaReN runs (npm_install_spec in
+      # packages/qaren-cli/src/package_manager.rs), must fail for that reason, named in its output, and leave the
+      # lockfile as it was. Any other failure, such as a registry or network error, is not proof.
+      - name: npm ci refuses a dependency missing from the lockfile
+        timeout-minutes: 8
+        working-directory: ${{ runner.temp }}/drift
+        run: |
+          mismatch='can only install packages when your package.json and package-lock.json'
+          before=$(sha256sum package-lock.json)
+          node -e 'const fs=require("fs"),p=JSON.parse(fs.readFileSync("package.json"));p.dependencies["left-pad"]="1.3.0";fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")'
+          if npm ci > "$RUNNER_TEMP/drift.log" 2>&1; then
+            cat "$RUNNER_TEMP/drift.log"
+            echo "::error title=Metro bind smoke::FROZEN_INSTALL_ACCEPTED_DRIFT: npm ci installed a dependency that package-lock.json does not list; next: QaReN relies on this command refusing; check the npm version in the Versions step and npm_install_spec in packages/qaren-cli/src/package_manager.rs"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/drift.log"
+          grep -qF "$mismatch" "$RUNNER_TEMP/drift.log" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: npm ci failed without naming the lockfile mismatch ('$mismatch'), so this run proves nothing about drift; next: read the output above; a registry or network error: re-run once; another message: check the npm version in the Versions step"
+            exit 1
+          }
+          test "$(sha256sum package-lock.json)" = "$before" || {
+            echo "::error title=Metro bind smoke::FROZEN_INSTALL_WROTE_LOCKFILE: npm ci failed but changed package-lock.json; next: check npm_install_spec in packages/qaren-cli/src/package_manager.rs"
+            exit 1
+          }
+      - name: Install the app with npm ci
+        timeout-minutes: 8
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          npm ci || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: the npm fixture did not install; next: read this step's log; a registry or network error: re-run once; a lockfile error: regenerate it as packages/qaren-cli/tests/fixtures/metro-smoke-app-managers/README.md says"
+            exit 1
+          }
+      - name: Build the smoke
+        timeout-minutes: 8
+        run: cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke --no-run
+      # The Android start: no host flag, so only the listen pin keeps it on 127.0.0.1. An iOS run never
+      # starts on Linux; the macOS metro-bind job keeps the iOS shapes.
+      - name: QaReN's Metro for an npm app answers on 127.0.0.1 only
+        timeout-minutes: 10
+        env:
+          QAREN_METRO_SMOKE_SHAPE: android
+        run: |
+          mkdir -p "$QAREN_METRO_SMOKE_OUT"
+          cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke -- --ignored --exact qarens_own_metro_answers_on_ipv4_loopback --nocapture || {
+            failure=$(sed -n 's/^failure=//p' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" 2>/dev/null || true)
+            [ -n "$failure" ] || failure="METRO_SMOKE_SETUP: the test ended before it wrote a result; next: read the first cargo error or Rust panic in the log of this step"
+            echo "::error title=Metro bind smoke::$failure"
+            exit 1
+          }
+          grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
+            exit 1
+          }
+          # The start ran node on the app's own Expo CLI, not a package manager.
+          grep -q '^command=node .*/node_modules/expo/bin/cli start ' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_WRONG_LAUNCH: the npm app start did not run node on node_modules/expo/bin/cli; next: read app_cli_spec in packages/qaren-cli/src/package_manager.rs"
+            exit 1
+          }
+      - name: Upload the run record, the Metro log and the observation (unless green)
+        if: ${{ (failure() || cancelled()) && runner.environment == 'github-hosted' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1 — SHA pin
+        with:
+          name: metro-bind-npm
+          path: ${{ runner.temp }}/metro-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
+
   test:
     name: Build & Test
-    needs: [core-tests, install-tests, unit-tests, cargo-test, qaren-tarball, qaren-tarball-linux, metro-bind]
+    needs: [core-tests, install-tests, unit-tests, cargo-test, qaren-tarball, qaren-tarball-linux, metro-bind, metro-bind-npm]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -594,6 +711,7 @@ jobs:
           QAREN_TARBALL_RESULT: ${{ needs.qaren-tarball.result }}
           QAREN_TARBALL_LINUX_RESULT: ${{ needs.qaren-tarball-linux.result }}
           METRO_BIND_RESULT: ${{ needs.metro-bind.result }}
+          METRO_BIND_NPM_RESULT: ${{ needs.metro-bind-npm.result }}
         run: |
           echo "Core/integration/docs: $CORE_TESTS_RESULT"
           echo "Tarball and install tests: $INSTALL_TESTS_RESULT"
@@ -602,6 +720,7 @@ jobs:
           echo "qaren tarball smoke: $QAREN_TARBALL_RESULT"
           echo "qaren tarball smoke (Linux): $QAREN_TARBALL_LINUX_RESULT"
           echo "Metro bind smoke: $METRO_BIND_RESULT"
+          echo "Metro bind smoke for an npm app: $METRO_BIND_NPM_RESULT"
           test "$CORE_TESTS_RESULT" = success
           test "$INSTALL_TESTS_RESULT" = success
           test "$UNIT_TESTS_RESULT" = success
@@ -609,6 +728,7 @@ jobs:
           test "$QAREN_TARBALL_RESULT" = success
           test "$QAREN_TARBALL_LINUX_RESULT" = success
           test "$METRO_BIND_RESULT" = success
+          test "$METRO_BIND_NPM_RESULT" = success
 
   lint-format:
     name: Lint & format

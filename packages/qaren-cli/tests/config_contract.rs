@@ -695,8 +695,8 @@ fn every_value_refusal_names_its_key_and_never_what_the_file_held() {
         ),
         (
             "packageManager: private-canary\n",
-            "`packageManager` is not pnpm, the only package manager this release supports",
-            "set `packageManager: pnpm` or remove the key",
+            "`packageManager` is not pnpm or npm",
+            "set `packageManager` to pnpm or npm, or remove the key so QaReN reads the app's lockfile",
         ),
         (
             "metroPort: 1023\n",
@@ -857,5 +857,24 @@ fn installed_app_interaction_and_navigation_targets_load_or_refuse() {
         for word in words {
             assert!(text.contains(word), "{word}: {text}");
         }
+    }
+}
+
+// npm app support: pnpm and npm load as written; an absent key leaves the
+// choice to the app's lockfile.
+#[test]
+fn package_manager_loads_pnpm_and_npm_and_stays_unset_when_absent() {
+    for value in ["pnpm", "npm"] {
+        let config = load(&format!("appId: a\npackageManager: {value}\n")).unwrap();
+        assert_eq!(config.package_manager.as_deref(), Some(value));
+    }
+    assert_eq!(load("appId: a\n").unwrap().package_manager, None);
+    for value in ["bun", "yarn", "npm@11", "''"] {
+        let failure = load(&format!("appId: a\npackageManager: {value}\n")).unwrap_err();
+        assert_eq!(
+            failure.detail.to_string().rsplit(": ").next().unwrap(),
+            "`packageManager` is not pnpm or npm",
+            "{value}"
+        );
     }
 }

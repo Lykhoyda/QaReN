@@ -442,7 +442,7 @@ fn saved_blocks(
 }
 
 // `[HOST/]OWNER/REPO` a remote URL points at, for https, ssh and scp-style forms.
-fn remote_repo(url: &str) -> Option<String> {
+pub(crate) fn remote_repo(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("ssh://"))

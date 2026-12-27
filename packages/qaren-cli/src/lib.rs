@@ -37,6 +37,7 @@ pub mod ios_toolchain;
 pub mod lease;
 pub mod metro_listen_pin;
 pub mod mock_scenario;
+pub mod package_manager;
 pub(crate) mod native_build_slot;
 pub mod native_suite;
 pub mod pool;

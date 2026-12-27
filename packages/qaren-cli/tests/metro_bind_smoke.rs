@@ -1,7 +1,7 @@
 #![cfg(unix)]
-// The macOS CI smoke (ci.yml, job metro-bind): the dev-server start an iOS or Android run makes, on a
-// real Node, pnpm and Expo CLI, must answer on 127.0.0.1 and listen on loopback only. Ignored by
-// default: it needs an installed Expo project (QAREN_METRO_SMOKE_APP) and an output folder
+// The CI smokes (ci.yml, jobs metro-bind and metro-bind-npm): the dev-server start an iOS or Android run
+// makes, on a real Node, package manager and Expo CLI, must answer on 127.0.0.1 and listen on loopback
+// only. The manager is the one a run selects for the fixture, pnpm or npm. Ignored by default: it needs an installed Expo project (QAREN_METRO_SMOKE_APP) and an output folder
 // (QAREN_METRO_SMOKE_OUT). QAREN_METRO_SMOKE_SHAPE picks the start: ios (the default), android, or
 // ios-localhost-v6, an iOS start in a project whose Metro configuration resolves localhost to ::1 first.
 //
@@ -16,6 +16,7 @@ use qaren::adapters::metro::{
 use qaren::adapters::pnpm;
 use qaren::commands::cleanup::cleanup;
 use qaren::exec::{CmdSpec, RealRunner, Runner};
+use qaren::package_manager::Manager;
 use qaren::runrecord::{
     capture_pid_identity, probe_pid_identity, MetroResource, Phase, PidLiveness, RunRecord,
 };
@@ -90,11 +91,12 @@ fn stop_and_prove(runner: &mut dyn Runner, runs: &Path, port: u16) -> String {
     }
 }
 
-// The address a Node server gets for the host name localhost under these Node options, through
-// pnpm as the start goes: what `expo start --localhost` binds.
+// The address a Node server gets for the host name localhost under these Node options, launched as the
+// start goes (pnpm exec for pnpm, node itself for npm): what `expo start --localhost` binds.
 // With verbatim, the order is first set back to the resolver's own, as VERBATIM_CONFIG does.
 fn localhost_bind(
     runner: &mut dyn Runner,
+    manager: Manager,
     app: &Path,
     options: Option<&str>,
     verbatim: bool,
@@ -105,14 +107,25 @@ fn localhost_bind(
     } else {
         LISTEN.to_string()
     };
-    let mut spec =
-        CmdSpec::new("localhost-bind", "pnpm", &["exec", "node", "-e", &script], 60).cwd(app);
+    let mut spec = if manager == Manager::Pnpm {
+        CmdSpec::new(
+            "localhost-bind",
+            "pnpm",
+            &["exec", "node", "-e", &script],
+            60,
+        )
+        .cwd(app)
+    } else {
+        CmdSpec::new("localhost-bind", "node", &["-e", &script], 60).cwd(app)
+    };
     if let Some(options) = options {
-        spec = spec
-            .env("NODE_OPTIONS", options)
-            .env("npm_config_node_options", options);
-        spec.args
-            .insert(0, format!("--config.node-options={options}"));
+        spec = spec.env("NODE_OPTIONS", options);
+        // pnpm exec applies its own node-options over the inherited ones, so it is told them too.
+        if manager == Manager::Pnpm {
+            spec = spec.env("npm_config_node_options", options);
+            spec.args
+                .insert(0, format!("--config.node-options={options}"));
+        }
     }
     let output = runner.run(&spec);
     match output.stdout.lines().last().map(str::trim) {
@@ -196,9 +209,26 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         "METRO_SMOKE_SETUP: {} already exists; next: run the ios-localhost-v6 shape on a fixture without a Metro configuration (the metro-bind job's copy has none)",
         config.display()
     );
+    // The selection a run makes for this app (candidate.rs), so the smoke starts Metro as that run would.
+    let manager = qaren::package_manager::select(&app, &app, None).unwrap_or_else(|failure| {
+        panic!(
+            "METRO_SMOKE_SETUP: QaReN selects no package manager for {}: {failure:?}; next: keep exactly one lockfile in the fixture",
+            app.display()
+        )
+    });
+    let install = match manager {
+        Manager::Pnpm => "pnpm install --frozen-lockfile",
+        Manager::Npm => "npm ci",
+    };
+    // What the start launches: pnpm's `.bin` shim, or for npm the package itself.
+    let expo = if manager == Manager::Pnpm {
+        "node_modules/.bin/expo"
+    } else {
+        "node_modules/expo/bin/cli"
+    };
     assert!(
-        app.join("node_modules/.bin/expo").exists(),
-        "METRO_SMOKE_SETUP: {} has no installed expo; next: run pnpm install --frozen-lockfile there",
+        app.join(expo).exists(),
+        "METRO_SMOKE_SETUP: {} has no installed expo; next: run {install} there",
         app.display()
     );
     // The local cancel row only; checked here, before anything can run.
@@ -248,28 +278,30 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
     // Every exit of this block reaches the stop below, a panic included.
     let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Seen {
         // A run proves this before it starts anything (run.rs): a launcher that leaves the group
-        // would put Metro outside the group the stop signals.
-        let proof = pnpm::prove_group(
+        // would put Metro outside the group the stop signals. An npm app's start runs node directly, so
+        // there is no launcher to prove.
+        let proof = (manager == Manager::Pnpm).then(|| pnpm::prove_group(
             &mut runner,
             &pnpm::group_probe_spec(&app),
             pnpm::PROBE_ATTEMPTS,
             120,
-        );
+        ));
         if let Some(reason) = runner.cancellation() {
             return Seen::Cancelled(reason);
         }
-        match proof.outcome {
-            pnpm::GroupOutcome::Proved => {}
-            pnpm::GroupOutcome::Unproven => {
+        match proof.as_ref().map(|proof| &proof.outcome) {
+            None | Some(pnpm::GroupOutcome::Proved) => {}
+            Some(pnpm::GroupOutcome::Unproven) => {
                 return Seen::Setup(format!(
                     "pnpm exec did not prove that it keeps the process group; next: {}",
                     pnpm::GROUP_FIX
                 ))
             }
-            pnpm::GroupOutcome::NoTerminal(reason) => {
+            Some(pnpm::GroupOutcome::NoTerminal(reason)) => {
                 return Seen::Setup(format!("{reason}; next: {}", pnpm::TERMINAL_FIX))
             }
-            pnpm::GroupOutcome::TimedOut => {
+            Some(pnpm::GroupOutcome::TimedOut) => {
+                let proof = proof.as_ref().expect("a timed-out probe ran");
                 return Seen::Setup(format!(
                     "the pnpm process-group probe timed out ({} attempts, {} ms); next: re-run once, a loaded host can starve it",
                     proof.attempts.len(),
@@ -287,16 +319,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
             None
         };
         let inherited = runner.env_var("NODE_OPTIONS");
-        let read = runner.run_private(
-            &CmdSpec::new(
-                "pnpm-node-options",
-                "pnpm",
-                &["config", "get", "node-options", "--json"],
-                15,
-            )
-            .cwd(&app),
-            &[],
-        );
+        let read = runner.run_private(&qaren::package_manager::node_options_spec(manager, &app), &[]);
         let configured = (read.exit_code() == Some(0) && !read.timed_out())
             .then(|| metro::parse_pnpm_node_options(read.stdout()))
             .flatten()
@@ -314,9 +337,10 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
         };
         if ios {
             let binds = (
-                localhost_bind(&mut runner, &app, base.as_deref(), false),
+                localhost_bind(&mut runner, manager, &app, base.as_deref(), false),
                 localhost_bind(
                     &mut runner,
+                    manager,
                     &app,
                     Some(&ipv4_first),
                     shape == Shape::IosLocalhostV6,
@@ -345,7 +369,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
                     "a Node server on localhost binds {plain} with the base options and {first} {second}"
                 )),
                 (plain, first) => return Seen::Setup(format!(
-                    "the localhost bind check could not run: base options {plain:?}; {second} {first:?}; next: re-run once (a loaded host can time it out); if it repeats, run `pnpm exec node -e 0` in the installed fixture and fix what it reports"
+                    "the localhost bind check could not run: base options {plain:?}; {second} {first:?}; next: re-run once (a loaded host can time it out); if it repeats, run `node -e 0` (through `pnpm exec` for pnpm) in the installed fixture and fix what it reports"
                 )),
             }
         }
@@ -373,13 +397,17 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
             preloads.push(path);
         }
         preloads.push(listen_pin.as_path());
-        let spec = metro::start_spec(
+        let spec = qaren::package_manager::app_cli_spec(
+            metro::start_spec(
+                &app,
+                port,
+                if ios { Listen::Loopback } else { Listen::Default },
+                metro::expo_online(&runner),
+                &preloads,
+                base.as_deref(),
+            ),
+            manager,
             &app,
-            port,
-            if ios { Listen::Loopback } else { Listen::Default },
-            metro::expo_online(&runner),
-            &preloads,
-            base.as_deref(),
         );
         command = spec.rendered();
         // Checked before any socket opens: this job must never serve beyond loopback. Both iOS shapes
@@ -420,7 +448,7 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
                 return Seen::Cancelled(runner.cancellation().unwrap_or_default())
             }
             Err(e) => return Seen::Setup(format!(
-                "cannot spawn {command}: {e}; next: check that pnpm is on PATH (corepack enable pnpm) and that the fixture is installed"
+                "cannot spawn {command}: {e}; next: check that node, and for pnpm also pnpm (corepack enable pnpm), is on PATH and that the fixture is installed"
             )),
         };
         started_metro = true;

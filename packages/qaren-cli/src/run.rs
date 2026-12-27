@@ -187,6 +187,8 @@ struct PrState {
     // selected. They differ when --config names an app below the folder the run started in.
     project_rel: String,
     app_rel: String,
+    // Why its npm install receives none of the listed registry variables.
+    withheld: Option<worktree::Outside>,
 }
 
 pub(crate) struct Device {
@@ -628,6 +630,7 @@ fn run_inner(
             repo_root,
             project_rel,
             app_rel,
+            withheld: None,
         });
         serde_json::json!({ "kind": "git", "content": content })
     } else {
@@ -951,6 +954,7 @@ fn run_inner(
             repo_root,
             project_rel,
             app_rel,
+            withheld,
         } = pr;
         let claim = claim_run_dir(&req.runs_root, &run_id)?;
         run_id = claim.run_id.clone();
@@ -962,11 +966,13 @@ fn run_inner(
         // leaves it under the run directory for `git worktree prune`; add durable intent if that bites.
         *unowned_worktree = Some((repo_root.clone(), wt.clone()));
         worktree::add_prepared(runner, &repo_root, &info, &wt)?;
+        refuse_linked_project_path(&wt, &project_rel)?;
         project_root = if project_rel == "." {
-            wt
+            wt.clone()
         } else {
             wt.join(&project_rel)
         };
+        candidate::check_head_manager_inputs(runner, &wt, &project_root, &info.head_ref_oid)?;
         if req.platform == Platform::Ios {
             if let Some(workspace) = config.ios.as_ref().and_then(|ios| ios.build.as_ref()) {
                 ios::validate_workspace(&project_root, workspace)?;
@@ -977,6 +983,7 @@ fn run_inner(
             repo_root,
             project_rel,
             app_rel,
+            withheld,
         });
     }
     // In `qaren pr` this is the app's folder in the worktree, so blocks are read, replayed and saved there.
@@ -1005,9 +1012,31 @@ fn run_inner(
         request_fixtures::verify_checkout(&app_root, &fixture_lines, pinned)?;
     }
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
-    let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
+    let mut scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
-    let cand = candidate::resolve_for_app(runner, &scenario, &project_root, Some(&app_root))?;
+    let resolved = candidate::resolve_with(
+        runner,
+        &scenario,
+        &project_root,
+        candidate::Resolve {
+            app_root: Some(&app_root),
+            declared: config
+                .package_manager
+                .as_deref()
+                .and_then(crate::package_manager::Manager::parse),
+            pull_request: pr_state.as_ref().zip(req.pr.as_ref()).map(|(pr, asked)| worktree::PullRequest {
+                checkout: &pr.repo_root,
+                target: &asked.target,
+                info: &pr.info,
+            }),
+            provenance_only: req.installed_app,
+        },
+    )?;
+    let cand = resolved.candidate;
+    scenario.deps.registry_auth_env = resolved.granted;
+    if let Some(pr) = &mut pr_state {
+        pr.withheld = resolved.withheld;
+    }
     let continuation = match (continued_from, &req.continuation) {
         (Some(source), Some(request)) => Some(crate::continuation::Pending {
             from_run: request.from_run.clone(),
@@ -1036,7 +1065,11 @@ fn run_inner(
         ensure_running(runner, "prereqs")?;
         None
     } else {
-        prepare::check_prereqs(runner, &scenario, req.android_home.as_deref())?;
+        prepare::check_prereqs(runner, &scenario, req.android_home.as_deref(), cand.manager())?;
+        if cand.manager() != crate::package_manager::Manager::Pnpm {
+            ensure_running(runner, "prereqs")?;
+            None
+        } else {
         let probe = crate::adapters::pnpm::prove_group(
             runner,
             &crate::adapters::pnpm::group_probe_spec(&cand.project_root),
@@ -1059,7 +1092,7 @@ fn run_inner(
                 ));
             }
             crate::adapters::pnpm::GroupOutcome::NoTerminal(reason) => {
-                return Err(crate::adapters::pnpm::no_terminal("prereqs", &reason));
+                return Err(crate::adapters::pnpm::no_terminal("prereqs", crate::package_manager::Manager::Pnpm, &reason));
             }
             crate::adapters::pnpm::GroupOutcome::TimedOut => {
                 let durations: Vec<String> = probe
@@ -1086,6 +1119,7 @@ fn run_inner(
             }
         }
         Some(probe)
+        }
     };
     let mock_launch = mock
         .map(|name| {
@@ -1471,13 +1505,14 @@ fn run_inner(
             }
         }
         if req.platform == Platform::Ios && !req.installed_app {
-            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
+            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref(), &req.lock_root) {
                 return finish_failed(ctx, f);
             }
-            if let Err(f) = ios::require_build(
+            if let Err(f) = ios::require_build_for(
                 ctx.runner,
                 &ctx.record.candidate.project_root,
                 ctx.record.scenario.build.ios_workspace.as_ref(),
+                ctx.record.candidate.manager(),
             ) {
                 return finish_failed(ctx, f);
             }
@@ -1546,7 +1581,7 @@ fn run_inner(
         }
 
         if req.platform == Platform::Android && !req.installed_app {
-            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
+            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref(), &req.lock_root) {
                 return finish_failed(ctx, f);
             }
         }
@@ -4436,11 +4471,28 @@ fn install_run_deps(
     ctx: &mut Ctx,
     config: &CheckConfig,
     pr: Option<&PrState>,
+    lock_root: &Path,
 ) -> Result<(), Failure> {
     if let Some(pr) = pr {
         crate::deps_cache::restore(ctx, &pr.repo_root, config.deps_cache != Some(false))?;
     }
-    prepare::install_deps(ctx)?;
+    let withheld = pr.and_then(|pr| pr.withheld.as_ref());
+    if let Some(outside) = withheld {
+        ctx.notes.push((
+            "registry_auth".into(),
+            format!("npm received none of the variables registryAuthEnv lists: {}", outside.why),
+        ));
+    }
+    prepare::install_deps(ctx, lock_root).map_err(|mut failure| {
+        // The app's own .npmrc reads none here, or the run had refused; the person's own, or a package script, still can.
+        if let Some(outside) = withheld.filter(|_| failure.code == FailureCode::DepsInstallFailed) {
+            failure.next_action = crate::redact::OutputText::from_output(&format!(
+                "{}. QaReN gave npm none of the variables registryAuthEnv lists, because {}. If the install needs one: {}",
+                failure.next_action, outside.why, outside.next
+            ));
+        }
+        failure
+    })?;
     if pr.is_some() {
         crate::deps_cache::stage(ctx)?;
     }
@@ -5424,6 +5476,32 @@ fn select_android(
             }
         }
     }
+}
+
+// The pull request's package files are read at the project path the caller named. A folder on that path the head commits
+// as a link could lead to another app, whose files would then be compared with themselves, so only real folders are
+// followed; this reads the disk alone, so a pnpm app's pull request runs no extra command.
+fn refuse_linked_project_path(worktree: &Path, project_rel: &str) -> Result<(), Failure> {
+    let mut path = worktree.to_path_buf();
+    for part in Path::new(project_rel).components() {
+        let std::path::Component::Normal(name) = part else {
+            continue;
+        };
+        path.push(name);
+        let real_folder = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+        if !real_folder {
+            return Err(Failure::new(
+                "pr",
+                FailureCode::CandidateUnavailable,
+                format!(
+                    "{} in the pull request worktree is not a folder the head commits, such as a link to another folder",
+                    path.strip_prefix(worktree).unwrap_or(&path).display()
+                ),
+                "check the pull request's app path: every folder on it must be a real folder in the head commit",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn locate_worktree(

@@ -192,3 +192,61 @@ fn signaled_grouped_children_pair_only_after_actual_reaping() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+// A gated command starts only after its process group has been handed to the caller to record, and never starts
+// when the caller cannot record it.
+#[test]
+fn a_gated_command_starts_only_after_its_group_is_recorded_and_never_when_it_cannot_be() {
+    for recorded in [true, false] {
+        let dir = common::temp_repo();
+        let marker = dir.join("started");
+        let spec = CmdSpec::new("gated-probe", "/bin/sh", &["-c", "echo yes > \"$1\"", "sh", &marker.to_string_lossy()], 30);
+        let mut handed = None;
+        let mut started_before_recording = None;
+        let (output, group) = RealRunner::new().run_gated(&spec, &mut |pid, _identity| {
+            started_before_recording = Some(marker.exists());
+            handed = Some(pid);
+            recorded
+        });
+        assert_eq!(started_before_recording, Some(false), "recorded={recorded}");
+        assert_ne!(handed, Some(std::process::id() as i32));
+        if recorded {
+            assert!(output.ok(), "{}", output.summary());
+            assert_eq!(group, handed);
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "yes\n");
+        } else {
+            assert!(!output.ok());
+            assert!(!marker.exists(), "the command ran although its group was not recorded");
+        }
+    }
+}
+
+// The start gate is a bash shell kept from reading a startup file, but the command it starts sees the BASH_ENV it
+// would see when started directly: absent, removed or set to a file, which the gate shell itself never reads.
+#[test]
+fn a_gated_command_sees_the_bash_env_a_direct_start_would_give_it() {
+    let dir = common::temp_repo();
+    let startup = dir.join("startup.sh");
+    let sourced = dir.join("sourced");
+    std::fs::write(&startup, format!("echo yes > '{}'\n", sourced.display())).unwrap();
+    let base = CmdSpec::new("gated-env", "/usr/bin/env", &[], 30);
+    let named = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.starts_with("BASH_ENV="))
+            .map(str::to_string)
+            .collect()
+    };
+    for (case, spec) in [
+        ("inherited", base.clone()),
+        ("set", base.clone().env("BASH_ENV", &startup.to_string_lossy())),
+        ("removed", base.clone().env("BASH_ENV", "/dev/null").env_remove("BASH_ENV")),
+    ] {
+        let direct = RealRunner::new().run(&spec);
+        let (gated, group) = RealRunner::new().run_gated(&spec, &mut |_, _| true);
+        assert!(direct.ok() && gated.ok() && group.is_some(), "{case}");
+        assert_eq!(named(&gated.stdout), named(&direct.stdout), "{case}");
+        assert!(!sourced.exists(), "{case}: the gate shell read the startup file");
+    }
+    let set = RealRunner::new().run_gated(&base.clone().env("BASH_ENV", &startup.to_string_lossy()), &mut |_, _| true).0;
+    assert_eq!(named(&set.stdout), [format!("BASH_ENV={}", startup.display())]);
+}

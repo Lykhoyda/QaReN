@@ -879,6 +879,7 @@ mod tests {
             git_sha: "abc123".into(),
             git_dirty: dirty,
             lockfile_sha256: None,
+            package_manager: None,
             worktree_fingerprint: None,
         }
     }

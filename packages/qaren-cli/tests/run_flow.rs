@@ -1703,6 +1703,7 @@ fn a_pull_request_reads_its_fixture_at_the_head_and_refuses_a_checkout_that_diff
             mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
             // Without a staged file the checkout holds no fixture at all, as a sparse checkout could leave it.
             mock.expect_run("worktree add --detach", CmdOutput::success(""));
+            script_pr_head_inputs_from(mock, &repo, from_root);
             mock.expect_run("du -sk", CmdOutput::success("4\n"));
             mock.expect_run("worktree remove --force", CmdOutput::success(""));
         }
@@ -12831,10 +12832,14 @@ const PR_HEAD: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
 const PR_MOVED: &str = "d00dfeedd00dfeedd00dfeedd00dfeedd00dfeed";
 
 fn pr_view_json(head: &str) -> CmdOutput {
+    pr_view_json_from(head, false)
+}
+
+fn pr_view_json_from(head: &str, fork: bool) -> CmdOutput {
     CmdOutput::success(
         &serde_json::json!({
             "number": 12, "url": "https://github.com/o/r/pull/12", "headRefOid": head,
-            "headRefName": "feat/tasks", "isCrossRepository": false,
+            "headRefName": "feat/tasks", "isCrossRepository": fork,
             "labels": [{"name": "needs-qa"}]
         })
         .to_string(),
@@ -12862,6 +12867,15 @@ impl PrRunner {
         for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
             std::fs::copy(self.app.join(file), app.join(file)).unwrap();
         }
+        // The head switched the app to npm while the invoking checkout still uses pnpm.
+        if self.app.join(HEAD_NPM_FIXTURE).is_file() {
+            std::fs::remove_file(app.join("pnpm-lock.yaml")).unwrap();
+            std::fs::write(app.join("package-lock.json"), HEAD_NPM_LOCK).unwrap();
+            std::fs::write(app.join("package.json"), HEAD_NPM_PACKAGE).unwrap();
+            if self.app.join(HEAD_NPMRC_FIXTURE).is_file() {
+                std::fs::copy(self.app.join(HEAD_NPMRC_FIXTURE), app.join(".npmrc")).unwrap();
+            }
+        }
         if self.app.parent().unwrap().join("package.json").is_file() {
             std::fs::create_dir_all(wt.join("node_modules/.bin")).unwrap();
             for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
@@ -12874,6 +12888,10 @@ impl PrRunner {
         }
         if self.app.join("App.tsx").is_file() {
             std::fs::copy(self.app.join("App.tsx"), app.join("App.tsx")).unwrap();
+        }
+        // A sparse or partial checkout: the head commits this file, but the worktree does not hold it.
+        if let Ok(left_out) = std::fs::read_to_string(self.app.join(SPARSE_FIXTURE)) {
+            std::fs::remove_file(app.join(left_out.trim())).unwrap();
         }
         let committed_block = self.app.join(PR_TASKS_BLOCK_PATH);
         if committed_block.is_file() {
@@ -12891,10 +12909,29 @@ impl PrRunner {
             std::fs::write(config.join("config.yaml"), yaml).unwrap();
             self.worktree_config_planted = true;
         }
+        // The worktree's lockfile has CRLF line ends that its text attribute normalizes to the committed LF bytes,
+        // so a clean status and a filtered hash both see the head's file.
+        if self.app.join(CRLF_LOCK_FIXTURE).is_file() {
+            std::fs::write(app.join("package-lock.json"), HEAD_NPM_LOCK.replace('\n', "\r\n")).unwrap();
+            std::fs::write(wt.join(".gitattributes"), "* text\n").unwrap();
+            let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(wt).status().unwrap();
+            assert!(init.success());
+        }
+        // The head commits the app's path as a link to another app folder.
+        if self.app.join(LINKED_APP_FIXTURE).is_file() {
+            std::fs::rename(&app, wt.join("other-app")).unwrap();
+            std::os::unix::fs::symlink("other-app", &app).unwrap();
+        }
     }
 }
 
 impl Runner for PrRunner {
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.inner.keep_from_children(names);
+    }
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
     fn adb_server_absent(&self, port: u16) -> bool {
         self.inner.adb_server_absent(port)
     }
@@ -12907,7 +12944,18 @@ impl Runner for PrRunner {
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
+    fn env_var_os(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.inner.env_var_os(name)
+    }
+    fn env_names(&self) -> Vec<String> {
+        self.inner.env_names()
+    }
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        // Git itself hashes the materialized worktree files, so the comparison sees their real content.
+        if spec.label == "git-head-input-ids" {
+            self.inner.calls.push(spec.clone());
+            return qaren::exec::RealRunner::new().run(spec);
+        }
         if self.app.join("cache-fixture").is_file() && spec.label == "deps-cache-clone" {
             self.inner.calls.push(spec.clone());
             let src = Path::new(&spec.args[spec.args.len() - 2]);
@@ -13032,13 +13080,43 @@ fn script_pr_preflight_requiring(
     script_plan_requiring(mock, repo, required, non_secret);
     mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    script_pr_head_inputs(mock, &repo.join("test-app"));
     script_pr_admit(mock, wt);
 }
 
+// The pnpm head's package files as the head commits them, listed right after the worktree is made; the worktree
+// the runner materializes holds the same bytes.
+fn script_pr_head_inputs(mock: &mut MockRunner, app: &Path) {
+    script_pr_head_inputs_under(mock, app, "test-app/");
+}
+
+// The run compares the package files of the folder it starts in, not those of the app its config names.
+fn script_pr_head_inputs_from(mock: &mut MockRunner, repo: &Path, from_root: bool) {
+    if from_root {
+        script_pr_head_inputs_under(mock, repo, "");
+    } else {
+        script_pr_head_inputs(mock, &repo.join("test-app"));
+    }
+}
+
+fn script_pr_head_inputs_under(mock: &mut MockRunner, folder: &Path, prefix: &str) {
+    let mut tree = String::new();
+    for name in ["package.json", "pnpm-lock.yaml"] {
+        if let Ok(bytes) = std::fs::read_to_string(folder.join(name)) {
+            tree.push_str(&format!("100644 blob {}\t{prefix}{name}\0", blob_id(&bytes)));
+        }
+    }
+    mock.expect_run("ls-tree", CmdOutput::success(&tree));
+}
+
 fn script_pr_fetch_head(mock: &mut MockRunner, repo: &Path) {
+    script_pr_fetch_head_from(mock, repo, false);
+}
+
+fn script_pr_fetch_head_from(mock: &mut MockRunner, repo: &Path, fork: bool) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display()))); // invoking checkout
-    mock.expect_run("gh pr view", pr_view_json(PR_HEAD));
+    mock.expect_run("gh pr view", pr_view_json_from(PR_HEAD, fork));
     mock.expect_run("fetch origin pull/12/head", CmdOutput::success(""));
     mock.expect_run(
         "rev-parse refs/qaren/pr/",
@@ -13342,6 +13420,7 @@ fn pr_configured_login_hint(login: LoginBlock, from_root: bool) -> qaren::receip
     );
     mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    script_pr_head_inputs_from(mock, &repo, from_root);
     mock.expect_run("walk.js --preflight-stdin", inventory_reply());
     script_pr_admit(mock, &wt);
     script_pr_provision(mock);
@@ -17571,6 +17650,7 @@ fn script_android_pr_preflight(
         script_borrow_api(mock, ONE_EMULATOR, EMULATOR, api);
     }
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    script_pr_head_inputs(mock, &repo.join("test-app"));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // toplevel of the worktree
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // explicit worktree
     mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
@@ -22700,5 +22780,554 @@ fn an_unknown_request_fault_count_refuses_the_run_with_its_advice_and_no_unmatch
         assert!(faults
             .summary_line()
             .starts_with("line 2: an unknown number of POST requests failed with 503; "));
+    }
+}
+
+// ---- npm apps ----
+
+const HEAD_NPM_FIXTURE: &str = "head-npm-fixture";
+// Holds the .npmrc that the npm head commits.
+const HEAD_NPMRC_FIXTURE: &str = "head-npmrc-fixture";
+const HEAD_NPM_LOCK: &str =
+    "{\n  \"name\": \"rn-dev-agent-test\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": { \"name\": \"rn-dev-agent-test\" }\n  }\n}\n";
+const HEAD_NPM_PACKAGE: &str = "{\n  \"name\": \"rn-dev-agent-test\",\n  \"packageManager\": \"npm@11.6.0\"\n}\n";
+// Git's object id of the given bytes, as `git ls-tree` names a committed file.
+fn blob_id(bytes: &str) -> String {
+    use std::io::Write;
+    let mut git = std::process::Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    git.stdin.take().unwrap().write_all(bytes.as_bytes()).unwrap();
+    String::from_utf8(git.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
+}
+
+// The head's tree entries for the npm app's package files, with the given lockfile content committed.
+fn head_npm_tree(lock: &str) -> String {
+    format!(
+        "100644 blob {}\ttest-app/package.json\0100644 blob {}\ttest-app/package-lock.json\0",
+        blob_id(HEAD_NPM_PACKAGE),
+        blob_id(lock)
+    )
+}
+const NPM_IOS_TOOLS: &[&str] = &["git", "npm", "node", "lsof", "curl", "ps", "xcrun"];
+const CRLF_LOCK_FIXTURE: &str = "crlf-lock-fixture";
+const LINKED_APP_FIXTURE: &str = "linked-app-fixture";
+
+// A pull request run whose head is an npm app, scripted through the worktree's head check, before its status. The
+// head's package files are listed right after the worktree is made; only a worktree that holds exactly those files
+// is admitted.
+fn head_npm_runner(repo: &Path, app: &Path, wt: &Path, head_config: Option<&str>, tree: &str, admitted: bool) -> PrRunner {
+    head_npm_runner_from(repo, app, wt, head_config, tree, admitted, false)
+}
+
+fn head_npm_runner_from(
+    repo: &Path,
+    app: &Path,
+    wt: &Path,
+    head_config: Option<&str>,
+    tree: &str,
+    admitted: bool,
+    fork: bool,
+) -> PrRunner {
+    let mut runner = PrRunner {
+        inner: MockRunner::new(),
+        app: app.to_path_buf(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: head_config.map(str::to_string),
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    script_pr_fetch_head_from(mock, repo, fork);
+    script_plan_requiring(mock, repo, &[], &[]);
+    mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+    mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    mock.expect_run("ls-tree", CmdOutput::success(tree));
+    if admitted {
+        mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display())));
+        mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display())));
+        mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
+    }
+    runner
+}
+
+fn script_failing_head_npm_install(mock: &mut MockRunner) {
+    script_failing_head_npm_install_asking(mock, None, 1);
+}
+
+fn script_clean_head(mock: &mut MockRunner, origin: Option<&str>) {
+    mock.expect_run("git", CmdOutput::success(""));
+    if let Some(origin) = origin {
+        mock.expect_run("remote get-url origin", CmdOutput::success(&format!("{origin}\n")));
+    }
+}
+
+// From a clean worktree to an `npm ci` that fails, and the worktree's removal. `origin` is the address git answers with
+// when the run asks for it.
+fn script_failing_head_npm_install_asking(mock: &mut MockRunner, origin: Option<&str>, exit: i32) {
+    script_clean_head(mock, origin);
+    mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
+    for tool in NPM_IOS_TOOLS {
+        mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
+    }
+    mock.expect_run("df", df_ok());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren pr\n"));
+    mock.expect_run("lsof", free_port());
+    mock.expect_run(
+        "npm config get ignore-scripts os cpu libc",
+        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"),
+    );
+    mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
+    mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", exit);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+}
+
+// The invoking checkout is a pnpm app; the pull request's head is an npm app. With no `packageManager` in the
+// caller's config, the head's lockfile decides: npm installs frozen in the head's worktree, the pnpm dependency
+// cache is never touched, and the worktree is removed when the run ends.
+#[test]
+fn a_pr_whose_head_uses_npm_installs_with_npm_ci_in_its_worktree_and_skips_the_pnpm_cache() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, config.replace("depsCache: false\n", "")).unwrap();
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+    script_failing_head_npm_install(&mut runner.inner);
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed));
+    let install = runner
+        .inner
+        .calls
+        .iter()
+        .find(|c| c.label == "npm-install")
+        .unwrap();
+    assert_eq!(install.args[4..], ["qaren", "npm", "ci"]);
+    assert_eq!(install.cwd.as_deref(), Some(wt.join("test-app").as_path()));
+    assert!(!labels(&runner.inner).iter().any(|l| l.starts_with("deps-cache") || l.starts_with("pnpm")));
+    assert_eq!(
+        receipt.outcomes.get("deps_cache").map(String::as_str),
+        Some("package-manager"),
+        "{:?}",
+        receipt.outcomes
+    );
+    assert_eq!(receipt.outcomes.get("deps_cache_manager").map(String::as_str), Some("npm"));
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+}
+
+// Intent: the README's promise that a failed `npm ci` names its cause in the next step. A run that borrows a simulator
+// showed only its cleanup command there. Exit -1 is how a command that a signal ended reads.
+#[test]
+fn a_pull_request_run_whose_npm_install_fails_names_the_cause_and_its_cleanup_command_once() {
+    for (exit, next) in [
+        (1, "qaren cleanup check-20260202T024000Z --json; then read npm's own error in npm-install.log"),
+        (-1, "the installer did not finish cleanly; run qaren cleanup check-20260202T024000Z --json, then run the same command again"),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+        let mut req = pr_request(&repo, &app);
+        req.runs_root = repo.join(".qaren/runs");
+        let wt = req.runs_root.join(run_id()).join("wt");
+        let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+        script_failing_head_npm_install_asking(&mut runner.inner, None, exit);
+
+        let failure = run(&mut runner, &req).failure.unwrap();
+
+        assert_eq!(runner.inner.remaining(), 0, "{exit}: {:?}", labels(&runner.inner));
+        assert!(failure.next_action.starts_with(next), "{exit}: {}", failure.next_action);
+        assert_eq!(failure.next_action.matches("qaren cleanup").count(), 1, "{exit}: {}", failure.next_action);
+    }
+}
+
+// An npm head whose caller lists REGISTRY_AUTH and asks for `target`. gh always answers with pull request 12 of
+// github.com/o/r.
+fn npm_pr_listing_registry_auth(repo: &Path, app: &Path, target: &str, fork: bool) -> (PrRunner, RunRequest) {
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(repo, app);
+    req.pr.as_mut().unwrap().target = target.into();
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, config + "registryAuthEnv: [REGISTRY_AUTH]\n").unwrap();
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let runner = head_npm_runner_from(repo, app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true, fork);
+    (runner, req)
+}
+
+const PR_ADDRESS: &str = "https://github.com/o/r/pull/12";
+const PR_ADDRESS_ELSEWHERE: &str = "https://github.example.net/o/r/pull/12";
+
+// Intent: the automated security review's finding that `npm ci` for a pull request gave the listed registry variables
+// to files the pull request wrote, whose .npmrc picks the server they go to. Only the repository's own pull request
+// installs with them, also where origin uses an SSH host alias. A fork's install gets none, nor does that of another
+// repository's pull request, or of an address on another server, whose answer can claim to be the repository. None
+// reaches such an install by inheritance either, and when it fails, its next step names what was withheld and why.
+#[test]
+fn a_listed_registry_variable_reaches_npm_for_the_repositorys_own_pull_request_and_never_for_a_fork() {
+    const ORIGIN: Option<&str> = Some("https://github.com/o/r.git");
+    for (target, fork, origin, withheld) in [
+        ("12", false, Some("git@work-alias:O/r.git"), None),
+        (PR_ADDRESS, false, ORIGIN, None),
+        ("12", false, Some("https://github.com/someone/r.git"), Some("belongs to github.com/o/r")),
+        (PR_ADDRESS_ELSEWHERE, false, ORIGIN, Some("the address you gave is on github.example.net")),
+        ("12", true, None, Some("comes from a fork")),
+    ] {
+        let (repo, app) = app_repo();
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, target, fork);
+        script_failing_head_npm_install_asking(&mut runner.inner, origin, 1);
+
+        let receipt = run(&mut runner, &req);
+
+        let case = format!("target: {target}, fork: {fork}, origin: {origin:?}");
+        assert_eq!(runner.inner.remaining(), 0, "{case}: {:?}", labels(&runner.inner));
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{case}");
+        let grants: Vec<_> = runner
+            .inner
+            .calls
+            .iter()
+            .filter(|c| c.args.iter().any(|arg| arg == "ci") || c.args.iter().any(|arg| arg == "ignore-scripts"))
+            .map(|c| c.registry_auth_env.clone())
+            .collect();
+        let granted = if withheld.is_some() { vec![] } else { vec!["REGISTRY_AUTH".to_string()] };
+        assert_eq!(grants, [granted.clone(), granted], "{case}");
+        assert_eq!(runner.inner.kept, ["REGISTRY_AUTH"], "{case}");
+        let told = failure.next_action.split_once("none of the variables registryAuthEnv lists");
+        assert_eq!(told.is_some(), withheld.is_some(), "{case}: {}", failure.next_action);
+        let noted = receipt.outcomes.get("registry_auth");
+        assert_eq!(noted.is_some(), withheld.is_some(), "{case}: {noted:?}");
+        if let (Some((_, told)), Some(noted), Some(why)) = (told, noted, withheld) {
+            assert!(told.contains(why), "{case}: {told}");
+            assert!(noted.contains(why), "{case}: {noted}");
+        }
+    }
+}
+
+// Intent: the same finding, and the project's rule to refuse with the real cause and a next step: a pull request that
+// gets no registry variable but needs one is refused before npm runs. A fork is told to become a branch; a pull request
+// that may be the repository's own is told first what makes the same command work.
+#[test]
+fn a_pull_request_from_outside_that_needs_a_registry_variable_is_refused_with_its_cause_and_a_way_out() {
+    const BRANCH: &str = "review the pull request's changes, push its commit to a branch of origin's repository";
+    for (target, fork, origin, why, first) in [
+        ("12", true, None, "this pull request comes from a fork", BRANCH),
+        (
+            "12",
+            false,
+            Some("https://github.com/o/old-name.git"),
+            "this pull request belongs to github.com/o/r, and origin names github.com/o/old-name",
+            "if github.com/o/r is your own repository, for example after a rename, set origin to its address",
+        ),
+        (
+            "12",
+            false,
+            Some("work-alias:o/r.git"),
+            "QaReN cannot read an owner and a repository in origin's address",
+            "if this pull request is your own repository's, set origin to that repository's address, such as git@github.com:owner/app.git",
+        ),
+        (
+            PR_ADDRESS,
+            false,
+            Some("git@work-alias:o/r.git"),
+            "the address you gave is on github.com, and origin is on work-alias",
+            "if this pull request is your own repository's, run qaren pr 12 instead",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(HEAD_NPMRC_FIXTURE), "//registry.example.test/:_authToken=${REGISTRY_AUTH}\n").unwrap();
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, target, fork);
+        let mock = &mut runner.inner;
+        script_clean_head(mock, origin);
+        mock.expect_run("du -sk", CmdOutput::success("4\n"));
+        mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("validate", FailureCode::RegistryAuthWithheld));
+        assert!(failure.detail.contains("${REGISTRY_AUTH}"), "{}", failure.detail);
+        assert!(failure.detail.contains(why), "{}", failure.detail);
+        assert!(failure.next_action.starts_with(first), "{}", failure.next_action);
+        assert!(failure.next_action.contains(BRANCH), "{}", failure.next_action);
+        assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+        assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+    }
+}
+
+// Intent: a computer that cannot give npm a private terminal refuses a pull request run for that before npm starts
+// or a device is claimed, without a word about pnpm, and the worktree is removed.
+#[test]
+fn a_pr_of_an_npm_app_on_a_computer_without_a_private_terminal_refuses_before_its_install() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+    let mock = &mut runner.inner;
+    mock.no_terminal = Some("cannot give the command a private terminal (No space left on device (os error 28)); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run".into());
+    mock.expect_run("git", CmdOutput::success(""));
+    mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
+    for tool in NPM_IOS_TOOLS {
+        mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
+    }
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("prereqs", FailureCode::PrivateTerminalUnavailable));
+    assert!(failure.detail.contains("No space left on device"), "{}", failure.detail);
+    assert!(!format!("{failure:?}").contains("pnpm"), "{failure:?}");
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+}
+
+// The pull request's checkout is compared with its pinned head before QaReN reads its package files or asks its
+// package manager anything; a changed file refuses and the worktree is removed.
+#[test]
+fn a_pr_worktree_that_differs_from_its_head_refuses_before_any_package_manager_probe() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+    let mock = &mut runner.inner;
+    mock.expect_run("git", CmdOutput::success(" M test-app/package-lock.json\0"));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::PrWorktreeFailed));
+    assert!(failure.detail.contains("dirty=true"), "{}", failure.detail);
+    assert!(!labels(&runner.inner)
+        .iter()
+        .any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// A clean status does not show ignored files, so a lockfile in the worktree that the head never committed refuses
+// before the package manager is chosen from it, and the worktree is removed.
+#[test]
+fn a_pr_worktree_lockfile_the_head_never_committed_refuses_as_unavailable_and_the_worktree_is_removed() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let tree = format!("100644 blob {}\ttest-app/package.json\0", blob_id(HEAD_NPM_PACKAGE));
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &tree, false);
+    let mock = &mut runner.inner;
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable));
+    assert!(failure.detail.contains("package-lock.json is in the pull request worktree but the head does not commit it"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// A worktree lockfile the head does commit, but with other bytes (an ignored local edit, say), also refuses.
+#[test]
+fn a_pr_worktree_lockfile_whose_bytes_differ_from_the_head_refuses_as_unavailable() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let committed = HEAD_NPM_LOCK.replace("\"lockfileVersion\": 3", "\"lockfileVersion\": 2");
+    assert_ne!(committed, HEAD_NPM_LOCK);
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(&committed), false);
+    let mock = &mut runner.inner;
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable));
+    assert!(failure.detail.contains("package-lock.json in the pull request worktree differs"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// Git's line-ending conversion would hash these CRLF bytes as the committed LF file, so only the raw bytes count.
+#[test]
+fn a_pr_worktree_lockfile_that_matches_the_head_only_after_line_ending_conversion_refuses() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    std::fs::write(app.join(CRLF_LOCK_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), false);
+    let mock = &mut runner.inner;
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable), "{failure:?}");
+    assert!(failure.detail.contains("package-lock.json in the pull request worktree differs"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// A head that commits the app's path as a link to another app would have that app's files compared with
+// themselves; the run refuses right after the worktree is made, before reading any package file, even when the
+// linked app uses pnpm and would need no comparison at all.
+#[test]
+fn a_pr_whose_head_links_the_app_path_to_another_folder_refuses_before_reading_its_files() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(LINKED_APP_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let mut runner = PrRunner {
+        inner: MockRunner::new(),
+        app: app.to_path_buf(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    script_pr_fetch_head(mock, &repo);
+    script_plan_requiring(mock, &repo, &[], &[]);
+    mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+    mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable), "{failure:?}");
+    assert!(failure.detail.contains("test-app in the pull request worktree is not a folder"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l.starts_with("git-head") || l == "which"));
+}
+
+// The head's own .qaren/config.yaml is never read: the caller's config keeps its manager choice and its registry
+// grants, so a head config that declares pnpm and a registry variable still installs with npm and grants nothing.
+#[test]
+fn a_pr_head_config_cannot_change_the_callers_package_manager_or_registry_grants() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let head_config = "appId: com.rndevagent.testapp\ndevClientScheme: rndatest\npackageManager: pnpm\nregistryAuthEnv: [QAREN_HEAD_REGISTRY_TOKEN]\n";
+    let mut runner = head_npm_runner(&repo, &app, &wt, Some(head_config), &head_npm_tree(HEAD_NPM_LOCK), true);
+    let mock = &mut runner.inner;
+    mock.expect_run("git", CmdOutput::success(""));
+    mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
+    for tool in NPM_IOS_TOOLS {
+        mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
+    }
+    mock.expect_run("df", df_ok());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren pr\n"));
+    mock.expect_run("lsof", free_port());
+    mock.expect_run(
+        "npm config get ignore-scripts os cpu libc",
+        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"),
+    );
+    mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
+    mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", 1);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert!(runner.worktree_config_planted);
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let install = runner.inner.calls.iter().find(|c| c.label == "npm-install").unwrap();
+    assert_eq!(install.args[4..], ["qaren", "npm", "ci"]);
+    assert!(install.registry_auth_env.is_empty(), "{:?}", install.registry_auth_env);
+    let modes = runner.inner.calls.iter().find(|c| c.rendered().contains("npm config get dry-run package-lock-only")).unwrap();
+    assert!(modes.registry_auth_env.is_empty(), "{:?}", modes.registry_auth_env);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DepsInstallFailed);
+}
+
+const SPARSE_FIXTURE: &str = "sparse-fixture";
+
+// Every pull request, a pnpm one included, is compared with the package files its
+// head commits right after the worktree is made. A worktree that lacks the head's lockfile or package.json, as a
+// sparse checkout can, refuses as unavailable with exit 4 before any workspace check or package manager runs, and
+// the worktree is removed.
+#[test]
+fn a_pnpm_pr_worktree_missing_a_package_file_its_head_commits_refuses_as_unavailable() {
+    for left_out in ["pnpm-lock.yaml", "package.json"] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(SPARSE_FIXTURE), left_out).unwrap();
+        let mut req = pr_request(&repo, &app);
+        req.runs_root = repo.join(".qaren/runs");
+        let mut runner = PrRunner {
+            inner: MockRunner::new(),
+            app: app.to_path_buf(),
+            recorder_persisted_before_spawn: None,
+            fail_core_spawn: false,
+            planted_worktree_config: None,
+            worktree_config_planted: false,
+            fail_host_checkpoint: false,
+        };
+        let mock = &mut runner.inner;
+        script_pr_fetch_head(mock, &repo);
+        script_plan_requiring(mock, &repo, &[], &[]);
+        mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+        mock.expect_run("worktree add --detach", CmdOutput::success(""));
+        script_pr_head_inputs(mock, &app);
+        mock.expect_run("du -sk", CmdOutput::success("4\n"));
+        mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(runner.inner.remaining(), 0, "{left_out}: {:?}", labels(&runner.inner));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{left_out}: a refusal exits 4");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable), "{left_out}");
+        assert!(
+            failure.detail.contains(&format!("the pull request head commits {left_out} but the worktree does not hold it")),
+            "{left_out}: {}",
+            failure.detail
+        );
+        assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{left_out}: {:?}", receipt.cleanup);
+        assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("pnpm")), "{left_out}");
     }
 }

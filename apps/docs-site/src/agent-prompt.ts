@@ -1,7 +1,7 @@
 // Shared setup prompt for Home, Getting started and the generated llms files.
 export const AGENT_PROMPT = `Set up QaReN in this app, from the app root, for my current host (Claude Code, Codex or Cursor). The QaReN repository is https://github.com/Lykhoyda/QaReN.
 
-Check that this is an Apple silicon Mac and a pnpm Expo app using expo-dev-client with pnpm-lock.yaml. Install missing Node 24 or newer, Corepack and pnpm using user-writable locations. Check that full Xcode and an iOS simulator runtime are installed and ready. If a prerequisite needs administrator access, a license agreement or a manual download, stop and tell me the exact step I need to complete. Do not use sudo.
+Check that this is an Apple silicon Mac and an Expo app using expo-dev-client with its own pnpm-lock.yaml or package-lock.json. Install missing Node 24 or newer, Corepack and the app's package manager using user-writable locations. Check that full Xcode and an iOS simulator runtime are installed and ready. If a prerequisite needs administrator access, a license agreement or a manual download, stop and tell me the exact step I need to complete. Do not use sudo.
 
 Install the QaReN plugin for my host using the per-host instructions at https://github.com/Lykhoyda/QaReN#install-the-plugin-yourself
 If the host needs a plugin UI step or a session restart, tell me what to do and resume setup once the plugin is available.

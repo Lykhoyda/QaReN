@@ -15,7 +15,7 @@ for p in .qaren .qaren/config.yaml .qaren/plans .qaren/plans/smoke.md .qaren/pla
 
 `.qaren` and `.qaren/plans` must be `directory` or `missing`, and `.qaren/config.yaml`, `.qaren/plans/smoke.md` and `.qaren/plans/sign-in.md` must be `regular file` or `missing`. For anything else, stop and tell the user which path it is and what it is instead, such as a symbolic link or a file. Never look up or print where a link leads: run no `ls -l`, `readlink` or other command that shows it. Setup writes inside these folders, and a link there can send what it writes outside the app.
 
-QaReN 2.0 needs an Apple silicon Mac with Xcode, Node 24 or newer, pnpm, and an Expo app that uses `expo-dev-client`. This setup prepares an iOS simulator; for Android (a booted emulator or one USB-connected phone), see the CLI README's [Check a plan](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan).
+QaReN 2.0 needs an Apple silicon Mac with Xcode, Node 24 or newer, the app's package manager (pnpm or npm), and an Expo app that uses `expo-dev-client`. This setup prepares an iOS simulator; for Android (a booted emulator or one USB-connected phone), see the CLI README's [Check a plan](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan).
 
 ## 1. CLI
 
@@ -28,7 +28,10 @@ command -v qaren && qaren --version
 - If `qaren` is found and prints its version, use that binary for every later `qaren` command in this session.
 - If `qaren` is not found, stop and ask the user to install the matching `qaren` CLI release in their own terminal by following [Install the CLI from a release tag](https://github.com/Lykhoyda/QaReN#install-the-cli-from-a-release-tag) (matching `version` in `.claude-plugin/plugin.json`), confirm `qaren --version`, and then rerun `/qaren:setup`. Do not download or execute an installer script from this plugin.
 
-Run `qaren doctor` before setup continues. Stop on a `FAIL` and give its fix.
+Run `qaren doctor` before setup continues. Stop on a `FAIL` and give its fix, with one
+exception: when the only `FAIL` is the `npm` line and its fix says to add a variable the app's
+`.npmrc` reads to `registryAuthEnv`, show the user that variable's name, never its value, and
+continue; step 3 lists it, and setup runs doctor again there.
 Present `ios-toolchain-match` warnings before building.
 `DEVELOPER_DIR`, `TOOLCHAINS`, `EXPO_USE_PRECOMPILED_MODULES` and
 `RCT_USE_PREBUILT_RNCORE` are inherited. Native source/precompiled switches take
@@ -44,10 +47,11 @@ either action. A warning permits setup to continue; an unknown probe is not a he
 
 ## 2. App
 
-- `package.json` must list `expo` and `expo-dev-client`, and `pnpm-lock.yaml` must exist. Otherwise stop: "QaReN supports pnpm Expo dev-client apps."
-- If `node_modules` is absent, ask before running `pnpm install`. Defer installation until the user confirms they trust the project.
+- `package.json` must list `expo` and `expo-dev-client`, and the app folder must hold its own lockfile: `pnpm-lock.yaml` or `package-lock.json`. Otherwise stop: "QaReN supports Expo dev-client apps with a pnpm or npm lockfile in the app folder."
+- If `node_modules` is absent and the app has a `pnpm-lock.yaml`, ask before running `pnpm install --frozen-lockfile`, which refuses to change the lockfile. Defer installation until the user confirms they trust the project.
+- For an npm app, run no `npm ci` or `npm install` yourself: the first run in step 6 installs with `npm ci`, only after it has checked that `registryAuthEnv` lists each variable the app's `.npmrc` reads registry auth from, and while no other QaReN run installs the same app. If that run refuses with `REGISTRY_AUTH_NOT_LISTED`, show the user the variable it names and list it only with the consent step 3 asks for.
 - For static config, read `app.config.json` first. Use `app.json` only if `app.config.json` is absent. Stop if the selected file is a symbolic link. Parse it as JSON; never execute it.
-- If `app.config.ts`, `app.config.js`, `app.config.mjs`, or `app.config.cjs` exists, the static values are not final. Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project. Parse the resolved JSON (status lines may precede it). Without trust or if resolution fails, use manual input instead of the static values.
+- If `app.config.ts`, `app.config.js`, `app.config.mjs`, or `app.config.cjs` exists, the static values are not final. Run `pnpm exec expo config --type public --json` only after the user explicitly confirms they trust this project. For an npm app run the app's installed Expo CLI instead: `node node_modules/expo/bin/cli config --type public --json`. Parse the resolved JSON (status lines may precede it). Without trust, when an npm app has no installed Expo CLI yet, or if resolution fails, use manual input instead of the static values.
 - In either JSON document, use the `expo` object when present, otherwise the root object. Set `appId` from `ios.bundleIdentifier`. Select one registered string for `devClientScheme`:
   - Use `scheme` when it is a string. When it is a list, use `exp+` plus `slug` if that entry is present; otherwise ask which entry to use.
   - If `scheme` is absent, use `exp+` plus `slug` only when `slug` is known and `expo-dev-client` has not disabled scheme generation with `addGeneratedScheme: false`.
@@ -63,6 +67,8 @@ devClientScheme: "<selected scheme>"
 ```
 
 Read the linked [screenshot and video privacy policy](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#video-publication) and explain its limits. Ask which media policy applies to this checkout. Dev mode uses non-strict rules and is the default when video is absent. Choose `video: strict` when the app can show real private data. Say that strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it. Write a declaration only after an explicit answer. With no answer, preserve the existing configuration. If the key is absent, say 'No video policy is declared. Dev-mode media rules apply. Set video: strict for strict media withholding.'
+
+If `qaren doctor` named a registry variable in step 1, tell the user that listing it lets the app's npm install and its Expo prebuild read that token, with the install scripts and config plugins they run, and ask whether to list it. With their consent, add `registryAuthEnv: [<that name>]` to the config, or the name to an existing list: the name only, never its value. Without it, stop: the npm install would be refused. Then run `qaren doctor` again before step 4. Treat a further variable it names the same way, and stop on any other `FAIL` and give its fix.
 
 The keys and their validation are owned by the CLI's [`config.rs`](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/src/config.rs). Keep `.qaren/config.yaml` minimal and never read local credential stores or write secrets into the file.
 
