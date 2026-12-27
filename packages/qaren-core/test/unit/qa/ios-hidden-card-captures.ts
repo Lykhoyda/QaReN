@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { join, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
+import {
+  join,
+  type NativeNode,
+  type ReactHostEvidence,
+  type Screen,
+} from '../../../dist/qa/screen.js';
 import type { NativePresence } from '../../../dist/qa/native-presence.js';
 
 // Real iOS reads of the Test App's hidden-children card screen: the exact join() arguments the device
@@ -19,7 +24,11 @@ export type HiddenCardRead =
 // `edit` changes the device's join arguments before the join, as a changed screen would.
 export function hiddenCard(
   name: HiddenCardRead,
-  edit?: (args: { nodes: NativeNode[]; nativePresence: NativePresence }) => void,
+  edit?: (args: {
+    nodes: NativeNode[];
+    nativePresence: NativePresence;
+    reactHostEvidence: ReactHostEvidence;
+  }) => void,
 ): Screen {
   const { joinArgs: a } = JSON.parse(
     readFileSync(new URL(`../../fixtures/ios-hidden-card/${name}.json`, import.meta.url), 'utf8'),

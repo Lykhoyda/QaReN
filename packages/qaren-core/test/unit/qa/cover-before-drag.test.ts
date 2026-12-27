@@ -30,6 +30,7 @@ interface View {
   // Index of the parent view in the list; absent is the window.
   parent?: number;
   pointerEvents?: PointerEvents;
+  zIndex?: number;
   label?: string;
 }
 
@@ -149,6 +150,7 @@ async function capture(views: View[], options: CaptureOptions = {}): Promise<Scr
       capabilities:
         view.type === 'Button' ? { press: true } : view.type === 'TextField' ? { fill: true } : {},
       ...(view.pointerEvents ? { pointerEvents: view.pointerEvents } : {}),
+      ...(view.zIndex === undefined ? {} : { zIndex: view.zIndex, ownLayer: true }),
       order: rank,
     });
     evidence.typography!.nodes.push({
@@ -790,15 +792,17 @@ test('T8(c): a covered centre outside the inferred-overlay case on the retry rea
   assert.doesNotMatch(r.reason, /after (one|a) scroll/);
 });
 
-for (const noTap of [false, true]) {
-  test(`T8(e): a fill whose retry finds no text input: the keyboard fallback sends no drag (${noTap ? 'no tap' : 'covered tap'})`, async () => {
+for (const last of ['covered tap', 'no tap', 'raised view'] as const) {
+  test(`T8(e): a fill whose retry finds no text input: the keyboard fallback sends no drag (${last})`, async () => {
+    const noTap = last === 'no tap';
+    const lastViews = noTap ? inferred() : sheeted(last === 'raised view' ? { zIndex: 5 } : {});
     // A field React lists as a text input whose native node is a plain view: the runner refuses to type.
     const wrapper = (views: View[]) =>
       views.map((v) => (v.id === 'go' ? { ...v, type: 'Other' } : v));
     let fills = 0;
     const r = await walk({
       views: wrapper(sheeted()),
-      retry: (dispatched) => wrapper(noTap && dispatched === 2 ? inferred() : sheeted()),
+      retry: (dispatched) => wrapper(dispatched === 2 ? lastViews : sheeted()),
       kind: 'fill',
       edit: (screen) => {
         const field = screen.elements.find((e) => e.testID === 'go');
@@ -818,6 +822,10 @@ for (const noTap of [false, true]) {
           fills += 1;
           return fill(...args);
         };
+        deps.coverReads = {
+          layout: async () => (await capture(wrapper(lastViews))).reactHostEvidence,
+          everyView: async () => assert.fail('a Fill reads the screen itself'),
+        };
         deps.reactFocused = async () => false;
         deps.typeFocused = async () => assert.fail('nothing is typed under the cover');
       },
@@ -826,9 +834,9 @@ for (const noTap of [false, true]) {
     assert.deepEqual(scrolls(r.acts), [], r.log.join(','));
     assert.deepEqual(
       r.acts,
-      noTap ? ['fill @e2', 'fill @e2'] : ['fill @e2', 'fill @e2', 'press @e2'],
+      last === 'covered tap' ? ['fill @e2', 'fill @e2', 'press @e2'] : ['fill @e2', 'fill @e2'],
     );
-    if (!noTap) {
+    if (last === 'covered tap') {
       const retryFill = r.log.indexOf('fill @e2', r.log.indexOf('fill @e2') + 1);
       const fallbackPress = r.log.indexOf('press @e2');
       assert.deepEqual(r.log.slice(retryFill + 1, fallbackPress + 1), ['capture', 'press @e2']);

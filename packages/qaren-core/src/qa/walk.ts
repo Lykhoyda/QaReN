@@ -1732,8 +1732,9 @@ export async function openSession(
           return screen;
         }),
       ),
-    // Reads made after a Wait's verdict. They bypass captureReact, which reports a reconnect once, to whoever asks first,
-    // and the snapshot record, which can withhold the run's video.
+    // Side reads for a Wait that has passed, and of the layout for a Tap or Fill about to be sent. They bypass
+    // captureReact, which reports a reconnect once, to whoever asks first, and the snapshot record, which can withhold
+    // the run's video.
     ...(platform === 'ios' && !installed
       ? {
           coverReads: {
@@ -1793,6 +1794,8 @@ export async function openSession(
             alwaysRetype,
             requireLiveHit: options?.requireLiveHit,
             placeholderIdentity: options?.placeholder,
+            withheldTap: options?.withheldTap,
+            openPoint: options?.openPoint,
             qaTiming: { now, observe: timing },
           }),
         true,

@@ -1599,6 +1599,7 @@
           if (touchKnown && touch.draw.zIndex !== null) host.zIndex = touch.draw.zIndex;
           if (touchKnown && touch.draw.positionStatic) host.positionStatic = true;
           if (touchKnown && touch.draw.ownLayer) host.ownLayer = true;
+          if (touchKnown && touch.draw.clips) host.clips = true;
         } catch (_) {}
         hostEvidence.hosts.push(host);
         hostTouchKnown[hostEvidence.hosts.length - 1] = touchKnown;

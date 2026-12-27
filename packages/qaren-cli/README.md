@@ -3838,6 +3838,58 @@ list, nothing listed before its window counts, such as the app screen behind a m
 or below that band's centre scrolls down; one above it scrolls up. Sticky overlays
 can narrow the band even without a keyboard or when the clip is entirely above it.
 
+<a id="ios-raised-covers"></a>
+
+The iOS runner calls a target hittable while any part of it shows, but its tap lands on
+the middle. In a development build, when the screen has a view raised with a `zIndex`,
+QaReN therefore reads React's layout just before it sends a Tap, or the tap a Fill makes on
+its field (about a tenth of a second). A view over the middle takes the tap when a `zIndex`
+of its own, or of a plain view that holds it, [draws it over the
+target](#react-native-drawing-order), its `pointerEvents` take touches, no parent cuts it
+off there and iOS lists it. QaReN then sends nothing and goes on as after the runner's own
+`FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
+the cover. A field reached through the button around it gets no scroll. A covered field that
+holds the text already passes under the [already-set rules](#fill-ladder), because it needs no
+tap. One that only has the focus is refused, because the runner taps its right end before it
+clears and types.
+
+An empty field can still get its text when a wide bar with a testID covers its middle and leaves
+a strip of it free, at least 4 points high. The tap then goes to the middle of that strip, once
+the live hit read calls the field hittable and React's layout shows no view over that point,
+raised or not. One kind of view is not counted there: a view with the same frame as one that
+holds the field, unless it is an image or a blur, or a `zIndex` raises it and iOS lists it. The
+runner is not asked to clear the field, so it sends no second tap. No such tap goes to a field
+that reads as holding text, that has moved away from under the point, or that is reached through
+the button around it. None is sent for a Tap, and none where the layout cannot answer for the
+strip. A field whose text equals its own placeholder reads as empty, so the new text is added to
+it and the read-back does not match. The [Fill ladder](#fill-ladder) can then set the exact text
+through the field's change handler; without that, the step fails.
+
+An ordinary reading leaves out a view that has neither a testID nor words, so for one
+of those QaReN reads every view (about half a second): once before each tap, once more after
+a scroll, and once more before it refuses without a scroll. A target that moves by itself
+gets no further reading. A view that only repeats the target's own press, such as a label
+floating inside a field's button, is no cover.
+
+These still get the tap: a cover that no `zIndex` raises, one that is hidden from
+accessibility, one that reaches the point only by its `hitSlop`, an SVG or a navigator's own
+view that is itself the raised one, and every cover in an installed release build, where React
+reports nothing. A tap goes out as before when the layout cannot be read within a second, or
+when the reading of every view fails.
+
+The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
+screen, covered or not, and the run does not say so. One view with a testID, or one text, that
+has no size is enough, and so is a second React root. A cover on a sheet also takes the tap when
+the sheet is at half height, or holds no testID that iOS and React both list once. The [limits
+of a passed Wait's check](#ios-wait-cover-check) say where such views were seen.
+
+When a check fails or is incomplete after the step has already found a cover over its target,
+that cover still holds the tap until a complete check shows it gone or a scroll moves the
+target.
+
+The [raised-view regressions](../qaren-core/test/unit/qa/raised-cover-walker.test.ts) pin the
+cases above but not every limit.
+
 After an iOS Tap or Fill returns `FOCUS_TARGET_OCCLUDED` with mutation `none`
 and the keyboard is proven hidden, the walker checks the cover before sending
 that recovery drag. If native presence is missing, it takes one bounded presence
@@ -3867,11 +3919,12 @@ was sent, or a step that runs out of time, keeps that refusal instead of `TARGET
 <a id="free-ground-proof"></a>
 
 A real screen holds empty full-screen views outside the list (screens lower in
-the stack, navigation containers, a second window), and these alone can leave no
+the stack, navigation containers, a second window, the empty `Toolbar` that iOS
+27.2 lists over each screen of a native stack), and these alone can leave no
 free band. On a presence read with the keyboard proven hidden, the walker then
-sets aside *plain layers*: views of native type `Other`, not windows, outside
-the list's ancestry and content, whose frame holds the whole starting band and
-under which every view is again such a view. Anything else stays solid and keeps
+sets aside *plain layers*: views of native type `Other` or `Toolbar`, not windows,
+outside the list's ancestry and content, whose frame holds the whole starting band
+and under which every view is again such a view. Anything else stays solid and keeps
 today's band and refusal with no further read. Without the plain layers, the
 remaining band must host a drag and overlap neither the named cover nor any
 other view outside the list. Then up to four named elements of the list lying
@@ -4052,8 +4105,9 @@ See the [occlusion regressions](../qaren-core/test/unit/qa/occlusion-walker.test
 Fills use strict native value verification first. An eligible iOS field can skip
 typing under the [already-set rules](#fill-ladder). Otherwise a strict fill replaces
 the field's content: the bound input is cleared before typing, and verification
-expects exactly the plan text. For keyboard fallback's replacement request and
-read-back policy, see below.
+expects exactly the plan text. Only a field that reads as empty and is tapped at
+[the strip a bar leaves free](#ios-raised-covers) is not cleared first. For keyboard
+fallback's replacement request and read-back policy, see below.
 Rebinding an input without a testID requires its original label and native type,
 except for the guarded [unnamed placeholder pairing](#check-a-plan).
 The same frame alone cannot substitute a different input.
@@ -5049,6 +5103,8 @@ geometry alone does not prove coverage. An eligible unmet wait can enter
 [step recovery](#step-recovery) to dismiss an interruption. Scroll-until uses the
 overlay clearance policy below.
 
+<a id="ios-wait-cover-check"></a>
+
 After a quoted Wait passes on iOS in a development build, QaReN reads React's
 layout once (about a tenth of a second). When it shows a view over the middle of
 the element, QaReN also reads every view (about half a second). If a view iOS lists
@@ -5080,12 +5136,9 @@ has these limits:
     types in one of those places still gets a note.
   - A view with exactly the frame of a view beneath it that iOS does not list, such as an
     empty view under the element, or an inner view that fills the element.
-- React reports the whole frame of content that a parent with `overflow: 'hidden'` cuts
-  off. Only what a scroll view cuts off is left out. So an open element gets a wrong note
-  when iOS lists such content and its hidden part would reach over the middle: a half
-  folded panel below the element, or a small box at its edge with wider content. The
-  content of a panel folded to no height gives no such note, because iOS does not list it.
-  A text in such a panel takes the check away, as told below.
+- React reports the whole frame of content that its parent cuts off. What a scroll view or
+  a parent with `overflow: 'hidden'` cuts off is left out. A text in a panel folded to no
+  height takes the check away, as told below.
 - A described Wait (no quotes), a text no single element carries, a Wait answered by
   a system dialog and an installed app are not checked. Their rows carry no field.
 - React also lays out pages iOS does not list, such as a pager's hidden page. Where
@@ -8913,7 +8966,8 @@ gives the touch to another view with its own native node, in the order
 [React Native draws them](#react-native-drawing-order): `pointerEvents` none
 views are skipped and box-none views pass the touch to their children. The step
 row's `coveredBy` then records that view's ref, kind and frame, with a label only from
-QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>".
+QaReN's own dismiss words, and a refusal adds "covered by <kind> at <frame>". When that
+read names no view, a tap withheld for a [raised view](#ios-raised-covers) names that one.
 The cover remains through clearance until a new target observation replaces it.
 When the evidence cannot prove a cover, or the touch reaches the target's own
 lineage, covered-target refusals add "no cover named (<gap>)", including native
