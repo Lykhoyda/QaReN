@@ -274,7 +274,7 @@ import {
   type KeyboardMiss,
   type LiteralNearMiss,
 } from './evidence.js';
-import { horizontalMotion, scrollMotion } from './scroll-motion.js';
+import { horizontalMotion, listStayed, scrollMotion } from './scroll-motion.js';
 import {
   scrollBandTooSmall,
   type EndAtRest,
@@ -575,7 +575,8 @@ export interface WalkerDeps {
     pressGuardRead?: true;
     hideGuardRead?: true;
   }): Promise<Screen>;
-  // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with. No other step judges by either read.
+  // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with, and by its layout a plain Scroll
+  // whose presence read failed. No other step judges by either read.
   coverReads?: {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
@@ -1013,6 +1014,8 @@ function sentSoFar(
 }
 export const SCROLL_NO_VISIBLE_CHANGE =
   'SCROLL_NO_VISIBLE_CHANGE: two scrolls were dispatched and the screen did not change; this is not proof that the end of the content was reached';
+const SCROLL_LIST_DID_NOT_MOVE =
+  'SCROLL_LIST_DID_NOT_MOVE: the scroll was dispatched and the screen changed, but nothing inside the scroll view moved; it may be at its end, or a view over it may have taken the touch';
 export const KEYBOARD_READY_MS = 1_500;
 export const KEYBOARD_READY_CAPTURES = 3;
 export const SCROLL_SETTLE_READBACKS = 3;
@@ -4677,7 +4680,7 @@ async function walkBlockScoped(
       return drawnUnread(error instanceof CaptureDeadline ? 'budget' : 'screen-changed');
     }
   };
-  // A read beside what is already decided: whatever goes wrong with it, the Wait's verdict or the tap stands.
+  // A read beside what is already decided: whatever goes wrong with it, the Wait's verdict, the tap or the scroll stands.
   const coverRead = async <T>(
     stage: 'cover-layout' | 'cover-reading',
     read: () => Promise<T | undefined>,
@@ -10022,6 +10025,17 @@ async function walkBlockScoped(
                     before = await captureBeforeDispatch();
                     continue;
                   }
+                } else if (plainBand.unproven && deps.coverReads) {
+                  // The last chance to prove the cover before the drag presses it. Asked beside the
+                  // reading, never in it: a layout that fails there takes React's other facts with
+                  // it, and their return after the drag would read as a changed screen.
+                  const layout = await layoutRead(deps.coverReads);
+                  plainBand = plainScrollBand(
+                    before.screen,
+                    verticalScroll(item.direction),
+                    deps.platform,
+                    layout,
+                  );
                 }
                 const {
                   container: _container,
@@ -11031,6 +11045,23 @@ async function walkBlockScoped(
               if (!changed) {
                 stillScrolls += 1;
                 if (motion === 'still-overflow') overflowScrolls += 1;
+              } else if (
+                deps.platform === 'ios' &&
+                plainBand?.container &&
+                listStayed(plainBand.container, before.screen, after.screen)
+              ) {
+                // Not only under a known cover: iOS can list a view before the list it is drawn
+                // over, and only views listed after the list count as covers. Never a failure, as a
+                // list at its end stays too, and never a second drag, which would press the same
+                // view again.
+                emit({
+                  ...base(item, attempt),
+                  ...(shot ? { screenshot: shot } : {}),
+                  outcome: 'pass',
+                  reason: redact(SCROLL_LIST_DID_NOT_MOVE),
+                  scrollDetail: { status: 'list_did_not_move', attempts: stillScrolls ? 2 : 1 },
+                });
+                break;
               }
             }
           }

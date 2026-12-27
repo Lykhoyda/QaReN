@@ -1,6 +1,6 @@
 use crate::check_video::CheckVideo;
 use crate::commands::prepare::FailureCodeStr;
-use crate::core::{CoverUnproven, DrawnCause, DrawnTextSummary, Ledger, Row};
+use crate::core::{CoverUnproven, DrawnCause, DrawnTextSummary, Ledger, Row, ScrollStatus};
 use crate::failure::{Failure, FailureCode, ScreenNow};
 use crate::interaction::{InteractionPolicy, Resolved};
 use crate::record::{VideoPublication, VideoReason, VideoStatus};
@@ -327,7 +327,12 @@ pub(crate) fn summarize_final(ledger: &Ledger, final_failure: Option<&Failure>) 
         no_visible_change_scrolls: ledger
             .steps
             .iter()
-            .filter(|row| row.outcome == "pass" && row.scroll_detail.is_some())
+            .filter(|row| {
+                row.outcome == "pass"
+                    && row
+                        .scroll_detail
+                        .is_some_and(|detail| detail.status != ScrollStatus::ListDidNotMove)
+            })
             .map(|row| row.line)
             .collect(),
         double_taps: ledger
@@ -3299,6 +3304,33 @@ mod tests {
         let summary = serde_json::to_value(summarize(&ledger)).unwrap();
         assert_eq!(summary["no_visible_change_scrolls"], serde_json::json!([2]));
         assert!(row_line(&ledger.steps[0]).contains("SCROLL\\_NO\\_VISIBLE\\_CHANGE"));
+    }
+
+    // README, plain Scroll: the step passes, and the report warns that the list did not move. The receipt's list of
+    // scrolls that changed nothing leaves the line out, as the screen did change.
+    #[test]
+    fn a_scroll_that_left_its_list_in_place_passes_with_a_warning() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [],
+            "steps": [
+                { "block": "b", "line": 16, "attempt": 1, "kind": "step", "resolvedBy": "exact",
+                  "t": 0, "outcome": "pass", "reason": "withheld",
+                  "scrollBand": { "status": "overlay-cut" },
+                  "scrollDetail": { "status": "list_did_not_move", "attempts": 1 } },
+            ],
+            "jev": { "calls": 0, "medianMs": 0 }, "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        }))
+        .unwrap();
+        let saved = serde_json::to_value(&ledger.steps[0]).unwrap();
+        assert_eq!(
+            saved["scrollDetail"],
+            serde_json::json!({ "status": "list_did_not_move", "attempts": 1 })
+        );
+        let line = row_line(&ledger.steps[0]);
+        assert!(line.contains("nothing inside the scroll view moved"), "{line}");
+        assert!(!line.contains("withheld"), "{line}");
+        let summary = serde_json::to_value(summarize(&ledger)).unwrap();
+        assert!(summary.get("no_visible_change_scrolls").is_none(), "{summary}");
     }
 
     #[test]

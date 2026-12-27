@@ -1,3 +1,4 @@
+import { SYSTEM_SCROLL_BAR_LABEL } from './privacy.js';
 import {
   ancestorsOf,
   elementFrame,
@@ -13,13 +14,69 @@ type Frame = NonNullable<NativeNode['rect']>;
 const sameFrame = (a: Frame, b: Frame) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
-const identity = (element: Element) =>
+const identity = (element: Element, labelled = true) =>
   JSON.stringify([
     nativeTypeOf(element),
     element.testID ?? null,
-    element.testID === undefined ? (element.label ?? null) : null,
+    element.testID === undefined && labelled ? (element.label ?? null) : null,
     element.testID === undefined ? (element.placeholder ?? null) : null,
   ]);
+
+const listsAt = (container: Element, frame: Frame, screen: Screen): Element[] => {
+  const matches = screen.elements.filter((e) => {
+    const rect = elementFrame(e);
+    return (
+      isScrollContainer(e) &&
+      nativeTypeOf(e) === nativeTypeOf(container) &&
+      rect &&
+      sameFrame(rect, frame)
+    );
+  });
+  // A same-frame twin that reports it cannot scroll (a navigation wrapper) cannot hide the list.
+  return matches.length <= 1 || reportsNotScrollable(container)
+    ? matches
+    : matches.filter((e) => !reportsNotScrollable(e));
+};
+
+const contentOf = (list: Element, screen: Screen): Element[] =>
+  screen.elements.filter(
+    (e) => ancestorsOf(e).includes(list) && elementFrame(e) && nativeTypeOf(e),
+  );
+
+/**
+ * Whether every view inside a list stands exactly where it stood in the earlier capture. Repeats are counted, not
+ * refused as in scrollMotion: a presence capture lists a list's content view and its scroll bars twice at one frame.
+ * `false` is no answer, never proof that the list moved.
+ */
+export function listStayed(container: Element, before: Screen, after: Screen): boolean {
+  const frame = elementFrame(container);
+  if (!frame) return false;
+  const was = listsAt(container, frame, before);
+  const now = listsAt(container, frame, after);
+  if (was.length !== 1 || now.length !== 1) return false;
+  const placed = (list: Element, screen: Screen) => {
+    const content = contentOf(list, screen);
+    // iOS gives the view around a list's content the label of the first thing in it. That view is taller than the list
+    // and moves with it, so its frame tells. In a smaller one, such as a recycled row, the label can be the only trace.
+    const borrows = (view: Element) =>
+      elementFrame(view)!.height > frame.height &&
+      content.some((e) => e.label === view.label && ancestorsOf(e).includes(view));
+    return content
+      .map((e) => {
+        const { x, y, width, height } = elementFrame(e)!;
+        return `${identity(e, !borrows(e))} ${x} ${y} ${width} ${height}`;
+      })
+      .sort();
+  };
+  const previous = contentOf(was[0], before);
+  // Rows without a name look alike, so a list of them can move by one row and show the same frames.
+  const named = (e: Element) =>
+    e.testID !== undefined || (!!e.label && !SYSTEM_SCROLL_BAR_LABEL.test(e.label));
+  if (!previous.some(named)) return false;
+  const current = placed(now[0], after);
+  const earlier = placed(was[0], before);
+  return earlier.length === current.length && earlier.every((view, i) => view === current[i]);
+}
 
 export function scrollMotion(
   container: Element,
@@ -29,29 +86,10 @@ export function scrollMotion(
 ): 'moved' | 'still' | 'still-overflow' | 'unknown' {
   const frame = elementFrame(container);
   if (!frame) return 'unknown';
-  const containers = (screen: Screen) => {
-    const matches = screen.elements.filter((e) => {
-      const rect = elementFrame(e);
-      return (
-        isScrollContainer(e) &&
-        nativeTypeOf(e) === nativeTypeOf(container) &&
-        rect &&
-        sameFrame(rect, frame)
-      );
-    });
-    // A same-frame twin that reports it cannot scroll (a navigation wrapper) cannot hide the list.
-    return matches.length <= 1 || reportsNotScrollable(container)
-      ? matches
-      : matches.filter((e) => !reportsNotScrollable(e));
-  };
-  const rebound = containers(after);
-  if (containers(before).length !== 1 || rebound.length !== 1) return 'unknown';
-  const descendants = (screen: Screen, parent: Element) =>
-    screen.elements.filter(
-      (e) => ancestorsOf(e).includes(parent) && elementFrame(e) && nativeTypeOf(e),
-    );
-  const previous = descendants(before, container);
-  const current = descendants(after, rebound[0]);
+  const rebound = listsAt(container, frame, after);
+  if (listsAt(container, frame, before).length !== 1 || rebound.length !== 1) return 'unknown';
+  const previous = contentOf(container, before);
+  const current = contentOf(rebound[0], after);
   if (!previous.length || previous.length !== current.length) return 'unknown';
   const group = (elements: Element[]) => {
     const groups = new Map<string, Element[]>();

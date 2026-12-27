@@ -197,6 +197,19 @@ export function touchReaches(evidence: ReactHostEvidence, target: number, hit: R
   );
 }
 
+/** Whether a touch on a host lands beyond it, on its own children or on what lies beneath. */
+export function letsTouchesThrough(
+  { hosts, typography }: ReactHostEvidence,
+  host: number,
+): boolean {
+  const { pointerEvents } = hosts[host];
+  return (
+    pointerEvents === 'none' ||
+    pointerEvents === 'box-none' ||
+    !!(typography && hostPath(typography, host)?.some((i) => hosts[i]?.pointerEvents === 'none'))
+  );
+}
+
 /**
  * Whether one host may be drawn over another; its own content never is. React Native sorts a view with a zIndex among
  * everything in its layer, so out of the plain views that hold it. Each side gets a range, from its place where their

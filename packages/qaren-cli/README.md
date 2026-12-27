@@ -3752,7 +3752,27 @@ unproven, including when that capture is incomplete, never refuses on that
 cover's account: the drag uses the container's clip with proven touch-taking
 covers excluded, and the result decides the step. Without a complete presence
 capture QaReN reads the screen once more and scrolls on that read, with no
-further presence capture for that attempt. A capture refused as
+further presence capture for that attempt. In an iOS development build, a cover
+that this read leaves unproven sends QaReN to React's layout, a separate read of
+up to one second. The layout proves that a cover takes touches when one captured
+element and one React host alone carry its testID, both have the same frame, and
+neither the host nor a `none` parent lets touches through. A layout that fails or
+comes too late proves nothing, and the drag goes out.
+On iOS, QaReN refuses only for a layer that iOS lists after the list. iOS lists
+the views in one parent by their top edge and, at the same top edge, by their
+left edge. To know which result to expect, compare the layer with the view beside
+it, in the same parent, that is the list or holds it:
+
+- The layer starts above that view, for example because it also covers a header
+  over the list, or level with it but further left, such as a full-width layer
+  over a list with side margins. QaReN does not refuse, not even when the layer
+  has a testID. It drags once, and when the layer takes the touch, the step
+  passes with the warning described below.
+- The layer starts lower than that view or has exactly its frame. QaReN refuses
+  before the drag when the layer has a testID, covers the middle of the list and
+  is proven to take touches. Otherwise it drags once, as above.
+
+A capture refused as
 `NATIVE_SNAPSHOT_INCOMPLETE` leaves the later screenshots and the video
 [withheld](#why-were-my-screenshots-withheld). A complete presence capture
 replaces the pre-scroll observation and recalculates the band, even if a cover
@@ -3774,6 +3794,24 @@ selection remains. Scroll-until and container clipping rules are unchanged.
 For descendant-motion evidence on a selected list that does not report itself
 unable to scroll, a same-frame container that reports it cannot scroll is
 ignored rather than making the list's movement ambiguous.
+On iOS, a drag can change the screen while every view inside the list stays
+exactly where it was, for example when a see-through view over the list takes the
+touch. The step then passes with reason `SCROLL_LIST_DID_NOT_MOVE` and
+`scrollDetail: {"status":"list_did_not_move","attempts":1}`, or `2` when an
+earlier drag changed nothing. QaReN sends no further drag, and live progress and
+the report warn that nothing inside the scroll view moved. This does not depend
+on QaReN finding a cover, so a list already at its end also passes with the
+warning when something else on the screen changes. On iOS, when an app draws its
+own panel with a list over another list that is still there, QaReN can judge the
+list behind, and the step passes with the warning although the front list moved.
+The step never fails or is refused for it. It passes without the mark when
+a view inside the list appeared, went away or moved, when one without a testID
+changed its label, when nothing inside the list has a testID or label, when a
+screen reading was incomplete or gave QaReN no single list to drag, and on
+Android. The label that iOS gives the view around the list's whole content, that
+of the first row, does not count. A step carries one scroll note at most:
+`list_did_not_move` wins as soon as one drag changed the screen, and the notes
+below apply only when neither drag did.
 When the first scroll leaves the screen unchanged, QaReN scrolls once more under the same operation
 id; if both scrolls dispatched cleanly with complete native app captures
 before and after each attempt and neither changed the screen,
