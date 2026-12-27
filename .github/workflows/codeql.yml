@@ -60,11 +60,14 @@ jobs:
           fi
           # PR: run Swift only when Swift sources, the Xcode project, or this
           # workflow itself changed. BASE_SHA comes via env (injection-safe).
-          if git diff --name-only "$BASE_SHA"...HEAD \
-             | grep -qE '^packages/qaren-ios-runner/|^\.github/workflows/codeql\.yml$'; then
-            echo "swift=true" >> "$GITHUB_OUTPUT"
-          else
+          # Git matches the paths itself: a list piped into `grep -q` breaks the pipe on a
+          # large PR, and pipefail then reads the match as "unchanged". A git error counts
+          # as changed, so it runs the scan instead of skipping it.
+          if git diff --quiet "$BASE_SHA"...HEAD -- \
+            packages/qaren-ios-runner/ .github/workflows/codeql.yml; then
             echo "swift=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "swift=true" >> "$GITHUB_OUTPUT"
           fi
 
   analyze:
