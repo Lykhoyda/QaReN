@@ -2274,9 +2274,10 @@ follows the usual screenshot, video and [runtime input](#runtime-inputs) rules.
 The marker is the app's own statement: it does not prove that the mocks are
 right, or that no request left the app before they started.
 
-The text of `logs/core.log` is withheld. `logs/core-diagnostics.jsonl` keeps facts
-that hold no app text, such as which reading failed when a passed iOS Wait is marked
-[`unchecked`](#absence-checks).
+The text of `logs/core.log` is withheld. When a passed iOS Wait is marked
+[`unchecked`](#absence-checks), `logs/core-diagnostics.jsonl` keeps which reading failed,
+without app text. The file as a whole can hold app text: a failed Wait or scroll-until adds
+[labels and testIDs of nearby elements](#plan-checks-and-screen-evidence), as in any check.
 
 ### Record a check
 
@@ -5036,8 +5037,11 @@ of React's layout writes a `cover-layout` row and the reading of every view a
 worked but could not place the element, as in the limits above; no row means the Wait's
 own reading had already listed every view. An ordinary check writes them to
 `logs/core.log`. A check that uses runtime inputs or runs in a
-[named mock scenario](#launch-in-a-named-mock-scenario) withholds that log and writes
-them to `logs/core-diagnostics.jsonl` instead.
+[named mock scenario](#launch-in-a-named-mock-scenario) writes them to
+`logs/core-diagnostics.jsonl` instead. Two other kinds of check withhold the log and keep
+the rows nowhere, so a missing row says nothing there: one with an
+[`Answer` line](#answer-an-app-request-from-a-file) or continued from such a check, and one
+with a `QAREN_INPUT_` variable set that it does not use.
 
 Quoted and phrase target resolution scrolls up when the target's centre lies at
 or above the top of its effective trusted clipping viewport, and down otherwise;
@@ -8731,8 +8735,8 @@ request](#test-a-pull-request).
 
 For runs using runtime inputs, see the [runtime-input diagnostics](#runtime-inputs)
 for the retained event file and field limits. The `core.log` details below apply
-to runs without runtime inputs and outside a named mock scenario, which
-[withholds that log](#results-saved-plans-and-privacy).
+to runs without runtime inputs, an `Answer` line or a set `QAREN_INPUT_` variable, and
+outside a named mock scenario, which [withholds that log](#results-saved-plans-and-privacy).
 
 Every walker dispatch timing event records its `action`. A `COMPLETED` event
 means the handler returned, not that it succeeded: `ok` records the returned
