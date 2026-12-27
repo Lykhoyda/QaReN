@@ -560,7 +560,8 @@ export interface WalkerDeps {
     pressGuardRead?: true;
     hideGuardRead?: true;
   }): Promise<Screen>;
-  // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with. No other step judges by either read.
+  // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with, and by its layout a plain Scroll
+  // whose presence read failed. No other step judges by either read.
   coverReads?: {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
@@ -4370,7 +4371,7 @@ async function walkBlockScoped(
       return drawnUnread(error instanceof CaptureDeadline ? 'budget' : 'screen-changed');
     }
   };
-  // A read beside what is already decided: whatever goes wrong with it, the Wait's verdict or the tap stands.
+  // A read beside what is already decided: whatever goes wrong with it, the Wait's verdict, the tap or the scroll stands.
   const coverRead = async <T>(
     stage: 'cover-layout' | 'cover-reading',
     read: () => Promise<T | undefined>,
@@ -9670,15 +9671,22 @@ async function walkBlockScoped(
                     if (before.screen.front === 'dialog') throw dialogInFront();
                   } else {
                     // An incomplete iOS reply also clears the window size and keyboard edge the
-                    // drag is built from. Only another read restores them. On iOS it asks React for
-                    // its layout too, the last chance to prove the cover before the drag presses it.
+                    // drag is built from. Only another read restores them.
                     scrollPresenceRead = true;
-                    before =
-                      deps.platform === 'ios'
-                        ? await captureOnce(item, false, false, 'modal')
-                        : await captureBeforeDispatch();
+                    before = await captureBeforeDispatch();
                     continue;
                   }
+                } else if (plainBand.unproven && deps.coverReads) {
+                  // The last chance to prove the cover before the drag presses it. Asked beside the
+                  // reading, never in it: a layout that fails there takes React's other facts with
+                  // it, and their return after the drag would read as a changed screen.
+                  const layout = await layoutRead(deps.coverReads);
+                  plainBand = plainScrollBand(
+                    before.screen,
+                    verticalScroll(item.direction),
+                    deps.platform,
+                    layout,
+                  );
                 }
                 const {
                   container: _container,

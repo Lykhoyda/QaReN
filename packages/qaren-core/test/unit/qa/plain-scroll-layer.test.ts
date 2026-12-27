@@ -1,11 +1,14 @@
-// A plain Scroll on iOS under a see-through layer that may take its drag. Source: the task's ask, after a real run in
-// which such a layer took the drag, the list stood at 0 and the step passed as if it had moved. A list that can be
-// scrolled is never refused, and one at its end never fails.
+// A plain Scroll on iOS under a see-through layer that may take its drag. Holds the code to the plain Scroll rules in
+// packages/qaren-cli/README.md: only a cover proven to take touches refuses the scroll or is cut from the drag, and a
+// drag that left every view inside the list in place passes with `list_did_not_move`.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parsePlan } from '../../../dist/qa/plan.js';
-import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
+import {
+  NativeSnapshotIncomplete,
+  ReactCaptureIncomplete,
+} from '../../../dist/qa/private-input.js';
 import { plainScrollBand } from '../../../dist/qa/resolve.js';
 import { join, type Screen } from '../../../dist/qa/screen.js';
 import { listStayed } from '../../../dist/qa/scroll-motion.js';
@@ -14,17 +17,25 @@ import { walkBlock } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
 type PointerEvents = 'none' | 'box-none';
+type Rect = { x: number; y: number; width: number; height: number };
 interface Layer {
   testID?: string;
   pointerEvents?: PointerEvents;
   parentPointerEvents?: PointerEvents;
+  rect?: Rect;
+  // How often iOS lists it, how many React views it has, and where React places them; else once, one and at `rect`.
+  listed?: number;
+  views?: number;
+  reactRect?: Rect;
 }
-// The Test App's unnamed-cards list: how far it was scrolled past the recorded place, the layer over it, and how
-// often its own `Presses` text above the list counted a touch.
+// The Test App's unnamed-cards list: how far it was scrolled past the recorded place, the layers over it from back to
+// front, and how often its own `Presses` text above the list counted a touch.
 interface AppState {
   scrolled: number;
   presses: number;
-  layer?: Layer;
+  layers?: Layer[];
+  // A button that iOS does not list, as in p9-obs27-presence.json.
+  reactOnlyButton?: true;
 }
 
 const recorded = (name: string) =>
@@ -34,8 +45,9 @@ const recorded = (name: string) =>
 // Below the header, as the app's own content is.
 const LAYER = { x: 0, y: 116, width: 402, height: 758 };
 
-// One real iOS reading of that screen, changed only where the app state differs from the recorded one.
-function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence'): Screen {
+// One real iOS reading of that screen, changed only where the app state differs from the recorded one. `late` is an
+// ordinary one that also asked for React's layout and got no answer in time: every fact React had for it is missing.
+function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'late'): Screen {
   const presence = recorded('g5-obs27-presence');
   const args = mode === 'presence' ? presence : recorded('g5-obs25-ordinary');
   const { nodes, reactHostEvidence: react } = args;
@@ -49,43 +61,59 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence'): Scr
     if (inList(node) && !bar(node)) node.rect.y -= state.scrolled;
     if (node.label?.startsWith('Presses: ')) node.label = `Presses: ${state.presses}`;
   }
-  if (state.layer) {
-    const { testID, pointerEvents, parentPointerEvents } = state.layer;
-    const app = nodes.find((n: any) => n.label === 'Result: none' && n.rect.y === LAYER.y);
-    const index = nodes.length;
-    nodes.push({
-      ref: `@e${index}`,
-      index,
-      parentIndex: app.index,
-      depth: app.depth + 1,
-      type: 'Other',
-      ...(testID ? { identifier: testID } : { label: 'Backdrop' }),
-      enabled: true,
-      hittable: true,
-      rect: { ...LAYER },
+  const host = (extra: object) =>
+    react.hosts.push({ role: null, roleSource: 'none', capabilities: {}, ...extra }) - 1;
+  const place = (hostIndex: number, parentHostIndex: number | null, rect: Rect) =>
+    react.typography?.nodes.push({
+      hostIndex,
+      parentHostIndex,
+      rootIndex: 0,
+      hostType: 'RCTView',
+      rect: { ...rect },
+      text: { kind: 'none' },
     });
-    args.nativePresence?.nodes.push({ status: 'observed', labelSource: 'direct' });
-    const host = (extra: object) => ({
-      role: null,
-      roleSource: 'none',
-      capabilities: {},
-      ...extra,
-    });
-    const parent = react.hosts.length;
-    react.hosts.push(host(parentPointerEvents ? { pointerEvents: parentPointerEvents } : {}));
-    react.hosts.push(
-      host({ ...(testID ? { testID } : {}), ...(pointerEvents ? { pointerEvents } : {}) }),
-    );
-    react.typography?.nodes.push(
-      ...[null, parent].map((parentHostIndex, i) => ({
-        hostIndex: parent + i,
-        parentHostIndex,
-        rootIndex: 0,
-        hostType: 'RCTView',
-        rect: { ...LAYER },
-        text: { kind: 'none' },
-      })),
-    );
+  const app = nodes.find((n: any) => n.label === 'Result: none' && n.rect.y === LAYER.y);
+  for (const layer of state.layers ?? []) {
+    const { testID, pointerEvents, parentPointerEvents, rect = LAYER } = layer;
+    for (let i = 0; i < (layer.listed ?? 1); i += 1) {
+      const index = nodes.length;
+      nodes.push({
+        ref: `@e${index}`,
+        index,
+        parentIndex: app.index,
+        depth: app.depth + 1,
+        type: 'Other',
+        ...(testID ? { identifier: testID } : { label: 'Backdrop' }),
+        enabled: true,
+        hittable: true,
+        rect: { ...rect },
+      });
+      args.nativePresence?.nodes.push({ status: 'observed', labelSource: 'direct' });
+    }
+    const parent = host(parentPointerEvents ? { pointerEvents: parentPointerEvents } : {});
+    place(parent, null, rect);
+    for (let i = 0; i < (layer.views ?? 1); i += 1) {
+      const view = host({
+        ...(testID ? { testID } : {}),
+        ...(pointerEvents ? { pointerEvents } : {}),
+      });
+      place(view, parent, layer.reactRect ?? rect);
+    }
+  }
+  if (state.reactOnlyButton) {
+    const button = {
+      testID: 'qa-hidden-card-open-popup',
+      role: 'button',
+      capabilities: { press: true, fill: false },
+    };
+    const hostIndex = host({ ...button, roleSource: 'host' });
+    place(hostIndex, null, { x: 16, y: 900, width: 120, height: 44 });
+    args.digest.push({ ...button, text: 'Open popup', hostIndex });
+  }
+  if (mode === 'late') {
+    args.digest = [];
+    args.reactHostEvidence = undefined;
+    args.coverage.react = 'unknown';
   }
   return {
     ...join(
@@ -93,7 +121,7 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence'): Scr
       args.digest,
       args.front,
       args.coverage,
-      react,
+      args.reactHostEvidence,
       args.nativePresence,
       args.nativeAcquisition,
     ),
@@ -101,12 +129,23 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence'): Scr
   };
 }
 
-// Walks one `Scroll down` against that app. `drag` is what the app does with it; `cutOff` ends every second read early.
+// Walks one `Scroll down` against that app. `drag` is what the app does with it, `cutOff` ends every second read early,
+// and `late` lets every read of React's layout run out of time.
 async function scroll(
-  layer: Layer | undefined,
-  { drag, cutOff = false }: { drag: (app: AppState) => void; cutOff?: boolean },
+  layers: Layer[],
+  {
+    drag,
+    cutOff = false,
+    late = false,
+    reactOnlyButton,
+  }: {
+    drag: (app: AppState) => void;
+    cutOff?: boolean;
+    late?: boolean;
+    reactOnlyButton?: true;
+  },
 ) {
-  const app: AppState = { scrolled: 0, presses: 0, layer };
+  const app: AppState = { scrolled: 0, presses: 0, layers, reactOnlyButton };
   const f = walker(
     [],
     scriptedJudge(() => {
@@ -126,10 +165,17 @@ async function scroll(
         2,
         4_400,
       );
-    return reading(
-      app,
-      options?.platformPresence ? 'presence' : options?.typography ? 'layout' : 'ordinary',
-    );
+    if (options?.typography) return reading(app, late ? 'late' : 'layout');
+    return reading(app, options?.platformPresence ? 'presence' : 'ordinary');
+  };
+  f.deps.coverReads = {
+    layout: async () => {
+      if (late) throw new ReactCaptureIncomplete('deadline');
+      return reading(app, 'layout').reactHostEvidence;
+    },
+    everyView: async () => {
+      throw new Error('a plain Scroll reads no other views');
+    },
   };
   f.deps.scroll = async (_direction, context) => {
     context!.authorize();
@@ -150,7 +196,7 @@ for (const cutOff of [false, true]) {
   const when = cutOff ? 'after a second read cut short' : 'after a complete second read';
 
   test(`a layer without a testID that takes the drag gets one drag and a marked pass ${when}`, async () => {
-    const { drags, result, row } = await scroll({}, { drag: layerTakesIt, cutOff });
+    const { drags, result, row } = await scroll([{}], { drag: layerTakesIt, cutOff });
     assert.equal(drags, 1);
     assert.equal(result.block.outcome, 'pass');
     assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 1 });
@@ -161,10 +207,10 @@ for (const cutOff of [false, true]) {
   });
 
   test(`a list that moves under a layer without a testID passes unmarked ${when}`, async () => {
-    const { drags, result, row } = await scroll(
-      { pointerEvents: 'none' },
-      { drag: listMoves, cutOff },
-    );
+    const { drags, result, row } = await scroll([{ pointerEvents: 'none' }], {
+      drag: listMoves,
+      cutOff,
+    });
     assert.equal(drags, 1);
     assert.equal(result.block.outcome, 'pass');
     assert.equal(row.scrollDetail, undefined);
@@ -174,32 +220,59 @@ for (const cutOff of [false, true]) {
 
 test('the mark counts both drags when only the second one changed the screen', async () => {
   let sent = 0;
-  const { drags, row } = await scroll({}, { drag: (app) => void (app.presses = sent++) });
+  const { drags, row } = await scroll([{}], { drag: (app) => void (app.presses = sent++) });
   assert.equal(drags, 2);
   assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 2 });
 });
 
 // plain-scroll.test.ts owns the same three layers after a complete second read.
 test('a layer with a testID that takes touches is refused before any drag after a second read cut short', async () => {
-  const { drags, result } = await scroll(TAGGED, { drag: layerTakesIt, cutOff: true });
+  const { drags, result } = await scroll([TAGGED], { drag: layerTakesIt, cutOff: true });
   assert.equal(drags, 0);
   assert.equal(result.block.outcome, 'fail');
   assert.equal(result.failure?.cause, 'scroll_container_unreachable');
 });
 
 for (const [name, layer] of [
-  ['is box-none itself', { ...TAGGED, pointerEvents: 'box-none' }],
-  ['has a parent that is none', { ...TAGGED, parentPointerEvents: 'none' }],
+  ['is box-none itself', { pointerEvents: 'box-none' }],
+  ['has a parent that is none', { parentPointerEvents: 'none' }],
+  ['stands one point off its React view', { reactRect: { ...LAYER, y: LAYER.y + 1 } }],
+  ['shares its testID with a second React view', { views: 2 }],
+  ['shares its testID with a second element', { listed: 2 }],
 ] as const)
   test(`a layer with a testID that ${name} never stops the drag after a second read cut short`, async () => {
-    const { drags, result, row } = await scroll(layer, { drag: listMoves, cutOff: true });
+    const { drags, result, row } = await scroll([{ ...TAGGED, ...layer }], {
+      drag: listMoves,
+      cutOff: true,
+    });
     assert.equal(drags, 1);
     assert.equal(result.block.outcome, 'pass');
     assert.equal(row.scrollDetail, undefined);
   });
 
+test('a footer with a testID that takes touches is cut from the drag after a second read cut short', async () => {
+  const footer = { testID: 'qa-read-footer', rect: { x: 0, y: 774, width: 402, height: 100 } };
+  const { row } = await scroll([{}, footer], { drag: layerTakesIt, cutOff: true });
+  const { y, height } = row.scrollBand!.band!;
+  // Four points of clearance above the footer's top edge.
+  assert.equal(y + height, 770);
+});
+
+test("a late read of React's layout never makes an unchanged screen look changed", async () => {
+  const { drags, result, row } = await scroll([{}], {
+    drag: () => {},
+    cutOff: true,
+    late: true,
+    reactOnlyButton: true,
+  });
+  assert.equal(drags, 2);
+  assert.equal(result.block.outcome, 'pass');
+  // The recorded list goes on below its lower edge.
+  assert.deepEqual(row.scrollDetail, { status: 'no_visible_change_content_remains', attempts: 2 });
+});
+
 test('a list with nothing over it passes unmarked when only the text above it changes', async () => {
-  const { drags, result, row } = await scroll(undefined, { drag: layerTakesIt });
+  const { drags, result, row } = await scroll([], { drag: layerTakesIt });
   assert.equal(drags, 1);
   assert.equal(result.block.outcome, 'pass');
   assert.equal(row.scrollDetail, undefined);

@@ -3647,10 +3647,12 @@ unproven, including when that capture is incomplete, never refuses on that
 cover's account: the drag uses the container's clip with proven touch-taking
 covers excluded, and the result decides the step. Without a complete presence
 capture QaReN reads the screen once more and scrolls on that read, with no
-further presence capture for that attempt. On iOS that read also asks React for
-its layout, and refuses in the same way when one captured element and one React
-host alone carry the cover's testID, both have the same frame, and neither the
-host nor a `none` parent lets touches through. A capture refused as
+further presence capture for that attempt. In an iOS development build, a cover
+that this read leaves unproven sends QaReN to React's layout, a separate read of
+up to one second. The layout proves that a cover takes touches when one captured
+element and one React host alone carry its testID, both have the same frame, and
+neither the host nor a `none` parent lets touches through. A layout that fails or
+comes too late proves nothing, and the drag goes out. A capture refused as
 `NATIVE_SNAPSHOT_INCOMPLETE` leaves the later screenshots and the video
 [withheld](#why-were-my-screenshots-withheld). A complete presence capture
 replaces the pre-scroll observation and recalculates the band, even if a cover

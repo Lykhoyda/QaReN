@@ -1733,7 +1733,7 @@ export async function openSession(
           return screen;
         }),
       ),
-    // Side reads for a Wait that has passed, and of the layout for a Tap or Fill about to be sent. They bypass
+    // Side reads for a Wait that has passed, and of the layout for a Tap, Fill or Scroll about to be sent. They bypass
     // captureReact, which reports a reconnect once, to whoever asks first, and the snapshot record, which can withhold
     // the run's video.
     ...(platform === 'ios' && !installed

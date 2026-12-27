@@ -1957,13 +1957,13 @@ function clearOfFrontOverlays(
   band: NonNullable<NativeNode['rect']>,
   screen: Screen,
   touch = false,
-  opaqueOnly = false,
+  cuts: (element: Element) => boolean = () => true,
   leaveOut?: LeaveOut,
 ): NativeNode['rect'] {
   let spans = [{ top: band.y, bottom: band.y + band.height }];
   const padding = 4 * (screen.pointScale ?? 1);
   for (const { element, rect } of frontOverlayFrames(container, band, screen, touch, leaveOut)) {
-    if (opaqueOnly && touchPolicy(element) !== 'opaque') continue;
+    if (!cuts(element)) continue;
     const top = rect.y - padding;
     const bottom = rect.y + rect.height + padding;
     spans = spans.flatMap((span) =>
@@ -2356,38 +2356,34 @@ export function containerBand(
 ): ScrollBandReceipt {
   const band = within ?? listClip(container, screen);
   if (!band) return { status: 'no-geometry' };
-  const clear = clearOfFrontOverlays(container, band, screen, touch, false, leaveOut);
+  const clear = clearOfFrontOverlays(container, band, screen, touch, undefined, leaveOut);
   const result = clear ?? { ...band, height: 0 };
   return { status: sameRect(band, result) ? 'clear' : 'overlay-cut', band: result };
 }
 
-// Only a presence capture matches elements to their React hosts. An ordinary one that also measured React's layout proves
-// a cover when one element and one host alone hold its testID and share its frame. A presence capture that matched none
-// has stricter evidence, so its answer stands.
-function layoutTakesTouches(element: Element, screen: Screen): boolean {
-  const evidence = screen.reactHostEvidence;
+// Only a presence capture matches elements to their React hosts. Beside an ordinary one, React's layout proves a cover
+// when one element and one host alone hold its testID and share its frame.
+function layoutTakesTouches(
+  element: Element,
+  screen: Screen,
+  layout: ReactHostEvidence | undefined,
+): boolean {
   const { testID } = element;
   // An ordinary reading lists the window beside its views, never above them, so the app's own frame gives the origin.
   const origin = applicationFrame(screen);
-  if (
-    screen.coverage?.native === 'complete' ||
-    !evidence?.complete ||
-    !evidence.typography?.complete ||
-    testID === undefined ||
-    !origin
-  )
+  if (!layout?.complete || !layout.typography?.complete || testID === undefined || !origin)
     return false;
-  const hosts = evidence.hosts.flatMap((host, i) => (host.testID === testID ? [i] : []));
+  const hosts = layout.hosts.flatMap((host, i) => (host.testID === testID ? [i] : []));
   return (
     hosts.length === 1 &&
     screen.elements.filter((other) => other.testID === testID).length === 1 &&
-    sameFrame(evidence.typography.nodes[hosts[0]].rect, elementFrame(element), {
+    sameFrame(layout.typography.nodes[hosts[0]].rect, elementFrame(element), {
       scale: 1,
       x: origin.x,
       y: origin.y,
       tolerance: 0,
     }) &&
-    !letsTouchesThrough(evidence, hosts[0])
+    !letsTouchesThrough(layout, hosts[0])
   );
 }
 
@@ -2395,6 +2391,7 @@ function centreCorridor(
   container: Element,
   band: NonNullable<NativeNode['rect']>,
   screen: Screen,
+  takesTouches: (element: Element) => boolean,
 ): NativeNode['rect'] | 'unproven' {
   const x = band.x + band.width / 2;
   const y = band.y + band.height / 2;
@@ -2404,11 +2401,7 @@ function centreCorridor(
   );
   // Only a cover whose own React host takes touches proves the drag blocked; otherwise dispatch and judge.
   if (centre.length)
-    return centre.some(
-      ({ element }) => touchPolicy(element) === 'opaque' || layoutTakesTouches(element, screen),
-    )
-      ? undefined
-      : 'unproven';
+    return centre.some(({ element }) => takesTouches(element)) ? undefined : 'unproven';
   const overlays = covers.map(({ rect }) => rect);
   const padding = 4 * (screen.pointScale ?? 1);
   let radius = band.width / 2;
@@ -2437,20 +2430,23 @@ export interface PlainScrollBand extends ScrollBandReceipt {
   unproven?: true;
 }
 
+// `layout` is React's own layout, read just after an ordinary [screen], and proves covers that reading cannot.
 export function plainScrollBand(
   screen: Screen,
   direction: 'up' | 'down',
   platform?: 'ios' | 'android',
+  layout?: ReactHostEvidence,
 ): PlainScrollBand {
   // Today's selection stands unless it would drag a container that reports it cannot scroll (an
   // Android navigation wrapper); only then does the selection without such containers decide.
-  const all = selectPlainScrollBand(screen, direction, platform, () => true);
+  const all = selectPlainScrollBand(screen, direction, platform, layout, () => true);
   if (!all.container || all.status === 'unreachable' || !reportsNotScrollable(all.container))
     return all;
   const real = selectPlainScrollBand(
     screen,
     direction,
     platform,
+    layout,
     (container) => !reportsNotScrollable(container),
   );
   // A list to drag, or the refusal that its cover is in the way; never a bare fallback.
@@ -2461,6 +2457,7 @@ function selectPlainScrollBand(
   screen: Screen,
   direction: 'up' | 'down',
   platform: 'ios' | 'android' | undefined,
+  layout: ReactHostEvidence | undefined,
   eligible: (container: Element) => boolean,
 ): PlainScrollBand {
   if ((screen.captureCoverage?.native ?? screen.coverage?.native) !== 'complete')
@@ -2468,6 +2465,8 @@ function selectPlainScrollBand(
   const root =
     applicationFrame(screen) ?? screen.elements.filter(isWindow).map(elementFrame).find(Boolean);
   if (!root) return { status: 'no-geometry' };
+  const takesTouches = (element: Element) =>
+    touchPolicy(element) === 'opaque' || layoutTakesTouches(element, screen, layout);
   const candidates: (PlainScrollBand & {
     container: Element;
     clipped: NonNullable<NativeNode['rect']>;
@@ -2498,14 +2497,14 @@ function selectPlainScrollBand(
     const receipt = containerBand(container, screen, clipped, true);
     let band = receipt.band;
     if (band && band.height <= 0) {
-      const corridor = centreCorridor(container, clipped, screen);
+      const corridor = centreCorridor(container, clipped, screen, takesTouches);
       if (!corridor) {
         unreachable = { status: 'unreachable', band: clipped, container };
         continue;
       }
       // An unproven cover keeps its container only as a last resort, dragged across its whole clip.
       if (corridor === 'unproven') {
-        const across = clearOfFrontOverlays(container, clipped, screen, true, true);
+        const across = clearOfFrontOverlays(container, clipped, screen, true, takesTouches);
         if (across) unproven.push({ ...receipt, band: across, container, clipped });
         continue;
       }
@@ -2548,12 +2547,12 @@ function selectPlainScrollBand(
     if (fits(candidate.band)) return { ...selection, distance };
     const corridor =
       candidate.status === 'overlay-cut'
-        ? centreCorridor(candidate.container, clipped, screen)
+        ? centreCorridor(candidate.container, clipped, screen, takesTouches)
         : candidate.band;
     // The drag may cross unproven covers, never a proven one.
     const across =
       corridor === 'unproven'
-        ? clearOfFrontOverlays(candidate.container, clipped, screen, true, true)
+        ? clearOfFrontOverlays(candidate.container, clipped, screen, true, takesTouches)
         : undefined;
     if (across && fits(across))
       through.push({ ...selection, band: across, distance, unproven: true });
