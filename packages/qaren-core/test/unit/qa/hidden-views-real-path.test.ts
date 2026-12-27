@@ -113,7 +113,7 @@ interface Listed {
   // Android alone sends one.
   scale?: number;
   anchor: string;
-  nodes: Array<[type: string, label: string, identifier: string, rect: Rect]>;
+  nodes: Array<[type: string, label: string, identifier: string, rect: Rect, value?: string]>;
 }
 
 // One plan against one app: unless told otherwise the native tree holds only the pushed screen, as iOS and Android
@@ -156,7 +156,7 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
         ? [
             { ...app, rect: { x: 0, y: 0, width: 1080, height: 2400 } },
             { ...front, type: 'Window', identifier: '', label: '', rect: box(listed.window) },
-            ...shownNodes.map(([type, label, identifier, rect], at) => ({
+            ...shownNodes.map(([type, label, identifier, rect, value], at) => ({
               ...front,
               ref: `@n${at}`,
               parentIndex: 1,
@@ -164,6 +164,7 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
               label,
               identifier,
               rect: box(rect),
+              ...(value === undefined ? {} : { value }),
             })),
           ]
         : [
@@ -200,6 +201,7 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
           client as never,
           options?.platformPresence === true || options?.typography === true,
           absent,
+          platform,
         ),
     });
   };
@@ -897,7 +899,30 @@ const besideControl = (name: string, words: string, expected: string, ...more: F
 ];
 
 test('on iOS what the phone may leave out of its list keeps the check unsure beside a view with a testID and no size', () => {
+  // On an iOS 26.5 simulator the phone listed the page's heading, but neither its aria-hidden paragraph "Card declined"
+  // nor "Card expired", drawn on a canvas. Both were in sight.
+  const PAGE: Rect = [20, 160, 362, 100];
+  const heading: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['WebView', '', '', PAGE],
+      ['StaticText', 'Statement', '', [28, 168, 80, 20]],
+    ],
+  };
+  const webPage = (name: string, words: string): Case => [
+    name,
+    words,
+    () => [pushed(list(refreshControl()), host('RNCWebView', {}, [], PAGE))],
+    'RNCWebView',
+    'ios',
+    heading,
+  ];
   return assertVerdicts([
+    webPage('words a web page hides from accessibility', 'Card declined'),
+    webPage('words a web page draws on a canvas', 'Card expired'),
+    webPage('words that are nowhere, beside a web page', 'Report saved'),
     [
       'an icon in the view with the testID',
       'Card declined',
@@ -1064,13 +1089,6 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       uppercase(),
       dialog(),
     ),
-    besideControl(
-      'a web page behind a dialog',
-      'Copper total',
-      'RCTView',
-      host('RNCWebView'),
-      dialog(),
-    ),
     nowhere('a dialog marked by aria-modal', 'RCTView', dialog({ 'aria-modal': true })),
     nowhere(
       'a dialog without a height, with a testID',
@@ -1108,20 +1126,14 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       filters(),
     ),
     overHidden(
-      'a sheet over a hidden list and a web page in sight',
-      'RNSModalScreen',
-      host('RNCWebView'),
-      filters(),
-    ),
-    overHidden(
       'a sheet over a hidden list and a native header title in sight',
-      'RNSModalScreen',
+      'RNSScreenStackHeaderConfig, RNSModalScreen',
       host('RNSScreenStackHeaderConfig', { title: 'Card declined' }),
       filters(),
     ),
     overHidden(
       'the title of the native tab around a sheet',
-      'RNSModalScreen',
+      'RNSTabsScreenIOS, RNSModalScreen',
       tabs(tab({ title: 'Card declined' }, filters())),
     ),
     [
@@ -1191,7 +1203,6 @@ test('on iOS words that are nowhere still pass beside what the phone lists or do
         ]),
       ),
     ),
-    besideControl('a web page in plain sight', 'Card declined', 'PASS', host('RNCWebView')),
     besideControl('an icon in plain sight', 'Copper total', 'PASS', icon()),
     besideControl(
       'a longer word on a control in plain sight',
@@ -1206,6 +1217,162 @@ test('on iOS words that are nowhere still pass beside what the phone lists or do
       'PASS',
       'ios',
     ],
+  ]);
+});
+
+// Intent: beside a view with a testID and no size, words that a field, a switch, a native header or a refresh control
+// has of its own must never pass as gone: on an iOS 26.5 simulator the phone listed a field without the grey
+// placeholder in it. A notification over its list has an empty reply field in sight, and many lists have a search field
+// with a label above them: there a check for words that are nowhere must still pass.
+test('on iOS the app answers for the own words of a field, a switch, a native header or a refresh control beside a view with a testID and no size', () => {
+  const field = (props: Props) =>
+    host('RCTSinglelineTextInputView', { testID: 'reply', accessible: true, ...props });
+  const empty = { text: '', value: '' };
+  const FIELD = 'RCTSinglelineTextInputView';
+  const HEADER = 'RNSScreenStackHeaderConfig';
+  const spoken = (words: string) =>
+    host('RCTSwitch', { accessibilityValue: { ...NO_VALUE, text: words } });
+  return assertVerdicts([
+    besideControl(
+      'the placeholder of a field',
+      'Card declined',
+      FIELD,
+      field({ ...empty, placeholder: 'Card declined' }),
+    ),
+    besideControl(
+      'words typed into a field',
+      'Card declined',
+      FIELD,
+      field({ text: 'Card declined', value: 'Card declined', placeholder: 'Write a reply...' }),
+    ),
+    besideControl(
+      'a field whose typed words only the phone holds',
+      'Card declined',
+      FIELD,
+      field({ text: '', placeholder: 'Write a reply...' }),
+    ),
+    [
+      'words typed into the only view that is accessible',
+      'Card declined',
+      () => [pushed(strip(), field({ text: 'Card declined', value: 'Card declined' }))],
+      FIELD,
+      'ios',
+    ],
+    besideControl(
+      'an empty field with another placeholder',
+      'Card declined',
+      'PASS',
+      field({ ...empty, placeholder: 'Write a reply...' }),
+    ),
+    besideControl(
+      'an empty search field with a label of its own',
+      'Card declined',
+      'PASS',
+      field({ ...empty, accessibilityLabel: 'Search orders', placeholder: 'Search' }),
+    ),
+    besideControl(
+      'the placeholder of a field with another label',
+      'Card declined',
+      FIELD,
+      field({ ...empty, accessibilityLabel: 'Status', placeholder: 'Card declined' }),
+    ),
+    besideControl(
+      'a number as the label of a field',
+      '4210',
+      FIELD,
+      field({ ...empty, 'aria-label': 4210 }),
+    ),
+    besideControl(
+      'an empty field inside a view with a label',
+      'Card declined',
+      FIELD,
+      host('RCTView', { accessibilityLabel: 'Reply' }, [field({ ...empty, accessible: false })]),
+    ),
+    besideControl(
+      'the spoken value of a switch',
+      'Card declined',
+      'RCTSwitch',
+      spoken('Card declined'),
+    ),
+    besideControl('a switch with another value', 'Card declined', 'PASS', spoken('Paused')),
+    besideControl(
+      'the title of an open refresh control',
+      'Card declined',
+      'RCTRefreshControl',
+      host('RCTRefreshControl', { title: 'Card declined' }),
+    ),
+    besideControl(
+      'an open refresh control with another title',
+      'Card declined',
+      'PASS',
+      host('RCTRefreshControl', { title: 'Loading' }),
+    ),
+    besideControl(
+      'the title of a native header',
+      'My cards',
+      HEADER,
+      host(HEADER, { title: 'My cards' }),
+    ),
+    besideControl(
+      'a native header with another title',
+      'Card declined',
+      'PASS',
+      host(HEADER, { title: 'My cards' }),
+    ),
+  ]);
+});
+
+// Intent: words that a view in plain sight speaks as its value must never pass as gone beside a view with a testID and
+// no size. An iOS 26.5 simulator listed such a view with its label and its value; the app sends no answer for one.
+test('on iOS a listed spoken value beside a view with a testID and no size keeps the check unsure when it holds the words', () => {
+  const bar = () =>
+    host('RCTView', {
+      accessible: true,
+      accessibilityLabel: 'Upload',
+      accessibilityValue: { ...NO_VALUE, text: '3 of 8 photos sent' },
+    });
+  const reply = () =>
+    host('RCTSinglelineTextInputView', { testID: 'reply', text: '', value: '', placeholder: '' });
+  const listing = (...nodes: Listed['nodes']): Listed => ({
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['StaticText', 'New note', '', [10, 20, 200, 40]],
+      ...nodes,
+    ],
+  });
+  const beside = (
+    name: string,
+    words: string,
+    expected: string,
+    view: () => Fiber,
+    node: Listed['nodes'][number],
+  ): Case => [
+    name,
+    words,
+    () => [pushed(list(refreshControl()), view())],
+    expected,
+    'ios',
+    listing(node),
+  ];
+  const listedBar: Listed['nodes'][number] = [
+    'Other',
+    'Upload',
+    '',
+    [10, 20, 200, 40],
+    '3 of 8 photos sent',
+  ];
+  return assertVerdicts([
+    beside('the value of a progress bar', '3 of 8 photos', 'mounted', bar, listedBar),
+    beside('a progress bar with another value', 'Card declined', 'PASS', bar, listedBar),
+    beside(
+      'a field that React holds as empty but the phone does not',
+      'Card declined',
+      'mounted',
+      reply,
+      ['TextField', '', 'reply', [10, 20, 200, 40], 'Hello'],
+    ),
   ]);
 });
 

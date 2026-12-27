@@ -483,7 +483,7 @@ export const INJECTED_HELPERS = `
     var hostRecords = [];
     var totalChars = 0;
     var textVisits = 0;
-    var plain;
+    var plain, flat;
     var styleVisits = 0;
     var ownershipVisits = 0;
     var rendererExport;
@@ -766,7 +766,7 @@ export const INJECTED_HELPERS = `
       return { fontSize: size, allowFontScaling: allow, maxFontSizeMultiplier: max };
     }
 
-    function blockText(owner, control) {
+    function blockText(owner, all) {
       var unread = { kind: 'unsupported' };
       if (owner.animated && !plain) return unread;
       // RN TextAttributes::defaultTextAttributes uses 14 points before scaling.
@@ -801,7 +801,7 @@ export const INJECTED_HELPERS = `
           }
         } else {
           if (isHostFiber(record.fiber)) {
-            if (record.hostType !== 'RCTVirtualText' && !control) return unread;
+            if (record.hostType !== 'RCTVirtualText' && !all) return unread;
             style = textStyle(record.props || {}, style);
             if (!style || style.allowFontScaling !== base.allowFontScaling || style.maxFontSizeMultiplier !== base.maxFontSizeMultiplier) return unread;
           } else if (record.tag === 4 || (record.tag === 22 && record.fiber.memoizedState != null)) return unread;
@@ -813,15 +813,14 @@ export const INJECTED_HELPERS = `
 
     // Only a code leaves.
     function compare(record, index) {
-      var host = this[index], control;
+      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control;
       host.words = 'unread';
       try {
         if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;
-        if (!host.hidden && !record.flat) {
-          if (/^u.*TT/.test(record.node.text.kind + record.hostType)) for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];
+        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {
+          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;
           if (!control) return delete host.words;
         }
-        var said = record.hostType, fiber = record.fiber, paths = asked.own;
         do {
           paths.forEach(function(path) {
             var v = path.reduce(ownData, fiber.memoizedProps);
@@ -831,7 +830,7 @@ export const INJECTED_HELPERS = `
         } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));
         plain = true;
         totalChars = 0;
-        var text = control ? (control.all = control.all || blockText(control, control)).content
+        var text = control ? (control.all = control.all || blockText(control, 1)).content
           : /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';
         host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';
@@ -986,7 +985,7 @@ export const INJECTED_HELPERS = `
             if (!measured) { settle(true); return; }
             if ([x, y, width, height].every(function(v) { return typeof v === 'number' && Number.isFinite(v); }) && width >= 0 && height >= 0) {
               measured.node.rect = { x: x, y: y, width: width, height: height };
-              if ((measured.flat = measured.requiredMeasurement && !(width && height)) && !asked && measured.hostType === 'RCTText') evidence.complete = false;
+              if (measured.flat = measured.requiredMeasurement && !(width && height)) measured.hostType !== 'RCTText' ? flat = 1 : asked || (evidence.complete = false);
             } else if (measured.requiredMeasurement) evidence.complete = false;
             active--;
             Promise.resolve().then(pump);
