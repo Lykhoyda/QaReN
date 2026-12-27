@@ -72,6 +72,36 @@ final class AppAlertTapRegressionTest: QarenIosRunnerTests {
     XCTAssertTrue(waitForFixtureResult("discarded"), "only the explicit Discard tap may answer the alert")
   }
 
+  // As in a real run: XCTest's issues are contained, so XCTest does not end the command at a stopped gesture.
+  private func serve(_ json: String) throws -> Response {
+    let command = try self.command(json)
+    servingCommands = true
+    defer { servingCommands = false }
+    return try execute(command: command)
+  }
+
+  // README "Double tap": the reply never says that nothing was sent once the first tap went out.
+  @MainActor
+  func testDoubleTapStoppedByTheAlertItsFirstTapOpenedSaysATapMayHaveRun() throws {
+#if !os(iOS)
+    throw XCTSkip("the alert fixture is iOS only")
+#else
+    app.launchArguments = ["-QarenIosRunnerAlertFixture"]
+    app.launch()
+    currentApp = app
+    currentBundleId = nil
+    let button = app.buttons["alert-fixture-open-top"]
+    let point = CGPoint(x: button.frame.midX, y: button.frame.midY)
+    let response = try serve(#"{"command":"tap","doubleTap":true,"x":\#(point.x),"y":\#(point.y)}"#)
+    let alert = app.alerts.firstMatch
+    XCTAssertFalse(alert.frame.contains(point), "the second tap should meet the alert as an interruption")
+    alert.buttons["Keep editing"].tap()
+    XCTAssertEqual(button.value as? String, "1", "only the first tap should reach the app")
+    XCTAssertFalse(response.ok)
+    XCTAssertEqual(response.error?.mutation, "possible")
+#endif
+  }
+
   private static let bundleId = "dev.lykhoyda.rndevagent.fastrunner"
 
   @MainActor

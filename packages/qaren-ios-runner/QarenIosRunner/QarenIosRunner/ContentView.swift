@@ -39,6 +39,11 @@ struct ContentView: View {
                 PromptFixtureControls(point: point)
             }
         }
+        .overlay(alignment: .top) {
+            if AlertFixture.enabled {
+                AlertFixtureTopControl()
+            }
+        }
 #endif
     }
 }
