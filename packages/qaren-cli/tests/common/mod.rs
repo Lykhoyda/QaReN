@@ -3,6 +3,7 @@
 pub mod canary;
 pub mod host;
 pub mod press_guard;
+pub mod still_scroll;
 
 use qaren::candidate::Candidate;
 use qaren::exec::{CmdOutput, MockRunner};

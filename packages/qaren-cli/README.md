@@ -381,6 +381,11 @@ operations distinct even when line numbers match. Replay-to-walk retries retain
 the same identity. The latest event in sequence order determines the outcome,
 including recovery that resets the attempt number. Startup line zero is ignored.
 A `declared` row shows `·` and counts in neither side of the passed total.
+A plain Scroll that [changed nothing](#occluded-taps-and-focus) shows `? … unproven`, is
+counted apart from the passed steps and adds `· 1 unproven Scroll step` to a PASS verdict.
+`--json` gives the step `unprovenScroll: true` and its `origin`, and the end event
+`unprovenScrolls`. When the terminal is too small to show all of that, the viewer switches
+to plain output for the rest of that invocation.
 Each plan line streams a value-free start (operation identity, line and kind)
 before it runs, so its TTY and JSON row shows as running until its outcome
 arrives; a started line that never reports before the run ends is shown as
@@ -3817,7 +3822,13 @@ id; if both scrolls dispatched cleanly with complete native app captures
 before and after each attempt and neither changed the screen,
 the step passes with reason `SCROLL_NO_VISIBLE_CHANGE` and the row field
 `scrollDetail: {"status":"no_visible_change","attempts":2}`, and no recovery tap
-runs. If both attempts instead prove unchanged descendant frames with content
+runs. The step's effect stays unproven, so the run is a qualified pass: progress,
+the report, the pull request comment and `qaren watch` mark the line `?` instead of `✓`
+with `unproven: no visible change after two scrolls`, and the verdict reads
+`PASS · 1 unproven Scroll step`. Later steps still run, the exit code stays 0 and the
+block is saved as usual, so a script that reads only the exit code accepts the run. The
+marked line names its owner: `plan line N`, `support line N` for a login plan, or
+`operation ID · line N` when the run did not record it. If both attempts instead prove unchanged descendant frames with content
 extending beyond the container in the scroll direction, the row carries
 `scrollDetail.status: "no_visible_change_content_remains"`; live progress and
 the report warn that nothing moved although content extends beyond the scroll
@@ -3826,8 +3837,12 @@ step still passes. Missing or ambiguous geometry keeps the ordinary note.
 An unchanged scroll with incomplete captures or only one attempt
 (including after recovery) still fails without `scrollDetail`.
 A no-op result does not prove the content ended: QaReN has no end-of-list detector.
-The receipt's `ledger.no_visible_change_scrolls` lists those lines and is
-omitted when empty. A runner's own success proof never stands in for a
+The receipt's `ledger.no_visible_change_scrolls` lists those lines, once per step, and is
+omitted when empty. In `ledger.json` and the receipt, a `QAREN_INPUT_*` value that spells
+one of these fixed words or field names does not mask them; the same value in a reason or
+any other text is still masked, and tokens are masked everywhere. When React coverage is
+lost and does not come back, the run is still refused with exit code 4 and no such
+qualifier. A runner's own success proof never stands in for a
 changed or still capture. A scroll that errored or did not execute never passes
 on a changed capture; one whose effect is uncertain fails at once, and one
 that brings another front, such as a system dialog, fails without a retry.
@@ -8095,6 +8110,9 @@ actions: reach that screen before this block or re-record it. Uncertain visibili
 retains its screen-evidence refusal instead.
 Previously saved blocks with this declaration walk once and save the leading wait.
 
+A plain Scroll that [changed nothing on screen](#occluded-taps-and-focus) does not keep its
+block from being saved. A replay scrolls and judges it again.
+
 Block IDs come from their `###` titles; a headingless block uses the plan's `#`
 title, or `plan` when absent. The [parser's `slugify`](../qaren-core/src/qa/plan.ts)
 lowercases the title, replaces runs outside `a-z` and `0-9` with hyphens, trims
@@ -8454,7 +8472,8 @@ fill into a private input, withholds the whole file with a value-free reason, an
 refuses a copy containing a `QAREN_INPUT_*` value. Writes are exclusive: a file that matches once
 its `qaren:broken` marker lines are ignored reports `unchanged` and keeps its markers, a different
 plan takes the next free suffix (`-2` to `-99`), and no file is overwritten.
-A plan run from `.qaren/plans/` is never saved again, and `qaren pr` never saves.
+A plan run from `.qaren/plans/` is never saved again, and `qaren pr` never saves. A PASS with
+unproven Scroll steps saves the plan like any other PASS.
 
 A `check` of a file in `.qaren/plans/` flags or clears it only when the candidate has no local
 changes (saved blocks and saved plans excluded) and `HEAD` is the commit of the local `refs/remotes/origin/HEAD`, which

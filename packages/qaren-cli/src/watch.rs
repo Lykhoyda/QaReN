@@ -144,6 +144,10 @@ struct Step {
     t: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     timing: Option<crate::core::RowTiming>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unproven_scroll: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<crate::core::RowOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     // What a person is asked to do, while the step runs.
@@ -324,6 +328,8 @@ impl State {
                         outcome: "running".into(),
                         t: p["t"].as_u64().unwrap_or(0),
                         timing: None,
+                        unproven_scroll: false,
+                        origin: None,
                         text: None,
                         cue: cue(p),
                     },
@@ -339,6 +345,11 @@ impl State {
                 let Some(operation_id) = p["operationId"].as_u64().filter(|id| *id > 0) else {
                     return;
                 };
+                let outcome = string(p, "outcome");
+                let unproven_scroll = outcome == "pass" && p["unprovenScroll"] == true;
+                let origin = (unproven_scroll || outcome == "fail")
+                    .then(|| serde_json::from_value(p["origin"].clone()).ok())
+                    .flatten();
                 self.rows.insert(
                     operation_id,
                     Step {
@@ -348,9 +359,11 @@ impl State {
                         attempt,
                         kind: string(p, "kind"),
                         resolved_by: string(p, "resolvedBy"),
-                        outcome: string(p, "outcome"),
+                        outcome,
                         t: p["t"].as_u64().unwrap_or(0),
                         timing: serde_json::from_value(p["timing"].clone()).ok(),
+                        unproven_scroll,
+                        origin,
                         text: None,
                         cue: None,
                     },
@@ -371,8 +384,10 @@ impl State {
                 let mut end = json!({"result": string(p, "result"), "phase": string(p, "phase"),
                     "expectedExit": p["expectedExit"].as_u64(), "droppedEvents": p["droppedEvents"].as_u64(),
                     "cleanup": {}, "timingsMs": {}});
-                if let Some(count) = p["devOverlayWarnings"].as_u64().filter(|count| *count > 0) {
-                    end["devOverlayWarnings"] = count.into();
+                for key in ["devOverlayWarnings", "unprovenScrolls"] {
+                    if let Some(count) = p[key].as_u64().filter(|count| *count > 0) {
+                        end[key] = count.into();
+                    }
                 }
                 if let Some(mark) = MockMark::of(p) {
                     mark.note(&mut end);
@@ -438,9 +453,40 @@ impl State {
     }
 
     fn counts(&self) -> (usize, usize) {
-        let passed = self.rows.values().filter(|s| s.outcome == "pass").count();
+        let passed = self
+            .rows
+            .values()
+            .filter(|s| s.outcome == "pass" && !s.unproven_scroll)
+            .count();
         let failed = self.rows.values().filter(|s| s.outcome == "fail").count();
         (passed, failed)
+    }
+
+    fn unproven(&self) -> usize {
+        self.rows.values().filter(|s| s.unproven_scroll).count()
+    }
+
+    fn unproven_at_end(&self) -> u64 {
+        self.end
+            .as_ref()
+            .and_then(|end| end["unprovenScrolls"].as_u64())
+            .unwrap_or(0)
+    }
+}
+
+impl Step {
+    fn still(&self) -> bool {
+        self.unproven_scroll || self.origin.is_some()
+    }
+
+    // First on the line in every layout, so a cut takes timings and text before it takes this.
+    fn still_prefix(&self) -> String {
+        let place = crate::core::owned_line(self.origin, self.operation_id, self.line);
+        if self.unproven_scroll {
+            format!("? {place} unproven")
+        } else {
+            format!("{} {place} {}", mark(&self.outcome), self.outcome)
+        }
     }
 }
 
@@ -513,7 +559,11 @@ fn rendered_stage(s: &State, stage: &Stage, label: &str) -> String {
                     .values()
                     .filter(|row| row.outcome != "declared")
                     .count();
-                details.push(format!("{}/{} passed", s.counts().0, checked));
+                let unproven = match s.unproven() {
+                    0 => String::new(),
+                    count => format!(", {count} unproven"),
+                };
+                details.push(format!("{}/{checked} passed{unproven}", s.counts().0));
             }
             if let Some(ms) = stage.ms {
                 details.push(duration(ms));
@@ -555,10 +605,13 @@ fn step_line(s: &Step) -> String {
         .as_ref()
         .map_or((0, 0, 0), |t| (t.act_ms, t.capture_ms, t.jev_ms));
     let text = s.text.as_ref().map_or(String::new(), |t| format!("  {t}"));
+    let start = if s.still() {
+        s.still_prefix()
+    } else {
+        format!("{} {:>5}", mark(&s.outcome), s.line)
+    };
     format!(
-        "{} {:>5}  {:<8}  {result:<21}{:>6}  {:>7}  {:>7}{text}",
-        mark(&s.outcome),
-        s.line,
+        "{start}  {:<8}  {result:<21}{:>6}  {:>7}  {:>7}{text}",
         s.kind,
         timing(act),
         timing(capture),
@@ -588,9 +641,10 @@ fn verdict_lines(s: &State) -> Vec<String> {
         let mut out: Vec<String> = mark.into_iter().collect();
         out.push(format!(
             "VERDICT {}  (expected exit {}){code}  cleanup {}{dropped}",
-            crate::report::dev_overlay_verdict(
+            crate::report::qualified_verdict(
                 &string(end, "result").to_uppercase(),
-                end["devOverlayWarnings"].as_u64().unwrap_or(0)
+                end["devOverlayWarnings"].as_u64().unwrap_or(0),
+                s.unproven_at_end()
             ),
             end["expectedExit"],
             if clean { "clean" } else { "unclean" }
@@ -609,11 +663,24 @@ fn verdict(s: &State) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+// Two cells for every non-ASCII character, which covers wide glyphs and emoji.
+fn cell(ch: char) -> usize {
+    if ch.is_ascii() {
+        1
+    } else {
+        2
+    }
+}
+
+fn fits(line: &str, width: u16) -> bool {
+    term_safe(line).chars().map(cell).sum::<usize>() < width as usize
+}
+
 fn wrap_cells(line: &str, max_cells: usize) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut cells = 0;
     for ch in term_safe(line).chars() {
-        let wide = if ch.is_ascii() { 1 } else { 2 };
+        let wide = cell(ch);
         if cells > 0 && cells + wide > max_cells {
             out.push(String::new());
             cells = 0;
@@ -628,7 +695,71 @@ fn header(s: &State) -> String {
     format!("qaren watch  {}  {}  {}", s.run_id, s.verb, s.platform)
 }
 
+fn steps_summary(s: &State) -> String {
+    let (passed, failed) = s.counts();
+    let unproven = match s.unproven() {
+        0 => String::new(),
+        count => format!("  ?{count} unproven"),
+    };
+    format!(
+        "STEPS  {} lines  ✓{passed}{unproven}  ✗{failed}",
+        s.rows.len()
+    )
+}
+
+// A verdict with mock provenance is wrapped, so its width never cuts it.
+fn wraps_verdict(s: &State) -> bool {
+    s.mock.is_some()
+}
+
+// Whether a frame of this size would cut or push out what says a Scroll is unproven. Plain output cuts nothing.
+fn hides_still_scroll(s: &State, width: u16, height: u16) -> bool {
+    let still: Vec<&Step> = s.rows.values().filter(|step| step.still()).collect();
+    if still.is_empty() && s.unproven_at_end() == 0 {
+        return false;
+    }
+    let mut whole = vec![steps_summary(s)];
+    if s.stages.contains_key("steps") && !compact(width, height) {
+        whole.push(stage_line(s, "steps", "Steps"));
+    }
+    if !wraps_verdict(s) {
+        whole.extend(verdict_lines(s));
+    }
+    let (lines, shown) = layout(s, width, height);
+    whole.extend(
+        shown
+            .iter()
+            .filter(|step| step.still())
+            .map(|step| step.still_prefix()),
+    );
+    !whole.iter().all(|line| fits(line, width))
+        || lines.len() >= height as usize
+        || (!still.is_empty() && !shown.iter().any(|step| step.still()))
+}
+
+fn compact(width: u16, height: u16) -> bool {
+    width < 64 || height < 22
+}
+
 fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
+    layout(s, width, height)
+        .0
+        .into_iter()
+        .map(|line| {
+            let mut cells = 0;
+            term_safe(&line)
+                .chars()
+                .take_while(|c| {
+                    cells += cell(*c);
+                    cells < width as usize
+                })
+                .collect()
+        })
+        .collect()
+}
+
+// The frame's lines before any is cut to the width, and the steps it has room for.
+fn layout(s: &State, width: u16, height: u16) -> (Vec<String>, Vec<&Step>) {
     let status = match s.status() {
         Status::Live => "LIVE",
         Status::Finished => "FINISHED",
@@ -642,7 +773,7 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
         ),
         "STAGES".into(),
     ];
-    let compact = width < 64 || height < 22;
+    let compact = compact(width, height);
     lines.extend(
         STAGES
             .iter()
@@ -661,11 +792,7 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
                 }
             }),
     );
-    let (passed, failed) = s.counts();
-    lines.push(format!(
-        "STEPS  {} lines  ✓{passed}  ✗{failed}",
-        s.rows.len()
-    ));
+    lines.push(steps_summary(s));
     if !compact {
         lines.push("   line  kind      result                  act  capture      jev".into());
     }
@@ -689,7 +816,7 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
         footer.push("Step text appears when the run ends.".into());
     }
     let ended = verdict_lines(s);
-    if s.mock.is_some() && !ended.is_empty() {
+    if wraps_verdict(s) && !ended.is_empty() {
         // A cut line would lose the mark, so a mocked verdict wraps instead.
         let wrap = |line: &String| wrap_cells(line, (width as usize).saturating_sub(1));
         footer.extend(ended.iter().flat_map(wrap));
@@ -711,14 +838,22 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
             std::cmp::Reverse(row.seq),
         )
     });
+    // One still Scroll keeps a place however many steps follow it.
+    if let Some(at) = rows.iter().position(|row| row.still()) {
+        if at >= count && count > 0 {
+            rows.swap(at, count - 1);
+        }
+    }
     rows.truncate(count);
     rows.sort_by_key(|row| row.operation_id);
     let omitted = s.rows.len() - rows.len();
     if omitted > 0 {
         lines.push(format!("{omitted} rows omitted"));
     }
-    lines.extend(rows.into_iter().map(|row| {
-        if compact {
+    lines.extend(rows.iter().map(|row| {
+        if compact && row.still() {
+            format!("{} {}", row.still_prefix(), row.kind)
+        } else if compact {
             format!(
                 "{} line {} {} {}",
                 mark(&row.outcome),
@@ -731,20 +866,7 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
         }
     }));
     lines.extend(footer);
-    lines
-        .into_iter()
-        .map(|l| {
-            let mut cells = 0;
-            term_safe(&l)
-                .chars()
-                .take_while(|c| {
-                    // Budget two cells for non-ASCII, including wide glyphs and emoji.
-                    cells += if c.is_ascii() { 1 } else { 2 };
-                    cells < width as usize
-                })
-                .collect()
-        })
-        .collect()
+    (lines, rows)
 }
 
 fn terminal_dimensions() -> Option<(u16, u16)> {
@@ -1045,7 +1167,9 @@ fn follow(
             state.apply_ledger(ledger);
         }
         let dimensions = terminal_dimensions();
-        plain_mode |= dimensions.is_none_or(|(width, height)| width < 32 || height < 18);
+        plain_mode |= dimensions.is_none_or(|(width, height)| {
+            width < 32 || height < 18 || hides_still_scroll(&state, width, height)
+        });
         let lines = if args.json {
             vec![snapshot(&state).to_string()]
         } else if plain_mode {
@@ -1667,6 +1791,121 @@ mod tests {
                 7
             );
         }
+    }
+
+    // Intent: a Scroll that moved nothing never reads as checked in the viewer, at any size, and a line of a
+    // login plan is never called the plan's (the chosen rule for unchanged plain Scroll steps).
+    fn still(seq: u64, operation: u64, origin: Value) -> String {
+        let mut wire: Value =
+            serde_json::from_str(&row(seq, operation, 2, "pass", "exact", [1100, 600, 0])).unwrap();
+        wire["payload"]["line"] = 21.into();
+        wire["payload"]["unprovenScroll"] = true.into();
+        wire["payload"]["origin"] = origin;
+        wire.to_string()
+    }
+
+    fn ended(seq: u64, scrolls: Value) -> String {
+        line(
+            seq,
+            102_000,
+            "end",
+            json!({"result": "pass", "phase": "cleaned", "expectedExit": 0, "droppedEvents": 1,
+                "devOverlayWarnings": 1, "unprovenScrolls": scrolls,
+                "cleanup": {"simulator_log": "unresolved"}}),
+        )
+    }
+
+    #[test]
+    fn a_still_scroll_is_unproven_in_every_view() {
+        let state = folded(&[
+            still(1, 5, json!("support")),
+            still(2, 9, json!("plan")),
+            row(3, 10, 1, "pass", "exact", [0, 600, 0]),
+            stage(4, 100_000, "steps", "passed", json!({"ms": 3000})),
+            ended(5, json!(2)),
+        ]);
+        let verdict = "VERDICT PASS (1 development overlay warning) · 2 unproven Scroll steps  (expected exit 0)  cleanup unclean  telemetry incomplete (1 dropped events)";
+        for lines in [
+            frame(&state, 200, 60),
+            plain(&state, &mut PlainState::default()),
+        ] {
+            let count = |start: &str| {
+                lines
+                    .iter()
+                    .filter(|line| line.trim_start().starts_with(start))
+                    .count()
+            };
+            assert_eq!(count("? support line 21 unproven"), 1, "{lines:#?}");
+            assert_eq!(count("? plan line 21 unproven"), 1, "{lines:#?}");
+            assert_eq!(count("✓    10"), 1, "{lines:#?}");
+            assert_eq!(count(verdict), 1, "{lines:#?}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("1/3 passed, 2 unproven")),
+                "{lines:#?}"
+            );
+        }
+        let json = snapshot(&state);
+        assert_eq!(json["steps"][0]["unprovenScroll"], true);
+        assert_eq!(json["steps"][0]["origin"], "support");
+        assert_eq!(json["steps"][0]["outcome"], "pass");
+        assert!(json["steps"][2].get("unprovenScroll").is_none());
+        assert_eq!(json["end"]["unprovenScrolls"], 2);
+    }
+
+    #[test]
+    fn only_a_typed_mark_makes_a_step_unproven_and_a_new_attempt_clears_it() {
+        let mut state = folded(&[still(1, 9, json!("login"))]);
+        assert_eq!(
+            state.rows[&9].still_prefix(),
+            "? operation 9 · line 21 unproven"
+        );
+        state.fold(parse_event(&row(2, 9, 1, "pass", "exact", [0, 0, 0])).unwrap());
+        assert!(!state.rows[&9].still() && state.unproven() == 0);
+        for (key, value) in [
+            ("unprovenScroll", json!("true")),
+            ("unprovenScroll", json!(1)),
+            ("outcome", json!("retry")),
+        ] {
+            let mut wire: Value = serde_json::from_str(&still(1, 9, json!("plan"))).unwrap();
+            wire["payload"][key] = value;
+            assert!(!folded(&[wire.to_string()]).rows[&9].still(), "{key}");
+        }
+        for scrolls in [json!(0), json!(-1), json!("2"), Value::Null] {
+            assert_eq!(folded(&[ended(1, scrolls)]).unproven_at_end(), 0);
+        }
+    }
+
+    // The wanted value is whether a person at that size can read the whole signal in the frame.
+    #[test]
+    fn a_frame_that_would_cut_the_unproven_signal_gives_way_to_plain_output() {
+        let mut events = vec![
+            still(1, 9, json!("plan")),
+            stage(2, 100_000, "steps", "running", json!({})),
+        ];
+        for n in 10..=49 {
+            events.push(row(n, n, 1, "pass", "exact", [0, 0, 0]));
+        }
+        let live = folded(&events);
+        assert!(!hides_still_scroll(&live, 80, 24));
+        assert!(frame(&live, 80, 24)
+            .iter()
+            .any(|line| line.starts_with("? plan line 21 unproven")));
+        events.push(ended(50, json!(1)));
+        // The end event alone, as when the queue dropped the row.
+        let dropped = folded(&[ended(1, json!(1))]);
+        for state in [folded(&events), dropped] {
+            for (width, height) in [(32, 18), (64, 24), (80, 24)] {
+                assert!(
+                    hides_still_scroll(&state, width, height),
+                    "{width}x{height}"
+                );
+            }
+            assert!(!hides_still_scroll(&state, 200, 60));
+        }
+        let old = folded(&[row(1, 1, 1, "pass", "exact", [0, 0, 0]), ended(2, json!(0))]);
+        assert!(!hides_still_scroll(&old, 32, 18));
     }
 
     #[test]

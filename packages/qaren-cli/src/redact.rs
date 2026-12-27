@@ -106,6 +106,63 @@ pub fn redact_secrets(raw: &str) -> String {
     redact_plain(raw)
 }
 
+// Where a ledger or receipt holds checked numbers and fixed words about a still Scroll or a failed step.
+// A run input that spells one of them would otherwise turn an unproven step back into a plain pass when the
+// file is read again. Tokens are still masked there.
+fn closed_facts(root: &serde_json::Value) -> Vec<String> {
+    use crate::core::{Row, RowOrigin};
+    let line = |pointer: &str| {
+        root.pointer(pointer)
+            .and_then(serde_json::Value::as_u64)
+            .filter(|line| *line > 0)
+    };
+    let text = |pointer: &str| root.pointer(pointer).and_then(serde_json::Value::as_str);
+    let mut facts = Vec::new();
+    let rows = root.get("steps").and_then(serde_json::Value::as_array);
+    for (index, raw) in rows.into_iter().flatten().enumerate() {
+        // The typed read drops a scroll detail with any other field or word, so such a row is not a fact.
+        let Some(row) = serde_json::from_value::<Row>(raw.clone())
+            .ok()
+            .filter(|row| row.still_scroll().is_some())
+        else {
+            continue;
+        };
+        facts.push(format!("/steps/{index}/scrollDetail"));
+        if row.origin.is_some() {
+            facts.push(format!("/steps/{index}/origin"));
+        }
+        if row.outcome == "fail"
+            && row.origin != Some(RowOrigin::Support)
+            && line("/failure/step") == Some(row.line)
+            && text("/failure/kind") == Some("step")
+        {
+            facts.extend(["/failure/step".into(), "/failure/kind".into()]);
+        }
+    }
+    let scrolls = root
+        .pointer("/ledger/no_visible_change_scrolls")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|lines| {
+            !lines.is_empty()
+                && lines
+                    .iter()
+                    .all(|line| line.as_u64().is_some_and(|n| n > 0))
+        });
+    if scrolls {
+        facts.push("/ledger/no_visible_change_scrolls".into());
+    }
+    let failed = text("/failure/code") == Some("PLAN_STEP_FAILED")
+        && line("/failure/step").is_some()
+        && line("/failure/step") == line("/ledger/failed_step");
+    if failed {
+        facts.extend(["/ledger/failed_step", "/failure/step", "/failure/code"].map(str::to_string));
+    }
+    if (scrolls || failed) && root.pointer("/ledger/steps").is_some_and(|n| n.is_u64()) {
+        facts.push("/ledger/steps".into());
+    }
+    facts
+}
+
 // Ledger and receipt evidence only; operational records must preserve exact identities.
 pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String> {
     let mut projected = serde_json::to_value(value)?;
@@ -242,6 +299,7 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             }
         }
     }
+    let facts = closed_facts(&projected);
     // A ledger row's identity and press evidence, exempt from input redaction but not token masking.
     fn step_member_apart(key: &str, value: &serde_json::Value) -> bool {
         match key {
@@ -289,6 +347,7 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
         value: &mut serde_json::Value,
         path: &str,
         media: &[(String, serde_json::Value)],
+        facts: &[String],
         token_only: bool,
     ) {
         if let Some((_, closed)) = media.iter().find(|(pointer, _)| pointer == path) {
@@ -300,7 +359,7 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             serde_json::Value::String(s) => *s = redact_github_tokens(&redact_inputs(s)),
             serde_json::Value::Array(items) => {
                 for (index, item) in items.iter_mut().enumerate() {
-                    inputs(item, &format!("{path}/{index}"), media, token_only);
+                    inputs(item, &format!("{path}/{index}"), media, facts, token_only);
                 }
             }
             serde_json::Value::Object(map) => {
@@ -315,11 +374,16 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
                         if token_only
                             || (row && step_member_apart(&key, &value))
                             || (summary && summary_member_apart(&key, &value))
+                            || facts.contains(&child)
                         {
-                            inputs(&mut value, &child, media, true);
+                            inputs(&mut value, &child, media, facts, true);
                             return (redact_github_tokens(&key), value);
                         }
-                        let kept = path.is_empty() && root_name_kept(&key, &value);
+                        let kept = path.is_empty()
+                            && (root_name_kept(&key, &value)
+                                || facts
+                                    .iter()
+                                    .any(|fact| fact.starts_with(&format!("{child}/"))));
                         let closed = media.iter().any(|(pointer, _)| {
                             pointer == &child || pointer.starts_with(&format!("{child}/"))
                         });
@@ -342,7 +406,7 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
                             ]
                             .contains(&key.as_str())
                         {
-                            inputs(&mut value, &child, media, false);
+                            inputs(&mut value, &child, media, facts, false);
                         }
                         (
                             if closed {
@@ -360,7 +424,7 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             _ => {}
         }
     }
-    inputs(&mut projected, "", &media, false);
+    inputs(&mut projected, "", &media, &facts, false);
     let value = &projected;
     let text = serde_json::to_string_pretty(value)?;
     if !names_private_key(&text) {
