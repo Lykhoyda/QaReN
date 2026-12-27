@@ -1564,8 +1564,8 @@ fn release_install_lock(ctx: &mut Ctx) -> Result<(), Failure> {
     }
 }
 
-// `npm ci` replaces node_modules, so it runs only when the installed tree does not already match, and never on a folder
-// this checkout does not own.
+// `npm ci` replaces node_modules, so it runs unless the installed tree's records match and Git tracks none of it, and
+// never on a folder this checkout does not own.
 fn install_npm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
     let project_root = ctx.record.candidate.project_root.clone();
     let modules = project_root.join("node_modules");
@@ -1686,9 +1686,12 @@ fn install_npm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
             "restore the committed lockfile, make it match package.json, commit, then run the same command again",
         ));
     }
-    // Without the record the next run reinstalls, which costs time but never reuses an unproven tree.
-    let recorded = inputs
-        .and_then(|digest| crate::package_manager::record_npm_inputs(&project_root, &digest));
+    // Without the record the next run reinstalls, which costs time but never reuses an unproven tree. A tree Git tracks
+    // is never reused, and there the record would be a new file that counts as candidate drift.
+    let recorded = inputs.and_then(|digest| {
+        crate::package_manager::modules_outside_git(ctx.runner, &project_root)?;
+        crate::package_manager::record_npm_inputs(&project_root, &digest)
+    });
     if let Err(why) = recorded {
         ctx.notes.push((
             "npm_install_record".into(),

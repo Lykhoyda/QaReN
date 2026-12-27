@@ -650,7 +650,7 @@ fn a_tree_that_git_tracks_any_part_of_is_not_reused() {
     std::fs::write(fixture.join(changed), "module.exports = 'changed';\n").unwrap();
     git(repo, &["add", "-f", changed]);
     assert_eq!(npm_inventory(&app, &here("false")), NpmInventory::Matches);
-    let tracked = "Git tracks files in it, so a commit can have changed what is installed";
+    let tracked = "Git tracks files in node_modules, so a commit can have changed what is installed";
     assert_eq!(outside(&app), Err(tracked.into()));
 
     // The whole committed tree, in a fresh checkout.
@@ -667,6 +667,22 @@ fn a_tree_that_git_tracks_any_part_of_is_not_reused() {
         git(repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{},{folder}/left-pad-local/index.js", blob.trim())]);
         let same_folder = fixture.join(folder).exists();
         assert_eq!(outside(&app), if same_folder { Err(tracked.into()) } else { Ok(()) }, "{folder}");
+    }
+}
+
+// Bug: with one of Git's pathspec settings exported by the person who runs QaReN, the question above matched no file, so
+// a committed tree counted as untracked and was reused.
+#[test]
+fn an_exported_git_pathspec_setting_does_not_hide_a_tracked_tree() {
+    for setting in ["GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_GLOB_PATHSPECS"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_tree_that_git_tracks_any_part_of_is_not_reused", "--nocapture"])
+            .env(setting, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{setting}: {stdout}{stderr}");
     }
 }
 

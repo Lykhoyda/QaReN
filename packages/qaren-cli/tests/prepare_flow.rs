@@ -10793,6 +10793,7 @@ fn registry_metro_worker() {
     mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
     mock.expect_run("ps", CmdOutput::success("qaren-build"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("git ls-files", CmdOutput::success(""));
     mock.expect_run("run:ios --help", CmdOutput::success(common::IOS_BUILD_HELP));
     script_ios_build_until_metro(&mut mock, "run:ios", |_| {});
     mock.expect_spawn_failure("expo/bin/cli start", "scripted Metro spawn failure");
@@ -10844,13 +10845,22 @@ fn local_npm_repo() -> Option<common::TempRepo> {
 
 // The reuse a later run relies on is written by the run's own successful `npm ci`: the next unchanged run starts
 // no installer, and a changed patch brings exactly one more install. A tree Git tracks is never reused, because a
-// pull request can commit one with matching records and changed code.
+// pull request can commit one with matching records and changed code. QaReN writes no record into such a tree: that
+// new file made every run of an app that commits exactly npm's own packages end as candidate drift.
 #[test]
-fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
+fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes_or_git_tracks_it() {
     let Some(repo) = local_npm_repo() else { return };
     let app = repo.join("test-app");
     let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
-    let check = |tracked: Option<&str>, installs: bool| {
+    let git = |args: &[&str]| {
+        let identity = ["-c", "user.name=qaren-test", "-c", "user.email=qaren-test@example.invalid"];
+        let output = std::process::Command::new("git").args(identity).args(args).current_dir(&app).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    // `matches`: the records agree, so QaReN asks Git about the tree before it decides. It asks after each install too.
+    let check = |matches: bool, installs: bool| {
         let mut mock = MockRunner::new();
         mock.real_piped = Some((
             "npm-install".into(),
@@ -10858,13 +10868,18 @@ fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
         ));
         script_npm_until_install(&mut mock, &repo);
         script_npm_script_policy(&mut mock, "false");
-        if let Some(listed) = tracked {
-            mock.expect_run("git ls-files -z -- :(top,icase)*node_module*", CmdOutput::success(listed));
+        let listing = ["ls-files", "-z", "--", ":(top,icase)*node_module*"];
+        let asks_git = |mock: &mut MockRunner| {
+            mock.expect_run(&format!("git {}", listing.join(" ")), CmdOutput::success(&git(&listing)));
+        };
+        if matches {
+            asks_git(&mut mock);
         }
         if installs {
             mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
             mock.expect_run("ps", CmdOutput::success("qaren-build"));
             mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+            asks_git(&mut mock);
         }
         let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
         // This app has no Expo CLI, so each run stops at the build check, after its dependencies.
@@ -10875,26 +10890,42 @@ fn an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes() {
         std::fs::remove_dir_all(RunRecord::run_dir(&repo, &receipt.run_id)).unwrap();
         (receipt, ran)
     };
-    let (first, ran) = check(None, true);
+    let (first, ran) = check(false, true);
     assert_eq!(ran, 1);
     assert_eq!(first.outcomes["npm_install_outcome"], "npm ci replaced node_modules", "{:?}", first.outcomes);
     assert!(app.join("node_modules/pad-local/package.json").is_file());
-    let (second, ran) = check(Some(""), false);
+    let (second, ran) = check(true, false);
     assert_eq!(ran, 0, "{:?}", second.outcomes);
     assert!(second.outcomes["npm_install"].starts_with("skipped:"), "{:?}", second.outcomes);
-    let (committed, ran) = check(Some("node_modules/pad-local/index.js\0"), true);
-    assert_eq!(ran, 1, "{:?}", committed.outcomes);
-    assert_eq!(
-        committed.outcomes["npm_install"],
-        "npm ci will replace node_modules: Git tracks files in it, so a commit can have changed what is installed"
-    );
     std::fs::create_dir_all(app.join("patches")).unwrap();
     std::fs::write(app.join("patches/pad-local+1.0.0.patch"), "--- a/index.js\n+++ b/index.js\n").unwrap();
-    let (third, ran) = check(None, true);
+    let (third, ran) = check(false, true);
     assert_eq!(ran, 1);
     assert!(third.outcomes["npm_install"].contains("patches or npm's ignore-scripts, os, cpu or libc setting changed after the last install"), "{:?}", third.outcomes);
-    let (_, ran) = check(Some(""), false);
+    let (_, ran) = check(true, false);
     assert_eq!(ran, 0);
+
+    let tracked = "Git tracks files in node_modules, so a commit can have changed what is installed";
+    let commit = || {
+        git(&["add", "-f", "node_modules"]);
+        git(&["commit", "-q", "--no-gpg-sign", "-m", "packages"]);
+    };
+    let record = app.join("node_modules/.qaren-npm-inputs");
+    let written = std::fs::read(&record).unwrap();
+    std::fs::remove_file(&record).unwrap();
+    commit();
+    let (npms_own, ran) = check(false, true);
+    assert_eq!(ran, 1);
+    assert_eq!(git(&["status", "--porcelain", "--", "node_modules"]), "");
+    assert_eq!(npms_own.outcomes["npm_install_record"], format!("not recorded, so the next run reinstalls: {tracked}"));
+
+    std::fs::write(&record, written).unwrap();
+    std::fs::write(app.join("node_modules/pad-local/index.js"), "module.exports = 'changed';\n").unwrap();
+    commit();
+    let (changed, ran) = check(true, true);
+    assert_eq!(ran, 1);
+    assert_eq!(changed.outcomes["npm_install"], format!("npm ci will replace node_modules: {tracked}"));
+    assert_eq!(std::fs::read_to_string(app.join("node_modules/pad-local/index.js")).unwrap(), "module.exports = 1;\n");
 }
 
 // A dependency added to package.json but not to the lockfile makes the frozen install fail; QaReN reports
@@ -11762,7 +11793,7 @@ fn a_pnpm_install_whose_group_is_not_proven_gone_keeps_the_install_lock_and_refu
 #[test]
 fn inherited_manager_settings_change_no_real_npm_install_result() {
     for test in [
-        "an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes",
+        "an_npm_tree_qarens_own_install_wrote_is_reused_until_a_patch_changes_or_git_tracks_it",
         "an_npm_tree_installed_with_scripts_ignored_is_reinstalled_with_its_postinstall_once_scripts_are_allowed",
     ] {
         common::rerun_with_inherited_manager_settings(test);
@@ -11792,9 +11823,9 @@ fn an_npm_tree_installed_with_scripts_ignored_is_reinstalled_with_its_postinstal
             mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
             mock.expect_run("ps", CmdOutput::success("qaren-build"));
             mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
-        } else {
-            mock.expect_run("git ls-files", CmdOutput::success(""));
         }
+        // Asked before a matching tree is reused and before a new one is recorded.
+        mock.expect_run("git ls-files", CmdOutput::success(""));
         let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
         assert_eq!(receipt.failure.as_ref().map(|f| f.code), Some(FailureCode::IosBuildCapabilityUnavailable));
         assert_eq!(mock.remaining(), 0, "{receipt:?}");

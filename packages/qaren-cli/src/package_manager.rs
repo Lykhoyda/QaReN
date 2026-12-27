@@ -487,7 +487,7 @@ pub(crate) fn failed_npm_install_next_step(log: &Path) -> &'static str {
 // What the installed npm tree says about itself, compared with the lockfile and package.json.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NpmInventory {
-    // Installed exactly as the lockfile says; `npm ci` would replace the folder with the same tree.
+    // Its records say what the lockfile says; a file changed inside a package is not seen (see modules_outside_git).
     Matches,
     // Anything else, with the first difference found: `npm ci` installs from the lockfile.
     Stale(String),
@@ -702,8 +702,13 @@ pub fn modules_outside_git(runner: &mut dyn Runner, project_root: &Path) -> Resu
     let unknown = |why: &str| format!("QaReN cannot tell whether Git tracks files in node_modules ({why})");
     let identity = |path: &Path| std::fs::symlink_metadata(project_root.join(path)).map(|meta| (meta.dev(), meta.ino()));
     let modules = identity(Path::new("node_modules")).map_err(|e| unknown(&e.kind().to_string()))?;
+    // Each of these, when a person exports it, makes Git read this pattern as one that matches nothing.
     let listed = runner.run(
-        &CmdSpec::new("git-ls-files-modules", "git", &["ls-files", "-z", "--", ":(top,icase)*node_module*"], 20).cwd(project_root),
+        &CmdSpec::new("git-ls-files-modules", "git", &["ls-files", "-z", "--", ":(top,icase)*node_module*"], 20)
+            .cwd(project_root)
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS")
+            .env_remove("GIT_GLOB_PATHSPECS"),
     );
     if !listed.ok() {
         return Err(unknown("git ls-files failed"));
@@ -713,7 +718,7 @@ pub fn modules_outside_git(runner: &mut dyn Runner, project_root: &Path) -> Resu
     for path in tracked {
         match identity(path) {
             Ok(found) if found != modules => {}
-            Ok(_) => return Err("Git tracks files in it, so a commit can have changed what is installed".into()),
+            Ok(_) => return Err("Git tracks files in node_modules, so a commit can have changed what is installed".into()),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(e) => return Err(unknown(&e.kind().to_string())),
         }
