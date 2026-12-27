@@ -767,6 +767,104 @@ for (const during of ['the link’s own look for its question', 'the next Tap'] 
     ]);
   });
 
+// Intent: a plan never passes when iOS's Open question came only after the link line and was declined.
+// The question opens before a Tap reads the screen, or between that read and the touch, which is then withheld.
+type Meets = 'read' | 'touch' | 'both';
+async function lateQuestion(
+  plan: string,
+  meets: Meets,
+  opensAt: number,
+  alertReply: World['alertReply'] = () => recorded.ios.noAlert,
+) {
+  let prompt = false;
+  let asked = false;
+  const actions: string[] = [];
+  const result = await walk(plan, {
+    platform: 'ios',
+    screen: () => (prompt ? PROMPT() : showing('ios', 'Welcome')),
+    alertReply: (label, world) =>
+      label === 'Cancel'
+        ? { ...recorded.ios.tapped, data: { ...recorded.ios.tapped.data, tappedLabel: 'Cancel' } }
+        : alertReply(label, world),
+    extra: {
+      hideDevMenu: async () => ({ ok: true, proven: true, executed: false }),
+      row: (row) => {
+        if (meets !== 'touch' && row.line === opensAt - 1 && row.outcome === 'pass') prompt = true;
+      },
+      press: async (_ref, context) => {
+        context.authorize();
+        actions.push('press');
+        if (meets !== 'read' && !asked) {
+          asked = prompt = true;
+          return { ok: false, proven: false, mutation: 'none', error: INTERRUPTED.error };
+        }
+        return { ok: true, proven: true };
+      },
+      dialog: async (action, context) => {
+        context.authorize();
+        actions.push(`dialog ${action}`);
+        prompt = false;
+        return { ok: true, proven: true };
+      },
+    },
+  });
+  return { ...result, actions };
+}
+
+for (const meets of ['read', 'touch'] as const) {
+  const withheld = meets === 'touch' ? ['press'] : [];
+
+  test(`an Open question that a later Tap meets at its ${meets} gets one Cancel and refuses naming the link line`, async () => {
+    const { ledger, world, actions } = await lateQuestion(`1. ${line}\n2. Tap "Welcome"`, meets, 2);
+    assert.deepEqual(refusalOf(ledger), {
+      code: 'LINK_NOT_DELIVERED',
+      message:
+        'the system asked whether to open a link in an app only after the Open link line 1 had passed, and QaReN did not allow it; QaReN sent the link once and does not send it again',
+    });
+    assert.deepEqual(world.taps, ['Cancel']);
+    assert.deepEqual(actions, withheld);
+    assert.equal(world.sentAt.length, 1);
+  });
+
+  test(`without a link line, an Open question met at a Tap's ${meets} is declined and the plan goes on`, async () => {
+    const { ledger, world, actions } = await lateQuestion(
+      '1. Wait for "Welcome"\n2. Tap "Welcome"',
+      meets,
+      2,
+    );
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+    assert.deepEqual(world.taps, []);
+    assert.deepEqual(actions, [...withheld, 'dialog dismiss', 'press']);
+  });
+}
+
+for (const [ended, plan, meets, taps, before] of [
+  ['the link line answered its question', `1. ${line}\n2. Tap "Welcome"`, 'touch', ['Open'], []],
+  [
+    'a dialog step answered the late question',
+    `1. ${line}\n2. Accept the dialog\n3. Tap "Welcome"`,
+    'both',
+    [],
+    ['dialog accept'],
+  ],
+  [
+    'the next link line answered its question',
+    `1. ${line}\n2. ${line}\n3. Tap "Welcome"`,
+    'touch',
+    ['Open'],
+    [],
+  ],
+] as const)
+  test(`once ${ended}, a new Open question is declined and the plan goes on`, async () => {
+    const links = plan.split('Open link').length - 1;
+    const { ledger, world, actions } = await lateQuestion(plan, meets, 2, (_label, { sentAt }) =>
+      taps.length && sentAt.length === links ? recorded.ios.tapped : recorded.ios.noAlert,
+    );
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger));
+    assert.deepEqual(world.taps, taps);
+    assert.deepEqual(actions, [...before, 'press', 'dialog dismiss', 'press']);
+  });
+
 test('a command that fails is not repeated and the row says the outcome is unknown', async () => {
   const { ledger, world } = await walk(`1. ${line}`, {
     platform: 'android',

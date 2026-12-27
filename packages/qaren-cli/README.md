@@ -1312,7 +1312,10 @@ question with Open. It knows that question only in English: on a simulator in an
 language the line can pass while the question is still open, and the next line then meets it.
 QaReN finds the question by its Open button and does not check which app it names. If iOS does
 not ask about the plan's own link and the app reacts to it by opening another app within about
-5 s, QaReN can approve opening that other app.
+5 s, QaReN can approve opening that other app. When such a question first shows after the
+line has passed, QaReN presses Cancel once and the line that meets it refuses with
+`LINK_NOT_DELIVERED` and names the link line, unless a dialog step answers it; this holds until
+the plan answers one or the next link line passes, also for a question the app itself causes.
 
 The line passes once QaReN then sees the app in front in the same process; an app that leaves
 a moment later is met by the next line. The system does not report whether the app used the

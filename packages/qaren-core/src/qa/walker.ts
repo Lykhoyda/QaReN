@@ -140,6 +140,7 @@ import {
   LINK_NOT_SENT,
   LINK_NOT_SENT_SINCE_RESTART,
   LINK_PROMPT_OPEN,
+  linkAskedLate,
   LINK_UNAVAILABLE,
   findsTarget,
   isLinkTarget,
@@ -1220,6 +1221,10 @@ export interface WalkSequence {
   // is set only when a replay miss hands the allowance on to the re-walk of the same line, which keeps its
   // deadline.
   tapWait?: { line: number; startedAt?: number; link?: true };
+  // The line of a passed iOS Open link whose Open question never came. Until the plan answers such a question
+  // or the next link line passes, recovery ends the run at one instead of declining it. A question the app itself
+  // causes in that time looks the same and ends the run too. An iOS app that restarts ends the run by itself.
+  linkUnasked?: number;
   // When the plan's last acting or waiting step passed; a paced step counts its wait from here. Unset until the
   // first action passes, so nothing waits before it.
   screenSince?: number;
@@ -2836,6 +2841,31 @@ async function walkBlockScoped(
         });
     }
   };
+  // iOS asks whether to open a link in an alert with an Open button; an app's own alert reads as front 'app'.
+  const asksToOpenLink = ({ front, elements }: Screen): boolean =>
+    deps.platform === 'ios' &&
+    front === 'dialog' &&
+    elements.some((element) => element.label === 'Open');
+  const linkContext = (item: Item): LinkContext => ({
+    line: item.line,
+    now: deps.now,
+    sleep: pause,
+    ...(deps.cancelled ? { cancelled: deps.cancelled } : {}),
+  });
+  const cancelLinkQuestion = async (item: Item, read: Observation, session: LinkSession) => {
+    await mutate(
+      item,
+      read,
+      'dialog',
+      async (dispatch) => {
+        dispatch.authorize();
+        await session.cancelPrompt(linkContext(item));
+        return { ok: true, proven: false, mutation: 'possible' };
+      },
+      deps.walkDeadlineMs,
+      'recovery',
+    );
+  };
   // The one place that turns a touch withheld for a late system prompt into an error the step recovers from.
   const mutate = async (...args: Parameters<typeof dispatchMutation>): Promise<ActResult> => {
     const state = {
@@ -2847,6 +2877,8 @@ async function walkBlockScoped(
     };
     const result = await dispatchMutation(...args);
     const owner = args[5] ?? 'step';
+    if (owner === 'step' && result.ok && asksToOpenLink(args[1].screen))
+      sequence.linkUnasked = undefined;
     if (owner !== 'step' || result.ok) return result;
     const code = result.error?.split(':', 1)[0];
     if (code !== 'SYSTEM_ALERT_INTERRUPTION' && code !== 'SYSTEM_ALERT_UNREADABLE') return result;
@@ -2971,12 +3003,7 @@ async function walkBlockScoped(
         'link-not-sent',
       );
 
-    const context: LinkContext = {
-      line: item.line,
-      now: deps.now,
-      sleep: pause,
-      ...(deps.cancelled ? { cancelled: deps.cancelled } : {}),
-    };
+    const context = linkContext(item);
     let sent: LinkSend | undefined;
     await mutate(
       item,
@@ -3003,23 +3030,8 @@ async function walkBlockScoped(
         front = screen.front;
         // iOS reads an alert only while the app itself is in front, and Android's names the app's own request.
         // The next line meets that alert, as it does after a Tap; only the link's own prompt holds the link back.
-        if (
-          deps.platform === 'ios' &&
-          front === 'dialog' &&
-          screen.elements.some((element) => element.label === 'Open')
-        ) {
-          await mutate(
-            item,
-            read,
-            'dialog',
-            async (dispatch) => {
-              dispatch.authorize();
-              await session.cancelPrompt(context);
-              return { ok: true, proven: false, mutation: 'possible' };
-            },
-            deps.walkDeadlineMs,
-            'recovery',
-          );
+        if (asksToOpenLink(screen)) {
+          await cancelLinkQuestion(item, read, session);
           return refused(LINK_PROMPT_OPEN);
         }
         lost =
@@ -3037,6 +3049,8 @@ async function walkBlockScoped(
           });
           // The screen the link opens may still be loading when the next Tap looks for its target.
           sequence.tapWait = { line: item.line, link: true };
+          sequence.linkUnasked =
+            deps.platform === 'ios' && sent !== 'answered' ? item.line : undefined;
           if (sequence.launchWait === true) sequence.launchWait = 'link';
           return undefined;
         }
@@ -6415,6 +6429,21 @@ async function walkBlockScoped(
           ? { refuse: IOS_OWNER_PROMPT_REFUSAL.code, reason: IOS_OWNER_PROMPT_REFUSAL.message }
           : NAVIGATION_ONLY_DIALOG,
       );
+    // Declining it as any other prompt would let the plan pass with a link that never reached the app. A dialog
+    // step answers it with the plan's own action.
+    if (
+      sequence.linkUnasked !== undefined &&
+      deps.linkSession &&
+      item.kind !== 'dialog' &&
+      asksToOpenLink(fresh.screen)
+    ) {
+      await cancelLinkQuestion(item, fresh, deps.linkSession);
+      const message = linkAskedLate(sequence.linkUnasked);
+      return {
+        ...failed(item, attempt, message, fresh.screen, undefined),
+        refusal: refuseItem(item, { code: LINK_NOT_DELIVERED, message }),
+      };
+    }
     if (fresh.screen.front === 'dialog' && next?.kind === 'dialog') return undefined;
     const declinedPrompts = (sequence.declinedPrompts ??= new Set());
     // A dialog step answers with its own action, so only other steps decline by default.
