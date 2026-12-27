@@ -410,7 +410,8 @@ terminal record. Live events exclude plan and screen text, reasons, selectors,
 refs, block names and screenshots; cleanup exposes only allowlisted resource
 names and status kinds. The one exception is a
 [person step](#ask-a-person-to-act): its start carries the quoted request and the
-time limit, with any value of three or more characters that the plan types shown as `•••`. The view shows them under
+time limit, with any value of three or more characters that the plan types or an
+[Open link line](#open-an-app-link) carries shown as `•••`. The view shows them under
 `YOUR TURN` while the step waits, `--plain` prints them once, and `--json` adds them
 to the step as `cue`.
 
@@ -1336,8 +1337,8 @@ The other refusals (exit 4) are:
 | `LINK_NOT_DELIVERED` | the command that opens the link failed, or the app was not in front afterwards | once, at most |
 
 A link can carry a token, so never put a live one in a plan. QaReN writes the link itself only
-as `myapp://…`. When the app shows a value of the link on screen, results, reports and run
-files show `•••` and Jev questions a placeholder, as for the text of a literal Fill. That
+as `myapp://…`. When the app shows a value of the link on screen, or another line of the plan
+repeats it, results, reports, run files and [requests to a person](#ask-a-person-to-act) show `•••` and Jev questions a placeholder, as for the text of a literal Fill. That
 covers every value after an `=` sign and each path part that holds more than letters and
 hyphens, such as `4821`, raw and percent-decoded. It has these limits:
 
@@ -2169,7 +2170,8 @@ deadline, apart from time QaReN spends restarting its own runner, and a
 
 - Quote a target that only the next screen shows. If it is already there when the step
   begins, the step passes and its row says that the target was already on screen.
-- The request is shown as written, except that a value of three or more characters that the plan types appears as `•••`,
+- The request is shown as written, except that a value of three or more characters that the plan types or an
+  [Open link line](#open-an-app-link) carries appears as `•••`,
   also with other digit spacing. Do not put personal data in it.
 - Keep a phone unlocked while it waits, and have the person stay in the app. If the tap
   opens a system prompt on a physical iPhone, the run still ends with

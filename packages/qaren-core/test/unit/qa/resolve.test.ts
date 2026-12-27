@@ -29,16 +29,11 @@ const check = { kind: 'check' as const, text: 'The profile was saved', literal: 
 
 test('phrase name mismatches and unnamed picks refuse before any mutation', async () => {
   for (const labelSource of ['direct', 'descendant'] as const) {
-    for (const [line, label, extra, missing] of [
-      [
-        'Tap the Base action button',
-        'Header action',
-        { testID: 'qa-covered-header-action' },
-        'base',
-      ],
-      ['Tap the Base action button', 'Database action', {}, 'base'],
-      ['Tap the button', '', { value: 'Base action' }, undefined],
-      ['Tap sign in', 'Log in', {}, 'sign'],
+    for (const [line, label, extra, named] of [
+      ['Tap the Base action button', 'Header action', { testID: 'qa-covered-header-action' }, true],
+      ['Tap the Base action button', 'Database action', {}, true],
+      ['Tap the button', '', { value: 'Base action' }, false],
+      ['Tap sign in', 'Log in', {}, true],
     ] as const) {
       const observed = screen([
         element('@pick', label, {
@@ -56,7 +51,10 @@ test('phrase name mismatches and unnamed picks refuse before any mutation', asyn
       const ledger = await runPlan(parsePlan(`1. ${line}`).blocks!, f.deps);
       assert.equal(ledger.verdict, 'FAIL');
       assert.match(ledger.failure?.seen ?? '', /TARGET_NOT_FOUND/);
-      if (missing) assert.ok(ledger.failure?.seen?.includes(`"${missing}"`));
+      assert.match(
+        ledger.failure?.seen ?? '',
+        named ? /name does not contain every word of the target/ : /has no observed name/,
+      );
       const resolved = await resolveTarget(
         step(line),
         observed,

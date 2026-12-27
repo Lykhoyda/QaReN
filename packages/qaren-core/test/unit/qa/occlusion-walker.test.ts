@@ -2192,7 +2192,7 @@ test('an unnamed semantic target refuses before dispatch even if the handler wou
   assert.equal(f.calls.filter((c) => c.startsWith('press')).length, 0);
   assert.match(
     renderReason(outcome.failure?.seen ?? '', (text) => text),
-    /TARGET_NOT_FOUND: the selected candidate's observed name does not contain "close"/,
+    /TARGET_NOT_FOUND: the selected candidate's observed name does not contain every word of the target/,
   );
 });
 

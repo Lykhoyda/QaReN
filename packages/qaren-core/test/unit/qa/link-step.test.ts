@@ -27,7 +27,7 @@ import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import type { Judge } from '../../../dist/qa/questions.js';
 import { runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { okResult, failResult } from '../../../dist/utils.js';
-import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { choice, element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 // Intent of the Open link step: a plan line that opens the app's own link while the app is open. It is sent
 // once, never to a blank app, and nothing QaReN writes holds any part of the link after its scheme.
@@ -471,6 +471,25 @@ test('a model question after a link gets a placeholder for the token the app sho
   assert.match(asked, /Order 7 on deeplink[^}]*\[QAREN_VALUE_\d+\]/);
   assert.doesNotMatch(asked, /abc123/);
 });
+
+// Intent: the README promise that results hide a value the plan types or a link carries, also when the reason is
+// that the model picked a control with another name.
+for (const [kind, later] of [
+  ['link', 'Open link "rndatest://deeplink?token=hidden-Q1940"'],
+  ['typed', 'Type "hidden-Q1940" into "Name"'],
+])
+  test(`a picked control with another name does not bring back a ${kind} value of the plan`, async () => {
+    const judge = scriptedJudge((questions) =>
+      Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, choice(q)])),
+    );
+    const { blocks } = parsePlan(`1. Tap the hidden-Q1940 card\n2. ${later}`);
+    assert.ok(blocks);
+    const f = walker([screen([element('@pay', 'Pay')])], judge);
+    const ledger = await runPlan(blocks, f.deps);
+    assert.equal(ledger.verdict, 'FAIL');
+    assert.doesNotMatch(JSON.stringify(ledger), /q1940/i);
+    assert.match(ledger.failure?.seen ?? '', /observed name does not contain every word/);
+  });
 
 test('strict pictures stop at a screen that shows a hidden value, not at a short one', async () => {
   for (const [text, held] of [
