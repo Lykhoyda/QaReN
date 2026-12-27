@@ -359,7 +359,8 @@ The `run` event records the QaReN package version, the build commit from
 `QAREN_BUILD_COMMIT` when set at compile time, the harness claimed by its own
 environment markers, all matching harness markers, opt-in flag names, and
 `PI_MODEL` only when Pi is the selected harness.
-Flag values and harness session keys are never recorded. Every identity string
+Harness session keys are never recorded, nor are flag values, except the scenario name of
+[`--mock-scenario`](#launch-in-a-named-mock-scenario), which the event keeps as `mock`. Every identity string
 passes through a 64-character identifier filter; this bounds its shape rather
 than anonymising it. Markers can be inherited or spoofed, so multiple markers
 make attribution ambiguous. A failed `steps` stage preserves the core's specific
@@ -379,6 +380,14 @@ Each plan line streams a value-free start (operation identity, line and kind)
 before it runs, so its TTY and JSON row shows as running until its outcome
 arrives; a started line that never reports before the run ends is shown as
 unfinished.
+
+A check started with `--mock-scenario` is marked from its `run` event on, also when it ends without a
+final event. The TTY view keeps the
+[`MOCKED` line](#results-saved-plans-and-privacy) under the steps, cut at the terminal's width while the
+run is live, and above the verdict once it ends. `--plain` prints it under the header and again above the
+verdict, and `--json` has it as a top-level `mock`. Until the end event, `requested` means that the app has
+not confirmed the scenario yet, and `confirmed` that it had when the walk began. A mark the viewer cannot
+read shows as `UNQUALIFIED (malformed mock provenance)`, in JSON as `mockInvalid`.
 
 On a TTY, the view redraws every 250 ms; Ctrl-C exits only the viewer.
 The owner's identity is checked at most every two seconds and never after the
@@ -2338,7 +2347,7 @@ The JSON receipt, `run.json`, `ledger.json`, `qaren status` and
 `confirmation`: `requested` (never confirmed), `confirmed` or `lost`. The report,
 the terminal summary and `qaren watch` say
 `MOCKED · empty-list · confirmed (not a real-server check)`, also on a failure or
-refusal. An ordinary run has no `mock`.
+refusal; `qaren watch` [says it while the check runs](#watch-a-run) too. An ordinary run has no `mock`.
 
 A mocked check neither replays nor saves blocks, except that a configured
 `loginBlock` still runs. It leaves `.qaren/plans/` alone, compares a repeated

@@ -783,6 +783,26 @@ fn every_output_of_a_whole_mocked_check_says_so_and_holds_nothing_private() {
                 "{case}: {narrow}"
             );
 
+            // The same run, had it died before its final event: what it wrote until then says so too.
+            let events = home.join("runs").join(&id).join("logs/events.jsonl");
+            let all = std::fs::read_to_string(&events).unwrap();
+            let (before, last) = all.trim_end().rsplit_once('\n').unwrap();
+            assert!(last.contains("\"event\":\"end\""), "{case}: {last}");
+            std::fs::write(&events, format!("{before}\n")).unwrap();
+            let last_known = if confirmation == "lost" {
+                "confirmed"
+            } else {
+                &confirmation
+            };
+            let (_, cut, _) = qaren(&app, &home, &["watch", &id, "--json"]);
+            let cut: Value = serde_json::from_str(&cut).unwrap();
+            assert_eq!(cut["state"], "incomplete", "{case}");
+            assert_eq!(
+                cut["mock"],
+                json!({ "mocked": true, "scenario": name, "confirmation": last_known }),
+                "{case}"
+            );
+
             let launches = std::fs::read_to_string(dir.join("launched")).unwrap();
             assert_eq!(launches.lines().count(), 1, "{case}");
             let (_, nonce) = launches.split_once("qaren.mock.nonce ").unwrap();

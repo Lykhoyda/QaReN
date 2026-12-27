@@ -5569,12 +5569,14 @@ fn start_events(runner: &dyn Runner, req: &RunRequest, run_id: &str, run_dir: &P
     .into_iter()
     .filter_map(|(enabled, name)| enabled.then_some(name))
     .collect();
+    let mock = req.mock_scenario.clone().map(MockSummary::requested);
     events::run(
         run_id,
         verb(req),
         platform_str(req.platform),
         &client,
         &flags,
+        mock.as_ref(),
     );
     events::attach(&run_dir.join("logs").join("events.jsonl"));
     crate::progress::watch_hint(run_id);
