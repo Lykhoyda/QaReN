@@ -1272,8 +1272,12 @@ within one frame, so a guard that fails only when both taps arrive before the
 next render still passes. A control that recognizes a double tap only when the
 taps fall closer together may treat the pair as two single taps.
 
-A Double tap line passes only on the runner's read-back that it sent two taps;
-the row then reads `2 taps sent back to back` and the ledger row carries
+A Double tap line needs two things to pass: the runner's read-back that it sent
+two taps, and the [evidence of an effect](#occluded-taps-and-focus) that a Tap
+needs, such as a changed screen. After two confirmed taps without that evidence,
+the line fails as a Tap would, usually with
+[`ACTION_OUTCOME_UNCERTAIN`](#uncertain-outcome-reasons). With the read-back,
+the row reads `2 taps sent back to back` and the ledger row carries
 `taps: 2`, and the receipt's `ledger.double_taps` lists the line. A changed
 screen never stands in for that read-back, because one tap on a guarded control
 looks the same as two. Without it the line refuses (exit 4) and is never sent
@@ -4870,9 +4874,11 @@ substring, so quote it exactly as the app shows it: a misspelled target is
 always absent. It needs no key and never asks Jev.
 Before this form existed the same line was a phrase check judged by Jev.
 
-The intended screen must be named earlier in the same block: the nearest quoted
-`Wait for`, `starts on:` or literal `✓` line whose text does not overlap the
-absent target. A block without one refuses `PLAN_UNPARSEABLE` with "an absence
+The intended screen must be named earlier in the same block. QaReN takes the
+nearest quoted `Wait for` or `starts on:` line, even when a `✓` line is closer,
+and the nearest literal `✓` line only when there is no such line. It passes over
+a line whose text overlaps the absent target. A block without a usable line
+refuses `PLAN_UNPARSEABLE` with "an absence
 check needs the intended screen named before it in its block". That screen stays
 mounted in the native tree on every passing read; a scrolled-out anchor counts.
 A [saved block](#saved-blocks), a saved login block included, picks the same line
