@@ -4771,8 +4771,10 @@ icon.
 
 Beside a view without a size, the check can still pass in four cases for words that are there:
 
-- words split over two controls whose text QaReN cannot read as plain, such as the names of two
-  tabs, or over a text and the placeholder of a field, as on other pages;
+- words split over two texts when QaReN cannot read one of them as plain and the phone does not
+  list it by its own words, such as the names of two tabs, or, beside a plain text, the text of a
+  `TouchableOpacity` with a label of its own or an animated text hidden from accessibility; or
+  words split over a text and the placeholder of a field, as on other pages;
 - words behind a screen that native code opened, when the phone still lists a view of the page;
 - words that a plain view holds only as its spoken value and does not draw, when that view is
   not marked accessible, nothing else is shown outside an open sheet and the page behind the
@@ -4783,8 +4785,9 @@ Beside a view without a size, the check can still pass in four cases for words t
 On Android a view with a testID and no size leaves React's text not read
 completely.
 The comparison sends no words of a view, and the message gives only how many views
-could not be read and their native types, with `alert` for an open alert and `page` for a page
-of which the phone lists no view. The answer for a text field can tell QaReN that
+could not be read and their native types, with `alert` for an open alert, `page` for a page
+of which the phone lists no view and `split` for texts that QaReN read and that can show the
+words only together. The answer for a text field can tell QaReN that
 the field is not empty. For a field in plain sight the app gives one only on iOS and only
 beside a view with a testID and no size. One rule holds for every such view,
 whatever else is on the screen. The check stays
@@ -4824,9 +4827,9 @@ another window of the app, such as an alert, a date picker, a popup menu or a
 native sheet: the phone then lists only that window, and QaReN trusts the list
 only when it shows, at the same size, a testID or a whole text of the screen the
 words would be on. A screen with neither stays unsure too. The check can still pass for words split over two
-controls, for words split over two plain texts unless it is an iOS screen with a view that has a testID and
-no size, for words an animation sets natively, on iOS behind a view marked as modal or a native sheet
-while every view with a testID has a size, and on Android behind a window that repeats a testID or text of the screen
+controls or over a control and a plain text, for words split over two plain texts unless it is an iOS screen with
+a view that has a testID and no size, for words an animation sets natively, on iOS behind a view marked as modal
+or a native sheet while every view with a testID has a size, and on Android behind a window that repeats a testID or text of the screen
 beneath at the same size, behind a native sheet whose window has the sheet's own
 testID and size, and behind a dialog of the app's native code that holds a second
 React root. In installed-app mode it is always missed. Text in a `display: none`

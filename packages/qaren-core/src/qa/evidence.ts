@@ -10,6 +10,7 @@ import {
   keyboardHidesWords,
   listedValues,
   nativeTypeOf,
+  onKeyboard,
   soleLabelTextOf,
   type Element,
   type Screen,
@@ -250,8 +251,8 @@ export type AbsenceEvidence =
   | { verdict: 'unsure'; cause: AbsenceCause }
   // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
   // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
-  // those or in a control whose text may hold the words. Two types name no view: 'alert' is an alert of the app in
-  // front of them, 'page' a page of which iOS lists no view. 'RCTText' also stands for texts that may show the words
+  // those or in a control whose text may hold the words. Three types name no view: 'alert' is an alert of the app
+  // in front of them, 'page' a page of which iOS lists no view, 'split' texts that were read and may show the words
   // only together.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
@@ -534,7 +535,7 @@ const tabScreens = (typography: HostTypography, host: number): number =>
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
 // On iOS the same answer settles a shown text on a control that the app cannot report as plain.
 // Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread, with 'alert'
-// for an alert of the app and 'page' for a page that iOS does not list.
+// for an alert of the app, 'page' for a page that iOS does not list and 'split' for words that texts may show together.
 function hiddenReactCarrier(
   screen: Screen,
   text: string,
@@ -618,15 +619,14 @@ function hiddenReactCarrier(
   if (flat && appAlertInFront(screen)) open.unshift('alert');
   // With none of its views listed, the page may still be in sight, such as above a share sheet.
   else if (flat && listedIn(screen, evidence, typography).length === 0) open.unshift('page');
-  // Either list alone may miss a part: React's an animated text, the phone's a text in a labelled group.
+  // Either list alone may miss a part: React's an animated text, the phone's a text in a labelled group or one hidden from
+  // accessibility, which is drawn all the same. The keys of a keyboard are one letter each and could spell any words.
   if (flat && open.length === 0) {
-    const shown = [
-      ...typography.nodes.flatMap(({ text: own }, at) =>
-        own.kind === 'block' && evidence.hosts[at].hidden !== true ? own.content : [],
-      ),
-      ...screen.elements.flatMap((e) => (e.ref.startsWith('react:') ? [] : (e.label ?? []))),
+    const texts = [
+      ...typography.nodes.flatMap(({ text: own }) => (own.kind === 'block' ? own.content : [])),
+      ...screen.elements.flatMap((e) => (onKeyboard(e) ? [] : (e.label ?? []))),
     ];
-    if (spreadOver(shown, text)) open.push('RCTText');
+    if (spreadOver(texts, text)) open.push('split');
   }
   return answered || open.length === 0 ? open : 'unread';
 }

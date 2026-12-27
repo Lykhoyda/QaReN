@@ -3,6 +3,7 @@
 // compared.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { captureScreen } from '../../../dist/qa/capture.js';
@@ -107,7 +108,8 @@ const checkOf = (words: string, anchor = 'note-screen') =>
   `1. Wait for "${anchor}"\n✓ "${words}" is not on screen\n`;
 type Tree = () => Fiber[];
 
-// What the phone lists: its texts and views in one window, in pixels. A window of the app may stand alone there.
+// What the phone lists: its texts and views in one window, in pixels. A window of the app may stand alone there. A Key
+// hangs from the Keyboard listed with it.
 interface Listed {
   window: Rect;
   // Android alone sends one.
@@ -151,6 +153,7 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
     const shownNodes = (listed?.nodes ?? []).filter(
       ([type]) => absent !== undefined || type !== 'Element(7)',
     );
+    const keyboard = 2 + shownNodes.findIndex(([type]) => type === 'Keyboard');
     const nodes = (
       listed
         ? [
@@ -159,7 +162,7 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
             ...shownNodes.map(([type, label, identifier, rect, value], at) => ({
               ...front,
               ref: `@n${at}`,
-              parentIndex: 1,
+              parentIndex: type === 'Key' ? keyboard : 1,
               type,
               label,
               identifier,
@@ -1039,9 +1042,24 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
   ]);
 });
 
+// The keyboard an iPhone 17 simulator, iOS 26.5, listed over the Test App's Profile screen.
+const recordedKeyboard = (): Listed['nodes'] => {
+  const rows: Array<[number | null, string, string | null, string | null, Rect, boolean]> =
+    JSON.parse(
+      readFileSync(
+        new URL('../../fixtures/keyboard-cover/ios-profile.json', import.meta.url),
+        'utf8',
+      ),
+    ).wait;
+  return rows
+    .filter(([, type, , , rect]) => (type === 'Keyboard' || type === 'Key') && rect[2] > 0)
+    .map(([, type, id, label, rect]) => [type, label ?? '', id ?? '', rect]);
+};
+
 // Intent: beside a pull-to-refresh control with a testID the check passed for "Copper total" in sight, drawn as two texts
 // in a labelled group, because no single text holds it; before, that control kept every such check unsure. QaReN does
-// not know where the app draws each text, so their order settles nothing.
+// not know where the app draws each text, so their order settles nothing. A text hidden from accessibility is still
+// drawn. iOS lists each key of its keyboard with the letter as its label, and those are no text of the app.
 test('on iOS words split over texts keep the check unsure beside a view with a testID and no size', () => {
   const group = (...texts: string[]) => labelled(...texts.map((words) => text(words)));
   const split = (name: string, words: string, expected: string, ...texts: string[]) =>
@@ -1055,21 +1073,21 @@ test('on iOS words split over texts keep the check unsure beside a view with a t
     ],
   };
   return assertVerdicts([
-    split('two texts', 'Copper total', 'RCTText', 'Copper ', 'total'),
+    split('two texts', 'Copper total', 'split', 'Copper ', 'total'),
     split(
       'two texts drawn in the other order',
       'Copper total',
-      'RCTText',
+      'split',
       'total due',
       'Pure Copper',
     ),
-    split('three texts', 'Copper total due', 'RCTText', 'due', 'Copper', 'total'),
-    split('a line break inside one text', 'Copper total', 'RCTText', 'Copper\ntotal'),
+    split('three texts', 'Copper total due', 'split', 'due', 'Copper', 'total'),
+    split('a line break inside one text', 'Copper total', 'split', 'Copper\ntotal'),
     [
       'a text and one that only the phone lists',
       'Copper total',
       () => [pushed(list(refreshControl()), text('Copper'), animated(text('total')))],
-      'RCTText',
+      'split',
       'ios',
       total,
     ],
@@ -1079,10 +1097,28 @@ test('on iOS words split over texts keep the check unsure beside a view with a t
     besideControl(
       'two texts, one of them hidden from accessibility',
       'Copper total',
-      'PASS',
+      'split',
       hidden(text('Copper')),
       group('total'),
     ),
+    besideControl(
+      'two texts, both hidden from accessibility',
+      'Copper total',
+      'split',
+      labelled(hidden(text('Copper'), text('total'))),
+    ),
+    [
+      'words that the keys of an open keyboard could spell',
+      'report saved',
+      () => [pushed(list(refreshControl()))],
+      'PASS',
+      'ios',
+      {
+        window: [0, 0, 402, 874],
+        anchor: 'note-screen',
+        nodes: [['Other', '', 'note-screen', [10, 20, 200, 40]], ...recordedKeyboard()],
+      },
+    ],
     [
       'two texts while every view with a testID has a size',
       'Copper total',
