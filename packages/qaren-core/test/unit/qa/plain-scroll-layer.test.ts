@@ -27,6 +27,8 @@ interface Layer {
   listed?: number;
   views?: number;
   reactRect?: Rect;
+  // Listed after everything else, wherever it starts.
+  last?: true;
 }
 // The Test App's unnamed-cards list: how far it was scrolled past the recorded place, the layers over it from back to
 // front, and how often its own `Presses` text above the list counted a touch.
@@ -34,6 +36,8 @@ interface AppState {
   scrolled: number;
   presses: number;
   layers?: Layer[];
+  // What the first row of the iOS 26.5 list is called once the drag renamed it.
+  firstRow?: string;
   // A button that iOS does not list, as in p9-obs27-presence.json.
   reactOnlyButton?: true;
 }
@@ -54,8 +58,18 @@ const screenOf = (args: any): Screen => ({
   ),
   captureCoverage: { native: args.nativeAcquisition, react: args.coverage.react },
 });
-// Below the header, as the app's own content is.
-const LAYER = { x: 0, y: 116, width: 402, height: 758 };
+// `join` finds a parent by its place in the list, so an added or removed view moves every number after it.
+const renumber = (nodes: any[]) => {
+  const place = new Map(nodes.map((n, i) => [n.index, i]));
+  for (const node of nodes) {
+    node.index = place.get(node.index);
+    node.ref = `@e${node.index}`;
+    if (node.parentIndex !== undefined) node.parentIndex = place.get(node.parentIndex);
+  }
+};
+// Where the view that holds the list is. iOS lists the views in one parent by their top edge and, at the same edge, by
+// their drawing order, so `reading` lists a layer after the list only when it starts no higher than this.
+const LAYER = { x: 0, y: 224.66666412353516, width: 402, height: 649.3333129882813 };
 
 // One real iOS reading of that screen, changed only where the app state differs from the recorded one. `late` is an
 // ordinary one that also asked for React's layout and got no answer in time: every fact React had for it is missing.
@@ -84,12 +98,14 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
       rect: { ...rect },
       text: { kind: 'none' },
     });
-  const app = nodes.find((n: any) => n.label === 'Result: none' && n.rect.y === LAYER.y);
+  const inside = nodes.find((n: any) => n.index === list.parentIndex);
+  const app = nodes.find((n: any) => n.index === inside.parentIndex);
   for (const layer of state.layers ?? []) {
     const { testID, pointerEvents, parentPointerEvents, rect = LAYER } = layer;
     for (let i = 0; i < (layer.listed ?? 1); i += 1) {
       const index = nodes.length;
-      nodes.push({
+      const at = rect.y < inside.rect.y && !layer.last ? nodes.indexOf(inside) : index;
+      nodes.splice(at, 0, {
         ref: `@e${index}`,
         index,
         parentIndex: app.index,
@@ -100,7 +116,8 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
         hittable: true,
         rect: { ...rect },
       });
-      args.nativePresence?.nodes.push({ status: 'observed', labelSource: 'direct' });
+      args.nativePresence?.nodes.splice(at, 0, { status: 'observed', labelSource: 'direct' });
+      renumber(nodes);
     }
     const parent = host(parentPointerEvents ? { pointerEvents: parentPointerEvents } : {});
     place(parent, null, rect);
@@ -132,8 +149,10 @@ function reading(state: AppState, mode: 'ordinary' | 'layout' | 'presence' | 'la
 
 // One real reading of another screen, where iOS 26.5 lists the full-screen layer before the list it is drawn over. The
 // drag that was sent there changed these two texts and nothing else.
-function listedFirst({ presses }: AppState): Screen {
+function listedFirst({ presses, firstRow }: AppState): Screen {
   const args = fixture('ios-26-5/scroll-under-layer-ordinary');
+  // The row has a testID; iOS gives its label to the two plain views around the rows as well.
+  for (const node of args.nodes) if (firstRow && node.label === 'Row 1') node.label = firstRow;
   for (const node of args.nodes)
     if (presses && node.label)
       node.label = node.label
@@ -206,6 +225,15 @@ async function scroll(
 const layerTakesIt = (app: AppState) => void (app.presses += 1);
 const listMoves = (app: AppState) => void (app.scrolled += 230);
 const TAGGED = { testID: 'qa-read-cover' };
+// Also over the header that stands above the list in the same parent.
+const HIGHER = { x: 0, y: 116, width: 402, height: 758 };
+// The empty view of its own that iOS 27.2 lists last on every screen. React has no view for it.
+const TOOLBAR: Layer = {
+  testID: 'Toolbar',
+  views: 0,
+  rect: { x: 0, y: 0, width: 402, height: 874 },
+  last: true,
+};
 
 for (const cutOff of [false, true]) {
   const when = cutOff ? 'after a second read cut short' : 'after a complete second read';
@@ -233,8 +261,18 @@ for (const cutOff of [false, true]) {
   });
 }
 
-test('a layer that iOS lists before the list it covers gets one drag and a marked pass', async () => {
+test('a layer with a testID that starts above the list gets one drag and a marked pass', async () => {
   const { drags, result, row } = await scroll([], { drag: layerTakesIt, ordinary: listedFirst });
+  assert.equal(drags, 1);
+  assert.equal(result.block.outcome, 'pass');
+  assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 1 });
+});
+
+test('a drag that only changes the label of the first row gets a marked pass', async () => {
+  const { drags, result, row } = await scroll([], {
+    drag: (app) => void (app.firstRow = 'Row 1, seen'),
+    ordinary: listedFirst,
+  });
   assert.equal(drags, 1);
   assert.equal(result.block.outcome, 'pass');
   assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 1 });
@@ -268,11 +306,21 @@ for (const [name, layers] of [
 
 // After a complete second read, plain-scroll.test.ts owns the layer that takes touches, the box-none one and the one
 // under a none parent.
-test('a layer with a testID that takes touches is refused before any drag after a second read cut short', async () => {
+test('a layer with a testID that starts level with the list and takes touches is refused before any drag after a second read cut short', async () => {
   const { drags, result } = await scroll([TAGGED], { drag: layerTakesIt, cutOff: true });
   assert.equal(drags, 0);
   assert.equal(result.block.outcome, 'fail');
   assert.equal(result.failure?.cause, 'scroll_container_unreachable');
+});
+
+test('a layer with a testID that starts above the list gets one drag and a marked pass after a second read cut short', async () => {
+  const { drags, result, row } = await scroll([{ ...TAGGED, rect: HIGHER }, TOOLBAR], {
+    drag: layerTakesIt,
+    cutOff: true,
+  });
+  assert.equal(drags, 1);
+  assert.equal(result.block.outcome, 'pass');
+  assert.deepEqual(row.scrollDetail, { status: 'list_did_not_move', attempts: 1 });
 });
 
 for (const [name, layer] of [
@@ -324,6 +372,13 @@ for (const mode of ['ordinary', 'presence'] as const) {
     assert.equal(stayed(at(0), at(1)), false);
   });
 
+  test(`a text without a testID that changed is no proof that a list stayed in the ${mode} reading`, () => {
+    const after = at(0);
+    for (const element of after.elements)
+      if (element.label === 'Plans') element.label = 'Plans (3)';
+    assert.equal(stayed(at(0), after), false);
+  });
+
   test(`rows without names are no proof that a list stayed in the ${mode} reading`, () => {
     // The recorded rows are three nameless buttons of one size; without the title their scroll bars alone have a name.
     const nameless = () => {
@@ -334,3 +389,24 @@ for (const mode of ['ordinary', 'presence'] as const) {
     assert.equal(stayed(nameless(), nameless()), false);
   });
 }
+
+test('recycled rows that share a testID and moved by one row are no proof that a list stayed', () => {
+  // The rows of the iOS 26.5 reading as the cells of a native list: straight in the list, each a plain view with one card.
+  const at = (moved: number) => {
+    const args = fixture('ios-26-5/scroll-under-layer-ordinary');
+    const list = args.nodes.find((n: any) => n.type === 'ScrollView');
+    args.nodes = args.nodes.flatMap((node: any) => {
+      if (node.parentIndex === list.index) return [];
+      if (!node.identifier?.startsWith('qa-read-row-')) return [node];
+      const row = Number(node.identifier.slice('qa-read-row-'.length));
+      const cell = { ...node, parentIndex: list.index, label: `Row ${row + moved}` };
+      delete cell.identifier;
+      return [cell, { ...cell, index: 1_000 + row, parentIndex: node.index, identifier: 'card' }];
+    });
+    renumber(args.nodes);
+    return screenOf(args);
+  };
+  const { container } = plainScrollBand(at(0), 'down', 'ios');
+  assert.equal(listStayed(container!, at(0), at(0)), true);
+  assert.equal(listStayed(container!, at(0), at(1)), false);
+});

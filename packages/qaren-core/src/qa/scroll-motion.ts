@@ -14,11 +14,11 @@ type Frame = NonNullable<NativeNode['rect']>;
 const sameFrame = (a: Frame, b: Frame) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
-const identity = (element: Element) =>
+const identity = (element: Element, labelled = true) =>
   JSON.stringify([
     nativeTypeOf(element),
     element.testID ?? null,
-    element.testID === undefined ? (element.label ?? null) : null,
+    element.testID === undefined && labelled ? (element.label ?? null) : null,
     element.testID === undefined ? (element.placeholder ?? null) : null,
   ]);
 
@@ -54,13 +54,20 @@ export function listStayed(container: Element, before: Screen, after: Screen): b
   const was = listsAt(container, frame, before);
   const now = listsAt(container, frame, after);
   if (was.length !== 1 || now.length !== 1) return false;
-  const placed = (list: Element, screen: Screen) =>
-    contentOf(list, screen)
+  const placed = (list: Element, screen: Screen) => {
+    const content = contentOf(list, screen);
+    // iOS gives the view around a list's content the label of the first thing in it. That view is taller than the list
+    // and moves with it, so its frame tells. In a smaller one, such as a recycled row, the label can be the only trace.
+    const borrows = (view: Element) =>
+      elementFrame(view)!.height > frame.height &&
+      content.some((e) => e.label === view.label && ancestorsOf(e).includes(view));
+    return content
       .map((e) => {
         const { x, y, width, height } = elementFrame(e)!;
-        return `${identity(e)} ${x} ${y} ${width} ${height}`;
+        return `${identity(e, !borrows(e))} ${x} ${y} ${width} ${height}`;
       })
       .sort();
+  };
   const previous = contentOf(was[0], before);
   // Rows without a name look alike, so a list of them can move by one row and show the same frames.
   const named = (e: Element) =>

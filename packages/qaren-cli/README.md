@@ -3652,7 +3652,21 @@ that this read leaves unproven sends QaReN to React's layout, a separate read of
 up to one second. The layout proves that a cover takes touches when one captured
 element and one React host alone carry its testID, both have the same frame, and
 neither the host nor a `none` parent lets touches through. A layout that fails or
-comes too late proves nothing, and the drag goes out. A capture refused as
+comes too late proves nothing, and the drag goes out.
+On iOS, QaReN refuses only for a layer that iOS lists after the list, and iOS
+lists the views in one parent by their top edge. To know which result to expect,
+compare the top edge of the layer with that of the view beside it, in the same
+parent, that is the list or holds it:
+
+- The layer starts above that view, for example because it also covers a header
+  over the list. QaReN does not refuse, not even when the layer has a testID. It
+  drags once, and when the layer takes the touch, the step passes with the
+  warning described below.
+- The layer starts level with that view or lower. QaReN refuses before the drag
+  when the layer has a testID, covers the middle of the list and is proven to
+  take touches. Otherwise it drags once, as above.
+
+A capture refused as
 `NATIVE_SNAPSHOT_INCOMPLETE` leaves the later screenshots and the video
 [withheld](#why-were-my-screenshots-withheld). A complete presence capture
 replaces the pre-scroll observation and recalculates the band, even if a cover
@@ -3688,9 +3702,10 @@ moved. The step never fails or is refused for it. It passes without the mark whe
 a view inside the list appeared, went away or moved, when one without a testID
 changed its label, when nothing inside the list has a testID or label, when a
 screen reading was incomplete or gave QaReN no single list to drag, and on
-Android. A step carries one scroll note at most: `list_did_not_move` wins as soon
-as one drag changed the screen, and the notes below apply only when neither drag
-did.
+Android. The label that iOS gives the view around the list's whole content, that
+of the first row, does not count. A step carries one scroll note at most:
+`list_did_not_move` wins as soon as one drag changed the screen, and the notes
+below apply only when neither drag did.
 When the first scroll leaves the screen unchanged, QaReN scrolls once more under the same operation
 id; if both scrolls dispatched cleanly with complete native app captures
 before and after each attempt and neither changed the screen,
