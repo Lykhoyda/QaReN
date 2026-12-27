@@ -1289,7 +1289,7 @@ sent, so QaReN [declines the prompt and runs the step again](#ios-late-prompt).
 |---|---|---|
 | `DOUBLE_TAP_UNSUPPORTED` | an Android plan holds the line (refused at preflight, before any device work); the target is a keyboard key or has no coordinates; on iOS, the target is a button of the app's own alert or action sheet, whose first tap can close it and leave the second to land on what it uncovered; on iOS, the target is a button of a system prompt, which closes on the first tap | none |
 | `RN_FAST_RUNNER_STALE` | the iOS runner does not report capability `DOUBLE_TAP_V1` | none |
-| `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps | one or two may have landed |
+| `DOUBLE_TAP_UNCONFIRMED` | the runner's reply did not confirm both taps, as when the first tap opens the app's own alert, which stops the second | none, one or both may have landed |
 
 A passed block saves the line as `doubleTapOn` with the target's stored identity
 and replays it as a double tap. A stored `tapOn` under a Double tap line, or a
