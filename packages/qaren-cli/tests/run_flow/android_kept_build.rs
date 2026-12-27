@@ -517,3 +517,105 @@ fn a_pull_request_run_names_the_missing_emulator_without_promising_a_reuse() {
     assert!(next_action.contains(BUILT_AGAIN_NEXT), "{next_action}");
     assert!(!receipt.to_json().contains(REUSED_NEXT));
 }
+
+// Writes Expo's edit during prebuild and keeps what package.json holds when Gradle starts.
+fn expo_setup_seen_by_gradle(
+    mock: &mut MockRunner,
+    package: PathBuf,
+) -> std::sync::Arc<std::sync::Mutex<String>> {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let at_gradle = seen.clone();
+    mock.observe = Some(Box::new(move |spec| match spec.label.as_str() {
+        "expo-prebuild" => std::fs::write(&package, EXPO_SETUP_AFTER).unwrap(),
+        "gradle-assemble" => {
+            *at_gradle.lock().unwrap() = std::fs::read_to_string(&package).unwrap()
+        }
+        _ => {}
+    }));
+    seen
+}
+
+// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json,
+// nor on pnpm writing pnpm-lock.yaml again because that file was put back.
+#[test]
+fn expo_setup_on_android_is_put_back_before_gradle_starts() {
+    let check = Check::new();
+    let package = check.app.join("package.json");
+    std::fs::write(&package, EXPO_SETUP_BEFORE).unwrap();
+    let mut mock = android_mock();
+    let at_gradle = expo_setup_seen_by_gradle(&mut mock, package.clone());
+    script_android_preflight(&mut mock, &check.repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
+    script_android_launch_walk_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &check.req);
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(*at_gradle.lock().unwrap(), EXPO_SETUP_BEFORE);
+    assert_eq!(receipt.outcomes["expo_setup"], EXPO_SETUP_PUT_BACK);
+    assert_no_pnpm_exec_installs(&mock, &["expo-prebuild", "expo-start"]);
+    assert_eq!(
+        std::fs::read_to_string(&package).unwrap(),
+        EXPO_SETUP_BEFORE
+    );
+}
+
+// Source: only Expo's own setup is put back; the same bytes written by another command are that command's change.
+#[test]
+fn expo_setup_bytes_written_by_gradle_are_left_alone() {
+    let check = Check::new();
+    let package = check.app.join("package.json");
+    std::fs::write(&package, EXPO_SETUP_BEFORE).unwrap();
+    let mut mock = check.until_install();
+    expo_setup_at(&mut mock, "gradle-assemble", &package);
+    mock.expect_run(
+        "install -r -d",
+        CmdOutput::failed(1, "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"),
+    );
+
+    let receipt = check.fails(mock);
+
+    assert!(!receipt.outcomes.contains_key("expo_setup"));
+    assert_eq!(std::fs::read_to_string(&package).unwrap(), EXPO_SETUP_AFTER);
+}
+
+// Source: a pull request run starts from a fresh checkout every time, so Expo's setup runs in its worktree.
+#[test]
+fn expo_setup_in_a_pull_request_worktree_is_put_back_before_gradle_starts() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join("package.json"), EXPO_SETUP_BEFORE).unwrap();
+    let mut req = android_request(&repo, &app);
+    req.pr = pr_request(&repo, &app).pr;
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = PrRunner {
+        inner: android_mock(),
+        app: app.clone(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    // The run removes its worktree at the end, so the file is read when Gradle starts.
+    let at_gradle = expo_setup_seen_by_gradle(mock, wt.join("test-app/package.json"));
+    script_android_pr_preflight(mock, &repo, &wt, 37, false);
+    script_fresh_build(mock, GRADLE);
+    mock.expect_run("install -r -d", not_found(EMULATOR));
+    for _ in 0..7 {
+        script_silent_turn(mock, CmdOutput::success(NO_DEVICES));
+    }
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{}", receipt.to_json());
+    assert_eq!(*at_gradle.lock().unwrap(), EXPO_SETUP_BEFORE);
+    assert_eq!(receipt.outcomes["expo_setup"], EXPO_SETUP_PUT_BACK);
+}

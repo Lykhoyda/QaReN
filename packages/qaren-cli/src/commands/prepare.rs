@@ -4281,6 +4281,7 @@ fn native_prebuild_spec(
         ],
         build_seconds,
     )
+    .without_pnpm_install()
     .cwd(project_root)
     .env_remove("CI")
     .env("EXPO_NO_TELEMETRY", "1")
@@ -7060,11 +7061,22 @@ fn run_finite_build_exit(
     if let Err(failure) = claim_build_slot(ctx) {
         return (Err(failure), false);
     }
+    let package = ctx.record.candidate.project_root.join("package.json");
+    let prebuild = work == BuildWork::Prebuild;
+    let before = (prebuild || spec.label == "expo-run-ios")
+        .then(|| crate::recipes::read_regular(&package))
+        .flatten();
     let mut cleanup_attempted = false;
     let mut end = CommandEnd::NotStarted;
     let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted, &mut end);
     if result.is_err() && !cleanup_attempted {
         let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
+    }
+    // Only SDK 54 and older add missing scripts, and expo run:ios here needs SDK 56.
+    if let Some(line) =
+        before.and_then(|before| crate::expo_setup::put_back(&package, &before, prebuild))
+    {
+        ctx.notes.push(("expo_setup".into(), line));
     }
     let released = release_build_slot(ctx);
     if let Err(failure) = &released {

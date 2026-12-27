@@ -25,6 +25,7 @@ pub mod deps_cache;
 pub mod device_helpers;
 pub mod events;
 pub mod exec;
+pub mod expo_setup;
 pub mod expo_updates;
 pub mod failure;
 pub mod fingerprint;

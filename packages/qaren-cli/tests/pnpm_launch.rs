@@ -91,6 +91,30 @@ fn exec_probe_leaves_dependency_installation_to_the_deps_stage() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+// Source: pnpm must not rewrite the lockfile while a build runs. This is the one `pnpm exec` that no
+// `qaren check` flow reaches, and its niced form reaches pnpm through another program.
+#[test]
+fn android_prepare_build_leaves_dependency_installation_to_the_deps_stage() {
+    for niced in [false, true] {
+        let root = common::temp_repo();
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let pnpm = bin.join("pnpm");
+        std::fs::write(
+            &pnpm,
+            "#!/bin/sh\n[ \"${pnpm_config_verify_deps_before_run:-install}\" = false ] || /bin/mkdir node_modules\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&pnpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let spec = build_spec(&root, "emulator-5554", 5037, 8081, 30, niced, None);
+        let output = RealRunner::new().run(&spec.env("PATH", &path));
+        assert!(output.ok(), "{output:?}");
+        assert!(!root.join("node_modules").exists(), "niced: {niced}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn exec_probe_accepts_preserved_groups_and_refuses_bootstrap_group_changes() {
     // Newer pnpm releases move the command only without a terminal and must pass; a shim that always moves it must not.

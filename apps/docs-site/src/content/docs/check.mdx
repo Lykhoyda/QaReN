@@ -150,6 +150,10 @@ without `--installed-app` decides whether to build, which is slow. See the
 [candidate provenance contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#candidate-provenance)
 for excluded paths and untracked Watchman cookies.
 
+On the first build of an Expo app, Expo's native setup rewrites the `android` and `ios` scripts
+in `package.json`. When that is the only change to the file, QaReN puts it back and names it in the
+receipt under `outcomes.expo_setup`. Any other change to `package.json` still fails the run.
+
 ## Leases, cancellation and cleanup
 
 One run holds a device at a time within the

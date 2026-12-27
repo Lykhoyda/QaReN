@@ -71,6 +71,11 @@ impl Runner for TestRunner {
                 )
                 .unwrap();
             }
+            Some("expo-setup") => std::fs::write(
+                record.candidate.project_root.join("package.json"),
+                include_str!("../../../tests/fixtures/expo-setup/no-run-scripts-54-after.json"),
+            )
+            .unwrap(),
             Some("group") => {
                 if dir.exists() {
                     std::fs::write(dir.join("holder.json"), "unreadable").unwrap();
@@ -379,6 +384,30 @@ fn an_npm_apps_build_that_gets_no_terminal_blames_neither_npm_nor_pnpm() {
     assert_eq!(failure.code, FailureCode::BuildFailed);
     assert!(failure.detail.contains("No space left on device (os error 28)); npm is not the cause"), "{}", failure.detail);
     assert!(!format!("{failure:?}").contains("pnpm"), "{failure:?}");
+}
+
+// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json, whichever
+// package manager the app uses. The missing scripts are the wider of the two edits prebuild makes.
+#[test]
+fn expo_setup_of_an_npm_apps_prebuild_is_put_back() {
+    const BEFORE: &str = include_str!("../../../tests/fixtures/expo-setup/no-run-scripts-54-before.json");
+    let mut f = fixture("npm-expo-setup", Platform::Android);
+    let app = f.root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let package = app.join("package.json");
+    std::fs::write(&package, BEFORE).unwrap();
+    let spec = native_prebuild_spec(&app, "android", 3, &[], crate::package_manager::Manager::Npm);
+    assert_eq!(spec.program, "node");
+    f.runner.fault = Some("expo-setup");
+    f.runner.inner.expect_spawn_piped("prebuild --platform android --clean", 5000, "", Some(0));
+    f.runner.inner.expect_run("ps -p 5000 -o lstart=", CmdOutput::success(BIRTH));
+    f.runner.inner.expect_run("ps -p 5000 -o command=", CmdOutput::success("node"));
+    f.runner.inner.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let mut ctx = f.ctx();
+    run_finite_build(&mut ctx, &spec, BuildWork::Prebuild).unwrap();
+    let line = ctx.notes.iter().find(|(key, _)| key == "expo_setup").map(|(_, line)| line.as_str());
+    assert_eq!(line, Some(r#"Expo's native setup changed the "android" and "ios" scripts in package.json; QaReN put the file back as it was"#));
+    assert_eq!(std::fs::read_to_string(&package).unwrap(), BEFORE);
 }
 
 #[test]

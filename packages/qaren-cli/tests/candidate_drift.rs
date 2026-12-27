@@ -1432,3 +1432,30 @@ fn native_fingerprints_follow_the_selected_lockfile_and_manager_and_leave_pnpm_a
         std::fs::write(&lock, "{\"lockfileVersion\": 3}\n").unwrap();
     }
 }
+
+// Source: Expo's own edit of package.json must not fail the first check; one more change still must.
+#[test]
+fn expo_setup_put_back_is_no_drift_and_one_more_script_still_is() {
+    const BEFORE: &str = include_str!("fixtures/expo-setup/default-59-before.json");
+    const AFTER: &str = include_str!("fixtures/expo-setup/default-59-after.json");
+    let repo = common::temp_repo();
+    let package = repo.join("test-app/package.json");
+    std::fs::write(&package, BEFORE).unwrap();
+    git(&repo, &["init", "-q"]);
+    commit_all(&repo);
+    let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+    let mut runner = RealRunner::new();
+    let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
+
+    std::fs::write(&package, AFTER).unwrap();
+    qaren::expo_setup::put_back(&package, BEFORE, false);
+    assert_eq!(verify_unchanged_with(&mut runner, &baseline, false), Ok(()));
+
+    let mine = AFTER.replace("\"scripts\": {", "\"scripts\": {\n    \"mine\": \"x\",");
+    assert_ne!(mine, AFTER);
+    std::fs::write(&package, &mine).unwrap();
+    qaren::expo_setup::put_back(&package, BEFORE, false);
+    let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
+    assert!(detail.contains(r#""test-app/package.json""#), "{detail}");
+    assert_eq!(std::fs::read_to_string(&package).unwrap(), mine);
+}

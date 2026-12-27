@@ -1259,6 +1259,7 @@ fn route_spec(
         ],
         deadline_seconds,
     )
+    .without_pnpm_install()
     .cwd(project_root)
     .env_remove("CI")
     .env("EXPO_NO_TELEMETRY", "1")

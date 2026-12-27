@@ -9925,6 +9925,15 @@ record cannot be saved, the receipt does not link an older report. See the
 [publication refusal contract](#test-a-pull-request) before publishing; re-run
 against an unchanged candidate to obtain attributable evidence.
 
+Expo's native setup rewrites the `android` and `ios` scripts in the app's
+`package.json` from `expo start` to `expo run` when it creates `android/` or
+`ios/`. When QaReN's own `expo run:ios` or `expo prebuild` step leaves exactly
+that edit and nothing else, QaReN puts the earlier file back and says so in
+`outcomes.expo_setup`. Any other change to `package.json`, even one beside
+Expo's edit, stays in place and is drift. Scenario-based Android `prepare` builds
+through `expo run:android`, which is not covered: when that command creates
+`android/`, Expo's edit stays and `prepare` ends with `CANDIDATE_DRIFTED`.
+
 ## Test a pull request
 
 ```sh
@@ -9958,8 +9967,10 @@ is relative or inside the checkout, and modules linked from outside
 the checkout so restored modules keep the same store identity. pnpm 11 reads
 `nodeLinker` from `pnpm-workspace.yaml`, not `.npmrc`.
 See [pnpm's layout settings](https://pnpm.io/settings#nodeLinker).
-The preflight pnpm process-group probe runs with `verifyDepsBeforeRun` off, so
-it never installs dependencies before restore.
+Every `pnpm exec` that QaReN starts runs with `verifyDepsBeforeRun` off. The
+preflight process-group probe therefore never installs dependencies before restore,
+and no later step installs again without the frozen lockfile, which could rewrite
+`pnpm-lock.yaml` during the run.
 
 The cache key binds the lockfile bytes, repository and app path,
 full root, app, and lockfile workspace package manifests, whether a root `package.json` exists,
