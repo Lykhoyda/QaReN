@@ -583,3 +583,99 @@ test('G3 a layer whose own React host takes touches still erases the band', asyn
   // A host that passes touches to its children but has a press handler of its own is a control.
   assert.equal(scrollUntilBand(until(), await proven('box-none', { press: true }))?.height, 0);
 });
+
+// The Test App's native tabs with their long list on iOS 27.2, as the runner returned it when Scroll down until
+// "qa-snt-a-row-20" refused with a 0 px band: a full-size Other after the list holds a box of the tab bar's own
+// size, which holds the TabBar and its buttons.
+const tabNodes: NativeNode[] = JSON.parse(
+  readFileSync(
+    new URL('../../fixtures/ios-27-2/native-tabs-long-list.json', import.meta.url),
+    'utf8',
+  ),
+).data.nodes;
+const TAB_LAYER = tabNodes.findIndex((node) => node.type === 'Other' && node.label === 'Tab Bar');
+const TAB_BAR = tabNodes.findIndex((node) => node.type === 'TabBar');
+const row20 = () => {
+  const step = parseStep('Scroll down until "qa-snt-a-row-20"');
+  assert.ok(step && !('refuse' in step) && step.kind === 'scroll' && step.until);
+  return step.until;
+};
+const tabs = (
+  change: (node: NativeNode, index: number) => NativeNode = (node) => node,
+  added: Partial<NativeNode>[] = [],
+): Screen => ({
+  ...join(
+    [
+      ...tabNodes.map(change),
+      ...added.map((node) => ({ type: 'Other', hittable: true, enabled: true, ...node })),
+    ].map((node, index) => ({ ...node, index, ref: `@e${index}` })) as NativeNode[],
+    [],
+    'app',
+    { native: 'complete', react: 'complete' },
+  ),
+  nativeGeneration: 1,
+  keyboardVisible: false,
+});
+const tabBand = (screen: Screen) => {
+  const band = scrollUntilBand(row20(), screen);
+  return band && { y: Math.round(band.y), height: Math.round(band.height) };
+};
+// From the title's bottom edge at 106.67 to 4 points above the tab bar at 791.
+const ABOVE_BAR = { y: 107, height: 680 };
+
+test('L6 native tabs on iOS 27.2: the full-size view that holds the tab bar is a layer, and the bar still cuts the band', () => {
+  assert.deepEqual(tabBand(tabs()), ABOVE_BAR);
+  // Content of the same layer parked below the list does not matter beside the bar either.
+  const parked = { parentIndex: TAB_LAYER, rect: { x: 0, y: 874, width: 402, height: 60 } };
+  assert.deepEqual(tabBand(tabs(undefined, [parked])), ABOVE_BAR);
+});
+
+test('G6 beside a native tab bar, content of the same layer over the list still erases the band', () => {
+  const over = (rect: Rect, extra: Partial<NativeNode> = {}) =>
+    tabs(undefined, [{ parentIndex: TAB_LAYER, rect, ...extra }]);
+  for (const [name, screen] of [
+    ['a dim view', over(WINDOW)],
+    ['a dim view that takes no touch', over(WINDOW, { hittable: false })],
+    ['an open sheet', over({ x: 0, y: 480, width: 402, height: 394 })],
+    ['a player just above the bar', over({ x: 16, y: 730, width: 370, height: 56 })],
+    ['a button sticking out of the bar', over({ x: 170, y: 770, width: 60, height: 60 })],
+    ['a view without a frame', tabs(undefined, [{ parentIndex: TAB_LAYER }])],
+    [
+      'content inside the bar that sticks out',
+      tabs(undefined, [{ parentIndex: TAB_BAR, rect: { x: 170, y: 770, width: 60, height: 60 } }]),
+    ],
+    [
+      'a tab bar over the whole list',
+      tabs((node, index) => (index === TAB_BAR ? { ...node, rect: WINDOW } : node)),
+    ],
+    [
+      // Such a bar would not cut the band itself, so a drag could start on it.
+      'a tab bar that takes no touch',
+      tabs((node, index) => (index === TAB_BAR ? { ...node, hittable: false } : node)),
+    ],
+    [
+      // Its centre is below the screen, so it is flagged off screen and would not cut the band where it still shows.
+      'a tab bar sliding out of view',
+      tabs((node, index) =>
+        index > TAB_LAYER && node.rect && node.rect.y >= 791
+          ? { ...node, rect: { ...node.rect, y: node.rect.y + 69 } }
+          : node,
+      ),
+    ],
+    [
+      'a plain view in place of the tab bar',
+      tabs((node, index) => (index === TAB_BAR ? { ...node, type: 'Other' } : node)),
+    ],
+    [
+      'a tab bar outside the layer',
+      tabs((node, index) => (index === TAB_BAR ? { ...node, parentIndex: 4 } : node)),
+    ],
+  ] as [string, Screen][])
+    assert.equal(tabBand(screen)?.height, 0, name);
+});
+
+test('G7 native tabs do not change plain Scroll: the layer stays an unproven cover', () => {
+  const plain = plainScrollBand(tabs(), 'down', 'ios');
+  assert.equal(plain.unproven, true);
+  assert.equal(Math.round(plain.band!.height), 767);
+});

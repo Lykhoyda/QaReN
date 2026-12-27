@@ -5556,7 +5556,11 @@ supplies no press/fill hint or matched interactive entry. A handlerless entry
 without a testID that supplies only a role on a label does not count as
 interactive. Every captured descendant must have a frame wholly outside the
 list's clip; touching an edge within 0.01 pt counts as outside,
-and the offscreen flag alone is insufficient. A childless `Toolbar` also qualifies,
+and the offscreen flag alone is insufficient. A descendant wholly within the frame
+of a touchable native `TabBar` in the same layer counts as outside too: iOS 27.2 wraps
+the native tab bar in a full-screen view, and the bar cuts the band by its own frame.
+Anything else of that layer over the list, such as a player docked above the bar, still
+exhausts the band. A childless `Toolbar` also qualifies,
 but a childless `Other` remains a potential dim layer. Controls, partial covers,
 touch-opaque hosts, and containers with overlapping or frameless descendants
 remain covers. This exception makes no live hit reads and does not change plain
