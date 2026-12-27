@@ -983,6 +983,14 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
       ]),
     ),
     besideControl(
+      'a text with a label of its own inside a labelled card',
+      'Card declined',
+      'RCTText',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
+        text('Paid', { accessibilityLabel: 'Card declined' }),
+      ]),
+    ),
+    besideControl(
       'a spoken value inside a labelled card',
       'forty',
       'RCTView',
@@ -1026,6 +1034,20 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
   };
   const nowhere = (name: string, expected: string, ...more: Fiber[]) =>
     besideControl(name, 'Report saved', expected, ...more);
+  // As React Navigation shows a filter sheet: it hides the whole screen behind the sheet from accessibility.
+  const filters = () =>
+    host('RNSScreenStack', {}, [
+      host('RNSModalScreen', { stackPresentation: 'formSheet' }, [
+        pushed(pressableAt([20, 160, 200, 40], { accessible: true, accessibilityLabel: 'Apply' })),
+      ]),
+    ]);
+  const overHidden = (name: string, expected: string, ...more: Fiber[]): Case => [
+    name,
+    'Card declined',
+    () => [hidden(list(refreshControl())), ...more],
+    expected,
+    'ios',
+  ];
   return assertVerdicts([
     besideControl('an icon behind a dialog', 'Card declined', 'RCTView', icon(), dialog()),
     besideControl(
@@ -1059,16 +1081,49 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       'an icon behind an alert',
       'Card declined',
       () => [pushed(list(refreshControl()), icon())],
-      'react',
+      'alert',
       'ios',
       iosAlert,
     ],
-    nowhere('a text marked as modal', 'RCTText', text('Wait', { accessibilityViewIsModal: true })),
+    nowhere(
+      'a text on a control marked as modal',
+      'RCTText',
+      control({}, text('Wait', { accessibilityViewIsModal: true })),
+    ),
+    nowhere(
+      'an animated text marked as modal',
+      'RCTText',
+      animated(text('Wait', { accessibilityViewIsModal: true })),
+    ),
     nowhere('a native sheet', 'RNSModalScreen', sheet('RNSModalScreen', 'formSheet')),
     nowhere('a contained native modal', 'RNSScreen', sheet('RNSScreen', 'containedModal')),
     nowhere('a pushed native screen', 'PASS', sheet('RNSScreen', 'push')),
     nowhere('a dialog that lost its mark', 'PASS', dialog({ accessibilityViewIsModal: false })),
     nowhere('a dialog on a hidden screen', 'PASS', hidden(dialog())),
+    overHidden('a sheet over a hidden list', 'PASS', filters()),
+    overHidden(
+      'a sheet over a hidden list and a label in sight',
+      'RNSModalScreen',
+      icon(),
+      filters(),
+    ),
+    overHidden(
+      'a sheet over a hidden list and a web page in sight',
+      'RNSModalScreen',
+      host('RNCWebView'),
+      filters(),
+    ),
+    overHidden(
+      'a sheet over a hidden list and a native header title in sight',
+      'RNSModalScreen',
+      host('RNSScreenStackHeaderConfig', { title: 'Card declined' }),
+      filters(),
+    ),
+    overHidden(
+      'the title of the native tab around a sheet',
+      'RNSModalScreen',
+      tabs(tab({ title: 'Card declined' }, filters())),
+    ),
     [
       'a dialog while every view with a testID has a size',
       'Report saved',
@@ -1138,6 +1193,12 @@ test('on iOS words that are nowhere still pass beside what the phone lists or do
     ),
     besideControl('a web page in plain sight', 'Card declined', 'PASS', host('RNCWebView')),
     besideControl('an icon in plain sight', 'Copper total', 'PASS', icon()),
+    besideControl(
+      'a longer word on a control in plain sight',
+      'Saved',
+      'PASS',
+      touchableOpacity({}, text('Unsaved changes')),
+    ),
     [
       'no view with a testID lacks a size',
       'Copper total',

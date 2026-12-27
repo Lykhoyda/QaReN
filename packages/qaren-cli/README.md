@@ -4733,9 +4733,11 @@ the screen shows:
 - an element, or a view QaReN cannot read, inside any view without a size, also one that
   clips what it holds;
 - an element inside another element or behind an open `Modal`;
-- a view marked as modal (`accessibilityViewIsModal` or `aria-modal`), a modal screen or
-  sheet of `react-native-screens`, or an alert or action sheet of the app, whatever stands
-  behind it.
+- a view marked as modal (`accessibilityViewIsModal` or `aria-modal`), or a modal screen or
+  sheet of `react-native-screens`, while an element or a view QaReN cannot read, such as a
+  text, a native header or a web page, is shown outside it. When the whole screen behind it
+  is hidden from accessibility, the check can pass;
+- an alert or action sheet of the app, whatever stands behind it.
 
 The phone lists an open `Modal` on its own, so for what it holds, the views around it do not
 count. QaReN cannot tell when native code of the app has opened a screen of its own, such as a

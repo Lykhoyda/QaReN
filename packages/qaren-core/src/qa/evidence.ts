@@ -248,7 +248,7 @@ export type AbsenceEvidence =
   | { verdict: 'unsure'; cause: AbsenceCause }
   // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
   // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
-  // those or in a control whose text may hold the words.
+  // those or in a control whose text may hold the words. The type 'alert' is an alert of the app in front of them.
   | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
@@ -458,8 +458,10 @@ const labelledAroundControl = (
 //   The icon may be hidden from accessibility, so the element answers for it.
 // - an element, a text or a view QaReN cannot read, inside a view without a size. Where that view clips, nothing in it
 //   is drawn, and a text the app can report settles as in a hidden view.
-// - all that stands behind a view marked as modal, or behind a native modal screen or sheet. For such a view the app
-//   answers 'unread', and nobody works out what it covers.
+// - all that stands outside a view marked as modal, or outside a native modal screen or sheet. For such a view the app
+//   answers 'unread', and one shown element or unreadable view outside it is enough: nobody works out what it covers.
+//   A view around it counts too, such as a native tab with a title. For a text on a control 'unread' speaks of the
+//   text's own words.
 // - an element inside another element or behind a modal. iOS 26.5 lists a button in a button; a labelled icon and a
 //   spoken value there have not been read on a device.
 // The phone lists an open modal apart, so nothing around the modal counts.
@@ -472,13 +474,22 @@ const doubtedBesideFlat = (
   const node = nodes[index];
   const type = node.hostType ?? '';
   const text = isText(type);
-  if (hosts[index].words === 'unread') return true;
   if (!text && !isRead(type) && type !== 'RNCWebView') return true;
-  // React Native marks every text accessible, and an element speaks for the texts in it.
-  const speaks = (at: number): boolean =>
+  const element = (at: number): boolean =>
     isLabelled(nodes[at]) ||
-    (!text && !['absent', 'false'].includes(nodes[at].accessibility?.accessible ?? 'absent'));
+    !['absent', 'false'].includes(nodes[at].accessibility?.accessible ?? 'absent');
+  // React Native marks every text accessible, and an element speaks for the texts in it.
+  const speaks = (at: number): boolean => (text ? isLabelled(nodes[at]) : element(at));
   const path = hostPath(typography, index) ?? [];
+  const onControl = text && path.some((at) => hosts[at].capabilities.press);
+  const outside = (at: number): boolean =>
+    hosts[at].hidden !== true && !hostPath(typography, at)?.includes(index);
+  if (
+    hosts[index].words === 'unread' &&
+    !(onControl && unreadable(node)) &&
+    nodes.some((n, at) => (element(at) || unreadable(n)) && outside(at))
+  )
+    return true;
   const modal = path.findIndex((at) => MODAL_HOST_TYPES.has(nodes[at].hostType ?? ''));
   const around = path.slice(1, modal < 0 ? undefined : modal);
   const flat = around.filter((at) => sizeless(nodes[at]));
@@ -500,7 +511,8 @@ const tabScreens = (typography: HostTypography, host: number): number =>
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
 // On iOS the same answer settles a shown text on a control that the app cannot report as plain.
-// Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread.
+// Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread, with 'alert'
+// for an alert of the app.
 function hiddenReactCarrier(
   screen: Screen,
   text: string,
@@ -580,7 +592,7 @@ function hiddenReactCarrier(
   // A view found above is proof even in a read cut short; finding none is not.
   if (!evidence.complete || !readWhole(typography)) return 'unread';
   // Behind the app's own alert too the phone may leave out more than it lists.
-  if (flat && appAlertInFront(screen)) return 'unread';
+  if (flat && appAlertInFront(screen)) open.unshift('alert');
   return answered || open.length === 0 ? open : 'unread';
 }
 
