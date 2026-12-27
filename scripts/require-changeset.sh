@@ -132,7 +132,9 @@ plugin_changeset=""
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   frontmatter="$(awk '$0 ~ /^---[[:space:]]*$/ { d++; next } d==1 { print }' "$file")"
-  if printf '%s\n' "$frontmatter" | grep -Eq "^[[:space:]]*[\"']?qaren[\"']?[[:space:]]*:"; then
+  # No pipe here: `grep -q` stops at the match, and pipefail then turns the writer's
+  # broken pipe into a refusal of a changeset that does name qaren.
+  if grep -Eq "^[[:space:]]*[\"']?qaren[\"']?[[:space:]]*:" <<<"$frontmatter"; then
     plugin_changeset="$file"
     break
   fi

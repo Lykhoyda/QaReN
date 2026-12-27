@@ -39,16 +39,20 @@ jobs:
             echo "android=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD)"
-          if echo "$CHANGED" | grep -qE '^packages/qaren-ios-runner/|^scripts/test-native-ios\.sh$|^\.github/workflows/native-tests\.yml$'; then
-            echo "ios=true" >> "$GITHUB_OUTPUT"
-          else
+          # Git matches the paths itself. A list piped into `grep -q` breaks the pipe on a large
+          # pull request, and pipefail then reads the match as "unchanged". A git error counts as
+          # changed, so it runs the tests instead of skipping them.
+          if git diff --quiet "$BASE_SHA"...HEAD -- \
+            packages/qaren-ios-runner/ scripts/test-native-ios.sh .github/workflows/native-tests.yml; then
             echo "ios=false" >> "$GITHUB_OUTPUT"
-          fi
-          if echo "$CHANGED" | grep -qE '^packages/qaren-android-runner/|^\.github/workflows/native-tests\.yml$'; then
-            echo "android=true" >> "$GITHUB_OUTPUT"
           else
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+          fi
+          if git diff --quiet "$BASE_SHA"...HEAD -- \
+            packages/qaren-android-runner/ .github/workflows/native-tests.yml; then
             echo "android=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "android=true" >> "$GITHUB_OUTPUT"
           fi
 
   darwin-helper-provenance:
