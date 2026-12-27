@@ -20,6 +20,7 @@ import type { BlockStore, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { drawnCapture } from './drawn-text-captures.ts';
 import { inMock } from './judgment-fixtures.ts';
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -889,6 +890,99 @@ test('DRAW_AREA_TOO_SMALL names the element that leaves no room, its kind, frame
     both,
     /; blocked by button no-id frame=22,422,190,132 native \(a control inside the area\); button no-id frame=212,422,168,132 native \(a control inside the area\)$/,
   );
+});
+
+// Intent: on iOS 27.2 Draw refused a plain pad on a page with a navigation bar, as iOS lists an empty native Toolbar over
+// such a page after its content. This is a real reading of one; a view of 370x60 points on it stands in for the pad.
+const STACK_PAD: Rect = { x: 16, y: 416, width: 370, height: 60 };
+type EditPage = (nodes: NativeNode[], toolbar: number) => void;
+const drawOnStackPage = async (edit?: EditPage, text = 'Draw on "cut-text-wrapped"') => {
+  const screen = drawnCapture('narrow', ({ nodes }) => {
+    const toolbar = nodes.length - 1;
+    assert.equal(nodes[toolbar]!.type, 'Toolbar');
+    assert.deepEqual(nodes[toolbar]!.rect, full);
+    edit?.(nodes, toolbar);
+  });
+  const f = fake([screen], { pixels: ink(), text });
+  return { result: await runDrawLine(f.port), sent: f.sent };
+};
+const strokesInside = (sent: Segment[], area: Rect): boolean =>
+  sent.every(
+    (s) =>
+      [s.x1, s.x2].every((x) => x > area.x && x < area.x + area.width) &&
+      [s.y1, s.y2].every((y) => y > area.y && y < area.y + area.height),
+  );
+
+test('Draw and Sign draw under the empty Toolbar iOS lists over a page with a navigation bar', async () => {
+  // A pad scrolled partly below the screen reaches past the Toolbar, which still holds all that is shown of it.
+  const low: Rect = { x: 16, y: 700, width: 370, height: 300 };
+  const scrolled: EditPage = (nodes) => {
+    nodes.find((n) => n.identifier === 'cut-text-wrapped')!.rect = low;
+  };
+  for (const [text, strokes, area, edit] of [
+    ['Draw on "cut-text-wrapped"', 4, STACK_PAD],
+    ['Sign "cut-text-wrapped"', 8, STACK_PAD],
+    ['Draw on "cut-text-wrapped"', 4, { ...low, height: 174 }, scrolled],
+  ] as [string, number, Rect, EditPage?][]) {
+    const { result, sent } = await drawOnStackPage(edit, text);
+    assert.equal(result.kind, 'pass', result.kind === 'refuse' ? result.message : text);
+    assert.equal(sent.length, strokes, text);
+    assert.ok(strokesInside(sent, area), JSON.stringify(sent));
+  }
+});
+
+test('a Toolbar with a button over the pad, or another view over the page, still refuses and is named', async () => {
+  const over = (nodes: NativeNode[], extra: Partial<NativeNode>): number =>
+    nodes.push({
+      ref: `@e${nodes.length}`,
+      index: nodes.length,
+      parentIndex: 3,
+      type: 'Other',
+      hittable: true,
+      enabled: true,
+      ...extra,
+    }) - 1;
+  for (const [id, edit] of [
+    [
+      'Toolbar',
+      (nodes, toolbar) =>
+        over(nodes, {
+          parentIndex: toolbar,
+          type: 'Button',
+          label: 'Edit',
+          rect: { x: 300, y: 430, width: 60, height: 32 },
+        }),
+    ],
+    // Its toast lies clear of the pad, but nothing in the reading tells whether the host lets a touch through.
+    [
+      'toast-host',
+      (nodes) =>
+        over(nodes, {
+          parentIndex: over(nodes, { identifier: 'toast-host', rect: full }),
+          type: 'StaticText',
+          label: 'Saved',
+          rect: { x: 16, y: 800, width: 370, height: 20 },
+        }),
+    ],
+  ] as [string, EditPage][]) {
+    const { result, sent } = await drawOnStackPage(edit);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', id);
+    assert.equal(
+      result.kind === 'refuse' && result.message.split('; blocked by ')[1],
+      `other id=${id} frame=0,0,402,874 native (drawn after the area and over it)`,
+    );
+    assert.equal(sent.length, 0, id);
+  }
+});
+
+test('strokes stay clear of an empty Toolbar over part of the pad', async () => {
+  const bar: Rect = { x: 0, y: 416, width: 200, height: 60 };
+  const { result, sent } = await drawOnStackPage((nodes, toolbar) => {
+    nodes[toolbar]!.rect = bar;
+  });
+  assert.equal(result.kind, 'pass');
+  assert.equal(sent.length, 4);
+  for (const s of sent) assert.equal(segmentCrosses(s, bar), false, JSON.stringify(s));
 });
 
 test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard subreason', async () => {

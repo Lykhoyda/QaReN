@@ -10,7 +10,13 @@ import {
 } from '../domain/stroke-path.js';
 import { androidVerticalInsets } from '../domain/scroll-gesture.js';
 import type { Target } from './plan.js';
-import { KEYBOARD_EDGE_INSET, bindSurface, describeCandidate, surfaceLabels } from './resolve.js';
+import {
+  KEYBOARD_EDGE_INSET,
+  bindSurface,
+  describeCandidate,
+  emptyLayer,
+  surfaceLabels,
+} from './resolve.js';
 import {
   type Element,
   type Screen,
@@ -209,6 +215,7 @@ export function drawBlockers(
   const at = screen.elements.indexOf(surface);
   const blockers: DrawBlocker[] = [];
   const drawable = innerFrame(frame, scale);
+  const shown = shownPart(screen, surface, frame);
   const gestures = 'a screen edge kept for system gestures';
   for (const [i, e] of screen.elements.entries()) {
     if (lineage.has(e) || e.offscreen || e.ref.startsWith('react:')) continue;
@@ -218,7 +225,10 @@ export function drawBlockers(
     const control =
       ['button', 'input', 'switch', 'link', 'cell'].includes(e.kind) ||
       e.semantic?.press === 'supported';
-    const covering = i > at && e.kind !== 'text' && e.hittable;
+    // iOS 27.2 lists a Toolbar over each whole screen of a native stack, after its content. Only that type is let
+    // through: any other see-through view, such as a toast host, looks here like one that takes the strokes.
+    const systemLayer = nativeTypeOf(e) === 'Toolbar' && emptyLayer(e, rect, shown, screen);
+    const covering = i > at && e.kind !== 'text' && e.hittable && !systemLayer;
     // A same-label element inside the surface is the pad's own layer: iOS can report an accessible
     // pad's label on its bordered container too, which then binds as the surface. It blocks only as
     // any descendant would. A same-label element drawn over the pad, such as a prompt, stays one.

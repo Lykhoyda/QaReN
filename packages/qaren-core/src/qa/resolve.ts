@@ -1923,8 +1923,8 @@ function frontOverlayFrames(
 }
 
 // For scroll-until, an iOS container holding the list's whole clip is a layer, not a cover, when nothing it holds lies over
-// the list outside a native tab bar that cuts the band itself.
-function emptyLayer(
+// the list outside a native tab bar that cuts the band itself. Draw asks the same of a Toolbar over its area.
+export function emptyLayer(
   element: Element,
   rect: NonNullable<NativeNode['rect']>,
   listClip: NonNullable<NativeNode['rect']>,

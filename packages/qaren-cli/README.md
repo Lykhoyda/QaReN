@@ -1788,7 +1788,12 @@ the keyboard first. On Android the gesture edges are 24 dp at each side and
 the same top and bottom edges a scroll keeps clear: 48 dp, or down to the bottom
 of a taller status bar. A child that covers everything inside that margin, such
 as a pressable wrapper around the canvas, is the drawing layer itself: strokes go onto it even
-when it is a control, while smaller controls are still avoided. Each stroke is one touch sent by QaReN's own runner (a drag of
+when it is a control, while smaller controls are still avoided. A view drawn after the area and over it
+blocks the strokes when the screen reading marks it touchable, even if it lets
+touches through, such as a full-screen toast host. One exception: iOS 27.2 lists
+a `Toolbar` over each whole page of a native stack, the usual page with a
+navigation bar, and one that holds nothing over the area blocks nothing.
+Each stroke is one touch sent by QaReN's own runner (a drag of
 300 ms on Android), drawn right to left or straight up or down, so it never
 starts the iOS back gesture a rightward drag can start anywhere on a pushed
 screen. Before each one a fresh read proves the area is still
