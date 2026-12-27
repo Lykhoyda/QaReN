@@ -8,6 +8,7 @@ import {
   isWindow,
   keyboardCoversElement,
   keyboardHidesWords,
+  listedValues,
   nativeTypeOf,
   soleLabelTextOf,
   type Element,
@@ -420,8 +421,8 @@ const outsideModal = (
   );
 // The phone may leave a shown view out of its list. On both platforms: a view outside a shown modal, even one that
 // holds the modal. On iOS alone: a view under an authored label, a text marked not accessible, and a field or native
-// view inside one accessible element, which speaks only for the texts in it. On Android alone, where `listed` is
-// given: a view whose window shows no sign of being listed.
+// view inside one accessible element, which speaks only for the texts in it. On Android alone, where `listed` is given:
+// a view whose window shows no sign of being listed.
 const mayBeUnlisted = (
   typography: HostTypography,
   hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
@@ -466,7 +467,7 @@ const labelledAroundControl = (
 // - all that stands outside a view marked as modal, or outside a native modal screen or sheet. For such a view the app
 //   answers 'unread', and one shown element or unreadable view outside it is enough: nobody works out what it covers.
 //   A view around it counts too, such as a native tab. For a text on a control 'unread' speaks of its own words.
-// - an element inside another element or behind a modal, though iOS 26.5 lists a button or a labelled icon there.
+// - an element inside another element, though iOS 26.5 lists a button or a labelled icon there, or behind a modal.
 // The phone lists an open modal apart, so nothing around the modal counts.
 const doubtedBesideFlat = (
   typography: HostTypography,
@@ -531,8 +532,7 @@ function hiddenReactCarrier(
   const beside = evidence.hosts.some(
     (host, index) => host.hidden === true || collapsed(typography, index, host),
   );
-  // Without a view with a testID and no size the read was whole before the app compared such views, so those screens
-  // keep their answers.
+  // A read without such a view was whole before the app compared any, so those screens keep their answers.
   const flat = typography.nodes.some(
     (node, at) => !isText(node.hostType ?? '') && collapsed(typography, at, evidence.hosts[at]),
   );
@@ -592,8 +592,10 @@ function hiddenReactCarrier(
     )
       open.push(type);
   }
-  // iOS lists the value a view speaks, such as a progress bar's. A field that has one holds typed text: never compared.
-  const says = ({ kind, value }: Element) => (kind === 'input' ? value : value?.includes(text));
+  // iOS lists the value a view speaks, such as a progress bar's. A field's is typed text, never compared, or on iOS 27.2
+  // the field's own placeholder, which the app compared.
+  const says = (e: Element) =>
+    e.kind === 'input' ? e.value && e.value !== e.placeholder : listedValues.get(e)?.includes(text);
   if (flat && open.length === 0 && screen.elements.some(says)) return 'carrier';
   // A view found above is proof even in a read cut short; finding none is not.
   if (!evidence.complete || !readWhole(typography)) return 'unread';

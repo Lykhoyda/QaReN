@@ -4744,7 +4744,8 @@ the screen shows:
 - an alert or action sheet of the app, whatever stands behind it.
 
 The check also stays unsure when the phone lists a view whose spoken value holds the words, such
-as a progress bar's.
+as a progress bar or a switch that the app draws itself, and when it lists a text field with a
+value other than the field's own placeholder.
 
 The phone lists an open `Modal` on its own, so for what it holds, the views around it do not
 count. QaReN cannot tell when native code of the app has opened a screen of its own, such as a

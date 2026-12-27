@@ -202,6 +202,8 @@ export function reactOnlyFactsOf(element: Element): ReactOnlyFacts | undefined {
 const labelAncestors = new WeakMap<Element, Element[]>();
 const soleLabelTexts = new WeakMap<Element, Element>();
 const nativeTypes = new WeakMap<Element, string>();
+// The value the phone listed. Element.value holds React's 'on' or 'off' instead where a switch has one.
+export const listedValues = new WeakMap<Element, string>();
 const elementFrames = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const elementWindowOrigins = new WeakMap<Element, { x: number; y: number }>();
 const nativeAncestors = new WeakMap<Element, Element[]>();
@@ -693,8 +695,7 @@ export function validateReactHostEvidence(
       ? undefined
       : validateHostTypography(value.typography, hosts.length);
   if (value.typography !== undefined && !typography) return undefined;
-  // The app takes a view with a testID and no size as measured. Only iOS reads have a rule for what such a view may
-  // hide, so on Android it leaves the read incomplete.
+  // Only an iOS read has a rule for what a view with a testID and no size may hide. On Android it cuts the read short.
   if (
     android &&
     typography?.nodes.some(
@@ -1607,6 +1608,7 @@ export function join(
     // Secure values stay in private boundary data, never in the public value property.
     const value = element.secure ? undefined : (digestValue(match?.value) ?? nodeValue);
     if (value !== undefined) element.value = value;
+    if (nodeValue && !element.secure) listedValues.set(element, nodeValue);
     const placeholder = nonEmpty(match?.placeholder);
     if (placeholder) element.placeholder = placeholder;
     if (nativeKind === 'input' && !testID && !label && (n.value === undefined || n.value === ''))

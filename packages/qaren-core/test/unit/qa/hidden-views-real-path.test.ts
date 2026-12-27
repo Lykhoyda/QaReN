@@ -1331,8 +1331,18 @@ test('on iOS a listed spoken value beside a view with a testID and no size keeps
       accessibilityLabel: 'Upload',
       accessibilityValue: { ...NO_VALUE, text: '3 of 8 photos sent' },
     });
+  const REPLY = { testID: 'reply', value: '', placeholder: 'Write a reply...' };
   const reply = () =>
-    host('RCTSinglelineTextInputView', { testID: 'reply', text: '', value: '', placeholder: '' });
+    fiber(0, { displayName: 'TextInput' }, REPLY, [
+      host('RCTSinglelineTextInputView', { ...REPLY, text: '' }),
+    ]);
+  const listedReply = (value: string): Listed['nodes'][number] => [
+    'TextField',
+    '',
+    'reply',
+    [10, 20, 200, 40],
+    value,
+  ];
   const listing = (...nodes: Listed['nodes']): Listed => ({
     window: [0, 0, 402, 874],
     anchor: 'note-screen',
@@ -1363,7 +1373,26 @@ test('on iOS a listed spoken value beside a view with a testID and no size keeps
     [10, 20, 200, 40],
     '3 of 8 photos sent',
   ];
+  // A switch that the app draws from a plain view. QaReN shows React's true as its value, not the words the phone lists.
+  const alerts = () =>
+    control({
+      accessible: true,
+      testID: 'alerts',
+      accessibilityRole: 'switch',
+      accessibilityLabel: 'Alerts',
+      accessibilityValue: { ...NO_VALUE, text: 'Paused until Monday' },
+      value: true,
+    });
+  const listedAlerts: Listed['nodes'][number] = [
+    'Switch',
+    'Alerts',
+    'alerts',
+    [10, 20, 200, 40],
+    'Paused until Monday',
+  ];
   return assertVerdicts([
+    beside('the value of a drawn switch', 'Paused until', 'mounted', alerts, listedAlerts),
+    beside('a drawn switch with another value', 'Card declined', 'PASS', alerts, listedAlerts),
     beside('the value of a progress bar', '3 of 8 photos', 'mounted', bar, listedBar),
     beside('a progress bar with another value', 'Card declined', 'PASS', bar, listedBar),
     beside(
@@ -1371,7 +1400,15 @@ test('on iOS a listed spoken value beside a view with a testID and no size keeps
       'Card declined',
       'mounted',
       reply,
-      ['TextField', '', 'reply', [10, 20, 200, 40], 'Hello'],
+      listedReply('Hello'),
+    ),
+    // iOS 27.2 lists an empty field's placeholder as its value. The app compared the placeholder.
+    beside(
+      'an empty field listed with its own placeholder',
+      'Card declined',
+      'PASS',
+      reply,
+      listedReply('Write a reply...'),
     ),
   ]);
 });
