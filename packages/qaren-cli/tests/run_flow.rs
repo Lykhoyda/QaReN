@@ -1205,6 +1205,7 @@ fn a_continued_check_whose_kept_app_is_replaced_during_readiness_records_it_lost
         "simctl spawn",
         CmdOutput::success("513\t0\tUIKitApplication:com.rndevagent.testapp[abc]"),
     );
+    script_kept_app(&mut mock, 513);
     common::script_ios_metro_cleanup(&mut mock);
 
     let receipt = run(&mut mock, &req);

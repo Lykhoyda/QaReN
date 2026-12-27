@@ -4517,7 +4517,14 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
     if let Err(seen) = wait_ready_until(ctx, deadline, Some(watch), None) {
         // This check did not launch the kept app, so readiness seeing it gone or replaced lost the continuation.
         if continuing && seen.code == FailureCode::AppExitedAtLaunch {
-            let mut lost = lose_kept_process(ctx, crate::continuation::Reason::AppProcessChanged)?;
+            use crate::continuation::{AppIdentity, Reason};
+            // The wait proved the kept process gone, so no answer here restores it; this read only tells an ended
+            // app from a replaced one.
+            let reason = match observe_kept_app(ctx) {
+                AppIdentity::NotRunning => Reason::AppNotRunning,
+                _ => Reason::AppProcessChanged,
+            };
+            let mut lost = lose_kept_process(ctx, reason)?;
             lost.evidence.push(crate::redact::OutputText::from_output(
                 "the readiness probes saw the kept app exit or run as another process",
             ));

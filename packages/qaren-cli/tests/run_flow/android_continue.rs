@@ -90,6 +90,23 @@ impl Continue {
         (mock, receipt)
     }
 
+    // The decision on the kept app, then Metro and the launcher event that brings the app to the front.
+    fn until_foreground(&self) -> MockRunner {
+        let mut mock = self.until_decision();
+        self.kept(&mut mock);
+        script_lock_read(&mut mock, POWER, WINDOW_POLICY);
+        script_android_reverse_and_metro(
+            &mut mock,
+            Some(CmdOutput::success("")),
+            AndroidMetro::default(),
+        );
+        mock.expect_run(
+            "monkey --pct-syskeys 0 -p com.rndevagent.testapp",
+            CmdOutput::success(""),
+        );
+        mock
+    }
+
     fn record(&self) -> RunRecord {
         RunRecord::load(&self.req.runs_root, &run_id()).unwrap()
     }
@@ -287,6 +304,12 @@ fn killed(mock: &mut MockRunner) {
         CmdOutput::success(&format!("{BOOT_ID}\n")),
     );
     mock.expect_run("pidof com.rndevagent.testapp", CmdOutput::failed(1, ""));
+}
+
+fn teardown_before_the_walk(mock: &mut MockRunner) {
+    script_metro_teardown(mock, EMULATOR, None);
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    common::script_reverse_removed(mock);
 }
 
 fn walk_stdout(result: serde_json::Value) -> String {
@@ -600,26 +623,13 @@ fn a_continued_android_check_whose_kept_app_is_lost_before_the_walk_names_what_i
         for (reason, answer) in &answers {
             let case = format!("{reason} {when}");
             let continued = continue_from_first_check(false);
-            let mut mock = continued.until_decision();
-            continued.kept(&mut mock);
-            script_lock_read(&mut mock, POWER, WINDOW_POLICY);
-            script_android_reverse_and_metro(
-                &mut mock,
-                Some(CmdOutput::success("")),
-                AndroidMetro::default(),
-            );
-            mock.expect_run(
-                "monkey --pct-syskeys 0 -p com.rndevagent.testapp",
-                CmdOutput::success(""),
-            );
+            let mut mock = continued.until_foreground();
             if when == "once it was ready" {
                 continued.kept(&mut mock);
                 script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
             }
             answer(&mut mock, &continued.apk_sha256);
-            script_metro_teardown(&mut mock, EMULATOR, None);
-            mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-            common::script_reverse_removed(&mut mock);
+            teardown_before_the_walk(&mut mock);
 
             let receipt = run(&mut mock, &continued.req);
 
@@ -648,6 +658,37 @@ fn a_continued_android_check_whose_kept_app_is_lost_before_the_walk_names_what_i
             );
         }
     }
+}
+
+// Source: the README's promise that a kept app that ends while QaReN waits for it to be ready is refused as not
+// running, not as replaced. The wait lists no process for its whole minute before it gives up.
+#[test]
+fn a_continued_android_check_whose_kept_app_ends_during_the_wait_says_it_is_not_running() {
+    let continued = continue_from_first_check(false);
+    let mut mock = continued.until_foreground();
+    continued.kept(&mut mock);
+    for _ in 0..13 {
+        script_android_app_tick(&mut mock, CmdOutput::failed(1, ""));
+    }
+    killed(&mut mock);
+    teardown_before_the_walk(&mut mock);
+
+    let receipt = run(&mut mock, &continued.req);
+
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    let failure = refused(&receipt, Reason::AppNotRunning);
+    assert!(
+        failure
+            .evidence
+            .iter()
+            .any(|seen| seen.as_str().contains("readiness probes saw the kept app")),
+        "{failure:?}"
+    );
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, State::Lost);
+    assert_eq!(continuation.reason, Some(Reason::AppNotRunning));
+    assert!(!continuation.lost_in_walk);
+    assert_eq!(continued.record().continuation.as_ref(), Some(continuation));
 }
 
 // D-R11 on a USB phone: a reload found only after the walk still decides the verdict before teardown, so the
