@@ -580,6 +580,13 @@ test("behind another window of the app, words the app cannot report never pass a
     [name, words, () => [androidHome(), ...front()], kind, 'android', list] as Case;
   return assertVerdicts([
     row('a touchable behind an alert', 'Walnut deal', () => [lab(touchable())], 'RCTText', alert),
+    row(
+      'other words on a touchable there',
+      'Report saved',
+      () => [lab(touchableOpacity({}, text('Walnut deal')))],
+      'RCTText',
+      alert,
+    ),
     row('capitals behind an alert', 'MAPLE OFFER', () => [lab(capitals())], 'RCTText', alert),
     row(
       'a touchable behind a date picker',
@@ -886,6 +893,158 @@ test('on Android a view with a testID and no height leaves the check unsure, as 
       'react',
       'android',
       listed,
+    ],
+  ]);
+});
+
+// Intent: on an iPhone a "not on screen" check never passed on a screen pushed over React Navigation's bottom tab bar.
+// The bar stays in sight, its names and badges are animated texts, and QaReN doubted each of them. A tab as React
+// Navigation 7.22 builds it: an animated control spoken as one element, with the icon, the badge beside it and the name
+// each some components deeper.
+const nest = (levels: number, inner: Fiber): Fiber =>
+  levels === 0 ? inner : wrap({}, nest(levels - 1, inner));
+const navTab = (at: number, name: Fiber, badge?: Fiber) => {
+  const spoken = { accessible: true, accessibilityLabel: `Tab ${at} of 4` };
+  const icon = host('RCTView', {}, [
+    host('RCTView', {}, [host('RNSVGSvgView', {}, [host('RNSVGPath')])]),
+    ...(badge ? [nest(5, badge)] : []),
+  ]);
+  return touchableOpacity(spoken, nest(2, icon), nest(6, name));
+};
+const tabBar = (first = text('Home')) =>
+  host('RCTView', {}, [
+    navTab(1, first),
+    navTab(2, text('Notifications'), text('2')),
+    navTab(3, text('Tasks'), text('3')),
+    navTab(4, text('Profile')),
+  ]);
+const underneath = () => hidden(list(refreshControl()));
+const onTabs = (name: string, words: string, expected: string, ...bar: Fiber[]): Case => [
+  name,
+  words,
+  () => [underneath(), pushed(), ...(bar.length ? bar : [tabBar()])],
+  expected,
+  'ios',
+];
+
+// Comparing each of these texts with all text of the control visits more views than one read may visit for text. Views
+// are compared level by level, so the hidden text comes after them.
+const rows = () =>
+  touchableOpacity(
+    {},
+    ...Array.from({ length: 60 }, (_, at) => host('RCTView', {}, [text(`Row ${at}`)])),
+  );
+
+const deepHidden = () => {
+  let view = text('Walnut deal', { style: { textTransform: 'uppercase' } });
+  for (let level = 0; level < 5; level++) view = host('RCTView', {}, [view]);
+  return hidden(view);
+};
+
+test('on iOS a check above a bottom tab bar settles for words that are nowhere', () =>
+  assertVerdicts([
+    onTabs('a notification over its list', 'Payment declined', 'PASS'),
+    [
+      'the list itself, nothing hidden',
+      '2 new',
+      () => [pushed(list(refreshControl())), tabBar()],
+      'PASS',
+      'ios',
+    ],
+    [
+      'a screen pushed over another',
+      'Sync failed',
+      () => [iosHome(), pushed(), tabBar()],
+      'PASS',
+      'ios',
+    ],
+    ...PLATFORMS.map(
+      (platform): Case => [
+        'a control of many animated texts before a hidden view',
+        'Report saved',
+        () => [pushed(rows()), deepHidden()],
+        'PASS',
+        platform,
+      ],
+    ),
+    // Two tabs are two elements: words are never put together over them, as over two shown plain texts.
+    onTabs('the names of two tabs, one after the other', 'Tasks Profile', 'PASS'),
+  ]));
+
+test('on iOS a check above a bottom tab bar never passes for words a tab may hold', () => {
+  const words = 'Quick notes';
+  const split = () => host('RCTView', {}, [text('Quick'), text('notes')]);
+  const inner = (word: string) => nest(8, control({}, animated(text(word))));
+  const many = host(
+    'RCTView',
+    {},
+    Array.from({ length: 256 }, () => host('RCTView')),
+  );
+  return assertVerdicts([
+    onTabs("a tab's name", 'Tasks', 'mounted'),
+    onTabs("a tab's name in other letters", 'TASKS', 'RCTText'),
+    onTabs('a badge number', '3', 'RCTText'),
+    onTabs('a badge number and the name of its tab', '3 Tasks', 'RCTText'),
+    onTabs('a name split over two texts of a tab', words, 'RCTText', tabBar(split())),
+    onTabs(
+      'a name split over two controls inside a tab',
+      words,
+      'RCTText',
+      tabBar(host('RCTView', {}, [inner('Quick'), inner('notes')])),
+    ),
+    // The app compares the control's own text, and the label around it hides more than that.
+    onTabs(
+      'a name split over a labelled view and a control inside it',
+      words,
+      'RCTText',
+      labelled(text('Quick'), control({}, animated(text('notes')))),
+    ),
+    onTabs('a web view in a tab', 'Terms', 'RNCWebView', tabBar(host('RNCWebView'))),
+    onTabs(
+      'a name that an animation sets',
+      'Report saved',
+      'RCTText',
+      tabBar(wrap({ animatedProps: {} }, text('Home'))),
+    ),
+    onTabs(
+      'a run outside any text',
+      'Report saved',
+      'RCTVirtualText',
+      tabBar(host('RCTVirtualText', {}, [fiber(6, null, 'Home')])),
+    ),
+    onTabs(
+      'a tab of more views than QaReN reads',
+      'Report saved',
+      'RCTText',
+      tabBar(host('RCTView', {}, [text('Home'), many])),
+    ),
+  ]);
+});
+
+// Intent: the rule for tabs puts texts together only on a control, so it must not change any answer elsewhere. In a group
+// that is no control QaReN compares each text by itself: words split over two plain texts pass, and over two animated
+// ones only when nothing is hidden. That limit was there before.
+test('on iOS words split over two texts of a labelled group that is not a control get the answer they had', () => {
+  const words = 'Copper total';
+  const group = (one: Fiber, two: Fiber) => () => labelled(one, two);
+  const plainSplit = group(text('Copper'), text('total'));
+  const animatedSplit = () => labelled(animated(text('Copper')), animated(text('total')));
+  return assertVerdicts([
+    ['plain texts', words, () => [pushed(plainSplit())], 'PASS', 'ios'],
+    ['animated texts', words, () => [pushed(animatedSplit())], 'PASS', 'ios'],
+    [
+      'plain texts beside a hidden view',
+      words,
+      () => [iosHome(), pushed(plainSplit())],
+      'PASS',
+      'ios',
+    ],
+    [
+      'animated texts beside a hidden view',
+      words,
+      () => [iosHome(), pushed(animatedSplit())],
+      'RCTText',
+      'ios',
     ],
   ]);
 });

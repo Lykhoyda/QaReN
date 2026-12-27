@@ -766,7 +766,7 @@ export const INJECTED_HELPERS = `
       return { fontSize: size, allowFontScaling: allow, maxFontSizeMultiplier: max };
     }
 
-    function blockText(owner) {
+    function blockText(owner, control) {
       var unread = { kind: 'unsupported' };
       if (owner.animated && !plain) return unread;
       // RN TextAttributes::defaultTextAttributes uses 14 points before scaling.
@@ -801,7 +801,7 @@ export const INJECTED_HELPERS = `
           }
         } else {
           if (isHostFiber(record.fiber)) {
-            if (record.hostType !== 'RCTVirtualText') return unread;
+            if (record.hostType !== 'RCTVirtualText' && !control) return unread;
             style = textStyle(record.props || {}, style);
             if (!style || style.allowFontScaling !== base.allowFontScaling || style.maxFontSizeMultiplier !== base.maxFontSizeMultiplier) return unread;
           } else if (record.tag === 4 || (record.tag === 22 && record.fiber.memoizedState != null)) return unread;
@@ -813,8 +813,12 @@ export const INJECTED_HELPERS = `
 
     // Only a code leaves.
     function compare(record, index) {
-      var host = this[index];
-      if (!host.hidden && !record.flat) return;
+      var host = this[index], spent = textVisits, control;
+      if (!host.hidden && !record.flat) {
+        if (!/^u.*TT/.test(record.node.text.kind + record.hostType)) return;
+        for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];
+        if (!control) return;
+      }
       host.words = 'unread';
       try {
         var said = record.hostType, fiber = record.fiber, paths = asked.own;
@@ -827,7 +831,8 @@ export const INJECTED_HELPERS = `
         } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));
         plain = true;
         totalChars = 0;
-        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';
+        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(control || record, control).content : '';
+        if (control) textVisits = spent;
         host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';
       } catch (_) {}

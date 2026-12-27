@@ -355,7 +355,7 @@ export const DECLARED_EDITS: EditList = {
         '    function blockText(owner) {\n' +
         "      if (owner.animated) return { kind: 'unsupported' };\n",
       to:
-        '    function blockText(owner) {\n' +
+        '    function blockText(owner, control) {\n' +
         "      var unread = { kind: 'unsupported' };\n" +
         '      if (owner.animated && !plain) return unread;\n',
       count: 1,
@@ -392,7 +392,7 @@ export const DECLARED_EDITS: EditList = {
     },
     {
       from: "            if (record.hostType !== 'RCTVirtualText') return { kind: 'unsupported' };\n",
-      to: "            if (record.hostType !== 'RCTVirtualText') return unread;\n",
+      to: "            if (record.hostType !== 'RCTVirtualText' && !control) return unread;\n",
       count: 1,
     },
     {
@@ -410,8 +410,12 @@ export const DECLARED_EDITS: EditList = {
       to:
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
-        '      var host = this[index];\n' +
-        '      if (!host.hidden && !record.flat) return;\n' +
+        '      var host = this[index], spent = textVisits, control;\n' +
+        '      if (!host.hidden && !record.flat) {\n' +
+        '        if (!/^u.*TT/.test(record.node.text.kind + record.hostType)) return;\n' +
+        '        for (var at = index; at !== null; at = hostRecords[at].node.parentHostIndex) if (this[at].capabilities.press) control = hostRecords[at];\n' +
+        '        if (!control) return;\n' +
+        '      }\n' +
         "      host.words = 'unread';\n" +
         '      try {\n' +
         '        var said = record.hostType, fiber = record.fiber, paths = asked.own;\n' +
@@ -424,7 +428,8 @@ export const DECLARED_EDITS: EditList = {
         "        } while ((fiber = fiber.return) && (!isHostFiber(fiber) || fiber.type === 'RCTText'));\n" +
         '        plain = true;\n' +
         '        totalChars = 0;\n' +
-        "        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(record).content : '';\n" +
+        "        var text = /^i|^u.*TT/.test(record.node.text.kind + said) ? blockText(control || record, control).content : '';\n" +
+        '        if (control) textVisits = spent;\n' +
         "        host.words = asked.match.test(said) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         '      } catch (_) {}\n' +

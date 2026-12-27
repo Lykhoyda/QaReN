@@ -4732,6 +4732,15 @@ never compared); when the quoted words have no letter and a hidden view speaks a
 number; when a tab shows a word iOS chooses; and when a hidden native view, such
 as a web view, a map or a kind QaReN does not know, may draw words of its own.
 
+Beside such a view the check also stays unsure when a shown view that the phone
+may leave out holds words QaReN cannot read, such as animated text under an
+accessibility label. On iOS the app answers for such a text when it is on a
+control: it compares the quoted words with all text of that control. The check
+therefore passes above a bottom tab bar when no tab holds the words. It stays
+unsure when the texts of one tab hold them, also together, such as a badge number
+and the name after it, or when a view around the control has a label of its own.
+Words are never put together over two tabs.
+
 The check can still pass in these cases. Text behind a modal or an alert, or
 under another accessibility label, is missed when it is inside an animated view
 (a `TouchableOpacity` and a JavaScript stack screen are animated views), has a
@@ -4750,8 +4759,8 @@ unsure in most of these cases. On Android that includes text behind
 another window of the app, such as an alert, a date picker, a popup menu or a
 native sheet: the phone then lists only that window, and QaReN trusts the list
 only when it shows, at the same size, a testID or a whole text of the screen the
-words would be on. A screen with neither stays unsure too. The check can still pass for split text, for words an
-animation sets natively, behind a view marked as modal, behind a native sheet on
+words would be on. A screen with neither stays unsure too. The check can still pass for words split over two plain
+texts or two controls, for words an animation sets natively, behind a view marked as modal, behind a native sheet on
 iOS, and on Android behind a window that repeats a testID or text of the screen
 beneath at the same size, behind a native sheet whose window has the sheet's own
 testID and size, and behind a dialog of the app's native code that holds a second

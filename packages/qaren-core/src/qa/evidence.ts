@@ -401,6 +401,8 @@ function listedIn(
     return found ? [ownWindows(typography, index)] : [];
   });
 }
+const isLabelled = ({ accessibility }: HostTypography['nodes'][number]): boolean =>
+  (accessibility?.authoredLabel ?? 'absent') !== 'absent';
 // The phone may leave a shown view out of its list. On both platforms: a view outside a shown modal, even one that
 // holds the modal. On iOS alone: a view under an authored label or inside a view without a size, a text marked not
 // accessible, and a field or native view inside one accessible element, which speaks only for the texts in it. On
@@ -419,7 +421,7 @@ const mayBeUnlisted = (
     listed?.some((windows) => windows.every((at) => path.includes(at))) === false ||
     (!android &&
       ((!grouped && nodes[index].accessibility?.accessible === 'false') ||
-        path.some((at) => (nodes[at].accessibility?.authoredLabel ?? 'absent') !== 'absent') ||
+        path.some((at) => isLabelled(nodes[at])) ||
         path.slice(1).some((at) => collapsed(typography, at, hosts[at])) ||
         (grouped && path.slice(1).some((at) => nodes[at].accessibility?.accessible === 'true')))) ||
     nodes.some(
@@ -431,6 +433,17 @@ const mayBeUnlisted = (
     )
   );
 };
+// The app compares a shown text it cannot report as plain together with all text of the outermost control around it. A
+// label on a view around that control hides more text than the app compared.
+const labelledAroundControl = (
+  typography: HostTypography,
+  hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
+  index: number,
+): boolean => {
+  const path = hostPath(typography, index) ?? [];
+  const control = path.map((at) => hosts[at].capabilities.press).lastIndexOf(true);
+  return path.slice(control + 1).some((at) => isLabelled(typography.nodes[at]));
+};
 // UIKit adds a tab of its own, with a word of its own, beyond five.
 const tabScreens = (typography: HostTypography, host: number): number =>
   typography.nodes.filter((n) => n.parentHostIndex === host && n.hostType === 'RNSTabsScreenIOS')
@@ -440,6 +453,7 @@ const tabScreens = (typography: HostTypography, host: number): number =>
 // Without complete per-host text the hidden subtree is unread, so it is unknown whether one carries the target.
 // The app compares each hidden host's own words with this very text. One rule for every hidden host, whatever else
 // is hidden: it is read only when the app answered 'clear' and its type shows no other words. Any other is unread.
+// On iOS the same answer settles a shown text on a control that the app cannot report as plain.
 // Returns 'carrier', 'unread' for a read cut short or not compared, or the types of the hosts left unread.
 function hiddenReactCarrier(
   screen: Screen,
@@ -472,7 +486,13 @@ function hiddenReactCarrier(
         if (platform === 'android') listed ??= listedIn(screen, evidence, typography);
         if (mayBeUnlisted(typography, evidence.hosts, index, listed)) {
           if (exact) return 'carrier';
-          open.push(node.hostType ?? '');
+          // On Android an answer for a shown text settles nothing: the window it stands in may not be listed.
+          if (
+            listed ||
+            host.words !== 'clear' ||
+            labelledAroundControl(typography, evidence.hosts, index)
+          )
+            open.push(node.hostType ?? '');
         }
       }
       continue;

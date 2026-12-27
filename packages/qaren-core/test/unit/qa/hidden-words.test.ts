@@ -317,10 +317,12 @@ test('words split over nested runs are compared as one text', async () => {
   ]);
 });
 
-test('only an absence read answers, only for hidden hosts, and no label word is added to the reply', async () => {
+test('only an absence read answers, only for hidden hosts and unreadable text on a control, and no word is added to the reply', async () => {
   const screen = () =>
     host('RCTView', {}, [
       text('Shown'),
+      wrap({ entering: {} }, text('Loose')),
+      host('RCTView', { onClick: () => undefined }, [wrap({ entering: {} }, text('Pay rent'))]),
       hidden(
         host('RCTImageView', { accessibilityLabel: 'Balance 4,210 EUR' }),
         text('Private note', { style: { textTransform: 'uppercase' } }),
@@ -334,7 +336,8 @@ test('only an absence read answers, only for hidden hosts, and no label word is 
   const asked = await begin('Report saved', screen());
   assert.deepEqual(
     asked.tree.hostEvidence.hosts.map((h: Props) => h.words),
-    [undefined, undefined, 'clear', 'clear', 'clear'],
+    // Breadth-first: the button, the hidden view, 'Loose', then 'Pay rent' and what the hidden view holds.
+    [undefined, undefined, undefined, 'clear', undefined, 'clear', 'clear', 'clear'],
   );
   for (const secret of ['Balance', '4,210', 'Private note', 'Report saved'])
     assert.equal(asked.wire.includes(secret), false, secret);
@@ -437,7 +440,7 @@ const decide = (evidence: unknown, words: string) =>
     { kind: 'wait', quoted: 'note-screen' } as never,
   );
 
-test('the app may answer only the three codes, and an answer for a shown view decides nothing', async () => {
+test('the app may answer only the three codes, and an answer for a shown plain text decides nothing', async () => {
   const { tree } = await begin(
     'Report saved',
     host('RCTView', {}, [text('Shown'), hidden(labelled())]),
