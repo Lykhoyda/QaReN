@@ -10,6 +10,7 @@ import { renderReason } from '../../../dist/qa/untrusted.js';
 import { walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { hiddenCard, type HiddenCardRead } from './ios-hidden-card-captures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import type { Frame, HostFact, Recorded, RowFact } from './paint-cover-fixtures.ts';
 import {
   bannerReads,
   hostOf,
@@ -61,7 +62,8 @@ async function run(
     everyView: async () => assert.fail('a Tap or a Fill reads the screen itself'),
   };
   // As the Fill handler does: it finds its field by the ref the newest reading gave it, passes a value that is there
-  // already, and sends nothing when its tap is withheld.
+  // already, and sends nothing when its tap is withheld, unless the field is empty and has a point that may be tapped.
+  const points: ({ x: number; y: number } | undefined)[] = [];
   const fill = deps.fill;
   deps.fill = async (...args) => {
     const [to, text, , , , , options] = args;
@@ -72,9 +74,10 @@ async function run(
       return refused(`NO_TEXT_INPUT_TARGET: ${to} is ${field?.label ?? 'no view'}`);
     if (field.value === text)
       return { ok: true, proven: true, method: 'already-set', mutation: 'none' };
-    return options?.withheldTap
-      ? refused(`FOCUS_TARGET_OCCLUDED: ${options.withheldTap}`)
-      : fill(...args);
+    if (options?.withheldTap && (field.value || !options.openPoint))
+      return refused(`FOCUS_TARGET_OCCLUDED: ${options.withheldTap}`);
+    points.push(options?.openPoint);
+    return fill(...args);
   };
   deps.typeFocused = async () => {
     actions.push('type');
@@ -94,6 +97,7 @@ async function run(
         : renderReason(seen, (text) => text).split('; last observed on screen: ')[0],
     cover: rows.at(-1)?.coveredBy,
     actions,
+    points,
     taken,
     looks: looks(),
   };
@@ -355,6 +359,78 @@ test('a scrolled target is looked at again, so an unnamed raised view over its n
   assert.deepEqual(actions, ['scroll down'], reason);
   assert.equal(looks, 2);
   assert.match(reason, /; covered by other at 0,542,402,49/);
+});
+
+// The bug: a Fill was refused under a raised bar over the middle of its empty field, although a tap on the strip the bar
+// leaves free reaches the field. That tap may go out only where nothing at all lies over the point it touches.
+const NOTES = '1. Fill "profile-notes-input" with "Milk"';
+const BAR: Frame = [0, 500, 402, 291];
+const barReads = async (bar = BAR, edit?: (state: Recorded) => void): Promise<Reads> => {
+  const { ordinary, ...reads } = await listReads(0, { bar, edit });
+  return { ...reads, ordinary: { ...ordinary, nativeGeneration: 1 } };
+};
+const hittable = (): Partial<WalkerDeps> => ({ hitProbe: async () => 'hittable' });
+
+test('a Fill taps the strip a named raised bar leaves of its empty field, and nothing is scrolled', async () => {
+  const { outcome, reason, actions, points } = await run(NOTES, await barReads(), hittable);
+  assert.equal(outcome, 'pass', reason);
+  assert.equal(actions.length, 1);
+  assert.match(actions[0], /^fill /);
+  // The field lies at 17,490.67,300.33,31 and the bar from 500 down.
+  assert.deepEqual(
+    points.map((at) => at && [Math.round(at.x), Math.round(at.y * 10) / 10]),
+    [[167, 495.3]],
+  );
+});
+
+// A view over the strip alone, drawn after the bar.
+const STRIP: Frame = [0, 480, 402, 20];
+const over =
+  (facts: HostFact[4], testID: string | null, at = STRIP) =>
+  (state: Recorded) => {
+    const isBar = ([, , id]: HostFact | RowFact) => id === 'quick-add-fab';
+    const screen = state.hosts[state.hosts.find(isBar)![0]!][0];
+    state.hosts.push([screen, 'RCTView', testID, at, { order: 9, ...facts }]);
+    if (!facts.hidden) state.rows.push([state.rows.find(isBar)![0], 'Other', testID, at]);
+  };
+const holding = (state: Recorded) => {
+  state.rows.find(([, , testID]) => testID === 'profile-notes-input')![4] = 'bread';
+};
+const NO_POINT: Record<string, () => Promise<Reads>> = {
+  'a second raised view without a testID lies over the strip': () =>
+    barReads(BAR, over({ zIndex: 200 }, null)),
+  'a second raised view with a testID lies over the strip': () =>
+    barReads(BAR, over({ zIndex: 200 }, 'second-bar')),
+  'a raised view without a testID lies over the whole list': () =>
+    barReads(BAR, over({ zIndex: 200 }, null, [0, 116, 402, 675])),
+  'a raised view hidden from accessibility lies over the strip': () =>
+    barReads(BAR, over({ zIndex: 200, hidden: true }, null)),
+  'a view that no zIndex raises lies over the strip': () => barReads(BAR, over({}, null)),
+  'the field holds another text': () => barReads(BAR, holding),
+  'the strip is thinner than four points': () => barReads([0, 494, 402, 297]),
+  'the bar covers the whole field': () => barReads([0, 480, 402, 311]),
+};
+for (const [reason, reads] of Object.entries(NO_POINT))
+  test(`that Fill sends nothing and names the bar when ${reason}`, async () => {
+    const result = await run(NOTES, await reads(), hittable);
+    assert.deepEqual(result.actions, []);
+    assert.equal(result.outcome, 'fail');
+    assert.match(result.reason, /; covered by \w+ at 0,(500|494|480),402,\d+/);
+  });
+
+test('that Fill sends nothing when the read for the point of its tap fails or is cut short', async () => {
+  const covered = await barReads();
+  for (const untold of [undefined, cutShort(covered).layout]) {
+    let layouts = 0;
+    const { outcome, actions } = await run(
+      NOTES,
+      (_, __, kind) =>
+        kind === 'layout' && (layouts += 1) > 1 ? { ...covered, layout: untold } : covered,
+      hittable,
+    );
+    assert.deepEqual(actions, []);
+    assert.equal(outcome, 'fail');
+  }
 });
 
 // A field that only React lists is focused by a tap on the button around it, so that tap has the same check.

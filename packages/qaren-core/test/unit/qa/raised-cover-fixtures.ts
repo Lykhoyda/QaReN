@@ -17,6 +17,7 @@ import {
   reading,
   recorded as listRecording,
   type Frame,
+  type Recorded,
 } from './paint-cover-fixtures.ts';
 
 type Layout = NonNullable<ReactHostEvidence['typography']>['nodes'][number];
@@ -161,11 +162,15 @@ export async function bannerReads(edit?: (shown: Shown) => void): Promise<Reads>
  * The Test App's recorded list, longer than its scroll view, after a scroll [up] by that many points. Its raised round
  * button is made a [bar] over the whole width here: by default at the bottom of the list, over the middle of the sixth
  * note until the list moves. An [unnamed] bar has no testID. Two layers over the whole app get no size: only a presence
- * answer tells that they are empty, and the recording kept none.
+ * answer tells that they are empty, and the recording kept none. [edit] comes last.
  */
 export async function listReads(
   up: number,
-  { bar = [0, 750, 402, 41], unnamed = false }: { bar?: Frame; unnamed?: boolean } = {},
+  {
+    bar = [0, 750, 402, 41],
+    unnamed = false,
+    edit,
+  }: { bar?: Frame; unnamed?: boolean; edit?: (state: Recorded) => void } = {},
 ): Promise<Reads> {
   const state = listRecording('list');
   const list = state.rows.findIndex(([, type]) => type === 'ScrollView');
@@ -198,6 +203,7 @@ export async function listReads(
     state.rows[button][2] = null;
     state.hosts[raised][2] = null;
   }
+  edit?.(state);
   const layout = layoutOf(state);
   const [ordinary, everyView] = [await reading(state, false), await reading(state, true)];
   // An ordinary reading carries React's views without their layout.

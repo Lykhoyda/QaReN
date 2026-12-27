@@ -1471,12 +1471,14 @@ function laterViews(
 /**
  * Whether another view may be drawn over the middle of an element on iOS. With [layout], a read of React alone, it
  * answers `clear`, or `look` when only a reading of every view can tell; without it the screen is such a reading.
- * `suspect` proves no cover: nothing here says what a view paints. `unchecked` means the order could not be told.
+ * `suspect` proves no cover: nothing here says what a view paints. `unchecked` means the order could not be told. [at]
+ * asks about another point than the middle.
  */
 export function paintCover(
   element: Element,
   screen: Screen,
   layout?: ReactHostEvidence,
+  at?: Point,
 ): PaintCover {
   if (insideAlert(element)) return 'clear';
   const app = applicationFrame(screen);
@@ -1489,8 +1491,8 @@ export function paintCover(
     screen,
     !layout,
     app,
-    frame.x + frame.width / 2,
-    frame.y + frame.height / 2,
+    at?.x ?? frame.x + frame.width / 2,
+    at?.y ?? frame.y + frame.height / 2,
   );
   if (!drawn) return 'unchecked';
   const shared = (view: LaterView) =>
@@ -1516,6 +1518,11 @@ export function paintCover(
   return drawn.unplaced || answers.includes('unchecked') ? 'unchecked' : 'clear';
 }
 
+export interface Point {
+  x: number;
+  y: number;
+}
+
 export interface RaisedCover {
   owner: Element;
   frame: Rect;
@@ -1525,19 +1532,21 @@ export interface RaisedCover {
  * The view that takes a tap at the middle of an element on iOS because a zIndex raises it over the element, as the row
  * iOS lists for it. [layout] as for paintCover: `look` when only a reading of every view can tell. `clear` when the read
  * shows no such view, although one that iOS lists nowhere, or that no zIndex raises, may still take the tap. No answer
- * when the read is incomplete or does not hold the element.
+ * when the read is incomplete or does not hold the element. [at] as for paintCover.
  */
 export function raisedCover(
   element: Element,
   screen: Screen,
   layout?: ReactHostEvidence,
+  at?: Point,
 ): RaisedCover | 'look' | 'clear' | undefined {
   const evidence = layout ?? screen.reactHostEvidence;
   const typography = evidence?.typography;
   const app = applicationFrame(screen);
   const frame = elementFrame(element);
   if (insideAlert(element) || !evidence || !typography || !app || !frame) return undefined;
-  const [x, y] = [frame.x + frame.width / 2, frame.y + frame.height / 2];
+  const x = at?.x ?? frame.x + frame.width / 2;
+  const y = at?.y ?? frame.y + frame.height / 2;
   const drawn = laterViews(element, evidence, screen, !layout, app, x, y);
   if (!drawn?.own.length) return undefined;
   const { hosts } = evidence;
@@ -1594,6 +1603,29 @@ export function raisedCover(
   const unlisted = ({ host }: LaterView) => hosts[host].testID === undefined && !hosts[host].hidden;
   if (layout && covers.some(unlisted)) return 'look';
   return drawn.unplaced ? undefined : 'clear';
+}
+
+// A thinner part could lie under the bar by the rounding of its frame alone.
+const OPEN_PART_MIN = 4;
+
+/**
+ * A point of an element whose middle a bar covers: the middle of the part the bar leaves free. Only where [layout]
+ * shows no view at all drawn over it, raised or not: unlike the runner's own hit point, a tap sent there avoids nothing.
+ */
+export function openPoint(
+  element: Element,
+  screen: Screen,
+  layout: ReactHostEvidence,
+): Point | undefined {
+  const frame = elementFrame(element);
+  const band = clearanceBand(element, screen);
+  const part = frame && band && clip(frame, band);
+  if (!part || part.width < OPEN_PART_MIN || part.height < OPEN_PART_MIN) return undefined;
+  const at = { x: part.x + part.width / 2, y: part.y + part.height / 2 };
+  return raisedCover(element, screen, layout, at) === 'clear' &&
+    paintCover(element, screen, layout, at) === 'clear'
+    ? at
+    : undefined;
 }
 
 // A native frame longer than its clip along an axis, and the part of it the clip shows. Along such an axis it

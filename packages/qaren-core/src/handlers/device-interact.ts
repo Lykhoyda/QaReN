@@ -1139,8 +1139,13 @@ export interface FillArgs {
   /** Explicit native testID; it must equal the exact bound input's current identifier. */
   testID?: string;
   placeholderIdentity?: string;
-  /** Why no tap may go to the field: a field that holds the text already passes, any other is refused with this. */
+  /**
+   * Why no tap may go to the field: a field that holds the text already passes, an empty one is typed into after a tap
+   * at [openPoint], any other is refused with this.
+   */
   withheldTap?: string;
+  /** The one point of a field with a withheld tap that may be tapped. */
+  openPoint?: { x: number; y: number };
   /** Type into the field that already has keyboard focus instead of binding an input. */
   focused?: boolean;
   /** With focused: refuse before typing when the React read of the intended input reports it unfocused. */
@@ -1587,10 +1592,27 @@ async function exactFill(
       return alreadySetFillResult(args, args.privateValue ? 'react-tree' : 'native');
     }
   }
-  // The iOS runner taps a field that has the focus too, at its right end, before it types.
-  if (args.withheldTap !== undefined)
-    return fillFailure('FOCUS_TARGET_OCCLUDED', args.withheldTap, { mutation: 'none', pathsTried });
-  const focusCenter = isRefMapFresh() ? refCenter(binding.focusRef) : null;
+  // The iOS runner clears a field by a tap at its right end, also one that has the focus or is empty. So no clear is
+  // asked of it here, and only a field proven empty is typed into. An empty field may read as its placeholder.
+  let openPoint: FillArgs['openPoint'];
+  if (args.withheldTap !== undefined) {
+    if (args.openPoint && args.text) {
+      const { verdict, stable } = await runNativeVerifyInput(
+        binding,
+        '',
+        undefined,
+        args.qaContext,
+      );
+      args.qaContext?.check();
+      if (stable && (verdict === 'exact' || verdict === 'ambiguous')) openPoint = args.openPoint;
+    }
+    if (!openPoint || tiers.abortSignal?.aborted)
+      return fillFailure('FOCUS_TARGET_OCCLUDED', args.withheldTap, {
+        mutation: 'none',
+        pathsTried,
+      });
+  }
+  const focusCenter = openPoint ?? (isRefMapFresh() ? refCenter(binding.focusRef) : null);
   const exactTarget = {
     inputRef: binding.inputRef,
     ...(focusCenter ? { focusX: focusCenter.x, focusY: focusCenter.y } : {}),
@@ -1612,13 +1634,14 @@ async function exactFill(
     });
   const primary = timings.observe(
     await runNative(
-      // A fill replaces the field's content; verification expects exactly args.text.
+      // A fill replaces the field's content; verification expects exactly args.text. With a live hit required the
+      // runner would tap a point of its own choice.
       [
         'fill',
         binding.inputRef,
         args.text,
-        '--clear-first',
-        ...(args.requireLiveHit ? [REQUIRE_LIVE_HIT_FLAG] : []),
+        ...(openPoint ? [] : ['--clear-first']),
+        ...(args.requireLiveHit && !openPoint ? [REQUIRE_LIVE_HIT_FLAG] : []),
       ],
       {
         ...settleOpts(args),

@@ -30,7 +30,7 @@ type Args = Parameters<ReturnType<typeof createDeviceFillHandler>>[0];
 type Call = {
   command: string[];
   opts: {
-    exactTarget?: { inputRef: string; operationToken?: string };
+    exactTarget?: { inputRef: string; operationToken?: string; focusX?: number; focusY?: number };
     focusedProof?: () => Promise<boolean>;
   };
 };
@@ -40,6 +40,8 @@ async function run(
     args?: Partial<Args>;
     value?: string;
     verdict?: string;
+    // The runner's answer when it is asked whether the field is empty.
+    empty?: string;
     stable?: boolean;
     secure?: boolean;
     platform?: 'ios' | 'android';
@@ -152,8 +154,9 @@ async function run(
           snapshotElementType: 'TextField',
           snapshotGeneration: 8,
         } as never);
+      const asked = command[2] === '' ? options.empty : options.verdict;
       return okResult({
-        verifyVerdict: opts.exactTarget?.operationToken ? 'exact' : (options.verdict ?? 'exact'),
+        verifyVerdict: opts.exactTarget?.operationToken ? 'exact' : (asked ?? 'exact'),
         verifyStable: options.stable ?? true,
       });
     }
@@ -292,6 +295,45 @@ test('a Fill whose tap is withheld skips an equal value and otherwise refuses be
     const { env, calls } = await run(options);
     assert.equal(env.code, 'FOCUS_TARGET_OCCLUDED');
     assert.equal(env.error, withheldTap);
+    assert.equal(env.meta.mutation, 'none');
+    assert.equal(fills(calls).length, 0);
+  }
+});
+
+// The bug: a Fill was refused although a strip of its empty field lay free beside the raised view. The runner clears a
+// field by a tap at its right end, which that view may cover, so it must not be asked to.
+test('a withheld Fill taps an empty field at its open point, and asks the runner for no clear', async () => {
+  const args = { withheldTap: 'covered', openPoint: { x: 46, y: 653.5 }, requireLiveHit: true };
+  for (const options of [
+    { verdict: 'mismatch', empty: 'exact' },
+    // iOS reports the placeholder of an empty field as its value.
+    { verdict: 'mismatch', empty: 'ambiguous' },
+    { secure: true, empty: 'exact' },
+  ]) {
+    const { env, calls } = await run({ ...options, args });
+    assert.equal(env.ok, true);
+    assert.deepEqual(
+      fills(calls).map(({ command, opts }) => [
+        command,
+        opts.exactTarget?.focusX,
+        opts.exactTarget?.focusY,
+      ]),
+      [[['fill', '@e1', TEXT], 46, 653.5]],
+    );
+  }
+});
+
+test('a withheld Fill with an open point is refused unless its field is proven empty', async () => {
+  const args = { withheldTap: 'covered', openPoint: { x: 46, y: 653.5 } };
+  for (const options of [
+    { verdict: 'mismatch', empty: 'mismatch', args },
+    { verdict: 'mismatch', empty: 'unreadable', args },
+    { verdict: 'mismatch', empty: 'exact', stable: false, args },
+    // The runner clears a field for an empty text as well.
+    { empty: 'ambiguous', args: { ...args, text: '' } },
+  ]) {
+    const { env, calls } = await run(options);
+    assert.equal(env.code, 'FOCUS_TARGET_OCCLUDED', JSON.stringify(options));
     assert.equal(env.meta.mutation, 'none');
     assert.equal(fills(calls).length, 0);
   }

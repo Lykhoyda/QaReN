@@ -171,6 +171,8 @@ import {
   everyViewMayShow,
   waitCover,
   type PaintCover,
+  openPoint,
+  type Point,
   raisedCover,
   type RaisedCover,
   inKeyboardMarginOnly,
@@ -569,8 +571,14 @@ export interface WalkerDeps {
     privateValue?: boolean,
     onPrivateInput?: () => void,
     alwaysRetype?: boolean,
-    // withheldTap: why no tap may be sent; only a field that holds the text already passes then.
-    options?: { requireLiveHit?: true; placeholder?: string; withheldTap?: string },
+    // withheldTap: why no tap may be sent; only a field that holds the text already passes then, or an empty one by a tap
+    // at openPoint.
+    options?: {
+      requireLiveHit?: true;
+      placeholder?: string;
+      withheldTap?: string;
+      openPoint?: Point;
+    },
   ): Promise<ActResult>;
   // iOS only: type, proven only by a matching React read-back; testID identifies the pre-dispatch focus veto.
   typeFocused?(
@@ -778,12 +786,14 @@ const fillOptions = (
   strict: boolean,
   placeholder: string | undefined,
   withheldTap: string | undefined,
+  openPoint: Point | undefined,
 ) =>
   strict || placeholder || withheldTap
     ? {
         ...(strict ? { requireLiveHit: true as const } : {}),
         ...(placeholder ? { placeholder } : {}),
         ...(withheldTap ? { withheldTap } : {}),
+        ...(openPoint ? { openPoint } : {}),
       }
     : undefined;
 
@@ -9139,6 +9149,12 @@ async function walkBlockScoped(
                 continue;
               }
               if (over) lookedAfter = undefined;
+              // The runner's own strict tap may pick any point it calls hittable, so the tap of this Fill names one.
+              const layout =
+                over && looksFirst && strictFillFocus && deps.coverReads
+                  ? await layoutRead(deps.coverReads)
+                  : undefined;
+              const openAt = layout && element && openPoint(element, before.screen, layout);
               const privateValue = item.kind === 'fill' && secretFill(item, element);
               if (item.kind === 'fill' && element && isPrivateInput(element)) {
                 privacy.concealFallback(
@@ -9361,6 +9377,7 @@ async function walkBlockScoped(
                             ? element.placeholder
                             : undefined,
                           over && UNDER_RAISED,
+                          openAt,
                         ),
                       )
                     : item.kind === 'scroll'

@@ -1683,6 +1683,7 @@ export async function openSession(
             requireLiveHit: options?.requireLiveHit,
             placeholderIdentity: options?.placeholder,
             withheldTap: options?.withheldTap,
+            openPoint: options?.openPoint,
             qaTiming: { now, observe: timing },
           }),
         true,

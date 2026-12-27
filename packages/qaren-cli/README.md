@@ -3617,16 +3617,26 @@ off there and iOS lists it. QaReN then sends nothing and goes on as after the ru
 the cover. A field reached through the button around it gets no scroll. A covered field that
 holds the text already passes under the [already-set rules](#fill-ladder), because it needs no
 tap. One that only has the focus is refused, because the runner taps its right end before it
-types. An ordinary reading leaves out a view that has neither a testID nor words, so for one
+clears and types.
+
+An empty field can still get its text when a wide bar with a testID covers its middle and leaves
+a strip of it free, at least 4 points high. The tap then goes to the middle of that strip, once
+the live hit read calls the field hittable and React's layout shows no other view over that
+point, raised or not. The runner is not asked to clear the field, so it sends no second tap. No
+such tap goes to a field with text in it or one reached through the button around it, none is
+sent for a Tap, and none where the layout cannot answer for the strip.
+
+An ordinary reading leaves out a view that has neither a testID nor words, so for one
 of those QaReN reads every view (about half a second): once before each tap, once more after
 a scroll, and once more before it refuses without a scroll. A target that moves by itself
 gets no further reading. A view that only repeats the target's own press, such as a label
 floating inside a field's button, is no cover.
 
 These still get the tap: a cover that no `zIndex` raises, one that is hidden from
-accessibility, an SVG or a navigator's own view that is itself the raised one, and every
-cover in an installed release build, where React reports nothing. A tap goes out as before
-when the layout cannot be read within a second, or when the reading of every view fails.
+accessibility, one that reaches the point only by its `hitSlop`, an SVG or a navigator's own
+view that is itself the raised one, and every cover in an installed release build, where React
+reports nothing. A tap goes out as before when the layout cannot be read within a second, or
+when the reading of every view fails.
 
 The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
 screen, covered or not, and the run does not say so. One view with a testID, or one text, that

@@ -29,7 +29,7 @@ const TREE = [
   { ...FIELD, ref: 'e1', index: 1, parentIndex: 0, depth: 1 },
 ];
 
-test('a session sends the runner no Fill whose tap is withheld', async () => {
+test('a session sends the runner no Fill whose tap is withheld, but the one that has an open point', async () => {
   const plan = '1. Fill "name" with "Milk"';
   const session = await openSession(
     {
@@ -88,28 +88,35 @@ test('a session sends the runner no Fill whose tap is withheld', async () => {
   const show = () =>
     updateRefMapFromFlat([FIELD], { snapshotGeneration: 7, keyboardVisible: false });
   const sent: string[] = [];
-  _setRunAgentDeviceForTest(async ([command]: string[]) => {
+  const tapped: unknown[] = [];
+  type Sent = { exactTarget?: { operationToken?: string; focusX?: number; focusY?: number } };
+  _setRunAgentDeviceForTest(async ([command, , text]: string[], { exactTarget }: Sent) => {
     sent.push(command);
     if (command === 'verify-input')
-      return okResult({ verifyVerdict: 'mismatch', verifyStable: true });
+      return okResult({
+        verifyVerdict: text === '' || exactTarget?.operationToken ? 'exact' : 'mismatch',
+        verifyStable: true,
+      });
+    if (command === 'fill') {
+      tapped.push([exactTarget?.focusX, exactTarget?.focusY]);
+      return okResult({ typed: true });
+    }
     show();
     return okResult({ nodes: [FIELD] });
   });
   show();
   try {
     const context = new QaDispatchContext(10_000, () => 1);
-    const { error, mutation } = await session.deps.fill(
-      '@e1',
-      'Milk',
-      context,
-      false,
-      undefined,
-      undefined,
-      { withheldTap: 'a raised view takes its touch' },
-    );
+    const withheldTap = 'a raised view takes its touch';
+    const fill = (options: { withheldTap: string; openPoint?: { x: number; y: number } }) =>
+      session.deps.fill('@e1', 'Milk', context, false, undefined, undefined, options);
+    const { error, mutation } = await fill({ withheldTap });
     assert.deepEqual(sent, ['snapshot', 'verify-input']);
     assert.equal(error, 'FOCUS_TARGET_OCCLUDED: a raised view takes its touch');
     assert.equal(mutation, 'none');
+    const { ok } = await fill({ withheldTap, openPoint: { x: 200, y: 160 } });
+    assert.equal(ok, true);
+    assert.deepEqual(tapped, [[200, 160]]);
   } finally {
     await session.close();
   }
