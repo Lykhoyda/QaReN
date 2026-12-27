@@ -245,13 +245,13 @@ extension QarenIosRunnerTests {
     return nil
   }
 
+  // Keys only: another view, such as a show-password button, may lie over any other point of the field and would take a
+  // touch. The tap that gave the field focus can leave the caret mid-text, so both sides of it are deleted.
   func clearTextInput(_ element: XCUIElement) {
-#if !os(tvOS)
-    moveCaretToEnd(element: element)
-#endif
     let count = estimatedDeleteCount(for: element)
-    let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)
-    gesture(.text) { element.typeText(deletes) }
+    for key in [XCUIKeyboardKey.delete, .forwardDelete] {
+      gesture(.text) { element.typeText(String(repeating: key.rawValue, count: count)) }
+    }
   }
 
   // MARK: - Exact text-input targeting (GH #581)
@@ -978,23 +978,6 @@ extension QarenIosRunnerTests {
 #endif
   }
 
-
-  private func moveCaretToEnd(element: XCUIElement) {
-#if os(tvOS)
-    return
-#else
-    let frame = element.frame
-    guard !frame.isEmpty else {
-      gesture(.focus) { element.tap() }
-      return
-    }
-    let origin = element.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-    let target = origin.withOffset(
-      CGVector(dx: max(2, frame.width - 4), dy: max(2, frame.height / 2))
-    )
-    gesture(.focus) { target.tap() }
-#endif
-  }
 
   private func estimatedDeleteCount(for element: XCUIElement) -> Int {
     let valueText = String(describing: element.value ?? "")

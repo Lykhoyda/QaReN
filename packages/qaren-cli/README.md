@@ -4239,15 +4239,18 @@ off there and iOS lists it. QaReN then sends nothing and goes on as after the ru
 `FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
 the cover. A field reached through the button around it gets no scroll. A covered field that
 holds the text already passes under the [already-set rules](#fill-ladder), because it needs no
-tap. One that only has the focus is refused, because the runner taps its right end before it
-clears and types.
+tap. One that only has the focus is refused.
+
+The tap that gives a field the focus is the only touch of a Fill in the iOS runner. It deletes the
+field's old text with keys alone, so a button over another part of the field, such as a
+show-password button at its right end, is not pressed.
 
 An empty field can still get its text when a wide bar with a testID covers its middle and leaves
 a strip of it free, at least 4 points high. The tap then goes to the middle of that strip, once
 the live hit read calls the field hittable and React's layout shows no view over that point,
 raised or not. One kind of view is not counted there: a view with the same frame as one that
 holds the field, unless it is an image or a blur, or a `zIndex` raises it and iOS lists it. The
-runner is not asked to clear the field, so it sends no second tap. No such tap goes to a field
+runner is not asked to clear the field. No such tap goes to a field
 that reads as holding text, that has moved away from under the point, or that is reached through
 the button around it. None is sent for a Tap, and none where the layout cannot answer for the
 strip. A field whose text equals its own placeholder reads as empty, so the new text is added to

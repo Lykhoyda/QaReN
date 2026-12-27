@@ -44,6 +44,11 @@ struct ContentView: View {
                 AlertFixtureTopControl()
             }
         }
+        .overlay(alignment: .top) {
+            if let start = FillFixture.start {
+                FillFixtureControls(kind: start.kind, text: start.text)
+            }
+        }
 #endif
     }
 }

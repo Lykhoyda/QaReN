@@ -1599,9 +1599,8 @@ async function exactFill(
       return alreadySetFillResult(args, args.privateValue ? 'react-tree' : 'native');
     }
   }
-  // The iOS runner clears a field by a tap at its right end, also one that has the focus or is empty. So no clear is
-  // asked of it here, and only a field that reads as empty is typed into. An empty field may read as its placeholder, so
-  // one that holds its placeholder's own text counts as empty too.
+  // Under a raised view only a field that reads as empty is typed into, so the runner is asked for no clear. An empty
+  // field may read as its placeholder, so one that holds its placeholder's own text counts as empty too.
   let openPoint: FillArgs['openPoint'];
   if (args.withheldTap !== undefined) {
     // The point comes from an older reading than the binding, and the runner taps a point beside the field unchecked.
