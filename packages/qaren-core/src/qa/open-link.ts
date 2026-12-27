@@ -206,6 +206,8 @@ const SENT_ONCE = 'QaReN sent the link once and does not send it again';
 
 export const LINK_NOT_SENT =
   'the app was in front but showed no text for 15 s, so QaReN did not send the link; the app may be blank, or this screen has no text';
+// The CLI picks its next step by the words of LINK_NOT_SENT, so this one starts with them.
+export const LINK_NOT_SENT_SINCE_RESTART = `${LINK_NOT_SENT}. Lines before the app restarted do not count: put a line that finds something, such as Wait for "<testID>", between the restart line and the link line`;
 export const LINK_COMMAND_FAILED =
   'QaReN ran the command that opens the link once, and it did not succeed; QaReN does not know whether the app received the link and does not send it again';
 export const LINK_PROMPT_OPEN = `the system still asked whether to open the link in the app, and QaReN could not answer it; ${SENT_ONCE}`;

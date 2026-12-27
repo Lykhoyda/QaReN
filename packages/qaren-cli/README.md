@@ -1301,7 +1301,10 @@ journey.
 QaReN sends the link once the app shows text. If the app shows a loading screen with text
 first, put a Wait for the ready screen before the link line. On a screen with no text, such as
 a map or a camera, QaReN waits 15 s and then sends the link only if an earlier line found
-something in the app, for example `Wait for "<testID>"`.
+something in the app, for example `Wait for "<testID>"`. On Android, after
+[`Wait for the app to restart`](#restart-the-app-on-android), only a line after the restart
+counts: put such a Wait between the restart line and the link line. The restart line itself
+cannot stand directly after a link line, because the link must open in the same process.
 
 QaReN sends the link once and never again. On iOS it answers the system's `Open in "App"?`
 question with Open. The line passes when the app is then in front in the same process. The
@@ -1327,7 +1330,7 @@ The other refusals (exit 4) are:
 | `LINK_SCHEME_NOT_REGISTERED` | the installed app does not take this link; on Android that includes an app that takes it only from other apps and not from a browser | no |
 | `LINK_SCHEME_UNREADABLE` | QaReN could not read which links the installed app handles | no |
 | `LINK_WARM_UNSUPPORTED` | an iOS development build on Expo SDK 55 or older, or one whose Expo launcher version cannot be found; a link may not reach the open app there | no |
-| `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line found something in it | no |
+| `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line, or none since a planned restart, found something in it | no |
 | `LINK_NOT_DELIVERED` | the command that opens the link failed, or the app was not in front afterwards | once, at most |
 
 A link can carry a token, so never put a live one in a plan. QaReN writes the link itself only

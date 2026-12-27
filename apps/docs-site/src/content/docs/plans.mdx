@@ -345,7 +345,8 @@ starts on: "Home"
 QaReN sends the link once the app shows text. If the app shows a loading screen with text
 first, put a Wait for the ready screen before the link line. On a screen with no text, such as
 a map or a camera, QaReN waits 15 s and then sends the link only if an earlier line found
-something in the app, for example `Wait for "<testID>"`.
+something in the app, for example `Wait for "<testID>"`. After `Wait for the app to restart`,
+put that Wait between the restart line and the link line: lines before the restart do not count.
 
 The system does not report whether the app used the link, so a passed line only means that
 QaReN sent it and the app stayed in front. Check the screen it opens on the next line.

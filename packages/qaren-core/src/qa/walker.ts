@@ -138,6 +138,7 @@ import {
   LINK_COMMAND_FAILED,
   LINK_NOT_DELIVERED,
   LINK_NOT_SENT,
+  LINK_NOT_SENT_SINCE_RESTART,
   LINK_PROMPT_OPEN,
   LINK_UNAVAILABLE,
   findsTarget,
@@ -1226,8 +1227,9 @@ export interface WalkSequence {
   // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
   // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
   stepSends?: number;
-  // A top-level plan line passed by finding its target, so the app has drawn in this run.
-  targetFound?: true;
+  // A top-level plan line passed by finding its target, so the app has drawn in this run. What the process
+  // before a planned restart drew says nothing about the new one.
+  targetFound?: true | 'before-restart';
   // The top-level item being walked and its own send count when it started: a refusal on its line
   // says whether that line had already sent its own action to the app.
   planItem?: { line: number; sends: number };
@@ -2871,10 +2873,7 @@ async function walkBlockScoped(
     const session = deps.linkSession;
     if (!session) return refused(LINK_UNAVAILABLE);
     const processLost = (): ResolutionError => {
-      markContinuity(sequence, {
-        signal: 'app-process-changed',
-        line: lossLine(),
-      });
+      appProcessLost('app-process-changed');
       return processChanged();
     };
     if (session.appProcess && !processGuard?.read) {
@@ -2960,7 +2959,11 @@ async function walkBlockScoped(
         send: ready || sequence.targetFound === true,
       })}`,
     );
-    if (!ready && !sequence.targetFound) return refused(LINK_NOT_SENT, 'link-not-sent');
+    if (!ready && sequence.targetFound !== true)
+      return refused(
+        sequence.targetFound === 'before-restart' ? LINK_NOT_SENT_SINCE_RESTART : LINK_NOT_SENT,
+        'link-not-sent',
+      );
 
     const context: LinkContext = {
       line: item.line,
@@ -3226,6 +3229,7 @@ async function walkBlockScoped(
     // What the plan's earlier steps left for the next one belonged to the old process.
     sequence.plannedPress = undefined;
     sequence.tapWait = undefined;
+    if (sequence.targetFound) sequence.targetFound = 'before-restart';
     const guard = deps.processGuard;
     const answer = (await guard?.restart(deps.walkDeadlineMs)) ?? 'unproven';
     assertActive();

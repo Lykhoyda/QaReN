@@ -24,6 +24,7 @@ import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 const LINE = 'Wait for the app to restart';
 const APP = 'com.rndevagent.testapp';
+const LINK = 'rndatest://deeplink?id=7';
 const OLD = 3139;
 const NEW = 4813;
 const ZYGOTE = 349;
@@ -373,6 +374,8 @@ test('S4 the line is refused after any step that cannot restart the app, also ac
     '1. Sign "pad"',
     '1. Keyboard Enter',
     '1. Hide the keyboard',
+    // A link opens in the running app: its line passes only while the same process stays in front.
+    `1. Open link "${LINK}"`,
     `1. Tap "Restart"\n1. ${LINE}`,
     '',
   ])
@@ -603,6 +606,96 @@ test('S15 an unplanned restart after a planned one fails its own line', async ()
       detail: { fromPid: NEW, toPid: 5077 },
     },
   ]);
+});
+
+// Intent of the Open link step: the link opens in the running app, which after a planned restart is the new process.
+// `endsAt` names the link line's process read at which the new process is gone.
+// `plan` replaces the plan and `restarted` the new process's screen before the link.
+function linkAfterRestart({
+  first = '',
+  endsAt = Infinity,
+  plan = `${first}${PLAN}4. Open link "${LINK}"\n5. Wait for "Deep Link Target"\n`,
+  restarted = defaultView,
+}: {
+  first?: string;
+  endsAt?: number;
+  plan?: string;
+  restarted?(ms: number): Screen;
+} = {}) {
+  const sentTo: number[] = [];
+  let reads = 0;
+  const ended = () => reads >= endsAt;
+  const walk = walkOf({
+    plan,
+    pidof: (ms) => (ended() ? [] : started(ms)),
+    view: (ms) =>
+      sentTo.includes(NEW) ? screen([element('@target', 'Deep Link Target')]) : restarted(ms),
+  });
+  const running = () => (ended() ? undefined : walk.actions.length ? NEW : OLD);
+  walk.deps.linkSession = {
+    appProcess: async () => {
+      reads += 1;
+      return running();
+    },
+    open: async (url) => {
+      assert.equal(url, LINK);
+      sentTo.push(running() ?? 0);
+      return 'none';
+    },
+    cancelPrompt: async () => assert.fail('Android asks no question about a link'),
+  };
+  return { walk, sentTo };
+}
+
+test('a link before and one after a planned restart go once each, to the process that runs then', async () => {
+  const { walk, sentTo } = linkAfterRestart({ first: `### Before\n0. Open link "${LINK}"\n` });
+  assertPassed(await walk.run(), 5);
+  assert.deepEqual(sentTo, [OLD, NEW]);
+});
+
+test('an app that ends at a link line after a planned restart fails that line once, and nothing is sent', async () => {
+  for (const endsAt of [1, 2]) {
+    const { walk, sentTo } = linkAfterRestart({ endsAt });
+    const result = await walk.run();
+    assert.equal(result.verdict, 'FAIL');
+    const { failure } = result as Ledger;
+    assert.equal(failure?.step, 6);
+    assert.match(String(failure?.seen), /^APP_PROCESS_CHANGED/);
+    assert.deepEqual(sentTo, []);
+    assert.deepEqual(
+      processEvents(result),
+      [
+        plannedAt(3),
+        { signal: 'app-process-changed', line: 6, counted: true, detail: { fromPid: NEW } },
+      ],
+      `gone at read ${endsAt}`,
+    );
+  }
+});
+
+// Intent of the Open link step: a link goes only to an app that has drawn. What the old process drew does not show that the new one can take a link.
+test('on a screen without text only a line after the restart lets a link go out', async () => {
+  // A screen such as a map: one control with a testID and no text.
+  const map = () => screen([element('@map', '', { testID: 'map-root' })], []);
+  const restarted = (ms: number) => (ms < CONTENT_AT ? blank() : map());
+  const plan = (between: string) =>
+    `1. Tap "Restart"\n2. ${LINE}\n${between}4. Open link "${LINK}"\n`;
+
+  const early = linkAfterRestart({ plan: plan(''), restarted });
+  const refused = await early.walk.run();
+  assert.equal(refused.verdict, 'REFUSED', JSON.stringify(refused));
+  const { code, message } = refused as { code?: string; message?: string };
+  assert.equal(code, 'LINK_NOT_DELIVERED');
+  assert.match(String(message), /did not send the link/);
+  assert.match(
+    String(message),
+    /such as Wait for "<testID>", between the restart line and the link line$/,
+  );
+  assert.deepEqual(early.sentTo, []);
+
+  const found = linkAfterRestart({ plan: plan('3. Wait for "map-root"\n'), restarted });
+  assertPassed(await found.walk.run(), 2);
+  assert.deepEqual(found.sentTo, [NEW]);
 });
 
 test('S16 a restart during the Wait in front of the line fails the Wait and says to move the line', async () => {
