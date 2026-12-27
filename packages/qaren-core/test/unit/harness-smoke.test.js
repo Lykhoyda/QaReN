@@ -2,15 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSandbox, buildFiber, INJECTED_HELPERS } from './helpers/inject-harness.js';
 
-test('harness: createSandbox exposes __QAREN and presses by testID', () => {
+test('harness: createSandbox exposes __QAREN and reads the tree', () => {
   const root = buildFiber({
     name: 'App',
     children: [{ name: 'Pressable', props: { testID: 'x', onPress() {} } }],
   });
   const s = createSandbox({ fiberRoot: root });
   assert.ok(s.__QAREN, 'sandbox exposes __QAREN');
-  const r = JSON.parse(s.__QAREN.interact({ action: 'press', testID: 'x' }));
-  assert.equal(r.success, true);
+  const r = JSON.parse(s.__QAREN.getTree({ interactiveOnly: true }));
+  assert.equal(r.interactive[0].testID, 'x');
 });
 
 test('harness: buildFiber supports text and hostType nodes', () => {

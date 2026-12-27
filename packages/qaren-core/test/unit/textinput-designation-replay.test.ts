@@ -54,12 +54,6 @@ function replayFixture(
     stockTextInput?: boolean;
     ownerIsInputAlternate?: boolean;
     matchPresentOnlyAsAlternate?: boolean;
-    beforeDesignatedTypeDispatch?: (fixture: {
-      root: Fiber;
-      input: Fiber;
-      designationOwner: Fiber;
-      exactMiddle: Fiber | null;
-    }) => void;
   } = {},
 ) {
   const calls = { focus: 0, press: 0, typed: [] as string[] };
@@ -185,19 +179,6 @@ function replayFixture(
   const client = createMockClient({
     evaluate: async (expression: string) => {
       try {
-        if (
-          options.beforeDesignatedTypeDispatch &&
-          expression.startsWith('__QAREN.interact(') &&
-          JSON.parse(expression.slice(expression.indexOf('(') + 1, -1))
-            .requireLiveInputDesignation === true
-        ) {
-          options.beforeDesignatedTypeDispatch({
-            root,
-            input,
-            designationOwner: wrapper ?? input,
-            exactMiddle,
-          });
-        }
         return { value: vm.runInContext(expression, sandbox) };
       } catch (error) {
         return { error };

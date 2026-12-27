@@ -1,58 +1,77 @@
-// GH #1057 — frontmost hidden/pointer predicates read style keys directly.
-// Enumerating exotic style objects with hasOwnProperty aborted the scan.
+// GH #1057 — style keys are read directly: enumerating an exotic style object with hasOwnProperty aborted the scan.
+// A capture reads pointerEvents through styleValue only when the strict reader refuses the style.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createSandbox, buildFiber } from './helpers/inject-harness.js';
 
-function hiddenForStyle(style: unknown) {
-  const root = buildFiber({ name: 'View', props: {}, children: [] }, null);
-  const leaf = buildFiber({ name: 'View', props: { style }, children: [] }, root);
-  root.child = leaf;
-  const sandbox = createSandbox({ fiberRoot: root }) as {
-    __QAREN: { __hidden: (fiber: unknown) => boolean };
-  };
-  return sandbox.__QAREN.__hidden(leaf);
+// The strict reader refuses a style nested in more than 32 arrays.
+function refusedByStrictReader(style: unknown): unknown {
+  let nested = style;
+  for (let depth = 0; depth < 33; depth++) nested = [nested];
+  return nested;
 }
 
+// The host's pointerEvents as QaReN receives them; undefined means the view takes a tap.
+function capturedPointerEvents(style: unknown): unknown {
+  const view = buildFiber({ hostType: 'RCTView', props: { testID: 'view', style } });
+  Object.assign(view, { tag: 5 });
+  const sandbox = createSandbox({ fiberRoot: view });
+  // A capture refuses a root object that changes between two reads.
+  const roots = new Set([{ current: view }]);
+  sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__.getFiberRoots = (id: number) =>
+    id === 1 ? roots : new Set();
+  const reply = sandbox.__QAREN.beginQaCapture();
+  assert.equal(reply.state, 'ready');
+  const { hosts } = JSON.parse(reply.tree).hostEvidence;
+  assert.equal(hosts.length, 1);
+  assert.equal(hosts[0].testID, 'view');
+  return hosts[0].pointerEvents;
+}
+
+const none = { pointerEvents: 'none' };
+const boxNone = { pointerEvents: 'box-none' };
+
 test('styleValue last present array property wins, including explicit resets', () => {
-  assert.equal(hiddenForStyle([{ display: 'none' }, { display: 'flex' }]), false);
-  assert.equal(hiddenForStyle([{ display: 'flex' }, { display: 'none' }]), true);
-  assert.equal(hiddenForStyle([{ display: 'none' }, { display: undefined }]), false);
-  assert.equal(hiddenForStyle([{ display: 'none' }, { display: null }]), false);
-  assert.equal(hiddenForStyle([{ display: 'none' }, {}]), true);
+  for (const [style, expected] of [
+    [[none, boxNone], 'box-none'],
+    [[boxNone, none], 'none'],
+    [[none, { pointerEvents: undefined }], undefined],
+    [[none, { pointerEvents: null }], undefined],
+    [[none, {}], 'none'],
+  ] as const) {
+    assert.equal(capturedPointerEvents(refusedByStrictReader(style)), expected);
+  }
 });
 
 test('styleValue walks nested style arrays', () => {
-  assert.equal(hiddenForStyle([[{ display: 'none' }]]), true);
-  assert.equal(hiddenForStyle([[{ display: 'flex' }], { display: 'none' }]), true);
-  assert.equal(hiddenForStyle([[{ display: 'none' }], { display: 'flex' }]), false);
+  for (const [style, expected] of [
+    [[[none]], 'none'],
+    [[[boxNone], none], 'none'],
+    [[[none], boxNone], 'box-none'],
+  ] as const) {
+    assert.equal(capturedPointerEvents(refusedByStrictReader(style)), expected);
+  }
 });
 
 test('styleValue treats a Pressable function style as undefined', () => {
   assert.equal(
-    hiddenForStyle(function pressableStyle() {
-      return { display: 'none' };
-    }),
-    false,
+    capturedPointerEvents(() => none),
+    undefined,
   );
 });
 
-test('styleValue reads display on a null-prototype style object', () => {
-  const style = Object.create(null) as Record<string, unknown>;
-  style.display = 'none';
-  assert.equal(hiddenForStyle(style), true);
+test('styleValue reads pointerEvents on a null-prototype style object', () => {
+  const style = Object.assign(Object.create(null), none);
+  assert.equal(capturedPointerEvents(refusedByStrictReader(style)), 'none');
 });
 
-test('styleValue reads display on a proxy that has no hasOwnProperty', () => {
-  const style = new Proxy(
-    { display: 'none' },
-    {
-      get(target, prop, receiver) {
-        if (prop === 'hasOwnProperty') throw new Error('hasOwnProperty is not a function');
-        return Reflect.get(target, prop, receiver);
-      },
+test('styleValue reads pointerEvents on a proxy that has no hasOwnProperty', () => {
+  const style = new Proxy(none, {
+    get(target, prop, receiver) {
+      if (prop === 'hasOwnProperty') throw new Error('hasOwnProperty is not a function');
+      return Reflect.get(target, prop, receiver);
     },
-  );
-  assert.equal(hiddenForStyle(style), true);
+  });
+  assert.equal(capturedPointerEvents(refusedByStrictReader(style)), 'none');
 });

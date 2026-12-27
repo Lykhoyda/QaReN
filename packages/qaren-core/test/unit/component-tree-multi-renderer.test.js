@@ -239,21 +239,21 @@ test('GH #597: a renderers iterator that never reports done falls back to the nu
 const twoRenderers = (first, second) =>
   makeHook({ 1: makeRootsMap([buildFiber(first)]), 2: makeRootsMap([buildFiber(second)]) });
 
-test('B143: a filtered tree finds a component on a later renderer', () => {
+test('B143: the interactive tree finds a component on a later renderer', () => {
   const helpers = helpersWith(
     twoRenderers(
       { name: 'Shell' },
-      { name: 'App', children: [{ hostType: 'RCTView', props: { testID: 'cart' } }] },
+      { name: 'App', children: [{ hostType: 'RCTView', props: { testID: 'cart', onPress() {} } }] },
     ),
   );
-  const result = JSON.parse(helpers.getTree({ filter: 'cart' }));
-  assert.equal(result.tree.testID, 'cart');
+  const result = JSON.parse(helpers.getTree({ interactiveOnly: true }));
+  assert.equal(result.interactive[0].testID, 'cart');
   assert.equal(result.rootsSeeded, 2);
 });
 
 test('B143 A1: an error screen on a later renderer is reported', () => {
   const helpers = helpersWith(twoRenderers({ name: 'App' }, { name: 'LogBox' }));
-  assert.equal(JSON.parse(helpers.getTree({ maxDepth: 3 })).warning, 'APP_HAS_REDBOX');
+  assert.equal(JSON.parse(helpers.getTree({ interactiveOnly: true })).warning, 'APP_HAS_REDBOX');
 });
 
 test('B143: a wide first renderer does not use up the scan of the second', () => {
@@ -262,8 +262,10 @@ test('B143: a wide first renderer does not use up the scan of the second', () =>
   const helpers = helpersWith(
     twoRenderers(
       { name: 'Wide', children: wide },
-      { name: 'App', children: [{ hostType: 'RCTView', props: { testID: 'cart' } }] },
+      { name: 'App', children: [{ hostType: 'RCTView', props: { testID: 'cart', onPress() {} } }] },
     ),
   );
-  assert.equal(JSON.parse(helpers.getTree({ filter: 'cart' })).tree.testID, 'cart');
+  const result = JSON.parse(helpers.getTree({ interactiveOnly: true }));
+  assert.equal(result.interactive[0].testID, 'cart');
+  assert.equal(result.truncated, undefined);
 });

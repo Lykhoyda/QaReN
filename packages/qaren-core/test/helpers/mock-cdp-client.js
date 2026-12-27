@@ -206,12 +206,6 @@ export function createMockClient(overrides = {}) {
       return {};
     },
 
-    bridgeWithFallback(call) {
-      return client._bridgeDetected
-        ? `(function() { var fb = false; try { var r = __RN_DEV_BRIDGE__.${call}; var p = JSON.parse(r); if (p && (p.__agent_error || p.error)) fb = true; else return r; } catch(e) { fb = true; } if (fb) return __QAREN.${call}; })()`
-        : `__QAREN.${call}`;
-    },
-
     // --- Apply overrides ---
     ...overrides,
   };

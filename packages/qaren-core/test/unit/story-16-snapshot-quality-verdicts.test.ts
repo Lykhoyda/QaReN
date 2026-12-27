@@ -71,13 +71,13 @@ function userComp(name, child) {
 
 // ── getTree verdicts (computed at capture, inside the helper) ────────
 
-test('getTree: healthy full walk carries verdict.state ok', () => {
+test('getTree: healthy walk carries verdict.state ok', () => {
   const fiber = userComp('App', userComp('Home', null));
   const sandbox = createSandbox({ fiberRoot: fiber });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ maxDepth: 4 }));
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
   assert.ok(result.verdict, 'every capture must carry a verdict');
   assert.equal(result.verdict.state, 'ok');
-  assert.equal(result.verdict.path, 'full');
+  assert.equal(result.verdict.path, 'interactive');
   assert.deepEqual(result.verdict.reasons, []);
   assert.equal(result.verdict.rootsSeeded, 1);
   assert.equal(result.verdict.rendererErrors, 0);
@@ -98,12 +98,12 @@ test('getTree: a throwing renderer degrades the verdict (renderer-error)', () =>
     },
   };
   const sandbox = createSandbox({ hook });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ maxDepth: 4 }));
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
   assert.equal(result.verdict.state, 'degraded');
   assert.ok(result.verdict.reasons.includes('renderer-error'));
   assert.equal(result.verdict.rendererErrors, 1);
   assert.equal(result.verdict.complete, false);
-  assert.ok(result.tree, 'partial tree is still returned, just marked degraded');
+  assert.equal(result.totalNodes, 1, 'the readable tree is still walked, just marked degraded');
 });
 
 test('getTree: renderer registered beyond the legacy early-exit window is scanned (GH #597, was #126 class)', () => {
@@ -113,13 +113,13 @@ test('getTree: renderer registered beyond the legacy early-exit window is scanne
     getFiberRoots: (id) => (id === 9 ? new Set([{ current: fiber }]) : new Set()),
   };
   const sandbox = createSandbox({ hook });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ maxDepth: 4 }));
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
   assert.equal(
     result.error,
     undefined,
     'registered renderer 9 is discovered via the registry union',
   );
-  assert.ok(result.tree, 'tree from the high-id renderer is returned');
+  assert.equal(result.totalNodes, 1, 'the high-id renderer is walked');
   assert.equal(result.verdict.state, 'ok');
   assert.equal(result.verdict.complete, true);
   assert.ok(!result.verdict.reasons.includes('renderers-unscanned'));
@@ -152,8 +152,8 @@ test('getTree: exact renderer membership marks an unvisited target renderer inco
     },
   };
   const sandbox = createSandbox({ hook });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ filter: 'late-target' }));
-  assert.equal(result.tree, null);
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
+  assert.deepEqual(result.interactive, []);
   assert.equal(result.verdict.state, 'degraded');
   assert.deepEqual(result.verdict.reasons, ['renderers-unscanned']);
   assert.deepEqual(result.verdict.unscannedRendererIds, [30]);
@@ -172,47 +172,34 @@ test('getTree: an unenumerable renderer registry refuses complete absence', () =
     getFiberRoots: (id: number) => (id === 1 ? new Set([{ current: root }]) : new Set()),
   };
   const sandbox = createSandbox({ hook });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ filter: 'missing' }));
-  assert.equal(result.tree, null);
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
+  assert.deepEqual(result.interactive, []);
   assert.equal(result.verdict.state, 'degraded');
   assert.ok(result.verdict.reasons.includes('renderer-error'));
   assert.equal(result.verdict.complete, false);
 });
 
-test('getTree: a fully scanned filtered absence is complete', () => {
+test('getTree: a fully scanned screen without controls is complete', () => {
   const sandbox = createSandbox({ fiberRoot: userComp('App', null) });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ filter: 'missing' }));
-  assert.equal(result.tree, null);
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
+  assert.deepEqual(result.interactive, []);
   assert.equal(result.verdict.state, 'ok');
   assert.deepEqual(result.verdict.reasons, []);
   assert.equal(result.verdict.rootsSeeded, 1);
   assert.equal(result.verdict.complete, true);
 });
 
-test('getTree: filter no-match after budget exhaustion is degraded, not a clean empty', () => {
+test('getTree: an empty read after budget exhaustion is degraded, not a clean empty', () => {
   let node = null;
   for (let i = 0; i < 2500; i++) {
     node = { tag: 5, type: null, memoizedProps: {}, child: node, sibling: null, return: null };
   }
   const sandbox = createSandbox({ fiberRoot: node });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ filter: 'zzz-no-match' }));
-  assert.equal(result.tree, null);
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
+  assert.deepEqual(result.interactive, []);
   assert.equal(result.verdict.state, 'degraded');
   assert.ok(result.verdict.reasons.includes('scan-budget-exhausted'));
-  assert.equal(result.verdict.path, 'filter');
-  assert.equal(result.verdict.complete, false);
-});
-
-test('getTree: depth-cap drops are counted in the verdict without flipping state', () => {
-  const fiber = userComp(
-    'L1',
-    userComp('L2', userComp('L3', userComp('L4', userComp('L5', userComp('L6', null))))),
-  );
-  const sandbox = createSandbox({ fiberRoot: fiber });
-  const result = JSON.parse(sandbox.__QAREN.getTree({ maxDepth: 2 }));
-  assert.equal(result.verdict.state, 'ok', 'a requested depth cap is not degradation');
-  assert.ok(result.verdict.droppedSubtrees >= 1, 'but the drop must be visible');
-  assert.equal(result.verdict.effectiveDepth, 2);
+  assert.equal(result.verdict.path, 'interactive');
   assert.equal(result.verdict.complete, false);
 });
 
@@ -249,7 +236,7 @@ test('getTree: interactiveOnly cap marks the verdict degraded (scan-budget-exhau
 
 test('getTree: missing hook fails with a no-renderer verdict', () => {
   const sandbox = createSandbox({});
-  const result = JSON.parse(sandbox.__QAREN.getTree({}));
+  const result = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
   assert.ok(result.error);
   assert.equal(result.verdict.state, 'failed');
   assert.ok(result.verdict.reasons.includes('no-renderer'));
