@@ -264,6 +264,7 @@ import {
   MAX_HIT_PROBES,
   type CandidateExclusion,
 } from './resolve.js';
+import { listCover, type ListCover } from './list-cover.js';
 import { isRaised } from './react-hit-test.js';
 import {
   absenceEvidence,
@@ -578,7 +579,8 @@ export interface WalkerDeps {
     hideGuardRead?: true;
   }): Promise<Screen>;
   // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with, and by its layout a plain Scroll
-  // whose presence read failed and a drawing under an empty Toolbar. No other step judges by either read.
+  // whose presence read failed, a quoted Scroll until on a screen without a list, and a drawing under an empty Toolbar.
+  // No other step judges by either read.
   coverReads?: {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
@@ -1002,6 +1004,14 @@ const SIDEWAYS_MISS = {
   'several-rows': 'could be in more than one list that scrolls sideways',
   'other-row': 'is no longer in the list the earlier scrolls moved',
 } as const;
+
+const COVER_WORDS: Record<Exclude<ListCover['kind'], 'view'>, string> = {
+  modal: 'a React Native Modal',
+  sheet: 'a native sheet',
+  screen: 'a screen shown over this one',
+};
+const LIST_COVERED_NEXT =
+  'close what covers the list in a step before this one, such as a Tap on its close control';
 
 // How many sideways drags went out and on how many the list's own content moved.
 function sentSoFar(
@@ -3938,6 +3948,20 @@ async function walkBlockScoped(
     const gap = coverGaps.get(line);
     return gap ? `; no cover named (${gap})` : '';
   };
+  const coveredReason = (cover: ListCover, sent: number): string => {
+    const id = (testID: string) => buttonId(testID, privacy);
+    let what: string;
+    if (cover.kind === 'view') {
+      const { x, y, width, height } = cover.frame;
+      what =
+        cover.testID === undefined
+          ? `a view without a testID at ${[x, y, width, height].map(Math.round).join(',')}`
+          : `the view ${id(cover.testID)}`;
+    } else {
+      what = `${COVER_WORDS[cover.kind]}${cover.holds === undefined ? '' : ` that holds ${id(cover.holds)}`}`;
+    }
+    return `SCROLL_CONTAINER_UNREACHABLE: ${what} covers the list and takes its touches, so no ${sent ? 'further ' : ''}drag was sent`;
+  };
   const occlusionReason = ({ refusal, cover, owner }: TapOcclusion): Exclude<Reason, string> => {
     if (!cover)
       return [
@@ -4250,7 +4274,13 @@ async function walkBlockScoped(
     // A Wait's definite stable absence: only then is the reported read checked for an element hidden in place.
     stableWaitMiss = false,
     duplicateWaitMiss = false,
-    options?: { nameAppAlert?: true; keyboardMiss?: KeyboardMiss; drawnText?: 'cut' },
+    options?: {
+      nameAppAlert?: true;
+      keyboardMiss?: KeyboardMiss;
+      drawnText?: 'cut';
+      // A view hides the list: nothing tells whether the target is in it.
+      listCovered?: boolean;
+    },
   ): WalkOutcome => {
     const appAlertMiss =
       options?.nameAppAlert &&
@@ -4297,6 +4327,7 @@ async function walkBlockScoped(
         if (waitOrScroll) {
           if (
             !miss &&
+            !options?.listCovered &&
             !(item.kind === 'wait' && item.precondition) &&
             diagnostic.reason !== 'evidence-incomplete'
           ) {
@@ -4755,6 +4786,20 @@ async function walkBlockScoped(
       return cover;
     }
     return look ? 'looked' : undefined;
+  };
+  // What covers the list a quoted Scroll until would drag, on an iOS screen that lists no list.
+  const listCovered = async (target: Target, screen: Screen): Promise<ListCover | undefined> => {
+    const reads = deps.coverReads;
+    if (
+      deps.platform !== 'ios' ||
+      !reads ||
+      target.quoted === undefined ||
+      screen.front !== 'app' ||
+      screen.elements.some(isScrollContainer)
+    )
+      return undefined;
+    const layout = await layoutRead(reads);
+    return layout && listCover(target, screen, layout);
   };
   // The screenshot of a passed Wait, and whether another view may hide the element it counted.
   const coverNote = async (
@@ -8522,34 +8567,60 @@ async function walkBlockScoped(
           let lastDrag: { direction: 'down' | 'up'; turned: boolean } | undefined;
           // Sideways drags whose list content moved, stayed still, or could not be compared.
           const motion = { moved: 0, still: 0, unknown: 0 };
-          const container = sideways
+          let container = sideways
             ? undefined
             : scrollUntilContainer(item.until, observation.screen);
           // Before blaming the app: a stored selector's miss re-walks, and unresolved text or an
           // expired capture refuses with its own cause, as the loop's end does.
-          const unreached = async (reason: string): Promise<WalkOutcome> => {
+          const unreached = async (reason: string, cover?: ListCover): Promise<WalkOutcome> => {
             if (replayMiss) throw replayMiss;
             if (unsure) throw unresolvedText(item.until!.quoted!);
             usable(observation, item, deadline);
-            return withCause(
-              judged(
-                failed(
-                  item,
-                  Math.max(attempts, 1),
-                  reason,
-                  observation.screen,
-                  await shoot(item),
-                  undefined,
-                  false,
-                  'TARGET_NOT_FOUND',
-                ),
+            const outcome = judged(
+              failed(
+                item,
+                Math.max(attempts, 1),
+                reason,
                 observation.screen,
+                await shoot(item),
+                undefined,
+                false,
+                cover ? undefined : 'TARGET_NOT_FOUND',
+                undefined,
+                false,
+                false,
+                { listCovered: cover !== undefined },
               ),
-              'scroll_target_absent',
+              observation.screen,
+            );
+            if (cover && outcome.failure) outcome.failure.suggestion = LIST_COVERED_NEXT;
+            return withCause(
+              outcome,
+              cover ? 'scroll_container_unreachable' : 'scroll_target_absent',
             );
           };
+          // When a cover over the list was first seen: a loading or closing view may leave by itself.
+          let coveredSince: number | undefined;
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
+            const cover = await listCovered(item.until, observation.screen);
+            if (cover) {
+              coveredSince ??= deps.now();
+              const until = Math.min(coveredSince + WAIT_BUDGET_MS, deadline);
+              if (deps.now() + WAIT_POLL_MS >= until) {
+                scrollBands.set(item.line, { status: 'unreachable' });
+                return unreached(coveredReason(cover, attempts), cover);
+              }
+              await pause(WAIT_POLL_MS);
+              observation = await captureOnce(item, false, false, 'resolve', deadline);
+              // Nothing was sent since the last read, so what changed on the screen is not this step's doing.
+              container = sideways
+                ? undefined
+                : scrollUntilContainer(item.until, observation.screen);
+              beforeScroll = { screen: observation.screen, container };
+              found = await visible(observation);
+              continue;
+            }
             let send: (context: QaDispatchContext) => Promise<ActResult>;
             let row: Element | undefined;
             // A drag that expires before dispatch was never sent: the retry starts from this state.
