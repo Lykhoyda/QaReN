@@ -115,7 +115,7 @@ extension QarenIosRunnerTests {
           let tapped = systemModalSignature(modal) else {
       return refuse("SYSTEM_ALERT_NOT_FOUND", "no readable blocking system alert is in front")
     }
-    let actions = actionableElements(in: modal)
+    let actions = actionableElements(in: modal, labelled: label)
     let labels = actions.map { $0.label }
     let index: Int
     switch SystemAlertTap.resolve(labels: labels, chosen: label) {
@@ -265,11 +265,15 @@ extension QarenIosRunnerTests {
     return true
   }
 
-  private func actionableElements(in element: XCUIElement) -> [XCUIElement] {
+  // XCTest reads the screen again for each element it is asked about, and a prompt has about 37 of them. A given label
+  // narrows the query itself, over every type, so a second element with that label is still found and refused.
+  private func actionableElements(in element: XCUIElement, labelled label: String? = nil) -> [XCUIElement] {
     var seen = Set<String>()
     var actions: [XCUIElement] = []
     let descendants = safeElementsQuery {
-      element.descendants(matching: .any).allElementsBoundByIndex
+      let all = element.descendants(matching: .any)
+      guard let label else { return all.allElementsBoundByIndex }
+      return all.matching(NSPredicate(format: "label == %@", label)).allElementsBoundByIndex
     }
     for candidate in descendants {
       if !safeIsActionableCandidate(candidate, seen: &seen) { continue }

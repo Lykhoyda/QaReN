@@ -858,7 +858,7 @@ class LatePromptError extends ResolutionError {
   constructor() {
     super({
       refuse: 'SYSTEM_DIALOG_INTERRUPTED',
-      reason: 'a system prompt opened over the app before the touch; nothing was sent',
+      reason: 'a system prompt opened over the app before the touch; that touch was not sent',
     });
   }
 }
@@ -2758,7 +2758,7 @@ async function walkBlockScoped(
     throw new ResolutionError({
       refuse: 'SYSTEM_ALERT_UNREADABLE',
       reason:
-        'a system prompt is open over the app and shows no button QaReN can press; nothing was sent',
+        'a system prompt is open over the app and shows no button QaReN can press; the touch it stopped was not sent',
     });
   };
   // Authored Hide the keyboard: its own line outcome, never the generic recovery or retry ladder.

@@ -89,7 +89,7 @@ const save = element('@save', 'Save');
 const saveScreen = screen([save]);
 const savedScreen = screen([element('@saved', 'Saved', { kind: 'text' })]);
 const LATE =
-  /SYSTEM_DIALOG_INTERRUPTED: a system prompt opened over the app before the touch; nothing was sent/;
+  /SYSTEM_DIALOG_INTERRUPTED: a system prompt opened over the app before the touch; that touch was not sent/;
 
 // R1
 for (const [name, answer] of [
@@ -268,9 +268,22 @@ test('a prompt with no button QaReN can press refuses the run and is not decline
   assert.equal(result.verdict === 'REFUSED' && result.code, 'SYSTEM_ALERT_UNREADABLE');
   assert.equal(
     result.verdict === 'REFUSED' && result.message,
-    'a system prompt is open over the app and shows no button QaReN can press; nothing was sent',
+    'a system prompt is open over the app and shows no button QaReN can press; the touch it stopped was not sent',
   );
   assert.deepEqual(f.actions, ['press @save']);
+});
+
+// Intent: a refusal never says that nothing was sent when an earlier drag of the same line moved the screen.
+test('an unreadable prompt over the second drag of a Scroll until does not deny the first drag', async () => {
+  const f = app({
+    before: saveScreen,
+    after: screen([element('@mid', 'Middle')]),
+    late: [undefined, { reply: unreadable, opens: 'Notifications' }],
+  });
+  const result = await runPlan(blocks('1. Scroll down until "Saved"\n'), f.deps);
+  assert.equal(result.verdict === 'REFUSED' && result.code, 'SYSTEM_ALERT_UNREADABLE');
+  assert.doesNotMatch(JSON.stringify(result), /nothing was sent/);
+  assert.deepEqual(f.actions, ['scroll down', 'scroll down']);
 });
 
 const full = { x: 0, y: 0, width: 402, height: 874 };
