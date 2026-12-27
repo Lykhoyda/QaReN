@@ -11126,26 +11126,57 @@ syntax make the fingerprint **incomplete**, forbidding cached reuse (visible
 in decision evidence). Unresolvable local refs and `workspace:` dependencies
 in any of those sections also make it incomplete.
 
-**Local Expo modules (Android).** Expo links the packages in an app's `modules/`
-folder without a `package.json` entry. When the app declares `expo`, the Android
-fingerprint therefore hashes them too. It reads the folder from
-`expo.autolinking.android.nativeModulesDir` or `expo.autolinking.nativeModulesDir`
-in `package.json` when either is set and that folder exists, also when it lies
-beside the app in the same worktree. A folder there counts as a module when it holds
-`expo-module.config.json`, `unimodule.json`, `react-native.config.js`,
-`react-native.config.ts` or `android/`, so plain JavaScript feature folders change
-nothing. Every file of a module counts, except:
+**Expo modules that `package.json` does not name.** Expo links more than an app's
+dependencies: every package in its `modules/` folder and in the folders that
+`searchPaths` names. When the app declares `expo`, the fingerprint therefore hashes
+those packages too, on both platforms. Expo's own fingerprint is no substitute: for
+such a module on iOS it reads the podspec's folder, usually `ios/`, and misses C++
+shared beside it.
+
+QaReN reads both settings as Expo does, from `expo.autolinking` in `package.json`,
+where the block of the platform being built (`android`, or `apple`, or `ios` when
+there is no `apple`) replaces each shared setting it names:
+
+- `nativeModulesDir` is the folder of local modules. When it is not set or the folder
+  is missing, that is `modules/`.
+- `searchPaths` is one folder or a list. A folder with its own `package.json` is itself
+  the package; missing folders are ignored. Of a folder in `node_modules`, only links to
+  packages of the same worktree count, because the lockfile pins the rest.
+
+Either may lie beside the app in the same worktree. A folder there counts as a module
+when it holds `expo-module.config.json`, `unimodule.json`, `react-native.config.js` or
+`react-native.config.ts`, or `android/` for an Android build, or a podspec for an iOS
+build, so plain JavaScript feature folders change nothing. Every file of a module
+counts, except:
 
 - build outputs, dot folders, `node_modules` and `Pods`;
-- Swift, Objective-C and podspec files outside `android/`;
-- JavaScript and TypeScript outside `android/`, which Metro serves. Codegen specs
-  (`Native*`, `*NativeComponent*`) and `react-native.config.*` still count.
+- the other platform's files: for Android, Swift, Objective-C and podspec files outside
+  `android/`; for iOS, `android/` and Kotlin, Java and Gradle files;
+- JavaScript and TypeScript outside the platform's own folder, which Metro serves.
+  Codegen specs (`Native*`, `*NativeComponent*`) and `react-native.config.*` still count.
 
 The same rules hold behind a link, in a submodule or nested repository and in a
 modules folder that Git ignores; there, files that Git ignores count too. A module
-or modules folder outside the worktree makes the fingerprint incomplete. Modules
-that Expo finds only through `expo.autolinking.searchPaths` are not hashed. On iOS,
-QaReN relies on Expo's own fingerprint for local modules.
+or modules folder outside the worktree makes the fingerprint incomplete. QaReN does not
+see search paths that a Podfile or `settings.gradle` passes to Expo itself.
+
+**Native files in app folders (Expo SDK 56 and later).** Expo also compiles native
+files that lie among the app's own source, in the folders
+`experiments.inlineModules.watchedDirectories` names. Expo's own fingerprint reads none
+of them, so QaReN hashes them, Git-ignored files included:
+
+- for Android, the Kotlin files;
+- for iOS, every file except scripts, style sheets, Markdown, Kotlin, Java and dot
+  files, because Xcode copies files such as JSON and images from these folders into the
+  app. Editing one of those rebuilds the iOS app.
+
+`node_modules` never counts. The folders come from a static `app.json`, from the config
+that Expo evaluates for a dynamic one, and from the `android/gradle.properties` or
+`ios/Podfile.properties.json` of a native folder that Git keeps. A watched folder that
+holds the app or lies outside the worktree makes the fingerprint incomplete. So does one
+that a static `app.json` writes with a leading `./` or `../`, like any other local
+reference there that names no file. Files known only from an evaluated config are bound
+as their own part, `expo-watched`.
 
 The import and ambient `process` scans ignore comments, quoted-string content
 and template text when the scanner can identify them confidently; expressions
@@ -11215,10 +11246,10 @@ transforms (`CI` removed, `EXPO_NO_TELEMETRY=1`). Expo evaluates the config,
 loads `.env` files, and hashes the evaluated config, the modules it loaded,
 autolinked native modules and config-plugin inputs. QaReN accepts the output only
 when it contains a nonempty hexadecimal `hash` and a `sources` entry with
-`type: contents`, `id: expoConfig` and string `contents`. Resolution failure,
-a failed command, a 120 s command timeout or missing required output makes the
-evaluation unavailable, even if Expo exits successfully with a hash. The command
-output can contain evaluated config values and is never logged or stored.
+`type: contents`, `id: expoConfig` and `contents` that hold the config as JSON.
+Resolution failure, a failed command, a 120 s command timeout or missing required
+output makes the evaluation unavailable, even if Expo exits successfully with a hash.
+The command output can contain evaluated config values and is never logged or stored.
 A successful evaluation binds the native-input manifest hash, Expo hash and Xcode identity in the
 `qaren-expo-native/2` composite. Receipt notes record `fingerprint_parts` (hashes
 only), `fingerprint_complete` and `expo_fingerprint_ms`. An unavailable evaluation
@@ -11243,10 +11274,11 @@ twice. The `expo` view removes `CI` to match prebuild, and the `expo-ci` view se
 `EXPO_NO_TELEMETRY=1`, private capture and the same output requirements described
 above. Resolution and each evaluation have a 120 s command timeout. Both must
 succeed to bind `rnfp`, `expo` and `expo-ci` in the `qaren-expo-native-android/1`
-composite and clear the dynamic-config incompleteness. Other incompleteness
-still forbids reuse. If either evaluation is unavailable, neither Expo part is
-bound. Before device-specific binding, the value stays the native-input manifest
-hash, with both the dynamic-config and unavailable-evaluation incompleteness reasons. Rebuild evidence
+composite and clear the dynamic-config incompleteness; `expo-watched` joins them when
+a folder the evaluated config watches holds native files. Other incompleteness still
+forbids reuse. If either evaluation is unavailable, neither Expo part is bound. Before
+device-specific binding, the value stays the native-input manifest hash, with both the
+dynamic-config and unavailable-evaluation incompleteness reasons. Rebuild evidence
 records `Expo fingerprint unavailable: <cause>` with the closed cause. Static
 Android configs run no Expo evaluation; device-specific fingerprint binding
 follows the [Android run contract](#check-a-plan).
@@ -11256,7 +11288,7 @@ A previously recorded Android build with a dynamic config and no Expo parts
 rebuilds once both evaluations become available. Later checks with unchanged
 complete native inputs reuse the verified APK, skip prebuild and Gradle, and
 install it. A changed evaluated config rebuilds with evidence naming `expo` or
-`expo-ci`.
+`expo-ci`, and a changed native file in a folder it names, `expo-watched`.
 
 For dynamic configs, Android rechecks both evaluations after preparation. When
 plan-time evaluation was unavailable, only the native-input manifest is compared
