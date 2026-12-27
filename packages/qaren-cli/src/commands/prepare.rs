@@ -7060,7 +7060,7 @@ fn run_finite_build_exit(
         return (Err(failure), false);
     }
     let package = ctx.record.candidate.project_root.join("package.json");
-    let prebuild = matches!(spec.label.as_str(), "expo-prebuild" | "expo-prebuild-app");
+    let prebuild = work == BuildWork::Prebuild;
     let before = (prebuild || spec.label == "expo-run-ios")
         .then(|| crate::recipes::read_regular(&package))
         .flatten();
