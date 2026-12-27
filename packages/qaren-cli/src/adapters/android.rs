@@ -1,5 +1,7 @@
 use crate::exec::{CmdOutput, CmdSpec};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub fn holder(run_id: &str) -> String {
     format!("qaren-{run_id}")
@@ -2351,16 +2353,61 @@ fn proc_stat_spec(adb: &Path, server_port: u16, serial: &str, pid: i32) -> CmdSp
     )
 }
 
-// The one pid `pidof` printed. None for no process, more than one, or a read that did not answer cleanly.
-pub fn single_pid(output: &CmdOutput) -> Result<Option<i32>, ()> {
+fn process_parents_spec(adb: &Path, server_port: u16, serial: &str, pids: &[i32]) -> CmdSpec {
+    let pids = pids
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    adb_client(
+        "adb-process-parents",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "ps", "-o", "PID,PPID", "-p", &pids],
+        30,
+    )
+}
+
+// Every pid `pidof` printed, empty when the app is not running. None for a read that did not answer cleanly.
+fn listed_pids(output: &CmdOutput) -> Option<Vec<i32>> {
     match devmenu_process_read(output) {
-        ProcessRead::Absent => Ok(None),
-        ProcessRead::Unreadable => Err(()),
-        ProcessRead::Running => match output.stdout.split_whitespace().collect::<Vec<_>>()[..] {
-            [pid] => pid.parse().map(Some).map_err(|_| ()),
-            _ => Err(()),
-        },
+        ProcessRead::Absent => Some(Vec::new()),
+        ProcessRead::Unreadable => None,
+        ProcessRead::Running => output
+            .stdout
+            .split_whitespace()
+            .map(|pid| pid.parse().ok())
+            .collect(),
     }
+}
+
+// The parent of each listed pid that still runs. The header line is the answer: with no row to print, Android 11
+// exits 0 and Android 14 and later exit 1.
+fn process_parents(output: &CmdOutput) -> Option<BTreeMap<i32, i32>> {
+    let mut rows = output
+        .stdout
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>());
+    if output.timed_out || rows.next()? != ["PID", "PPID"] {
+        return None;
+    }
+    rows.map(|row| match row[..] {
+        [pid, parent] => Some((pid.parse().ok()?, parent.parse().ok()?)),
+        _ => None,
+    })
+    .collect()
+}
+
+// The app among the pids of a first `pidof` look, by the rule of appProcessIds in qaren-core's
+// domain/app-process.ts: a short-lived child carries the app's name too, and its parent is the app, another pid of
+// that same look, or process 1 once the app that forked it has ended. None unless exactly one is left.
+fn single_app_pid(first: &[i32], parents: &BTreeMap<i32, i32>) -> Option<i32> {
+    let mut apps = first.iter().filter(|pid| {
+        parents
+            .get(pid)
+            .is_some_and(|parent| *parent != 1 && !first.contains(parent))
+    });
+    apps.next().filter(|_| apps.next().is_none()).copied()
 }
 
 // Field 22 of /proc/<pid>/stat. The command name in field 2 may hold spaces and parentheses, so fields are
@@ -2379,8 +2426,10 @@ fn boot_id(output: &CmdOutput) -> Option<String> {
     (output.ok() && well_formed).then(|| id.to_ascii_lowercase())
 }
 
-// The app's process on this device, read twice around its start ticks and installed APK: a pid that changed
-// between the reads, more than one process, or any read that did not answer reads as unknown, never as the app.
+// The app's process on this device, read twice around its start ticks and installed APK. Several pids are looked at
+// again after a second, which leaves out a short-lived child of the app; a live app is in every answer, so the last
+// read only has to list its pid. A pid no longer listed then, more than one app process, or any read that did not
+// answer reads as unknown, never as the app.
 pub fn observe_app_process(
     runner: &mut dyn crate::exec::Runner,
     adb: &Path,
@@ -2390,19 +2439,45 @@ pub fn observe_app_process(
 ) -> crate::continuation::AppIdentity {
     use crate::continuation::{AndroidProcessIdentity, AppIdentity};
     // Labels of their own, so a run's other reads of the same commands keep counting only themselves.
-    let mut read = |mut spec: CmdSpec, label: &str| {
+    let read = |runner: &mut dyn crate::exec::Runner, mut spec: CmdSpec, label: &str| {
         spec.label = format!("adb-app-identity-{label}");
         runner.run(&spec)
     };
-    let Some(boot_id) = boot_id(&read(boot_id_spec(adb, server_port, serial), "boot-id")) else {
+    let Some(boot_id) = boot_id(&read(
+        runner,
+        boot_id_spec(adb, server_port, serial),
+        "boot-id",
+    )) else {
         return AppIdentity::Unknown;
     };
-    let pid = match single_pid(&read(pidof_spec(adb, server_port, serial, app_id), "pidof")) {
-        Ok(Some(pid)) => pid,
-        Ok(None) => return AppIdentity::NotRunning,
-        Err(()) => return AppIdentity::Unknown,
+    let Some(first) = listed_pids(&read(
+        runner,
+        pidof_spec(adb, server_port, serial, app_id),
+        "pidof",
+    )) else {
+        return AppIdentity::Unknown;
     };
-    let stat = read(proc_stat_spec(adb, server_port, serial, pid), "stat");
+    let pid = match first[..] {
+        [] => return AppIdentity::NotRunning,
+        [pid] => pid,
+        _ => {
+            runner.sleep(Duration::from_secs(1));
+            let parents = process_parents(&read(
+                runner,
+                process_parents_spec(adb, server_port, serial, &first),
+                "parents",
+            ));
+            let Some(pid) = parents.and_then(|parents| single_app_pid(&first, &parents)) else {
+                return AppIdentity::Unknown;
+            };
+            pid
+        }
+    };
+    let stat = read(
+        runner,
+        proc_stat_spec(adb, server_port, serial, pid),
+        "stat",
+    );
     let Some(start_ticks) = stat
         .ok()
         .then(|| parse_start_ticks(&stat.stdout, pid))
@@ -2411,12 +2486,14 @@ pub fn observe_app_process(
         return AppIdentity::Unknown;
     };
     let InstalledBaseApk::Single(apk_path) = installed_base_apk(&read(
+        runner,
         pm_path_spec(adb, server_port, serial, app_id, 30),
         "pm-path",
     )) else {
         return AppIdentity::Unknown;
     };
     let hash = read(
+        runner,
         sha256sum_spec(adb, server_port, serial, &apk_path),
         "sha256sum",
     );
@@ -2427,7 +2504,13 @@ pub fn observe_app_process(
     else {
         return AppIdentity::Unknown;
     };
-    if single_pid(&read(pidof_spec(adb, server_port, serial, app_id), "pidof")) != Ok(Some(pid)) {
+    if !listed_pids(&read(
+        runner,
+        pidof_spec(adb, server_port, serial, app_id),
+        "pidof",
+    ))
+    .is_some_and(|last| last.contains(&pid))
+    {
         return AppIdentity::Unknown;
     }
     AppIdentity::KnownAndroid(AndroidProcessIdentity {
@@ -2465,19 +2548,13 @@ mod tests {
         );
     }
 
-    fn observe(reads: &[CmdOutput]) -> crate::continuation::AppIdentity {
+    fn observe(reads: &[(&str, CmdOutput)]) -> crate::continuation::AppIdentity {
+        use crate::exec::Runner;
         let mut mock = crate::exec::MockRunner::new();
-        let hints = [
-            "boot_id",
-            "pidof",
-            "/proc/6926/stat",
-            "pm path",
-            "sha256sum",
-            "pidof",
-        ];
-        for (hint, read) in hints.iter().zip(reads) {
-            mock.expect_run(hint, read.clone());
+        for (command, read) in reads {
+            mock.expect_run(command, read.clone());
         }
+        let started = mock.now_epoch_ms();
         let seen = observe_app_process(
             &mut mock,
             Path::new("/sdk/platform-tools/adb"),
@@ -2486,58 +2563,128 @@ mod tests {
             "com.rndevagent.testapp",
         );
         assert_eq!(mock.remaining(), 0);
+        // A second look comes a second after the first, so a short-lived child has had time to end.
+        let looks = reads
+            .iter()
+            .filter(|(command, _)| command.starts_with("ps "))
+            .count();
+        assert_eq!(mock.now_epoch_ms() - started, 1000 * looks as u64);
         seen
     }
 
-    #[test]
-    fn the_app_process_is_its_pid_start_ticks_boot_and_installed_apk_read_twice() {
-        use crate::continuation::{AndroidProcessIdentity, AppIdentity};
+    // The reads that name the Test App as pid 6926, given what the first ones and the last `pidof` answer.
+    fn observe_test_app(
+        first: &[(&'static str, CmdOutput)],
+        last: &str,
+    ) -> crate::continuation::AppIdentity {
         let hash = "ab".repeat(32);
-        let reads = |second_pid: &str| {
-            vec![
-                CmdOutput::success(TEST_APP_BOOT_ID),
-                CmdOutput::success("6926\n"),
-                CmdOutput::success(TEST_APP_STAT),
+        let mut reads = vec![("boot_id", CmdOutput::success(TEST_APP_BOOT_ID))];
+        reads.extend_from_slice(first);
+        reads.extend([
+            ("/proc/6926/stat", CmdOutput::success(TEST_APP_STAT)),
+            (
+                "pm path",
                 CmdOutput::success(&format!("package:{TEST_APP_APK}\n")),
+            ),
+            (
+                "sha256sum",
                 CmdOutput::success(&format!("{hash}  {TEST_APP_APK}\n")),
-                CmdOutput::success(second_pid),
-            ]
-        };
-        assert_eq!(
-            observe(&reads("6926\n")),
-            AppIdentity::KnownAndroid(AndroidProcessIdentity {
+            ),
+            ("pidof", CmdOutput::success(last)),
+        ]);
+        observe(&reads)
+    }
+
+    fn test_app_identity() -> crate::continuation::AppIdentity {
+        crate::continuation::AppIdentity::KnownAndroid(
+            crate::continuation::AndroidProcessIdentity {
                 pid: 6926,
                 start_ticks: 56366,
                 boot_id: "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0".into(),
                 apk_path: TEST_APP_APK.into(),
-                apk_sha256: hash.clone(),
-            })
-        );
+                apk_sha256: "ab".repeat(32),
+            },
+        )
+    }
+
+    #[test]
+    fn the_app_process_is_its_pid_start_ticks_boot_and_installed_apk_read_twice() {
+        use crate::continuation::AppIdentity;
+        let one = [("pidof", CmdOutput::success("6926\n"))];
+        assert_eq!(observe_test_app(&one, "6926\n"), test_app_identity());
         assert_eq!(
-            observe(&reads("7012\n")),
+            observe_test_app(&one, "7012\n"),
             AppIdentity::Unknown,
             "replaced between the reads"
         );
+        let boot = ("boot_id", CmdOutput::success(TEST_APP_BOOT_ID));
         assert_eq!(
-            observe(&[
-                CmdOutput::success(TEST_APP_BOOT_ID),
-                CmdOutput::failed(1, "")
-            ]),
+            observe(&[boot, ("pidof", CmdOutput::failed(1, ""))]),
             AppIdentity::NotRunning
         );
         assert_eq!(
-            observe(&[
-                CmdOutput::success(TEST_APP_BOOT_ID),
-                CmdOutput::success("6926 7012\n")
-            ]),
-            AppIdentity::Unknown,
-            "two processes"
-        );
-        assert_eq!(
-            observe(&[CmdOutput::failed(1, "error: device offline")]),
+            observe(&[("boot_id", CmdOutput::failed(1, "error: device offline"))]),
             AppIdentity::Unknown
         );
     }
+
+    // Source: the report that a check could not be continued because its healthy app had just forked a process, which
+    // `pidof` lists beside the app until it starts its own program.
+    #[test]
+    fn a_process_the_app_forked_is_not_a_second_app() {
+        use crate::continuation::AppIdentity;
+        let several = |parents: CmdOutput| {
+            [
+                ("pidof", CmdOutput::success("6926 7012\n")),
+                ("ps -o PID,PPID -p 6926,7012", parents),
+            ]
+        };
+        let beside = CmdOutput::success("  PID  PPID\n 6926   300\n 7012  6926\n");
+        let ended = CmdOutput::success("  PID  PPID\n 6926   300\n");
+        for (last, case) in [
+            ("6926\n", "ended by the last read"),
+            ("6926 7034\n", "another one at the last read"),
+        ] {
+            for parents in [&beside, &ended] {
+                assert_eq!(
+                    observe_test_app(&several(parents.clone()), last),
+                    test_app_identity(),
+                    "{case}"
+                );
+            }
+        }
+        assert_eq!(
+            observe_test_app(&several(beside), "7034 7050\n"),
+            AppIdentity::Unknown,
+            "restarted between the reads"
+        );
+        for (parents, case) in [
+            (
+                CmdOutput::success("  PID  PPID\n 6926   300\n 7012   300\n"),
+                "open in two profiles",
+            ),
+            (
+                CmdOutput {
+                    stdout: "  PID  PPID\n".into(),
+                    ..CmdOutput::failed(1, "")
+                },
+                "both ended",
+            ),
+            (
+                CmdOutput::success("  PID  PPID\n 7012     1\n"),
+                "only a child of the ended app is left",
+            ),
+            (
+                CmdOutput::failed(1, "error: device offline"),
+                "no answer about the parents",
+            ),
+        ] {
+            let [pidof, ps] = several(parents);
+            let boot = ("boot_id", CmdOutput::success(TEST_APP_BOOT_ID));
+            assert_eq!(observe(&[boot, pidof, ps]), AppIdentity::Unknown, "{case}");
+        }
+    }
+
     use std::io::Write;
     use std::process::{Command, Stdio};
 

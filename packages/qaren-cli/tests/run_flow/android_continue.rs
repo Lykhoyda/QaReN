@@ -541,6 +541,44 @@ fn a_continued_android_check_whose_kept_app_reloaded_is_refused_as_unproven() {
     }
 }
 
+// Source: the report that a continued check refused its healthy app without saying that QaReN could not tell which
+// process runs it.
+#[test]
+fn a_continued_android_check_says_when_the_core_could_not_tell_the_kept_process() {
+    let continued = continue_from_first_check(false);
+    let mut mock = continued.until_decision();
+    metro_counts(&mut mock, &continued.req.runs_root, NO_BUNDLE);
+    let cause = "QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): the app's processes could not be read";
+    let unread = serde_json::json!({
+        "verdict":"REFUSED","code":"CONTINUATION_UNPROVEN","message":cause,
+        "continuation":"app_identity_unknown"
+    });
+
+    let (mock, receipt) = continued.walked(mock, &walk_stdout(unread), 4);
+
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    let failure = refused(&receipt, Reason::AppIdentityUnknown);
+    assert!(
+        failure
+            .evidence
+            .iter()
+            .any(|seen| seen.as_str().ends_with(cause)),
+        "{failure:?}"
+    );
+    assert!(
+        failure.next_action.contains("Android: adb answers"),
+        "{failure:?}"
+    );
+    let continuation = receipt.continuation.as_ref().unwrap();
+    assert_eq!(continuation.state, State::Lost);
+    assert_eq!(continuation.reason, Some(Reason::AppIdentityUnknown));
+    let summary = continuation.summary();
+    assert!(
+        summary.contains("could not tell which process"),
+        "{summary}"
+    );
+}
+
 // D-R11 on a USB phone: a reload found only after the walk still decides the verdict before teardown, so the
 // nonpassing check removes the runner pair a passing phone check keeps.
 #[test]

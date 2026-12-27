@@ -4,7 +4,7 @@ import {
   reactCoverage,
 } from './acquisition-coverage.js';
 export { nativeCaptureCoverage } from './acquisition-coverage.js';
-import { AppProcessGoneError } from '../domain/app-process.js';
+import { AppProcessGoneError, appProcessIds, PROCESS_LOOK_MS } from '../domain/app-process.js';
 export { AppProcessGoneError } from '../domain/app-process.js';
 import { isPermissionController } from '../domain/front-window.js';
 import type { DevOverlayObservation } from '../domain/dev-overlay.js';
@@ -100,24 +100,6 @@ const RELEASE_APP_SURFACES: readonly unknown[] = [
   'react_native_dev_menu',
 ];
 
-// The ids of a first `pidof` look that are the app itself. A short-lived child carries the app's name too: its
-// parent is the app, another id of that same look, or process 1 once the app that forked it has ended.
-export function appProcessIds(
-  first: readonly number[],
-  parents: ReadonlyMap<number, number>,
-  starting: readonly number[] = [],
-): number[] {
-  return first.filter((id) => {
-    const parent = parents.get(id);
-    return (
-      parent !== undefined &&
-      parent !== 1 &&
-      !starting.includes(parent) &&
-      !(first.includes(parent) && parent !== id)
-    );
-  });
-}
-
 export interface AndroidProcessReads {
   // Every id carrying the app's name; an empty list when nothing does. Rejects when the read failed.
   ids(timeoutMs: number): Promise<number[]>;
@@ -130,7 +112,6 @@ export type AndroidAdmission = readonly number[] | 'changed' | 'unproven';
 
 const PROCESS_TRIES = 3;
 const PROCESS_RETRY_MS = 300;
-const PROCESS_LOOK_MS = 1_000;
 const ADMISSION_READ_MS = 5_000;
 const WALK_READ_MS = 1_000;
 // A last-read try may take two calls and the pause between them, so the last one starts early enough to end near 6 s.

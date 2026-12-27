@@ -2,12 +2,12 @@
 // in-memory state. On Android, turning Fast Refresh off reloads the JavaScript in the same process, and so does any
 // bundle the kept app asks this run's new Metro for.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { clearDevOverlays, recoverDevOverlays } from '../../../dist/handlers/dev-settings.js';
 import { keptAppReload } from '../../../dist/qa/admission.js';
 import { okResult } from '../../../dist/utils.js';
@@ -53,17 +53,27 @@ test('a kept Android app that asked this run’s Metro for any bundle is refused
   }
 });
 
-// A runner snapshot that is not read-only starts the app's launcher activity when the app is not in front. On a
-// kept app every snapshot from the session open through the overlay checks must only read.
-test('a continued Android session opens attach-only and every snapshot through the overlays only reads', (t) => {
+// Opens a session on a kept app whose pid is 41, up to its first overlay check, in a process of its own where the
+// shell script `adb` answers every process read. Returns how that ended and each call to the snapshot handler.
+function openKept(
+  t: TestContext,
+  adb: string,
+): {
+  error: { message: string; code?: string; meta?: unknown };
+  sent: { action: string; attachOnly?: boolean; qaReadOnly?: boolean }[];
+} {
   const root = fileURLToPath(new URL('../../../../../', import.meta.url));
   const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.meta.url).href;
   const scratch = mkdtempSync(join(tmpdir(), 'qaren-kept-open-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const counted = join(scratch, 'metro.bundle-requests');
   writeFileSync(counted, '0\n');
+  const bin = join(scratch, 'sandbox/bin');
+  mkdirSync(bin, { recursive: true });
+  // The sandbox keeps a tool that is already there.
+  writeFileSync(join(bin, 'adb'), `#!/bin/sh\n${adb}\n`);
+  chmodSync(join(bin, 'adb'), 0o755);
   const script = `
-    import assert from 'node:assert/strict';
     import {mock} from 'node:test';
     const discoveryUrl = ${JSON.stringify(moduleUrl('cdp/discovery'))};
     const proofUrl = ${JSON.stringify(moduleUrl('qa/prove'))};
@@ -95,14 +105,8 @@ test('a continued Android session opens attach-only and every snapshot through t
     const sent = [];
     const snapshots = () => async (args) => { sent.push(args); return okResult({nodes: []}); };
     const request = {runId: 'synthetic-kept', t0: Date.now(), walkBudgetMs: 8000, attachBudgetMs: 8000, platform: 'android', appId: 'com.example.synthetic', continued: {pid: 41, bundleRequests: ${JSON.stringify(counted)}}, target: {deviceId: 'synthetic-android', deviceName: 'Synthetic Android', metroPort: 8081, metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(root)}}};
-    await assert.rejects(openSession(request, () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined, async () => 'loaded', snapshots, undefined, async () => 41, undefined, async () => ({status: 'deferred', ms: 0})), {message: 'synthetic stop after the hide-menu probe'});
-    const opened = sent.filter((args) => args.action === 'open');
-    assert.equal(opened.length, 1);
-    assert.equal(opened[0].attachOnly, true);
-    const reads = sent.filter((args) => args.action === 'snapshot');
-    assert.ok(reads.length >= 1, JSON.stringify(sent));
-    for (const args of reads) assert.equal(args.qaReadOnly, true, JSON.stringify(args));
-    process.stdout.write('KEPT_OPEN_OK\\n');
+    const error = await openSession(request, () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined, async () => 'loaded', snapshots, undefined, undefined, undefined, async () => ({status: 'deferred', ms: 0})).then(() => { throw new Error('the session must not open'); }, (reason) => reason);
+    process.stdout.write('OPENED ' + JSON.stringify({error: {message: error.message, code: error.code, meta: error.meta}, sent}) + '\\n');
   `;
   const child = spawnSync(
     'bash',
@@ -121,15 +125,56 @@ test('a continued Android session opens attach-only and every snapshot through t
       timeout: 15_000,
     },
   );
-  assert.equal(child.status, 0, child.stderr + child.stdout);
-  assert.match(child.stdout, /KEPT_OPEN_OK/);
+  const opened = /^OPENED (.*)$/m.exec(child.stdout)?.[1];
+  assert.ok(child.status === 0 && opened, child.stderr + child.stdout);
+  return JSON.parse(opened);
+}
+
+const PAST_ADMISSION = 'synthetic stop after the hide-menu probe';
+
+// A runner snapshot that is not read-only starts the app's launcher activity when the app is not in front. On a
+// kept app every snapshot from the session open through the overlay checks must only read.
+test('a continued Android session opens attach-only and every snapshot through the overlays only reads', (t) => {
+  const { error, sent } = openKept(t, 'echo 41');
+  assert.equal(error.message, PAST_ADMISSION);
+  const opened = sent.filter(({ action }) => action === 'open');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].attachOnly, true);
+  const reads = sent.filter(({ action }) => action === 'snapshot');
+  assert.ok(reads.length >= 1, JSON.stringify(sent));
+  for (const args of reads) assert.equal(args.qaReadOnly, true, JSON.stringify(args));
+});
+
+// Source: the report that a continued check refused a healthy Android app because a process it had just forked was
+// listed beside it, and that the refusal did not say what QaReN could not read.
+test('a kept Android app is admitted beside a process it forked, and refused by its real cause otherwise', (t) => {
+  assert.equal(openKept(t, 'echo 41 57').error.message, PAST_ADMISSION);
+  for (const [adb, reason, message] of [
+    ['echo 57 60', 'app_process_changed', /expected pid 41, found 57$/],
+    [
+      'echo "error: device offline" >&2; exit 1',
+      'app_identity_unknown',
+      /which process runs the kept app .*: the app's processes could not be read$/,
+    ],
+  ] as const) {
+    const { error, sent } = openKept(t, adb);
+    assert.equal(error.code, 'CONTINUATION_UNPROVEN', JSON.stringify(error));
+    assert.deepEqual(error.meta, { continuation: reason });
+    assert.match(error.message, message);
+    assert.equal(sent.at(-1)?.action, 'close', JSON.stringify(sent));
+  }
 });
 
 // A run with a secret input masks every refusal sentence, so the CLI tells app_reloaded from app_reload_unknown and
 // app_process_changed by a closed word the refusal carries beside it.
 test('a continued run’s refusal carries its closed reason when strict inputs mask the sentence', () => {
   const locate = (rel: string) => new URL(rel, import.meta.url).href;
-  for (const reason of ['app_process_changed', 'app_reloaded', 'app_reload_unknown']) {
+  for (const reason of [
+    'app_process_changed',
+    'app_identity_unknown',
+    'app_reloaded',
+    'app_reload_unknown',
+  ]) {
     const script = `
       import { mainRequest } from ${JSON.stringify(locate('../../../dist/qa/walk.js'))};
       import { ObservedPrivacy } from ${JSON.stringify(locate('../../../dist/qa/privacy.js'))};
