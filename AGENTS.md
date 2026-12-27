@@ -179,6 +179,13 @@ ledger. A shell that cannot execute setuid `/bin/ps` or read
 writes throw. Run the affected tests from an unsandboxed shell before treating
 that as a regression.
 
+Before attaching `lldb` or `debugserver` to a program you built yourself on a Mac, sign that
+program with the `com.apple.security.get-task-allow` entitlement. Without it, and with
+Developer Mode off (`DevToolsSecurity -status`), macOS asks for a password. On a locked screen
+nobody sees that window, and while it stays open it blocks all sampling and every iOS
+simulator app launch on that Mac. To recognise the hang, run `sleep 60 & timeout 10 sample $! 1`.
+Normally `sample` returns within seconds; during the hang it never does, and `timeout` exits 124.
+
 Local native iOS checks use the developer-only suite owner, which acquires the same device lease as `qaren check`, proves strict admission, and sets one exact destination with parallel workers disabled:
 
 ```bash
