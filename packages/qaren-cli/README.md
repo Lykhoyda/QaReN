@@ -9540,6 +9540,11 @@ are excluded because watchman creates and removes them in the watch root during
 synced queries; tracked or modified files and directory entries of that name
 remain changes. This also excludes an untracked file or symlink deliberately
 named like a cookie, without any Git ignore configuration.
+Gradle's output is excluded too, tracked or not: everything inside a `build` or
+`.cxx` folder that lies beside a `build.gradle` or `build.gradle.kts`. An Android
+build writes there for every local Expo module, and the `.gitignore` Expo creates
+covers only the app's own `/ios` and `/android`. A source package or a JavaScript
+build named `build` has no build script beside it, so its files still count.
 Changes outside these exclusions, including a nested app's `.qaren/config.yaml`,
 other files or folders under its `.qaren/playbooks`, or source files, and
 renames crossing the excluded boundary remain candidate changes.
