@@ -10346,6 +10346,9 @@ entry points, and the native
 surfaces (`package.json`, `*.podspec`, `expo-module.config.json`, `ios/`,
 `android/`) of `file:`/`link:` local dependencies inside the worktree, enumerated
 from `dependencies`, `devDependencies` and `optionalDependencies`.
+That list leaves out Gradle's output beside a build script, as
+[candidate provenance](#candidate-provenance) describes it, also for a module kept
+under `plugins/`.
 Registry package plugins named in `app.json` and bare imports in traced modules are
 bound by the lockfile plus the `version` of the package Node resolution finds
 in `node_modules` from the project root up to the worktree root (pnpm symlinks

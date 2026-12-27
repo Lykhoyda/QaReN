@@ -411,7 +411,7 @@ fn is_qaren_state_path(path: &str) -> bool {
 
 // The run's own Android build writes here, between the baseline and the comparison. Only the build script beside the
 // folder tells Gradle's output from a source package or a JavaScript build that is also named `build`.
-fn is_gradle_output_path(repo_root: &Path, path: &Path) -> bool {
+pub(crate) fn is_gradle_output_path(repo_root: &Path, path: &Path) -> bool {
     // Gradle makes folders, so an entry that is itself named `build` is a person's file, link or repository.
     path.ancestors().skip(1).any(|folder| {
         folder
