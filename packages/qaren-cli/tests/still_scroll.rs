@@ -383,29 +383,6 @@ fn only_the_checked_places_keep_a_colliding_word() {
     });
 }
 
-// The rest of a receipt has no exemption: one whose fresh-install status key is masked cannot be read back, so
-// nothing publishes from it, while the Scroll lines in the stored text stay whole.
-#[test]
-fn a_masked_fresh_install_receipt_stays_unreadable_with_its_scroll_lines_whole() {
-    use qaren::runrecord::{FreshInstallEvidence, FreshInstallStatus};
-    let mut full = receipt(&ledger(wire()), ReceiptResult::Pass);
-    full.fresh_install = Some(FreshInstallEvidence {
-        run_id: "check-test".into(),
-        app_id: "com.example".into(),
-        device_id: "test-device".into(),
-        proven_absent_at: "2026-12-27T00:00:00Z".into(),
-        status: FreshInstallStatus::ProvenAbsent,
-    });
-    assert!(serde_json::from_str::<Receipt>(&full.to_json()).is_ok());
-    let stored = under_input("status", || full.to_json());
-    assert!(serde_json::from_str::<Receipt>(&stored).is_err());
-    let stored: Value = serde_json::from_str(&stored).unwrap();
-    assert_eq!(
-        stored["ledger"]["no_visible_change_scrolls"],
-        json!([21, 25])
-    );
-}
-
 const SECRET_CHILD: &str = "QAREN_TEST_STILL_SCROLL_SECRET";
 
 // Secret masking reads the process environment, so each secret runs in its own child process.

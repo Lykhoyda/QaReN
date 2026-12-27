@@ -10269,7 +10269,7 @@ video or upgrade the original publication verdict.
 
 `qaren publish` posts one comment: the structured PASS/FAIL/REFUSED verdict and refusal code, the
 tested commit with [what it was tested on](#name-the-machine-in-the-report), an eligible available video, the plan's title and its walked lines
-with ✓/✗, an available failing screenshot and collapsed run details. The failing-step
+with ✓/✗, or `?` for an [unproven plain Scroll](#occluded-taps-and-focus), an available failing screenshot and collapsed run details. The failing-step
 detail uses a fixed summary or an omission notice. Plan lines come only
 from the walk's own rows, never from the raw plan file, so typed values stay out.
 The title is the plan's first `# ` heading, read when `qaren pr` runs. It is cleaned
