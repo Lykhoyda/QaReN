@@ -345,7 +345,7 @@ const READ_HOST_FAMILIES =
 const readWhole = ({ complete, zeroSizeOnly }: HostTypography): boolean =>
   complete || zeroSizeOnly === true;
 // A text, or in a whole read a view with a testID, laid out with no width or no height: the native tree may leave it
-// out, so the app compares its own words. The views inside such a view can still be drawn: mayBeUnlisted doubts them.
+// out, so the app compares its own words. What is inside such a view can still be drawn: speaksInsideSizeless.
 const collapsed = (
   typography: HostTypography,
   index: number,
@@ -405,9 +405,9 @@ function listedIn(
 const isLabelled = ({ accessibility }: HostTypography['nodes'][number]): boolean =>
   (accessibility?.authoredLabel ?? 'absent') !== 'absent';
 // The phone may leave a shown view out of its list. On both platforms: a view outside a shown modal, even one that
-// holds the modal. On iOS alone: a view under an authored label or inside a view without a size, a text marked not
-// accessible, and a field or native view inside one accessible element, which speaks only for the texts in it. On
-// Android alone, where `listed` is given: a view whose window shows no sign of being listed.
+// holds the modal. On iOS alone: a view under an authored label, a text marked not accessible, and a field or native
+// view inside one accessible element, which speaks only for the texts in it. On Android alone, where `listed` is
+// given: a view whose window shows no sign of being listed.
 const mayBeUnlisted = (
   typography: HostTypography,
   hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
@@ -423,7 +423,6 @@ const mayBeUnlisted = (
     (!android &&
       ((!grouped && nodes[index].accessibility?.accessible === 'false') ||
         path.some((at) => isLabelled(nodes[at])) ||
-        path.slice(1).some((at) => collapsed(typography, at, hosts[at])) ||
         (grouped && path.slice(1).some((at) => nodes[at].accessibility?.accessible === 'true')))) ||
     nodes.some(
       (n, at) =>
@@ -444,6 +443,19 @@ const labelledAroundControl = (
   const path = hostPath(typography, index) ?? [];
   const control = path.map((at) => hosts[at].capabilities.press).lastIndexOf(true);
   return path.slice(control + 1).some((at) => isLabelled(typography.nodes[at]));
+};
+// A text or a spoken element inside a view without a size, with or without a testID: the phone may leave it out of its
+// list, and the app reports neither its label nor its value.
+const speaksInsideSizeless = (typography: HostTypography, index: number): boolean => {
+  const node = typography.nodes[index];
+  const { accessible = 'absent' } = node.accessibility ?? {};
+  return (
+    (unreadable(node) ||
+      node.text.kind !== 'none' ||
+      isLabelled(node) ||
+      !['absent', 'false'].includes(accessible)) &&
+    (hostPath(typography, index) ?? []).slice(1).some((at) => sizeless(typography.nodes[at]))
+  );
 };
 // UIKit adds a tab of its own, with a word of its own, beyond five.
 const tabScreens = (typography: HostTypography, host: number): number =>
@@ -470,6 +482,12 @@ function hiddenReactCarrier(
   const beside = evidence.hosts.some(
     (host, index) => host.hidden === true || collapsed(typography, index, host),
   );
+  // Views without a size and without a testID stand on ordinary screens, under every native header for one. What they
+  // hold is doubted only beside one with a testID, so that no other screen loses a sure answer.
+  const flat = evidence.hosts.some(
+    (host, index) =>
+      !isText(typography.nodes[index]?.hostType ?? '') && collapsed(typography, index, host),
+  );
   const marked = compared && evidence.hosts.some((h) => h.drawsWords !== undefined);
   let listed: number[][] | undefined;
   for (const [index, host] of evidence.hosts.entries()) {
@@ -483,9 +501,10 @@ function hiddenReactCarrier(
           ? (hostPath(typography, index) ?? []).map((at) => evidence.hosts[at].drawsWords)
           : [];
       const exact = drawn.includes('match');
-      if (node && (exact || (unreadable(node) && (beside || drawn.includes('unread'))))) {
+      const inside = flat && speaksInsideSizeless(typography, index);
+      if (node && (exact || inside || (unreadable(node) && (beside || drawn.includes('unread'))))) {
         if (platform === 'android') listed ??= listedIn(screen, evidence, typography);
-        if (mayBeUnlisted(typography, evidence.hosts, index, listed)) {
+        if (inside || mayBeUnlisted(typography, evidence.hosts, index, listed)) {
           if (exact) return 'carrier';
           // On Android an answer for a shown text settles nothing: the window it stands in may not be listed.
           if (

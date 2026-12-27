@@ -869,6 +869,70 @@ test('on iOS a view with a testID and no height settles for words that are nowhe
   ]);
 });
 
+// Intent: the rule above must bring no wrong pass. On an iPhone simulator an icon and an icon button, drawn 28 by 28
+// points in a view of height 0, with or without a testID, were missing from the phone's list, and a check that their
+// label is not on screen passed. The app reports neither a label nor a spoken value, so the check must stay unsure.
+test('on iOS what speaks inside a view without a size keeps the check unsure beside one with a testID', () => {
+  const ICON: Rect = [20, 160, 28, 28];
+  const DECLINED = { accessible: true, accessibilityLabel: 'Card declined' };
+  const icon = () => host('RCTView', { ...DECLINED, accessibilityRole: 'image' }, [], ICON);
+  const button = () =>
+    host(
+      'RCTView',
+      { ...DECLINED, accessibilityRole: 'button', accessibilityValue: NO_VALUE },
+      [host('RCTView')],
+      ICON,
+    );
+  const within = (name: string, words: string, expected: string, inside: Fiber): Case => [
+    `${name}, in the view with the testID`,
+    words,
+    () => [pushed(strip(inside))],
+    expected,
+    'ios',
+  ];
+  const beside = (name: string, words: string, expected: string, ...inside: Fiber[]): Case => [
+    `${name}, in a view without a testID`,
+    words,
+    () => [pushed(list(refreshControl()), host('RCTView', {}, inside, NO_HEIGHT))],
+    expected,
+    'ios',
+  ];
+  return assertVerdicts([
+    within('an icon', 'Card declined', 'RCTView', icon()),
+    within('an icon button', 'Card declined', 'RCTView', button()),
+    beside('an icon', 'Card declined', 'RCTView', icon()),
+    beside('an icon button', 'Card declined', 'RCTView', button()),
+    beside(
+      'a label on a view that is no element',
+      'Card declined',
+      'RCTView',
+      host('RCTView', { accessibilityLabel: 'Card declined' }),
+    ),
+    beside(
+      'a spoken value',
+      'forty',
+      'RCTView',
+      host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } }),
+    ),
+    beside('an animated text', 'Copper total', 'RCTText', animated(text('Copper total'))),
+    beside('a text in capitals', 'COPPER TOTAL', 'RCTText', uppercase()),
+    beside('words split over two texts', 'Copper total', 'RCTText', text('Copper'), text('total')),
+    beside(
+      'views that say nothing',
+      'Copper total',
+      'PASS',
+      host('RCTView', {}, [host('RNSVGPath')]),
+    ),
+    [
+      'no view with a testID lacks a size',
+      'Copper total',
+      () => [iosHome(), pushed(host('RCTView', {}, [icon()], NO_HEIGHT))],
+      'PASS',
+      'ios',
+    ],
+  ]);
+});
+
 // Intent: the rule above was asked for iOS alone; nobody has checked on a device what Android lists of such a view.
 test('on Android a view with a testID and no height leaves the check unsure, as before', () => {
   const listed: Listed = {
