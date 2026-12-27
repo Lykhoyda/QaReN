@@ -310,6 +310,7 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
             step_seconds,
         },
         pr: None,
+        pace_ms: None,
         hold: None,
         record: false,
         continuation: None,
@@ -5679,6 +5680,60 @@ fn a_child_refusal_is_a_typed_refusal_with_the_child_code() {
         assert!(failure.detail.contains("8081"));
         assert_eq!(mock.remaining(), 0);
         assert_eq!(receipt.cleanup["device_lease"], "removed");
+    }
+}
+
+// Intent: a run asked for a pace either walked at that pace or is refused, and its record, receipt and report name it.
+#[test]
+fn a_pace_is_sent_confirmed_and_named_or_the_run_is_refused() {
+    for (echo, confirmed) in [
+        (r#","paceMs":4000"#, true),
+        (r#","paceMs":3000"#, false),
+        ("", false),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let walked = pass_stdout().replace(
+            r#""recoveries":0}"#,
+            &format!(r#""recoveries":0{echo}}}"#),
+        );
+        mock.expect_spawn_piped("walk.js", 9000, &walked, Some(0));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+        let mut req = request(&repo, &app, 30);
+        req.pace_ms = Some(4_000);
+        req.hold = Some(false);
+
+        let receipt = run(&mut mock, &req);
+
+        let sent: serde_json::Value =
+            serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
+        assert_eq!(sent["payload"]["paceMs"], 4_000);
+        if confirmed {
+            assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        } else {
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{echo}");
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.code, FailureCode::CoreRefused);
+            assert!(failure.detail.contains("did not confirm the --pace"));
+            assert!(failure.next_action.contains("run qaren update"));
+        }
+        assert_eq!(receipt.pace_ms, Some(4_000));
+        let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+        assert_eq!(record.pace_ms, Some(4_000));
+        let report = std::fs::read_to_string(
+            RunRecord::run_dir(&req.runs_root, &receipt.run_id).join("report.md"),
+        )
+        .unwrap();
+        // The walk may not have kept it, so the report says only what was asked.
+        assert!(
+            report.contains("Asked for with --pace: before each tap, scroll, swipe, Back or dialog step of the plan, wait until 4 s have passed"),
+            "{report}"
+        );
     }
 }
 

@@ -671,6 +671,8 @@ export interface WalkerDeps {
     | { off: 'platform' | 'installed-app' | 'reader-missing' };
   // Asks QaReN's own device runner when a step failed before sending anything; it may restart it once.
   recoverRunner?(): Promise<RunnerRecovery>;
+  // check --pace: how long the screen stays as it is before the next paced step of the plan.
+  paceMs?: number;
   now(): number;
   sleep(ms: number): Promise<void>;
   // sent: on a mock's plan row, whether its line had sent its own action to the app by then.
@@ -1183,6 +1185,9 @@ export interface WalkSequence {
   // Armed by each passed top-level Tap, with its line; the next top-level Tap spends it. startedAt is set only
   // when a replay miss hands the allowance on to the re-walk of the same line, which keeps its deadline.
   tapWait?: { line: number; startedAt?: number };
+  // When the plan's last acting or waiting step passed; a paced step counts its wait from here. Unset until the
+  // first action passes, so nothing waits before it.
+  screenSince?: number;
   // Authorized dispatches a top-level plan item made for its own action that reached or may have
   // reached the app. A recovery's, a login replay's included, are not that line's action, and one the
   // runner attests sent no input, such as a stroke its front guard blocked, is not counted.
@@ -1516,6 +1521,20 @@ function storedIdentities(block: Block): string[] {
   );
 }
 
+// check --pace waits before these.
+const PACED_STEPS: ReadonlySet<Item['kind']> = new Set(['press', 'scroll', 'back', 'dialog']);
+// A pass of one of these starts the pace time; the added ones change little on screen and never wait.
+const ACTING_STEPS: ReadonlySet<Item['kind']> = new Set([
+  ...PACED_STEPS,
+  'fill',
+  'keyboard-enter',
+  'keyboard-hide',
+  'draw',
+]);
+
+// A pass of one of these restarts the pace time once an action has passed.
+const WAITING_STEPS: ReadonlySet<Item['kind']> = new Set(['wait', 'app-restart']);
+
 async function walkBlockScoped(
   block: Block,
   deps: WalkerDeps,
@@ -1528,6 +1547,8 @@ async function walkBlockScoped(
 ): Promise<WalkOutcome> {
   const history = sendLedger();
   const replay = opts.mode === 'replay';
+  // The plan's own steps, saved blocks included; a login replay and every recovery walk are not.
+  const planWalk = !opts.login && opts.recover !== false;
   const policy = deps.interaction ?? FULL_INTERACTION;
   const navigating = policy.mode === 'navigation-only';
   // A loss of the app's process during a support walk belongs to the plan item that triggered it, not to the
@@ -1768,9 +1789,12 @@ async function walkBlockScoped(
   };
   const stepEnd = (until = Infinity): number =>
     Math.min(until, itemDeadline ?? Infinity, deps.walkDeadlineMs ?? Infinity);
-  const assertActive = (): void => {
+  const assertNotCancelled = (): void => {
     cancellationSignal();
     if (deps.cancelled?.()) throw new QaDispatchError('RUN_CANCELLED');
+  };
+  const assertActive = (): void => {
+    assertNotCancelled();
     if (mockWorldLost()) throw new QaDispatchError(MOCK_SCENARIO_LOST);
   };
   const pause = async (ms: number): Promise<void> => {
@@ -3679,6 +3703,14 @@ async function walkBlockScoped(
     const timed = timing ? { ...row, timing } : row;
     if ((row.outcome === 'pass' || row.outcome === 'declared') && !opts.login)
       sequence.planPassed = true;
+    if (row.outcome === 'pass' && planWalk) {
+      const kind = block.items.find((item) => item.line === row.line)?.kind;
+      if (
+        kind &&
+        (ACTING_STEPS.has(kind) || (WAITING_STEPS.has(kind) && sequence.screenSince !== undefined))
+      )
+        sequence.screenSince = deps.now();
+    }
     if (row.outcome === 'pass' && !opts.login) {
       const press = sequence.plannedPress;
       if (
@@ -7035,6 +7067,26 @@ async function walkBlockScoped(
     ],
   });
 
+  const paceBefore = async (item: Item): Promise<void> => {
+    if (!deps.paceMs || !planWalk || !PACED_STEPS.has(item.kind)) return;
+    if (sequence.screenSince === undefined) return;
+    const left = sequence.screenSince + deps.paceMs - deps.now();
+    if (left <= 0) return;
+    // The walker's own line is still the previous step's here.
+    const observe =
+      deps.timing && ((event: TimingEvent) => deps.timing?.({ ...event, line: item.line }));
+    // A mocked app lost during the wait is left to the step's own first read: until the step's start is
+    // announced, the loss would be told of the step before it, which already passed.
+    await measureTiming(observe, deps.now, 'pace', async () => {
+      assertNotCancelled();
+      // Timers drop fractions of a millisecond, which would send the step early.
+      await deps.sleep(Math.ceil(left));
+      assertNotCancelled();
+    });
+    // A check may have decided this step before the wait, on a screen that can have changed since.
+    cached = undefined;
+  };
+
   items: for (const item of block.items) {
     if (opts.fromLine !== undefined && item.line < opts.fromLine) {
       if (item.kind === 'echo') declareEcho(item.input);
@@ -7051,6 +7103,8 @@ async function walkBlockScoped(
       const outcome = drawNotProven();
       if (outcome) return outcome;
     }
+    // Before the request-fault check, so a stop during the wait still ends the walk before this step.
+    await paceBefore(item);
     // Request faults that stopped (a lost count or late failure, rules that lapsed, or a matched request through a
     // fetch wrapper whose delegate is unknown or with options React Native's fetch would read again) stop the walk
     // before its next step.

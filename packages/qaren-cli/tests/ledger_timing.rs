@@ -70,6 +70,29 @@ fn row_timing_and_ledger_speed_round_trip_through_the_ledger() {
     assert_eq!(serde_json::to_value(&parsed).unwrap(), raw);
 }
 
+// Intent: the ledger of a check --pace run keeps how long each step waited and which pace the walk ran under.
+#[test]
+fn a_pace_survives_the_ledger_rewrite_and_its_row_names_the_wait() {
+    let mut waited = timing();
+    waited["paceMs"] = json!(3900);
+    waited["total"] = json!(4020);
+    let mut raw = ledger(
+        json!([
+            {"block":"qa","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":120,"outcome":"pass","timing":timing()},
+            {"block":"qa","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":4140,"outcome":"pass","timing":waited}
+        ]),
+        json!({"walkMs":240,"steps":2,"passed":2,"failed":0}),
+    );
+    raw["paceMs"] = json!(4000);
+    let parsed: Ledger = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), raw);
+    assert_eq!(parsed.steps[0].pace_note(), "");
+    assert_eq!(
+        parsed.steps[1].pace_note(),
+        "; --pace waited 3.9 s before this step"
+    );
+}
+
 #[test]
 fn explicit_video_publication_survives_ledger_round_trip() {
     for eligibility in ["eligible", "withheld-fill", "withheld-privacy", "unknown"] {

@@ -183,6 +183,7 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         app_process: None,
         mock: None,
         continuation: None,
+        pace_ms: None,
     };
     let artifact = CachedArtifact {
         sha256: "a".repeat(64),

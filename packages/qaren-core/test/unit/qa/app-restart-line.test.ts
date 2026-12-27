@@ -64,6 +64,7 @@ interface World {
   restartsAt?(captures: number): boolean;
   metroPort?: number;
   walkMs?: number;
+  paceMs?: number;
 }
 
 const started = (ms: number) => (ms < NEW_AT ? [] : [NEW]);
@@ -141,6 +142,7 @@ function walkOf(world: World) {
     ...(world.metroPort === undefined ? {} : { metroPort: world.metroPort }),
   };
   if (world.walkMs !== undefined) deps.walkDeadlineMs = world.walkMs;
+  if (world.paceMs !== undefined) deps.paceMs = world.paceMs;
   deps.publicationInterrupted = continuity.interrupted;
   deps.continuityEvents = continuity.events;
   deps.continuityEventsDropped = continuity.dropped;
@@ -705,4 +707,29 @@ test('a screen that cannot be read at the limit is a capture refusal, not a faul
   const result = await walk.run();
   assert.equal(result.verdict, 'REFUSED');
   assert.equal((result as { code?: string }).code, 'NATIVE_CAPTURE_UNAVAILABLE');
+});
+
+// Source: the approved rule of check --pace. A Wait line restarts the time once an action has passed, and nothing
+// waits before the first action.
+test('check --pace counts from the restart line like from any Wait line', async () => {
+  for (const [first, waits] of [
+    ['Tap "Restart"', 4_000],
+    ['Wait for "Old text"', 0],
+  ] as const) {
+    let sentAt: number | undefined;
+    const app = walkOf({
+      plan: `1. ${first}\n2. ${LINE}\n3. Tap "Home"`,
+      paceMs: 4_000,
+      view: (ms) => (sentAt === undefined ? defaultView(ms) : screen([element('@done', 'Done')])),
+      press: (ref) => {
+        if (ref === '@home') sentAt = app.now();
+      },
+    });
+    app.deps.row = (row) => {
+      if (row.line === 1) app.restart();
+    };
+    const result = (await app.run()) as Ledger;
+    assert.equal(result.verdict, 'PASS', `${first}: ${JSON.stringify(result.failure)}`);
+    assert.equal(sentAt! - result.steps.find((row) => row.line === 2)!.t, waits, first);
+  }
 });

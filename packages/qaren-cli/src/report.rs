@@ -587,8 +587,9 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
         .map(|count| format!("; {count} taps sent back to back"))
         .unwrap_or_default();
     let first_touch = row.first_touch_note();
+    let pace = row.pace_note();
     format!(
-        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{first_touch}{declaration}\n",
+        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{first_touch}{pace}{declaration}\n",
         row.line
     )
 }
@@ -815,6 +816,12 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
     }
     if let Some(notice) = cover_notice(input.ledger) {
         out.push_str(&format!("{}\n\n", prose(&notice)));
+    }
+    if let Some(pace_ms) = input.ledger.pace_ms {
+        out.push_str(&format!(
+            "Asked for with --pace: before each tap, scroll, swipe, Back or dialog step of the plan, wait until {} s have passed since the last step that acted or waited.\n\n",
+            pace_ms / 1000
+        ));
     }
     out.push_str("## What was walked\n\n");
     for row in walked(input) {

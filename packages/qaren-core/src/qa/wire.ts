@@ -1,7 +1,7 @@
 import { cleanAdmissionFacts, type AdmissionFacts } from './admission-facts.js';
 import { RunInputs, withInputs, currentInputs, type InheritedInput } from './inputs.js';
 import { cleanDiagnostic } from './diagnostics.js';
-import { keptWithoutInputs } from './timing.js';
+import { keptWithoutInputs, PACE_MAX_MS, PACE_MIN_MS } from './timing.js';
 import { ObservedPrivacy } from './privacy.js';
 import { isScreenContent, type ScreenContent } from './screen-content.js';
 import { assertLoginPolicy, inputInventory } from './input-preflight.js';
@@ -111,6 +111,8 @@ export interface WireRequest {
   privateHistory?: true;
   // What a run of an installed app keeps of the app's screen. Missing means hide-text: an older CLI sends no key.
   screenContent?: ScreenContent;
+  // check --pace: the least time in ms between the last acting or waiting step's pass and the next paced step.
+  paceMs?: number;
   // Fixture texts by file name, from the private request line only; parsePublicRequest never returns them.
   requestFixtures?: ReadonlyMap<string, string>;
 }
@@ -143,8 +145,11 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   continuation?: 'app_process_changed' | 'app_reloaded' | 'app_reload_unknown';
 }
 
-// interaction: the walk's confirmation that it ran under the mode the CLI asked for.
-export type ResultPayload = (Ledger | Refusal) & { interaction?: 'navigation-only' };
+// interaction and paceMs: the walk's confirmation that it ran under the mode and the pace the CLI asked for.
+export type ResultPayload = (Ledger | Refusal) & {
+  interaction?: 'navigation-only';
+  paceMs?: number;
+};
 
 export function resultForWalk(result: WalkResult, lease: string): ResultPayload {
   return result.verdict === 'REFUSED' ? { ...result, lease } : result;
@@ -386,6 +391,8 @@ export function parsePublicRequest(line: string): WireRequest {
         ) ||
         !Number.isSafeInteger(p.continued.pid) ||
         p.continued.pid < 1)) ||
+    (p.paceMs !== undefined &&
+      (!Number.isSafeInteger(p.paceMs) || p.paceMs < PACE_MIN_MS || p.paceMs > PACE_MAX_MS)) ||
     (p.privateHistory !== undefined &&
       (p.privateHistory !== true ||
         (p.platform !== 'ios' && p.platform !== 'android') ||
@@ -433,6 +440,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'continued',
     'privateHistory',
     'screenContent',
+    'paceMs',
   ];
   return Object.fromEntries(
     Object.entries(publicRequest).filter(([key]) => keys.includes(key)),

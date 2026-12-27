@@ -77,6 +77,7 @@ fn in_scope(video: Option<&str>, platform: Platform, plan: &str, walk: &Walk) ->
     req.plan_file = app.join(".qaren/plans/comments.md");
     std::fs::write(&req.plan_file, plan).unwrap();
     req.hold = Some(false);
+    req.pace_ms = script["pace"].as_u64();
     req.mock_scenario = Some(qaren::mock_scenario::MockScenarioName::parse(NAME).unwrap());
     let canned = script.is_null();
     if let Some(video) = video {
@@ -664,6 +665,39 @@ fn a_mocked_check_ends_as_its_walk_ended() {
             "refused, MOCK_SCENARIO_UNCONFIRMED, requested, mismatch, attempts=1, asked 1 for 10 in 20: preflight", ENABLE_HOOK),
     ];
     common::each(&cases, check);
+}
+
+// Intent: check --pace works with --mock-scenario, and a core that does not confirm the pace is refused.
+#[test]
+fn a_mocked_check_accepts_the_pace_its_core_confirms() {
+    use Platform::{Android, Ios};
+    let paced = |mut script: Value| {
+        script["pace"] = 2000.into();
+        script
+    };
+    let silent = json!({ "type": "result", "set": { "paceMs": null } });
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        (Ios, BOTH, paced(app(Value::Null)), "pass, confirmed, plan 1 pass, plan 2 pass", ""),
+        (Android, BOTH, paced(app(Value::Null)), "pass, confirmed, plan 1 pass, plan 2 pass", ""),
+        // The app never proved the scenario, so the walk ended before its first step.
+        (Ios, BOTH, paced(json!({ "first": "absent" })),
+            "refused, MOCK_SCENARIO_UNCONFIRMED, requested, absent, attempts=2", ENABLE_HOOK),
+        // The app reloads while the second step waits for its turn, after the first one passed.
+        (Ios, BOTH, paced(app(changed("sleep", 1, "reloaded"))),
+            "refused, MOCK_SCENARIO_LOST, lost, line 2, plan 1 pass, plan 2 fail", WORLD_CHANGED),
+    ];
+    common::each(&cases, check);
+    let seen = mocked(
+        Ios,
+        BOTH,
+        &Walk::Played(forged(paced(app(Value::Null)), silent)),
+    );
+    assert_eq!(seen.receipt["result"], "refused");
+    let detail = seen.receipt["failure"]["detail"].as_str().unwrap();
+    assert!(detail.contains("did not confirm the --pace"), "{detail}");
+    let advice = seen.advice();
+    assert!(advice.contains("run qaren update"), "{advice}");
 }
 
 // Source: the approved Android restart guard, which names the first line the process was not proven at. A mocked

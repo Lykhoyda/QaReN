@@ -82,6 +82,8 @@ pub struct RunRequest {
     pub budgets: Budgets,
     // `qaren pr`: the run happens on a detached worktree at this PR's head.
     pub pr: Option<PrTarget>,
+    // qaren check --pace, in milliseconds.
+    pub pace_ms: Option<u64>,
     // --hold / --no-hold; None leaves the decision to hold_on_fail.
     pub hold: Option<bool>,
     // qaren check --record: record this walk under the same rules as qaren pr.
@@ -1291,6 +1293,7 @@ fn run_inner(
         app_process: None,
         mock: mock.cloned().map(MockSummary::requested),
         continuation: None,
+        pace_ms: req.pace_ms,
     };
     if let Err(f) = record.save(&req.runs_root) {
         return Err(lease::release_or_annotate(&lease, f));
@@ -1947,6 +1950,7 @@ fn run_inner(
                         .map(|metro| crate::exec::log::bundle_requests_path(&metro.log)),
                 }),
             private_history: inherited_history,
+            pace_ms: req.pace_ms,
             target: CoreTarget {
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -2120,6 +2124,20 @@ fn run_inner(
                 message: message.to_string(),
             };
         }
+        // A core that dropped the pace would pass a walk nobody could follow.
+        let pace_unconfirmed = outcome.failure.is_none()
+            && !matches!(outcome.verdict, Verdict::Refused { .. })
+            && outcome.ledger.pace_ms != req.pace_ms;
+        if pace_unconfirmed {
+            let message = "the core did not confirm the --pace this run asked for";
+            outcome.ledger.verdict = "REFUSED".to_string();
+            outcome.verdict = Verdict::Refused {
+                code: "CORE_REFUSED".to_string(),
+                message: message.to_string(),
+            };
+        }
+        // A synthesized or refused ledger carries no echo; the report still names the pace asked for.
+        outcome.ledger.pace_ms = req.pace_ms;
         // Only a PASS or FAIL ledger the core wrote reports whether it promoted an input to secret: core::wait sets
         // failure on a ledger it synthesized, and a refusal can end the walk before its ledger. Read before later
         // checks replace the failure or verdict.
@@ -2656,7 +2674,9 @@ fn run_inner(
                         "prove",
                         refusal_code(code),
                         format!("{code}: {message}"),
-                        if let Some(facts) = mocked {
+                        if pace_unconfirmed {
+                            CORE_MISMATCH_NEXT_ACTION
+                        } else if let Some(facts) = mocked {
                             Failure::mock_refusal_next_action(
                                 code,
                                 facts.remedy,
@@ -6387,12 +6407,15 @@ fn physical_plan_refusal(value: &Value) -> Option<Failure> {
     ))
 }
 
+const CORE_MISMATCH_NEXT_ACTION: &str =
+    "run qaren update so the command and its core match; with QAREN_RUNTIME set, build that core again; then re-run";
+
 fn core_without_required_app() -> Failure {
     Failure::new(
         "preflight",
         FailureCode::CoreRefused,
         "QaReN's core is older than this command: it did not say whether the plan names an app version, so a wrong build could pass",
-        "run qaren update so the command and its core match; with QAREN_RUNTIME set, build that core again; then re-run",
+        CORE_MISMATCH_NEXT_ACTION,
     )
 }
 

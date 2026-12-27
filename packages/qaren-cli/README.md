@@ -1790,6 +1790,48 @@ it only refuses. These are usage errors (exit 2) before any device command:
 | `--installed-app` | Installed-app mode never builds |
 | `--fresh-install` | It removes the app before the build decision, so a refusal would leave the device without the app |
 
+### Pace a run for a person
+
+```sh
+qaren check --plan-file plan.md --pace 4
+```
+
+`--pace <seconds>` slows a check so a person at the device can follow it. Before
+each Tap, Double tap, Scroll, Swipe, Back or dialog step, QaReN waits until that
+many seconds have passed since the last step that acted or waited. It takes a
+whole number from 1 to 10. Without it a run goes as fast as before.
+
+- Checks run at once, and so do Fills; a Fill restarts the time for the step after
+  it. A Wait line restarts it too, once an action has passed; so does Android's
+  [`Wait for the app to restart`](#restart-the-app-on-android). The time carries from
+  one block to the next, and saved blocks are paced like the plan's own lines.
+- Nothing waits before the first action or after the last line. A saved sign-in and
+  QaReN's own recovery steps run at full speed.
+- The step reads the screen again after the wait and still has its whole time to
+  find its target. One exception, the same as without the option: a Tap whose
+  target is absent fails at once when QaReN cannot read the screen completely, such
+  as while the app reloads its JavaScript. See [Step recovery](#step-recovery).
+- On iOS, when a Fill left the keyboard open and the next Tap needs it closed, the
+  keyboard stays open through the wait and closes just before the Tap.
+- The time counts from the moment the last step passed, not from the moment the next
+  screen is drawn. After a Tap that opens a slow screen, add a Wait line for that
+  screen, so a person sees it for the whole time.
+- It works with `--continue-from` and `--record`; the video is longer by the added
+  time. A described step after a described check asks the model once more, because
+  QaReN decides it again on the screen after the wait.
+- The waits count toward the whole-walk limit, `QAREN_WALK_SECONDS`, which is 1,200 s
+  by default and includes attaching to the app. Sixty steps that each wait 10 s use up
+  to 600 s of it. Raise the limit for a long plan, or split the plan. The device lease
+  and Metro stay taken for the added time as well.
+
+`run.json`, the receipt (`pace_ms`), `ledger.json` (`paceMs`) and `report.md` name
+the pace, and the report says beside a step how long it waited. The verdict rules do
+not change. A run whose walk did not confirm the pace, as with an older core, is
+refused with `CORE_REFUSED` after the walk; run `qaren update`, or build the core
+that `QAREN_RUNTIME` names again.
+Any other value is a usage error (exit 2) before a run is created, as is `--pace` on
+any verb but `check`. Do not use it in CI, where it only adds time.
+
 ### Run a development APK you name
 
 ```sh
@@ -9240,9 +9282,11 @@ public result and ledger, as covered by the
 
 `ledger.json` adds a `timing` object to each walked attempt row; duration fields
 are in milliseconds.
-`captureMs`, `resolveMs` (decision), `actMs`, `postCaptureMs` and `otherMs`
-partition `total`, the elapsed window between consecutive row timestamps
-(starting at the walk for the first row). `nativeMs`, `reactMs` and optional
+Optional `paceMs`, `captureMs`, `resolveMs` (decision), `actMs`, `postCaptureMs` and
+`otherMs` partition `total`, the elapsed window between consecutive row timestamps
+(starting at the walk for the first row). `paceMs` is the wait
+[`--pace`](#pace-a-run-for-a-person) added before the step. It sits on the first row
+written after the wait, which may be a retry row, so sum a line's rows to get its wait. `nativeMs`, `reactMs` and optional
 `presenceMs` detail reads within capture; `jevMs` details judgment time within
 decision, including HTTP retries and their backoff. These breakdowns overlap
 the partition and must not be added to `total`. Post-action captures start
@@ -9376,7 +9420,7 @@ and nearest-rank `stepP95Ms` cover all those logical steps; `steps`, `passed`
 and `failed` count them, with the last attempt determining whether a step
 passed. Declarations are excluded from the step counts and percentiles. Their time
 still contributes to `walkMs`, which sums all timed row windows, not app preparation
-or teardown. `report.md` prints these summary values under Run details; inspect the ledger
+or teardown. The waits `--pace` added are left out of all these durations. `report.md` prints these summary values under Run details; inspect the ledger
 for individual timing breakdowns.
 
 Without timed rows, `speed` is omitted. With timed rows but no timed actions
@@ -9779,7 +9823,9 @@ recovery behavior.
 If the CLI's walk deadline expires before the core reports admission, the CLI
 also returns `CDP_NOT_CONNECTED` with measured host load (or an explicit
 unavailable measurement), regardless of load. After admission, deadline
-expiry remains `WALK_DEADLINE_EXCEEDED`.
+expiry remains `WALK_DEADLINE_EXCEEDED`; when a run with
+[`--pace`](#pace-a-run-for-a-person) used up the whole-walk limit, its next action names
+`QAREN_WALK_SECONDS`.
 The refusal names the observed boundary, typed failure, app liveness and request
 observation; on iOS it probes liveness within the remaining deadline if this launch
 had not yet done so, and reads an unprobed request signal unless the app is proven

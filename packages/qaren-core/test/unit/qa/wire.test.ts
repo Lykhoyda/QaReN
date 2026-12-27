@@ -335,6 +335,23 @@ test('the request may name the installed app as its source, and only that source
     assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/);
 });
 
+// Intent: check --pace takes whole seconds from 1 to 10; the walk gets exactly what was asked for or nothing starts.
+test('the request carries a pace from 1 to 10 s and refuses any other', () => {
+  const line = (paceMs: unknown) =>
+    JSON.stringify({
+      v: 1,
+      runId: 'check-1',
+      seq: 1,
+      type: 'request',
+      payload: { ...request, paceMs },
+    });
+  for (const good of [1_000, 4_000, 10_000])
+    assert.equal(parsePublicRequest(line(good)).paceMs, good);
+  assert.equal('paceMs' in parsePublicRequest(line(undefined)), false);
+  for (const bad of [0, 999, 10_001, 2_500.5, '4000', null, true])
+    assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/, String(bad));
+});
+
 // Intent: the navigation-only mode reaches the walk whole or the request is refused.
 test('the request carries the navigation-only mode for an installed app only', () => {
   const line = (

@@ -66,6 +66,7 @@ startup, lock checks, builds and cleanup, follow the authoritative
 | `--boot-device`, `--restart-device`, `--shutdown-device-on-exit` | See the [iOS simulator lifecycle contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-simulator-lifecycle). |
 | `--record`                      | Records the walk locally; nothing is uploaded. See [Record a check](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#record-a-check). |
 | `--mock-scenario <name>`        | Starts a development build on an iOS simulator or a booted Android emulator in a mock scenario the app itself implements, and marks the result as mocked. Not for `--installed-app`, `--continue-from`, a physical device or a plan with request fault lines. See [Launch in a named mock scenario](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#launch-in-a-named-mock-scenario). |
+| `--pace <seconds>`              | For a run a person watches: waits before each tap, scroll, swipe, Back or dialog step until 1 to 10 whole seconds have passed since the last step that acted or waited. See [Pace a run for a person](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#pace-a-run-for-a-person). |
 | `--json`                        | Accepted for scripts; the receipt is always JSON on stdout.                        |
 
 ## The receipt
@@ -171,3 +172,6 @@ for eligibility, `--hold` / `--no-hold`, environment overrides, receipt fields a
 `QAREN_WALK_SECONDS` bounds the whole walk and `QAREN_STEP_SECONDS` bounds one step. Both
 take positive whole seconds and default to `1200`. On iOS, keep `QAREN_STEP_SECONDS` at `120`
 or more: the first literal check can wait for macOS to prepare its text recognition.
+
+The waits `--pace` adds count toward `QAREN_WALK_SECONDS`, and so does attaching to the app:
+60 steps that each wait 10 s use up to 600 s of it.

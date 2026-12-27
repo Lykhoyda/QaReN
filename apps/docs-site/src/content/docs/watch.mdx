@@ -18,6 +18,16 @@ start; only those two verbs produce the event stream it reads.
 `--latest` picks the run whose `run.json` changed most recently. Running `qaren watch` with
 neither a run ID nor `--latest` is a usage error.
 
+## Slow the run down to follow it
+
+```sh
+qaren check --plan-file plan.md --pace 4
+```
+
+`--pace` leaves each screen up for 1 to 10 seconds before the next tap, scroll, swipe, Back or
+dialog step. Checks and typing are not delayed. See
+[Pace a run for a person](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#pace-a-run-for-a-person).
+
 ## What it shows
 
 - Each stage from preflight through cleanup. A stage that was not needed says so; one that

@@ -11,6 +11,8 @@ export const EVIDENCE_USE_MS = 10_000;
 export const MAX_EVIDENCE_AGE_MS = 32_000;
 export const PHRASE_WAIT_BUDGET_MS = 65_000;
 export const WAIT_BUDGET_MS = 15_000;
+export const PACE_MIN_MS = 1_000;
+export const PACE_MAX_MS = 10_000;
 export const PERSON_WAIT_BUDGET_MS = 60_000;
 export const PERSON_WAIT_MIN_MS = 5_000;
 export const PERSON_WAIT_MAX_MS = 120_000;
@@ -19,6 +21,7 @@ export const RESTART_WAIT_MS = 30_000;
 
 export const TIMING_STAGES = [
   'walk',
+  'pace',
   'capture',
   'native-total',
   'native-reread',

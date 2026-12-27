@@ -115,10 +115,11 @@ impl Progress {
             .unwrap_or_default();
         // Streamed rows are value-free; plan text stays out of live progress.
         self.commit(&format!(
-            "  {glyph} {:>3}  ({}{retry}){}{warning}",
+            "  {glyph} {:>3}  ({}{retry}){}{}{warning}",
             row.line,
             row.resolved_by,
-            row.first_touch_note()
+            row.first_touch_note(),
+            row.pace_note()
         ));
         self.redraw(now);
     }

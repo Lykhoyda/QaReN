@@ -350,6 +350,7 @@ pub(crate) fn finish_receipt(mut ctx: Ctx, result: ReceiptResult, failure: Optio
     receipt.runtime_version = ctx.record.runtime_version.clone();
     receipt.metro_bind = ctx.record.metro_bind;
     receipt.play_protect = ctx.record.play_protect.clone();
+    receipt.pace_ms = ctx.record.pace_ms;
     for (name, value) in &ctx.notes {
         receipt.outcomes.insert(name.clone(), value.clone());
     }
@@ -747,6 +748,7 @@ fn prepare_validated(
         app_process: None,
         mock: None,
         continuation: None,
+        pace_ms: None,
     };
     if let Err(f) = record.save(&args.runs_root) {
         return Err(match &record.resources.lease {
@@ -9771,6 +9773,7 @@ mod launch_tests {
                 app_process: None,
                 mock: None,
                 continuation: None,
+                pace_ms: None,
             };
             let run_dir = RunRecord::run_dir(&root, &record.run_id);
             let output = run_dir.join("ios-build");

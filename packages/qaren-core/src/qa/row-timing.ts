@@ -1,7 +1,10 @@
 import { SEND_TIMING_FIELDS, type TimingEvent, type SendTiming } from './timing.js';
 
-// Only capture, resolve, act, post-capture and other durations partition the row window.
+// Only pace, capture, resolve, act, post-capture and other durations partition the row window.
 export interface RowTiming {
+  // The check --pace wait before the step, on the first row written after it. It stays inside total, whose readers
+  // take the start of the row's video window from it.
+  paceMs?: number;
   captureMs: number;
   nativeMs: number;
   reactMs: number;
@@ -29,6 +32,7 @@ export interface LedgerSpeed {
 }
 
 interface Window {
+  pace?: number;
   capture: number;
   postCapture: number;
   native: number;
@@ -93,6 +97,9 @@ export function createRowTimer(startedAt: number): RowTimer {
         return;
       }
       switch (event.stage) {
+        case 'pace':
+          window.pace = (window.pace ?? 0) + ms;
+          break;
         case 'capture':
           if (window.acted) window.postCapture += ms;
           else window.capture += ms;
@@ -125,11 +132,13 @@ export function createRowTimer(startedAt: number): RowTimer {
         boundary = next;
         return size;
       };
+      const paceMs = window.pace === undefined ? undefined : part(window.pace);
       const captureMs = part(window.capture);
       const resolveMs = part(window.resolve);
       const actMs = part(window.act);
       const postCaptureMs = part(window.postCapture);
       const timing: RowTiming = {
+        ...(paceMs !== undefined ? { paceMs } : {}),
         captureMs,
         nativeMs: Math.round(window.native),
         reactMs: Math.round(window.react),
@@ -181,11 +190,13 @@ export function summarizeSpeed(
   let walkMs = 0;
   for (const row of rows) {
     if (!row.timing) continue;
-    walkMs += row.timing.total;
+    // A pace is time the caller asked for, not time the walk took.
+    const elapsed = row.timing.total - (row.timing.paceMs ?? 0);
+    walkMs += elapsed;
     if (row.outcome === 'declared' || (row.kind !== 'step' && row.kind !== 'check')) continue;
     const key = operationIdentities.get(row.timing) ?? JSON.stringify([row.line, row.kind]);
     steps.set(key, {
-      total: (steps.get(key)?.total ?? 0) + row.timing.total,
+      total: (steps.get(key)?.total ?? 0) + elapsed,
       outcome: row.outcome,
     });
   }

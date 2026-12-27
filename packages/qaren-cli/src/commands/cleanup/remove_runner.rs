@@ -247,5 +247,6 @@ fn runner_removal_record(
         app_process: None,
         mock: None,
         continuation: None,
+        pace_ms: None,
     }
 }

@@ -1648,6 +1648,7 @@ export async function openSession(
     mediaWithheld: diagnostic,
     pressRetry: diagnostic,
     walkDeadlineMs,
+    ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
     interaction,
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
@@ -2221,6 +2222,7 @@ async function walkRequest(
             ...(attachRestart ? { attachRestart } : {}),
             ...(playProtect ? { playProtect } : {}),
             ...(request.interaction ? { interaction: request.interaction.policy } : {}),
+            ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
           },
     ));
     history?.mark('result', { code });
