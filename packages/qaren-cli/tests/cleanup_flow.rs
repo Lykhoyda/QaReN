@@ -1339,6 +1339,11 @@ fn hold_only(record: &mut RunRecord, repo: &std::path::Path, leg: &str) -> std::
         record.resources.lease = Some(lease);
         return lock_dir;
     }
+    claim_build_lock(record, repo, "native-build-ios")
+}
+
+fn claim_build_lock(record: &mut RunRecord, repo: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let lock_root = repo.join("locks");
     let holder = qaren::buildplan::LockHolder {
         holder: format!("qaren-{}", record.run_id),
         run_id: record.run_id.clone(),
@@ -1352,13 +1357,13 @@ fn hold_only(record: &mut RunRecord, repo: &std::path::Path, leg: &str) -> std::
         qaren::buildplan::claim_lock(
             &mut MockRunner::new(),
             &lock_root,
-            "native-build-ios",
+            name,
             &holder,
             qaren::buildplan::LockPolicy::Strict,
         ),
         qaren::buildplan::LockOutcome::Claimed { .. }
     ));
-    let lock_dir = qaren::buildplan::lock_dir(&lock_root, "native-build-ios");
+    let lock_dir = qaren::buildplan::lock_dir(&lock_root, name);
     record.resources.build_lock = Some(qaren::runrecord::BuildLockResource {
         lock_dir: lock_dir.clone(),
         holder: holder.holder,
@@ -6614,4 +6619,47 @@ fn an_interrupted_dependency_install_keeps_its_install_lock_until_the_installer_
     assert_eq!(receipt.cleanup["build_lock"], "removed");
     assert!(!lock_dir.exists());
     assert_eq!(recovery.remaining(), 0);
+}
+
+// A qaren that cannot be proven gone may still be waiting for its installer, so an install lock stops the whole cleanup
+// before the installer's group is looked at. Any other build lock keeps itself and the lease, and the group is settled.
+#[test]
+fn an_unproven_owner_stops_the_whole_cleanup_only_during_a_dependency_install() {
+    for (lock_name, installing) in [("deps-install-0123456789abcdef", true), ("native-build-ios", false)] {
+        for owner in ["unreadable", "unrecorded"] {
+            let repo = common::temp_repo();
+            let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "core-run", Phase::Created);
+            let lease = hold_only(&mut record, &repo, "device_lease");
+            let lock = claim_build_lock(&mut record, &repo, lock_name);
+            record.resources.begin_build().unwrap();
+            record
+                .resources
+                .record_build_spawned(5000, Some(common::identity(5000, LSTART)))
+                .unwrap();
+            let mut mock = MockRunner::new();
+            if owner == "unreadable" {
+                mock.expect_run("ps -p 999 -o lstart=", CmdOutput::failed(1, "ps denied"));
+            } else {
+                record.prepare = None;
+            }
+            if !installing {
+                mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+            }
+            record.save(&repo).unwrap();
+            let before = std::fs::read(RunRecord::path(&repo, "core-run")).unwrap();
+
+            let receipt = cleanup(&mut mock, &repo, "core-run");
+
+            let case = format!("{lock_name}, owner {owner}: {:?}", receipt.cleanup);
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+            assert_eq!(receipt.cleanup["build_lock"], OWNER_REFUSAL, "{case}");
+            assert!(lock.exists() && lease.exists(), "{case}");
+            let after = std::fs::read(RunRecord::path(&repo, "core-run")).unwrap();
+            assert_eq!(after == before, installing, "{case}");
+            let others = ["build_process", "device_lease"].map(|leg| receipt.cleanup.get(leg).map(String::as_str));
+            let expected = if installing { [None, None] } else { [Some("absent"), Some(OWNER_REFUSAL)] };
+            assert_eq!(others, expected, "{case}");
+            assert_eq!(mock.remaining(), 0, "{case}");
+        }
+    }
 }

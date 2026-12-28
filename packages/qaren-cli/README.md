@@ -8033,7 +8033,8 @@ External cleanup refuses the whole run without teardown or saving when a recorde
 core, runner driver, device lease or native build lock has a proven live qaren owner,
 also when the run holds nothing else yet. An unknown or missing owner refuses core and
 driver cleanup and keeps the lease and the build lock; other legs retain their own
-ownership gates.
+ownership gates. While the build lock is a dependency install's lock, an unknown or
+missing owner refuses the whole run too, so the installer is never signaled.
 External cleanup of a leased
 borrowed iOS simulator refuses before producer mutation, lease release or saving unless
 the recorded qaren owner is proved gone, including restart-only and not-yet-armed runs.
