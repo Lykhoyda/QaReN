@@ -37,9 +37,12 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("UNVERIFIED_PRESS", "", "UNVERIFIED_PRESS: QaReN reported an unverified press."),
     ("UNVERIFIED_DRAW", "", "UNVERIFIED_DRAW: QaReN reported an unverified drawing."),
     ("DRAW_NOT_REGISTERED", "", "DRAW_NOT_REGISTERED: QaReN reported that no ink appeared in the drawing area."),
+    ("DRAW_SURFACE_CHANGED", "iOS lists an empty Toolbar over the whole page", "DRAW_SURFACE_CHANGED: QaReN reported that it could no longer prove what lay over the drawing area on a page over which iOS lists an empty toolbar; nothing more was sent."),
     ("DRAW_SURFACE_CHANGED", "", "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent."),
     ("DRAW_AREA_TOO_SMALL", "the keyboard is open, but QaReN cannot tell", "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that hides the keyboard before the drawing line, then run QaReN again."),
+    ("DRAW_AREA_TOO_SMALL", "iOS lists an empty Toolbar over the whole page", "DRAW_AREA_TOO_SMALL: QaReN reported that it could not prove what lay over the drawing area on a page over which iOS lists an empty toolbar; nothing was sent."),
     ("DRAW_AREA_TOO_SMALL", "", "DRAW_AREA_TOO_SMALL: QaReN reported that the drawing area had no free part large enough to draw in; nothing was sent."),
+    ("DRAW_PROOF_UNAVAILABLE", "iOS lists an empty Toolbar over the whole page", "DRAW_PROOF_UNAVAILABLE: QaReN could not read from React what lay over the drawing area. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("DRAW_PROOF_UNAVAILABLE", "", "DRAW_PROOF_UNAVAILABLE: QaReN could not picture the drawing area to prove the ink. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("DRAW_NOT_PROVEN", "", "DRAW_NOT_PROVEN: QaReN reported a drawing that no later step proved."),
 ];
@@ -2520,6 +2523,10 @@ mod tests {
                 "DRAW_NOT_REGISTERED: QaReN reported that no ink appeared in the drawing area.",
             ),
             (
+                format!("DRAW_SURFACE_CHANGED: iOS lists an empty Toolbar over the whole page, and QaReN cannot prove that nothing else lies over the drawing area: {row}; 1 of 4 strokes sent, nothing more"),
+                "DRAW_SURFACE_CHANGED: QaReN reported that it could no longer prove what lay over the drawing area on a page over which iOS lists an empty toolbar; nothing more was sent.",
+            ),
+            (
                 format!("DRAW_SURFACE_CHANGED: {row}"),
                 "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent.",
             ),
@@ -2528,8 +2535,16 @@ mod tests {
                 "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that hides the keyboard before the drawing line, then run QaReN again.",
             ),
             (
+                format!("DRAW_AREA_TOO_SMALL: iOS lists an empty Toolbar over the whole page, and QaReN cannot prove that nothing else lies over the drawing area: {row}; nothing was sent"),
+                "DRAW_AREA_TOO_SMALL: QaReN reported that it could not prove what lay over the drawing area on a page over which iOS lists an empty toolbar; nothing was sent.",
+            ),
+            (
                 format!("DRAW_AREA_TOO_SMALL: {row}"),
                 "DRAW_AREA_TOO_SMALL: QaReN reported that the drawing area had no free part large enough to draw in; nothing was sent.",
+            ),
+            (
+                format!("DRAW_PROOF_UNAVAILABLE: iOS lists an empty Toolbar over the whole page, and React's layout could not be read, so QaReN cannot tell what else lies over the drawing area; the app is not the cause; nothing was sent {row}"),
+                "DRAW_PROOF_UNAVAILABLE: QaReN could not read from React what lay over the drawing area. Run it again; if it repeats, ask the run owner to review the failure locally.",
             ),
             (
                 format!("DRAW_PROOF_UNAVAILABLE: {row}"),

@@ -578,7 +578,7 @@ export interface WalkerDeps {
     hideGuardRead?: true;
   }): Promise<Screen>;
   // iOS development builds only: what a passed Wait, a Tap and a Fill are checked with, and by its layout a plain Scroll
-  // whose presence read failed. No other step judges by either read.
+  // whose presence read failed and a drawing under an empty Toolbar. No other step judges by either read.
   coverReads?: {
     layout(budgetMs: number): Promise<ReactHostEvidence | undefined>;
     everyView(budgetMs?: number): Promise<Screen>;
@@ -3386,6 +3386,7 @@ async function walkBlockScoped(
         last = observation;
         return { screen: observation.screen, id: observation.id };
       },
+      ...(deps.coverReads ? { layout: () => layoutRead(deps.coverReads!) } : {}),
       send: async (read, segment) => {
         const observation = reads.get(read.id);
         if (!deps.draw || !observation) return { kind: 'not-sent', code: 'DRAW_UNSUPPORTED' };
@@ -4691,6 +4692,7 @@ async function walkBlockScoped(
     }
   };
   // A read beside what is already decided: whatever goes wrong with it, the Wait's verdict, the tap or the scroll stands.
+  // Only a drawing under an empty Toolbar refuses, when its layout fails twice.
   const coverRead = async <T>(
     stage: 'cover-layout' | 'cover-reading',
     read: () => Promise<T | undefined>,

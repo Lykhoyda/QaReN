@@ -106,7 +106,12 @@ const uncertainPrivateInputs = new WeakSet<Element>();
 const withheldIdentifiers = new WeakSet<Element>();
 
 export function shownIdentifier(element: Element): string | undefined {
-  return element.testID && withheldIdentifiers.has(element) ? MASK : element.testID;
+  return identifierBeside(element, element.testID);
+}
+
+// The testID of another view on an element's screen, which only React lists.
+export function identifierBeside(element: Element, testID: string | undefined): string | undefined {
+  return testID && withheldIdentifiers.has(element) ? MASK : testID;
 }
 
 export function capturePrivateScreen(

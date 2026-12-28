@@ -11,7 +11,12 @@ import { readBlock, serializeBlock, storedFits, writeBlock } from '../../../dist
 import { NativeCaptureError } from '../../../dist/qa/capture.js';
 import { bindSurface } from '../../../dist/qa/resolve.js';
 import { elementFrame, join } from '../../../dist/qa/screen.js';
-import type { DigestEntry, NativeNode, Screen } from '../../../dist/qa/screen.js';
+import type {
+  DigestEntry,
+  NativeNode,
+  ReactHostEvidence,
+  Screen,
+} from '../../../dist/qa/screen.js';
 import { segmentCrosses, type Segment } from '../../../dist/domain/stroke-path.js';
 import { blankCrop, drawPixelChange, type PixelCrop } from '../../../dist/qa/tap-pixels.js';
 import { DRAW_DRAG_MS, drawCliArgs } from '../../../dist/handlers/device-interact.js';
@@ -19,8 +24,10 @@ import { replayBlock, runPlan, walkBlock } from '../../../dist/qa/walker.js';
 import type { BlockStore, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
-import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { MASK, ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { inMock } from './judgment-fixtures.ts';
+import { layout, reading, recorded } from './paint-cover-fixtures.ts';
+import type { HostFact, Recorded } from './paint-cover-fixtures.ts';
 
 type Rect = { x: number; y: number; width: number; height: number };
 type ProjectedNode = Omit<NativeNode, 'ref' | 'index'>;
@@ -891,6 +898,303 @@ test('DRAW_AREA_TOO_SMALL names the element that leaves no room, its kind, frame
   );
 });
 
+// Intent: on iOS 27.2 Draw refused a plain pad on a page with a navigation bar, as iOS lists an empty native Toolbar over
+// such a page after its content. Letting that Toolbar through alone sent strokes to whatever else lay over the pad, so
+// React's layout must prove the rest. The draw-* pages are what a device QA run recorded with each layer open.
+const STACK_PAD: Rect = { x: 16, y: 186, width: 370, height: 180 };
+const pageOf = async (name: string, change?: (page: Recorded) => void) => {
+  const page = recorded(name);
+  change?.(page);
+  // iOS listed these rows in an ordinary reading, so each had a label; the recording leaves labels out.
+  const labels = Object.fromEntries(page.rows.map((_, row) => [row, `recorded ${row}`]));
+  return { screen: await reading(page, false, labels), react: layout(page) };
+};
+type Page = Awaited<ReturnType<typeof pageOf>>;
+const hostOf = (page: Recorded, testID: string): number =>
+  page.hosts.findIndex(([, , id]) => id === testID);
+const later = (page: Recorded, host: HostFact) => page.hosts.push(host) - 1;
+// The view that holds the page's content, over which each layer of these pages is drawn.
+const contentOf = (page: Recorded): number => page.hosts[hostOf(page, 'draw-qa-ink')]![0]!;
+// layouts[n] is what the n-th read of React's layout returns; the last repeats.
+const drawOn = async (
+  pages: Page | Page[],
+  { text = 'Draw on "flat-pad"', layouts }: { text?: string; layouts?: unknown[] | null } = {},
+) => {
+  const all = [pages].flat();
+  const f = fake(
+    all.map(({ screen }) => screen),
+    { pixels: ink(), text },
+  );
+  let layoutReads = 0;
+  const answers = layouts ?? all.map(({ react }) => react);
+  if (layouts !== null)
+    f.port.layout = async () =>
+      answers[Math.min(layoutReads++, answers.length - 1)] as ReactHostEvidence | undefined;
+  const result = await runDrawLine(f.port);
+  const refusal = result.kind === 'refuse' ? result : undefined;
+  return {
+    refused: refusal && [refusal.code, refusal.subreason, refusal.sent],
+    message: refusal?.message ?? '',
+    result: result.kind,
+    sent: f.sent,
+    reads: f.reads(),
+    layoutReads,
+  };
+};
+// The public report of the CLI picks its sentence by this start (PUBLISHED in report.rs).
+const UNPROVEN_UNSENT = /^iOS lists an empty Toolbar over the whole page, .*; nothing was sent$/;
+const strokesInside = (sent: Segment[], area: Rect): boolean =>
+  sent.every(
+    (s) =>
+      [s.x1, s.x2].every((x) => x > area.x && x < area.x + area.width) &&
+      [s.y1, s.y2].every((y) => y > area.y && y < area.y + area.height),
+  );
+
+// Both pages keep the menu page beneath, whose buttons lie at the pad's own place.
+test('Draw and Sign draw under the empty Toolbar of a stack page, and through a view that lets touches pass', async () => {
+  for (const [name, text, strokes, area] of [
+    ['draw-plain', 'Draw on "flat-pad"', 4, { ...STACK_PAD, y: 132 }],
+    ['draw-plain', 'Sign "flat-pad"', 8, { ...STACK_PAD, y: 132 }],
+    ['draw-host', 'Draw on "flat-pad"', 4, STACK_PAD],
+  ] as [string, string, number, Rect][]) {
+    const { result, sent, message } = await drawOn(await pageOf(name), { text });
+    assert.equal(result, 'pass', `${name}: ${message}`);
+    assert.equal(sent.length, strokes, name);
+    assert.ok(strokesInside(sent, area), JSON.stringify(sent));
+  }
+});
+
+test('a view React draws over the pad takes no stroke and is named, whether iOS lists it before the pad or not at all', async () => {
+  for (const [name, view] of [
+    ['draw-cover', 'id=draw-qa-cover'],
+    ['draw-dim', 'no-id'],
+  ]) {
+    const { refused, message, sent, layoutReads } = await drawOn(await pageOf(name!));
+    assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', undefined, 0], name);
+    assert.equal(
+      message.split('; blocked by ')[1],
+      `view ${view} frame=0,116,402,758 (drawn over the area)`,
+    );
+    assert.equal(sent.length, 0);
+    assert.equal(layoutReads, 1, 'a layer that was found is not looked for again');
+  }
+});
+
+test('a run that withholds its screens names the view over the pad without its testID', async () => {
+  const page = await pageOf('draw-cover');
+  const privacy = new ObservedPrivacy();
+  privacy.withholdScreens({ cause: 'run-policy', pictures: false });
+  privacy.observe(page.screen);
+  const { message } = await drawOn(page);
+  assert.ok(message.includes(`; blocked by view id=${MASK} frame=0,116,402,758 `), message);
+  assert.doesNotMatch(message, /draw-qa-cover/);
+});
+
+test('strokes stay on the half of the pad that a dim leaves free', async () => {
+  const { result, sent, message } = await drawOn(await pageOf('draw-half'));
+  assert.equal(result, 'pass', message);
+  assert.equal(sent.length, 4);
+  assert.ok(strokesInside(sent, { ...STACK_PAD, height: 90 }), JSON.stringify(sent));
+});
+
+test('a dim that opens after the first stroke stops the rest and is named', async () => {
+  const before = await pageOf('draw-dim', (page) => {
+    const dim = page.hosts.findIndex(
+      ([parent, , id, , facts]) => parent === contentOf(page) && !id && facts.order === 4,
+    );
+    page.hosts[dim]![4].pointerEvents = 'none';
+  });
+  // The binding read and the read before stroke 1, then the dim.
+  const { refused, message } = await drawOn([before, before, await pageOf('draw-dim')]);
+  assert.deepEqual(refused, ['DRAW_SURFACE_CHANGED', 'blocker-on-path', 1]);
+  assert.match(message, /; blocked by view no-id frame=0,116,402,758 \(drawn over the area\)$/);
+});
+
+// Each case changes one fact of a recorded page, since no recording has it.
+test('a view iOS lists over the pad takes no stroke when React does not hold it, or holds it at another place', async () => {
+  // A native animation moves a view on the screen and leaves React's layout as it was.
+  for (const inReact of [undefined, [16, 500, 370, 180]] as const) {
+    const { refused, message } = await drawOn(
+      await pageOf('draw-plain', (page) => {
+        const pad = page.rows.findIndex(([, , id]) => id === 'flat-pad');
+        const [holder, , , frame] = page.rows[pad]!;
+        page.rows.splice(pad, 0, [holder, 'Other', 'native-banner', frame]);
+        if (inReact)
+          later(page, [contentOf(page), 'RCTView', 'native-banner', [...inReact], { order: 3 }]);
+      }),
+    );
+    assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', undefined, 0], String(inReact));
+    assert.match(message, /; blocked by other id=native-banner frame=16,132,370,180 native \(/);
+  }
+});
+
+test("the pad's own canvas is no view over it, nor is one its scroll view cuts off below the pad", async () => {
+  const views: [string, (page: Recorded) => void][] = [
+    [
+      'its canvas',
+      (page) => {
+        const pad = hostOf(page, 'flat-pad');
+        later(page, [pad, 'RCTView', null, page.hosts[pad]![3], { ownLayer: true, order: 0 }]);
+      },
+    ],
+    [
+      'a scrolled view',
+      (page) => {
+        const content = contentOf(page);
+        const list = later(page, [
+          content,
+          'RCTScrollView',
+          null,
+          [0, 400, 402, 200],
+          { order: 3 },
+        ]);
+        later(page, [list, 'RCTView', null, [0, 116, 402, 484], { order: 0 }]);
+      },
+    ],
+  ];
+  for (const [what, add] of views) {
+    const { result, sent, message } = await drawOn(await pageOf('draw-plain', add));
+    assert.equal(result, 'pass', `${what}: ${message}`);
+    assert.equal(sent.length, 4, what);
+  }
+});
+
+test('a window over the whole app stops the drawing unless all it holds lets touches pass', async () => {
+  // React Native gives no place for what such a window holds, so a view elsewhere in the layout may lie over the pad.
+  const withWindow = (facts: HostFact[4]) =>
+    pageOf('draw-plain', (page) => {
+      const window = later(page, [0, 'RNSFullWindowOverlay', null, [0, 0, 402, 874], { order: 2 }]);
+      later(page, [window, 'RCTView', null, [0, 700, 402, 60], { order: 0, ...facts }]);
+    });
+  assert.equal((await drawOn(await withWindow({ pointerEvents: 'box-none' }))).result, 'pass');
+  const { refused, sent } = await drawOn(await withWindow({}));
+  assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', 'cover-unproven', 0]);
+  assert.equal(sent.length, 0);
+});
+
+test('a sheet at half height stops the drawing under it, as React lays it out elsewhere', async () => {
+  const pageUnder = (page: Recorded): HostFact => page.hosts[18]!;
+  const sheet = (page: Recorded): HostFact => page.hosts[19]!;
+  for (const sheetFirst of [false, true]) {
+    const { refused, sent } = await drawOn(
+      await pageOf('half-sheet', (page) => {
+        assert.equal(sheet(page)[1], 'RNSModalScreen');
+        // iOS shows a sheet over the page wherever React holds it.
+        if (sheetFirst) [pageUnder(page)[4].order, sheet(page)[4].order] = [1, 0];
+        page.rows.push([2, 'Other', 't-behind', page.hosts[hostOf(page, 't-behind')]![3]!]);
+        page.rows.push([2, 'Toolbar', null, page.app]);
+      }),
+      { text: 'Draw on "t-behind"' },
+    );
+    assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', 'cover-unproven', 0], String(sheetFirst));
+    assert.equal(sent.length, 0);
+  }
+});
+
+test('a layout that came late or incomplete is read once more with a new reading of the screen', async () => {
+  const page = await pageOf('draw-plain');
+  const cut = { ...page.react, complete: false };
+  const once = await drawOn(page, { layouts: [undefined, page.react, cut, page.react] });
+  assert.equal(once.result, 'pass', once.message);
+  assert.equal(once.sent.length, 4);
+  const always = await drawOn(page);
+  assert.deepEqual([once.reads, once.layoutReads], [always.reads + 2, always.layoutReads + 2]);
+
+  const twice = await drawOn(page, { layouts: [cut, undefined, page.react] });
+  assert.deepEqual(twice.refused, ['DRAW_PROOF_UNAVAILABLE', 'layout-unread', 0]);
+  assert.match(twice.message, UNPROVEN_UNSENT);
+  assert.equal(twice.layoutReads, 2);
+  const between = await drawOn(page, { layouts: [page.react, page.react, undefined, undefined] });
+  assert.deepEqual(between.refused, ['DRAW_PROOF_UNAVAILABLE', 'layout-unread', 1]);
+  assert.match(between.message, /; 1 of 4 strokes sent, nothing more$/);
+});
+
+test('a pad React cannot prove free gets no stroke, and the reason says so', async () => {
+  const half = (change: (page: Recorded, dim: HostFact) => void) => (page: Recorded) =>
+    change(page, page.hosts.at(-1)!);
+  const cases: [string, string, (page: Recorded) => void, string?][] = [
+    [
+      'a testID used twice',
+      'draw-plain',
+      (page) =>
+        later(page, [contentOf(page), 'RCTView', 'flat-pad', [0, 400, 402, 60], { order: 3 }]),
+    ],
+    [
+      'no testID, and a frame shared with its wrapper',
+      'draw-plain',
+      (page) => {
+        page.hosts[hostOf(page, 'flat-pad')]![2] = null;
+        page.rows[10]![2] = null;
+      },
+      'Draw on "recorded 10"',
+    ],
+    [
+      'another place in React than on iOS',
+      'draw-plain',
+      (page) => (page.hosts[hostOf(page, 'flat-pad')]![3] = [16, 172, 370, 180]),
+    ],
+    ['two React roots', 'draw-plain', (page) => later(page, [null, 'RCTView', null, page.app, {}])],
+    ['a dim without a drawing order', 'draw-half', half((_, dim) => delete dim[4].order)],
+    ['a dim without a frame', 'draw-half', half((_, dim) => (dim[3] = null))],
+  ];
+  for (const [what, name, change, text] of cases) {
+    const { refused, message, sent } = await drawOn(await pageOf(name, change), { text });
+    assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', 'cover-unproven', 0], what);
+    assert.match(message, UNPROVEN_UNSENT, what);
+    assert.equal(sent.length, 0, what);
+  }
+  // An installed release build has no layout to read.
+  const installed = await drawOn(await pageOf('draw-plain'), { layouts: null });
+  assert.deepEqual(installed.refused, ['DRAW_AREA_TOO_SMALL', 'cover-unproven', 0]);
+});
+
+test('a control over the whole pad is named alone when the layout cannot be read', async () => {
+  const { refused, message } = await drawOn(
+    await pageOf('draw-plain', (page) => {
+      page.rows.push([3, 'Button', 'banner', [0, 116, 402, 758]]);
+    }),
+    { layouts: null },
+  );
+  assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', undefined, 0]);
+  assert.match(
+    message,
+    /; blocked by button id=banner frame=0,116,402,758 native \(a control overlapping the area\)$/,
+  );
+});
+
+test('a pad that stops being provable between strokes says how many were sent', async () => {
+  const page = await pageOf('draw-plain');
+  const twin = await pageOf('draw-plain', (changed) => {
+    changed.hosts[hostOf(changed, 'draw-qa-modal')]![2] = 'flat-pad';
+  });
+  const { refused, message } = await drawOn(page, {
+    layouts: [page.react, page.react, twin.react],
+  });
+  assert.deepEqual(refused, ['DRAW_SURFACE_CHANGED', 'cover-unproven', 1]);
+  assert.match(message, /; 1 of 4 strokes sent, nothing more$/);
+});
+
+test('a Toolbar with a button over the pad, or over a part of it only, keeps the strokes off', async () => {
+  const toolbarOf = (page: Recorded) => page.rows.findIndex(([, type]) => type === 'Toolbar');
+  const filled = await drawOn(
+    await pageOf('draw-plain', (page) => {
+      page.rows.push([toolbarOf(page), 'Button', null, [300, 200, 60, 32]]);
+    }),
+  );
+  assert.deepEqual(filled.refused, ['DRAW_AREA_TOO_SMALL', undefined, 0]);
+  assert.match(filled.message, /; blocked by other no-id frame=0,0,402,874 native \(drawn after/);
+
+  const bar: Rect = { x: 0, y: 132, width: 200, height: 180 };
+  const part = await drawOn(
+    await pageOf('draw-plain', (page) => {
+      page.rows[toolbarOf(page)]![3] = [bar.x, bar.y, bar.width, bar.height];
+    }),
+  );
+  assert.equal(part.result, 'pass', part.message);
+  assert.equal(part.layoutReads, 0, 'no other page pays for a read of the layout');
+  for (const s of part.sent) assert.equal(segmentCrosses(s, bar), false, JSON.stringify(s));
+});
+
 test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard subreason', async () => {
   const f = fake([
     signatureScreen([], {
@@ -902,6 +1206,23 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
   assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard');
   assert.equal(f.sent.length, 0);
+});
+
+// Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, also where the Toolbar's
+// own reason holds.
+test('the keyboard over the pad is named before a Toolbar that nothing proves empty', async () => {
+  const toolbar = node(full, { type: 'Toolbar' });
+  const keyboard = { x: 0, y: 400, width: 402, height: 474 };
+  for (const [open, subreason] of [
+    [{}, 'cover-unproven'],
+    [{ keyboardVisible: true, keyboardFrame: keyboard }, 'keyboard'],
+  ] as const) {
+    const f = fake([signatureScreen([toolbar], open)]);
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+    assert.equal(result.kind === 'refuse' && result.subreason, subreason);
+    assert.equal(f.sent.length, 0);
+  }
 });
 
 // Intent (a bug this fixes): iOS draws the globe and the microphone below the keyboard frame it reports, and strokes
@@ -1337,6 +1658,28 @@ test('walker: Sign sends each stroke once, passes on ink and keeps an exact sele
   const sign = report.steps.find((row) => row.line === 1 && row.outcome === 'pass');
   assert.match(String(sign?.reason), /^ink appeared inside the drawing area; 8 of 8 strokes sent$/);
   assert.equal(sign?.unverifiedDraw, undefined);
+});
+
+// Intent: the drawing line, not only a Wait or a Tap, asks React what lies over its area.
+test('walker: Draw reads the layout of a stack page before it plans and before each stroke', async () => {
+  for (const [name, verdict, strokes, layouts] of [
+    ['draw-plain', 'PASS', 4, 5],
+    ['draw-dim', 'REFUSED', 0, 1],
+  ] as const) {
+    const w = walker();
+    const page = await pageOf(name);
+    let reads = 0;
+    w.deps.captureScreen = async () => page.screen;
+    w.deps.comparisonScreenshot = async () =>
+      png(402, 874, w.actions.length ? { x: 60, y: 200, width: 200, height: 6 } : undefined);
+    w.deps.coverReads = {
+      layout: async () => (reads++, page.react),
+      everyView: async () => assert.fail('a drawing never lists every view'),
+    };
+    const report = await runPlan(parsePlan('1. Draw on "flat-pad"\n').blocks!, w.deps);
+    assert.equal(report.verdict, verdict, JSON.stringify(report.failure));
+    assert.deepEqual([w.actions.length, reads], [strokes, layouts], name);
+  }
 });
 
 test('walker: a pad that never inks refuses DRAW_NOT_REGISTERED and Continue is not pressed', async () => {

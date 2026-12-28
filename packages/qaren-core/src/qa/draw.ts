@@ -10,9 +10,19 @@ import {
 } from '../domain/stroke-path.js';
 import { androidVerticalInsets } from '../domain/scroll-gesture.js';
 import type { Target } from './plan.js';
-import { KEYBOARD_EDGE_INSET, bindSurface, describeCandidate, surfaceLabels } from './resolve.js';
+import {
+  KEYBOARD_EDGE_INSET,
+  bindSurface,
+  describeCandidate,
+  emptyLayer,
+  layersOver,
+  surfaceLabels,
+} from './resolve.js';
+import type { LayersOver } from './resolve.js';
+import { identifierBeside } from './privacy.js';
 import {
   type Element,
+  type ReactHostEvidence,
   type Screen,
   ancestorsOf,
   applicationFrame,
@@ -45,7 +55,9 @@ export type DrawSubreason =
   | 'blocker-on-path'
   | 'keyboard'
   | 'keyboard-unplaced'
-  | 'contents-moved';
+  | 'contents-moved'
+  | 'cover-unproven'
+  | 'layout-unread';
 
 export const DRAW_MESSAGES = {
   notRegistered:
@@ -55,12 +67,17 @@ export const DRAW_MESSAGES = {
   surfaceMoved:
     'the drawing area moved or left the screen while strokes were sent; nothing more was sent',
   blockerOnPath:
-    'a control, a prompt or the keyboard came onto the path of the remaining strokes; nothing more was sent',
+    'another view, a control, a prompt or the keyboard came onto the path of the remaining strokes; nothing more was sent',
   tooSmall:
     'the drawing area has no free part of at least 40x20 points clear of its controls and the screen edges; nothing was sent',
   keyboard: 'the keyboard covers too much of the drawing area; nothing was sent',
   keyboardUnplaced:
     'the keyboard is open, but QaReN cannot tell which part of the screen it covers; nothing was sent',
+  coverUnproven:
+    'iOS lists an empty Toolbar over the whole page, and QaReN cannot prove that nothing else lies over the drawing area: ',
+  layoutUnread:
+    "iOS lists an empty Toolbar over the whole page, and React's layout could not be read, so QaReN cannot tell what else lies over the drawing area; the app is not the cause",
+  noLayout: 'only an iOS development build lets QaReN read what React draws there',
   proofUnavailable:
     'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
   contentsMoved:
@@ -110,6 +127,8 @@ export interface DrawLinePort {
   target: Target;
   // A fresh read of the screen.
   capture(): Promise<DrawObservation>;
+  // React's own layout, read just after a capture; iOS development builds only.
+  layout?(): Promise<ReactHostEvidence | undefined>;
   // The walker's one mutate around the runner's drag, for one stroke.
   send(observation: DrawObservation, segment: Segment): Promise<DrawSend>;
   // One screenshot cropped to the box, in frame units.
@@ -193,6 +212,15 @@ const pad = (r: Rect, by: number): Box => ({
 // it blocks.
 interface DrawBlocker extends Blocker {
   what: string;
+  // iOS 27.2 lists an empty Toolbar over each whole page of a native stack, after its content. It takes no touch, yet it
+  // stays a blocker until React's layout proves what else lies over the area: iOS lists some covers before the area, and
+  // those without a testID, label or text not at all. This says why it is not proven.
+  unproven?: Unproven;
+}
+
+interface Unproven {
+  subreason: 'cover-unproven' | 'layout-unread';
+  why: string;
 }
 
 // Elements a stroke must not touch: hittable controls in front of the surface or inside it, the
@@ -203,12 +231,14 @@ export function drawBlockers(
   frame: Rect,
   others: readonly Element[],
   platform: 'ios' | 'android' | undefined,
+  over: LayersOver | Unproven,
 ): DrawBlocker[] {
   const scale = unitsPerPoint(screen);
   const lineage = new Set<Element>([surface, ...ancestorsOf(surface)]);
   const at = screen.elements.indexOf(surface);
   const blockers: DrawBlocker[] = [];
   const drawable = innerFrame(frame, scale);
+  const shown = shownPart(screen, surface, frame);
   const gestures = 'a screen edge kept for system gestures';
   for (const [i, e] of screen.elements.entries()) {
     if (lineage.has(e) || e.offscreen || e.ref.startsWith('react:')) continue;
@@ -219,6 +249,9 @@ export function drawBlockers(
       ['button', 'input', 'switch', 'link', 'cell'].includes(e.kind) ||
       e.semantic?.press === 'supported';
     const covering = i > at && e.kind !== 'text' && e.hittable;
+    const emptyToolbar =
+      covering && nativeTypeOf(e) === 'Toolbar' && emptyLayer(e, rect, shown, screen);
+    if (emptyToolbar && 'layers' in over) continue;
     // A same-label element inside the surface is the pad's own layer: iOS can report an accessible
     // pad's label on its bordered container too, which then binds as the surface. It blocks only as
     // any descendant would. A same-label element drawn over the pad, such as a prompt, stays one.
@@ -231,7 +264,9 @@ export function drawBlockers(
           : 'a control overlapping the area'
         : !inside && covering
           ? 'drawn after the area and over it'
-          : undefined;
+          : !inside && e.hittable && 'layers' in over && !over.holds(e)
+            ? 'over the area, where React has no such view'
+            : undefined;
     // A child over everything that could be drawn on leaves no other place to draw, so it is the
     // layer that takes the ink (a pressable wrapper around a canvas), not a control beside it.
     if (!reason || (inside && within(drawable, rect))) continue;
@@ -239,6 +274,16 @@ export function drawBlockers(
       kind: isKeyboardPart(e) ? 'keyboard' : 'control',
       frame: pad(rect, BLOCKER_PADDING * scale),
       what: `${describeCandidate(e)} (${reason})`,
+      ...(emptyToolbar && 'why' in over ? { unproven: over } : {}),
+    });
+  }
+  for (const layer of 'layers' in over ? over.layers : []) {
+    const id = identifierBeside(surface, layer.testID);
+    const { x, y, width, height } = layer.frame;
+    blockers.push({
+      kind: 'control',
+      frame: pad(layer.frame, BLOCKER_PADDING * scale),
+      what: `view ${id ? `id=${id}` : 'no-id'} frame=${[x, y, width, height].map(Math.round).join(',')} (drawn over the area)`,
     });
   }
   // iOS draws its row with the globe and the microphone below the frame it reports, so the whole cover counts.
@@ -319,13 +364,13 @@ function blockedBy(shown: Box, blockers: readonly DrawBlocker[], scale: number):
   };
   const parts = blockers.filter((b) => intersects(inner, b.frame));
   const alone = parts.filter((b) => !inkBox(shown, [b], scale).ok);
-  const named = [
-    ...new Set(
-      (alone.length ? alone : parts).sort((a, b) => taken(b) - taken(a)).map((b) => b.what),
-    ),
-  ];
-  const more = named.length - BLOCKERS_NAMED;
-  return `; blocked by ${named.slice(0, BLOCKERS_NAMED).join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
+  return named((alone.length ? alone : parts).sort((a, b) => taken(b) - taken(a)));
+}
+
+function named(blockers: readonly DrawBlocker[]): string {
+  const whats = [...new Set(blockers.map((b) => b.what))];
+  const more = whats.length - BLOCKERS_NAMED;
+  return `; blocked by ${whats.slice(0, BLOCKERS_NAMED).join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
 }
 
 // What re-proves the surface on a later read: never its label, which a pad may change once inked.
@@ -485,29 +530,54 @@ function padAnswered(before: PadContents, after: PadContents): boolean {
   return false;
 }
 
-function remainingCrossesBlocker(
-  segments: readonly Segment[],
-  blockers: readonly Blocker[],
-): boolean {
-  return segments.some((s) => blockers.some((b) => segmentCrosses(s, b.frame)));
+// drawBlockers with React's layout, read only where an empty Toolbar lies over the area.
+async function blockersNow(
+  port: DrawLinePort,
+  screen: Screen,
+  surface: Element,
+  frame: Rect,
+  others: readonly Element[],
+): Promise<DrawBlocker[]> {
+  const find = (over: LayersOver | Unproven) =>
+    drawBlockers(screen, surface, frame, others, port.platform, over);
+  const unread = find({ subreason: 'layout-unread', why: DRAW_MESSAGES.layoutUnread });
+  if (!unread.some((b) => b.unproven)) return unread;
+  const layout = await port.layout?.();
+  if (port.layout && !(layout?.complete && layout.typography?.complete)) return unread;
+  const over = layout
+    ? layersOver(surface, shownPart(screen, surface, frame), screen, layout)
+    : DRAW_MESSAGES.noLayout;
+  if (typeof over === 'object') return find(over);
+  return find({ subreason: 'cover-unproven', why: DRAW_MESSAGES.coverUnproven + over });
 }
 
+const unprovenOf = (blockers: readonly DrawBlocker[]): Unproven | undefined =>
+  blockers.find((b) => b.unproven)?.unproven;
+
 export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
-  let observation = await port.capture();
-  const bound = bindSurface(observation.screen, port.target);
-  if ('code' in bound)
-    return {
-      kind: 'target',
-      code: bound.code,
-      reason: bound.reason,
-      observation,
-    };
-  const { others } = bound;
-  let { surface, frame } = bound;
+  let observation: DrawObservation;
+  let surface: Element;
+  let frame: Rect;
+  let blockers: DrawBlocker[];
+  // A layout that came late or incomplete is read once more, beside a new reading of the screen.
+  for (let again = true; ; again = false) {
+    observation = await port.capture();
+    const bound = bindSurface(observation.screen, port.target);
+    if ('code' in bound)
+      return {
+        kind: 'target',
+        code: bound.code,
+        reason: bound.reason,
+        observation,
+      };
+    ({ surface, frame } = bound);
+    blockers = await blockersNow(port, observation.screen, surface, frame, bound.others);
+    if (!again || unprovenOf(blockers)?.subreason !== 'layout-unread') break;
+  }
   const scale = unitsPerPoint(observation.screen);
-  const blockers = drawBlockers(observation.screen, surface, frame, others, port.platform);
   const shown = shownPart(observation.screen, surface, frame);
-  const box = inkBox(shown, blockers, scale);
+  const known = blockers.filter((b) => !b.unproven);
+  const box = inkBox(shown, known, scale);
   const refuse = (
     code: DrawRefusalCode | string,
     message: string,
@@ -521,17 +591,27 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     observation,
     ...(subreason ? { subreason } : {}),
   });
+  const refuseUnproven = ({ subreason, why }: Unproven, sent: number): DrawLineResult => {
+    const uncovered = sent ? 'DRAW_SURFACE_CHANGED' : 'DRAW_AREA_TOO_SMALL';
+    const code = subreason === 'layout-unread' ? 'DRAW_PROOF_UNAVAILABLE' : uncovered;
+    const told = sent
+      ? `${sent} of ${segments.length} strokes sent, nothing more`
+      : 'nothing was sent';
+    return refuse(code, `${why}; ${told}`, sent, subreason);
+  };
   if (!box.ok) {
     if (box.subreason !== 'keyboard')
       return refuse(
         'DRAW_AREA_TOO_SMALL',
-        `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, blockers, scale)}`,
+        `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, known, scale)}`,
         0,
       );
     return keyboardPlace(observation.screen, port.platform) === 'unplaced'
       ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboardUnplaced, 0, 'keyboard-unplaced')
       : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard');
   }
+  const unproven = unprovenOf(blockers);
+  if (unproven) return refuseUnproven(unproven, 0);
   const segments = strokePlan(port.style, box.box, scale);
   const key = keyOf(observation.screen, surface, frame);
   let start = { screen: observation.screen, surface, frame };
@@ -586,6 +666,7 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   let sent = 0;
   let surfaceChanged = false;
   let settles = 0;
+  let reread = false;
   // Every stroke goes out on a fresh read that re-proves the surface: the first one too, since
   // the baseline picture took time after the binding read.
   for (let i = 0; i < segments.length; ) {
@@ -620,15 +701,26 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
         surfaceChanged = true;
         break;
       }
-      const now = drawBlockers(
+      const now = await blockersNow(
+        port,
         observation.screen,
         surface,
         frame,
         surfaceLabels(observation.screen, port.target, surface),
-        port.platform,
       );
-      if (remainingCrossesBlocker(segments.slice(i), now))
-        return refuse('DRAW_SURFACE_CHANGED', DRAW_MESSAGES.blockerOnPath, sent, 'blocker-on-path');
+      reread = !reread && unprovenOf(now)?.subreason === 'layout-unread';
+      if (reread) continue;
+      const crossed = now.filter((b) => segments.slice(i).some((s) => segmentCrosses(s, b.frame)));
+      const known = crossed.filter((b) => !b.unproven);
+      if (known.length)
+        return refuse(
+          'DRAW_SURFACE_CHANGED',
+          DRAW_MESSAGES.blockerOnPath + named(known),
+          sent,
+          'blocker-on-path',
+        );
+      const unproven = unprovenOf(crossed);
+      if (unproven) return refuseUnproven(unproven, sent);
     }
     const result = await port.send(observation, segment);
     if (result.kind === 'uncertain')
