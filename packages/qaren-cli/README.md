@@ -1790,9 +1790,25 @@ of a taller status bar. A child that covers everything inside that margin, such
 as a pressable wrapper around the canvas, is the drawing layer itself: strokes go onto it even
 when it is a control, while smaller controls are still avoided. A view drawn after the area and over it
 blocks the strokes when the screen reading marks it touchable, even if it lets
-touches through, such as a full-screen toast host. One exception: iOS 27.2 lists
-a `Toolbar` over each whole page of a native stack, the usual page with a
-navigation bar, and one that holds nothing over the area blocks nothing.
+touches through, such as a full-screen toast host.
+
+iOS 27.2 lists an empty `Toolbar` over each whole page of a native stack, the
+usual page with a navigation bar. It takes no touch, but iOS then may list a
+real cover before the area, or not at all. So in an iOS development build QaReN
+asks React what it draws over the area, before it plans the strokes and before
+each one. A view drawn after the area that can take a touch blocks the strokes
+at its own frame, even without a testID, and so does a named native view that
+React does not hold. A view that lets touches through blocks only when iOS lists
+it after the area. The line refuses when QaReN cannot prove what lies there
+(`cover-unproven`): in an installed release build, where React cannot be asked;
+when React has several views with the area's testID, or, for an area without
+one, with its frame; when React and iOS place the area differently, as in a sheet
+that does not fill the window; or when a view that may lie over it has no known
+place or order. Two kinds of view stay unseen: a native view React does not hold
+that has no testID, label or text, or that has no testID and exactly the frame of
+a React view; and a view without a testID that a native animation has moved away
+from the place React gave it.
+
 Each stroke is one touch sent by QaReN's own runner (a drag of
 300 ms on Android), drawn right to left or straight up or down, so it never
 starts the iOS back gesture a rightward drag can start anywhere on a pushed
@@ -1844,9 +1860,9 @@ is a later step, the reason then names the drawing's line.
 | Code | When | Next step |
 | --- | --- | --- |
 | `DRAW_NOT_REGISTERED` | Every stroke reached the area, the pictures were available, and neither ink nor the area's contents changed | Check that the area accepts drawing by touch, then re-run |
-| `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), or a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls |
-| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown; nothing is sent. Otherwise the reason ends with `blocked by` and up to three elements that leave no room, each with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Hide the keyboard first, remove what the reason names, or name a larger area |
-| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
+| `DRAW_SURFACE_CHANGED` | Before a stroke or after the last one, another view came in front (`front-changed`), the area moved (`surface-moved`), another view, a control, a prompt or the keyboard came onto the remaining strokes (`blocker-on-path`, which names up to three of them), or QaReN could no longer prove what lies over the area (`cover-unproven`); no more strokes are sent | Per subreason: open and wait for the area before the line, wait for the screen to settle, or wait for the prompt to settle, clear what covers the area or name an area without controls; for `cover-unproven` as in the next row |
+| `DRAW_AREA_TOO_SMALL` | No free part of the area of at least 40x20 points is left; subreason `keyboard` when the keyboard alone, its own buttons included, causes it, or `keyboard-unplaced` when an open iOS keyboard's place on the screen is unknown, or `cover-unproven` when iOS lists an empty `Toolbar` over the page and QaReN cannot prove what else lies over the area; nothing is sent. Otherwise the reason ends with `blocked by` and up to three elements that leave no room, each with its kind, testID or `no-id`, frame and why it blocks: a control inside or overlapping the area, a view drawn after the area and over it, or an element carrying the area's name drawn over it. An area too small by itself names none | Hide the keyboard first, remove what the reason names, or name a larger area; for `cover-unproven` give the area a testID of its own, or use a development build |
+| `DRAW_PROOF_UNAVAILABLE` | QaReN could not take a stable picture for a reason privacy did not cause (a failed or unstable screenshot, or an all-black picture, from a secure window or an area that is fully black), the area kept changing before the first stroke and nothing was sent, React's layout under an empty iOS `Toolbar` could not be read twice in a row (`layout-unread`), or a prompt or other contents of the area moved or came into view inside the pictured part after the strokes (`contents-moved`) | Wait for the area to settle before the line (`contents-moved`); otherwise re-run once, and if it repeats, report the code with the run id |
 | `DRAW_NOT_PROVEN` | Screenshots are withheld and the next step after any `Expect input` declaration is not a Tap, Fill, Wait or check (refused before any stroke, or after the strokes when screenshots became withheld during the line), or that step passed only unverified, or it is an absence check whose text was already gone before the strokes | Follow the line with a step that only works once the area is signed, such as `Tap "Continue"` |
 
 Each is a typed refusal with exit 4. A stroke whose outcome is unknown ends

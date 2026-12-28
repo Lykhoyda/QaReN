@@ -1372,6 +1372,29 @@ function modalFrames(
   return { modalOf, placeOf, shown, origins, shrunk };
 }
 
+// Each React view of one read in the order React Native draws them, with its frame where iOS shows it: undefined for a
+// view without a frame, or in a sheet whose place nothing tells. No answer without a paint order.
+function placedViews(
+  evidence: ReactHostEvidence | undefined,
+  screen: Screen,
+  everyView: boolean,
+  app: Rect,
+) {
+  const typography = evidence?.typography;
+  const paint = evidence?.complete && typography?.complete ? paintOrder(evidence) : undefined;
+  if (!evidence || !typography || !paint) return undefined;
+  const places = modalFrames(evidence.hosts, typography, screen, app, everyView);
+  // On iOS a React frame is its native frame without the origin of the window, or of what holds it.
+  const frames = typography.nodes.map(({ rect }, host) => {
+    const from = places.origins[host];
+    return rect && from && { ...rect, x: rect.x + from.x, y: rect.y + from.y };
+  });
+  // iOS cuts what such a view holds at the view's own frame, and React's layout does not say so.
+  const cuts = (host: number): boolean =>
+    typography.nodes[host].hostType === 'RCTScrollView' || evidence.hosts[host].clips === true;
+  return { evidence, typography, paint, frames, cuts, ...places };
+}
+
 // The app's React views drawn after an element's own at a point; undefined without a paint order. [own] is empty when
 // React lists no view for the element or for what holds it on iOS, so every view there may be the later one.
 function laterViews(
@@ -1385,21 +1408,9 @@ function laterViews(
 ):
   | { own: number[]; later: LaterView[]; unplaced: boolean; shrunk: boolean; aroundFrames: Rect[] }
   | undefined {
-  const typography = evidence?.typography;
-  const paint = evidence?.complete && typography?.complete ? paintOrder(evidence) : undefined;
-  if (!evidence || !typography || !paint) return undefined;
-  const { modalOf, placeOf, shown, origins, shrunk } = modalFrames(
-    evidence.hosts,
-    typography,
-    screen,
-    app,
-    everyView,
-  );
-  // On iOS a React frame is its native frame without the origin of the window, or of what holds it.
-  const frames = typography.nodes.map(({ rect }, host) => {
-    const from = origins[host];
-    return rect && from && { ...rect, x: rect.x + from.x, y: rect.y + from.y };
-  });
+  const placed = placedViews(evidence, screen, everyView, app);
+  if (!evidence || !placed) return undefined;
+  const { typography, paint, frames, cuts, modalOf, placeOf, shown, shrunk } = placed;
   const containers = [app, ...[...shown.values()].flatMap((frame) => frame ?? [])];
   const lost = [...shown.keys()].filter((place) => !shown.get(place));
   const at = (host: number) => !!frames[host] && inside(frames[host], x, y);
@@ -1431,15 +1442,10 @@ function laterViews(
   const last = Math.max(-1, ...own.map((host) => place.get(host)!));
   const lineage = (host: number) => hostPath(typography, host) ?? [];
   const around = new Set(own.flatMap((host) => lineage(host).filter((held) => held !== host)));
-  // iOS cuts what such a view holds at the view's own frame, and React's layout does not say so.
   const cut = (host: number) =>
     lineage(host).some(
       (holder) =>
-        holder !== host &&
-        !around.has(holder) &&
-        (typography.nodes[holder].hostType === 'RCTScrollView' || evidence.hosts[holder].clips) &&
-        !!frames[holder] &&
-        !at(holder),
+        holder !== host && !around.has(holder) && cuts(holder) && !!frames[holder] && !at(holder),
     );
   const later = paint.order.filter(
     (host) =>
@@ -1605,6 +1611,75 @@ export function raisedCover(
   const unlisted = ({ host }: LaterView) => hosts[host].testID === undefined && !hosts[host].hidden;
   if (layout && covers.some(unlisted)) return 'look';
   return drawn.unplaced ? undefined : 'clear';
+}
+
+// React Native Screens' window over the whole app, such as a toast host's; its place on the screen is not known here.
+const APP_WINDOW = 'RNSFullWindowOverlay';
+
+export interface LayersOver {
+  layers: { frame: Rect; testID?: string }[];
+  // Whether React holds a view iOS lists, so that its drawing order decides and not where iOS lists it.
+  holds(row: Element): boolean;
+}
+
+/**
+ * The views that may take a touch over [area], a part of an element, in place of that element: those React draws after it,
+ * each at the frame iOS shows it at. What the element itself holds is none of them. A string says what keeps the read
+ * from proving that they are all: any view it cannot place counts as one that may lie there.
+ */
+export function layersOver(
+  element: Element,
+  area: Rect,
+  screen: Screen,
+  layout: ReactHostEvidence,
+): LayersOver | string {
+  const app = applicationFrame(screen);
+  const placed = app && placedViews(layout, screen, false, app);
+  if (!placed) return 'React gives no one drawing order for the screen';
+  const { typography, paint, frames, cuts, modalOf } = placed;
+  const { nodes } = typography;
+  const viewsOf = (row: Element): number[] => {
+    const at = elementFrame(row);
+    return nodes.flatMap(({ hostIndex: host }) => {
+      const shown = frames[host];
+      const same = row.testID
+        ? layout.hosts[host].testID === row.testID
+        : !!shown && !!at && nearRect(shown, at);
+      return same ? [host] : [];
+    });
+  };
+  const own = viewsOf(element);
+  const [pad] = own;
+  const [shown, listed] = [frames[pad], elementFrame(element)];
+  if (own.length !== 1 || !shown || !listed || !nearRect(shown, listed))
+    return "React does not have exactly one view with the area's testID and frame";
+  const place = new Map(paint.order.map((host, index) => [host, index]));
+  const last = place.get(pad);
+  if (last === undefined) return 'React does not tell where it draws the area';
+  const around = new Set(hostPath(typography, pad));
+  const layers: LayersOver['layers'] = [];
+  for (const { hostIndex: host, hostType, text } of nodes) {
+    const path = hostPath(typography, host) ?? [];
+    // A text within a text has no frame of its own: the text that holds it stands for it. A window over the app takes a
+    // touch only where a view it holds does.
+    if (path.includes(pad) || text.kind === 'inline' || hostType === APP_WINDOW) continue;
+    if (letsTouchesThrough(layout, host)) continue;
+    const inWindow = path.some((at) => nodes[at].hostType === APP_WINDOW && !around.has(at));
+    const modal = modalOf[host];
+    const at = place.get(host);
+    // What another sheet, modal or window holds may lie over the area wherever it stands in the tree.
+    const apart = inWindow || (modal !== undefined && !around.has(modal));
+    if (!apart && at !== undefined && at < last) continue;
+    let frame = inWindow ? undefined : frames[host];
+    for (const holder of path.slice(1))
+      if (frame && cuts(holder)) frame = clip(frame, frames[holder]);
+    const over = frame && clip(frame, area);
+    if (over && !(over.width > 0 && over.height > 0)) continue;
+    if (!frame || at === undefined)
+      return `React does not tell where it draws a view that may lie there (${hostType})`;
+    layers.push({ frame, testID: layout.hosts[host].testID });
+  }
+  return { layers, holds: (row) => viewsOf(row).length > 0 };
 }
 
 // A thinner part could lie under the bar by the rounding of its frame alone.
