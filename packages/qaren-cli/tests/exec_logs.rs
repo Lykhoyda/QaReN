@@ -1647,6 +1647,27 @@ fn a_listed_text_is_masked_in_a_kept_log_and_short_names_leave_other_words_reada
     assert_eq!(read.listed, ledger.listed);
 }
 
+// Source: AI-799. A failure quotes the last lines a command printed, in report.md and on the terminal, so a listed name
+// is hidden there as in the log. QaReN's own words keep it: a next step must still name a folder called like the person.
+#[test]
+fn a_listed_text_a_failed_command_printed_is_masked_in_the_failure_that_quotes_it() {
+    let scope = Arc::new(
+        qaren::redact::InputValues::from_entries([]).with_listed(vec!["Robin".into()]),
+    );
+    qaren::redact::with_input_scope(scope, || {
+        let output = CmdOutput {
+            stdout: "seeding ROBIN\n".into(),
+            ..CmdOutput::failed(1, "no user Robin in the seed file\n")
+        };
+        assert_eq!(
+            output.summary(),
+            "exit=1 no user [REDACTED_INPUT] in the seed file | seeding [REDACTED_INPUT]"
+        );
+        let next = "qaren cleanup --run-dir /srv/robin/run";
+        assert_eq!(qaren::redact::OutputText::from_output(next), next);
+    });
+}
+
 // Source: AI-799. A failed `npm ci` sends the reader to npm-install.log, and a package's own script can print a listed
 // name there, on either stream. The stand-in npm runs behind the same gate as a real install.
 #[test]

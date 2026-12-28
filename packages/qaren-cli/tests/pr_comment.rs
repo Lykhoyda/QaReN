@@ -926,19 +926,27 @@ fn a_restart_the_plan_asked_for_is_named_without_blaming_the_app_or_qaren() {
 #[test]
 fn a_held_clip_and_picture_say_why_by_cause_and_line() {
     use qaren::record::VideoPolicy;
-    for (cause, said) in [
+    // A run refused after a native read ran out of tries records its clip as unknown beside the same cause.
+    for (publication, cause, said) in [
         (
+            VideoPublication::WithheldPrivacy,
             serde_json::json!({"reason": "listed-private", "source": "listed-text", "line": 2}),
             "a text from this project's private list was on screen at line 2 (listed-private). Publish without a clip, or show test data on this screen.",
         ),
         (
+            VideoPublication::WithheldPrivacy,
             serde_json::json!({"reason": "listed-unread", "line": 2}),
             "a screen read did not finish at line 2, so QaReN cannot rule out a listed text (listed-unread). Run the check again; a Wait or a block's start that runs out its time mostly ends the same way, so look at what the run folder holds instead.",
+        ),
+        (
+            VideoPublication::Unknown,
+            serde_json::json!({"reason": "listed-unread", "line": 3}),
+            "a screen read did not finish at line 3, so QaReN cannot rule out a listed text (listed-unread).",
         ),
     ] {
         let mut ledger = failing_ledger();
         ledger.video_policy = VideoPolicy::Strict;
-        ledger.video_publication = Some(VideoPublication::WithheldPrivacy);
+        ledger.video_publication = Some(publication.clone());
         ledger.media_withheld =
             Some(serde_json::from_value(serde_json::json!({ "video": cause })).unwrap());
         let body = render_pr_comment(
@@ -954,7 +962,7 @@ fn a_held_clip_and_picture_say_why_by_cause_and_line() {
                 failing_picture_held: true,
                 plan_sha256: "0",
                 plan_title: None,
-                video_publication: &VideoPublication::WithheldPrivacy,
+                video_publication: &publication,
             },
             &machine(),
         );

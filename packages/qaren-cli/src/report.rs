@@ -790,10 +790,7 @@ pub(crate) fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> O
         .media_withheld
         .as_ref()
         .and_then(|media| media.video.as_ref());
-    if let Some(listed) = cause
-        .filter(|_| publication == VideoPublication::WithheldPrivacy)
-        .and_then(listed_withholding)
-    {
+    if let Some(listed) = cause.and_then(listed_withholding) {
         return Some(listed);
     }
     let code = cause

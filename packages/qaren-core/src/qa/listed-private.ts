@@ -44,9 +44,11 @@ const LETTER = /[\p{Alphabetic}\p{N}]/u;
 // Characters no font draws, such as a zero-width space, a soft hyphen or a direction mark.
 const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
 const SOFT_HYPHEN = '\u00ad';
-// A letter with its marks, or a Hangul syllable written as its parts: the units Unicode composes. Half-width kana
-// carry their voicing in a character of its own.
-const COMPOSED = /(?:[\u1100-\u115f][\u1160-\u11a7][\u11a8-\u11ff]?|[^])[\p{M}\uff9e\uff9f]*/gu;
+// A letter with its marks. Half-width kana carry their voicing in a character of its own.
+const MARKED = /[^][\p{M}\uff9e\uff9f]*/gu;
+// What can follow in a Hangul syllable written as its parts.
+const HANGUL_PART = /^[\u1160-\u11ff]/u;
+const HALF_WIDTH_HANGUL = /^[\uffa1-\uffdc]/u;
 
 // One spelling for the ways an app draws a character: compatibility forms such as full-width letters, and the
 // typographic apostrophes, quotes and hyphens. NFKC turns a lone accent into a space and a mark, so those that stand
@@ -57,6 +59,23 @@ const typed = (text: string): string =>
     .replace(/[\u201c-\u201f\u2033]/gu, '"')
     .replace(/[\u2010-\u2015\u2043\u2212]/gu, '-');
 const plain = (text: string): string => typed(typed(text).normalize('NFKC'));
+
+// The visible units: a letter with its marks, or a Hangul syllable written as its parts. A half-width letter joins only
+// another one, and a full-width one joins none: "ㄳ" after a name is drawn beside it, although Unicode would compose it
+// into the last syllable.
+function unitsOf(visible: string): string[] {
+  const units: string[] = [];
+  for (const [unit] of visible.matchAll(MARKED)) {
+    const last = units.at(-1);
+    const parts =
+      HANGUL_PART.test(unit) ||
+      (HALF_WIDTH_HANGUL.test(unit) && HALF_WIDTH_HANGUL.test(last ?? ''));
+    if (last && parts && plain(last + unit) !== plain(last) + plain(unit))
+      units[units.length - 1] = last + unit;
+    else units.push(unit);
+  }
+  return units;
+}
 
 // Lower case first: the capital "ẞ" becomes "ss" only by way of "ß". Turkish writes a capital "i" with its dot, which
 // lower case leaves behind as a mark of its own. One character at a time, so no "Σ" is folded by its place in a word, and
@@ -85,7 +104,7 @@ function fold(text: string): Folded {
     offset += char.length;
   }
   let at = 0;
-  for (const [unit] of visible.matchAll(COMPOSED)) {
+  for (const unit of unitsOf(visible)) {
     const start = origin[at];
     const end = origin[at + unit.length - 1] + 1;
     let gap = parted.has(at);

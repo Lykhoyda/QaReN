@@ -468,8 +468,25 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
 }
 
 pub fn redact_plain(raw: &str) -> String {
-    let safe = redact_github_tokens(&redact_inputs(&redact_api_key(raw)));
-    let raw = safe.as_str();
+    redact_credentials(&redact_github_tokens(&redact_inputs(&redact_api_key(raw))))
+}
+
+/// `redact_plain` for what a command printed, with the project's listed texts hidden too. Both kinds of text are found
+/// before either is masked: a mask over "Robin" would leave "Hood" of a listed "Robin Hood" readable. Not part of
+/// `redact_plain`, which also writes QaReN's own paths and commands: a listed name in a folder would break them.
+pub fn redact_output(raw: &str) -> String {
+    let listed = listed_texts();
+    if listed.is_empty() {
+        return redact_plain(raw);
+    }
+    // Known keys go first, so that no listed text can split one and leave its parts.
+    let safe = redact_github_tokens(&redact_api_key(raw));
+    let mut spans = crate::listed::listed_spans(&safe, &listed);
+    spans.extend(capture_input_scope().map_or_else(Vec::new, |scope| scope.matches(&safe)));
+    redact_credentials(&crate::listed::mask_spans(&safe, spans))
+}
+
+fn redact_credentials(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(idx) = rest.find("://") {
@@ -1455,7 +1472,8 @@ impl InputValues {
             .is_some_and(|value| !value.is_empty())
     }
 
-    pub fn redact(&self, raw: &str) -> String {
+    // Every place a value shows in one of its forms, the longest forms first.
+    fn matches(&self, raw: &str) -> Vec<(usize, usize)> {
         let mut forms: Vec<String> = self
             .values()
             .into_iter()
@@ -1488,14 +1506,20 @@ impl InputValues {
             ));
             hay.push_str(&folded);
         }
-        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut spans = Vec::new();
         for form in forms {
             for (start, found) in hay.match_indices(&fold(&form)) {
-                let end = offsets[start + found.len() - 1].1;
-                let start = offsets[start].0;
-                if spans.iter().all(|&(a, b)| end <= a || start >= b) {
-                    spans.push((start, end));
-                }
+                spans.push((offsets[start].0, offsets[start + found.len() - 1].1));
+            }
+        }
+        spans
+    }
+
+    pub fn redact(&self, raw: &str) -> String {
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in self.matches(raw) {
+            if spans.iter().all(|&(a, b)| end <= a || start >= b) {
+                spans.push((start, end));
             }
         }
         spans.sort_unstable();

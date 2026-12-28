@@ -2969,7 +2969,7 @@ fn excerpt(line: &str) -> String {
     if crate::redact::withholds_command_output() {
         return "[private output withheld]".into();
     }
-    redact_secrets(line).chars().take(120).collect()
+    redact_secrets(&crate::redact::redact_output(line)).chars().take(120).collect()
 }
 
 // What the caller records the moment the child announces it.

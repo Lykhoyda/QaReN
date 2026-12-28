@@ -74,6 +74,14 @@ struct Unit {
     gap: bool,
 }
 
+// Whether the two are parts of one Hangul syllable. A half-width letter joins only another one, and a full-width one
+// joins none: "ㄳ" after a name is drawn beside it, although Unicode would compose it into the last syllable.
+fn composes(first: &str, next: &str) -> bool {
+    let half_width = |text: &str| text.starts_with(|c| matches!(c, '\u{ffa1}'..='\u{ffdc}'));
+    (next.starts_with(|c| matches!(c, '\u{1160}'..='\u{11ff}')) || half_width(first) && half_width(next))
+        && plain(&format!("{first}{next}")) != plain(first) + &plain(next)
+}
+
 // The visible units Unicode composes: a letter with its marks, or a Hangul syllable written as its parts. Half-width
 // kana carry their voicing in a character of its own.
 fn units(text: &str) -> Vec<Unit> {
@@ -87,20 +95,11 @@ fn units(text: &str) -> Vec<Unit> {
             parted.insert(chars.len());
         }
     }
-    let within = |i: usize, low: char, high: char| {
-        chars
-            .get(i)
-            .is_some_and(|&(_, c)| (low..=high).contains(&c))
-    };
-    let mut found = Vec::new();
+    let mut found: Vec<Unit> = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         let first = i;
-        let syllable = within(i, '\u{1100}', '\u{115f}') && within(i + 1, '\u{1160}', '\u{11a7}');
         i += 1;
-        if syllable {
-            i += 1 + usize::from(within(i + 1, '\u{11a8}', '\u{11ff}'));
-        }
         while chars
             .get(i)
             .is_some_and(|&(_, c)| is_combining_mark(c) || matches!(c, '\u{ff9e}' | '\u{ff9f}'))
@@ -108,9 +107,16 @@ fn units(text: &str) -> Vec<Unit> {
             i += 1;
         }
         let (last, c) = chars[i - 1];
+        let text: String = chars[first..i].iter().map(|&(_, c)| c).collect();
+        let end = last + c.len_utf8();
+        if let Some(unit) = found.last_mut().filter(|unit| composes(&unit.text, &text)) {
+            unit.text.push_str(&text);
+            unit.span.1 = end;
+            continue;
+        }
         found.push(Unit {
-            text: chars[first..i].iter().map(|&(_, c)| c).collect(),
-            span: (chars[first].0, last + c.len_utf8()),
+            text,
+            span: (chars[first].0, end),
             gap: parted.contains(&first),
         });
     }
@@ -211,14 +217,19 @@ pub fn listed_spans(text: &str, listed: &[String]) -> Vec<(usize, usize)> {
             found.push((hay.spans[from].0, hay.spans[to - 1].1));
         }
     }
-    found.sort_unstable();
     found
 }
 
 pub fn mask(text: &str, listed: &[String]) -> String {
+    mask_spans(text, listed_spans(text, listed))
+}
+
+// Spans that overlap share one mask, so no part of either stays readable.
+pub fn mask_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
+    spans.sort_unstable();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    let mut spans = listed_spans(text, listed).into_iter().peekable();
+    let mut spans = spans.into_iter().peekable();
     while let Some((from, mut to)) = spans.next() {
         while let Some((_, end)) = spans.next_if(|&(next, _)| next < to) {
             to = to.max(end);

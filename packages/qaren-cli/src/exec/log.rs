@@ -549,9 +549,8 @@ impl Sink {
         if self.withheld {
             return Ok(());
         }
-        let line = crate::redact::redact_plain(&String::from_utf8_lossy(bytes));
         self.file
-            .write_all(crate::redact::redact_listed(&line).as_bytes())
+            .write_all(crate::redact::redact_output(&String::from_utf8_lossy(bytes)).as_bytes())
     }
 }
 
@@ -860,5 +859,26 @@ mod command_log_tests {
         std::fs::write(&path, "someone else's\n").unwrap();
         assert!(CommandLog::create(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's\n");
+    }
+
+    // Source: AI-799. A listed name that shares words with a test input leaves none of its own words in a kept log,
+    // whichever of the two starts first.
+    #[test]
+    fn a_listed_text_and_a_test_input_that_overlap_share_one_mask() {
+        let dir = crate::test_tmp::TestDir::new("log-overlap");
+        let path = dir.join("core.log");
+        let scope = std::sync::Arc::new(
+            crate::redact::InputValues::from_values(vec!["Robin".into(), "Marian Lee".into()])
+                .with_listed(vec!["Robin Hood".into(), "Lady Marian".into()]),
+        );
+        crate::redact::with_input_scope(scope, || {
+            let mut log = CommandLog::create(&path).unwrap();
+            log.write(b"greeting Robin Hood end\nfor Lady Marian Lee now\n").unwrap();
+            log.finish().unwrap();
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "greeting [REDACTED_INPUT] end\nfor [REDACTED_INPUT] now\n"
+        );
     }
 }

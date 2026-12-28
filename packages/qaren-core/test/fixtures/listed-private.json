@@ -141,6 +141,41 @@
   },
   {
     "listed": [
+      "각"
+    ],
+    "text": "가\u11a8님",
+    "masked": "•••님"
+  },
+  {
+    "listed": [
+      "가"
+    ],
+    "text": "\uffa1\uffc2님",
+    "masked": "•••님"
+  },
+  {
+    "listed": [
+      "가"
+    ],
+    "text": "가\u11a8님",
+    "masked": "가\u11a8님"
+  },
+  {
+    "listed": [
+      "지수"
+    ],
+    "text": "지수\u3133",
+    "masked": "•••\u3133"
+  },
+  {
+    "listed": [
+      "지수"
+    ],
+    "text": "지수\uffa3",
+    "masked": "•••\uffa3"
+  },
+  {
+    "listed": [
       "A1"
     ],
     "text": "A12 A1",
