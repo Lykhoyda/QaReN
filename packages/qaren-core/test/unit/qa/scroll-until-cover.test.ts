@@ -1,0 +1,606 @@
+// The bug: with a dialog, a sheet or a dim over a list, iOS 27.2 usually leaves the list out of its tree. A quoted
+// Scroll until then dragged over the middle of the window, so on the cover: it pressed a dim closed, or reported a
+// missing target.
+import '../../helpers/private-tmp.ts';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
+import { test } from 'node:test';
+import { readBlock, serializeBlock, writeBlock } from '../../../dist/qa/blocks.js';
+import { parsePlan, type Block } from '../../../dist/qa/plan.js';
+import { join, type ReactHostEvidence, type Screen } from '../../../dist/qa/screen.js';
+import { renderReason } from '../../../dist/qa/untrusted.js';
+import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import {
+  elementOf,
+  layout,
+  reading,
+  recorded,
+  type Frame,
+  type HostFact,
+  type Recorded,
+  type RowFact,
+} from './paint-cover-fixtures.ts';
+
+interface Shown {
+  screen: Screen;
+  layout?: ReactHostEvidence;
+}
+
+const TARGET = 'profile-row-80';
+const DOWN = `1. Scroll down until "${TARGET}"`;
+
+const modelFree = scriptedJudge(() => assert.fail('a quoted line is model-free'));
+
+type Shows = Shown | ((drags: number, ms: number) => Shown);
+
+// An iPhone that shows [shown], and the drags the app got.
+function phone(shown: Shows) {
+  const { deps, rows, actions } = walker([], modelFree);
+  const now = () => (typeof shown === 'function' ? shown(actions.length, deps.now()) : shown);
+  deps.platform = 'ios';
+  const { scroll } = deps;
+  deps.scroll = async (direction, context) => {
+    // The iOS runner's client does this before each send: from then on the line is not walked again.
+    context.authorize();
+    return scroll(direction, context);
+  };
+  deps.captureScreen = async () => {
+    await deps.sleep(100);
+    return now().screen;
+  };
+  deps.coverReads = {
+    layout: async () => {
+      await deps.sleep(100);
+      return now().layout;
+    },
+    everyView: async () => assert.fail('React alone tells what lies over the list'),
+  };
+  return { deps, rows, actions };
+}
+
+const reasonOf = (failure: { seen?: Parameters<typeof renderReason>[0] } | undefined): string =>
+  failure?.seen === undefined
+    ? ''
+    : renderReason(failure.seen, (text) => text).split('; last observed on screen: ')[0];
+
+// Runs one line on that iPhone.
+async function walk(line: string, shown: Shows, change?: (deps: WalkerDeps) => void) {
+  const { deps, rows, actions } = phone(shown);
+  change?.(deps);
+  const result = await walkBlock(parsePlan(line).blocks![0], deps);
+  return {
+    outcome: result.block.outcome,
+    refusal: result.refusal?.code,
+    drags: actions,
+    ms: deps.now(),
+    cause: result.failure?.cause,
+    suggestion: result.failure?.suggestion,
+    row: rows.at(-1),
+    reason: reasonOf(result.failure),
+  };
+}
+
+const raw = (path: string) =>
+  JSON.parse(readFileSync(new URL(`../../fixtures/${path}.json`, import.meta.url), 'utf8'));
+const screenOf = (a: ReturnType<typeof raw>): Screen => ({
+  ...join(a.nodes, a.digest, a.front, a.coverage, a.reactHostEvidence, undefined, 'complete'),
+  captureCoverage: { native: a.nativeAcquisition, react: a.coverage.react },
+});
+
+const FULL: Frame = [0, 0, 402, 874];
+const PAGE: Frame = [0, 116, 402, 675];
+const at = (state: Recorded, name: string): number => {
+  const found = state.hosts.findIndex(([, type, testID]) => name === type || name === testID);
+  assert.ok(found >= 0, `the recording has ${name}`);
+  return found;
+};
+// Adds a view that React Native draws after the others its parent holds, unless [facts] say otherwise.
+const add = (
+  state: Recorded,
+  parent: number,
+  type: string,
+  testID: string | null,
+  frame: Frame,
+  facts: HostFact[4] = {},
+): number => {
+  const beside = state.hosts.flatMap(([held, , , , { order }]) =>
+    held === parent ? [order!] : [],
+  );
+  const order = 1 + Math.max(-1, ...beside);
+  return state.hosts.push([parent, type, testID, frame, { order, ...facts }]) - 1;
+};
+
+// The recorded screen as iOS 27.2 usually lists it under a view that takes touches: only the app and its window are
+// left.
+async function under(state: Recorded, ...listed: RowFact[]): Promise<Shown> {
+  const rows = [...state.rows.slice(0, 2), ...listed];
+  return { screen: await reading({ ...state, rows }, false), layout: layout(state) };
+}
+
+// The page of the list as the first of two native tabs. iOS keeps both mounted and React does not say which one shows.
+function inNativeTabs(state: Recorded): Recorded {
+  const page = at(state, 'app-root');
+  const held = state.hosts.flatMap(([parent], i) => (parent === page ? [i] : []));
+  const host = add(state, page, 'RNSTabsHostIOS', null, FULL);
+  const [first, second] = [0, 1].map((order) =>
+    add(state, host, 'RNSTabsScreenIOS', null, FULL, { ownLayer: true, order }),
+  );
+  for (const i of held) state.hosts[i][0] = first;
+  add(state, second, 'RCTScrollView', 'other-tab-list', [0, 116, 402, 758]);
+  return state;
+}
+
+const PLACES = {
+  'an ordinary list': () => recorded('list'),
+  'a list in native tabs': () => inNativeTabs(recorded('list')),
+};
+type Cover = (state: Recorded) => void;
+const overScreen =
+  (testID: string | null, facts?: HostFact[4]): Cover =>
+  (state) => {
+    add(state, at(state, 'app-root'), 'RCTView', testID, FULL, facts);
+  };
+// Drawn in a host that lets touches through, as an app's own layer for messages does.
+const overPage: Cover = (state) => {
+  const holder = state.hosts[at(state, 'RCTScrollView')][0]!;
+  const layer = add(state, holder, 'RCTView', null, FULL, { pointerEvents: 'box-none' });
+  add(state, layer, 'RCTView', null, PAGE);
+};
+// Drawn in a host without a height, as a portal's views are.
+const dialog =
+  (testID: string | null): Cover =>
+  (state) => {
+    const portal = add(state, at(state, 'app-root'), 'RCTView', null, [0, 874, 402, 0]);
+    const dim = add(state, portal, 'RCTView', null, FULL, { ownLayer: true });
+    const card = add(state, dim, 'RCTView', testID, [51, 317, 300, 240]);
+    add(state, card, 'RCTText', testID && `${testID}-text`, [75, 341, 252, 200]);
+  };
+const modal: Cover = (state) => {
+  const host = add(state, at(state, 'app-root'), 'RCTModalHostView', null, FULL);
+  add(state, host, 'RCTView', 'offer-card', [51, 317, 300, 240]);
+};
+// react-native-true-sheet lays its host under everything and lets touches through it. The host stays when the sheet
+// closes; the container goes.
+const closedSheet: Cover = (state) => {
+  const facts = { pointerEvents: 'box-none', zIndex: -9999 };
+  add(state, at(state, 'app-root'), 'TrueSheetView', null, FULL, facts);
+};
+const nativeSheet: Cover = (state) => {
+  closedSheet(state);
+  add(state, at(state, 'TrueSheetView'), 'TrueSheetContainerView', null, [0, 0, 402, 437]);
+};
+const pageSheet: Cover = (state) => {
+  const stack = at(state, 'RNSScreenStack');
+  const sheet = add(state, stack, 'RNSModalScreen', null, [0, 0, 402, 812]);
+  add(state, sheet, 'RCTText', 'sheet-title', [16, 24, 200, 20]);
+};
+
+const NAMELESS = 'a view without a testID at';
+const MODAL = 'a React Native Modal that holds "offer-card"';
+const COVERS: [string, Cover, string][] = [
+  ['an untagged dim over the screen', overScreen(null), `${NAMELESS} 0,0,402,874`],
+  ['an untagged dim over the page', overPage, `${NAMELESS} 0,116,402,675`],
+  ['a dim hidden from VoiceOver', overScreen(null, { hidden: true }), `${NAMELESS} 0,0,402,874`],
+  ['a dim with a testID', overScreen('qa-dim'), 'the view "qa-dim"'],
+  ['a dialog in the same window', dialog(null), `${NAMELESS} 0,0,402,874`],
+  ['a dialog with a testID in its dim', dialog('qa-dialog'), 'the view "qa-dialog"'],
+  ['a React Native Modal', modal, MODAL],
+  ['a native sheet', nativeSheet, 'a native sheet'],
+  ['a page sheet', pageSheet, 'a screen shown over this one that holds "sheet-title"'],
+  ['a Modal over a native sheet', (state) => (modal(state), nativeSheet(state)), MODAL],
+];
+const said = (cover: string) =>
+  `SCROLL_CONTAINER_UNREACHABLE: ${cover} covers the list and takes its touches, so no drag was sent`;
+
+for (const [place, list] of Object.entries(PLACES))
+  for (const [name, cover, words] of COVERS)
+    test(`${name} over ${place} gets no drag, and the failure names it`, async () => {
+      const state = list();
+      cover(state);
+      const { row, drags, reason, cause, suggestion } = await walk(DOWN, await under(state));
+      assert.deepEqual(drags, []);
+      assert.equal(reason, said(words));
+      assert.equal(cause, 'scroll_container_unreachable');
+      assert.deepEqual([row?.outcome, row?.scrollBand], ['fail', { status: 'unreachable' }]);
+      assert.match(suggestion ?? '', /close what covers the list/);
+    });
+
+test('a recorded Modal over a list gets no drag, and the failure names it in time', async () => {
+  const read = (name: string) => raw(`ios-k3b-action-sheet/${name}`);
+  const { drags, reason, ms } = await walk(DOWN, {
+    screen: screenOf(read('tap-first-ordinary')),
+    layout: read('tap-first-presence').reactHostEvidence,
+  });
+  assert.deepEqual(drags, []);
+  assert.ok(ms <= 16_000, `gave up after ${ms} ms, not after the 15 s a cover gets to leave`);
+  assert.equal(reason, said('a React Native Modal that holds "repo-actions-sheet-content"'));
+});
+
+test('a recorded Modal that the list itself renders covers that list', async () => {
+  const state = recorded('modal-sheet-open');
+  const { drags, reason } = await walk(DOWN, {
+    screen: await reading(state, false),
+    layout: layout(state),
+  });
+  assert.deepEqual(drags, []);
+  assert.equal(reason, said('a React Native Modal that holds "sheet-card"'));
+});
+
+test('a dim in a page sheet that has a list of its own is named, not a sheet behind it', async () => {
+  const state = recorded('sheet-open');
+  nativeSheet(state);
+  add(state, at(state, 'RNSModalScreen'), 'RCTView', 'sheet-dim', [0, 0, 402, 812]);
+  const { drags, reason } = await walk(DOWN, await under(state));
+  assert.deepEqual([drags, reason], [[], said('the view "sheet-dim"')]);
+});
+
+test('a dim in a native sheet that has the only list is named, not the page or the sheet', async () => {
+  const state = recorded('list');
+  for (const host of state.hosts) if (host[1] === 'RCTScrollView') host[1] = 'RCTView';
+  nativeSheet(state);
+  const sheet = at(state, 'TrueSheetContainerView');
+  add(state, sheet, 'RCTScrollView', null, [0, 0, 402, 437]);
+  add(state, sheet, 'RCTView', 'sheet-dim', [0, 0, 402, 437]);
+  const { drags, reason } = await walk(DOWN, await under(state));
+  assert.deepEqual([drags, reason], [[], said('the view "sheet-dim"')]);
+});
+
+test('a list that runs past the end of the screen is covered by a dim over the screen', async () => {
+  const state = recorded('list');
+  state.hosts[at(state, 'RCTScrollView')][3] = [0, 116, 402, 2_000];
+  overScreen('qa-dim')(state);
+  const { drags, reason } = await walk(DOWN, await under(state));
+  assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+});
+
+test('a sideways step names the cover, not a missing list', async () => {
+  const state = recorded('list');
+  modal(state);
+  const { drags, reason } = await walk('1. Scroll right until "chip-9"', await under(state));
+  assert.deepEqual([drags, reason], [[], said(MODAL)]);
+});
+
+// The list with nothing over it: iOS lists it again, and the selected tab outside it.
+async function uncovered(change?: Cover): Promise<Shown> {
+  const state = recorded('list');
+  change?.(state);
+  const screen = await reading(state, false);
+  elementOf(state, screen, 'tab-profile').selected = true;
+  return { screen, layout: layout(state) };
+}
+const targetShown: Cover = ({ rows }) => {
+  rows.find(([, , testID]) => testID === 'profile-note-3')![2] = TARGET;
+};
+const listGone: Cover = ({ rows }) => {
+  rows.find(([, type]) => type === 'ScrollView')![1] = 'Other';
+};
+const LEAVES: [string, Cover | undefined, Cover, unknown[]][] = [
+  ['shows the target: no drag', targetShown, targetShown, ['pass', undefined, []]],
+  ['shows the list: a drag', undefined, targetShown, ['pass', undefined, ['scroll down']]],
+  [
+    'shows the list, and the drag opens another page: a refusal',
+    undefined,
+    listGone,
+    ['fail', 'SCROLL_NAVIGATED', ['scroll down']],
+  ],
+];
+for (const [name, first, dragged, expected] of LEAVES)
+  test(`a cover that leaves by itself ${name}`, async () => {
+    const state = recorded('list');
+    overScreen('loading')(state);
+    const covered = await under(state);
+    const [open, after] = [await uncovered(first), await uncovered(dragged)];
+    const { outcome, refusal, drags } = await walk(DOWN, (sent, ms) =>
+      sent ? after : ms < 5_000 ? covered : open,
+    );
+    assert.deepEqual([outcome, refusal, drags], expected);
+  });
+
+// A read that tells nothing is no sign that the cover left: the drag would press it closed.
+const UNTOLD: Record<
+  string,
+  (read: ReactHostEvidence, state: Recorded) => ReactHostEvidence | undefined
+> = {
+  'React does not answer': () => undefined,
+  'React leaves views out': (read) => ({ ...read, complete: false }),
+  "the cover's place among the views is unknown": (read, state) => {
+    delete read.hosts[at(state, 'qa-dim')].order;
+    return read;
+  },
+  "the list's place among the views is unknown": (read, state) => {
+    // It holds the list. The list itself is alone in its layer, so its place needs no order.
+    delete read.hosts[at(state, 'RNSScreenContentWrapper')].order;
+    return read;
+  },
+  'the list has no frame': (read, state) => {
+    delete read.typography!.nodes[at(state, 'RCTScrollView')].rect;
+    return read;
+  },
+};
+for (const [name, lose] of Object.entries(UNTOLD))
+  test(`a cover that the step has named still gets no drag when ${name}`, async () => {
+    const state = recorded('list');
+    overScreen('qa-dim')(state);
+    const covered = await under(state);
+    const untold = { ...covered, layout: lose(structuredClone(covered.layout!), state) };
+    const { drags, reason, ms } = await walk(DOWN, (_, ms) => (ms < 2_000 ? covered : untold));
+    assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+    assert.ok(ms <= 16_000, `gave up after ${ms} ms, not after the 15 s a cover gets to leave`);
+  });
+
+test('a cover that React shows gone gets the drags, also where iOS still lists no list', async () => {
+  const state = recorded('list');
+  const open = await under(state);
+  overScreen('loading')(state);
+  const covered = await under(state);
+  const { drags, cause } = await walk(DOWN, (_, ms) => (ms < 5_000 ? covered : open));
+  assert.deepEqual([drags.length, cause], [6, 'scroll_target_absent']);
+});
+
+test('a second cover gets 15 s of its own to leave', async () => {
+  const state = recorded('list');
+  const open = await under(state);
+  overScreen('loading')(state);
+  const covered = await under(state);
+  const shown = await uncovered(targetShown);
+  const { outcome, drags } = await walk(DOWN, (sent, ms) => {
+    if (sent) return ms < 26_000 ? covered : shown;
+    return ms < 13_000 ? covered : open;
+  });
+  assert.deepEqual([outcome, drags], ['pass', ['scroll down']]);
+});
+
+test("a dim is named also while Expo's floating button for the development menu shows", async () => {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  const shown = await under(state);
+  shown.screen.front = 'dev-fab';
+  const { drags, reason } = await walk(DOWN, shown);
+  assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+});
+
+test('a dim over text that nothing places is named: no recovery may press it closed', async () => {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  const shown = await under(state);
+  shown.screen.unresolvedText = [TARGET];
+  const { drags, reason } = await walk(DOWN, shown);
+  assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+});
+
+test('a target described in words still gets the drags', async () => {
+  const state = recorded('list');
+  dialog('qa-dialog')(state);
+  const shown = await under(state, [1, 'Button', 'qa-close', [75, 480, 252, 44]]);
+  // The model reads only what is proven visible.
+  shown.screen.coverage = { native: 'complete', react: 'complete' };
+  for (const element of shown.screen.elements)
+    element.semantic = {
+      ...element.semantic!,
+      visibility: 'visible',
+      nativePresence: {
+        kind: element.kind,
+        labelSource: 'direct',
+        structural: element.kind !== 'button',
+      },
+    };
+  const { drags } = await walk('1. Scroll down until the last row', shown, (deps) => {
+    deps.judge = scriptedJudge((questions) =>
+      Object.fromEntries(Object.keys(questions).map((id) => [id, { type: 'noul', noul: 0.01 }])),
+    );
+  });
+  assert.equal(drags.length, 6);
+});
+
+test('a list that iOS lists is dragged without a read of what covers it', async () => {
+  let reads = 0;
+  const { drags } = await walk(DOWN, await uncovered(), (deps) => {
+    deps.coverReads!.layout = async () => {
+      reads += 1;
+      return undefined;
+    };
+  });
+  assert.deepEqual([drags.length, reads], [6, 0]);
+});
+
+test('a dim over a list on Android still gets the drags', async () => {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  const { drags } = await walk(DOWN, await under(state), (deps) => {
+    deps.platform = 'android';
+  });
+  assert.equal(drags.length, 6);
+});
+
+test('a cover that React could tell only after a drag stops the next drag', async () => {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  const covered = await under(state);
+  const { drags, reason } = await walk(DOWN, (sent) =>
+    sent ? covered : { screen: covered.screen },
+  );
+  assert.deepEqual(drags, ['scroll down']);
+  assert.match(reason, /the view "qa-dim" covers the list .* so no further drag was sent$/);
+});
+
+// Screens where iOS lists no list either, and nothing tells that a view covers one or that a drag on it is lost.
+const STILL_DRAGGED: Record<string, (state: Recorded) => Promise<Shown> | Shown> = {
+  'a recorded page without a list, over the page that has one': () => {
+    const read = raw('ios-drawn-sheet/S4-line13-obs30-platform-presence');
+    return { screen: screenOf(read), layout: read.reactHostEvidence };
+  },
+  'a window that lets touches through': (state) => {
+    const facts = { pointerEvents: 'none' };
+    const layer = add(state, at(state, 'app-root'), 'RNSFullWindowOverlay', null, FULL, facts);
+    add(state, layer, 'RCTView', 'clear', FULL);
+    return under(state);
+  },
+  'a short list over a picture': (state) => {
+    const picture = state.hosts[at(state, 'RCTScrollView')];
+    picture[1] = 'RCTImageView';
+    add(state, picture[0]!, 'RCTScrollView', 'short-list', PAGE);
+    return under(state);
+  },
+  'an empty window for messages': (state) => {
+    add(state, at(state, 'app-root'), 'RNSFullWindowOverlay', 'messages', FULL);
+    return under(state);
+  },
+  'a closed native sheet': (state) => {
+    closedSheet(state);
+    return under(state);
+  },
+  'a page with a list, shown over a page sheet': (state) => {
+    pageSheet(state);
+    const stack = at(state, 'RNSScreenStack');
+    const page = state.hosts.find(([parent]) => parent === stack)!;
+    [page[4].order, state.hosts[at(state, 'RNSModalScreen')][4].order] = [1, 0];
+    return under(state);
+  },
+  'a folded panel, whose rows are cut off': (state) => {
+    const facts = { clips: true, ownLayer: true } as const;
+    const panel = add(state, at(state, 'app-root'), 'RCTView', null, [0, 116, 402, 0], facts);
+    add(state, panel, 'RCTView', 'panel-rows', PAGE);
+    return under(state);
+  },
+  'a second list that ends above this one': (state) => {
+    state.hosts[at(state, 'RCTScrollView')][3] = [0, 500, 402, 291];
+    const above = add(state, at(state, 'app-root'), 'RCTScrollView', null, [0, 116, 402, 384]);
+    add(state, above, 'RCTView', 'long-rows', [0, 116, 402, 2_000]);
+    return under(state);
+  },
+  'a list in a folded panel': (state) => {
+    const list = state.hosts[at(state, 'RCTScrollView')];
+    list[0] = add(state, list[0]!, 'RCTView', null, [0, 116, 402, 0], { clips: true });
+    add(state, at(state, 'app-root'), 'RCTView', 'page-text', PAGE);
+    return under(state);
+  },
+  'a view over a list in an accessible group, which iOS never lists': async (state) => {
+    overScreen('faded')(state);
+    const shown = await under(state);
+    const group = shown.layout!.typography!.nodes[at(state, 'app-root')];
+    group.accessibility = { ...group.accessibility!, accessible: 'true' };
+    return shown;
+  },
+  'a dialog with the target further down in it': (state) => {
+    dialog('qa-dialog')(state);
+    return under(state, [1, 'Other', TARGET, [75, 900, 252, 20]]);
+  },
+  'a dialog with a web page': (state) => {
+    dialog('qa-dialog')(state);
+    add(state, at(state, 'qa-dialog'), 'RNCWebView', null, [51, 361, 300, 196]);
+    return under(state);
+  },
+  'a dim, when React does not answer': async (state) => {
+    overScreen('qa-dim')(state);
+    return { screen: (await under(state)).screen };
+  },
+  'a dim, when React leaves views out': async (state) => {
+    overScreen('qa-dim')(state);
+    const shown = await under(state);
+    shown.layout!.complete = false;
+    return shown;
+  },
+};
+for (const [name, shown] of Object.entries(STILL_DRAGGED))
+  test(`${name}: the six drags still go out`, async () => {
+    const { drags, cause } = await walk(DOWN, await shown(recorded('list')));
+    assert.equal(drags.length, 6);
+    assert.equal(cause, 'scroll_target_absent');
+  });
+
+// The bug: a saved step whose stored testID was not on the screen ended the run with that miss. The cover was not
+// named, and the line was not walked again from the plan's words.
+const SAVED = 'Scroll down until "Last profile"';
+const APP = { appId: 'com.example.app', platform: 'ios' as const };
+function savedStep(): { block: Block; yaml: string } {
+  const [block] = parsePlan(`1. ${SAVED}`).blocks!;
+  const saved = serializeBlock(
+    block,
+    [
+      {
+        block: block.slug,
+        line: 1,
+        text: block.items[0].raw,
+        attempt: 1,
+        kind: 'step',
+        resolvedBy: 'exact',
+        t: 0,
+        outcome: 'pass',
+        selector: { id: 'profile-row-old' },
+      },
+    ],
+    APP,
+  );
+  assert.ok('yaml' in saved, JSON.stringify(saved));
+  return { block, yaml: saved.yaml };
+}
+async function replay(shown: Shows) {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'scroll-until-cover-'));
+  try {
+    mkdirSync(joinPath(appRoot, '.qaren'));
+    const { block, yaml } = savedStep();
+    writeBlock(appRoot, block.slug, yaml);
+    const { deps, actions } = phone(shown);
+    const { verdict, path, steps, failure } = await runPlan([block], deps, [], { ...APP, appRoot });
+    return {
+      drags: actions,
+      ms: deps.now(),
+      path,
+      rows: steps.map(({ outcome }) => outcome),
+      verdict,
+      cause: failure?.cause,
+      reason: reasonOf(failure),
+    };
+  } finally {
+    rmSync(appRoot, { recursive: true, force: true });
+  }
+}
+async function dimmed(...listed: RowFact[]): Promise<Shown> {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  return under(state, ...listed);
+}
+
+for (const [name, after] of [
+  ['stays', dimmed],
+  // The first walk of the line has given this cover its 15 s.
+  ['leaves only when the line is walked again', () => uncovered(targetShown)],
+] as const)
+  test(`a saved step with a changed testID names a cover that ${name}, without a drag`, async () => {
+    const [covered, later] = [await dimmed(), await after()];
+    const { drags, reason, cause, rows, path, ms } = await replay((_, ms) =>
+      ms < 15_200 ? covered : later,
+    );
+    assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+    assert.equal(cause, 'scroll_container_unreachable');
+    assert.deepEqual([rows, path], [['retry', 'fail'], 'replay→walk@1']);
+    assert.ok(ms <= 16_500, `gave up after ${ms} ms, not after the 15 s a cover gets to leave`);
+  });
+
+test("a saved step with a changed testID passes on the plan's words on the cover, without a drag", async () => {
+  const shown = await dimmed([1, 'StaticText', 'qa-dim-text', [75, 341, 252, 20]]);
+  shown.screen.elements.find(({ testID }) => testID === 'qa-dim-text')!.label = 'Last profile';
+  shown.screen.visibleText.push('Last profile');
+  const { drags, verdict, path } = await replay(shown);
+  assert.deepEqual([drags, verdict, path], [[], 'PASS', 'replay→walk@1']);
+});
+
+test('a saved step with a changed testID names a cover that comes after its drag', async () => {
+  const open = await under(recorded('list'));
+  const covered = await dimmed();
+  const { drags, reason, rows } = await replay((sent) => (sent ? covered : open));
+  assert.deepEqual([drags, rows], [['scroll down'], ['fail']]);
+  assert.match(reason, /the view "qa-dim" covers the list .* so no further drag was sent$/);
+});
+
+test('a saved login step with a changed testID names the cover: no line of it is walked again', async () => {
+  const { block, yaml } = savedStep();
+  const stored = readBlock(yaml);
+  assert.ok(!('invalid' in stored));
+  const { deps, actions } = phone(await dimmed());
+  const { failure } = await walkBlock(loginBlock(block.slug, stored), deps);
+  assert.deepEqual([actions, reasonOf(failure)], [[], said('the view "qa-dim"')]);
+});
