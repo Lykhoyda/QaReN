@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -92,6 +93,46 @@ class ExactFillPrivacyInstrumentedTest {
             0,
             canaryLines + keyLines,
         )
+    }
+
+    @Test
+    fun aFieldThatRefusesTheTextIsFoundAgainAndShowsItsEarlierText() {
+        launchFixture(ExactFillPrivacyFixtureActivity.REFUSING_IDENTIFIER)
+
+        val requested = "different"
+        val token = "op-refusing-field"
+        try {
+            dispatchFill(ExactFillPrivacyFixtureActivity.REFUSING_IDENTIFIER, requested, token)
+            fail("a field that refuses the text and the keys must refuse the fill")
+        } catch (refusal: SetTextRejectedException) {
+            assertEquals(MutationDisposition.OBSERVED, refusal.mutation)
+        }
+
+        val verify = dispatchVerify(requested, token)
+        assertEquals(verify.toString(), "mismatch", verifyVerdict(verify))
+        assertTrue(verify.toString(), verify.getJSONObject("data").optBoolean("verifyStable"))
+        assertTrue(verify.toString(), verify.getJSONObject("data").optBoolean("verifyUnchanged"))
+        assertFalse("the answer carries no field text", verify.toString().contains("existing"))
+    }
+
+    @Test
+    fun aPasswordWithTheDotsOfTheOldOneIsRefusedWithoutKeysAndStaysOutOfLogcat() {
+        launchFixture(ExactFillPrivacyFixtureActivity.PASSWORD_IDENTIFIER)
+
+        shell("logcat -b all -c")
+        val canary = "rncanary581"
+        assertEquals(ExactFillPrivacyFixtureActivity.OLD_PASSWORD.length, canary.length)
+        try {
+            dispatchFill(ExactFillPrivacyFixtureActivity.PASSWORD_IDENTIFIER, canary, "op-same-dots")
+            fail("a password field that shows the same dots as before must refuse")
+        } catch (refusal: SetTextRejectedException) {
+            assertEquals(MutationDisposition.POSSIBLE, refusal.mutation)
+            assertTrue(refusal.message!!, refusal.message!!.contains("shows the same dots as before"))
+        }
+        val attempts = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            .findObject(By.desc(ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER))
+        assertEquals(ExactFillPrivacyFixtureActivity.ONE_SET_NO_KEYS, attempts?.text)
+        assertLogcatFree(canary)
     }
 
     // A snapshot taken while a filled field sits off screen must not log the

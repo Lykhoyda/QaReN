@@ -11,6 +11,8 @@ package dev.lykhoyda.qaren.androidrunner
 object TextInputRecipe {
     const val KEYEVENT_PACING_MS = 75L
 
+    private const val DOT = '\u2022'
+
     private val INPUT_TYPE_PATTERN = Regex(".+\\.(\\w*EditText|\\w*AutoCompleteTextView)$")
 
     enum class SetTextOutcome { ACCEPTED, TRANSFORMED, REJECTED, UNVERIFIED }
@@ -80,7 +82,7 @@ object TextInputRecipe {
             }
             // An empty or hint read, or a mask of another length, proves the value did not land.
             if (raw.isEmpty() || placeholderEqual) return "mismatch"
-            val maskedLength = raw.all { it == '\u2022' }
+            val maskedLength = raw.all { it == DOT }
             return if (maskedLength && raw.length != expected.length &&
                 raw.length != expected.codePointCount(0, expected.length)) "mismatch" else "secure-masked"
         }
@@ -92,6 +94,17 @@ object TextInputRecipe {
         if (raw == expected) return if (placeholderEqual) "mismatch" else if (!hintKnown) "ambiguous" else "exact"
         return "mismatch"
     }
+
+    // Proof that the app did not keep the text. A field whose hint equals the requested text is a mismatch whether the
+    // app kept the text or not, so it proves nothing.
+    fun showsEarlierText(verdict: String, requested: String, before: String?, raw: String?): Boolean =
+        verdict == "mismatch" && before != null && raw == before && raw != requested
+
+    // A password field shows one dot for each character, so a new password with as many dots as the old one looks the
+    // same whether the app kept it or not. Keys would show the same dots again.
+    fun sameDots(requested: String, before: String?, after: String?): Boolean =
+        requested.isNotEmpty() && after != null && after == before && after.all { it == DOT } &&
+            (after.length == requested.length || after.length == requested.codePointCount(0, requested.length))
 
     fun verifyObservation(
         expected: String,

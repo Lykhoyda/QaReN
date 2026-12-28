@@ -56,6 +56,7 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
         'DRAWING_ORDER_V1',
         'ANDROID_TOAST_V1',
         'IDENTIFIER_IS_LABEL_V1',
+        'FILL_CAUSE_V1',
       ],
     ],
   ] as const) {

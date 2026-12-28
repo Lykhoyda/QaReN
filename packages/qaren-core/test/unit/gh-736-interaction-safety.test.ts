@@ -196,6 +196,7 @@ test('stale Android runners without scoped exact-interaction semantics are rejec
       'DRAWING_ORDER_V1',
       'ANDROID_TOAST_V1',
       'IDENTIFIER_IS_LABEL_V1',
+      'FILL_CAUSE_V1',
     ],
   });
   assert.deepEqual(
@@ -215,6 +216,7 @@ test('stale Android runners without scoped exact-interaction semantics are rejec
         'DRAWING_ORDER_V1',
         'ANDROID_TOAST_V1',
         'IDENTIFIER_IS_LABEL_V1',
+        'FILL_CAUSE_V1',
       ],
     },
   );

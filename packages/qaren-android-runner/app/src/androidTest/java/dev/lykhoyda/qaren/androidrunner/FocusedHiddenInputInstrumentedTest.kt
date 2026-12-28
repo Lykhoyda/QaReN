@@ -113,6 +113,25 @@ class FocusedHiddenInputInstrumentedTest {
         assertEquals(listOf(""), inputTexts(hidden))
     }
 
+    @Test
+    fun aTransparentPasswordWithTheDotsOfTheOldOneIsRefusedAfterOneSet() {
+        launch(FocusedHiddenInputFixtureActivity.MODE_REFUSING_PASSWORD)
+        val target = nodes(qaSnapshot(), hidden).single()
+        val canary = "rncanary489"
+        assertEquals(ExactFillPrivacyFixtureActivity.OLD_PASSWORD.length, canary.length)
+        try {
+            dispatcher.dispatch(fill(target, canary, "op-hidden-same-dots"))
+            fail("a transparent password that shows the same dots as before must refuse")
+        } catch (refusal: SetTextRejectedException) {
+            assertEquals(MutationDisposition.POSSIBLE, refusal.mutation)
+            assertTrue(refusal.message!!, refusal.message!!.contains("shows the same dots as before"))
+        }
+        assertEquals(
+            listOf(ExactFillPrivacyFixtureActivity.ONE_SET_NO_KEYS),
+            inputTexts(ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER),
+        )
+    }
+
     private fun launch(mode: String) {
         checkNotNull(dispatcher) // before the fixture launches, so the window list is enabled
         val intent = Intent()

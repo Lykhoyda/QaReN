@@ -4902,6 +4902,34 @@ and no hint showing counts as empty, so clearing a plain field verifies as
 `exact`. A clear that reads back the placeholder remains `ambiguous`. Stale
 reads, and null text with unknown hint state, remain `unreadable`.
 
+On Android, an app can refuse a text and put its own back. When the last read
+shows what the field showed before the Fill, the step fails with "The app did not
+keep the typed text: the field shows what it showed before". QaReN does not set
+the text again.
+
+Such an app puts its text back from its JavaScript, which can be slower than the
+read. With a connection to the app, QaReN therefore asks it one empty question
+before that read and waits up to 10 seconds for an answer. If the connection
+breaks, QaReN waits for it within the same 10 seconds and asks once more. When no
+answer comes and the field still reads as the typed text, the step fails and says
+that the app did not answer, or that the connection to it was lost. A masked or
+unreadable field keeps its `UNVERIFIED_FILL` row.
+
+An Android password field shows one dot for each character. A new password with
+as many dots as the old one therefore looks the same whether the app kept it or
+not. The step then fails after one attempt with "The password field shows the
+same dots as before, so QaReN cannot tell whether the app kept the new password",
+also when the app did keep it. Use a password of another length, or fill the
+field with a text of another length in a step before.
+
+These sentences hold no typed text, so a run with secret inputs shows them too.
+A refusal can still go unseen: one that comes after a timer or a server's answer,
+one in a field that is replaced or cannot be read, and a password of another
+length in an app that gives no answer. Without a connection to the app, for
+example in an installed release build, QaReN reads the field at once and does not
+wait. Check the field's effect in a later step when that matters. This requires
+runner capability `FILL_CAUSE_V1`; an older runner is stale.
+
 On Android, a quoted Fill can target a native input that is hidden in place
 (for example, a transparent one-time-code input) when its nonempty frame is
 inside the viewport, clear of the keyboard, and it already holds input focus.

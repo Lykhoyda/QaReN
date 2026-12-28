@@ -3,13 +3,16 @@ package dev.lykhoyda.qaren.androidrunner
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 
 class ExactFillPrivacyFixtureActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,6 +44,13 @@ class ExactFillPrivacyFixtureActivity : Activity() {
             setText("existing")
             showSoftInputOnFocus = false
         }
+        val refusingInput = RefusingEditText(this).apply {
+            contentDescription = REFUSING_IDENTIFIER
+            setText("existing")
+            showSoftInputOnFocus = false
+        }
+        val attempts = TextView(this).apply { contentDescription = ATTEMPTS_IDENTIFIER }
+        val passwordInput = refusingPassword(this, attempts).apply { contentDescription = PASSWORD_IDENTIFIER }
         val inputLayout = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -52,6 +62,9 @@ class ExactFillPrivacyFixtureActivity : Activity() {
             addView(placeholderClearInput, inputLayout)
             addView(plainClearInput, inputLayout)
             addView(keyEventInput, inputLayout)
+            addView(refusingInput, inputLayout)
+            addView(passwordInput, inputLayout)
+            addView(attempts, inputLayout)
         }
         setContentView(container)
         privacyInput.requestFocus()
@@ -100,6 +113,32 @@ class ExactFillPrivacyFixtureActivity : Activity() {
             }
     }
 
+    // Keeps its text whatever the runner does. Keys end before the keyboard app, which could otherwise edit the field.
+    class RefusingEditText(context: Context?) : EditText(context) {
+        var attempts: TextView? = null
+        private var sets = 0
+        private var keys = 0
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+            if (action != AccessibilityNodeInfo.ACTION_SET_TEXT) {
+                return super.performAccessibilityAction(action, arguments)
+            }
+            sets++
+            showAttempts()
+            return false
+        }
+
+        override fun dispatchKeyEventPreIme(event: KeyEvent?): Boolean {
+            keys++
+            showAttempts()
+            return true
+        }
+
+        private fun showAttempts() {
+            attempts?.text = "sets $sets, keys $keys"
+        }
+    }
+
     companion object {
         const val EXTRA_LAYOUT = "layout"
         const val LAYOUT_SCROLL = "scroll"
@@ -107,8 +146,21 @@ class ExactFillPrivacyFixtureActivity : Activity() {
         const val PLACEHOLDER_CLEAR_IDENTIFIER = "rn-fill-placeholder-clear-field"
         const val PLAIN_CLEAR_IDENTIFIER = "rn-fill-plain-clear-field"
         const val KEY_EVENT_IDENTIFIER = "rn-fill-key-event-field"
+        const val REFUSING_IDENTIFIER = "rn-fill-refusing-field"
+        const val PASSWORD_IDENTIFIER = "rn-fill-refusing-password"
+        const val ATTEMPTS_IDENTIFIER = "rn-fill-refusing-password-attempts"
+        const val ONE_SET_NO_KEYS = "sets 1, keys 0"
+        const val OLD_PASSWORD = "old-pass-11"
         const val OFFSCREEN_IDENTIFIER = "rn-fill-offscreen-field"
         const val SCROLL_IDENTIFIER = "rn-fill-scroll"
         const val SCROLL_SPACER_IDENTIFIER = "rn-fill-scroll-spacer"
+
+        fun refusingPassword(context: Context?, attempts: TextView?): RefusingEditText =
+            RefusingEditText(context).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setText(OLD_PASSWORD)
+                showSoftInputOnFocus = false
+                this.attempts = attempts
+            }
     }
 }

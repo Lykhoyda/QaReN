@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 
 // AI-489: a one-time-code field keeps its real input at opacity 0, so Android
 // reports it not visible to the user while it holds input focus.
@@ -18,8 +19,12 @@ class FocusedHiddenInputFixtureActivity : Activity() {
             contentDescription = VISIBLE_IDENTIFIER
             showSoftInputOnFocus = false
         }
+        val attempts = TextView(this)
+        attempts.contentDescription = ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER
         val hiddenInput = if (MODE_REJECTING.equals(mode)) {
             ExactFillPrivacyFixtureActivity.SetTextRejectingEditText(this)
+        } else if (MODE_REFUSING_PASSWORD.equals(mode)) {
+            ExactFillPrivacyFixtureActivity.refusingPassword(this, attempts)
         } else {
             EditText(this)
         }
@@ -35,6 +40,7 @@ class FocusedHiddenInputFixtureActivity : Activity() {
             setPadding(0, resources.displayMetrics.heightPixels / 4, 0, 0)
             addView(visibleInput, inputLayout)
             addView(hiddenInput, inputLayout)
+            addView(attempts, inputLayout)
         }
         if (MODE_DUPLICATE.equals(mode)) {
             val twin = EditText(this)
@@ -53,6 +59,7 @@ class FocusedHiddenInputFixtureActivity : Activity() {
         const val MODE_UNFOCUSED = "unfocused"
         const val MODE_DUPLICATE = "duplicate"
         const val MODE_REJECTING = "rejecting"
+        const val MODE_REFUSING_PASSWORD = "refusing-password"
         const val VISIBLE_IDENTIFIER = "rn-hidden-fixture-visible-field"
         const val HIDDEN_IDENTIFIER = "rn-hidden-fixture-code-field"
     }
