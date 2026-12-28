@@ -955,12 +955,10 @@ fn subprocess_fixture_worker() {
     );
     assert_eq!(prepared["prepared"]["text"], "Bearer ordinary text");
 
-    let mut timeout = shell(
-        ". ./.env; printf '%s' \"$TYPESAFE_API_KEY\" >&2; sleep 5",
+    let output = runner.run(&shell(
+        ". ./.env; printf '%s' \"$TYPESAFE_API_KEY\" >&2; sleep 30",
         dir,
-    );
-    timeout.timeout_seconds = 1;
-    let output = runner.run(&timeout);
+    ));
     assert!(output.timed_out);
     assert_eq!(output.stderr, KEY);
     assert!(!output.summary().contains(KEY));
@@ -1003,7 +1001,7 @@ fn subprocess_fixture_worker() {
     let mut killed = runner
         .spawn_piped(
             &shell(
-                r#". ./.env; printf 'kill tail %s' "$TYPESAFE_API_KEY" >&2; : > kill-ready; sleep 5"#,
+                r#". ./.env; printf 'kill tail %s' "$TYPESAFE_API_KEY" >&2; : > kill-ready; sleep 30"#,
                 dir,
             ),
             &dir.join("killed.log"),
@@ -1012,7 +1010,8 @@ fn subprocess_fixture_worker() {
     until(|| dir.join("kill-ready").exists());
     killed.handle.kill_group();
     // The kill waits only for the shell. Its sleep can hold stderr open a moment longer, and the
-    // log helper keeps an unfinished line back until every holder has closed it.
+    // log helper keeps an unfinished line back until every holder has closed it. A sleep that the
+    // kill missed outlasts this wait.
     let killed_log = || std::fs::read_to_string(dir.join("killed.log")).unwrap();
     until(|| !killed_log().is_empty());
     assert_eq!(killed_log(), "kill tail [REDACTED_SECRET]");
