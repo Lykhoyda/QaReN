@@ -353,11 +353,22 @@ test('a leaving Android toast does not count as the effect of a no-op Tap or non
     '1. Wait for "Board ready"\n2. Tap "back-out"\n3. Wait for "Menu ready"\n',
   );
   assert.equal(ledger.verdict, 'FAIL');
+  assert.ok(tapRun.requests.length >= 2);
   assert.ok(tapRun.requests.every((req) => req.includeToast === undefined));
   const tapRow = ledger.steps.find((step) => step.line === 2);
   assert.ok(tapRow);
   const seen = JSON.stringify(ledger.failure?.seen ?? []);
   assert.ok(!seen.includes('Earlier toast'), seen);
+
+  const scrollRun = harness((_t, read) =>
+    read <= 2 ? { state: 'shown', text: 'Earlier toast' } : { state: 'absent' },
+  );
+  const scrollLedger = await scrollRun.walk(
+    '1. Wait for "Board ready"\n2. Scroll down\n3. Wait for "Menu ready"\n',
+  );
+  assert.equal(scrollLedger.verdict, 'FAIL');
+  assert.ok(scrollRun.requests.length >= 2);
+  assert.ok(scrollRun.requests.every((req) => req.includeToast === undefined));
 });
 
 test('openSession maps Android runner toast replies and fails closed when a snapshot omits toast', (t) => {

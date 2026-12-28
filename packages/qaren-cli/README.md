@@ -6872,14 +6872,10 @@ unobserved protected value or hidden input content cannot prove an assertion.
 In strict mode, once sensitive input pixels, code rows or a protected
 value's visible echo are observed, screenshots are withheld for the rest of the walk.
 Non-strict screenshots follow the [effective media policy](#video-publication). On
-Android, active and queued text toasts of the app are read only during
-`✓ "…" is not on screen` checks (usually screenshots have already stopped earlier —
-in `video: strict` when the plan types text, and in the default mode at a password
-field — so toast echo checks mainly protect post-login media after a saved sign-in
-reset the publishable window when the plan itself types nothing: `video: strict`
-then keeps the recording from being published if that check reads a toast repeating
-any value typed during sign-in, while the default mode withholds further screenshots
-and the recording only when the toast repeats a secret such as a password or code). See the
+Android, a visible echo can also be in a text toast of the app, but only in one
+that an "is not on screen" check reads. In strict mode any typed value counts, also
+one typed by a saved sign-in; in the default mode only a secret such as a password
+or code does. See the
 [structural privacy regression cases](../qaren-core/test/unit/qa/split-digit-privacy.test.ts)
 and [Saved blocks](#saved-blocks).
 

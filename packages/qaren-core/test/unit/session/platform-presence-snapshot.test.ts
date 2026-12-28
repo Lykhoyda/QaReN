@@ -22,7 +22,19 @@ import {
   getFastRunnerState,
   runIOS,
 } from '../../../dist/runners/qaren-ios-runner-client.js';
-import { REQUIRED_IOS_COMMANDS, REQUIRED_IOS_FEATURES } from '../../../dist/runners/protocol.js';
+import {
+  _setAndroidRunnerStateForTest,
+  _setFetchForTest as _setAndroidFetchForTest,
+} from '../../../dist/runners/qaren-android-runner-client.js';
+import {
+  REQUIRED_ANDROID_COMMANDS,
+  REQUIRED_ANDROID_FEATURES,
+  REQUIRED_IOS_COMMANDS,
+  REQUIRED_IOS_FEATURES,
+  RUNNER_PROTOCOL_VERSION,
+  getPluginVersion,
+} from '../../../dist/runners/protocol.js';
+import { QA_READ_ONLY_CAPABILITY } from '../../../dist/runners/qa-native-policy.js';
 import { clearRefMap, hasRefMap } from '../../../dist/fast-runner-ref-map.js';
 import { parseEnvelope } from '../../helpers/result-helpers.js';
 import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
@@ -52,6 +64,8 @@ afterEach(() => {
   _setFetchForTest(globalThis.fetch);
   _setRunnerStateForTest(null);
   _setCapabilitiesForTest([]);
+  _setAndroidFetchForTest(globalThis.fetch);
+  _setAndroidRunnerStateForTest(null);
   clearRefMap();
 });
 
@@ -137,6 +151,170 @@ test('device snapshot forwards the opt-in through the wrapper using the actual h
   });
   assert.equal(Object.hasOwn(genericLegacy.data, 'presenceCapture'), false);
   assert.equal(Object.hasOwn(genericLegacy.data.nodes[0], 'presence'), false);
+});
+
+// ANDROID_TOAST_V1: only Android absence-check snapshots ask the native runner to probe NotificationManagerService's toast queue.
+test('device snapshot forwards includeToast through the wrapper on Android only when asked', async () => {
+  const androidRequests: Record<string, unknown>[] = [];
+  _setActiveSessionForTest({
+    name: 'android-toast-test',
+    platform: 'android',
+    deviceId: 'emulator-5784',
+    appId: 'com.test',
+    openedAt: 'now',
+  });
+  _setAndroidRunnerStateForTest({
+    hostPort: 22089,
+    devicePort: 22089,
+    pid: process.pid,
+    deviceId: 'emulator-5784',
+    bundleId: 'com.test',
+    startedAt: 'now',
+  });
+  _setAndroidFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health')) {
+      return Response.json({
+        ok: true,
+        protocolVersion: RUNNER_PROTOCOL_VERSION,
+        runnerVersion: getPluginVersion(),
+        commands: REQUIRED_ANDROID_COMMANDS,
+        capabilities: [...REQUIRED_ANDROID_FEATURES, QA_READ_ONLY_CAPABILITY],
+      });
+    }
+    assert.equal(String(url), 'http://127.0.0.1:22089/command');
+    const { commandId, ...body } = JSON.parse(String(init?.body));
+    assert.equal(typeof commandId, 'string');
+    androidRequests.push(body);
+    return Response.json({
+      ok: true,
+      data: {
+        nodes: [
+          {
+            index: 0,
+            depth: 0,
+            type: 'Application',
+            packageName: 'com.test',
+            rect: { x: 0, y: 0, width: 1080, height: 2340 },
+          },
+          {
+            index: 1,
+            depth: 1,
+            parentIndex: 0,
+            type: 'Window',
+            packageName: 'com.test',
+            rect: { x: 0, y: 0, width: 1080, height: 2340 },
+          },
+          {
+            index: 2,
+            depth: 2,
+            parentIndex: 1,
+            type: 'android.widget.TextView',
+            label: 'Board ready',
+            packageName: 'com.test',
+            visibleToUser: true,
+            hittable: true,
+            enabled: true,
+            rect: { x: 20, y: 80, width: 400, height: 60 },
+          },
+        ],
+        truncated: false,
+        normalizationDroppedNodes: 0,
+        snapshotGeneration: 7,
+        pointScale: 2.75,
+        keyboardVisible: false,
+        ...(body.includeToast === true ? { toast: { state: 'shown', text: 'Tulip total' } } : {}),
+      },
+    });
+  });
+  const snapshot = createDeviceSnapshotHandler();
+  const withToast = parseEnvelope(
+    await snapshot({
+      action: 'snapshot',
+      platformPresence: true,
+      presenceBudgetMs: 20_000,
+      qaReadOnly: true,
+      includeToast: true,
+    }),
+  );
+  assert.equal(withToast.ok, true, JSON.stringify(withToast));
+  assert.deepEqual(androidRequests.pop(), {
+    command: 'snapshot',
+    appBundleId: 'com.test',
+    platformPresence: true,
+    presenceBudgetMs: 20_000,
+    qaReadOnly: true,
+    includeToast: true,
+  });
+  assert.deepEqual(withToast.data.toast, { state: 'shown', text: 'Tulip total' });
+
+  for (const extra of [{}, { includeToast: false }] as const) {
+    const withoutToast = parseEnvelope(
+      await snapshot({
+        action: 'snapshot',
+        platformPresence: true,
+        presenceBudgetMs: 20_000,
+        qaReadOnly: true,
+        ...extra,
+      }),
+    );
+    assert.equal(withoutToast.ok, true, JSON.stringify(withoutToast));
+    const sent = androidRequests.pop();
+    assert.deepEqual(sent, {
+      command: 'snapshot',
+      appBundleId: 'com.test',
+      platformPresence: true,
+      presenceBudgetMs: 20_000,
+      qaReadOnly: true,
+    });
+    assert.equal(Object.hasOwn(sent ?? {}, 'includeToast'), false);
+    assert.equal(Object.hasOwn(withoutToast.data, 'toast'), false);
+  }
+
+  _setActiveSessionForTest({
+    name: 'presence-test',
+    platform: 'ios',
+    deviceId: 'sim',
+    appId: 'com.test',
+    openedAt: 'now',
+  });
+  const iosRequests: Record<string, unknown>[] = [];
+  _setFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health')) {
+      return Response.json({
+        ok: true,
+        protocolVersion: 2,
+        commands: REQUIRED_IOS_COMMANDS,
+        capabilities: [
+          ...REQUIRED_IOS_FEATURES,
+          'HONEST_HITTABLE',
+          'PLATFORM_PRESENCE_V2',
+          'QA_READ_ONLY_V1',
+        ],
+      });
+    }
+    const { commandId, ...body } = JSON.parse(String(init?.body));
+    assert.equal(typeof commandId, 'string');
+    iosRequests.push(body);
+    return Response.json({
+      ok: true,
+      data: {
+        nodes: [{ index: 0, type: 'Button', rect: { x: 0, y: 0, width: 10, height: 10 } }],
+        snapshotGeneration: 1,
+        keyboardVisible: false,
+      },
+    });
+  });
+  const iosSnapshot = parseEnvelope(
+    await snapshot({
+      action: 'snapshot',
+      platformPresence: true,
+      presenceBudgetMs: 20_000,
+      qaReadOnly: true,
+      includeToast: true,
+    }),
+  );
+  assert.equal(iosSnapshot.ok, true, JSON.stringify(iosSnapshot));
+  assert.equal(Object.hasOwn(iosRequests[0] ?? {}, 'includeToast'), false);
 });
 
 // A Wait right above the iOS keyboard relies on this list to find a cover without a name, which the runner's
