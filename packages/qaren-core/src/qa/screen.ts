@@ -213,6 +213,7 @@ const keyboardCoveredElements = new WeakSet<Element>();
 const keyboardStripElements = new WeakSet<Element>();
 const keyboardLayers = new WeakSet<Element>();
 const dockedBars = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
+const possibleDockedBars = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const literalTextContributors = new WeakSet<Element>();
 // Native scroll containers (iOS names, Android class suffixes); only native-backed elements are ever members.
 const scrollContainers = new WeakMap<Element, string>();
@@ -250,6 +251,12 @@ export function isKeyboardLayer(element: Element): boolean {
 // The frame of the bar an app docks on the iOS keyboard, for whatever stands on that bar.
 export function dockedBarOf(element: Element): NativeNode['rect'] {
   return dockedBars.get(element);
+}
+
+// The frame of what may be such a bar, in an ordinary reading that does not list the view iOS docks it in. An app's page
+// that ends where the keyboard starts looks the same there, so this only tells that a reading of every view is worth it.
+export function possibleDockedBarOf(element: Element): NativeNode['rect'] {
+  return possibleDockedBars.get(element);
 }
 
 // The keyboard, its keys, and whatever else stands in a window of its own. isKeyboardPart is wider: where the keyboard
@@ -1161,6 +1168,17 @@ export function join(
     dockRect && dockRect.y > (screenRect?.y ?? 0) && barHeight > 0
       ? { ...dockRect, height: barHeight }
       : undefined;
+  // An ordinary reading leaves that view out when iOS gives it no label, as under a bar with a scrolling row.
+  const bareLayer =
+    keyboardLayer !== undefined && !dockRect ? nodes[keyboardLayer].rect : undefined;
+  const mayBeBar = ({ parentIndex, rect }: NativeNode): boolean =>
+    !!bareLayer &&
+    !!rect &&
+    parentIndex === dock &&
+    rect.x === bareLayer.x &&
+    rect.width === bareLayer.width &&
+    rect.y > (screenRect?.y ?? 0) &&
+    Math.abs(rect.y + rect.height - bareLayer.y) < 1;
   const centredIn = (n: NativeNode, area: NonNullable<NativeNode['rect']>): boolean => {
     if (!n.rect) return false;
     const x = n.rect.x + n.rect.width / 2;
@@ -1952,6 +1970,7 @@ export function join(
       ancestors.push(elements[p]);
       if (p === keyboardContainer) keyboardParts.add(elements[i]);
       if (p === dock && dockedBar && i !== keyboardLayer) dockedBars.set(elements[i], dockedBar);
+      if (mayBeBar(nodes[p])) possibleDockedBars.set(elements[i], nodes[p].rect!);
     }
     if (ancestors.length) nativeAncestors.set(elements[i], ancestors);
     const bounds = clippingViewport(viewport, i);

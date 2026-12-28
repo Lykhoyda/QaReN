@@ -5639,7 +5639,11 @@ bar. When an app has several bars with the same text or testID in the same place
 each of them has to show it uncovered, because React does not tell which one is
 docked. A view of the bar that lets touches through can hide the element; the line
 then passes, and a Wait gets [the note below](#ios-wait-cover-check), also under a
-plain view as large as the bar. The app's words behind the bar stay covered.
+plain view as large as the bar. An element whose middle a view of the bar cuts off,
+such as a row that scrolls or a box with `overflow: 'hidden'`, stays covered. The app's
+words behind the bar stay covered in the margin only. A Wait for a word whose middle
+lies higher up behind the bar still passes, without a note: behind a bar 44 pt high
+that is its top 13 pt.
 On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
 reports, or about 44 pt when it shows the Passwords bar; an element centred in
 that strip stays covered, and so does every element in the margin when the

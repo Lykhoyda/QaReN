@@ -1,6 +1,7 @@
 // Screens of the iOS Test App with a bar of its own (React Native's InputAccessoryView) docked on the open keyboard, as
 // the runner and React reported them. The character keys and unnamed wrappers of the app's own window are left out, and
-// so are React's views outside the bars. React lists every bar of the app, docked or not.
+// so are React's views outside the bars. React lists every bar of the app, docked or not; `row` and `box` keep the docked
+// one alone.
 import { readFileSync } from 'node:fs';
 import { captureScreen } from '../../../dist/qa/capture.js';
 import type { Screen } from '../../../dist/qa/screen.js';

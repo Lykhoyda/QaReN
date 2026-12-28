@@ -110,6 +110,119 @@ test("a Wait keeps failing on the bar's first word under a view, though iOS repe
   await passes('Hidden word', withLid([0, 0, 100, 44]));
 });
 
+test('a Wait keeps failing on a word of the bar that a box around it cuts off', async () => {
+  // A box 100 wide with `overflow: 'hidden'`, whose text starts 130 from its left edge.
+  await fails('Boxed word', recordedBar('box'));
+  await passes('Tail', recordedBar('box'));
+});
+
+// The recorded word is at 140 to 230 across the bar.
+const boxed = (frame: Frame | null): BarScreen => {
+  const bar = recordedBar('box');
+  bar.hosts.find(([, , , , facts], i) => facts.clips && bar.hosts.some(([on]) => on === i))![3] =
+    frame;
+  return bar;
+};
+
+test('a Wait counts a word of the bar that a box cuts by the middle of the word', async () => {
+  await passes('Boxed word', boxed([10, 0, 220, 44]));
+  await passes('Boxed word', boxed([10, 12, 176, 20]));
+  await fails('Boxed word', boxed([10, 12, 174, 20]));
+  // Nothing tells where a box without a measured frame cuts.
+  await fails('Boxed word', boxed(null));
+});
+
+test('a Wait passes on the words in view in a scrolling row of the bar, and fails on those the row cuts off', async () => {
+  // The strip of the row's scroll indicator lies over the middle of each word.
+  const row = recordedBar('row');
+  for (const quoted of ['Near chip', 'Next chip']) await passes(quoted, row);
+  for (const quoted of ['Cut chip', 'Far chip']) await fails(quoted, row);
+});
+
+// The view iOS docks a bar in, as the runner's ordinary reading leaves it out when iOS gives it no label.
+const unheld = (rows: BarRow[]): BarRow[] => {
+  const [holder] = rows.findLast(([, , testID]) => testID === 'inputView')!;
+  const at = (i: number | null) => (i === null || i < holder! ? i : i - 1);
+  return rows.flatMap(([on, ...row], i): BarRow[] =>
+    i === holder ? [] : [[on === holder ? rows[holder!][0] : at(on), ...row]],
+  );
+};
+
+test('a Wait passes on a bar whose holder the ordinary reading leaves out', async () => {
+  for (const phone of ['iphone-17', 'iphone-se'] as const) {
+    const tools = recordedBar('tools', phone);
+    tools.short = unheld(tools.short);
+    for (const quoted of ['Finish', 'bar-finish']) await passes(quoted, tools);
+    const cover = recordedBar('cover', phone);
+    cover.short = unheld(cover.short);
+    await fails('Hidden word', cover);
+  }
+});
+
+test('a Wait keeps failing when a reading of every view does not list what holds the bar either', async () => {
+  // With the views around it left out up to its window, nothing tells the bar from a page of the app that ends there.
+  const tools = recordedBar('tools');
+  tools.everyView = unheld(unheld(tools.everyView));
+  await fails('Finish', tools);
+});
+
+test('a Wait takes no other view over a scrolling row for its scroll indicator', async () => {
+  const STRIP: Frame = [0, 548, 190, 22];
+  // The recorded strips as [change] leaves them, each with its thumb.
+  const strips = (change: (strip: BarRow, thumb: BarRow, rows: BarRow[]) => void): BarScreen => {
+    const bar = recordedBar('row');
+    const rows = bar.everyView;
+    for (const [i, strip] of rows.entries())
+      if (`${strip[4]}` === `${STRIP}`) change(strip, rows.find(([on]) => on === i)!, rows);
+    return bar;
+  };
+  await passes(
+    'Near chip',
+    strips(() => {}),
+  );
+  const covers: Record<string, BarScreen> = {
+    'named by a testID': strips((strip) => (strip[2] = 'row-cover')),
+    'without a thumb': strips((strip, thumb) => (thumb[0] = strip[0])),
+    'with a thumb of its own name': strips((_, thumb) => (thumb[2] = 'row-line')),
+    'with a line along its inner edge': strips((_, thumb) => (thumb[4] = [3, 548, 92, 3])),
+    'with a thicker line': strips((_, thumb) => (thumb[4] = [3, 566, 92, 4])),
+    'holding more than a line': strips((strip, thumb, rows) => {
+      rows.push([rows.indexOf(strip), 'Other', null, null, [3, 556, 92, 5], true]);
+    }),
+    'thicker than an indicator': strips((strip) => (strip[4] = [0, 539, 190, 31])),
+    'beside the row': strips((strip, _, rows) => (strip[0] = rows[strip[0]!][0])),
+  };
+  for (const [name, bar] of Object.entries(covers)) {
+    const { verdict } = await wait('Near chip', bar);
+    assert.equal(verdict, 'FAIL', name);
+  }
+});
+
+test("a Wait keeps failing under an app's view that looks like the row's scroll indicator", async () => {
+  // React lists the app's view, and never the indicator.
+  const row = recordedBar('row');
+  const list = row.hosts.findIndex(([, type]) => type === 'RCTScrollView');
+  row.hosts.push([row.hosts[list][0], 'RCTView', null, [0, 19, 190, 22], { order: 1 }]);
+  await fails('Near chip', row);
+});
+
+test('a Wait passes on a bar that the app keeps in a list of its page', async () => {
+  // Such a list cuts off what it holds, but iOS shows the bar outside it.
+  const tools = recordedBar('tools');
+  tools.hosts.find(([, , testID]) => testID === 'proof-screen')![1] = 'RCTScrollView';
+  await passes('Finish', tools);
+});
+
+test("a Wait takes no view of the page for one of the bar's, not even under the same testID", async () => {
+  // Counted from the bar's corner, the page's button would stand on the bar's, under a view as large as the bar.
+  const tools = recordedBar('tools');
+  const [, , , at] = tools.hosts.find(([, , testID]) => testID === 'bar-finish')!;
+  const page = tools.hosts.findIndex(([, , testID]) => testID === 'proof-screen');
+  tools.hosts.push([page, 'RCTView', 'bar-finish', at, { ownLayer: true, order: 50 }]);
+  tools.hosts.push([page, 'RCTImageView', null, [0, 0, 402, 44], { ownLayer: true, order: 51 }]);
+  for (const quoted of ['Finish', 'bar-finish']) await passes(quoted, tools);
+});
+
 test('a Wait passes with a note on a word under a view that lets touches through', async () => {
   // Nothing in the readings tells whether such a view paints anything.
   await passes('Hidden word', withLid([130, 0, 142, 44], 'none'), 'suspect');
