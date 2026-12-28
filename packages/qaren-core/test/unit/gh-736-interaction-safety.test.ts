@@ -194,6 +194,7 @@ test('stale Android runners without scoped exact-interaction semantics are rejec
       'SCROLLABLE_FACT_V1',
       'COVER_SCREENSHOT_OPT_IN_V1',
       'DRAWING_ORDER_V1',
+      'ANDROID_TOAST_V1',
     ],
   });
   assert.deepEqual(
@@ -211,6 +212,7 @@ test('stale Android runners without scoped exact-interaction semantics are rejec
         'SCROLLABLE_FACT_V1',
         'COVER_SCREENSHOT_OPT_IN_V1',
         'DRAWING_ORDER_V1',
+        'ANDROID_TOAST_V1',
       ],
     },
   );

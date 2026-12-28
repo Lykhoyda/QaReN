@@ -91,6 +91,8 @@ class CommandDispatcher(
         // The live focus section only: a full dump can print an earlier ANR's saved focus first.
         internal val FOCUS_DUMP =
             if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows"
+        internal const val NOTIFICATION_DUMP = ToastProbe.NOTIFICATION_DUMP
+        internal const val WINDOW_TOKENS_DUMP = ToastProbe.WINDOW_TOKENS_DUMP
 
         val SUPPORTED_COMMANDS = listOf(
             "snapshot", "tap", "press", "type", "fill", "verifyInput", "drag", "swipe",
@@ -782,6 +784,7 @@ class CommandDispatcher(
                 .put("normalizationDroppedNodes", assembled.droppedNodes)
                 .put("snapshotGeneration", generation)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
+                .put("toast", toastJson(readToast(appPackage, checkFadingWindow = presenceBudgetMs == null)))
                 .apply {
                     QaHierarchy.statusBarBottom(windows, appPackage, displayBounds())?.let { put("statusBarBottom", it) }
                     if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
@@ -816,6 +819,86 @@ class CommandDispatcher(
     internal var childGetter: (AccessibilityNodeInfo, Int) -> AccessibilityNodeInfo? = { parent, index -> parent.getChild(index) }
     internal var beforeQaReadStage: ((String) -> Unit)? = null
     internal var sampleNanoTime: () -> Long = System::nanoTime
+    internal var toastReader: ((String, Boolean) -> ToastProbe.State)? = null
+
+    private val toastLock = Any()
+    private val recentToastPackages = HashSet<String>()
+    private var toastWindowMayRemain = true
+
+    private fun readToast(appPackage: String, checkFadingWindow: Boolean): ToastProbe.State {
+        toastReader?.let { return it(appPackage, checkFadingWindow) }
+        val queue = try {
+            val until = SystemClock.uptimeMillis() + ToastProbe.READ_BUDGET_MS
+            val fd = instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP)
+            val header = ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
+                ToastProbe.readNotificationHeader(stream, until, SystemClock::uptimeMillis, SystemClock::sleep)
+            }
+            header?.let(ToastProbe::parseToastQueue)
+        } catch (e: Exception) {
+            null
+        }
+        val recentOwn: Boolean
+        val checkWindows: Boolean
+        synchronized(toastLock) {
+            if (queue != null && queue.isNotEmpty()) {
+                toastWindowMayRemain = true
+                queue.forEach { recentToastPackages.add(it.pkg) }
+            }
+            recentOwn = appPackage in recentToastPackages
+            checkWindows = checkFadingWindow || toastWindowMayRemain
+        }
+        var windowChecked = false
+        var windowPresent: Boolean? = null
+        val state = ToastProbe.evaluate(
+            appPackage = appPackage,
+            queue = queue,
+            recentOwnToast = recentOwn,
+            checkFadingWindow = checkWindows,
+        ) {
+            windowChecked = true
+            windowPresent = try {
+                val until = SystemClock.uptimeMillis() + ToastProbe.READ_BUDGET_MS
+                val fd = instrumentation.uiAutomation.executeShellCommand(WINDOW_TOKENS_DUMP)
+                val dump = ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
+                    ToastProbe.readWindowTokens(stream, until, SystemClock::uptimeMillis, SystemClock::sleep)
+                }
+                dump?.let(ToastProbe::hasShownToastWindow)
+            } catch (e: Exception) {
+                null
+            }
+            windowPresent
+        }
+        synchronized(toastLock) {
+            if (queue != null && queue.isEmpty() && windowChecked && windowPresent == false) {
+                toastWindowMayRemain = false
+                recentToastPackages.clear()
+            } else if (queue != null && queue.none { it.pkg == appPackage } && windowChecked && windowPresent == false) {
+                recentToastPackages.remove(appPackage)
+            }
+        }
+        return state
+    }
+
+    private fun toastJson(state: ToastProbe.State): JSONObject = when (state) {
+        ToastProbe.State.Absent -> JSONObject().put("state", "absent")
+        is ToastProbe.State.Shown -> JSONObject()
+            .put("state", "shown")
+            .put("text", state.text)
+            .apply {
+                if (state.queuedTexts.isNotEmpty()) put("queuedTexts", JSONArray(state.queuedTexts))
+                if (state.queuedUnreadable) put("queuedUnreadable", true)
+            }
+        is ToastProbe.State.Pending -> JSONObject()
+            .put("state", "pending")
+            .put("text", state.text)
+            .apply {
+                if (state.queuedTexts.isNotEmpty()) put("queuedTexts", JSONArray(state.queuedTexts))
+                if (state.queuedUnreadable) put("queuedUnreadable", true)
+            }
+        is ToastProbe.State.Unreadable -> JSONObject()
+            .put("state", "unreadable")
+            .put("reason", state.reason.wire)
+    }
 
     private val liveTree = object : QaHierarchy.LiveTree<AccessibilityNodeInfo> {
         override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount

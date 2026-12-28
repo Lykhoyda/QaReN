@@ -1129,6 +1129,9 @@ export class ObservedPrivacy {
       }
     const text = [
       ...screen.visibleText,
+      ...(screen.toast?.state === 'shown' || screen.toast?.state === 'pending'
+        ? [screen.toast.text, ...(screen.toast.queuedTexts ?? [])]
+        : []),
       ...screen.elements
         .filter((element) => !element.offscreen && !element.ref.startsWith('react:'))
         .flatMap((element) => [element.label ?? '', element.value ?? '']),

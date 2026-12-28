@@ -5057,6 +5057,32 @@ be read and are not checked. A screen that changes continuously, such as an
 animation or a countdown, never settles and stays unsure; a card a late network
 response adds after the check passed is outside what one check can prove.
 
+On Android, a native toast (`Toast` / `ToastAndroid`, unlike a banner or snackbar
+drawn inside the app's own window) uses a non-touchable window that Android omits
+from the accessibility window list, so a literal `✓ "…"` check and a `Wait for "…"`
+do not read it. For `✓ "…" is not on screen`, the Android runner
+(`ANDROID_TOAST_V1`; an older runner takes the rebuild path) also reads Android's
+notification toast queue and toast window tokens for the app under test. On
+Android 11 and newer, while a text toast of the app has its toast window on screen
+and its first two lines hold the quoted words (with unseen characters dropped as
+above), the target counts as present (`in a toast`): the check never passes while
+the toast shows those words, and fails with
+`"<text>" is still on screen in a toast after the check's 15 s allowance` when the
+app keeps that toast on screen across the allowance. On a long single-line toast
+that wraps past two lines without a line break, Android's queue still holds the
+whole text, so words cut off at the end of the toast still count as present. When
+the words appear only after the second line break of a text toast (where Android
+can cut a toast to two lines), when the app has queued a toast carrying the words
+that is not yet drawn, when the app shows a toast with a custom view or runs on
+Android 10 or older (where Android's queue does not expose the toast's words),
+when a toast window is still leaving the screen after its queue entry ended, or
+when Android's toast state could not be read, the read stays `CHECK_UNSURE`.
+Because `✓ "…" is not on screen` waits up to 15 s for the words to leave, and a
+single Android toast (`SHORT` about 2 s, `LONG` about 3.5 s) fades well within
+that allowance, a passing check proves that no toast of the app still shows the
+words when the check finishes — not that a single toast never appeared before
+fading.
+
 A screen pushed over another one usually leaves the lower screen mounted and
 hidden. QaReN compares the quoted words with the text and labels of those
 hidden views inside the app and gets one answer per view: it carries them, it

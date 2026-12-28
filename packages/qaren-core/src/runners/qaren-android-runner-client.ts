@@ -3556,6 +3556,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       pointScale?: unknown;
       statusBarBottom?: unknown;
       requiresFreshGeneration?: unknown;
+      toast?: unknown;
     };
     if (Array.isArray(data.nodes)) {
       if (qaReadOnly) admitQaSnapshotReply(admitted, data.snapshotGeneration, args.qaContext);
@@ -3617,6 +3618,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           ...(qaReadOnly && Object.hasOwn(data, 'presenceCapture')
             ? { presenceCapture: data.presenceCapture }
             : {}),
+          ...(qaReadOnly && Object.hasOwn(data, 'toast') ? { toast: data.toast } : {}),
         },
         { meta: { snapshotVerdict, ...recoveryMeta } },
       );

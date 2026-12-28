@@ -1418,6 +1418,7 @@ const ABSENCE_MATCH: Record<AbsenceMatch, string> = {
   text: 'in visible text',
   label: 'in an accessibility label',
   testID: 'as the testID of a visible element',
+  toast: 'in a toast',
 };
 
 function absenceUnsure(
@@ -1453,6 +1454,16 @@ function absenceUnsure(
       const name = anchor?.kind === 'wait' ? anchor.quoted : anchor?.text;
       return `${opening}: "${name}" from line ${anchor?.line}, the screen it is checked on, was not on the last read; add a Wait for the screen the check is meant for`;
     }
+    case 'toast-unreadable':
+      return `${opening}: a toast of the app was on screen whose words Android does not expose, so it may be there`;
+    case 'toast-fading':
+      return `${opening}: a toast window was still leaving the screen on the last read, so its words could not be read`;
+    case 'toast-queued':
+      return `${opening}: the app had queued a toast carrying it that was not yet shown on the last read`;
+    case 'toast-clipped':
+      return `${opening}: a toast of the app carries it after the second line break, where Android can cut a toast short`;
+    case 'toast-probe':
+      return `${opening}: the last read of the screen could not check whether the app was showing a toast`;
   }
 }
 

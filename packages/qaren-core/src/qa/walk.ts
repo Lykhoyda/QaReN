@@ -1473,6 +1473,7 @@ export async function openSession(
         normalizationDroppedNodes: data.normalizationDroppedNodes,
         appAlertWindowIndex: data.appAlertWindowIndex,
         focusedWindowId: data.focusedWindowId,
+        ...(Object.hasOwn(data, 'toast') ? { toast: data.toast } : {}),
         snapshotVerdict: meta?.snapshotVerdict,
         systemModal: meta?.systemModal,
         snapshotDiagnostics: data.snapshotDiagnostics,

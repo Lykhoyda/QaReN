@@ -19,7 +19,7 @@ class ReaderPrimitiveGuardTest {
                 file == "PlayProtectDecline.kt" && call.value == "bound.click(" -> true
                 file == "CommandDispatcher.kt" && call.value.endsWith(".executeShellCommand(") -> {
                     val argument = code.substring(call.range.last + 1).substringBefore(')')
-                    argument == "FOCUS_DUMP" || argument == "\"dumpsys input_method\""
+                    argument in setOf("FOCUS_DUMP", "NOTIFICATION_DUMP", "WINDOW_TOKENS_DUMP", "\"dumpsys input_method\"")
                 }
                 else -> counted.containsMatchIn(code.substring(0, call.range.first))
             }
