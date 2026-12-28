@@ -4245,8 +4245,10 @@ types.
 To replace a field's text, the iOS runner taps the field itself three times, which selects the
 line, and then deletes with keys. It does not tap the field's right end, so a button drawn there,
 such as a clear or show-password button, is not pressed. Where the live hit read does not call the
-field hittable, only the keys are sent. **Known limit:** in a field with several lines, old text
-below the line in its middle can remain. The read-back then does not match. The
+field hittable, only the keys are sent. **Known limits:** iOS calls the field hittable while any
+part of it shows, so a view or keyboard that comes over the field's middle with the focus and
+leaves a part of the field free gets the three taps. In a field with several lines, old text below
+the line in its middle can remain. The read-back then does not match. The
 [Fill ladder](#fill-ladder) can set the exact text through the field's change handler; without
 that, the step fails and says that old text can remain.
 
