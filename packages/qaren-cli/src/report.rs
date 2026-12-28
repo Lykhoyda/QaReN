@@ -2073,7 +2073,9 @@ mod tests {
     #[test]
     fn the_advice_for_a_start_covered_by_a_system_dialog_is_not_headed_as_a_plan_edit() {
         let ledger: Ledger = serde_json::from_value(serde_json::json!({
-            "verdict": "REFUSED", "path": "walk", "blocks": [], "steps": [],
+            "verdict": "REFUSED", "path": "walk", "blocks": [],
+            "steps": [{ "block": "plan", "origin": "plan", "line": 2, "attempt": 1, "kind": "step",
+                "resolvedBy": "exact", "t": 0, "outcome": "fail", "text": "starts on: \"Welcome\"" }],
             "jev": { "calls": 0, "medianMs": 0 },
             "refusedPlanLine": 2, "llmTurns": 0, "escapes": 0, "recoveries": 0,
             "failure": { "step": 2, "seen": "BLOCK_START_MISSING: covered",
