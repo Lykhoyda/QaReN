@@ -951,7 +951,13 @@ package called `node` is no such pin. Direct Gradle builds and an explicit `ios.
 workspace never get the pinned Node. A dry run and every log show the plain
 `pnpm exec expo …` command.
 
-This ends where a build starts pnpm itself. `pnpm exec`, `pnpm run` or `pnpm <tool>` in a
+For such an app this order, and which variables a command receives, hold from the first
+command QaReN runs, also when one of the app's own package scripts starts `qaren`.
+`qaren check`, `qaren pr` and `qaren doctor` take the app that the config belongs to,
+`qaren prepare` and `qaren prewarm` the scenario's app, and `cleanup`, `status`, `complete`,
+`publish`, `actions` and `watch` the app in the folder they start in.
+
+The order ends where a build starts pnpm itself. `pnpm exec`, `pnpm run` or `pnpm <tool>` in a
 Gradle or Xcode script keeps pnpm's own order, in which the packages' commands come first,
 and so does a script that runs `npx`, puts `node_modules/.bin` first itself or names a file
 in it.
@@ -962,7 +968,7 @@ stop is exit code 4 and names its cause and the next step:
 | Code | `failure.subreason` | Meaning |
 |---|---|---|
 | `PNPM_LAUNCH_UNSUPPORTED` | `search_path_lost` | pnpm, or a wrapper around it, cleared the search path that QaReN gave it |
-| `PNPM_LAUNCH_UNSUPPORTED` | `start_file_missing` | pnpm made no start file for Expo in the app or its workspace root |
+| `PNPM_LAUNCH_UNSUPPORTED` | `start_file_missing` | pnpm made no start file for Expo in the `node_modules` folder of the app or its workspace root: neither lists `expo`, or `modulesDir` names another folder |
 | `PNPM_LAUNCH_UNSUPPORTED` | `start_file_unknown` | the start file is of a kind QaReN does not know, and a package's own `node` lies beside it |
 | `PNPM_NODE_PIN_UNUSABLE` | `node_pin_mixed` | the pinned Node's folder holds more than `node`, `npm`, `npx` and `corepack` |
 | `PNPM_NODE_PIN_UNUSABLE` | `node_pin_not_installed` | the app asks for a Node that the install did not bring, or that differs from the lockfile |

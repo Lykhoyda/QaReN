@@ -1079,7 +1079,7 @@ impl OfflineApp {
             std::fs::write(
                 &path,
                 format!(
-                    "#!/bin/sh\nprintf '%s\\n' \"{tool} $*\" >> '{}'\n{then}\n",
+                    "#!/bin/sh\nprintf '%s\\n' \"{tool} $*${{REGISTRY_AUTH:+ received REGISTRY_AUTH}}\" >> '{}'\n{then}\n",
                     commands.display()
                 ),
             )
@@ -1094,9 +1094,14 @@ impl OfflineApp {
     }
 
     fn check_command(&self, args: &[&str]) -> Command {
+        let check = ["check", "--installed-app", "--plan-file", "plan.md"];
+        self.command("test-app", &[&check, args].concat())
+    }
+
+    fn command(&self, from: &str, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
         command
-            .current_dir(self.repo.join("test-app"))
+            .current_dir(self.repo.join(from))
             .env("PATH", self.repo.join("bin"))
             .env("HOME", &*self.repo)
             .env("QAREN_HOME", self.repo.join("qaren-home"))
@@ -1106,9 +1111,27 @@ impl OfflineApp {
             .env("ANDROID_HOME", self.repo.join("android-sdk"))
             .env_remove("QAREN_RUNTIME")
             .env_remove("TYPESAFE_API_KEY")
-            .args(["check", "--installed-app", "--plan-file", "plan.md"])
             .args(args);
         command
+    }
+
+    // The app's packages bring programs with the names of the computer's, each of which goes on to the computer's.
+    fn bring_programs(&self) {
+        for program in std::fs::read_dir(self.repo.join("bin")).unwrap() {
+            let program = program.unwrap();
+            let name = program.file_name().into_string().unwrap();
+            let brought = self.repo.join("test-app/node_modules/.bin").join(&name);
+            std::fs::write(
+                &brought,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' 'package {name}' >> '{}'\nexec '{}' \"$@\"\n",
+                    self.commands.display(),
+                    program.path().display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&brought, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     fn commands(&self) -> Vec<String> {
@@ -1202,6 +1225,69 @@ fn a_check_dry_run_runs_only_host_readings_and_the_plan_checks() {
         );
         assert_eq!(app.files(), before, "{target:?}");
     }
+}
+
+// Intent: the approved plan for pnpm apps: the app's rules are set before QaReN's first command, whichever command of
+// QaReN runs. Here a package script starts it, so the packages' programs are first on its search path.
+#[test]
+fn a_pnpm_apps_rules_hold_from_the_first_command() {
+    const DRY_CHECK: &[&str] = &["check", "--installed-app", "--dry-run", "--plan-file"];
+    let from_root = ["test-app/plan.md", "--config", "test-app/.qaren/config.yaml"];
+    let mut broken = Vec::new();
+    for (from, args) in [
+        ("test-app", [DRY_CHECK, &["plan.md"]].concat()),
+        ("", [DRY_CHECK, &from_root].concat()),
+        ("", vec!["prepare", "qa.yaml", "--dry-run"]),
+        ("test-app", vec!["prepare", "missing.yaml"]),
+        ("", vec!["prewarm", "qa.yaml"]),
+        ("test-app", vec!["cleanup", "check-unknown"]),
+        ("test-app", vec!["watch", "check-watch"]),
+        ("test-app", vec!["actions", "list"]),
+    ] {
+        let app = OfflineApp::new(READ_ONLY_PLAN);
+        app.bring_programs();
+        let folder = app.repo.join("test-app");
+        std::fs::create_dir(app.repo.join(".git")).unwrap();
+        let listed = "registryAuthEnv: [REGISTRY_AUTH]\n";
+        let config = std::fs::read_to_string(folder.join(".qaren/config.yaml")).unwrap();
+        std::fs::write(folder.join(".qaren/config.yaml"), config + listed).unwrap();
+        let scenario = common::ios_scenario_yaml(8791);
+        std::fs::write(
+            app.repo.join("qa.yaml"),
+            format!("{scenario}deps:\n  registry_auth_env: [REGISTRY_AUTH]\n"),
+        )
+        .unwrap();
+        match args[0] {
+            // Git is asked only about a corpus that is a link.
+            "actions" => std::os::unix::fs::symlink("elsewhere", folder.join(".qaren/actions")).unwrap(),
+            "watch" => unfinished_run(&app.repo, "check-watch"),
+            _ => {}
+        }
+        let packages = folder.join("node_modules/.bin");
+        app.command(from, &args)
+            .env("PATH", std::env::join_paths([packages, app.repo.join("bin")]).unwrap())
+            .env("REGISTRY_AUTH", "made-up")
+            .output()
+            .unwrap();
+        let commands = app.commands();
+        assert!(!commands.is_empty(), "{args:?} ran no program");
+        let wrong = |command: &&String| command.starts_with("package ") || command.ends_with(" received REGISTRY_AUTH");
+        broken.extend(commands.iter().filter(wrong).map(|command| format!("{} from {from:?}: {command}", args[0])));
+    }
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+// A run whose owner's number now belongs to another process, so a watcher asks who has it, once, and ends.
+fn unfinished_run(repo: &Path, run_id: &str) {
+    let dir = repo.join("qaren-home/runs").join(run_id);
+    std::fs::create_dir_all(dir.join("logs")).unwrap();
+    std::fs::write(dir.join("logs/events.jsonl"), "").unwrap();
+    let phase = qaren::runrecord::Phase::Walking;
+    let mut record = common::base_record(repo, &common::ios_scenario_yaml(8791), run_id, phase);
+    let mut owner = common::identity(std::process::id() as i32, "Sun Nov 15 12:00:00 2026");
+    owner.started_utc = Some(owner.started_at.clone());
+    record.prepare = Some(owner);
+    std::fs::write(dir.join("run.json"), serde_json::to_vec(&record).unwrap()).unwrap();
 }
 
 // Intent: a caller that closed stderr still gets the check's receipt and exit code when the check prints

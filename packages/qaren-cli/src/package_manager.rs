@@ -1,11 +1,13 @@
 // Which package manager installs the app and launches its tools. One owner: config, candidate resolution,
 // prerequisites, installs and every app-side Expo launch ask this module, so pnpm stays the one path that
 // writes nothing new.
+use crate::config::{CheckConfig, DEFAULT_CONFIG_PATH};
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
 use crate::node_pin::{self, NodePin};
 use crate::pnpm_start::{exec_word, AppStart};
 use crate::redact::{ChildPolicy, PnpmChildren};
+use crate::scenario::Scenario;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -1333,6 +1335,40 @@ pub fn restrict_early(
     if matches!(select_manager(app, app, declared), Ok(Manager::Pnpm)) {
         let policy = child_policy(runner, app, Manager::Pnpm, registry_auth_env, false);
         runner.restrict_children(&policy);
+    }
+}
+
+// `restrict_early` for the app that a check config belongs to. A config that cannot be read lists nothing here; what
+// needs it says why.
+pub fn restrict_from_config(runner: &mut dyn Runner, config_path: &Path, start: &Path) {
+    let config = CheckConfig::load(config_path).ok().map(|(config, _)| config);
+    let declared = config.as_ref().and_then(|config| Manager::parse(config.package_manager.as_deref()?));
+    let listed = config.map(|config| config.registry_auth_env).unwrap_or_default();
+    let app = crate::run::app_root_for(config_path, start).unwrap_or_else(|_| start.to_path_buf());
+    restrict_early(runner, &app, declared, &listed);
+}
+
+// `restrict_early` for a command that is told no app: a package script starts it in the folder of its own.
+pub fn restrict_from_current_dir(runner: &mut dyn Runner) {
+    if let Ok(dir) = std::env::current_dir() {
+        restrict_from_config(runner, &dir.join(DEFAULT_CONFIG_PATH), &dir);
+    }
+}
+
+// `restrict_early` for a scenario's app, found where `candidate::resolve` looks for it. The disk tells the checkout,
+// because the git that `resolve` asks is one of the commands these rules are for.
+pub fn restrict_from_scenario(runner: &mut dyn Runner, scenario_path: &Path) {
+    let Ok((scenario, _)) = Scenario::load(scenario_path) else {
+        return restrict_from_current_dir(runner);
+    };
+    let folder = || std::path::absolute(scenario_path).ok()?.parent()?.canonicalize().ok();
+    let checkout = match &scenario.candidate.worktree {
+        Some(worktree) => Some(PathBuf::from(worktree)),
+        None => folder().map(|dir| crate::candidate::checkout_root(&dir).unwrap_or(dir)),
+    };
+    if let Some(checkout) = checkout {
+        let app = checkout.join(&scenario.candidate.project_root);
+        restrict_early(runner, &app, None, &scenario.deps.registry_auth_env);
     }
 }
 

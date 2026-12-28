@@ -17,6 +17,7 @@ pub struct PrewarmArgs {
 // checkout's install lock under the host lock root while pnpm writes its node_modules.
 pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs, lock_root: &Path) -> Receipt {
     let started_ms = runner.now_epoch_ms();
+    crate::package_manager::restrict_from_scenario(runner, &args.scenario_path);
     let mut receipt = match prewarm_validated(runner, args, lock_root, started_ms) {
         Ok(receipt) => receipt,
         Err(err) => {

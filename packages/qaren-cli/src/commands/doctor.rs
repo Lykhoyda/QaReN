@@ -201,7 +201,7 @@ pub fn doctor(
         crate::run::app_root_for(&config_file, cwd).unwrap_or_else(|_| cwd.to_path_buf());
     // Only the selected package manager's rows; an app without npm evidence keeps pnpm's. Selection
     // looks for parent lockfiles up to the app's Git checkout root, as a check does.
-    let repo_root = checkout_root(&app_root).unwrap_or_else(|| app_root.clone());
+    let repo_root = crate::candidate::checkout_root(&app_root).unwrap_or_else(|| app_root.clone());
     let declared = config
         .as_ref()
         .and_then(|c| c.package_manager.as_deref())
@@ -898,14 +898,6 @@ fn node_check(runner: &mut dyn Runner, configured: Option<&str>) -> Check {
             Check::fail("node", detail, failure.next_action.to_string())
         }
     }
-}
-
-// The nearest folder at or above `dir` holding a `.git` entry. Doctor reads the disk instead of asking git, so
-// its rows add no command; a check takes the same root from `git rev-parse --show-toplevel`.
-fn checkout_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|here| std::fs::symlink_metadata(here.join(".git")).is_ok())
-        .map(Path::to_path_buf)
 }
 
 fn manager_check(

@@ -84,8 +84,8 @@ impl StartStop {
             ),
             StartStop::StartFileMissing => (
                 FailureCode::PnpmLaunchUnsupported,
-                "pnpm made no start file for Expo in this app or its workspace root",
-                "list expo as a dependency of the app or the workspace root, run pnpm install, commit the lockfile, then run the same command again",
+                "pnpm made no start file for Expo in the node_modules folder of this app or of its workspace root",
+                "list expo as a dependency of the app or the workspace root, and remove the `modulesDir` setting (`modules-dir` in .npmrc) if pnpm installs into a folder with another name; then run pnpm install, commit the lockfile and run the same command again",
             ),
             StartStop::StartFileUnknown => (
                 FailureCode::PnpmLaunchUnsupported,

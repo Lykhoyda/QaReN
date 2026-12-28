@@ -298,6 +298,7 @@ pub fn run(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
 
 fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let started_ms = runner.now_epoch_ms();
+    crate::package_manager::restrict_from_config(runner, &req.config_path, &req.project_root);
     let os = runner.host_os();
     let host_start = crate::host_capacity::sample(runner, os);
     let machine = tested_on::machine_name(&*runner, &MachineIdentity::current());
@@ -606,7 +607,6 @@ fn run_inner(
         .package_manager
         .as_deref()
         .and_then(crate::package_manager::Manager::parse);
-    crate::package_manager::restrict_early(runner, &req.project_root, declared, &config.registry_auth_env);
     preflight_node(runner, &node)?;
     let plan = read_plan(&req.plan_file)?;
     let mut prepared_pr = None;

@@ -11860,7 +11860,7 @@ const STOP_WORKER: &str = "QAREN_PNPM_STOP_WORKER";
 // What a stopped start leaves: the exit code of the receipt's refusal and the next step QaReN writes for it.
 const PNPM_STOPS: [(&str, &str, &str); 4] = [
     ("search_path_lost", "PNPM_LAUNCH_UNSUPPORTED", "pnpm 9 to 12"),
-    ("start_file_missing", "PNPM_LAUNCH_UNSUPPORTED", "list expo as a dependency"),
+    ("start_file_missing", "PNPM_LAUNCH_UNSUPPORTED", "list expo as a dependency of the app or the workspace root, and remove the `modulesDir` setting"),
     ("start_file_unknown", "PNPM_LAUNCH_UNSUPPORTED", "pnpm 9 to 12"),
     ("node_pin_mixed", "PNPM_NODE_PIN_UNUSABLE", "official Node"),
 ];

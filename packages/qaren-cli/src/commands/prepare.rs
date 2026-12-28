@@ -390,6 +390,7 @@ pub(crate) fn finish_receipt(mut ctx: Ctx, result: ReceiptResult, failure: Optio
 
 pub fn prepare(runner: &mut dyn Runner, args: &PrepareArgs) -> Receipt {
     let started_ms = runner.now_epoch_ms();
+    crate::package_manager::restrict_from_scenario(runner, &args.scenario_path);
     let os = runner.host_os();
     let host_start = crate::host_capacity::sample(runner, os);
     let helpers = crate::device_helpers::stop_orphans(runner, os, !args.dry_run);

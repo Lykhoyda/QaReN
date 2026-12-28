@@ -69,6 +69,14 @@ pub fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+// The nearest folder at or above `dir` holding a `.git` entry, for those who may not ask git: doctor's rows add no command,
+// and the rules for a scenario's app come before the first one. A check asks `git rev-parse --show-toplevel`.
+pub(crate) fn checkout_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|here| std::fs::symlink_metadata(here.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
 // An explicit worktree must BE a git toplevel, not merely live inside one:
 // binding to a parent repo would couple the run to files outside the project
 // the scenario named.
@@ -1069,7 +1077,9 @@ pub fn resolve_with(
         provenance_only,
     } = options;
     let listed = &scenario.deps.registry_auth_env;
-    crate::package_manager::restrict_early(runner, app_root.unwrap_or(scenario_dir), declared, listed);
+    if let Some(app_root) = app_root {
+        crate::package_manager::restrict_early(runner, app_root, declared, listed);
+    }
     let repo_root = match &scenario.candidate.worktree {
         Some(worktree) => resolve_explicit_worktree(runner, worktree)?,
         None => {

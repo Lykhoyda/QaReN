@@ -941,12 +941,12 @@ fn latest(root: &Path) -> Option<String> {
         .map(|(_, id)| id)
 }
 
-fn owner_alive(record: &RunRecord) -> bool {
+fn owner_alive(runner: &mut dyn crate::exec::Runner, record: &RunRecord) -> bool {
     let Some(owner) = &record.prepare else {
         return true;
     };
     !matches!(
-        crate::runrecord::probe_pid_identity(&mut crate::exec::RealRunner::new(), owner),
+        crate::runrecord::probe_pid_identity(runner, owner),
         PidLiveness::Dead | PidLiveness::AliveForeign
     )
 }
@@ -1077,11 +1077,13 @@ pub fn watch(root: &Path, mut args: WatchArgs) -> u8 {
     args.plain |= !std::io::stdout().is_terminal()
         || std::env::var_os("CI").is_some()
         || std::env::var_os("NO_COLOR").is_some();
+    let mut runner = crate::exec::RealRunner::new();
+    crate::package_manager::restrict_from_current_dir(&mut runner);
     follow(
         root,
         &args,
         &mut std::io::stdout().lock(),
-        &mut |r| r.is_none_or(owner_alive),
+        &mut |r| r.is_none_or(|record| owner_alive(&mut runner, record)),
         Duration::from_millis(250),
         Duration::from_secs(2),
     )
