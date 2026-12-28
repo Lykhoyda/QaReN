@@ -519,12 +519,13 @@ fn commit_blocks(
 ) -> Result<String, String> {
     let repo = &pr.repo_root;
     // The tested commit may be gone from the object store after a force-push; fetch it by id.
-    git(
+    let _ = worktree::git_on_worktrees(
         runner,
         "git-fetch-tested",
         repo,
         &["fetch", "origin", &pr.head_ref_oid],
         300,
+        None,
     );
     let tmp = run_dir.join("writeback-wt");
     if std::fs::symlink_metadata(&tmp).is_ok() {
@@ -536,23 +537,9 @@ fn commit_blocks(
             ));
         }
     }
-    let added = git(
-        runner,
-        "git-worktree-add",
-        repo,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            &tmp.to_string_lossy(),
-            &pr.head_ref_oid,
-        ],
-        120,
-    );
+    let added = worktree::add_detached(runner, repo, &tmp.to_string_lossy(), &pr.head_ref_oid);
     let result = (|| {
-        if !added.ok() {
-            return Err(format!("git worktree add failed: {}", added.summary()));
-        }
+        added.map_err(|git| git.error("git worktree add"))?;
         let mut paths = Vec::new();
         for (filename, yaml) in blocks {
             let rel = action_rel(&pr.app_rel, filename);
