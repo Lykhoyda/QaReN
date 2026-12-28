@@ -1011,16 +1011,21 @@ test('a dim that opens after the first stroke stops the rest and is named', asyn
 });
 
 // Each case changes one fact of a recorded page, since no recording has it.
-test('a view iOS lists over the pad and React does not hold takes no stroke', async () => {
-  const { refused, message } = await drawOn(
-    await pageOf('draw-plain', (page) => {
-      const pad = page.rows.findIndex(([, , id]) => id === 'flat-pad');
-      const [holder, , , frame] = page.rows[pad]!;
-      page.rows.splice(pad, 0, [holder, 'Other', 'native-banner', frame]);
-    }),
-  );
-  assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', undefined, 0]);
-  assert.match(message, /; blocked by other id=native-banner frame=16,132,370,180 native \(/);
+test('a view iOS lists over the pad takes no stroke when React does not hold it, or holds it at another place', async () => {
+  // A native animation moves a view on the screen and leaves React's layout as it was.
+  for (const inReact of [undefined, [16, 500, 370, 180]] as const) {
+    const { refused, message } = await drawOn(
+      await pageOf('draw-plain', (page) => {
+        const pad = page.rows.findIndex(([, , id]) => id === 'flat-pad');
+        const [holder, , , frame] = page.rows[pad]!;
+        page.rows.splice(pad, 0, [holder, 'Other', 'native-banner', frame]);
+        if (inReact)
+          later(page, [contentOf(page), 'RCTView', 'native-banner', [...inReact], { order: 3 }]);
+      }),
+    );
+    assert.deepEqual(refused, ['DRAW_AREA_TOO_SMALL', undefined, 0], String(inReact));
+    assert.match(message, /; blocked by other id=native-banner frame=16,132,370,180 native \(/);
+  }
 });
 
 test("the pad's own canvas is no view over it, nor is one its scroll view cuts off below the pad", async () => {
@@ -1201,6 +1206,23 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
   assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard');
   assert.equal(f.sent.length, 0);
+});
+
+// Intent: the README promises the keyboard reason whenever the keyboard alone leaves no room, also where the Toolbar's
+// own reason holds.
+test('the keyboard over the pad is named before a Toolbar that nothing proves empty', async () => {
+  const toolbar = node(full, { type: 'Toolbar' });
+  const keyboard = { x: 0, y: 400, width: 402, height: 474 };
+  for (const [open, subreason] of [
+    [{}, 'cover-unproven'],
+    [{ keyboardVisible: true, keyboardFrame: keyboard }, 'keyboard'],
+  ] as const) {
+    const f = fake([signatureScreen([toolbar], open)]);
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+    assert.equal(result.kind === 'refuse' && result.subreason, subreason);
+    assert.equal(f.sent.length, 0);
+  }
 });
 
 // Intent (a bug this fixes): iOS draws the globe and the microphone below the keyboard frame it reports, and strokes

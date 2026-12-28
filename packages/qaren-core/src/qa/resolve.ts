@@ -1618,7 +1618,7 @@ const APP_WINDOW = 'RNSFullWindowOverlay';
 
 export interface LayersOver {
   layers: { frame: Rect; testID?: string }[];
-  // Whether React holds a view iOS lists, so that its drawing order decides and not where iOS lists it.
+  // Whether React holds a view where iOS shows it, so that its drawing order decides and not where iOS lists it.
   holds(row: Element): boolean;
 }
 
@@ -1679,7 +1679,14 @@ export function layersOver(
       return `React does not tell where it draws a view that may lie there (${hostType})`;
     layers.push({ frame, testID: layout.hosts[host].testID });
   }
-  return { layers, holds: (row) => viewsOf(row).length > 0 };
+  const holds = (row: Element) => {
+    const at = elementFrame(row);
+    return viewsOf(row).some((host) => {
+      const laid = frames[host];
+      return !!at && !!laid && nearRect(clip(at, laid), at);
+    });
+  };
+  return { layers, holds };
 }
 
 // A thinner part could lie under the bar by the rounding of its frame alone.

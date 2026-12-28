@@ -265,7 +265,7 @@ export function drawBlockers(
         : !inside && covering
           ? 'drawn after the area and over it'
           : !inside && e.hittable && 'layers' in over && !over.holds(e)
-            ? 'over the area and not a view of React'
+            ? 'over the area, where React has no such view'
             : undefined;
     // A child over everything that could be drawn on leaves no other place to draw, so it is the
     // layer that takes the ink (a pressable wrapper around a canvas), not a control beside it.
@@ -576,7 +576,8 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   }
   const scale = unitsPerPoint(observation.screen);
   const shown = shownPart(observation.screen, surface, frame);
-  const box = inkBox(shown, blockers, scale);
+  const known = blockers.filter((b) => !b.unproven);
+  const box = inkBox(shown, known, scale);
   const refuse = (
     code: DrawRefusalCode | string,
     message: string,
@@ -599,19 +600,18 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     return refuse(code, `${why}; ${told}`, sent, subreason);
   };
   if (!box.ok) {
-    const unproven = unprovenOf(blockers);
-    const others = blockers.filter((b) => !b.unproven);
-    if (unproven && inkBox(shown, others, scale).ok) return refuseUnproven(unproven, 0);
     if (box.subreason !== 'keyboard')
       return refuse(
         'DRAW_AREA_TOO_SMALL',
-        `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, others, scale)}`,
+        `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, known, scale)}`,
         0,
       );
     return keyboardPlace(observation.screen, port.platform) === 'unplaced'
       ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboardUnplaced, 0, 'keyboard-unplaced')
       : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard');
   }
+  const unproven = unprovenOf(blockers);
+  if (unproven) return refuseUnproven(unproven, 0);
   const segments = strokePlan(port.style, box.box, scale);
   const key = keyOf(observation.screen, surface, frame);
   let start = { screen: observation.screen, surface, frame };

@@ -1398,10 +1398,10 @@ impl Failure {
                 "Another view, a control, a prompt or the keyboard came over the remaining strokes while QaReN drew, so it sent no more strokes. Add a step that waits for the area's prompt to settle or clears what covers the area before the line, or name a drawing area without controls inside it, then re-run.",
             ),
             ("DRAW_SURFACE_CHANGED", "cover-unproven") => Some(
-                "QaReN could no longer prove that nothing lies over the drawing area, so it sent no more strokes. Give the area a testID of its own, or run a development build of the app, then re-run.",
+                "QaReN could no longer prove that nothing lies over the drawing area, so it sent no more strokes. Close any sheet, message or overlay over the area, give the area a testID of its own, or run a development build of the app, then re-run.",
             ),
             ("DRAW_AREA_TOO_SMALL", "cover-unproven") => Some(
-                "Nothing was sent: QaReN could not prove that nothing lies over the drawing area. Give the area a testID of its own, or run a development build of the app, then re-run.",
+                "Nothing was sent: QaReN could not prove that nothing lies over the drawing area. Close any sheet, message or overlay over the area, give the area a testID of its own, or run a development build of the app, then re-run.",
             ),
             ("DRAW_PROOF_UNAVAILABLE", "layout-unread") => Some(
                 "QaReN could not read from React what lies over the drawing area, so it sent no more strokes; the app is not the cause. Re-run once; if it repeats, report the code with the run id.",
@@ -1871,12 +1871,12 @@ mod keyboard_hide_next_action_tests {
             (
                 "DRAW_SURFACE_CHANGED",
                 "cover-unproven",
-                "sent no more strokes. Give the area a testID of its own",
+                "sent no more strokes. Close any sheet, message or overlay over the area, give the area a testID of its own, or run a development build",
             ),
             (
                 "DRAW_AREA_TOO_SMALL",
                 "cover-unproven",
-                "Give the area a testID of its own",
+                "Close any sheet, message or overlay over the area, give the area a testID of its own, or run a development build",
             ),
             (
                 "DRAW_PROOF_UNAVAILABLE",

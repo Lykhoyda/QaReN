@@ -4694,6 +4694,7 @@ async function walkBlockScoped(
     }
   };
   // A read beside what is already decided: whatever goes wrong with it, the Wait's verdict, the tap or the scroll stands.
+  // Only a drawing under an empty Toolbar refuses, when its layout fails twice.
   const coverRead = async <T>(
     stage: 'cover-layout' | 'cover-reading',
     read: () => Promise<T | undefined>,
