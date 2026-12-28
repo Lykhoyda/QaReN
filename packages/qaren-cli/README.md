@@ -5776,16 +5776,16 @@ The step keeps the centred window drag when no layout read has named a cover:
 
 On a list that iOS still lists under a cover, the band rules above apply, and they know
 only the views that iOS lists. Under some full-screen views, such as a see-through
-`Pressable` with `accessible={false}` and no testID, iOS 27.2 lists the list but not the
-view over it. The step then drags on that view, which can close it, and can pass on the
-uncovered list. Close such a view in a step before the scroll. The step also does not
-look for a cover while iOS lists any other scroll view, such as the pager around a page
-or a row of filter chips above the covered list. It drags that scroll view as before,
-and in a pager the drag can land on the cover. If iOS listed the list when a drag went
-out and a cover then hides it, the step ends at once with the refusal
-`SCROLL_NAVIGATED`. It sends nothing more and does not name the cover, because the drag
-itself may have opened it. When the page in front has no list but a page kept behind it
-has one, a cover over both is named as covering that list.
+`Pressable` without a testID, iOS 27.2 lists the list but not the view over it. The step
+then drags on that view, which can close it, and can pass on the uncovered list. Close
+such a view in a step before the scroll. The step also does not look for a cover while
+iOS lists any other scroll view, such as the pager around a page or a row of filter
+chips above the covered list. It drags that scroll view as before, and in a pager the
+drag can land on the cover. If iOS listed the list when a drag went out and a cover then
+hides it, the step ends at once with the refusal `SCROLL_NAVIGATED`. It sends nothing
+more and does not name the cover, because the drag itself may have opened it. When the
+page in front has no list but a page kept behind it has one, a cover over both is named
+as covering that list.
 
 On Android, scroll-until ignores one view: the full-screen layer that Expo's
 dev menu keeps in a development build's window while it shows nothing. Android
