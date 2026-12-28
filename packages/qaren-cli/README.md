@@ -819,7 +819,8 @@ echoing entries. A pnpm app's list may also not name `HOME`, `LOGNAME`, `PATH`, 
 `TMPDIR` or `USER`, which every program needs, nor a variable that QaReN sets itself on
 what it starts, such as `NODE_OPTIONS` or `CI`: QaReN could not keep those from Metro and
 the builds. Such a list refuses as `SCENARIO_INVALID`, naming the entry, before any
-program of the app starts, and `qaren doctor` reports it before it runs a tool.
+program of the app starts, and `qaren doctor` reports it without running the app's
+package manager.
 
 Treat this list as authorization to disclose those inherited variables to the
 children listed in the [child environment contract](#plan-checks-and-screen-evidence)

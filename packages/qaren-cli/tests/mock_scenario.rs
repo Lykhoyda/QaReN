@@ -503,10 +503,10 @@ case "${0##*/} $*" in
   [ FAULT != launch ] || { echo app-only-text; echo app-only-text >&2; exit 1; } ;;
 "adb -s emulator-5554 reverse --remove "*) [ FAULT != release ] || { echo app-only-text >&2; exit 1; } ;;
 "adb -s emulator-5554 reverse "* | "adb forward --list") echo ;;
-"pnpm --silent exec /bin/sh -c "*) shift 2; exec "$@" ;;
+"pnpm --silent exec /bin/sh -c "* | "pnpm --config.node-options="*" exec /bin/sh -c "*) shift 2; exec "$@" ;;
 "pnpm install --frozen-lockfile") ;;
 "pnpm config get node-options --json") echo undefined ;;
-"pnpm --config.node-options="*" exec expo start --port PORT")
+"expo start --port PORT")
   echo app-only-text
   exec node -e "require('node:http').createServer((request, reply) =>
     reply.end(request.url === '/status' ? 'packager-status:running' : '{}')).listen(PORT, '127.0.0.1')" expo start ;;
@@ -537,6 +537,7 @@ fn lane(fault: &str, script: &Value, plan: &str) -> (common::TempRepo, u16) {
     ] {
         write(&at("tools").join(name), &tool);
     }
+    write(&at("app/node_modules/.bin/expo"), &tool);
     host_tools(&at("tools"));
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -554,7 +555,6 @@ fn lane(fault: &str, script: &Value, plan: &str) -> (common::TempRepo, u16) {
         ("package.json", "{}"),
         ("package.json.ts", ""),
         ("pnpm-lock.yaml", "lockfileVersion: 9\n"),
-        ("node_modules/.bin/expo", ""),
         ("app-debug.apk", "a development client"),
         (".qaren/config.yaml", &config),
     ] {
@@ -585,7 +585,7 @@ fn lane(fault: &str, script: &Value, plan: &str) -> (common::TempRepo, u16) {
 
 // The host's own tools that a check runs, by their full paths, so that nothing else on this machine is found.
 fn host_tools(tools: &Path) {
-    for name in ["git", "node", "ps", "lsof", "curl", "df"] {
+    for name in ["git", "node", "ps", "lsof", "curl", "df", "sed", "cat"] {
         let mut which = Command::new("/usr/bin/which");
         if name != "node" {
             which.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
