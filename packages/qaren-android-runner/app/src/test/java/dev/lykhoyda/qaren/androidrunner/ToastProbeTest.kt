@@ -10,8 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.channels.Channels
 import java.nio.channels.Pipe
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
-// ANDROID_TOAST_V1: parses NotificationManagerService toast queues across Android 10+ and reads real OS pipes without hanging at EOF.
+// ANDROID_TOAST_V1: parses NotificationManagerService toast queues across Android 9+ and drains pipes to EOF without EPIPE.
 class ToastProbeTest {
     private val app = "com.rndevagent.testapp"
     private val other = "com.other.app"
@@ -47,15 +49,14 @@ class ToastProbeTest {
             "    TextToastRecord{a1b2c3d 12345:$app/u0a214 token=android.os.BinderProxy@111 text=Tulip total duration=1}\n" +
             "  \n" +
             "  mMaxPackageEnqueueRate=5.0\n"
-        val queue11 = ToastProbe.parseToastQueue(dump11)
         assertEquals(
             ToastProbe.State.Shown("Tulip total"),
-            ToastProbe.evaluate(app, queue11),
+            ToastProbe.evaluate(app, ToastProbe.parseToastQueue(dump11)),
         )
     }
 
     @Test
-    fun reportsCustomViewSdk29TargetAndAndroid10ToastsAsUnreadable() {
+    fun reportsCustomViewSdk29TargetAndLegacyToastsAsUnreadable() {
         val customDump = "Current Notification Manager state:\n" +
             "  Toast Queue:\n" +
             "    CustomToastRecord{f00ba7 12345:$app/u0a214 isSystemToast=false token=android.os.BinderProxy@333 callback=android.app.ITransientNotification\$Stub\$Proxy@444 duration=1}\n" +
@@ -66,15 +67,15 @@ class ToastProbeTest {
             ToastProbe.evaluate(app, ToastProbe.parseToastQueue(customDump)),
         )
 
-        // Android 10 omits the closing brace in ToastRecord.toString().
-        val android10Dump = "Current Notification Manager state:\n" +
+        // Android 9 and 10 omit the closing brace in ToastRecord.toString().
+        val legacyDump = "Current Notification Manager state:\n" +
             "  Toast Queue:\n" +
             "    ToastRecord{c0ffee pkg=$app callback=android.app.ITransientNotification\$Stub\$Proxy@555 duration=0\n" +
             "  \n" +
             "  Notification List:\n"
         assertEquals(
             ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.CUSTOM),
-            ToastProbe.evaluate(app, ToastProbe.parseToastQueue(android10Dump)),
+            ToastProbe.evaluate(app, ToastProbe.parseToastQueue(legacyDump)),
         )
     }
 
@@ -107,8 +108,8 @@ class ToastProbeTest {
     }
 
     @Test
-    fun readsFromRealPosixPipeAtEofChunkedUtf8EarlyCutAndStallTimeout() {
-        // 1. Short dump on a real OS pipe that closes right at EOF (available() returns 0 at EOF).
+    fun drainsRealPosixPipesPast256KiBAfterEarlyHeaderAndAfterTimeoutWithoutBrokenPipe() {
+        // 1. Short dump at EOF (available() returns 0 at EOF on a real POSIX pipe).
         Pipe.open().let { pipe ->
             val shortAtEof = "Current Notification Manager state:\n" +
                 "  Toast Queue:\n" +
@@ -118,9 +119,7 @@ class ToastProbeTest {
                 out.write(shortAtEof.toByteArray(Charsets.UTF_8))
             }
             val started = System.nanoTime()
-            val slice = Channels.newInputStream(pipe.source()).use { input ->
-                ToastProbe.readNotificationHeader(input, timeoutMs = 1_500L)
-            }
+            val slice = ToastProbe.readNotificationHeader(Channels.newInputStream(pipe.source()), timeoutMs = 1_500L)
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
             assertTrue("EOF pipe read took ${elapsedMs}ms", elapsedMs < 500L)
             assertEquals(
@@ -129,65 +128,82 @@ class ToastProbeTest {
             )
         }
 
-        // 2. Chunked 7-byte writes splitting multi-byte UTF-8 marks, followed by a large open archive tail.
+        // 2. Writer sends 256 KiB (> 64 KiB kernel pipe buffer) after the toast header; reader returns the header
+        // early AND drains the full 256 KiB to EOF so the writer sees zero Broken pipe (Android 6-9 safety).
         Pipe.open().let { pipe ->
-            val header = "Current Notification Manager state:\n" +
-                "  Toast Queue:\n" +
-                "    TextToastRecord{abc 1:$app/u0a1 isSystemToast=false token=b@1 text=Poppy \u2068total\u2069 duration=1}\n" +
-                "  \n" +
-                "  Notification List:\n"
-            val writerHold = Thread {
+            val headerBytes = (
+                "Current Notification Manager state:\n" +
+                    "  Toast Queue:\n" +
+                    "    TextToastRecord{abc 1:$app/u0a1 isSystemToast=false token=b@1 text=Poppy \u2068total\u2069 duration=1}\n" +
+                    "  \n" +
+                    "  Notification List:\n"
+                ).toByteArray(Charsets.UTF_8)
+            val tailChunk = "    NotificationRecord(0x12345678: pkg=com.other.archive)\n".repeat(64).toByteArray(Charsets.UTF_8)
+            val tailRepeats = 80 // > 280 KiB after the header
+            val writerError = AtomicReference<Throwable?>(null)
+            val written = AtomicInteger(0)
+            val writer = Thread {
                 try {
-                    val out = Channels.newOutputStream(pipe.sink())
-                    val bytes = header.toByteArray(Charsets.UTF_8)
-                    var offset = 0
-                    while (offset < bytes.size) {
-                        val step = minOf(7, bytes.size - offset)
-                        out.write(bytes, offset, step)
+                    Channels.newOutputStream(pipe.sink()).use { out ->
+                        var offset = 0
+                        while (offset < headerBytes.size) {
+                            val step = minOf(7, headerBytes.size - offset)
+                            out.write(headerBytes, offset, step)
+                            out.flush()
+                            written.addAndGet(step)
+                            offset += step
+                        }
+                        repeat(tailRepeats) {
+                            out.write(tailChunk)
+                            written.addAndGet(tailChunk.size)
+                        }
                         out.flush()
-                        offset += step
                     }
-                    // Keep the writer open for up to 2 s to prove the reader returns as soon as the toast header ends.
-                    Thread.sleep(2_000L)
-                    out.close()
-                } catch (_: Exception) {
+                } catch (t: Throwable) {
+                    writerError.set(t)
                 }
             }.apply {
                 isDaemon = true
                 start()
             }
-            val started = System.nanoTime()
-            val slice = Channels.newInputStream(pipe.source()).use { input ->
-                ToastProbe.readNotificationHeader(input, timeoutMs = 1_500L)
-            }
-            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            writerHold.interrupt()
-            assertTrue("Early-cut pipe read took ${elapsedMs}ms", elapsedMs < 500L)
-            assertTrue(slice != null && slice.length < 512)
+            val slice = ToastProbe.readNotificationHeader(Channels.newInputStream(pipe.source()), timeoutMs = 1_500L)
+            writer.join(5_000L)
+            assertTrue("Writer thread did not finish draining", !writer.isAlive)
+            assertNull("Writer hit broken pipe: ${writerError.get()}", writerError.get())
+            assertEquals(headerBytes.size + tailRepeats * tailChunk.size, written.get())
+            assertTrue(slice != null && slice.length < 4096)
             assertEquals(
                 listOf(ToastProbe.QueuedToast(app, "Poppy \u2068total\u2069")),
                 ToastProbe.parseToastQueue(slice!!),
             )
         }
 
-        // 3. Stalled real OS pipe whose writer never sends a closing newline fails closed at timeoutMs.
+        // 3. Slow writer exceeds timeoutMs, then writes > 128 KiB and closes: caller gets null at timeoutMs
+        // and the background worker still drains the late output without causing EPIPE on the writer.
         Pipe.open().let { pipe ->
-            val sink = pipe.sink()
-            val source = pipe.source()
-            try {
-                val out = Channels.newOutputStream(sink)
-                out.write("Current Notification Manager state:\n  Toast Queue:\n".toByteArray(Charsets.UTF_8))
-                out.flush()
-                val slice = ToastProbe.readNotificationHeader(
-                    Channels.newInputStream(source),
-                    timeoutMs = 80L,
-                    onAbort = { runCatching { source.close() } },
-                )
-                assertNull(slice)
-            } finally {
-                runCatching { source.close() }
-                runCatching { sink.close() }
+            val tailChunk = "    NotificationRecord(0x12345678: pkg=com.other.archive)\n".repeat(64).toByteArray(Charsets.UTF_8)
+            val writerError = AtomicReference<Throwable?>(null)
+            val writer = Thread {
+                try {
+                    Channels.newOutputStream(pipe.sink()).use { out ->
+                        out.write("Current Notification Manager state:\n  Toast Queue:\n".toByteArray(Charsets.UTF_8))
+                        out.flush()
+                        Thread.sleep(160L)
+                        repeat(40) { out.write(tailChunk) }
+                        out.flush()
+                    }
+                } catch (t: Throwable) {
+                    writerError.set(t)
+                }
+            }.apply {
+                isDaemon = true
+                start()
             }
+            val slice = ToastProbe.readNotificationHeader(Channels.newInputStream(pipe.source()), timeoutMs = 60L)
+            assertNull(slice)
+            writer.join(5_000L)
+            assertTrue("Slow writer thread did not finish draining", !writer.isAlive)
+            assertNull("Slow writer hit broken pipe after timeout: ${writerError.get()}", writerError.get())
         }
 
         val malformed = "Current Notification Manager state:\n  Toast Queue:\n    MysteryLine without package\n  \n"

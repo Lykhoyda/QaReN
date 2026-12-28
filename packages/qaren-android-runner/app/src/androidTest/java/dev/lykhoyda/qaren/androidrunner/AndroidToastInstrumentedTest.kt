@@ -91,14 +91,25 @@ class AndroidToastInstrumentedTest {
             "  \n" +
             "  Notification List:\n"
         val pair = ParcelFileDescriptor.createPipe()
-        ParcelFileDescriptor.AutoCloseOutputStream(pair[1]).use { out ->
-            out.write(dump16.toByteArray(Charsets.UTF_8))
-        }
-        val slice = ParcelFileDescriptor.AutoCloseInputStream(pair[0]).use { stream ->
-            ToastProbe.readNotificationHeader(stream, ToastProbe.READ_BUDGET_MS) {
-                runCatching { pair[0].close() }
+        val tail = "    NotificationRecord(0x1)\n".repeat(4_000).toByteArray(Charsets.UTF_8)
+        val writerFailed = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writer = Thread {
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(pair[1]).use { out ->
+                    out.write(dump16.toByteArray(Charsets.UTF_8))
+                    out.write(tail)
+                    out.flush()
+                }
+            } catch (t: Throwable) {
+                writerFailed.set(t)
             }
-        }
+        }.apply { start() }
+        val slice = ToastProbe.readNotificationHeader(
+            ParcelFileDescriptor.AutoCloseInputStream(pair[0]),
+            ToastProbe.READ_BUDGET_MS,
+        )
+        writer.join(5_000L)
+        assertNull("Android pipe writer hit broken pipe: ${writerFailed.get()}", writerFailed.get())
         val parsed16 = slice?.let(ToastProbe::parseToastQueue)
         assertEquals(
             listOf(

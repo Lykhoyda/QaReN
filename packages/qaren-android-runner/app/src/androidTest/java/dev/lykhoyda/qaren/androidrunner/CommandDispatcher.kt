@@ -829,11 +829,10 @@ class CommandDispatcher(
     private fun readToast(appPackage: String): ToastProbe.State {
         val queue = try {
             val fd = instrumentation.uiAutomation.executeShellCommand(NOTIFICATION_DUMP)
-            ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
-                ToastProbe.readNotificationHeader(stream, ToastProbe.READ_BUDGET_MS) {
-                    runCatching { fd.close() }
-                }
-            }?.let(ToastProbe::parseToastQueue)
+            ToastProbe.readNotificationHeader(
+                ParcelFileDescriptor.AutoCloseInputStream(fd),
+                ToastProbe.READ_BUDGET_MS,
+            )?.let(ToastProbe::parseToastQueue)
         } catch (_: Exception) {
             null
         }

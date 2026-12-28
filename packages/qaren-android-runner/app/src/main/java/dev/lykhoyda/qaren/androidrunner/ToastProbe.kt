@@ -44,8 +44,9 @@ object ToastProbe {
     }
 
     // NotificationManagerService prints "  Toast Queue:" right after line 1 and ends it with "  \n"
-    // before "  Notification List:" / "  mMaxPackageEnqueueRate=" / "  mArchive=". Stopping there
-    // avoids reading the notification archive while keeping multi-line UTF-8 toast text intact.
+    // before "  Notification List:" / "  mMaxPackageEnqueueRate=" / "  mArchive=". Handing back the
+    // header there avoids holding the notification archive in memory while the worker drains the rest
+    // of the stream to EOF and closes it, so Android 9 and older never see a broken pipe.
     // Every pattern avoids lookbehind so Android's ICU regex engine compiles it identically to the JVM.
     private val queueClosedBeforeNextSection =
         Regex("""duration=-?\d+\}?\r?\n  \r?\n  \S[^\n]*\n""")
@@ -73,28 +74,46 @@ object ToastProbe {
     private val legacyRecordHeader =
         Regex("""^    ToastRecord\{[0-9a-fA-F]+ (?:pkg=([^\s\}]+)|\d+:([^\s/]+)/\S+)\b""")
 
+    /**
+     * Owns [stream]: returns the toast header as soon as it is complete (or null on timeout/overflow),
+     * while a background daemon thread drains any remaining bytes to EOF before closing [stream].
+     * Never close [stream] or its underlying descriptor from the caller: on Android 6 to 9, an early
+     * close causes EPIPE in UiAutomationConnection's writer thread and terminates the instrumentation.
+     */
     fun readNotificationHeader(
         stream: InputStream,
         timeoutMs: Long = READ_BUDGET_MS,
-        onAbort: () -> Unit = { runCatching { stream.close() } },
     ): String? {
         val result = AtomicReference<String?>(null)
         val latch = CountDownLatch(1)
-        val worker = Thread({
-            try {
-                result.set(readNotificationHeaderBlocking(stream))
-            } catch (_: Exception) {
-                result.set(null)
-            } finally {
-                latch.countDown()
+        var started = false
+        try {
+            Thread({
+                val drainBuffer = ByteArray(4096)
+                try {
+                    result.set(readNotificationHeaderBlocking(stream))
+                } catch (_: Exception) {
+                    result.set(null)
+                } finally {
+                    latch.countDown()
+                    try {
+                        while (stream.read(drainBuffer) >= 0) {
+                            // Discard remaining notification dump output until EOF.
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { stream.close() }
+                    }
+                }
+            }, "qaren-toast-probe").apply {
+                isDaemon = true
+                start()
+                started = true
             }
-        }, "qaren-toast-probe").apply {
-            isDaemon = true
-            start()
+        } finally {
+            if (!started) runCatching { stream.close() }
         }
         if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-            runCatching { onAbort() }
-            worker.interrupt()
             return null
         }
         return result.get()
