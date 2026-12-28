@@ -36,6 +36,8 @@
         ],
         "websiteURL": "https://qaren-agent.vercel.app/",
         "supportURL": "https://github.com/Lykhoyda/QaReN/issues",
+        "privacyPolicyURL": "https://qaren-agent.vercel.app/privacy/",
+        "termsOfServiceURL": "https://github.com/Lykhoyda/QaReN/blob/main/LICENSE",
         "defaultPrompt": [
           "QA this React Native change on the iOS simulator.",
           "Set up QaReN and run the first smoke check.",
