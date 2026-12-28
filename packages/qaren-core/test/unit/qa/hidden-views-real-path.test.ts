@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import { captureScreen } from '../../../dist/qa/capture.js';
+import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { captureQaReact } from '../../../dist/qa/react-capture.js';
 import { runPlan } from '../../../dist/qa/walker.js';
@@ -120,7 +121,13 @@ interface Listed {
 
 // One plan against one app: unless told otherwise the native tree holds only the pushed screen, as iOS and Android
 // leave the rest out.
-async function run(words: string, tree: Tree, platform?: 'ios' | 'android', listed?: Listed) {
+async function reasonOf(
+  words: string,
+  tree: Tree,
+  platform?: 'ios' | 'android',
+  listed?: Listed,
+  privacy?: ObservedPrivacy,
+) {
   const parsed = parsePlan(checkOf(words, listed?.anchor));
   assert.ok(parsed.blocks);
   const f = walker(
@@ -128,6 +135,7 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
     scriptedJudge(() => assert.fail('an absence check needs no model')),
   );
   f.deps.platform = platform;
+  f.deps.privacy = privacy;
   f.deps.captureScreen = (options) => {
     const roots = tree().map((root) => ({ current: root }));
     const sandbox = createSandbox();
@@ -211,7 +219,11 @@ async function run(words: string, tree: Tree, platform?: 'ios' | 'android', list
   const ledger = await runPlan(parsed.blocks, f.deps);
   const row = ledger.steps.filter((step) => step.line === 2).at(-1);
   if (row?.outcome === 'pass') return 'PASS';
-  const reason = row?.reason ?? ledger.failure?.error ?? '';
+  return row?.reason ?? ledger.failure?.error ?? '';
+}
+async function run(words: string, tree: Tree, platform?: 'ios' | 'android', listed?: Listed) {
+  const reason = await reasonOf(words, tree, platform, listed);
+  if (reason === 'PASS') return 'PASS';
   if (/still mounted, so it is not proven gone/.test(reason)) return 'mounted';
   if (/cannot read all words/.test(reason)) return /\((.*?)\)/.exec(reason)?.[1];
   if (/React's text/.test(reason)) return 'react';
@@ -930,44 +942,44 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
       'an icon in the view with the testID',
       'Card declined',
       () => [pushed(strip(icon()))],
-      'RCTView',
+      'mounted',
       'ios',
     ],
     [
       'an icon button in the view with the testID',
       'Card declined',
       () => [pushed(strip(button(ICON, host('RCTView'))))],
-      'RCTView',
+      'mounted',
       'ios',
     ],
     besideControl(
       'an icon in a view without a testID',
       'Card declined',
-      'RCTView',
+      'mounted',
       flat({}, icon()),
     ),
     besideControl(
       'an icon button in a view without a testID',
       'Card declined',
-      'RCTView',
+      'mounted',
       flat({}, button(ICON, host('RCTView'))),
     ),
     besideControl(
       'an icon button without a height of its own',
       'Card declined',
-      'RCTView',
+      'mounted',
       button(NO_HEIGHT, host('RCTView', {}, [], ICON)),
     ),
     besideControl(
       'an icon button without a height of its own, its icon hidden from accessibility',
       'Card declined',
-      'RCTView',
+      'mounted',
       button(NO_HEIGHT, host('RCTView', { accessibilityElementsHidden: true }, [], ICON)),
     ),
     besideControl(
       'a spoken value in a view without a height',
       'forty',
-      'RCTView',
+      'mounted',
       flat({}, host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } })),
     ),
     besideControl(
@@ -999,13 +1011,13 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
     besideControl(
       'an icon inside a labelled card',
       'Card declined',
-      'RCTView',
+      'mounted',
       host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [icon()]),
     ),
     besideControl(
       'a label on a plain view inside a labelled card',
       'Card declined',
-      'RCTView',
+      'mounted',
       host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
         host('RCTView', { accessibilityLabel: 'Card declined' }),
       ]),
@@ -1013,7 +1025,7 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
     besideControl(
       'a text with a label of its own inside a labelled card',
       'Card declined',
-      'RCTText',
+      'mounted',
       host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
         text('Paid', { accessibilityLabel: 'Card declined' }),
       ]),
@@ -1021,16 +1033,16 @@ test('on iOS what the phone may leave out of its list keeps the check unsure bes
     besideControl(
       'a spoken value inside a labelled card',
       'forty',
-      'RCTView',
+      'mounted',
       host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
         host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } }),
       ]),
     ),
-    besideControl('an icon behind an open modal', 'Card declined', 'RCTView', icon(), modal()),
+    besideControl('an icon behind an open modal', 'Card declined', 'mounted', icon(), modal()),
     besideControl(
       'a label in a closed panel',
       'Card declined',
-      'RCTView',
+      'mounted',
       flat({ style: { overflow: 'hidden' } }, icon()),
     ),
     besideControl(
@@ -1159,11 +1171,16 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       ['StaticText', 'Copy', 'cellTitleLabel', [54, 818, 29, 15]],
     ],
   };
-  const underShareSheet = (name: string, words: string, ...more: Fiber[]): Case => [
+  const underShareSheet = (
+    name: string,
+    words: string,
+    expected: string,
+    ...more: Fiber[]
+  ): Case => [
     name,
     words,
     () => [pushed(list(refreshControl()), ...more)],
-    'page',
+    expected,
     'ios',
     shareSheet,
   ];
@@ -1184,7 +1201,7 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
     'ios',
   ];
   return assertVerdicts([
-    besideControl('an icon behind a dialog', 'Card declined', 'RCTView', icon(), dialog()),
+    besideControl('an icon behind a dialog', 'Card declined', 'mounted', icon(), dialog()),
     besideControl(
       'an animated text behind a dialog',
       'Copper total',
@@ -1209,7 +1226,7 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       'an icon behind an alert',
       'Card declined',
       () => [pushed(list(refreshControl()), icon())],
-      'alert',
+      'mounted',
       'ios',
       iosAlert,
     ],
@@ -1226,7 +1243,7 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
     besideControl(
       'an icon beside a text marked as modal on the same control',
       'Card declined',
-      'RCTText',
+      'mounted',
       touchableOpacity(
         { accessible: false },
         text('Please wait', { accessibilityViewIsModal: true }),
@@ -1239,34 +1256,30 @@ test('on iOS a view that takes what stands behind it off the list keeps the chec
       'RCTText',
       touchableOpacity({}, text('Unsaved changes')),
     ),
-    underShareSheet('an icon above a share sheet', 'Card declined', icon()),
+    underShareSheet('an icon above a share sheet', 'Card declined', 'mounted', icon()),
     underShareSheet(
       'an animated text above a share sheet',
       'Copper total',
+      'page',
       animated(text('Copper total')),
     ),
-    underShareSheet('words that are nowhere while a share sheet is open', 'Report saved'),
+    underShareSheet('words that are nowhere while a share sheet is open', 'Report saved', 'page'),
     nowhere('a native sheet', 'RNSModalScreen', sheet('RNSModalScreen', 'formSheet')),
     nowhere('a contained native modal', 'RNSScreen', sheet('RNSScreen', 'containedModal')),
     nowhere('a pushed native screen', 'PASS', sheet('RNSScreen', 'push')),
     nowhere('a dialog that lost its mark', 'PASS', dialog({ accessibilityViewIsModal: false })),
     nowhere('a dialog on a hidden screen', 'PASS', hidden(dialog())),
     overHidden('a sheet over a hidden list', 'PASS', filters()),
-    overHidden(
-      'a sheet over a hidden list and a label in sight',
-      'RNSModalScreen',
-      icon(),
-      filters(),
-    ),
+    overHidden('a sheet over a hidden list and a label in sight', 'mounted', icon(), filters()),
     overHidden(
       'a sheet over a hidden list and a native header title in sight',
-      'RNSScreenStackHeaderConfig, RNSModalScreen',
+      'mounted',
       host('RNSScreenStackHeaderConfig', { title: 'Card declined' }),
       filters(),
     ),
     overHidden(
       'the title of the native tab around a sheet',
-      'RNSTabsScreenIOS, RNSModalScreen',
+      'mounted',
       tabs(tab({ title: 'Card declined' }, filters())),
     ),
     [
@@ -1377,7 +1390,7 @@ test('on iOS the app answers for the own words of a field, a switch, a native he
     besideControl(
       'the placeholder of a field',
       'Card declined',
-      FIELD,
+      'mounted',
       field({ ...empty, placeholder: 'Card declined' }),
     ),
     besideControl(
@@ -1414,7 +1427,7 @@ test('on iOS the app answers for the own words of a field, a switch, a native he
     besideControl(
       'the placeholder of a field with another label',
       'Card declined',
-      FIELD,
+      'mounted',
       field({ ...empty, accessibilityLabel: 'Status', placeholder: 'Card declined' }),
     ),
     besideControl(
@@ -1432,14 +1445,14 @@ test('on iOS the app answers for the own words of a field, a switch, a native he
     besideControl(
       'the spoken value of a switch',
       'Card declined',
-      'RCTSwitch',
+      'mounted',
       spoken('Card declined'),
     ),
     besideControl('a switch with another value', 'Card declined', 'PASS', spoken('Paused')),
     besideControl(
       'the title of an open refresh control',
       'Card declined',
-      'RCTRefreshControl',
+      'mounted',
       host('RCTRefreshControl', { title: 'Card declined' }),
     ),
     besideControl(
@@ -1451,7 +1464,7 @@ test('on iOS the app answers for the own words of a field, a switch, a native he
     besideControl(
       'the title of a native header',
       'My cards',
-      HEADER,
+      'mounted',
       host(HEADER, { title: 'My cards' }),
     ),
     besideControl(
@@ -1692,7 +1705,7 @@ test('on iOS a check above a bottom tab bar never passes for words a tab may hol
   return assertVerdicts([
     onTabs("a tab's name", 'Tasks', 'mounted'),
     onTabs("a tab's name in other letters", 'TASKS', 'RCTText'),
-    onTabs('a badge number', '3', 'RCTText'),
+    onTabs('a badge number', '3', 'mounted'),
     onTabs('a badge number and the name of its tab', '3 Tasks', 'RCTText'),
     onTabs('a name split over two texts of a tab', words, 'RCTText', tabBar(split())),
     onTabs(
@@ -1886,12 +1899,7 @@ test('on iOS characters nobody sees between the words hide them no more beside a
     ],
     besideControl('a text in a labelled group', words, 'mounted', labelled(text(marked))),
     besideControl('a text hidden from accessibility', words, 'mounted', hidden(text(marked))),
-    besideControl(
-      'a placeholder',
-      words,
-      'RCTSinglelineTextInputView',
-      field({ value: '', placeholder: marked }),
-    ),
+    besideControl('a placeholder', words, 'mounted', field({ value: '', placeholder: marked })),
     besideControl(
       'two texts, one with marks around it',
       words,
@@ -1941,5 +1949,351 @@ test('words that are nowhere still pass beside texts with characters nobody sees
       behind(),
       pushed(list(refreshControl()), ...texts()),
     ]),
+  ]);
+});
+
+// Intent: on an iOS simulator a check that words are nowhere stayed CHECK_UNSURE while a native sheet was open over a
+// page with a view with a testID and no height, so the user could not get a verdict on an ordinary screen.
+const SHEET_TITLE: Rect = [20, 600, 300, 26];
+const sheetTitle = () => text('Sheet title', {}, SHEET_TITLE);
+const trueSheet = (...inside: Fiber[]) =>
+  host('TrueSheetView', {}, [
+    host('TrueSheetContainerView', {}, [
+      host('TrueSheetContentView', {}, [sheetTitle(), ...inside]),
+    ]),
+  ]);
+const formSheet = (...inside: Fiber[]) =>
+  host('RNSModalScreen', { stackPresentation: 'formSheet' }, [sheetTitle(), ...inside]);
+// iOS lists the open sheet alone, and draws a part-height sheet smaller than React lays it out.
+const listedSheet = (width = 1, height = width, label = 'Sheet title'): Listed => ({
+  window: [0, 0, 402, 874],
+  anchor: label,
+  nodes: [['StaticText', label, '', [20, 600, 300 * width, 26 * height]]],
+});
+const hint = () =>
+  host('RCTView', { testID: 'hint', accessibilityLiveRegion: 'polite' }, [], NO_HEIGHT);
+// A form page as an app builds it: a field a Pressable wraps, the hint region, a labelled button with an icon.
+const formPage = (...more: Fiber[]) =>
+  host('ClippingScrollViewDecoratorView', {}, [
+    host('RCTScrollView', {}, [
+      host('RCTScrollContentView', {}, [
+        text('Which number'),
+        pressableAt(
+          [20, 200, 360, 42],
+          { accessible: true, testID: 'number-pressable' },
+          field({ testID: 'number', accessible: true, value: '', placeholder: '' }),
+        ),
+        hint(),
+        pressableAt(
+          [20, 265, 360, 60],
+          { accessible: true, accessibilityLabel: 'Where it is' },
+          icon(),
+        ),
+        ...more,
+      ]),
+    ]),
+  ]);
+const header = () => host('RNSScreenStackHeaderConfig', { title: '' });
+const sheetPage = (...more: Fiber[]) => pushed(formPage(...more), header());
+const overSheet = (
+  name: string,
+  words: string,
+  expected: string,
+  tree: Tree,
+  listed = listedSheet(),
+): Case => [name, words, tree, expected, 'ios', listed];
+
+test('on iOS words that are nowhere pass beside a view with a testID and no height while a native sheet covers part of the screen', () =>
+  assertVerdicts([
+    overSheet('a true-sheet', 'Copper refund', 'PASS', () => [sheetPage(), trueSheet()]),
+    overSheet(
+      'a true-sheet that iOS draws smaller',
+      'Copper refund',
+      'PASS',
+      () => [sheetPage(), trueSheet()],
+      listedSheet(0.9602),
+    ),
+    overSheet(
+      'a form sheet that iOS draws smaller, over a page hidden from accessibility',
+      'Copper refund',
+      'PASS',
+      () => [hidden(sheetPage()), formSheet()],
+      listedSheet(0.9602),
+    ),
+    overSheet(
+      'a closed sheet on the page',
+      'Copper refund',
+      'PASS',
+      () => [sheetPage(host('TrueSheetView', {}))],
+      {
+        window: [0, 0, 402, 874],
+        anchor: 'Which number',
+        nodes: [['StaticText', 'Which number', '', [10, 20, 200, 40]]],
+      },
+    ),
+  ]));
+
+const HARBOR = 'Harbor invoice';
+const flatV = () => strip();
+const behindSheet = (name: string, words: string, expected: string, ...behind: Fiber[]): Case =>
+  overSheet(name, words, expected, () => [sheetPage(...behind), trueSheet()]);
+const labelledCard = (accessibilityLabel: string, ...inside: Fiber[]) =>
+  pressable({ accessible: true, accessibilityLabel }, ...inside);
+const emptyField = (placeholder: string) =>
+  field({ testID: 'search', accessible: true, value: '', placeholder });
+const headerButton = (accessibilityLabel: string) =>
+  host('RNSScreenStackHeaderConfig', { title: '' }, [
+    host('RNSScreenStackHeaderSubview', {}, [labelledCard(accessibilityLabel, icon())]),
+  ]);
+const spokenValue = (words: string) =>
+  host('RCTView', { accessible: true, accessibilityValue: { ...NO_VALUE, text: words } });
+
+// Intent: the sheet rule above must bring no wrong pass: words left on the page behind an open sheet stay unproven.
+test('on iOS words behind an open native sheet never pass as gone beside a view with a testID and no height', () =>
+  assertVerdicts([
+    behindSheet('as a label', HARBOR, 'mounted', labelledCard(HARBOR, icon())),
+    behindSheet('as a placeholder', HARBOR, 'mounted', emptyField(HARBOR)),
+    behindSheet("as a header button's label", HARBOR, 'mounted', headerButton(HARBOR)),
+    behindSheet('as a spoken value', 'forty', 'mounted', spokenValue('forty')),
+    behindSheet(
+      'as capitals',
+      'HARBOR INVOICE',
+      'RCTText',
+      text(HARBOR, { style: { textTransform: 'uppercase' } }),
+    ),
+    behindSheet(
+      'as a text with animatedProps',
+      HARBOR,
+      'mounted',
+      wrap({ animatedProps: {} }, text(HARBOR)),
+    ),
+    behindSheet('as a spoken number on a view that is not accessible', '40', 'RCTView', progress()),
+    behindSheet(
+      'as two halves on two touchables',
+      HARBOR,
+      'RCTText',
+      touchableOpacity({}, text('Harbor')),
+      touchableOpacity({}, text('invoice')),
+    ),
+  ]));
+
+// Intent: the unsure message names the view without a size, so the app's developer knows what to change.
+test('on iOS an unsure check beside a view with a testID and no height names that view', async () => {
+  const listed = listedSheet();
+  const reason = (tree: Tree, platform: 'ios' | 'android' = 'ios', privacy?: ObservedPrivacy) =>
+    reasonOf(HARBOR, tree, platform, listed, privacy);
+  const behind = () => [sheetPage(labelledCard(HARBOR, icon())), trueSheet()];
+  const named = 'the screen also holds a view with a testID and no width or height ("hint")';
+  assert.ok((await reason(behind)).includes(named));
+  const two = () => [sheetPage(labelledCard(HARBOR, icon()), strip()), trueSheet()];
+  assert.ok(
+    (await reason(two)).includes(
+      'the screen also holds 2 views with a testID and no width or height ("hint" and others)',
+    ),
+  );
+  const withheld = new ObservedPrivacy();
+  withheld.inheritHistory();
+  const masked = await reason(behind, 'ios', withheld);
+  assert.ok(masked.includes('no width or height (•••)'), masked);
+  assert.ok(!masked.includes('"hint"'), masked);
+  assert.ok(!(await reason(behind, 'android')).includes('no width or height'));
+});
+
+// Intent: a screen or platform outside the sheet repair must keep the answer it had.
+test('screens outside the native sheet repair keep their answers', () => {
+  const lower = () => hidden(pushed(host('TrueSheetView', {})));
+  const sized = (name: string, words: string, expected: string, behind: Fiber): Case[] =>
+    PLATFORMS.map((platform) => [
+      `${name}, every view with a size`,
+      words,
+      () => [lower(), pushed(behind, trueSheet())],
+      // Android has never read the sheet's kind.
+      platform === 'ios' ? expected : 'TrueSheetView',
+      platform,
+      platform === 'ios' ? listedSheet() : undefined,
+    ]);
+  const sheetOnPage = (
+    name: string,
+    words: string,
+    expected: string,
+    listed: Listed,
+    ...behind: Fiber[]
+  ): Case => overSheet(name, words, expected, () => [sheetPage(...behind), trueSheet()], listed);
+  const uncovered = (name: string, expected: string, ...behind: Fiber[]): Case =>
+    overSheet(
+      name,
+      'Copper refund',
+      expected,
+      () => [sheetPage(...behind), formSheet()],
+      listedSheet(0.9602),
+    );
+  const front = (name: string, words: string, ...views: Fiber[]): Case => [
+    name,
+    words,
+    () => [pushed(list(refreshControl()), ...views)],
+    'PASS',
+    'ios',
+  ];
+  return assertVerdicts([
+    ...sized(
+      'an icon label behind the sheet',
+      HARBOR,
+      'TrueSheetView',
+      labelledCard(HARBOR, icon()),
+    ),
+    ...sized(
+      'capitals behind the sheet',
+      'HARBOR INVOICE',
+      'TrueSheetView',
+      text(HARBOR, { style: { textTransform: 'uppercase' } }),
+    ),
+    ...sized(
+      'a header title behind the sheet',
+      HARBOR,
+      'TrueSheetView',
+      host('RNSScreenStackHeaderConfig', { title: HARBOR }),
+    ),
+    // A share sheet's row of another size is not the page's text.
+    sheetOnPage(
+      'a page text repeated 11 percent smaller',
+      'Copper refund',
+      'page',
+      listedSheet(0.89),
+    ),
+    sheetOnPage(
+      'a sheet text drawn by two factors',
+      'Copper refund',
+      'page',
+      listedSheet(0.96, 0.7),
+    ),
+    // Only a sheet is drawn smaller: a page with no open sheet must be listed at its own size.
+    overSheet(
+      'a page listed 4 percent smaller with no open sheet',
+      'Copper refund',
+      'page',
+      () => [sheetPage(sheetTitle())],
+      listedSheet(0.96),
+    ),
+    uncovered('a form sheet over a page that is not hidden', 'RNSModalScreen'),
+    sheetOnPage(
+      'SVG text behind the sheet',
+      HARBOR,
+      'RNSVGText, RNSVGTSpan',
+      listedSheet(),
+      host('RNSVGSvgView', {}, [host('RNSVGText', {}, [host('RNSVGTSpan', { content: HARBOR })])]),
+    ),
+    sheetOnPage(
+      'a web page behind the sheet',
+      HARBOR,
+      'RNCWebView',
+      listedSheet(),
+      host('RNCWebView'),
+    ),
+    front('digits beside a progress bar', '€5', progress()),
+    front('digits beside an accessible progress bar', '€5', progress({ accessible: true })),
+    front(
+      'a view labelled by another',
+      'Copper refund',
+      pressable({ accessible: true, 'aria-labelledby': 'x' }),
+    ),
+    front(
+      'a labelled view in an animated wrapper',
+      'Copper refund',
+      wrap({ animatedProps: {} }, labelledCard('Go on')),
+    ),
+  ]);
+});
+
+// Intent: the README's known limits. Each row is what QaReN does today, so that a change to one is seen.
+test('the known limits of the native sheet repair', () => {
+  const words = (name: string, asked: string, ...behind: Fiber[]) =>
+    behindSheet(name, asked, 'PASS', ...behind);
+  const image = host('RCTImageView', { source: [{ uri: 'harbor.png' }] });
+  const header = (title: string) => host('RNSScreenStackHeaderConfig', { title });
+  const behindModal = (name: string, asked: string, expected: string, ...page: Fiber[]) =>
+    overSheet(name, asked, expected, () => [sheetPage(...page), modal()], {
+      window: [0, 0, 402, 874],
+      anchor: 'Small card',
+      nodes: [['StaticText', 'Small card', '', [10, 20, 200, 40]]],
+    });
+  const link = () =>
+    text('terms', { style: { textTransform: 'uppercase' }, onClick: () => undefined });
+  const behindOverlay = (name: string, asked: string, expected: string, ...page: Fiber[]): Case => [
+    name,
+    asked,
+    () => [pushed(flatV(), ...page), host('RNSFullWindowOverlay')],
+    expected,
+    'ios',
+  ];
+  return assertVerdicts([
+    // Wrong passes.
+    words("iOS's own Back", 'Back', header('Total')),
+    words('a sixth tab, for which iOS draws More', 'More', tabs(...five(), tab({ title: 'Help' }))),
+    words('a word inside a picture', 'Harbor', image),
+    words('split over a text and a placeholder', HARBOR, text('Harbor'), emptyField('invoice')),
+    words('split over a text and a header title', HARBOR, text('invoice'), header('Harbor')),
+    words('split over two tabs', 'Home Plans', tabs(...five())),
+    words('stored with a decomposed accent', 'Café', text('Cafe\u0301')),
+    words('a label with a no-break space', '10 EUR', labelledCard('10\u00a0EUR', icon())),
+    behindModal(
+      'behind a Modal, split over a text and a placeholder',
+      HARBOR,
+      'PASS',
+      text('Harbor'),
+      emptyField('invoice'),
+    ),
+    behindModal(
+      'behind a Modal, a label with a no-break space',
+      '10 EUR',
+      'PASS',
+      labelledCard('10\u00a0EUR', icon()),
+    ),
+    // Right passes not given.
+    behindModal(
+      'behind a Modal, a link in capitals, words nowhere',
+      'Copper refund',
+      'RCTText',
+      link(),
+    ),
+    behindModal('behind a Modal, a progress bar, digits nowhere', '€5', 'RCTView', progress()),
+    behindModal(
+      'behind a Modal, a touchable that is not accessible, words nowhere',
+      'Copper refund',
+      'RCTText',
+      touchableOpacity({ accessible: false }, text('Copper')),
+    ),
+    behindModal(
+      'behind a Modal, a gesture button with animated text, words nowhere',
+      'Copper refund',
+      'RCTText',
+      host('RNGestureHandlerButton', { onClick: () => undefined }, [animated(text('Copper'))]),
+    ),
+    behindOverlay(
+      'behind an empty full-window overlay, a progress bar',
+      '€5',
+      'RCTView',
+      progress(),
+    ),
+    // A share sheet's row that repeats a text of the sheet, a little smaller, still stands for that text.
+    overSheet(
+      'a share sheet row 4 percent smaller than a text of the open sheet, capitals behind',
+      'HARBOR INVOICE',
+      'RCTText',
+      () => [sheetPage(text(HARBOR, { style: { textTransform: 'uppercase' } })), trueSheet()],
+      listedSheet(0.96),
+    ),
+    behindSheet(
+      'words nowhere, a text behind the sheet that QaReN cannot read as plain',
+      'Copper refund',
+      'RCTText',
+      text(HARBOR, { adjustsFontSizeToFit: true }),
+    ),
+    [
+      'a field in a pressable over hidden screens, no view without a size',
+      'Copper refund',
+      () => [iosHome(), pushed(pressable({ accessible: true }, emptyField('')))],
+      'RCTSinglelineTextInputView',
+      'ios',
+    ],
   ]);
 });

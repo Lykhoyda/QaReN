@@ -78,9 +78,9 @@ async function beginOn(
   assert.equal(reply.state, 'ready');
   return { tree: JSON.parse(reply.tree), wire: reply.tree as string };
 }
-// Intent: the app may answer for a field, a native header, tab or refresh control, or a switch in plain sight only on iOS
-// and only on a screen with a view that has a testID and no size, and never with the view's words.
-test('the app answers for shown views with words of their own only on iOS beside a view without a size, and with a code', async () => {
+// Intent: the app may answer for a view in plain sight only on iOS, only on a screen with a view that has a testID and no
+// size, and only with a code: it holds the words, it does not, or no answer where the app cannot read it.
+test('the app answers for shown views only on iOS beside a view without a size, and with a code', async () => {
   const shown = () => [
     host('RCTSinglelineTextInputView', { placeholder: 'Card declined', text: '', value: '' }),
     host('RCTMultilineTextInputView', { text: 'Dear Sam', value: 'Dear Sam' }),
@@ -89,6 +89,10 @@ test('the app answers for shown views with words of their own only on iOS beside
     host('RCTSwitch', { accessibilityValue: { text: 'Paused' } }),
     host('RCTRefreshControl', { title: 'Loading' }),
     host('RCTView', { accessibilityLabel: 'Card declined' }),
+    host('RCTView', { accessibilityLabel: 'Card' }),
+    host('RCTView', { accessibilityValue: { text: { id: 1 } } }),
+    host('RCTText', {}, [raw('Copper '), host('RCTVirtualText', {}, [raw('total')])]),
+    text('Copper total', { adjustsFontSizeToFit: true }),
   ];
   const flat = (type: string) => {
     const node = host(type, { testID: 'flat' });
@@ -99,13 +103,14 @@ test('the app answers for shown views with words of their own only on iOS beside
     const { tree, wire } = await beginOn(
       platform,
       'Card declined',
-      host('RCTView', {}, [...shown(), ...beside]),
+      host('RCTView', {}, [...beside, ...shown()]),
     );
     for (const words of ['Card declined', 'Dear Sam', 'My cards', 'Paused', 'Loading'])
       assert.equal(wire.includes(words), false, words);
-    return tree.hostEvidence.hosts.slice(1, 8).map((h: Props) => h.words);
+    // Past the wrapper and the view beside which the rule holds; hosts come level by level, so a nested text is last.
+    return tree.hostEvidence.hosts.slice(1 + beside.length).map((h: Props) => h.words);
   };
-  const none = Array(7).fill(undefined);
+  const none = Array(12).fill(undefined);
   assert.deepEqual(await sent('ios', flat('RCTRefreshControl')), [
     'match',
     'unread',
@@ -113,6 +118,12 @@ test('the app answers for shown views with words of their own only on iOS beside
     'match',
     'clear',
     'clear',
+    'match',
+    'clear',
+    // What the app cannot read gets no answer, and a nested text's words are its owner's.
+    undefined,
+    'clear',
+    undefined,
     undefined,
   ]);
   assert.deepEqual(await sent('ios'), none);

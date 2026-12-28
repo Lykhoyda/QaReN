@@ -150,6 +150,9 @@ export function absentWordsRequest(quoted: string, platform?: string): string {
     front: scriptLiteral(FRONT),
     over: '/true|modal|sheet/i',
     kinds: String(platform === 'ios' ? OWN_WORDS : /(?!)/),
+    // Matched against text kind and host type. A nested text's words are its owner's, and a text React does not hold
+    // as plain gets an answer only through its control.
+    shown: String(platform === 'ios' ? /^(?!.*VirtualText|u.*TT)/ : /(?!)/),
     match: `RegExp(${scriptLiteral(`^${any(match)}`)})`,
     unread: `RegExp(${scriptLiteral(`^${any(unread)}`)})`,
   };

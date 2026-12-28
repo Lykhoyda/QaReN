@@ -226,7 +226,7 @@ export const DECLARED_EDITS: EditList = {
     ...UNREACHED_DECLARATIONS.map((name) => ({ name })),
   ],
   replacements: [
-    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 120;', count: 1 },
+    { from: '__HELPERS_VERSION__ = 107;', to: '__HELPERS_VERSION__ = 121;', count: 1 },
     {
       from: '    function animatedTypographyOwner(fiber) {\n',
       to: REANIMATED_LAYOUT_VALUE + '    function animatedTypographyOwner(fiber) {\n',
@@ -410,13 +410,13 @@ export const DECLARED_EDITS: EditList = {
       to:
         '    // Only a code leaves.\n' +
         '    function compare(record, index) {\n' +
-        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control;\n' +
+        '      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView;\n' +
         "      host.words = 'unread';\n" +
         '      try {\n' +
         '        if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;\n' +
         '        if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {\n' +
         '          if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;\n' +
-        '          if (!control) return delete host.words;\n' +
+        '          if (!control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;\n' +
         '        }\n' +
         '        do {\n' +
         '          paths.forEach(function(path) {\n' +
@@ -432,6 +432,8 @@ export const DECLARED_EDITS: EditList = {
         "        host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'\n" +
         "          : asked.unread.test(said + '\\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f\\s]/g, '')) ? 'unread' : 'clear';\n" +
         '      } catch (_) {}\n' +
+        "      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.\n" +
+        "      if (plainView && host.words === 'unread') delete host.words;\n" +
         '    }\n' +
         '\n' +
         '    function findRendererExport() {\n',

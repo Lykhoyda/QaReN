@@ -808,13 +808,13 @@
 
     // Only a code leaves.
     function compare(record, index) {
-      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control;
+      var host = this[index], said = record.hostType, fiber = record.fiber, paths = asked.own, control, plainView;
       host.words = 'unread';
       try {
         if (!host.hidden && asked.over.test(asked.front.map(ownData.bind(null, record.props)))) return;
         if (!(host.hidden || record.flat || flat && asked.kinds.test(said))) {
           if (/^u.*TT/.test(record.node.text.kind + said)) for (var at = index, r; r = hostRecords[at]; at = r.node.parentHostIndex) if (this[at].capabilities.press) control = r;
-          if (!control) return delete host.words;
+          if (!control && !(plainView = flat && asked.shown.test(record.node.text.kind + said))) return delete host.words;
         }
         do {
           paths.forEach(function(path) {
@@ -830,6 +830,8 @@
         host.words = asked.match.test(said.replace(asked.unseen, '')) || text.indexOf(asked.words) !== -1 ? 'match'
           : asked.unread.test(said + '\n' + text.toLowerCase().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f\s]/g, '')) ? 'unread' : 'clear';
       } catch (_) {}
+      // A plain view is asked about only for a code: what the app could not read gets no answer, not 'unread'.
+      if (plainView && host.words === 'unread') delete host.words;
     }
 
     function findRendererExport() {

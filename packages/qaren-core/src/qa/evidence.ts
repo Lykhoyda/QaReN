@@ -253,13 +253,20 @@ export type AbsenceMatch = 'text' | 'label' | 'testID';
 export type AbsenceEvidence =
   | { verdict: 'absent' }
   | { verdict: 'present'; via: AbsenceMatch }
-  | { verdict: 'unsure'; cause: AbsenceCause }
+  // `sizeless`: on iOS, the testIDs of the views without a size, beside which the stricter rule holds.
+  | { verdict: 'unsure'; cause: AbsenceCause; sizeless?: string[] }
   // Views that may hold the words in a complete read: hidden ones, texts without a size and on iOS views with a testID
   // and no size, when their words could not be read; and shown ones the phone may leave out of its list, beside any of
   // those or in a control whose text may hold the words. Three types name no view: 'alert' is an alert of the app
   // in front of them, 'page' a page of which iOS lists no view, 'split' texts that were read and may show the words
   // only together.
-  | { verdict: 'unsure'; cause: 'hidden-unread'; views: number; types: string[] };
+  | {
+      verdict: 'unsure';
+      cause: 'hidden-unread';
+      views: number;
+      types: string[];
+      sizeless?: string[];
+    };
 
 // The positive line an absence check is scoped by, as the walker reads it on each absence read.
 export type AbsenceAnchor =
@@ -351,6 +358,23 @@ const READ_HOST_TYPES: ReadonlySet<string> = new Set([
 const READ_HOST_FAMILIES =
   /^(RNSVG(?!Text|TSpan)\w+|ViewManagerAdapter_(ExpoImage|ExpoLinearGradient|ExpoBlur_ExpoBlur(Target)?View|ExpoGlassEffect_Glass(View|Container))(_.+)?)$/;
 
+// Kinds QaReN counts as read only beside a view without a size, where the app answers for each of them.
+const BESIDE_FLAT: ReadonlySet<string> = new Set([
+  // react-native-keyboard-controller
+  'ClippingScrollViewDecoratorView',
+  // @lodev09/react-native-true-sheet
+  'TrueSheetView',
+  'TrueSheetContainerView',
+  'TrueSheetContentView',
+  'TrueSheetHeaderView',
+  'TrueSheetFooterView',
+  'TrueSheetPeekView',
+]);
+
+// A native sheet stands in a window of its own while it is open: closed, it holds no view.
+const isOpenSheet = ({ nodes }: HostTypography, at: number): boolean =>
+  nodes[at].hostType === 'TrueSheetView' && nodes.some((n) => n.parentHostIndex === at);
+
 // Nothing cut the read short but texts without a size, whose words the app compares.
 const readWhole = ({ complete, zeroSizeOnly }: HostTypography): boolean =>
   complete || zeroSizeOnly === true;
@@ -371,13 +395,13 @@ const collapsed = (
   );
 };
 const isText = (type: string): boolean => type === 'RCTText' || type === 'RCTVirtualText';
-const isRead = (type: string): boolean =>
-  READ_HOST_TYPES.has(type) || READ_HOST_FAMILIES.test(type);
+const isRead = (type: string, flat = false): boolean =>
+  READ_HOST_TYPES.has(type) || READ_HOST_FAMILIES.test(type) || (flat && BESIDE_FLAT.has(type));
 // Words the app cannot report: a text it does not give as plain, a field, a native header, or a kind that may draw its own.
-const unreadable = ({ text, hostType }: HostTypography['nodes'][number]): boolean => {
+const unreadable = ({ text, hostType }: HostTypography['nodes'][number], flat = false): boolean => {
   const type = hostType ?? '';
   if (isText(type)) return text.kind === 'unsupported';
-  return /TextInput|HeaderConfig|TabsScreen|RefreshControl/.test(type) || !isRead(type);
+  return /TextInput|HeaderConfig|TabsScreen|RefreshControl/.test(type) || !isRead(type, flat);
 };
 // The views around a host that Android may draw in a window of their own: a modal, and any kind QaReN does not know,
 // such as a native sheet.
@@ -395,20 +419,33 @@ function listedIn(
   screen: Screen,
   { hosts }: NonNullable<Screen['reactHostEvidence']>,
   typography: HostTypography,
+  smallest = 1,
 ): number[][] {
   const scale = screen.pointScale ?? 1;
   const native = screen.elements.filter((e) => !e.ref.startsWith('react:'));
   return hosts.flatMap((host, index) => {
     const { rect, text } = typography.nodes[index];
     if (host.hidden === true || !rect || !(rect.width > 0 && rect.height > 0)) return [];
-    const near = (points: number, pixels: number | undefined): boolean =>
-      pixels !== undefined && Math.abs(points * scale - pixels) <= ANDROID_FRAME_TOLERANCE_PX;
+    // iOS draws a part-height sheet smaller than React lays it out. A share sheet's row of another size is not the
+    // page's text, so no view outside a sheet gets that allowance.
+    const inSheet = (hostPath(typography, index) ?? []).some(
+      (at) => isOpenSheet(typography, at) || typography.nodes[at].hostType === 'RNSModalScreen',
+    );
+    const near = (points: number, pixels: number): boolean =>
+      Math.abs(points * scale - pixels) <= ANDROID_FRAME_TOLERANCE_PX;
+    const drawn = (frame: ReturnType<typeof elementFrame>): boolean => {
+      if (!frame) return false;
+      // The longer side gives the factor, since a rounding error weighs least on it.
+      const factor =
+        rect.width > rect.height ? frame.width / rect.width : frame.height / rect.height;
+      const size = inSheet && factor >= smallest && factor < 1 ? factor : 1;
+      return near(rect.width * size, frame.width) && near(rect.height * size, frame.height);
+    };
     const found = native.some(
       (e) =>
         ((host.testID !== undefined && e.testID === host.testID) ||
           (text.kind === 'block' && e.label === text.content)) &&
-        near(rect.width, elementFrame(e)?.width) &&
-        near(rect.height, elementFrame(e)?.height),
+        drawn(elementFrame(e)),
     );
     return found ? [ownWindows(typography, index)] : [];
   });
@@ -416,15 +453,17 @@ function listedIn(
 const isLabelled = ({ accessibility }: HostTypography['nodes'][number]): boolean =>
   (accessibility?.authoredLabel ?? 'absent') !== 'absent';
 const outsideModal = (
-  { nodes }: HostTypography,
+  typography: HostTypography,
   hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
   path: number[],
   android: boolean,
+  sheets = false,
 ): boolean =>
-  nodes.some(
+  typography.nodes.some(
     (n, at) =>
       (MODAL_HOST_TYPES.has(n.hostType ?? '') ||
-        (!android && n.hostType === 'RNSFullWindowOverlay')) &&
+        (!android && n.hostType === 'RNSFullWindowOverlay') ||
+        (sheets && isOpenSheet(typography, at))) &&
       hosts[at].hidden !== true &&
       !path.includes(at),
   );
@@ -464,12 +503,14 @@ const labelledAroundControl = (
   return path.slice(Math.max(control + 1, own)).some((at) => isLabelled(typography.nodes[at]));
 };
 // On iOS, beside a view with a testID and no size, one rule: a shown view that may hold the words and that the phone may
-// leave out of its list keeps the check unsure. The app reports no element's label or value, and the phone may leave out:
+// leave out of its list keeps the check unsure. The app answers with a code for a view's own words, and the phone may
+// leave out:
 // - a kind QaReN does not know, such as SVG text, or a web page: iOS 26.5 leaves out what a page draws on a canvas or
 //   marks aria-hidden.
 // - words of a field, a native header, tab or refresh control, or a switch. iOS 26.5 lists a field without its grey
 //   placeholder, so only the app's 'clear' settles such a view.
-// - an element without a size that still shows what it holds, such as a button around an icon with an absolute position.
+// - without a 'clear', an element without a size that still shows what it holds, such as a button around an icon with
+//   an absolute position.
 //   The icon may be hidden from accessibility, so the element answers for it.
 // - an element, a text or a view QaReN cannot read, inside a view without a size. Where that view clips, nothing in it
 //   is drawn, and a text the app can report settles as in a hidden view.
@@ -477,7 +518,8 @@ const labelledAroundControl = (
 //   answers 'unread', and one shown element or unreadable view outside it is enough: nobody works out what it covers.
 //   A view around it counts too, such as a native tab. A text on a control also gets 'unread' when its control holds
 //   the words in other letter case, such as "Saved" in "Unsaved changes", and nothing tells the two apart.
-// - an element inside another element, though iOS 26.5 lists a button or a labelled icon there, or behind a modal.
+// - without a 'clear', an element inside another element, though iOS 26.5 lists a button or a labelled icon there, or
+//   behind a modal or an open sheet.
 // The phone lists an open modal apart, so nothing around the modal counts.
 const doubtedBesideFlat = (
   typography: HostTypography,
@@ -488,8 +530,9 @@ const doubtedBesideFlat = (
   const node = nodes[index];
   const type = node.hostType ?? '';
   const text = isText(type);
-  const own = OWN_WORDS.test(type) && hosts[index].words !== 'clear';
-  if (!text && (own || !isRead(type))) return true;
+  const clear = hosts[index].words === 'clear';
+  const own = OWN_WORDS.test(type) && !clear;
+  if (!text && (own || !isRead(type, true))) return true;
   const element = (at: number): boolean =>
     isLabelled(nodes[at]) ||
     !['absent', 'false'].includes(nodes[at].accessibility?.accessible ?? 'absent');
@@ -500,19 +543,33 @@ const doubtedBesideFlat = (
     hosts[at].hidden !== true && !hostPath(typography, at)?.includes(index);
   if (
     hosts[index].words === 'unread' &&
-    nodes.some((n, at) => (element(at) || unreadable(n)) && outside(at))
+    nodes.some((n, at) => (element(at) || unreadable(n, true)) && outside(at))
   )
     return true;
   const modal = path.findIndex((at) => MODAL_HOST_TYPES.has(nodes[at].hostType ?? ''));
   const around = path.slice(1, modal < 0 ? undefined : modal);
   const flat = around.filter((at) => sizeless(nodes[at]));
-  if (flat.length > 0 && (speaks(index) || unreadable(node))) return true;
+  if (flat.length > 0 && (speaks(index) || unreadable(node, true))) return true;
   if (text && !sizeless(node) && flat.some((at) => hosts[at].clips !== true)) return true;
+  // An unreadable text's words may be split over it and another one. Only a text in one element at most, with no window
+  // in front of it, is on the phone's list.
+  if (
+    text &&
+    unreadable(node, true) &&
+    (around.filter(element).length > 1 || outsideModal(typography, hosts, path, false, true))
+  )
+    return true;
+  if (clear) return false;
+  // A nested text's words are its owner's. The app answers for every other view, so one without an answer is one it
+  // could not read, and a window in front of it takes it off the phone's list.
+  if (type !== 'RCTVirtualText' && outsideModal(typography, hosts, path, false, true)) return true;
   const drawsInside = (): boolean =>
     hosts[index].clips !== true &&
     nodes.some((n, at) => !sizeless(n) && hostPath(typography, at)?.includes(index));
   if (sizeless(node) && speaks(index) && drawsInside()) return true;
-  return speaks(index) && (around.some(speaks) || outsideModal(typography, hosts, path, false));
+  return (
+    speaks(index) && (around.some(speaks) || outsideModal(typography, hosts, path, false, true))
+  );
 };
 // Whether texts beside each other may show the words: the end of one, whole ones, then the start of another. An app can
 // draw its texts in another order than it holds them, and a space as a gap, so neither counts.
@@ -529,6 +586,16 @@ function spreadOver(texts: string[], text: string): boolean {
       ends.push(at);
   return parts.some((p) => p.includes(words) || ends.some((at) => p.startsWith(words.slice(at))));
 }
+// The testIDs of the views, other than texts, laid out with no width or no height in a whole read.
+const flatViews = (
+  hosts: NonNullable<Screen['reactHostEvidence']>['hosts'],
+  typography: HostTypography,
+): string[] =>
+  typography.nodes.flatMap((node, at) =>
+    !isText(node.hostType ?? '') && collapsed(typography, at, hosts[at])
+      ? (hosts[at].testID ?? [])
+      : [],
+  );
 // UIKit adds a tab of its own, with a word of its own, beyond five.
 const tabScreens = (typography: HostTypography, host: number): number =>
   typography.nodes.filter((n) => n.parentHostIndex === host && n.hostType === 'RNSTabsScreenIOS')
@@ -566,9 +633,7 @@ function hiddenReactCarrier(
     (host, index) => host.hidden === true || collapsed(typography, index, host),
   );
   // A read without such a view was whole before the app compared any, so those screens keep their answers.
-  const flat = typography.nodes.some(
-    (node, at) => !isText(node.hostType ?? '') && collapsed(typography, at, evidence.hosts[at]),
-  );
+  const flat = flatViews(evidence.hosts, typography).length > 0;
   const marked = compared && evidence.hosts.some((h) => h.drawsWords !== undefined);
   let listed: number[][] | undefined;
   for (const [index, host] of evidence.hosts.entries()) {
@@ -576,6 +641,7 @@ function hiddenReactCarrier(
     if (host.hidden !== true && !collapsed(typography, index, host)) {
       if (host.testID === text || (node?.text.kind === 'block' && carries(node.text.content)))
         return 'carrier';
+      if (flat && compared && host.words === 'match') return 'carrier';
       // The marks of the controls around a text: 'match' proves the words are in it, 'unread' that they may be.
       const drawn =
         marked && node && isText(node.hostType ?? '')
@@ -586,7 +652,7 @@ function hiddenReactCarrier(
         open.push(node.hostType ?? '');
         continue;
       }
-      if (node && (exact || (unreadable(node) && (beside || drawn.includes('unread'))))) {
+      if (node && (exact || (unreadable(node, flat) && (beside || drawn.includes('unread'))))) {
         if (platform === 'android') listed ??= listedIn(screen, evidence, typography);
         if (mayBeUnlisted(typography, evidence.hosts, index, listed)) {
           if (exact) return 'carrier';
@@ -620,7 +686,7 @@ function hiddenReactCarrier(
       node?.accessibility?.authoredLabel === 'unknown' ||
       // A run outside any text: nobody knows what draws it.
       (type === 'RCTVirtualText' && node?.text.kind === 'unsupported') ||
-      !isRead(type) ||
+      !isRead(type, flat) ||
       (type === 'RNSTabsHostIOS' && tabScreens(typography, index) > 5)
     )
       open.push(type);
@@ -633,7 +699,7 @@ function hiddenReactCarrier(
   // Behind the app's own alert too the phone may leave out more than it lists.
   if (flat && appAlertInFront(screen)) open.unshift('alert');
   // With none of its views listed, the page may still be in sight, such as above a share sheet.
-  else if (flat && listedIn(screen, evidence, typography).length === 0) open.unshift('page');
+  else if (flat && listedIn(screen, evidence, typography, 0.9).length === 0) open.unshift('page');
   // Either list alone may miss a part: React's an animated text, the phone's a text in a labelled group or one hidden from
   // accessibility, which is drawn all the same. The keys of a keyboard are one letter each and could spell any words.
   if (flat && open.length === 0) {
@@ -671,8 +737,14 @@ export function absenceEvidence(
   if (literal.verdict === 'unsure') return { verdict: 'unsure', cause: 'incomplete' };
   const painted = [...(screen.paintedText ?? screen.visibleText), ...(screen.labelText ?? [])];
   const hidden = react === 'required' ? hiddenReactCarrier(screen, text, platform) : [];
+  const { hosts, typography } = screen.reactHostEvidence ?? {};
+  const flatIds =
+    react === 'required' && platform === 'ios' && hosts && typography
+      ? flatViews(hosts, typography)
+      : [];
+  const named = flatIds.length > 0 ? { sizeless: flatIds } : {};
   if (byId.length > 0 || byLabel.length > 0 || painted.some(carries) || hidden === 'carrier')
-    return { verdict: 'unsure', cause: 'mounted' };
+    return { verdict: 'unsure', cause: 'mounted', ...named };
   if (hidden === 'unread') return { verdict: 'unsure', cause: 'react' };
   if (hidden.length > 0)
     return {
@@ -680,6 +752,7 @@ export function absenceEvidence(
       cause: 'hidden-unread',
       views: hidden.length,
       types: [...new Set(hidden)],
+      ...named,
     };
   if (unscoped) return { verdict: 'unsure', cause: 'anchor' };
   return { verdict: 'absent' };

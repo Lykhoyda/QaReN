@@ -5065,7 +5065,13 @@ compared the same way, and so is, on iOS, a view with a testID and no width or
 height, such as a pull-to-refresh control at rest. The phone can leave a view that is
 drawn out of its list, so beside a view with a testID and no size the check has one more
 rule on iOS. Here an element is a control, another accessible view, or a view with a
-label or a spoken value. The check stays unsure, even when the words are nowhere, while
+label or a spoken value. The views of a native sheet from `@lodev09/react-native-true-sheet`
+and the scroll wrapper of `react-native-keyboard-controller` are kinds QaReN knows beside such a
+view. The app also answers for every other view in sight, except a nested text and a text QaReN
+cannot read as plain: it compares that view's text, label, title, placeholder or spoken value
+with the quoted words. A view it says does not hold them settles, also inside another element,
+and behind an open sheet or `Modal`. So the check can pass while a part-height native sheet is
+open and the words are nowhere. The check stays unsure, even when the words are nowhere, while
 the screen shows:
 
 - a view of a kind QaReN does not know, such as SVG text, or a web page: the phone does not
@@ -5076,11 +5082,12 @@ the screen shows:
   typed text;
 - an element without a size that holds a view with one and does not clip it, such as a
   button around an icon with an absolute position, also when the icon is hidden from
-  accessibility;
+  accessibility, when the app cannot answer for that element;
 - a text with a size inside a view without one, unless that view clips it;
 - an element, or a view QaReN cannot read, inside any view without a size, also one that
   clips what it holds;
-- an element inside another element or behind an open `Modal`;
+- an element inside another element or behind an open `Modal`, when the app cannot answer for
+  it, or any other view behind an open `Modal` or native sheet that the app cannot answer for;
 - a view marked as modal (`accessibilityViewIsModal` or `aria-modal`), or a modal screen or
   sheet of `react-native-screens`, while an element or a view QaReN cannot read, such as a
   text or a native header, is shown outside it. When the whole screen behind it is hidden
@@ -5094,7 +5101,10 @@ the screen shows:
 
 It also stays unsure while the phone lists no view of the page, neither by its testID nor by its
 whole text, at the size React gives. That is so while a share sheet or another screen that native
-code opened is in front, and on a page without a testID or plain text that the phone lists.
+code opened is in front, and on a page without a testID or plain text that the phone lists. iOS
+draws a part-height sheet smaller than React lays it out, so a view inside an open native sheet,
+or a form sheet of `react-native-screens`, also counts down to 0.9 of that size, by one factor
+for width and height.
 
 The check also stays unsure when the phone lists a view whose spoken value holds the words, such
 as a progress bar or a switch that the app draws itself. The phone lists a native switch with the
@@ -5107,27 +5117,47 @@ On a page where every view with a testID has a size, the check can still pass wh
 is open, also for words that a person can still see above it: animated text and the label of an
 icon.
 
-Beside a view without a size, the check can still pass in four cases for words that are there:
+Beside a view without a size, the check can still pass for words that are there, also behind an
+open native sheet:
 
-- words split over two texts when QaReN cannot read one of them as plain and the phone does not
-  list it by its own words, such as the names of two tabs, or, beside a plain text, the text of a
-  `TouchableOpacity` with a label of its own or an animated text hidden from accessibility; or
-  words split over a text and the placeholder of a field, as on other pages;
+- a word iOS draws itself, such as "Back" of a native header or "More" of a sixth tab;
+- a word inside a picture;
+- words split over a text and the placeholder of a field, over a text and the title of a native
+  header, or over two tabs; and words split over two texts when QaReN cannot read one of them as
+  plain and the phone does not list it by its own words, such as, beside a plain text, the text
+  of a `TouchableOpacity` with a label of its own or an animated text hidden from accessibility;
+- words the app stores with a decomposed accent, as on every screen;
+- a label with a no-break space where the plan has a plain one;
 - words behind a screen that native code opened, when the phone still lists a view of the page;
-- words that a plain view holds only as its spoken value and does not draw, when that view is
-  not marked accessible, nothing else is shown outside an open sheet and the page behind the
-  sheet is hidden from accessibility;
 - the label of an element, such as a button, in a view without a height, when no view without
   a size on the screen has a testID: the rule above does not look at such a screen.
+
+Behind a `Modal` the check was already open to most of these. Two cases there used to be unsure
+and now pass wrongly: words split over a text and a placeholder, and the no-break space.
+
+The sheet rules have these other limits:
+
+- A share sheet's row that repeats a text of the open sheet, up to 10 percent smaller, still
+  counts as that text, as a row of exactly the size of a text of the page does.
+- With the words nowhere, the check stays unsure when a text behind the sheet cannot be read as
+  plain, and over a form sheet whose page no navigator hides from accessibility.
+- Behind a `Modal` or an empty full-window overlay with no other control on the page, the check
+  no longer passes beside a pressable link in capitals, a touchable that is not accessible, a
+  gesture button with animated text, or digits next to a progress bar.
+- A page with a text field inside a pressable and no view without a size stays unsure over
+  hidden screens.
 
 On Android a view with a testID and no size leaves React's text not read
 completely.
 The comparison sends no words of a view, and the message gives only how many views
 could not be read and their native types, with `alert` for an open alert, `page` for a page
 of which the phone lists no view and `split` for texts that QaReN read and that can show the
-words only together. The answer for a text field can tell QaReN that
-the field is not empty. For a field in plain sight the app gives one only on iOS and only
-beside a view with a testID and no size. One rule holds for every such view,
+words only together. On iOS the message also names the testID of a view without a size, or
+says how many there are and names the first; a private testID prints masked. An answer is one of
+two codes, holds the words or does not, or none when the app cannot read the view. The answer for
+a text field can tell QaReN that the field is not empty. For a view in plain sight the app gives
+one only on iOS and only beside a view with a testID and no size, in a run that reads React,
+which needs a development build. One rule holds for every such view,
 whatever else is on the screen. The check stays
 unsure when a hidden text has another view inside it, or differs from the
 quoted words only in letter case, accents or spaces and its style is unknown;
