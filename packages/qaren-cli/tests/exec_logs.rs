@@ -1509,3 +1509,106 @@ fn the_recorder_drain_marks_its_start_line_even_while_a_test_pii_run_withholds_t
     assert_eq!(marker, None);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// Intent: the run names why a pnpm app's program was not started also when it withholds that command's output. The word
+// alone is kept, it belongs to this start only, and no text that a command printed reaches a file.
+#[test]
+fn a_withheld_start_keeps_only_the_word_of_its_own_stop() {
+    use qaren::pnpm_start::StartStop;
+    const STOPS: &str = "echo made-up-value; echo 'qaren-stop node_pin_mixed: the folder made-up-value also holds git' >&2; exit 78";
+    const ANOTHER: &str = "echo made-up-value; echo 'qaren-stop start_file_missing: made-up-value' >&2; exit 78";
+    const NO_LINE: &str = "echo made-up-value; exit 78";
+    const OTHER_END: &str = "echo 'qaren-stop node_pin_mixed: made-up-value' >&2; exit 1";
+    const KILLED: &str = "echo 'qaren-stop node_pin_mixed: made-up-value' >&2; kill -KILL $$";
+    let dir = common::temp_repo();
+    let app = dir.canonicalize().unwrap();
+    std::fs::write(app.join("package.json"), "{}").unwrap();
+    // Stands in for a pnpm whose start ends the way the case says.
+    std::fs::write(app.join("pnpm"), "#!/bin/sh\neval \"$ENDS\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(app.join("pnpm"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", app.display());
+    let start = |label: &str, ends: &str, listed: &[String]| {
+        let spec = CmdSpec::new(label, "pnpm", &["exec", "expo", "start"], 30)
+            .cwd(&app)
+            .env("PATH", &path)
+            .env("ENDS", ends)
+            .registry_auth_env(listed);
+        qaren::package_manager::app_cli_spec(spec, qaren::package_manager::Manager::Pnpm, &app).unwrap()
+    };
+    let withheld = |log: &Path, case: &str| {
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "[private output withheld]\n", "{case}");
+        for file in std::fs::read_dir(log.parent().unwrap()).unwrap() {
+            let file = file.unwrap().path();
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            assert!(!text.contains("made-up-value"), "{case}: {}", file.display());
+        }
+        std::fs::remove_file(log).unwrap();
+    };
+    let ends = [
+        (STOPS, Some(StartStop::NodePinMixed)),
+        (ANOTHER, Some(StartStop::StartFileMissing)),
+        // Each of these would find the word of the start before it.
+        (NO_LINE, None),
+        (STOPS, Some(StartStop::NodePinMixed)),
+        (OTHER_END, None),
+        (KILLED, None),
+    ];
+    // Without the counts that a run keeps beside a log, the helper of a withheld log can stop reading early.
+    for counted in [true, false] {
+        // A build whose app lists a registry variable has one helper for both streams.
+        let logs = app.join(format!("build-{counted}"));
+        std::fs::create_dir(&logs).unwrap();
+        let log = logs.join("prebuild.log");
+        if !counted {
+            std::fs::create_dir(qaren::exec::log::line_count_path(&log)).unwrap();
+        }
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        for (script, stop) in ends {
+            let spec = start("expo-prebuild", script, &["REGISTRY_AUTH".to_string()]);
+            let mut child = runner.spawn_piped(&spec, &log).unwrap();
+            until(|| child.handle.try_wait().unwrap().is_some());
+            assert_eq!(child.handle.start_stop(), stop, "counted: {counted}, {script}");
+            drop(child);
+            runner.flush_logs().unwrap();
+            withheld(&log, script);
+        }
+        // Metro in a private run has a helper that withholds everything.
+        let logs = app.join(format!("metro-{counted}"));
+        std::fs::create_dir(&logs).unwrap();
+        let log = logs.join("metro.log");
+        let entries = [("QAREN_INPUT_PASSWORD".into(), "a made-up password".into())];
+        let inputs = Arc::new(qaren::redact::InputValues::from_entries(entries));
+        qaren::redact::with_input_scope(inputs, || {
+            for (script, stop) in ends {
+                let spec = start("expo-start", script, &[]);
+                let spec = if counted { spec.count_lines() } else { spec };
+                let spawned = runner.spawn_group(&spec, &log).unwrap();
+                until(|| runner.child_exited(spawned.pid));
+                // Asking twice changes nothing, and the cleanup still collects the child afterwards.
+                assert_eq!(runner.start_stop(spawned.pid), stop, "counted: {counted}, {script}");
+                assert_eq!(runner.start_stop(spawned.pid), stop, "counted: {counted}, {script}");
+                until(|| runner.try_reap(spawned.pid));
+                assert_eq!(runner.start_stop(spawned.pid), None, "a collected child's number can be another's");
+                runner.flush_logs().unwrap();
+                withheld(&log, script);
+            }
+        });
+    }
+}
+
+// Intent: a word that cannot be proven to be this start's stops nothing: when the file of an earlier one cannot be
+// removed, the command does not start.
+#[test]
+fn a_start_whose_earlier_word_cannot_be_removed_is_not_made() {
+    let dir = common::temp_repo();
+    let app = dir.canonicalize().unwrap();
+    let log = app.join("metro.log");
+    std::fs::create_dir(app.join("metro.start-stop")).unwrap();
+    let plain = CmdSpec::new("expo-start", "pnpm", &["exec", "node", "-e", ""], 5).cwd(&app);
+    let spec = qaren::package_manager::app_cli_spec(plain, qaren::package_manager::Manager::Pnpm, &app).unwrap();
+    let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+    assert!(runner.spawn_group(&spec, &log).is_err());
+    assert!(runner.spawn_piped(&spec, &log).is_err());
+    assert!(!log.exists(), "nothing ran");
+}

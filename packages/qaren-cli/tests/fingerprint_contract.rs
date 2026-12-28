@@ -1,4 +1,5 @@
 use qaren::exec::{CmdOutput, MockRunner};
+use qaren::failure::FailureCode;
 use qaren::fingerprint::{compute, NativeFingerprint, FINGERPRINT_VERSION};
 use qaren::scenario::IosWorkspaceBuild;
 use std::path::Path;
@@ -1639,6 +1640,53 @@ fn android_dynamic_config_binds_both_build_environments() {
         assert_ne!(base.value, changed.value);
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+// Intent: a pnpm start that QaReN stopped is no unavailable evaluation. Treating it as one would build the app again
+// after every stop, and would print the cause of the build instead.
+#[test]
+fn a_stopped_fingerprint_start_ends_the_run_where_a_failed_one_falls_back_to_the_native_files() {
+    let root = dynamic_project();
+    let stopped = |word: &str, exit| CmdOutput {
+        stderr: format!("a line of pnpm\nqaren-stop {word}: {UNAVAILABLE_CANARY}\n"),
+        ..CmdOutput::failed(exit, "")
+    };
+    for platform in ["ios", "android"] {
+        for (word, code) in [
+            ("search_path_lost", FailureCode::PnpmLaunchUnsupported),
+            ("node_pin_mixed", FailureCode::PnpmNodePinUnusable),
+        ] {
+            for stops_at in [1, 2] {
+                let mut runner = MockRunner::new();
+                runner.expect_run("ls-files", CmdOutput::success(DYNAMIC_FILES));
+                if stops_at == 2 {
+                    runner.expect_run("require.resolve", CmdOutput::success(common::EXPO_FINGERPRINT_CLI));
+                }
+                let hint = if stops_at == 1 { "require.resolve" } else { "fingerprint:generate" };
+                runner.expect_run(hint, stopped(word, 78));
+                let failure = compute(&mut runner, &root, &root, platform).unwrap_err();
+                assert_eq!((failure.code, failure.subreason.as_deref()), (code, Some(word)), "{platform} {stops_at}");
+                assert!(failure.code.is_refusal());
+                assert!(!format!("{failure:?}").contains(UNAVAILABLE_CANARY));
+                assert_eq!(runner.remaining(), 0);
+                let started = runner.calls.iter().filter(|call| call.label.starts_with("expo-fingerprint")).count();
+                assert_eq!(started, stops_at, "{platform} {word}: nothing starts after the stop");
+            }
+        }
+        // The word without its exit, the exit without a word, and a word that this start cannot stop with.
+        for output in [
+            stopped("node_pin_mixed", 1),
+            CmdOutput::failed(78, UNAVAILABLE_CANARY),
+            stopped("start_file_missing", 78),
+        ] {
+            let mut runner = MockRunner::new();
+            runner.expect_run("ls-files", CmdOutput::success(DYNAMIC_FILES));
+            runner.expect_run("require.resolve", output);
+            let fp = compute(&mut runner, &root, &root, platform).unwrap();
+            assert!(fp.expo_unavailable.as_deref().unwrap().contains("does not resolve"), "{platform}");
+            assert_eq!(runner.remaining(), 0);
+        }
+    }
 }
 
 fn expo_output(hash: &str) -> CmdOutput {

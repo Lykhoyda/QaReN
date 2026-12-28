@@ -143,6 +143,15 @@ fn prewarm_locked(
     )
     .map_err(|f| Box::new((f, Some(cand.clone()))))?;
     if !install.ok() {
+        let fix = if scenario.deps.registry_auth_env.is_empty() {
+            "fix the dependency install (credentials/registry access), then re-run prewarm"
+        } else {
+            "dependency output was withheld; check the declared registry auth environment names and registry setup, then re-run prewarm"
+        };
+        let fix = match crate::package_manager::hidden_login_advice(runner) {
+            Some(advice) => format!("{fix}. {advice}"),
+            None => fix.to_string(),
+        };
         return Err(Box::new((
             pnpm::deps_failure(
                 runner,
@@ -150,11 +159,7 @@ fn prewarm_locked(
                     "pnpm install --frozen-lockfile: {}",
                     redact_secrets(&install.summary())
                 ),
-                if scenario.deps.registry_auth_env.is_empty() {
-                    "fix the dependency install (credentials/registry access), then re-run prewarm"
-                } else {
-                    "dependency output was withheld; check the declared registry auth environment names and registry setup, then re-run prewarm"
-                },
+                &fix,
             ),
             Some(cand),
         )));

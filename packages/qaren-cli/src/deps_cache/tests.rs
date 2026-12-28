@@ -296,7 +296,7 @@ fn receipts_report_restore_early_returns_and_preserve_skip_reasons() {
                 std::fs::remove_file(f.0.join("repo/app/package.json")).unwrap()
             }
             "invalid-manifest" => {
-                std::fs::write(f.0.join("repo/app/package.json"), "invalid").unwrap()
+                std::fs::write(f.0.join("repo/package.json"), "invalid").unwrap()
             }
             "layout-workspace" => std::fs::write(
                 f.0.join("repo/pnpm-workspace.yaml"),

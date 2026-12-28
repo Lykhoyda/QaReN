@@ -5,6 +5,7 @@ use crate::buildplan::{
 };
 use crate::cancel::ensure_running;
 use crate::candidate;
+use crate::node_pin::NodePin;
 use crate::package_manager::Manager;
 use crate::events::StageState;
 use crate::exec::{CmdSpec, Runner};
@@ -204,6 +205,8 @@ impl<'a> Ctx<'a> {
                     | FailureCode::NativeBuildRequired
                     | FailureCode::AppFileUnsuitable
                     | FailureCode::LaneNotWarm
+                    | FailureCode::PnpmLaunchUnsupported
+                    | FailureCode::PnpmNodePinUnusable
             ) || matches!(
                 failure.subreason.as_deref(),
                 Some(
@@ -222,6 +225,8 @@ impl<'a> Ctx<'a> {
                         .find(|(key, _)| {
                             key == "build_failure_next_action"
                                 && failure.code == FailureCode::BuildFailed
+                                || key == INSTALL_ADVICE
+                                    && failure.code == FailureCode::DepsInstallFailed
                         })
                         .map(|(_, value)| value.as_str())
                         .or_else(|| cache_withdrawal_failed.then(|| failure.next_action.as_str()))
@@ -520,6 +525,7 @@ fn prepare_validated(
             &cand.project_root,
             scenario.build.ios_workspace.as_ref(),
             cand.manager(),
+            false,
         )?;
     }
     // A borrowed run checks its Metro port under the lease, after a dead holder's own cleanup.
@@ -848,6 +854,7 @@ fn prepare_validated(
     }
 
     if let Err(f) = install_deps(&mut ctx, &args.lock_root) {
+        let f = with_login_advice(&mut ctx, f);
         return Ok(ctx.fail(f));
     }
     if scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli {
@@ -856,6 +863,7 @@ fn prepare_validated(
             &ctx.record.candidate.project_root,
             scenario.build.ios_workspace.as_ref(),
             ctx.record.candidate.manager(),
+            true,
         ) {
             return Ok(ctx.fail(f));
         }
@@ -1144,6 +1152,25 @@ fn prepare_handoff(mut ctx: Ctx, args: &PrepareArgs, t: u64) -> Receipt {
     finish_receipt(ctx, ReceiptResult::Ready, None)
 }
 
+// What `Ctx::fail` keeps of a failed install's next step beside the cleanup command.
+const INSTALL_ADVICE: &str = "install_failure_next_action";
+
+pub(crate) fn advise_after_install(ctx: &mut Ctx, mut failure: Failure, advice: &str) -> Failure {
+    failure.next_action = crate::redact::OutputText::from_output(&format!("{}. {advice}", failure.next_action));
+    ctx.notes.push((INSTALL_ADVICE.into(), advice.into()));
+    failure
+}
+
+pub(crate) fn with_login_advice(ctx: &mut Ctx, failure: Failure) -> Failure {
+    if failure.code != FailureCode::DepsInstallFailed || ctx.record.candidate.manager() != Manager::Pnpm {
+        return failure;
+    }
+    match crate::package_manager::hidden_login_advice(ctx.runner) {
+        Some(advice) => advise_after_install(ctx, failure, advice),
+        None => failure,
+    }
+}
+
 pub(crate) fn install_deps(ctx: &mut Ctx, lock_root: &Path) -> Result<(), Failure> {
     ensure_running(ctx.runner, "deps")?;
     // Every manager holds the checkout's install lock only while it installs, so no two runs write one node_modules
@@ -1187,14 +1214,20 @@ fn install_pnpm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
         crate::deps_cache::timed(ctx, "install", started, deps.ok());
     }
     ensure_running(ctx.runner, "deps")?;
+    let project_root = ctx.record.candidate.project_root.clone();
     if !deps.ok() {
+        let mut detail = format!(
+            "pnpm {}: {}",
+            deps_args.join(" "),
+            redact_secrets(&deps.summary())
+        );
+        // pnpm's own words can be withheld, and those of a refused lockfile do not name the Node.
+        if let NodePin::Unusable(why) = crate::node_pin::read(&project_root) {
+            detail.push_str(&format!("; the Node that this app asks for is not usable: {why}"));
+        }
         return Err(crate::adapters::pnpm::deps_failure(
             ctx.runner,
-            format!(
-                "pnpm {}: {}",
-                deps_args.join(" "),
-                redact_secrets(&deps.summary())
-            ),
+            detail,
             if !ctx.record.scenario.deps.registry_auth_env.is_empty() {
                 "dependency output was withheld; check the declared registry auth environment names and registry setup, then re-run"
             } else if offline {
@@ -1204,6 +1237,7 @@ fn install_pnpm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
             },
         ));
     }
+    crate::package_manager::installed_pin(&project_root, "deps")?;
     Ok(())
 }
 
@@ -1720,7 +1754,7 @@ fn app_planned(planned: Vec<CmdSpec>, cand: &candidate::Candidate) -> Vec<CmdSpe
                     &spec.registry_auth_env,
                 )
             } else {
-                crate::package_manager::app_cli_spec(spec, manager, &cand.project_root)
+                crate::package_manager::planned_app_cli_spec(spec, manager, &cand.project_root)
             }
         })
         .collect()
@@ -4266,9 +4300,8 @@ fn native_prebuild_spec(
     platform: &str,
     build_seconds: u64,
     registry_auth_env: &[String],
-    manager: Manager,
 ) -> CmdSpec {
-    let spec = CmdSpec::new(
+    CmdSpec::new(
         "expo-prebuild",
         "pnpm",
         &[
@@ -4285,8 +4318,7 @@ fn native_prebuild_spec(
     .cwd(project_root)
     .env_remove("CI")
     .env("EXPO_NO_TELEMETRY", "1")
-    .registry_auth_env(registry_auth_env);
-    crate::package_manager::app_cli_spec(spec, manager, project_root)
+    .registry_auth_env(registry_auth_env)
 }
 
 pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(), Failure> {
@@ -4309,13 +4341,16 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
             ctx.save()?;
         }
         withdraw_generated_dir(ctx, platform)?;
-        let spec = native_prebuild_spec(
-            &project_root,
-            platform,
-            build_seconds_left(ctx),
-            &ctx.record.scenario.deps.registry_auth_env,
+        let spec = crate::package_manager::app_cli_spec(
+            native_prebuild_spec(
+                &project_root,
+                platform,
+                build_seconds_left(ctx),
+                &ctx.record.scenario.deps.registry_auth_env,
+            ),
             ctx.record.candidate.manager(),
-        );
+            &project_root,
+        )?;
         note_build_policy(ctx, &spec.label, "none");
         run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
         ctx.notes.push((
@@ -4484,7 +4519,7 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
         ),
         manager,
         &project_root,
-    );
+    )?;
     if ctx.mock_launch.is_some() {
         spec.withhold_log = true;
     }
@@ -4542,6 +4577,14 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
     Ok(())
 }
 
+// Metro and `expo run:android` are only watched, so their exit is asked for here, and left for cleanup to collect.
+fn refuse_stopped_start(ctx: &mut Ctx, metro: &MetroResource) -> Result<(), Failure> {
+    match ctx.runner.start_stop(metro.spawned.pid) {
+        Some(stop) => Err(stop.failure("build").with_log(&metro.log)),
+        None => Ok(()),
+    }
+}
+
 // Ok holds the milliseconds the listener read after the answer took; the caller adds them to the
 // launch budget, because that read is a diagnosis and must not shorten the launch.
 fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
@@ -4553,6 +4596,7 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
         let metro_resource = ctx.record.resources.metro.clone().expect("metro spawned");
         let identity = metro_resource.identity.clone().expect("identity captured");
         if probe_pid_identity(ctx.runner, &identity) == PidLiveness::Dead {
+            refuse_stopped_start(ctx, &metro_resource)?;
             return Err(Failure::new(
                 "build",
                 FailureCode::BuildFailed,
@@ -7511,6 +7555,9 @@ fn run_finite_build_command(
         {
             *end = CommandEnd::OwnExit;
         }
+        if let Some(stop) = child.handle.start_stop() {
+            return Err(stop.failure("build").with_log(&log));
+        }
         let budget_spent = ctx
             .build_deadline_ms
             .is_some_and(|deadline| ctx.runner.monotonic_ms() >= deadline);
@@ -7913,10 +7960,10 @@ fn build_ios(ctx: &mut Ctx) -> Result<(), Failure> {
             }
         }
     }
+    let label = build.label.clone();
     // After the jobs wrapper, which writes PATH anew and would drop the app's bin folder from its end.
-    let build =
-        crate::package_manager::app_cli_spec(build, ctx.record.candidate.manager(), &project_root);
-    let built = run_finite_build(ctx, &build, BuildWork::Compile);
+    let built = crate::package_manager::app_cli_spec(build, ctx.record.candidate.manager(), &project_root)
+        .and_then(|build| run_finite_build(ctx, &build, BuildWork::Compile));
     if wrapped {
         applied = ios::expo_jobs_applied(&output, &applied);
     }
@@ -7931,7 +7978,7 @@ fn build_ios(ctx: &mut Ctx) -> Result<(), Failure> {
         Ok(()) => "arm64".to_string(),
         Err(why) => format!("all ({why})"),
     };
-    note_build_policy(ctx, &build.label, &format!("{applied}; arch {arch}"));
+    note_build_policy(ctx, &label, &format!("{applied}; arch {arch}"));
     built?;
     ensure_build_budget(ctx)?;
     if ctx.record.scenario.build.ios_workspace.is_some() {
@@ -8108,13 +8155,16 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                         }
                     }
                     // Like expo run:ios, the borrowed-emulator build generates an absent native dir itself.
-                    let spec = native_prebuild_spec(
-                        &project_root,
-                        "android",
-                        deadline,
-                        &ctx.record.scenario.deps.registry_auth_env,
+                    let spec = crate::package_manager::app_cli_spec(
+                        native_prebuild_spec(
+                            &project_root,
+                            "android",
+                            deadline,
+                            &ctx.record.scenario.deps.registry_auth_env,
+                        ),
                         ctx.record.candidate.manager(),
-                    );
+                        &project_root,
+                    )?;
                     note_build_policy(ctx, &spec.label, "none");
                     run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
                 }
@@ -8175,7 +8225,7 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                 ),
                 ctx.record.candidate.manager(),
                 &project_root,
-            );
+            )?;
             note_build_policy(
                 ctx,
                 &spec.label,
@@ -8504,6 +8554,7 @@ fn wait_ready_until(
             }
         }
         if probe_pid_identity(ctx.runner, &identity) == PidLiveness::Dead {
+            refuse_stopped_start(ctx, &metro_resource)?;
             return Err(Failure::new(
                 "build",
                 FailureCode::BuildFailed,
@@ -8758,6 +8809,12 @@ fn dry_run_receipt(
         sha256: scenario_sha256.to_string(),
     });
     receipt.candidate = Some(cand.clone());
+    if let (Manager::Pnpm, NodePin::Unusable(why)) = (cand.manager(), crate::node_pin::read(&cand.project_root)) {
+        receipt.outcomes.insert(
+            "node_pin".to_string(),
+            format!("{why}. This dry run asked the app on the computer's Node; a run stops when its own install does not bring the Node that the app asks for"),
+        );
+    }
     let platform = platform_dir(scenario.platform);
     // Handoff mode plans no build decision and no Metro/adb/build commands:
     // qaren stops at allocation and the qaren session owns the rest.
@@ -8804,7 +8861,7 @@ fn dry_run_receipt(
     }
     // The plan is read-only: the same fingerprint + cache-state decision the
     // real prepare would take, made visible without allocating anything.
-    match fingerprint::compute_with(
+    match fingerprint::compute_planned(
         runner,
         &cand.repo_root,
         &cand.project_root,
@@ -9045,7 +9102,6 @@ fn dry_run_receipt(
                 platform,
                 deadlines.build_seconds,
                 &scenario.deps.registry_auth_env,
-                Manager::Pnpm,
             ),
         );
     }

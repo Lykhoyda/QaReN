@@ -396,7 +396,12 @@ fn expo_setup_of_an_npm_apps_prebuild_is_put_back() {
     std::fs::create_dir_all(&app).unwrap();
     let package = app.join("package.json");
     std::fs::write(&package, BEFORE).unwrap();
-    let spec = native_prebuild_spec(&app, "android", 3, &[], crate::package_manager::Manager::Npm);
+    let spec = crate::package_manager::app_cli_spec(
+        native_prebuild_spec(&app, "android", 3, &[]),
+        crate::package_manager::Manager::Npm,
+        &app,
+    )
+    .unwrap();
     assert_eq!(spec.program, "node");
     f.runner.fault = Some("expo-setup");
     f.runner.inner.expect_spawn_piped("prebuild --platform android --clean", 5000, "", Some(0));

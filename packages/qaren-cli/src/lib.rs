@@ -41,6 +41,8 @@ pub mod mock_scenario;
 pub mod package_manager;
 pub(crate) mod native_build_slot;
 pub mod native_suite;
+pub mod node_pin;
+pub mod pnpm_start;
 pub mod pool;
 pub mod process_observation;
 pub mod progress;

@@ -602,6 +602,11 @@ fn run_inner(
         .clone()
         .or_else(|| config.node_path.as_ref().map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("node"));
+    let declared = config
+        .package_manager
+        .as_deref()
+        .and_then(crate::package_manager::Manager::parse);
+    crate::package_manager::restrict_early(runner, &req.project_root, declared, &config.registry_auth_env);
     preflight_node(runner, &node)?;
     let plan = read_plan(&req.plan_file)?;
     let mut prepared_pr = None;
@@ -1022,10 +1027,7 @@ fn run_inner(
         &project_root,
         candidate::Resolve {
             app_root: Some(&app_root),
-            declared: config
-                .package_manager
-                .as_deref()
-                .and_then(crate::package_manager::Manager::parse),
+            declared,
             pull_request: pr_state.as_ref().zip(req.pr.as_ref()).map(|(pr, asked)| worktree::PullRequest {
                 checkout: &pr.repo_root,
                 target: &asked.target,
@@ -1516,6 +1518,7 @@ fn run_inner(
                 &ctx.record.candidate.project_root,
                 ctx.record.scenario.build.ios_workspace.as_ref(),
                 ctx.record.candidate.manager(),
+                true,
             ) {
                 return finish_failed(ctx, f);
             }
@@ -4514,22 +4517,29 @@ fn install_run_deps(
         crate::deps_cache::restore(ctx, &pr.repo_root, config.deps_cache != Some(false))?;
     }
     let withheld = pr.and_then(|pr| pr.withheld.as_ref());
+    let (tool, hidden) = match ctx.record.candidate.manager() {
+        crate::package_manager::Manager::Npm => ("npm", "none of the variables registryAuthEnv lists"),
+        // Some reach a pnpm install without a list.
+        crate::package_manager::Manager::Pnpm => ("pnpm", "no registry variable"),
+    };
     if let Some(outside) = withheld {
-        ctx.notes.push((
-            "registry_auth".into(),
-            format!("npm received none of the variables registryAuthEnv lists: {}", outside.why),
-        ));
+        ctx.notes
+            .push(("registry_auth".into(), format!("{tool} received {hidden}: {}", outside.why)));
     }
-    prepare::install_deps(ctx, lock_root).map_err(|mut failure| {
-        // The app's own .npmrc reads none here, or the run had refused; the person's own, or a package script, still can.
-        if let Some(outside) = withheld.filter(|_| failure.code == FailureCode::DepsInstallFailed) {
-            failure.next_action = crate::redact::OutputText::from_output(&format!(
-                "{}. QaReN gave npm none of the variables registryAuthEnv lists, because {}. If the install needs one: {}",
-                failure.next_action, outside.why, outside.next
-            ));
-        }
-        failure
-    })?;
+    if let Err(failure) = prepare::install_deps(ctx, lock_root) {
+        return Err(match withheld {
+            // The app's own settings read none here, or the run had refused; the person's own, or a package script, still can.
+            Some(outside) if failure.code == FailureCode::DepsInstallFailed => {
+                let advice = format!(
+                    "QaReN gave {tool} {hidden}, because {}. If the install needs one: {}",
+                    outside.why, outside.next
+                );
+                prepare::advise_after_install(ctx, failure, &advice)
+            }
+            Some(_) => failure,
+            None => prepare::with_login_advice(ctx, failure),
+        });
+    }
     if pr.is_some() {
         crate::deps_cache::stage(ctx)?;
     }

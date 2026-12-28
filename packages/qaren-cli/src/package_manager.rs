@@ -3,6 +3,9 @@
 // writes nothing new.
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
+use crate::node_pin::{self, NodePin};
+use crate::pnpm_start::{exec_word, AppStart};
+use crate::redact::{ChildPolicy, PnpmChildren};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -1111,29 +1114,62 @@ fn installed_package(project_root: &Path, path: String, out: &mut Vec<String>) -
 
 // ---- Launches ----
 
-// The app's own Expo CLI and tools. pnpm keeps `pnpm exec`; an npm app runs `node` on the installed package, so no
-// manager runs between QaReN and Metro or the build. Any installed package can put a command named `node` or `git`
-// into node_modules/.bin, even with install scripts off, so that folder comes last on PATH.
-pub fn app_cli_spec(spec: CmdSpec, manager: Manager, project_root: &Path) -> CmdSpec {
-    if manager == Manager::Pnpm {
-        return spec;
+// The app's own Expo CLI and tools, each change made once, for a start after QaReN's install. Any installed package can
+// put a command named `node` or `git` into node_modules/.bin, even with install scripts off, so that folder comes last
+// on PATH. pnpm keeps `pnpm exec` and starts them through `pnpm_start`; an npm app runs `node` on the installed package,
+// so no manager runs between QaReN and Metro or the build. A pinned Node that the install did not bring stops the run
+// here: the computer's own never takes its place.
+pub fn app_cli_spec(spec: CmdSpec, manager: Manager, project_root: &Path) -> Result<CmdSpec, Failure> {
+    match manager {
+        Manager::Npm => Ok(npm_app_cli_spec(spec, project_root)),
+        Manager::Pnpm => Ok(pnpm_app_cli_spec(spec, project_root, installed_pin(project_root, "build")?)),
     }
+}
+
+// The same command before QaReN's install and in a dry run, where a pin that is not installed yet proves nothing.
+pub fn planned_app_cli_spec(spec: CmdSpec, manager: Manager, project_root: &Path) -> CmdSpec {
+    match manager {
+        Manager::Npm => npm_app_cli_spec(spec, project_root),
+        Manager::Pnpm => pnpm_app_cli_spec(spec, project_root, planned_pin(project_root)),
+    }
+}
+
+pub(crate) fn planned_pin(project_root: &Path) -> Option<PathBuf> {
+    match node_pin::read(project_root) {
+        NodePin::Folder(folder) => Some(folder),
+        NodePin::None | NodePin::Unusable(_) => None,
+    }
+}
+
+// The folder of the Node that pnpm installed for this app, None when the app asks for none. Only right after an install.
+pub fn installed_pin(project_root: &Path, phase: &str) -> Result<Option<PathBuf>, Failure> {
+    match node_pin::read(project_root) {
+        NodePin::None => Ok(None),
+        NodePin::Folder(folder) => Ok(Some(folder)),
+        NodePin::Unusable(why) => Err(crate::pnpm_start::pin_not_installed(phase, &why)),
+    }
+}
+
+fn pnpm_app_cli_spec(mut spec: CmdSpec, project_root: &Path, pin: Option<PathBuf>) -> CmdSpec {
+    let argv: Vec<String> = std::iter::once(spec.program.clone())
+        .chain(spec.args.iter().cloned())
+        .collect();
+    spec.app_start = match exec_word(&argv).map(|at| argv[at].as_str()) {
+        Some("expo") => Some(AppStart::expo(project_root, pin)),
+        Some("node") => Some(AppStart::node(pin)),
+        _ => None,
+    };
+    spec
+}
+
+fn npm_app_cli_spec(spec: CmdSpec, project_root: &Path) -> CmdSpec {
     let mut argv: Vec<String> = std::iter::once(spec.program.clone())
         .chain(spec.args.iter().cloned())
         .collect();
-    let Some(at) = argv.iter().position(|arg| arg == "pnpm") else {
+    let (Some(at), Some(word)) = (argv.iter().position(|arg| arg == "pnpm"), exec_word(&argv)) else {
         return spec;
     };
-    let mut rest = at + 1;
-    while argv.get(rest).is_some_and(|arg| arg.starts_with("--config.")) {
-        rest += 1;
-    }
-    if argv.get(rest).map(String::as_str) != Some("exec") {
-        return spec;
-    }
-    let Some(tool) = argv.get(rest + 1).cloned() else {
-        return spec;
-    };
+    let tool = argv[word].clone();
     let bin = project_root.join("node_modules").join(".bin");
     let mut launch = vec!["node".to_string()];
     match tool.as_str() {
@@ -1146,7 +1182,7 @@ pub fn app_cli_spec(spec: CmdSpec, manager: Manager, project_root: &Path) -> Cmd
         ),
         other => launch.push(bin.join(other).to_string_lossy().into_owned()),
     }
-    let tail = argv.split_off(rest + 2);
+    let tail = argv.split_off(word + 1);
     argv.truncate(at);
     argv.extend(launch);
     argv.extend(tail);
@@ -1241,21 +1277,151 @@ pub fn node_options_spec(manager: Manager, project_root: &Path) -> CmdSpec {
 
 // ---- Registry variables ----
 
-// npm reads any `npm_config_` variable as a setting, a registry login included. The scrub knows `:_authToken` and
-// `:_password` by how they look, but not `_auth`, a whole login in one value, or `key`, a client's private key. All
-// that npm reads for one registry alone (`//host/:setting`) belongs to its login there, such as `keyfile`, the place
-// of that key.
+// npm reads any `npm_config_` variable as a setting, a registry login included.
 fn npm_login_variable(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.strip_prefix("npm_config_")
-        .is_some_and(|setting| matches!(setting, "_auth" | "key") || setting.starts_with("//"))
+    name.strip_prefix("npm_config_").is_some_and(crate::redact::login_setting)
 }
 
-// What no child of an npm app receives, except a listed name that is granted to it.
-pub fn kept_names(runner: &dyn Runner, registry_auth_env: &[String]) -> Vec<String> {
+// The way out after a failed pnpm install when a login was hidden from it, for code that may be given one. The variable
+// is named by its ending alone: the rest of the name is the registry's address.
+pub(crate) fn hidden_login_advice(runner: &dyn Runner) -> Option<&'static str> {
+    let hidden = |name: &String| {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(":_auth")
+            && (lower.starts_with("npm_config_") || lower.starts_with("pnpm_config_"))
+            && runner.env_var_os(name).is_some_and(|value| !value.is_empty())
+    };
+    runner.env_names().iter().any(hidden).then_some(
+        "a variable whose name ends in :_auth is set here, and QaReN hides it from pnpm like one that ends in :_authToken: if the install needs that login, add a line to your own ~/.npmrc that gives `//<your registry>/:_auth` the value ${REGISTRY_AUTH}, set REGISTRY_AUTH to the login, and list REGISTRY_AUTH in `registryAuthEnv` in .qaren/config.yaml",
+    )
+}
+
+// What this app's children may receive. `outside` is a pull request from outside the repository.
+pub fn child_policy(
+    runner: &dyn Runner,
+    project_root: &Path,
+    manager: Manager,
+    registry_auth_env: &[String],
+    outside: bool,
+) -> ChildPolicy {
     let mut kept = registry_auth_env.to_vec();
-    kept.extend(runner.env_names().into_iter().filter(|name| npm_login_variable(name)));
-    kept
+    let pnpm = match manager {
+        Manager::Npm => {
+            kept.extend(runner.env_names().into_iter().filter(|name| npm_login_variable(name)));
+            None
+        }
+        Manager::Pnpm => Some(PnpmChildren {
+            outside,
+            stand_ins: stand_ins(project_root),
+        }),
+    };
+    ChildPolicy { kept, pnpm }
+}
+
+// The commands that find out which app this is run before `select` has an answer. Where the disk already shows a pnpm app,
+// its rules hold for them too; everything unclear is left to `select`.
+pub fn restrict_early(
+    runner: &mut dyn Runner,
+    dir: &Path,
+    declared: Option<Manager>,
+    registry_auth_env: &[String],
+) {
+    let Some(app) = dir.ancestors().find(|dir| dir.join("package.json").is_file()) else {
+        return;
+    };
+    if matches!(select_manager(app, app, declared), Ok(Manager::Pnpm)) {
+        let policy = child_policy(runner, app, Manager::Pnpm, registry_auth_env, false);
+        runner.restrict_children(&policy);
+    }
+}
+
+const PNPM_SETTINGS: &str = "pnpm-workspace.yaml";
+
+// The names that a pnpm app's own settings files read as a plain `${NAME}`: those of the two .npmrc files, and those of
+// pnpm-workspace.yaml. A file that cannot be read names none; pnpm says so itself.
+fn settings_names(project_root: &Path) -> (Vec<String>, Vec<String>) {
+    let top = node_pin::workspace_root(project_root);
+    let names = |path: PathBuf| {
+        let text = read_file(&path).ok().and_then(|raw| String::from_utf8(raw).ok()).unwrap_or_default();
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with(['#', ';']))
+            .flat_map(env_reference)
+            .collect::<Vec<_>>()
+    };
+    let mut npmrc = names(project_root.join(".npmrc"));
+    if top != project_root {
+        npmrc.extend(names(top.join(".npmrc")));
+    }
+    (npmrc, names(top.join(PNPM_SETTINGS)))
+}
+
+// What a child gets for such a name when it is hidden from it. Without the name, pnpm 9 and 10 ignore the whole .npmrc,
+// and pnpm 10 and later exit 1 for pnpm-workspace.yaml, there from 12.23 on for an empty value too.
+fn stand_ins(project_root: &Path) -> Vec<(String, &'static str)> {
+    let (npmrc, workspace) = settings_names(project_root);
+    let filled = workspace.iter().map(|name| (name.clone(), "withheld-by-qaren"));
+    let empty = npmrc.iter().filter(|name| !workspace.contains(name)).map(|name| (name.clone(), ""));
+    filled.chain(empty).collect()
+}
+
+// What QaReN sets on the children of an app, in lower case: hiding such a name would take the setting away again.
+const SET_BY_QAREN: [&str; 26] = [
+    "adb_local_transport_max_port",
+    "adb_server_socket",
+    "adb_vendor_keys",
+    "android_serial",
+    "bash_env",
+    "ci",
+    "corepack_enable_auto_pin",
+    "corepack_enable_download_prompt",
+    "corepack_enable_network",
+    "debug",
+    "excluded_archs",
+    "expo_no_telemetry",
+    "expo_offline",
+    "expo_unstable_bonjour",
+    "git_literal_pathspecs",
+    "gradle_opts",
+    "lc_all",
+    "no_color",
+    "node_options",
+    "node_path",
+    "npm_config_node_options",
+    "npm_config_script_shell",
+    "rct_no_launch_packager",
+    "react_native_packager_hostname",
+    "typesafe_api_key",
+    "tz",
+];
+
+// A pnpm app's children never see a listed name in a build, so a name they cannot run without must not be listed.
+pub fn check_listed_names(manager: Manager, registry_auth_env: &[String]) -> Result<(), Failure> {
+    if manager == Manager::Npm {
+        return Ok(());
+    }
+    let why = |name: &String| {
+        let lower = name.to_ascii_lowercase();
+        if crate::redact::NEVER_KEPT.contains(&name.as_str()) {
+            Some("every program needs it")
+        } else if SET_BY_QAREN.contains(&lower.as_str())
+            || lower == "pnpm_config_verify_deps_before_run"
+            || lower.starts_with("qaren_")
+        {
+            Some("QaReN sets it itself on the programs it starts")
+        } else {
+            None
+        }
+    };
+    match registry_auth_env.iter().find_map(|name| Some((name, why(name)?))) {
+        None => Ok(()),
+        Some((name, why)) => Err(Failure::new(
+            "validate",
+            FailureCode::ScenarioInvalid,
+            format!("`registryAuthEnv` lists {name}, which QaReN cannot keep from Metro and the builds of a pnpm app: {why}"),
+            format!("remove {name} from `registryAuthEnv` in .qaren/config.yaml and give the registry login a variable of its own, then run the same command again"),
+        )),
+    }
 }
 
 // The variables the app's .npmrc reads registry auth from.
@@ -1282,6 +1448,48 @@ pub fn check_withheld_registry_auth(
         ),
         outside.next.as_str(),
     ))
+}
+
+// The same for a pnpm app, whose settings files may read such a name for anything, not only for a login. A name that is
+// not set withholds nothing.
+pub fn check_withheld_pnpm_settings(
+    runner: &mut dyn Runner,
+    project_root: &Path,
+    policy: &ChildPolicy,
+    outside: &crate::worktree::Outside,
+) -> Result<(), Failure> {
+    let (npmrc, workspace) = settings_names(project_root);
+    let withheld = |names: Vec<String>, runner: &dyn Runner| {
+        names.into_iter().find(|name| {
+            policy.withholds_from_outside(name) && runner.env_var_os(name).is_some_and(|value| !value.is_empty())
+        })
+    };
+    let found = match withheld(npmrc, runner) {
+        Some(name) => Some((name, ".npmrc")),
+        // pnpm 9 reads no settings there, and an unknown pnpm proves nothing.
+        None => match withheld(workspace, runner) {
+            Some(name) if pnpm_major(runner, project_root).is_some_and(|major| major >= 10) => Some((name, PNPM_SETTINGS)),
+            _ => None,
+        },
+    };
+    let Some((name, file)) = found else {
+        return Ok(());
+    };
+    Err(Failure::new(
+        "validate",
+        FailureCode::RegistryAuthWithheld,
+        format!(
+            "the {file} of this app reads ${{{name}}}, and {}; QaReN gives its pnpm install no registry variable, because its own settings can send one to any server",
+            outside.why
+        ),
+        outside.next.as_str(),
+    ))
+}
+
+fn pnpm_major(runner: &mut dyn Runner, project_root: &Path) -> Option<u32> {
+    let version = runner.run(&CmdSpec::new("pnpm-version", "pnpm", &["--version"], 60).cwd(project_root));
+    let major = version.stdout.trim().split('.').next()?;
+    major.parse().ok().filter(|_| version.ok())
 }
 
 fn env_reference(value: &str) -> Vec<String> {

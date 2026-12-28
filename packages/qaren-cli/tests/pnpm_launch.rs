@@ -115,6 +115,41 @@ fn android_prepare_build_leaves_dependency_installation_to_the_deps_stage() {
     }
 }
 
+// Intent: Gradle and an explicit Xcode workspace are no pnpm commands, but their build scripts
+// can start pnpm, which must not install again either.
+#[test]
+fn direct_native_builds_leave_dependency_installation_to_the_deps_stage() {
+    let root = common::temp_repo();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(root.join("android")).unwrap();
+    std::fs::create_dir(&bin).unwrap();
+    let program = |path: &std::path::Path, body: &str| {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let installed = root.join("installed-again");
+    program(
+        &bin.join("pnpm"),
+        &format!("echo started\n[ \"${{pnpm_config_verify_deps_before_run:-install}}\" = false ] || : > '{}'", installed.display()),
+    );
+    program(&bin.join("xcrun"), "exec pnpm exec true");
+    program(&root.join("android/gradlew"), "exec pnpm exec true");
+    let workspace = qaren::scenario::IosWorkspaceBuild {
+        workspace: "ios/App.xcworkspace".into(),
+        scheme: "App".into(),
+    };
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for spec in [
+        qaren::adapters::android::gradle_assemble_spec(&root, "arm64-v8a", 30, None),
+        qaren::adapters::ios::build_spec(&root, &root.join("out"), 30, Some(&workspace), None, false),
+    ] {
+        let output = RealRunner::new().run(&spec.clone().env("PATH", &path));
+        assert_eq!((output.exit_code, output.stdout.as_str()), (Some(0), "started\n"), "{output:?}");
+        assert!(!installed.exists(), "{}", spec.label);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn exec_probe_accepts_preserved_groups_and_refuses_bootstrap_group_changes() {
     // Newer pnpm releases move the command only without a terminal and must pass; a shim that always moves it must not.

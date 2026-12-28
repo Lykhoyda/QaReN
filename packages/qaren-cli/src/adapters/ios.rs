@@ -1,6 +1,7 @@
 use crate::exec::{CmdSpec, PrivateOutput, Runner};
 use crate::failure::{Failure, FailureCode};
 use crate::package_manager::Manager;
+use crate::pnpm_start::{AppStart, StartStop};
 use crate::scenario::IosWorkspaceBuild;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,16 +11,18 @@ pub fn require_build(
     project_root: &Path,
     workspace: Option<&IosWorkspaceBuild>,
 ) -> Result<(), crate::failure::Failure> {
-    require_build_for(runner, project_root, workspace, Manager::Pnpm)
+    require_build_for(runner, project_root, workspace, Manager::Pnpm, true)
 }
 
 // The probe asks the same Expo CLI the build launches: `node_modules/.bin/expo` for pnpm, and for npm
-// the package's own `expo/bin/cli` through node.
+// the package's own `expo/bin/cli` through node. No pnpm runs, so a dry run can ask before the install: `installed` says
+// whether a Node that the app pins has to be there.
 pub fn require_build_for(
     runner: &mut dyn Runner,
     project_root: &Path,
     workspace: Option<&IosWorkspaceBuild>,
     manager: Manager,
+    installed: bool,
 ) -> Result<(), crate::failure::Failure> {
     if let Some(workspace) = workspace {
         return validate_workspace(project_root, workspace);
@@ -32,25 +35,34 @@ pub fn require_build_for(
         "use an app-local Expo CLI supporting generic build-only output, or configure ios.build.workspace and ios.build.scheme for an existing native workspace",
     );
     let help = if manager == Manager::Pnpm {
-        let expo = project_root.join("node_modules/.bin/expo");
-        if !std::fs::metadata(&expo)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        {
-            return Err(refused);
+        let expo = crate::pnpm_start::expo_start_file(project_root);
+        match std::fs::metadata(&expo) {
+            Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(StartStop::StartFileMissing.failure("preflight"));
+            }
+            _ => return Err(refused),
         }
-        CmdSpec::new(
+        let pin = if installed {
+            crate::package_manager::installed_pin(project_root, "preflight")?
+        } else {
+            crate::package_manager::planned_pin(project_root)
+        };
+        let mut help = CmdSpec::new(
             "expo-ios-build-help",
             &expo.to_string_lossy(),
             &["run:ios", "--help"],
             15,
-        )
+        );
+        help.app_start = Some(AppStart::expo_without_pnpm(project_root, pin));
+        help
     } else {
         if !std::fs::metadata(project_root.join("node_modules/expo/bin/cli"))
             .is_ok_and(|meta| meta.is_file())
         {
             return Err(refused);
         }
-        crate::package_manager::app_cli_spec(
+        crate::package_manager::planned_app_cli_spec(
             CmdSpec::new(
                 "expo-ios-build-help",
                 "pnpm",
@@ -71,6 +83,9 @@ pub fn require_build_for(
             .env("NO_COLOR", "1"),
         &[],
     );
+    if let Some(stop) = output.start_stop() {
+        return Err(stop.failure("preflight"));
+    }
     let option = |flag: &str| {
         output.stdout().lines().find_map(|line| {
             let line = line.trim_start();
@@ -1234,6 +1249,7 @@ fn route_spec(
             ],
             deadline_seconds,
         )
+        .without_pnpm_install()
         .cwd(project_root)
         .env_remove("CI")
         .env("EXPO_NO_TELEMETRY", "1")

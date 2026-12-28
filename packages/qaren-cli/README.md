@@ -815,7 +815,11 @@ names exactly, including case, with no expansion or wildcards. Each must match
 entries, with duplicates accepted. `TYPESAFE_API_KEY` and all `QAREN_INPUT_`
 prefixes are reserved case-insensitively. Missing variables stay missing and
 empty values stay empty. Invalid lists refuse as `SCENARIO_INVALID` without
-echoing entries.
+echoing entries. A pnpm app's list may also not name `HOME`, `LOGNAME`, `PATH`, `SHELL`,
+`TMPDIR` or `USER`, which every program needs, nor a variable that QaReN sets itself on
+what it starts, such as `NODE_OPTIONS` or `CI`: QaReN could not keep those from Metro and
+the builds. Such a list refuses as `SCENARIO_INVALID`, naming the entry, before any
+program of the app starts, and `qaren doctor` reports it before it runs a tool.
 
 Treat this list as authorization to disclose those inherited variables to the
 children listed in the [child environment contract](#plan-checks-and-screen-evidence)
@@ -934,6 +938,40 @@ stays pnpm-only, and the receipt's `deps_cache_manager` names the manager it was
 for. A native build is reused only for the same selected lockfile bytes and manager,
 even when Git ignores the lockfile.
 
+For a pnpm app, the prebuild, the iOS and Android builds, Metro and the fingerprint run the
+app's own tools through `pnpm exec`, with the computer's programs first: every
+`node_modules/.bin` folder comes last on `PATH`. A `node` or `git` that an installed
+package brings therefore never runs in place of the computer's, in those commands and in
+the plain `node` or `git` they start, while a tool that only the app has is still found. A
+Node that the app pins through pnpm still runs its tools: `use-node-version` or
+`pnpm.executionEnv.nodeVersion` on pnpm 9 and 10, and Node as `devEngines.runtime` or
+`engines.runtime` with `onFail: download` on a pnpm that knows it (10.14 and later). The npm
+package called `node` is no such pin. Direct Gradle builds and an explicit `ios.build`
+workspace never get the pinned Node. A dry run and every log show the plain
+`pnpm exec expo …` command.
+
+This ends where a build starts pnpm itself. `pnpm exec`, `pnpm run` or `pnpm <tool>` in a
+Gradle or Xcode script keeps pnpm's own order, in which the packages' commands come first,
+and so does a script that runs `npx`, puts `node_modules/.bin` first itself or names a file
+in it.
+
+When QaReN cannot tell which program would run, it stops before the app's tool starts. Each
+stop is exit code 4 and names its cause and the next step:
+
+| Code | `failure.subreason` | Meaning |
+|---|---|---|
+| `PNPM_LAUNCH_UNSUPPORTED` | `search_path_lost` | pnpm, or a wrapper around it, cleared the search path that QaReN gave it |
+| `PNPM_LAUNCH_UNSUPPORTED` | `start_file_missing` | pnpm made no start file for Expo in the app or its workspace root |
+| `PNPM_LAUNCH_UNSUPPORTED` | `start_file_unknown` | the start file is of a kind QaReN does not know, and a package's own `node` lies beside it |
+| `PNPM_NODE_PIN_UNUSABLE` | `node_pin_mixed` | the pinned Node's folder holds more than `node`, `npm`, `npx` and `corepack` |
+| `PNPM_NODE_PIN_UNUSABLE` | `node_pin_not_installed` | the app asks for a Node that the install did not bring, or that differs from the lockfile |
+
+The computer's Node never takes the place of a pinned one after the install. A dry run
+installs nothing, so it uses the computer's Node when the pinned one is not there yet, and
+`outcomes.node_pin` says why. When `pnpm install --frozen-lockfile` fails because the
+lockfile lacks the pin, the run keeps `DEPS_INSTALL_FAILED` and `failure.detail` names the
+missing pin.
+
 Registry credentials for npm: the `npm-install`, `npm-config` and `expo-prebuild-app`
 children receive only the names listed in `registryAuthEnv`, with none added
 automatically. Two `npm-config` reads need no registry token and receive none: the one
@@ -964,29 +1002,59 @@ cannot. A private install that used one of those fails until you move the login:
 value in a variable such as `REGISTRY_AUTH`, list that name in `registryAuthEnv`, and
 read it in the app's `.npmrc`, as in `//registry.example.com/:_auth=${REGISTRY_AUTH}`.
 
+Registry credentials for pnpm: the `pnpm-install`, `expo-prebuild`, `deps-cache-pnpm` and
+`deps-cache-config` children receive the names listed in `registryAuthEnv` and the six
+automatic ones of the [child environment contract](#plan-checks-and-screen-evidence). Every
+other child runs without the listed variables, whatever their names look like, and none is
+exempt: Metro, the native builds, `expo run:ios` and `expo run:android` also when they
+create the native folder, the app's config, the fingerprint and `qaren doctor`'s tools. A build or an app config that
+needs one gets nothing; give it a separate variable that you do not list. pnpm would ignore
+a whole `.npmrc` or exit when a variable that it reads there is missing. So a listed
+variable that is set, and that the `.npmrc` or the `pnpm-workspace.yaml` of the app or its
+workspace root reads as `${NAME}`, is empty in those children, or holds the word
+`withheld-by-qaren` when `pnpm-workspace.yaml` reads it.
+
+pnpm takes a login from its own setting variables too, with the prefix `npm_config_` or
+`pnpm_config_` in any letter case. A name that ends in `:_auth`, `:_authToken` or
+`:_password` reaches no child of a pnpm app, pnpm included. `_auth`, `key` and any other
+setting for one registry (`//<host>/:…`) reach `pnpm install` and `pnpm fetch` alone, and
+never a pull request from outside the repository. The install scripts that pnpm runs can
+read them, so the output of an install that receives a login or a client's key is withheld
+as with a list. pnpm 11.6.0 and later,
+12 included, sign in with a variable that ends in `:_auth`, so an install that relied on one
+fails now, and its next step says how to give the login instead: put it in a variable such
+as `REGISTRY_AUTH`, list that name in `registryAuthEnv`, and read it in your own
+`~/.npmrc`, as in `//registry.example.com/:_auth=${REGISTRY_AUTH}`. That works on pnpm 9 to
+12; newer pnpm ignores a login that the project's own `.npmrc` reads from a variable.
+
 `qaren pr` selects the manager from the pull request's head only after its worktree
 proves to be exactly that head, and always with the caller's `.qaren/config.yaml`:
 the head's own `packageManager` and `registryAuthEnv` are never read.
 
-An npm app's pull request receives the listed registry variables only when it comes from
-a branch of the repository that `origin` names. Any other receives none but the six that
-reach every child, because its own `.npmrc` chooses the server npm sends a token to, and
-its package scripts can read one: a fork, a pull request of another repository, and one
-you name by an address whose server is not `origin`'s, since that server answers whose
-pull request it is. When such an `.npmrc` reads registry auth from any `${NAME}`, the
-run refuses with `REGISTRY_AUTH_WITHHELD` (exit code 4) before it runs npm. When only
-your own `~/.npmrc` or a package script needs a variable, the install can fail instead;
-its next step then says that QaReN gave npm none, and `outcomes.registry_auth` in the
-receipt says why.
+A pull request receives registry variables only when it comes from a branch of the
+repository that `origin` names. Any other receives none, because its own settings choose the
+server a token is sent to, and its package scripts can read one: a fork, a pull request of
+another repository, and one you name by an address whose server is not `origin`'s, since
+that server answers whose pull request it is. For an npm app, none means none but the six
+that reach every child. For a pnpm app, it means neither the listed names nor the automatic
+ones nor pnpm's own login settings, with or without a list, in the install, the prebuild and
+the dependency cache.
+
+When such a pull request needs one, the run refuses with `REGISTRY_AUTH_WITHHELD` (exit
+code 4) before the install: for an npm app, when its `.npmrc` reads registry auth from any
+`${NAME}`; for a pnpm app, when its own or its workspace root's `.npmrc`, or on pnpm 10 and
+later its `pnpm-workspace.yaml`, reads a withheld variable that is set here, also when every
+package is public. When only your own `~/.npmrc` or a package script needs a variable, the
+install can fail instead; its next step then says that QaReN gave the package manager none,
+and `outcomes.registry_auth` in the receipt says why.
 
 To test a fork's change, review it, push its commit to a branch of the repository, open
 a pull request from that branch and run `qaren pr` on the new pull request. When the
 pull request is your own repository's, correct what QaReN compares. It reads `origin` as
 an address such as `https://github.com/owner/app.git` or `git@github.com:owner/app.git`,
 so after a rename set `origin` to the new address. When `origin` uses an SSH host alias,
-name the pull request by its number, not by its address. A pnpm app's install receives
-its usual names and the listed ones for a fork too. None of this is a sandbox: the code
-of every pull request you test runs as you and can read what you can, so review it
+name the pull request by its number, not by its address. None of this is a sandbox: the
+code of every pull request you test runs as you and can read what you can, so review it
 first.
 
 For every pull request, a `package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
@@ -5060,21 +5128,22 @@ redaction values over the private control socket rather than their environment;
 a token containing a carriage return or newline withholds subprocess logs.
 The `pnpm-install`, `expo-prebuild`, `deps-cache-pnpm` and `deps-cache-config` exceptions retain
 `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `YARN_NPM_AUTH_TOKEN`, `COREPACK_NPM_TOKEN`,
-`GITHUB_TOKEN` and `GH_TOKEN` for dependency preparation in a pnpm app. The optional
+`GITHUB_TOKEN` and `GH_TOKEN` for dependency preparation in a pnpm app, except for a pull
+request from outside the repository. The optional
 [`registryAuthEnv`](#check-a-plan) list adds exact-name exemptions only for those
 four labels. The cache probes capture output privately in memory without logging
 it. For install and prebuild, a nonempty list withholds both streams before
 returning captured output or persisting command logs, even when the listed
 variables are absent or already conventionally allowed; exit status and
 deadlines remain unchanged.
-Omitting the list or setting it to `[]` preserves existing output behavior.
-In a pnpm app, names that the scrub already passes retain their ordinary inheritance
-elsewhere; an npm app's other children receive only the few listed names that
-[Package managers](#package-managers) names.
+Without a list, or with `[]`, output is withheld only for a `pnpm install` or `pnpm fetch`
+that receives a login or a client's key from one of pnpm's own setting variables.
+An app's other children receive no listed variable; the few exceptions for an npm app, and
+the login settings that are never inherited, are in [Package managers](#package-managers).
 `qaren prewarm` carries the list to its install step, but its preceding
 `pnpm-fetch` remains excluded and may fail first on a fresh private package.
 Other children, including implicit installs under `expo-run-ios`, receive no new
-exemption. An npm app follows the listed-names-only rule in [Package managers](#package-managers).
+exemption.
 
 Dialog steps require one unconditional accept or dismiss action, such as
 `Accept the permission dialog` or `Dismiss the alert`. Conditions, negation and
@@ -10203,9 +10272,10 @@ is relative or inside the checkout, and modules linked from outside
 the checkout so restored modules keep the same store identity. pnpm 11 reads
 `nodeLinker` from `pnpm-workspace.yaml`, not `.npmrc`.
 See [pnpm's layout settings](https://pnpm.io/settings#nodeLinker).
-Every `pnpm exec` that QaReN starts runs with `verifyDepsBeforeRun` off. The
+Every `pnpm exec` that QaReN starts, a direct Gradle build and an explicit `ios.build`
+workspace run with `verifyDepsBeforeRun` off. The
 preflight process-group probe therefore never installs dependencies before restore,
-and no later step installs again without the frozen lockfile, which could rewrite
+and no later step, nor a pnpm command that a build starts, installs again without the frozen lockfile, which could rewrite
 `pnpm-lock.yaml` during the run.
 
 The cache key binds the lockfile bytes, repository and app path,

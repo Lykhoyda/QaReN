@@ -125,6 +125,8 @@ pub enum FailureCode {
     PackageManagerUnsupported,
     RegistryAuthNotListed,
     RegistryAuthWithheld,
+    PnpmLaunchUnsupported,
+    PnpmNodePinUnusable,
 }
 
 // The core's fixed words for an Open link line that sent nothing: the app drew no text in time.
@@ -504,6 +506,8 @@ impl FailureCode {
                 | FailureCode::PackageManagerUnsupported
                 | FailureCode::RegistryAuthNotListed
                 | FailureCode::RegistryAuthWithheld
+                | FailureCode::PnpmLaunchUnsupported
+                | FailureCode::PnpmNodePinUnusable
         )
     }
 }
