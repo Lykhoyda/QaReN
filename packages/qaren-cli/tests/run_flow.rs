@@ -23337,7 +23337,7 @@ fn a_pnpm_install_that_fails_without_a_hidden_login_names_the_way_to_give_it_and
         ("npm_config_//private.example.test/:_auth", "synthetic-login", true),
         ("PNPM_CONFIG_//PRIVATE.EXAMPLE.TEST/:_AUTH", "synthetic-login", true),
         ("npm_config_//private.example.test/:_auth", "", false),
-        // Hidden on develop too, and nobody was told.
+        // The advice names a `:_auth` line, the wrong one for a token.
         ("npm_config_//private.example.test/:_authToken", "synthetic-login", false),
     ] {
         let (repo, app) = app_repo();

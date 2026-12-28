@@ -1283,8 +1283,8 @@ fn npm_login_variable(name: &str) -> bool {
     name.strip_prefix("npm_config_").is_some_and(crate::redact::login_setting)
 }
 
-// The way out after a failed pnpm install when a login was hidden from it, for code that may be given one. The variable
-// is named by its ending alone: the rest of the name is the registry's address.
+// The way out after a failed pnpm install or fetch when a login was hidden from it, for code that may be given one. The
+// variable is named by its ending alone: the rest of the name is the registry's address.
 pub(crate) fn hidden_login_advice(runner: &dyn Runner) -> Option<&'static str> {
     let hidden = |name: &String| {
         let lower = name.to_ascii_lowercase();
@@ -1293,7 +1293,7 @@ pub(crate) fn hidden_login_advice(runner: &dyn Runner) -> Option<&'static str> {
             && runner.env_var_os(name).is_some_and(|value| !value.is_empty())
     };
     runner.env_names().iter().any(hidden).then_some(
-        "a variable whose name ends in :_auth is set here, and QaReN hides it from pnpm like one that ends in :_authToken: if the install needs that login, add a line to your own ~/.npmrc that gives `//<your registry>/:_auth` the value ${REGISTRY_AUTH}, set REGISTRY_AUTH to the login, and list REGISTRY_AUTH in `registryAuthEnv` in .qaren/config.yaml",
+        "a variable whose name ends in :_auth is set here, and QaReN hides it from pnpm like one that ends in :_authToken: if the install needs that login, add a line to your own ~/.npmrc that gives `//<your registry>/:_auth` the value ${REGISTRY_AUTH}, set REGISTRY_AUTH to the login, and list REGISTRY_AUTH in `registryAuthEnv` in .qaren/config.yaml, or in `deps.registry_auth_env` of a scenario file",
     )
 }
 

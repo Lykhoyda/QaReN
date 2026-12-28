@@ -1004,11 +1004,13 @@ read it in the app's `.npmrc`, as in `//registry.example.com/:_auth=${REGISTRY_A
 
 Registry credentials for pnpm: the `pnpm-install`, `expo-prebuild`, `deps-cache-pnpm` and
 `deps-cache-config` children receive the names listed in `registryAuthEnv` and the six
-automatic ones of the [child environment contract](#plan-checks-and-screen-evidence). Every
-other child runs without the listed variables, whatever their names look like, and none is
-exempt: Metro, the native builds, `expo run:ios` and `expo run:android` also when they
-create the native folder, the app's config, the fingerprint and `qaren doctor`'s tools. A build or an app config that
-needs one gets nothing; give it a separate variable that you do not list. pnpm would ignore
+automatic ones of the [child environment contract](#plan-checks-and-screen-evidence). The
+`pnpm-fetch` of `qaren prewarm` receives a listed variable unless its name is one that the
+contract removes, such as `NPM_TOKEN`. Every other child runs without the listed variables,
+whatever their names look like: Metro, the native builds, `expo run:ios` and
+`expo run:android` also when they create the native folder, the app's config, the
+fingerprint and `qaren doctor`'s tools. A build or an app config that needs one gets
+nothing; give it a separate variable that you do not list. pnpm would ignore
 a whole `.npmrc` or exit when a variable that it reads there is missing. So a listed
 variable that is set, and that the `.npmrc` or the `pnpm-workspace.yaml` of the app or its
 workspace root reads as `${NAME}`, is empty in those children, or holds the word
@@ -1020,9 +1022,9 @@ pnpm takes a login from its own setting variables too, with the prefix `npm_conf
 setting for one registry (`//<host>/:…`) reach `pnpm install` and `pnpm fetch` alone, and
 never a pull request from outside the repository. The install scripts that pnpm runs can
 read them, so the output of an install that receives a login or a client's key is withheld
-as with a list. pnpm 11.6.0 and later,
-12 included, sign in with a variable that ends in `:_auth`, so an install that relied on one
-fails now, and its next step says how to give the login instead: put it in a variable such
+as with a list. pnpm 11.6.0 and later, 12 included, sign in with a variable that ends in
+`:_auth`, so an install, or a prewarm's fetch, that relied on one fails now, and its next
+step says how to give the login instead: put it in a variable such
 as `REGISTRY_AUTH`, list that name in `registryAuthEnv`, and read it in your own
 `~/.npmrc`, as in `//registry.example.com/:_auth=${REGISTRY_AUTH}`. That works on pnpm 9 to
 12; newer pnpm ignores a login that the project's own `.npmrc` reads from a variable.
@@ -5113,7 +5115,7 @@ view, and text that native code put into a hidden field React holds empty, are
 not read; neither is visible.
 
 Child environments remove names case-insensitively when they end in `TOKEN`,
-`_API_KEY` or `APIKEY`, contain `SECRET`, `PASSWORD`, `PASSWD`, `_CREDENTIALS` or
+`_API_KEY`, `APIKEY` or `:_AUTH`, contain `SECRET`, `PASSWORD`, `PASSWD`, `_CREDENTIALS` or
 `_PRIVATE_KEY`, or start with `QAREN_INPUT_`. `SSH_AUTH_SOCK`, `ADB_VENDOR_KEYS` and
 ordinary toolchain variables remain available. Only core walk and plan-preflight
 receive `TYPESAFE_API_KEY`; core captures it and clears secret-named variables before
@@ -5138,10 +5140,12 @@ variables are absent or already conventionally allowed; exit status and
 deadlines remain unchanged.
 Without a list, or with `[]`, output is withheld only for a `pnpm install` or `pnpm fetch`
 that receives a login or a client's key from one of pnpm's own setting variables.
-An app's other children receive no listed variable; the few exceptions for an npm app, and
-the login settings that are never inherited, are in [Package managers](#package-managers).
-`qaren prewarm` carries the list to its install step, but its preceding
-`pnpm-fetch` remains excluded and may fail first on a fresh private package.
+An app's other children receive no listed variable, except the `pnpm-fetch` of
+`qaren prewarm`, which receives one whose name is not removed by the rule above; the few
+exceptions for an npm app, and the login settings that are never inherited, are in
+[Package managers](#package-managers). The list itself goes to prewarm's install step only,
+so a fetch that needs a removed name such as `NPM_TOKEN` may fail first on a fresh private
+package.
 Other children, including implicit installs under `expo-run-ios`, receive no new
 exemption.
 

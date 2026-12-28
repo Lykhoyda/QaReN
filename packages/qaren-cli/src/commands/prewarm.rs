@@ -1,7 +1,7 @@
 use crate::adapters::pnpm;
 use crate::buildplan::{self, DepsPrewarm, PREWARM_SCHEMA};
 use crate::candidate::{self, Candidate};
-use crate::exec::{CmdSpec, Runner};
+use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
 use crate::receipt::{Receipt, ReceiptResult};
 use crate::redact::redact_secrets;
@@ -93,6 +93,19 @@ fn prewarm_validated(
     }
 }
 
+// The fetch comes first, so it is the step that misses a login QaReN hides from pnpm.
+fn step_failure(runner: &mut dyn Runner, step: &str, output: &CmdOutput, fix: &str) -> Failure {
+    let fix = match crate::package_manager::hidden_login_advice(runner) {
+        Some(advice) => format!("{fix}. {advice}"),
+        None => fix.to_string(),
+    };
+    pnpm::deps_failure(
+        runner,
+        format!("{step}: {}", redact_secrets(&output.summary())),
+        &fix,
+    )
+}
+
 fn prewarm_locked(
     runner: &mut dyn Runner,
     scenario: &Scenario,
@@ -118,12 +131,9 @@ fn prewarm_locked(
     )
     .map_err(|f| Box::new((f, Some(cand.clone()))))?;
     if !fetch.ok() {
+        let fix = "fix the dependency fetch (credentials/registry access), then re-run prewarm";
         return Err(Box::new((
-            pnpm::deps_failure(
-                runner,
-                format!("pnpm fetch: {}", redact_secrets(&fetch.summary())),
-                "fix the dependency fetch (credentials/registry access), then re-run prewarm",
-            ),
+            step_failure(runner, "pnpm fetch", &fetch, fix),
             Some(cand),
         )));
     }
@@ -148,19 +158,8 @@ fn prewarm_locked(
         } else {
             "dependency output was withheld; check the declared registry auth environment names and registry setup, then re-run prewarm"
         };
-        let fix = match crate::package_manager::hidden_login_advice(runner) {
-            Some(advice) => format!("{fix}. {advice}"),
-            None => fix.to_string(),
-        };
         return Err(Box::new((
-            pnpm::deps_failure(
-                runner,
-                format!(
-                    "pnpm install --frozen-lockfile: {}",
-                    redact_secrets(&install.summary())
-                ),
-                &fix,
-            ),
+            step_failure(runner, "pnpm install --frozen-lockfile", &install, fix),
             Some(cand),
         )));
     }

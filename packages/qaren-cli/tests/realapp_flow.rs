@@ -1846,6 +1846,40 @@ fn configured_registry_auth_does_not_extend_prewarm_fetch() {
     assert!(!mock.calls.iter().any(|spec| spec.label == "pnpm-install"));
 }
 
+// Intent: a login in a variable whose name ends in `:_auth` is hidden from pnpm's fetch and from its install, so
+// whichever of the two fails without it names the ending and the way that works, and not the registry in the name.
+#[test]
+fn a_prewarm_that_fails_without_a_hidden_login_names_the_way_to_give_it_at_either_step() {
+    for failing in ["pnpm fetch", "pnpm install --frozen-lockfile"] {
+        for (login, advised) in [("synthetic-login", true), ("", false)] {
+            let repo = common::temp_repo();
+            let scenario_path = write_scenario(&repo, &ios_reuse_scenario_yaml(8791));
+            let mut mock = MockRunner::new();
+            mock.environment.insert("npm_config_//private.example.test/:_auth".into(), login.into());
+            mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
+            mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+            mock.expect_run("git", CmdOutput::success(""));
+            script_prewarm_claim(&mut mock);
+            if failing != "pnpm fetch" {
+                mock.expect_run("pnpm fetch", CmdOutput::success(""));
+            }
+            mock.expect_run(failing, CmdOutput::failed(1, "ERR_PNPM_FETCH_401"));
+
+            let receipt = prewarm(&mut mock, &PrewarmArgs { scenario_path });
+
+            let case = format!("{failing}, login {login:?}");
+            assert_eq!(mock.remaining(), 0, "{case}");
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{case}");
+            assert!(failure.detail.starts_with(&format!("{failing}: ")), "{case}: {}", failure.detail);
+            for words in ["ends in :_auth", "~/.npmrc", "`deps.registry_auth_env`"] {
+                assert_eq!(failure.next_action.contains(words), advised, "{case}: {}", failure.next_action);
+            }
+            assert!(!receipt.to_json().contains("private.example.test"), "{case}");
+        }
+    }
+}
+
 // Prewarm holds the checkout's install lock while pnpm writes, under a lock root outside the checkout as the host's
 // is; the claim reads this process's own identity first.
 fn prewarm(runner: &mut dyn qaren::exec::Runner, args: &PrewarmArgs) -> qaren::receipt::Receipt {

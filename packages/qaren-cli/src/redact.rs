@@ -1709,7 +1709,7 @@ pub fn valid_registry_auth_env_names(names: &[String]) -> bool {
     names.len() <= 64 && names.iter().all(|name| valid_registry_auth_env_name(name))
 }
 
-// Classification only: which children may receive registry auth. What each receives is `registry_grant`.
+// Classification only: which children may receive registry auth. What each receives is `ChildPolicy::gives`.
 pub(crate) fn is_registry_child(label: &str) -> bool {
     is_pnpm_registry_child(label) || is_app_registry_child(label)
 }
@@ -1735,8 +1735,9 @@ const PNPM_AUTOMATIC_GRANTS: [&str; 6] = [
     "GH_TOKEN",
 ];
 
-// pnpm's children keep their six usual names plus the listed ones. An npm app's children receive only the
-// valid names the app lists in `registryAuthEnv`; an empty list grants nothing.
+// The grant for an npm app and for a command that belongs to no app; for a pnpm app `ChildPolicy::gives` decides. An npm
+// app's children receive only the valid names the app lists in `registryAuthEnv`, so an empty list grants nothing. The
+// labels of pnpm's children get their six usual names plus the listed ones.
 pub(crate) fn registry_grant(label: &str, key: &std::ffi::OsStr, registry_auth_env: &[String]) -> bool {
     let listed = valid_registry_auth_env_names(registry_auth_env)
         && registry_auth_env
