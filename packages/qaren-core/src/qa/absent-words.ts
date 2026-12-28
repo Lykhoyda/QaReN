@@ -2,6 +2,22 @@
 // comparison, because its size is bounded; which props speak, and which leave a view unread, is decided here.
 import { INPUT_HOST_TYPES } from './input-host-types.js';
 
+// Characters nobody sees: direction marks, zero-width spaces and joiners, soft hyphens, style selectors. Apps put them
+// around names, prices and numbers in translated texts, and a person reads the words without them. They are ranges in
+// ASCII because not every Hermes reads Unicode property names. The characters behind the flags of England, Scotland and
+// Wales are left out, since they choose the flag, and so are blanks with a width, which a person sees as a gap.
+const UNSEEN =
+  '[\\xad\\u034f\\u061c\\u17b4\\u17b5\\u180b-\\u180f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\ufe00-\\ufe0f\\ufeff]|\\udb40[\\udd00-\\uddef]';
+// Words of nothing else are compared as written: every text holds an empty string.
+const unseenBeside = (words: string): string =>
+  words.replace(RegExp(UNSEEN, 'g'), '') === '' ? '(?!)' : UNSEEN;
+
+// How a person reads a text, for comparing it with these words of a check. Both sides go through it.
+export function readFor(words: string): (text: string) => string {
+  const unseen = RegExp(unseenBeside(words), 'g');
+  return (text) => text.replace(unseen, '');
+}
+
 // The program describes a view as lines: its host type, each `own` prop, each `wrap` prop of every fiber between it
 // and its parent view, and, for `unread` alone, the folded words of a text it could not read as styled. A text run
 // outside any text adds no words: it may be what a person typed into the field around it.
@@ -65,12 +81,13 @@ const folded = (words: string): string => unstyled(words).replace(/\s/g, '');
 // or spaces, since the drawn style is unknown. Inside a longer word that looser match says nothing: "Me" is not "Home".
 // Only a letter or digit beside another one is inside a word: "$5" is found in "US$ 5".
 export function drawnWords(drawn: string, words: string): 'match' | 'unread' | undefined {
-  const asked = [...folded(words)].map(literal);
+  const read = readFor(words);
+  const asked = [...folded(read(words))].map(literal);
   if (asked.length === 0) return undefined;
-  if (drawn.includes(words)) return 'match';
+  if (read(drawn).includes(read(words))) return 'match';
   const edge = '(?!(?<=[\\p{L}\\p{N}])[\\p{L}\\p{N}])';
   const whole = new RegExp(`${edge}${asked.join('\\s*')}${edge}`, 'u');
-  return whole.test(unstyled(drawn)) ? 'unread' : undefined;
+  return whole.test(unstyled(read(drawn))) ? 'unread' : undefined;
 }
 
 // Hermes refuses a debugger expression that holds a character past U+FFFF, such as an emoji, as invalid UTF-8, and
@@ -82,7 +99,8 @@ const scriptLiteral = (value: unknown): string =>
   );
 
 // A script expression, not data: the app builds each pattern once per read, not once per hidden view.
-export function absentWordsRequest(words: string, platform?: string): string {
+export function absentWordsRequest(quoted: string, platform?: string): string {
+  const words = readFor(quoted)(quoted);
   const asked = literal(JSON.stringify(words).slice(1, -1));
   // Numbers are spoken without letters, so words that hold a letter cannot be one.
   const number = words.toLowerCase() === words.toUpperCase() ? '' : '[-\\d]|';
@@ -126,6 +144,7 @@ export function absentWordsRequest(words: string, platform?: string): string {
   ];
   const fields = {
     words: scriptLiteral(words),
+    unseen: `RegExp(${scriptLiteral(unseenBeside(quoted))},'g')`,
     own: scriptLiteral(OWN.map((prop) => prop.split('.'))),
     wrap: scriptLiteral(WRAP.map((prop) => [prop])),
     front: scriptLiteral(FRONT),

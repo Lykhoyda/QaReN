@@ -5005,6 +5005,11 @@ quotes goes to Jev with all its words.
 app proves the quoted text or testID is gone. Text is matched as a case-sensitive
 substring, so quote it exactly as the app shows it: a misspelled target is
 always absent. It needs no key and never asks Jev.
+Characters nobody sees do not count, in the plan or in the app: direction marks,
+zero-width spaces and joiners, soft hyphens, and the selectors that choose the
+style of an emoji or a letter. Apps put them around names, prices and numbers in
+translated texts. A no-break space still differs from a space, and a quoted
+check that expects text, a `Wait` and a `Tap` compare every character.
 Before this form existed the same line was a phrase check judged by Jev.
 
 The intended screen must be named earlier in the same block. QaReN takes the
