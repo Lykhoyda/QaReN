@@ -21,7 +21,8 @@ pub(crate) fn git(
     args: &[&str],
     timeout: u64,
 ) -> CmdOutput {
-    let spec = CmdSpec::new(label, "git", args, timeout).cwd(cwd);
+    // met_changing_worktree reads Git's English words. LC_ALL=C gives them too, but also takes UTF-8 away from hooks.
+    let spec = CmdSpec::new(label, "git", args, timeout).cwd(cwd).env("LANGUAGE", "en");
     let mut output = runner.run(&spec);
     for pause in CHANGING_WORKTREE_PAUSES_MS {
         if !met_changing_worktree(&output) {
@@ -37,9 +38,9 @@ pub(crate) fn git(
 // worktree as it was, when another command is at work there: `git worktree add` creates an entry's commondir empty and
 // then fills it, and `git worktree remove` can delete an entry between two looks at it, and .git/worktrees itself with
 // the last one, even while an add is about to make its own. The other command can be another run's or the person's own,
-// so a lock of QaReN's cannot prevent this. Git translates the words around a path, but never "Invalid path". Any other
-// missing file counts only in Git's own "fatal:" line: `git worktree add` also fails with the words of a post-checkout
-// hook, and then the worktree exists and a second add would hide the hook's error.
+// so a lock of QaReN's cannot prevent this. Any other missing file counts only in Git's own "fatal:" line: `git worktree
+// add` also fails with the words of a post-checkout hook, and then the worktree exists and a second add would hide the
+// hook's error.
 fn met_changing_worktree(output: &CmdOutput) -> bool {
     let in_entries = |line: &str| {
         let path = line.rsplit_once(".git/").map_or(line, |(_, inside)| inside);
@@ -774,6 +775,9 @@ mod tests {
             let added = add_prepared(&mut mock, Path::new("/repo"), &pr(), wt);
             assert_eq!(mock.remaining(), 0, "{words}");
             assert_eq!(added.is_ok(), again, "{words}");
+            // Git translates "fatal:" and most of these words into the person's language unless it is asked not to.
+            let english = ("LANGUAGE".to_string(), "en".to_string());
+            assert!(mock.calls.iter().all(|call| call.env.contains(&english)), "{words}");
             if let Err(failure) = added {
                 assert!(!failure.detail.contains("times"), "{}", failure.detail);
                 assert!(failure.next_action.contains("check that origin is"), "{words}: {}", failure.next_action);

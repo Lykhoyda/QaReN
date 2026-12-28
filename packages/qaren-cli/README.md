@@ -10280,7 +10280,8 @@ verify their own fetched commits.
 A fetch and a worktree add, remove or prune fail when another Git command adds or removes a
 worktree of the same repository at that moment: Git reports
 `failed to read .git/worktrees/<name>/commondir`, `Invalid path`, or another path in
-`.git/worktrees` with `No such file or directory`. `qaren pr` and `qaren publish`
+`.git/worktrees` with `No such file or directory`. QaReN asks Git for English messages, whatever
+language your shell uses, so that it knows this error. `qaren pr` and `qaren publish`
 then run the same Git command again, at most seven times with growing pauses of about six seconds
 in total. `Permission denied` is never tried again. If the error stays in the fetch or the worktree
 add, `qaren pr` ends in `PR_WORKTREE_FAILED`, and the next action says how to clear an entry that a
