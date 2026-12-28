@@ -1168,6 +1168,9 @@ mod tests {
             ("PNPM_CONFIG_KEY", login, false),
             ("npm_config_//r.example/:username", login, false),
             ("pnpm_config_//r.example/:keyfile", login, false),
+            // The names that pnpm 9 and 10 give those settings in a package script's environment.
+            ("npm_config___r_example__key", login, false),
+            ("npm_config___r_example__username", login, false),
             ("REGISTRY_AUTH", [true, true, true, false], false),
             ("PRIVATE_REGISTRY_TOKEN", [true, false, true, false], false),
             ("registry_auth", all, true),
@@ -1804,7 +1807,8 @@ pub(crate) fn login_setting(setting: &str) -> bool {
 // pnpm reads both prefixes.
 fn pnpm_login_setting(name: &str) -> Option<&str> {
     let setting = name.strip_prefix("npm_config_").or(name.strip_prefix("pnpm_config_"))?;
-    login_setting(setting).then_some(setting)
+    // pnpm 9 and 10 hand a package script a setting for one registry as `__<host>__<setting>`.
+    (login_setting(setting) || setting.starts_with("__")).then_some(setting)
 }
 
 fn looks_secret(upper: &[u8]) -> bool {
@@ -1905,7 +1909,9 @@ impl ChildPolicy {
                 && std::env::vars_os().any(|(key, value)| {
                     let name = key.to_string_lossy().to_ascii_lowercase();
                     pnpm_login_setting(&name)
-                        .is_some_and(|setting| matches!(setting, "_auth" | "key") || setting.ends_with(":key"))
+                        .is_some_and(|setting| {
+                            matches!(setting, "_auth" | "key") || setting.ends_with(":key") || setting.ends_with("__key")
+                        })
                         && !value.is_empty()
                         && self.gives(&spec.label, &key, &spec.registry_auth_env)
                 })

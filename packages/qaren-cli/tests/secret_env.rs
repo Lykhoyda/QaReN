@@ -695,6 +695,7 @@ fn a_pnpm_install_that_receives_a_login_from_a_variable_withholds_its_output_wit
         ("npm_config__auth", "synthetic-login", true),
         ("PNPM_CONFIG_KEY", "synthetic-key", true),
         ("pnpm_config_//r.example/:key", "synthetic-key", true),
+        ("npm_config___r_example__key", "synthetic-key", true),
         ("npm_config__auth", "", false),
         ("npm_config_//r.example/:username", "synthetic-user", false),
         ("npm_config_registry", "https://r.example/", false),

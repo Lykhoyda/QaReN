@@ -1026,7 +1026,8 @@ workspace root reads as `${NAME}`, is empty in those children, or holds the word
 pnpm takes a login from its own setting variables too, with the prefix `npm_config_` or
 `pnpm_config_` in any letter case. A name that ends in `:_auth`, `:_authToken` or
 `:_password` reaches no child of a pnpm app, pnpm included. `_auth`, `key` and any other
-setting for one registry (`//<host>/:…`) reach `pnpm install` and `pnpm fetch` alone, and
+setting for one registry (`//<host>/:…`, which pnpm 9 and 10 hand to a package script as
+`npm_config___<host>__…`) reach `pnpm install` and `pnpm fetch` alone, and
 never a pull request from outside the repository. The install scripts that pnpm runs can
 read them, so the output of an install that receives a login or a client's key is withheld
 as with a list. pnpm 11.6.0 and later, 12 included, sign in with a variable that ends in
