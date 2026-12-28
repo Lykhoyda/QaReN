@@ -21,26 +21,50 @@ pub(crate) fn git(
     args: &[&str],
     timeout: u64,
 ) -> CmdOutput {
+    runner.run(&CmdSpec::new(label, "git", args, timeout).cwd(cwd))
+}
+
+// A Git command that looks at every worktree, tried again while another command is at work on one. `adding` is the
+// folder of a new worktree. Git deletes it when the add itself fails, so when it is there only a post-checkout hook
+// failed, whose own Git commands can meet the same errors, and a second add would hide the hook's words behind
+// "already exists".
+pub(crate) fn git_on_worktrees(
+    runner: &mut dyn Runner,
+    label: &str,
+    cwd: &Path,
+    args: &[&str],
+    timeout: u64,
+    adding: Option<&Path>,
+) -> Result<(), GitFailed> {
     // met_changing_worktree reads Git's English words. LC_ALL=C gives them too, but also takes UTF-8 away from hooks.
     let spec = CmdSpec::new(label, "git", args, timeout).cwd(cwd).env("LANGUAGE", "en");
-    let mut output = runner.run(&spec);
-    for pause in CHANGING_WORKTREE_PAUSES_MS {
-        if !met_changing_worktree(&output) {
-            break;
+    let mut pauses = CHANGING_WORKTREE_PAUSES_MS.into_iter();
+    loop {
+        let output = runner.run(&spec);
+        if output.ok() {
+            return Ok(());
         }
+        let changing = met_changing_worktree(&output)
+            && adding.is_none_or(|folder| matches!(presence(folder), Presence::Absent));
+        let Some(pause) = pauses.next().filter(|_| changing) else {
+            return Err(GitFailed { output, changing });
+        };
         runner.sleep(Duration::from_millis(pause));
-        output = runner.run(&spec);
     }
-    output
+}
+
+// `changing`: another command was still at work at the last of all tries.
+pub(crate) struct GitFailed {
+    output: CmdOutput,
+    changing: bool,
 }
 
 // A fetch and a worktree add, remove or prune look at every entry of .git/worktrees with no lock, and die, leaving every
 // worktree as it was, when another command is at work there: `git worktree add` creates an entry's commondir empty and
 // then fills it, and `git worktree remove` can delete an entry between two looks at it, and .git/worktrees itself with
 // the last one, even while an add is about to make its own. The other command can be another run's or the person's own,
-// so a lock of QaReN's cannot prevent this. Any other missing file counts only in Git's own "fatal:" line: `git worktree
-// add` also fails with the words of a post-checkout hook, and then the worktree exists and a second add would hide the
-// hook's error.
+// so a lock of QaReN's cannot prevent this. Any other missing file counts only in Git's own "fatal:" line, since a
+// checkout filter prints its own errors.
 fn met_changing_worktree(output: &CmdOutput) -> bool {
     let in_entries = |line: &str| {
         let path = line.rsplit_once(".git/").map_or(line, |(_, inside)| inside);
@@ -56,15 +80,17 @@ fn met_changing_worktree(output: &CmdOutput) -> bool {
     !output.ok() && !output.timed_out && output.stderr.lines().any(changing)
 }
 
-// A failed Git command in a refusal's words, with how often `git` above ran it.
-pub(crate) fn git_error(what: &str, output: &CmdOutput) -> String {
-    let tries = if met_changing_worktree(output) {
-        let pauses = CHANGING_WORKTREE_PAUSES_MS;
-        format!(" {} times, with pauses of {} seconds in all", pauses.len() + 1, pauses.iter().sum::<u64>() / 1000)
-    } else {
-        String::new()
-    };
-    format!("{what} failed{tries}: {}", output.summary())
+impl GitFailed {
+    // In a refusal's words, with how often it ran.
+    pub(crate) fn error(&self, what: &str) -> String {
+        let tries = if self.changing {
+            let pauses = CHANGING_WORKTREE_PAUSES_MS;
+            format!(" {} times, with pauses of {} seconds in all", pauses.len() + 1, pauses.iter().sum::<u64>() / 1000)
+        } else {
+            String::new()
+        };
+        format!("{what} failed{tries}: {}", self.output.summary())
+    }
 }
 
 fn failed(detail: String) -> Failure {
@@ -76,9 +102,9 @@ fn failed(detail: String) -> Failure {
     )
 }
 
-fn git_failed(what: &str, output: &CmdOutput) -> Failure {
-    let detail = git_error(what, output);
-    if !met_changing_worktree(output) {
+fn git_failed(what: &str, git: &GitFailed) -> Failure {
+    let detail = git.error(what);
+    if !git.changing {
         return failed(detail);
     }
     Failure::new(
@@ -107,16 +133,15 @@ pub fn fetch_head(runner: &mut dyn Runner, repo_root: &Path, pr: &PrInfo) -> Res
     let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let run_ref = format!("refs/qaren/pr/{suffix}");
     let refspec = format!("pull/{}/head:{run_ref}", pr.number);
-    let fetch = git(
+    git_on_worktrees(
         runner,
         "git-fetch-pr",
         repo_root,
         &["fetch", "origin", &refspec, "--no-write-fetch-head"],
         300,
-    );
-    if !fetch.ok() {
-        return Err(git_failed(&format!("git fetch origin {refspec}"), &fetch));
-    }
+        None,
+    )
+    .map_err(|git| git_failed(&format!("git fetch origin {refspec}"), &git))?;
     let fetched = git(
         runner,
         "git-fetch-head",
@@ -214,17 +239,18 @@ pub fn add_prepared(
     let wt_arg = wt
         .to_str()
         .ok_or_else(|| failed("worktree path is not UTF-8".into()))?;
-    let added = git(
-        runner,
-        "git-worktree-add",
-        repo_root,
-        &["worktree", "add", "--detach", wt_arg, &pr.head_ref_oid],
-        120,
-    );
-    if !added.ok() {
-        return Err(git_failed("git worktree add", &added));
-    }
-    Ok(())
+    add_detached(runner, repo_root, wt_arg, &pr.head_ref_oid)
+        .map_err(|git| git_failed("git worktree add", &git))
+}
+
+pub(crate) fn add_detached(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    wt: &str,
+    commit: &str,
+) -> Result<(), GitFailed> {
+    let args = ["worktree", "add", "--detach", wt, commit];
+    git_on_worktrees(runner, "git-worktree-add", repo_root, &args, 120, Some(Path::new(wt)))
 }
 
 enum Presence {
@@ -252,30 +278,32 @@ pub fn remove(runner: &mut dyn Runner, repo_root: &Path, wt: &Path) -> Outcome {
         Presence::Unknown(why) => return Outcome::Unresolved(why),
         Presence::Present => {
             bytes = crate::commands::cleanup::reclaimed_bytes(runner, wt);
-            let removed = git(
+            let removed = git_on_worktrees(
                 runner,
                 "git-worktree-remove",
                 repo_root,
                 &["worktree", "remove", "--force", wt_arg],
                 120,
+                None,
             );
-            if !removed.ok() {
-                return Outcome::Unresolved(git_error("git worktree remove", &removed));
+            if let Err(git) = removed {
+                return Outcome::Unresolved(git.error("git worktree remove"));
             }
         }
         // ponytail: prune is repo-wide; it only runs when our directory is already gone (a dead owner or a partial add).
         Presence::Absent => {
-            let pruned = git(
+            let pruned = git_on_worktrees(
                 runner,
                 "git-worktree-prune",
                 repo_root,
                 &["worktree", "prune"],
                 60,
+                None,
             );
-            if !pruned.ok() {
-                return Outcome::Unresolved(git_error("git worktree prune", &pruned));
-            }
-            return Outcome::Absent;
+            return match pruned {
+                Ok(()) => Outcome::Absent,
+                Err(git) => Outcome::Unresolved(git.error("git worktree prune")),
+            };
         }
     }
     match presence(wt) {
@@ -750,7 +778,7 @@ mod tests {
 
     // Intent: the bug this fixes, in the forms no file on disk can hold still. Git 2.98.0 wrote every line that is tried
     // again here, most of them while another real Git command ran between two of its file operations. An error that
-    // waiting cannot clear, and the error of a hook that ran after the worktree was made, must end the command at once.
+    // waiting cannot clear, and one that a checkout filter prints, must end the command at once.
     #[test]
     fn only_a_changing_worktree_makes_git_run_again() {
         let wt = Path::new("/runs/r/wt");
@@ -765,7 +793,7 @@ mod tests {
             ("fatal: could not create directory of '.git/worktrees/wt': Permission denied", false),
             ("fatal: Invalid path '/repo/.git/worktrees-backup/other': No such file or directory", false),
             ("fatal: Invalid path '/worktrees/repo/.git/gone': No such file or directory", false),
-            ("cat: /repo/.git/worktrees/wt/hooks/setup: No such file or directory", false),
+            ("cat: /repo/.git/worktrees/wt/none: No such file or directory", false),
         ] {
             let mut mock = MockRunner::new();
             mock.expect_run("git worktree add", CmdOutput::failed(128, words));
@@ -791,6 +819,46 @@ mod tests {
         let outcome = remove(&mut mock, Path::new("/repo"), wt);
         assert!(matches!(outcome, Outcome::Absent), "{}", outcome.render());
         assert_eq!(mock.remaining(), 0);
+    }
+
+    // Intent: a hook's failure ends the run with the hook's own error, as it did before QaReN waited for other commands.
+    // The hook's Git commands can fail on a path in .git/worktrees too, and a second `git worktree add` would then say
+    // only that the folder exists.
+    #[test]
+    fn a_failed_hook_ends_the_git_command_at_once_with_its_own_error() {
+        let root = crate::test_tmp::TestDir::new("qaren-failed-hook");
+        let (repo, first, _) = checkout_with_two_pull_requests(&root);
+        let (commondir, _) = other_worktree(&root, &repo);
+        let hooks = root.join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        real_git(&repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        // A child writes the hook: a handle of this process could leak into another test's child and keep the file busy.
+        let hook = |name: &str, command: &str| {
+            let write = r##"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""##;
+            let written = std::process::Command::new("/bin/sh").args(["-c", write]).arg(hooks.join(name)).arg(command).status();
+            assert!(written.unwrap().success());
+        };
+        let reads_a_missing_file = r#"exec git tag -F "$(git rev-parse --git-dir)/note" x"#;
+        let fetches_beside_an_add = format!(": > '{}'; exec git fetch origin", commondir.display());
+        let mut pause = |_| panic!("nothing here is worth waiting for");
+        let mut runner = RealGit { after_fetch: None, pause: &mut pause };
+        let wt = root.join("missing/wt");
+        for (wt, command, error) in [
+            (&wt, reads_a_missing_file, ".git/worktrees/wt/note': No such file or directory"),
+            (&root.join("fetch/wt"), fetches_beside_an_add.as_str(), ".git/worktrees/other/commondir"),
+        ] {
+            hook("post-checkout", command);
+            let failure = add_prepared(&mut runner, &repo, &first, wt).unwrap_err();
+            assert!(failure.detail.contains(error), "{}", failure.detail);
+            assert!(!failure.detail.contains("times"), "{}", failure.detail);
+            assert!(failure.next_action.contains("check that origin is"), "{}", failure.next_action);
+            assert!(wt.exists(), "this git deletes the folder when the hook fails, so QaReN cannot know why the add failed");
+        }
+
+        hook("pre-commit", reads_a_missing_file);
+        let commit = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "x"];
+        let committed = git(&mut runner, "git-commit-blocks", &wt, &commit, 60);
+        assert!(!committed.ok() && committed.stderr.contains(".git/worktrees/wt/note"), "{}", committed.stderr);
     }
 
     // Intent: QaReN's reliability rules. An add that was killed part way never ends, so the wait has a limit, and the
