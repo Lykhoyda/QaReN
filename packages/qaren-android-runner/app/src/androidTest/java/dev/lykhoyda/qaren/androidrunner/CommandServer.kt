@@ -222,6 +222,8 @@ class CommandServer(
 
     private fun json(status: Response.Status, body: JSONObject): Response {
         if (!body.has("v")) body.put("v", RunnerProtocol.VERSION)
-        return newFixedLengthResponse(status, "application/json", body.toString())
+        // Without a charset NanoHTTPD answers in ASCII when Android's encoder says that every character fits. It says
+        // so for characters nobody sees, such as direction marks, and then writes a question mark for each of them.
+        return newFixedLengthResponse(status, "application/json; charset=UTF-8", body.toString())
     }
 }
