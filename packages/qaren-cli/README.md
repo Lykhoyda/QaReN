@@ -4190,7 +4190,9 @@ edge and no cover is named. An overlay cutting only the band's top edge does
 not disable this path; an overlay setting its bottom edge does. QaReN first
 attempts one bounded native-presence recapture to check for a cover, then
 rechecks eligibility on fresh evidence;
-unavailable presence alone does not prevent this clearance. It uses the existing
+unavailable presence alone does not prevent this clearance. After an incomplete one the
+Tap can still pass, but later [screenshots and the video are
+withheld](#why-were-my-screenshots-withheld). The clearance uses the existing
 per-item keyboard-dismissal allowance, waits for the same target to settle and
 rebinds it before resuming the Tap. Blurring the field can trigger app validation
 or navigation before the press. The keyboard must be proven hidden after a
@@ -4275,7 +4277,8 @@ reports nothing. A raised cover that iOS does not list also gets the tap. That h
 button, with and without a testID, drawn outside a view with no width and no height that stood in
 a view with no width. Where only the height was missing, iOS listed the button and no tap went
 out. A tap goes out as before when the layout cannot be read within a second, or when the reading
-of every view fails.
+of every view fails. After an incomplete one, later
+[screenshots and the video are withheld](#why-were-my-screenshots-withheld).
 
 The layout can also come back in time but incomplete. Then QaReN checks no Tap or Fill on that
 screen, covered or not, and the run does not say so. One text that has no size is enough, and
@@ -4342,6 +4345,8 @@ with no named element in the band keeps the refusal. The
 pin these cases.
 
 No own list, no free band, or a late or incomplete proof read withholds the drag.
+A proof read whose native part is incomplete also
+[withholds the failure picture, later screenshots and the video](#why-were-my-screenshots-withheld).
 The walker takes a settled capture and keeps the one retry, with no subsequent
 scroll of any origin for that attempt. If it still refuses before a successful
 fallback tap, the reason explains why nothing was scrolled and includes the
@@ -5552,7 +5557,9 @@ an `Expect field` line a field, when a list of every view shows the keyboard
 drawn below that centre and no other view over it, and React reports no view
 that takes touches and may lie over the element's own view. The line takes that
 extra reading itself, in about half a second: the ones it polls leave out a view
-with no label, testID or value. QaReN finds the element's own view by its
+with no label, testID or value. When that reading is incomplete, the line goes on
+without it, and [later screenshots and the video are withheld](#why-were-my-screenshots-withheld).
+QaReN finds the element's own view by its
 testID, or else by an equal frame. Where it finds none, or has no evidence from
 React, as in a release build, the element stays covered; only inside an app's
 alert, which React does not draw, does the list decide alone. React Native can
@@ -5946,7 +5953,8 @@ The read does not run, and `drawnCause` says why:
   [withheld screenshots](#why-were-my-screenshots-withheld). A confirming read that comes
   back incomplete, or cannot tell whether a private input is on screen, keeps the check's
   pass but ends screenshots and drawn-text reads for the rest of the run, and the run's
-  video is withheld;
+  video is withheld. The other incomplete readings listed there end them too, so a later
+  check can pass on text that is drawn cut off;
 - when the text or its element is private (`private-literal`, `private-element`), or
   only an input field's value holds it;
 - when the text reader is missing, still starting or failing (`reader-missing`,
@@ -6050,12 +6058,14 @@ starting line. `videoPublication` retains the strict verdict;
 `nonStrictPublication` supplies the separate non-strict verdict. A walk refused
 after admission keeps both computed verdicts, except a
 `PRIVATE_INPUT_CAPTURE_UNKNOWN` or `NATIVE_SNAPSHOT_INCOMPLETE` refusal.
-If a Wait, a [drawn-text confirming read](#drawn-text-on-ios) or the one presence
-capture that decides whether to scroll absorbs an incomplete
-native read, or a confirming read cannot tell whether a private input is on screen,
+If a Wait, a [drawn-text confirming read](#drawn-text-on-ios), the one presence
+capture that decides whether to scroll, the [cover check](#covered-target-recovery) of a
+refused iOS Tap or Fill or of an iOS Tap just above the open keyboard, or an iOS reading
+of every view for a Tap, Fill, Wait or `Expect field` line absorbs an incomplete
+native read, or a confirming read or that cover check cannot tell whether a private input is on screen,
 or the reading of every view after a [passed iOS Wait](#plan-checks-and-screen-evidence)
 fails for any reason, subsequent screenshots and pixel comparison captures are withheld for the rest of the run, even when a later read
-completes and the Wait or check passes or fails. This applies under every video policy.
+completes and the Wait or check passes or fails. With them ends the [drawn-text read](#drawn-text-on-ios), so a later text check no longer fails with `TEXT_CUT`. This applies under every video policy.
 These cases and any refusal before admission report
 `videoPublication: unknown` with no `nonStrictPublication`,
 which withholds video in either mode.
@@ -6162,7 +6172,11 @@ or masked. A Wait re-reads on its normal poll cadence within its existing deadli
 if a complete read recovers but the quoted target stays absent, the Wait retains
 `TARGET_NOT_FOUND` with the observed screen, even if a later recovery capture is
 incomplete. The one presence capture before a scroll is optional: when it is
-incomplete, the step decides on a complete ordinary read. Other steps refuse
+incomplete, the step decides on a complete ordinary read. So are the cover check of a
+refused iOS Tap or Fill, or of an iOS Tap just above the open keyboard, and an iOS reading
+of every view: the step goes on without them.
+[Later screenshots and the video are withheld](#why-were-my-screenshots-withheld) after
+any of these. Other steps refuse
 incomplete native evidence after any eligible capture retries described below.
 React-side incomplete capture
 and generic private-capture failures retain `PRIVATE_INPUT_CAPTURE_UNKNOWN`.

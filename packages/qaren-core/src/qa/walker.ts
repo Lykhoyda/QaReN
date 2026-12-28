@@ -2107,31 +2107,17 @@ async function walkBlockScoped(
     const listed = await listEveryView(until);
     return listed && everyViewMayShow(target, listed.screen) ? listed : undefined;
   };
-  const listEveryView = async (until?: number): Promise<Observation | undefined> => {
-    try {
-      // No item: a wait's own capture would read an incomplete list again and again until its deadline.
-      return await captureOnce(undefined, false, false, 'every-view', until);
-    } catch (error) {
-      if (
-        error instanceof CaptureDeadline ||
-        error instanceof NativeSnapshotIncomplete ||
-        (error instanceof ResolutionError && error.code === 'SCREEN_EVIDENCE_INCOMPLETE')
-      )
-        return undefined;
-      throw error;
-    }
-  };
-  // The one bounded platform-presence recapture before a scroll, for evidence an ordinary capture cannot
-  // carry; a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
-  const presenceRecapture = async (
-    item: Exclude<Item, { kind: 'check' }>,
+  // The step goes on without an optional read that came late or incomplete.
+  const optionalRead = async (
+    item: Exclude<Item, { kind: 'check' }> | undefined,
+    purpose: 'every-view' | 'provenance',
     until?: number,
   ): Promise<Observation | undefined> => {
     try {
-      return await captureOnce(item, false, false, 'provenance', until);
+      return await captureOnce(item, false, false, purpose, until);
     } catch (error) {
       if (error instanceof NativeSnapshotIncomplete) {
-        // The scroll goes on, but nothing proves a private input was not on screen.
+        // Nothing proves a private input was not on screen.
         sequence.captureUnknown = true;
         return undefined;
       }
@@ -2143,6 +2129,15 @@ async function walkBlockScoped(
       throw error;
     }
   };
+  // No item: a wait's own capture would read an incomplete list again and again until its deadline.
+  const listEveryView = (until?: number): Promise<Observation | undefined> =>
+    optionalRead(undefined, 'every-view', until);
+  // The one bounded platform-presence recapture before a scroll, for evidence an ordinary capture cannot
+  // carry; a late or incomplete read returns nothing, so the cover stays unproven rather than refusing.
+  const presenceRecapture = (
+    item: Exclude<Item, { kind: 'check' }>,
+    until?: number,
+  ): Promise<Observation | undefined> => optionalRead(item, 'provenance', until);
   const enrichLabelProvenance = async (
     observation: Observation,
     step?: Exclude<Item, { kind: 'check' }>,
@@ -3613,8 +3608,8 @@ async function walkBlockScoped(
     });
   };
   // A covered iOS refusal whose ordinary capture could not tie React hosts to native nodes takes the
-  // one presence recapture; whatever it fails to prove stays unproven and never adds a refusal. An
-  // incomplete read here withholds no media, so it does not go through presenceRecapture.
+  // one presence recapture; whatever it fails to prove stays unproven and never adds a refusal, so it
+  // does not go through presenceRecapture, which throws on other failures.
   const proveCover = async (
     item: Exclude<Item, { kind: 'check' }>,
     until?: number,
@@ -3638,6 +3633,9 @@ async function walkBlockScoped(
       proven = await captureOnce(item, false, false, 'provenance', until);
     } catch (error) {
       if (isAbort(error)) throw error;
+      // The step goes on without the proof, but nothing shows that no private input was on screen.
+      if (error instanceof NativeSnapshotIncomplete || error instanceof PrivateInputCaptureError)
+        sequence.captureUnknown = true;
     }
     if (!proven) {
       coverGaps.set(item.line, 'presence-recapture-incomplete');

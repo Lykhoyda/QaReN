@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { captureScreen, CaptureDeadline } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
+import { PrivateInputCaptureError } from '../../../dist/qa/private-input.js';
 import {
   centreCovered,
   clearanceBand,
@@ -75,11 +76,19 @@ interface CaptureOptions {
   hosts?: boolean;
   typography?: boolean;
   keyboard?: boolean | 'unknown';
+  // iOS cut its list of views short, which capture refuses.
+  cutShort?: boolean;
 }
 
 // A capture of these views through production capture and join: native nodes follow the React nesting.
 async function capture(views: View[], options: CaptureOptions = {}): Promise<Screen> {
-  const { presence = true, hosts = true, typography = true, keyboard = false } = options;
+  const {
+    presence = true,
+    hosts = true,
+    typography = true,
+    keyboard = false,
+    cutShort = false,
+  } = options;
   const base = nativeCapture() as ReturnType<typeof nativeCapture> & { keyboardVisible?: boolean };
   const nodePresence = (index: number) => ({ ...base.nodes[1].presence, nodeIndex: index });
   const nodes: Record<string, unknown>[] = [
@@ -165,7 +174,12 @@ async function capture(views: View[], options: CaptureOptions = {}): Promise<Scr
   if (!presence) delete evidence.typography;
   const screen = await captureScreen({
     appId: 'com.test',
-    native: async () => (presence ? base : { ...base, presenceCapture: undefined }),
+    requirePrivateInputs: true,
+    native: async () => ({
+      ...base,
+      truncated: cutShort,
+      ...(presence ? {} : { presenceCapture: undefined }),
+    }),
     react: async () => ({
       interactive: [],
       ...(hosts ? { hostEvidence: evidence } : {}),
@@ -197,8 +211,9 @@ interface Scenario {
   platform?: WalkerDeps['platform'] | 'unset';
   keyboard?: boolean | 'unknown';
   retryKeyboard?: boolean;
-  // How each presence read answers: a screen, a deadline, or incomplete native coverage.
-  presenceRead?: 'late' | 'incomplete' | PresenceRead;
+  // How each presence read answers: a screen, a deadline, a native list cut short, or one whose private inputs
+  // could not be told.
+  presenceRead?: 'late' | 'incomplete' | 'untold' | PresenceRead;
   // Every read carries native presence, so the first refusal already records its gap.
   presenceEverywhere?: PresenceRead;
   dispatches?: ActResult[];
@@ -217,6 +232,11 @@ async function walk(s: Scenario) {
   if (s.platform !== 'unset') w.deps.platform = s.platform ?? 'ios';
   const log: string[] = [];
   const bands: (Rect | undefined)[] = [];
+  const shots: string[] = [];
+  w.deps.screenshot = async (name) => {
+    shots.push(name);
+    return name;
+  };
   let dispatched = 0;
   let retryReads = 0;
   const viewsNow = (presence: boolean) => {
@@ -232,6 +252,7 @@ async function walk(s: Scenario) {
     const keyboard =
       dispatched && s.retry ? (s.retryKeyboard ?? s.keyboard ?? false) : (s.keyboard ?? false);
     if (presence && s.presenceRead === 'late') throw new CaptureDeadline();
+    if (presence && s.presenceRead === 'untold') throw new PrivateInputCaptureError();
     const views = viewsNow(presence);
     if (s.presenceEverywhere)
       return capture(s.presenceEverywhere.anonymous ? anonymize(views) : views, {
@@ -244,14 +265,8 @@ async function walk(s: Scenario) {
       ...read,
       keyboard,
       presence,
+      cutShort: presence && s.presenceRead === 'incomplete',
     });
-    if (presence && s.presenceRead === 'incomplete') {
-      screen.coverage = { ...screen.coverage!, native: 'incomplete' };
-      screen.captureCoverage = {
-        ...(screen.captureCoverage ?? screen.coverage),
-        native: 'incomplete',
-      };
-    }
     s.edit?.(screen);
     return screen;
   };
@@ -278,7 +293,7 @@ async function walk(s: Scenario) {
   const result = await runPlan(parsePlan(step).blocks!, w.deps);
   const reason = renderReason(result.failure?.seen ?? '', (text) => text);
   const acts = log.filter((entry) => !entry.startsWith('capture') && entry !== 'presence');
-  return { result, reason, log, acts, bands, rows: w.rows };
+  return { result, reason, log, acts, bands, shots, rows: w.rows };
 }
 
 const scrolls = (acts: string[]) => acts.filter((a) => a.startsWith('scroll'));
@@ -596,6 +611,22 @@ for (const kind of ['press', 'fill'] as const) {
       );
     });
   }
+
+  // The bug: after a cover check that could not tell whether a private input was on screen, the run still took the
+  // failure picture and offered its video. A late check says nothing of the kind.
+  test(`T4: a cover check cut short withholds the failure picture and the video, a late one does not (${kind})`, async () => {
+    const pictures = async (presenceRead?: 'late' | 'incomplete' | 'untold') => {
+      const { result, shots } = await walk({ views: typed(barred()), kind, presenceRead });
+      assert.equal(result.verdict, 'FAIL');
+      assert.equal(result.failure?.screenshot, shots[0]);
+      return [shots.length, result.videoPublication, result.nonStrictPublication];
+    };
+    const kept = [1, kind === 'fill' ? 'withheld-fill' : 'eligible', 'eligible'];
+    assert.deepEqual(await pictures(), kept);
+    assert.deepEqual(await pictures('late'), kept);
+    assert.deepEqual(await pictures('incomplete'), [0, 'unknown', undefined]);
+    assert.deepEqual(await pictures('untold'), [0, 'unknown', undefined]);
+  });
 
   for (const [gap, presenceRead] of [
     ['react-evidence-incomplete', { hosts: false }],

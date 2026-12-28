@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
+import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import type { NativeNode, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
@@ -104,12 +105,15 @@ async function run(
   };
 }
 
-const unreadable = ({ ordinary, presence, layout }: Reads): Screens => ({
+const unreadable = (
+  { ordinary, presence, layout }: Reads,
+  error: Error = new CaptureDeadline(),
+): Screens => ({
   ordinary,
   presence,
   layout,
   get everyView(): never {
-    throw new CaptureDeadline();
+    throw error;
   },
 });
 
@@ -350,6 +354,35 @@ test('a press goes out once when a read of the check fails, as before the check'
   const { actions, looks } = await run(TAP, unreadable(await bannerReads(unnamed)));
   assert.equal(looks, 1);
   assert.equal(actions.length, 1);
+});
+
+// The bug: after that reading came back cut short, the run still took pictures, though nothing showed that no private
+// input was on screen.
+test('a reading of every view cut short lets the press out and withholds the later pictures', async () => {
+  const shown = await bannerReads(unnamed);
+  const pictures = async (error: Error) => {
+    const shots: string[] = [];
+    const { outcome, actions, looks } = await run(
+      `${TAP}\n2. Wait for "pay-now" to appear`,
+      unreadable(shown, error),
+      () => ({
+        // A strict run takes no picture of this screen: its field holds a text.
+        videoPolicy: 'non-strict',
+        screenshot: async (name) => {
+          shots.push(name);
+          return name;
+        },
+      }),
+    );
+    assert.deepEqual([outcome, looks, actions.length], ['pass', 1, 1]);
+    return shots.length;
+  };
+  // One of the Tap, one of the Wait.
+  assert.equal(await pictures(new CaptureDeadline()), 2);
+  assert.equal(
+    await pictures(new NativeSnapshotIncomplete(600, ['read=ordinary', 'truncated'])),
+    0,
+  );
 });
 
 test('a target in a list is scrolled out from under an unnamed raised view, then pressed once', async () => {

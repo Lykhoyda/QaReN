@@ -14,23 +14,31 @@ import { runPlan } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import { noteScreen, RECORDED, type NoteScreen } from './keyboard-edge-fixtures.ts';
 
-// Runs one plan line on a screen that stays as it is, and lists the readings the line took.
-async function check(line: string, shape: NoteScreen = {}, truncated = false) {
+// Runs one plan line on a screen that stays as it is, and lists the readings the line took. The first [cutShort] lists
+// of every view come back cut short.
+async function check(line: string, shape: NoteScreen = {}, cutShort = 0) {
   const { deps } = walker(
     [],
     scriptedJudge(() => assert.fail('a quoted line is model-free')),
   );
   const readings: string[] = [];
+  const shots: string[] = [];
   deps.platform = 'ios';
+  deps.screenshot = async (name) => {
+    shots.push(name);
+    return name;
+  };
   deps.captureScreen = async (options) => {
     assert.ok(!options?.platformPresence, 'a slow reading would outlast the line');
     const everyView = options?.everyView === true;
     readings.push(everyView ? 'every view' : 'short');
+    const lists = readings.filter((reading) => reading === 'every view').length;
     await deps.sleep(100);
-    return noteScreen(everyView, shape, everyView && truncated);
+    return noteScreen(everyView, shape, everyView && lists <= cutShort);
   };
   const result = await runPlan(parsePlan(`1. ${line}`).blocks!, deps);
-  return { verdict: result.verdict, seen: result.failure?.seen ?? '', readings };
+  const { verdict, videoPublication: video, nonStrictPublication: nonStrictVideo } = result;
+  return { verdict, seen: result.failure?.seen ?? '', readings, shots, video, nonStrictVideo };
 }
 const wait = (quoted: string, shape?: NoteScreen) => check(`Wait for "${quoted}" to appear`, shape);
 const field = (testID: string, shape?: NoteScreen) =>
@@ -366,10 +374,30 @@ test('an ordinary reading never shows the note uncovered, even with what React k
 });
 
 test('a Wait keeps failing above the keyboard while the list of every view is cut short', async () => {
-  const { verdict, readings } = await check('Wait for "profile-note-0" to appear', {}, true);
+  const { verdict, readings } = await check('Wait for "profile-note-0" to appear', {}, Infinity);
   assert.equal(verdict, 'FAIL');
   assert.ok(readings.filter((reading) => reading === 'short').length > 1);
 });
+
+// The bug: after a list cut short, the run still took pictures and offered its video, though nothing showed that no
+// private input was on screen.
+for (const [line, shape] of [
+  ['Wait for "profile-note-0" to appear', {}],
+  ['Expect field "bordered-field" on screen', { borderedField: [26, 536, 300, 26] }],
+] as const)
+  test(`${line}: a list of every view cut short withholds later pictures and the video`, async () => {
+    const lines = `${line}\n2. Wait for "profile-notes-save" to appear`;
+    const whole = await check(lines, shape);
+    assert.equal(whole.verdict, 'PASS', whole.seen);
+    assert.match(whole.shots.at(-1) ?? '', /line2/);
+    assert.equal(whole.video, 'eligible');
+    const cut = await check(lines, shape, 1);
+    assert.equal(cut.verdict, 'PASS', cut.seen);
+    assert.deepEqual(cut.readings, ['short', 'every view', 'short', 'every view', 'short']);
+    assert.deepEqual(cut.shots, []);
+    assert.equal(cut.video, 'unknown');
+    assert.equal(cut.nonStrictVideo, undefined);
+  });
 
 test('a Wait or an Expect field for something clear of the keyboard, or not there, lists no more views', async () => {
   assert.deepEqual((await wait('profile-notes-save')).readings, ['short']);
