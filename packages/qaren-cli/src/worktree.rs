@@ -45,6 +45,17 @@ fn met_changing_worktree(output: &CmdOutput) -> bool {
     !output.ok() && !output.timed_out && output.stderr.lines().any(names_it)
 }
 
+// A failed Git command in a refusal's words, with how often `git` above ran it.
+pub(crate) fn git_error(what: &str, output: &CmdOutput) -> String {
+    let tries = if met_changing_worktree(output) {
+        let pauses = CHANGING_WORKTREE_PAUSES_MS;
+        format!(" {} times, with pauses of {} seconds in all", pauses.len() + 1, pauses.iter().sum::<u64>() / 1000)
+    } else {
+        String::new()
+    };
+    format!("{what} failed{tries}: {}", output.summary())
+}
+
 fn failed(detail: String) -> Failure {
     Failure::new(
         "pr",
@@ -55,7 +66,7 @@ fn failed(detail: String) -> Failure {
 }
 
 fn git_failed(what: &str, output: &CmdOutput) -> Failure {
-    let detail = format!("{what} failed: {}", output.summary());
+    let detail = git_error(what, output);
     if !met_changing_worktree(output) {
         return failed(detail);
     }
@@ -238,10 +249,7 @@ pub fn remove(runner: &mut dyn Runner, repo_root: &Path, wt: &Path) -> Outcome {
                 120,
             );
             if !removed.ok() {
-                return Outcome::Unresolved(format!(
-                    "git worktree remove failed: {}",
-                    removed.summary()
-                ));
+                return Outcome::Unresolved(git_error("git worktree remove", &removed));
             }
         }
         // ponytail: prune is repo-wide; it only runs when our directory is already gone (a dead owner or a partial add).
@@ -733,7 +741,7 @@ mod tests {
     }
 
     // Intent: QaReN's reliability rules. An add that was killed part way never ends, so the wait has a limit, and the
-    // refusal names the file and a step that works.
+    // refusal names the file, what QaReN tried and a step that works. A removal says the same and leaves the worktree.
     #[test]
     fn a_worktree_that_is_never_finished_refuses_in_time_with_a_step_that_works() {
         let root = crate::test_tmp::TestDir::new("qaren-never-added");
@@ -752,17 +760,26 @@ mod tests {
             .unwrap_err();
             assert_eq!(failure.code, FailureCode::PrWorktreeFailed, "{step}");
             assert!(failure.detail.contains(".git/worktrees/other/commondir"), "{step}: {}", failure.detail);
+            assert!(failure.detail.contains("failed 8 times, with pauses of 6 seconds in all"), "{step}: {}", failure.detail);
             assert!(failure.next_action.contains("move that folder out of .git/worktrees"), "{step}: {}", failure.next_action);
             assert!(waited > Duration::ZERO && waited < Duration::from_secs(10), "{step}: {waited:?}");
         }
-        std::fs::rename(commondir.parent().unwrap(), root.join("moved")).unwrap();
+        let entry = commondir.parent().unwrap();
+        std::fs::rename(entry, root.join("moved")).unwrap();
         let mut pause = |_| panic!("nothing is left to wait for");
         let mut runner = RealGit { after_fetch: None, pause: &mut pause };
         add(&mut runner, &repo, &first, &wt).unwrap();
 
         real_git(&repo, &["remote", "remove", "origin"]);
         let failure = fetch_head(&mut runner, &repo, &first).unwrap_err();
+        assert!(!failure.detail.contains("times"), "{}", failure.detail);
         assert!(failure.next_action.contains("check that origin is"), "{}", failure.next_action);
+
+        std::fs::rename(root.join("moved"), entry).unwrap();
+        let mut runner = RealGit { after_fetch: None, pause: &mut |_| {} };
+        let outcome = remove(&mut runner, &repo, &wt).render();
+        assert!(outcome.contains("git worktree remove failed 8 times"), "{outcome}");
+        assert!(wt.exists());
     }
 
     // Intent: when --config names a nested app, a pull request's own files must not lead its run out of the worktree.

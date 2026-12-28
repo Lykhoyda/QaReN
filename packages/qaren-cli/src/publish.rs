@@ -551,7 +551,7 @@ fn commit_blocks(
     );
     let result = (|| {
         if !added.ok() {
-            return Err(format!("git worktree add failed: {}", added.summary()));
+            return Err(worktree::git_error("git worktree add", &added));
         }
         let mut paths = Vec::new();
         for (filename, yaml) in blocks {

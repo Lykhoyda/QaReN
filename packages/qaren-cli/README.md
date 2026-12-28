@@ -10281,8 +10281,10 @@ A fetch, worktree add or worktree remove fails when it reads a worktree's entry 
 `.git/worktrees` at the moment another Git command adds or removes that worktree: Git reports
 `failed to read .git/worktrees/<name>/commondir` or `Invalid path`. `qaren pr` and `qaren publish`
 then run the same Git command again, at most seven times with growing pauses of about six seconds
-in total. If the error stays, `qaren pr` ends in `PR_WORKTREE_FAILED`, and the next action says how
-to clear an entry that a stopped command left unfinished.
+in total. If the error stays in the fetch or the worktree add, `qaren pr` ends in
+`PR_WORKTREE_FAILED`, and the next action says how to clear an entry that a stopped command left
+unfinished. If it stays in the removal, the run keeps its own result and reports
+`cleanup.pr_worktree` as unresolved with Git's error.
 
 On iOS the simulator screen is recorded from just before the walk to just after
 it. On Android, `pr` follows the [Android run contract](#check-a-plan).
