@@ -5640,10 +5640,14 @@ each of them has to show it uncovered, because React does not tell which one is
 docked. A view of the bar that lets touches through can hide the element; the line
 then passes, and a Wait gets [the note below](#ios-wait-cover-check), also under a
 plain view as large as the bar. An element whose middle a view of the bar cuts off,
-such as a row that scrolls or a box with `overflow: 'hidden'`, stays covered. The app's
-words behind the bar stay covered in the margin only. A Wait for a word whose middle
-lies higher up behind the bar still passes, without a note: behind a bar 44 pt high
-that is its top 13 pt.
+such as a row that scrolls or a box with `overflow: 'hidden'`, stays covered, and so
+do the app's words behind the bar.
+All of this holds only for an element centred in the margin. Above the margin a line
+judges the bar like the rest of the screen. A Wait there passes for a word that another
+view covers, at most with [the note below](#ios-wait-cover-check). It passes without a
+note for a word behind the bar and for one that a box with `overflow: 'hidden'` cuts
+off. Of a bar 44 pt high, the top 13 pt stand above the margin, and nearly the whole
+bar does when iOS shows its Passwords bar under it.
 On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
 reports, or about 44 pt when it shows the Passwords bar; an element centred in
 that strip stays covered, and so does every element in the margin when the
