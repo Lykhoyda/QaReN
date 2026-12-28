@@ -109,8 +109,8 @@ interface CodexManifest {
         capabilities: string[];
         websiteURL: string;
         supportURL: string;
-        privacyPolicyURL?: string;
-        termsOfServiceURL?: string;
+        privacyPolicyURL: string;
+        termsOfServiceURL: string;
         defaultPrompt: string[];
         brandColor: string;
         brandColorDark: string;
@@ -178,8 +178,8 @@ test('codex package is a portable skills-only desktop plugin and discloses the p
   }
   assert.match(listing.websiteURL, /^https:\/\//);
   assert.match(listing.supportURL, /^https:\/\/github\.com\/Lykhoyda\/QaReN\/issues$/);
-  assert.equal(listing.privacyPolicyURL, undefined);
-  assert.equal(listing.termsOfServiceURL, undefined);
+  assert.equal(listing.privacyPolicyURL, 'https://qaren-agent.vercel.app/privacy/');
+  assert.equal(listing.termsOfServiceURL, 'https://github.com/Lykhoyda/QaReN/blob/main/LICENSE');
   assert.ok(listing.defaultPrompt.length > 0 && listing.defaultPrompt.length <= 3);
   assert.equal(new Set(listing.defaultPrompt).size, listing.defaultPrompt.length);
   for (const prompt of listing.defaultPrompt) {
