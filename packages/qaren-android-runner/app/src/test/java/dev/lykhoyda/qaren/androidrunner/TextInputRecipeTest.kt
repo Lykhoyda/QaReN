@@ -106,6 +106,9 @@ class TextInputRecipeTest {
     fun onlyAsManyDotsAsTheNewPasswordLookTheSame() {
         val four = "\u2022".repeat(4)
         assertTrue(TextInputRecipe.sameDots("abcd", before = four, after = four))
+        // A password made of dots, which classifySetText takes for an accepted text.
+        assertTrue(TextInputRecipe.sameDots(four, before = four, after = four))
+        assertEquals(SetTextOutcome.ACCEPTED, TextInputRecipe.classifySetText(four, before = four, after = four))
         // Two emoji are four UTF-16 units, and a field may show one dot for either.
         assertTrue(TextInputRecipe.sameDots("\uD83D\uDE00\uD83D\uDE00", before = four, after = four))
         assertTrue(TextInputRecipe.sameDots("abc\uD83D\uDE00", before = four, after = four))

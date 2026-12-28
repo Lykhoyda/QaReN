@@ -149,7 +149,6 @@ class ExactFillPrivacyFixtureActivity : Activity() {
         const val REFUSING_IDENTIFIER = "rn-fill-refusing-field"
         const val PASSWORD_IDENTIFIER = "rn-fill-refusing-password"
         const val ATTEMPTS_IDENTIFIER = "rn-fill-refusing-password-attempts"
-        const val ONE_SET_NO_KEYS = "sets 1, keys 0"
         const val OLD_PASSWORD = "old-pass-11"
         const val OFFSCREEN_IDENTIFIER = "rn-fill-offscreen-field"
         const val SCROLL_IDENTIFIER = "rn-fill-scroll"

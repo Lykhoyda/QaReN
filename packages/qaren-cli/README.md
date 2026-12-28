@@ -4902,10 +4902,11 @@ and no hint showing counts as empty, so clearing a plain field verifies as
 `exact`. A clear that reads back the placeholder remains `ambiguous`. Stale
 reads, and null text with unknown hint state, remain `unreadable`.
 
-On Android, an app can refuse a text and put its own back. When the last read
-shows what the field showed before the Fill, the step fails with "The app did not
-keep the typed text: the field shows what it showed before". QaReN does not set
-the text again.
+On Android, an app can refuse a text and put its own back. When the last reads
+agree on another text than the typed one, and the field showed that same text
+before the Fill, the step fails with "The app did not keep the typed text: the
+field shows what it showed before". QaReN does not set the text again. A plain
+field that already held the typed text still verifies as `exact`.
 
 Such an app puts its text back from its JavaScript, which can be slower than the
 read. With a connection to the app, QaReN therefore asks it one empty question

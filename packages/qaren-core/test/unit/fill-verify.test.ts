@@ -62,17 +62,23 @@ test('a silent app takes the proof only from a stable exact read', () => {
       observedMismatch: false,
       cause: silence,
     });
-    for (const [verdict, stable] of [
-      ['exact', false],
-      ['secure-masked', true],
-      ['unreadable', true],
-      ['mismatch', true],
-      ['case-normalized', true],
+    for (const [native, nativeStable, evidence] of [
+      ['exact', false, 'unavailable'],
+      ['secure-masked', true, 'masked'],
+      ['unreadable', true, 'unavailable'],
+      ['mismatch', true, 'mismatch'],
+      ['case-normalized', true, 'case-normalized'],
     ] as const)
       assert.deepEqual(
-        classifyNativeVerification(verdict, stable, { silence }),
-        classifyNativeVerification(verdict, stable),
-        verdict,
+        classifyNativeVerification(native, nativeStable, { silence }),
+        {
+          verified: false,
+          evidence,
+          native,
+          nativeStable,
+          observedMismatch: native === 'mismatch',
+        },
+        native,
       );
   }
 });

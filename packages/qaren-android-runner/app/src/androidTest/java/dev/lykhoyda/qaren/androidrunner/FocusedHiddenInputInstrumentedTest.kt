@@ -119,17 +119,20 @@ class FocusedHiddenInputInstrumentedTest {
         val target = nodes(qaSnapshot(), hidden).single()
         val canary = "rncanary489"
         assertEquals(ExactFillPrivacyFixtureActivity.OLD_PASSWORD.length, canary.length)
-        try {
-            dispatcher.dispatch(fill(target, canary, "op-hidden-same-dots"))
-            fail("a transparent password that shows the same dots as before must refuse")
-        } catch (refusal: SetTextRejectedException) {
-            assertEquals(MutationDisposition.POSSIBLE, refusal.mutation)
-            assertTrue(refusal.message!!, refusal.message!!.contains("shows the same dots as before"))
+        // The second password is what the field shows, so its read-back equals the requested text.
+        listOf(canary, "\u2022".repeat(canary.length)).forEachIndexed { index, password ->
+            try {
+                dispatcher.dispatch(fill(target, password, "op-hidden-same-dots-$index"))
+                fail("a transparent password that shows the same dots as before must refuse")
+            } catch (refusal: SetTextRejectedException) {
+                assertEquals(MutationDisposition.POSSIBLE, refusal.mutation)
+                assertTrue(refusal.message!!, refusal.message!!.contains("shows the same dots as before"))
+            }
+            assertEquals(
+                listOf("sets ${index + 1}, keys 0"),
+                inputTexts(ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER),
+            )
         }
-        assertEquals(
-            listOf(ExactFillPrivacyFixtureActivity.ONE_SET_NO_KEYS),
-            inputTexts(ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER),
-        )
     }
 
     private fun launch(mode: String) {
@@ -194,7 +197,11 @@ class FocusedHiddenInputInstrumentedTest {
         instrumentation.uiAutomation.rootInActiveWindow?.let { stack.addLast(it) }
         while (stack.isNotEmpty()) {
             val node = stack.removeLast()
-            if (node.contentDescription?.toString() == identifier) texts.add(node.text?.toString().orEmpty())
+            if (node.contentDescription?.toString() == identifier) {
+                // Android may answer from its cache, which learns of a change only by an event.
+                node.refresh()
+                texts.add(node.text?.toString().orEmpty())
+            }
             for (index in 0 until node.childCount) node.getChild(index)?.let { stack.addLast(it) }
             node.recycle()
         }

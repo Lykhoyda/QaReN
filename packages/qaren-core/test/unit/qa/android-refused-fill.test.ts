@@ -245,6 +245,8 @@ test('a connection that comes back is asked again before the last read', async (
   assert.equal(passes.verdict, 'PASS', passes.reasons.join('\n'));
   assert.equal(passes.reasons.join('\n').includes('UNVERIFIED_FILL'), false);
   assert.equal(kept.asked.length, 2);
+  const [first, second] = kept.asked.map(([, , limit]) => limit as number);
+  assert.ok(second < first, `one limit for both questions: ${first}, then ${second}`);
 
   const refusing = appClient([CLOSED, undefined], 1);
   failsOnceWith(await fill({ reads: [unchanged], app: refusing }), UNCHANGED);
@@ -268,6 +270,18 @@ test('a connection that stays away fails the Fill and names itself', async (t) =
 
   const again = await fill({ reads: [read('exact')], app: appClient([CLOSED], 1) });
   failsOnceWith(again, CONNECTION_LOST);
+});
+
+test('a connection that comes back after the limit is not asked again', async (t) => {
+  const now = performance.now.bind(performance);
+  let skipped = 0;
+  t.mock.method(performance, 'now', () => now() + skipped);
+  // The limit runs out while QaReN sleeps between two looks; at the second one the connection is back.
+  const app = appClient([CLOSED, undefined], 1, () => {
+    setTimeout(() => (skipped += 20_000), 0);
+  });
+  failsOnceWith(await fill({ reads: [read('exact')], app }), CONNECTION_LOST);
+  assert.equal(app.asked.length, 1);
 });
 
 test('an accepted password still passes as unverified when the app is silent', async () => {

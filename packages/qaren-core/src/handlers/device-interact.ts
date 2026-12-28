@@ -1345,12 +1345,12 @@ async function appSilence(client: CDPClient): Promise<AppSilence | undefined> {
   const silence = await ask();
   if (silence !== 'connection-lost') return silence;
   // The client reconnects by itself; a second attempt from here would race it.
-  while (!client.isConnected) {
-    const left = until - performance.now();
-    if (left <= 0) return silence;
+  let left = until - performance.now();
+  while (left > 0 && !client.isConnected) {
     await cancellableSleep(Math.min(200, left));
+    left = until - performance.now();
   }
-  return ask();
+  return left > 0 ? ask() : silence;
 }
 
 async function finalVerification(

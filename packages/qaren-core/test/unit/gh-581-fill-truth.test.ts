@@ -1056,21 +1056,26 @@ test('android: a refusal without a seen change passes only when the last read sh
 
 test('android: the app is asked once, as a read, between the write and the last read', async () => {
   const app = appClient([undefined]);
+  const questionsBefore: [string, number][] = [];
   // The app puts its old text back only when it comes to the question.
-  const { result, calls } = await androidFill(
+  const { result } = await androidFill(
     {
-      verify: () =>
-        app.asked.length
-          ? finalRead('mismatch', { verifyUnchanged: true })()
-          : finalRead('exact')(),
+      fill: () => {
+        questionsBefore.push(['fill', app.asked.length]);
+        return okResult({ typed: true, focusTap: 'performed', inputResolution: 'descriptor' });
+      },
+      verify: () => {
+        questionsBefore.push(['verify-input', app.asked.length]);
+        return finalRead('mismatch', { verifyUnchanged: true })();
+      },
     },
     app.client,
   );
   assert.equal(envelope(result as never).meta.fillCause, 'unchanged');
-  assert.deepEqual(
-    calls.map((call) => call.cliArgs[0]).filter((verb) => verb !== 'snapshot'),
-    ['fill', 'verify-input'],
-  );
+  assert.deepEqual(questionsBefore, [
+    ['fill', 0],
+    ['verify-input', 1],
+  ]);
   assert.equal(app.asked.length, 1);
   const [expression, awaitPromise, limit, kind] = app.asked[0];
   assert.deepEqual([expression, awaitPromise, kind], ['0', false, 'read']);

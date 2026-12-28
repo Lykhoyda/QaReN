@@ -122,16 +122,19 @@ class ExactFillPrivacyInstrumentedTest {
         shell("logcat -b all -c")
         val canary = "rncanary581"
         assertEquals(ExactFillPrivacyFixtureActivity.OLD_PASSWORD.length, canary.length)
-        try {
-            dispatchFill(ExactFillPrivacyFixtureActivity.PASSWORD_IDENTIFIER, canary, "op-same-dots")
-            fail("a password field that shows the same dots as before must refuse")
-        } catch (refusal: SetTextRejectedException) {
-            assertEquals(MutationDisposition.POSSIBLE, refusal.mutation)
-            assertTrue(refusal.message!!, refusal.message!!.contains("shows the same dots as before"))
+        // The second password is what the field shows, so its read-back equals the requested text.
+        listOf(canary, "\u2022".repeat(canary.length)).forEachIndexed { index, password ->
+            try {
+                dispatchFill(ExactFillPrivacyFixtureActivity.PASSWORD_IDENTIFIER, password, "op-same-dots-$index")
+                fail("a password field that shows the same dots as before must refuse")
+            } catch (refusal: SetTextRejectedException) {
+                assertEquals(MutationDisposition.POSSIBLE, refusal.mutation)
+                assertTrue(refusal.message!!, refusal.message!!.contains("shows the same dots as before"))
+            }
+            val attempts = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+                .findObject(By.desc(ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER))
+            assertEquals("sets ${index + 1}, keys 0", attempts?.text)
         }
-        val attempts = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-            .findObject(By.desc(ExactFillPrivacyFixtureActivity.ATTEMPTS_IDENTIFIER))
-        assertEquals(ExactFillPrivacyFixtureActivity.ONE_SET_NO_KEYS, attempts?.text)
         assertLogcatFree(canary)
     }
 

@@ -2032,9 +2032,9 @@ class CommandDispatcher(
         var method = "setText"
         // Before any refusal below: the final read finds the field again only through this record.
         recordTypeTarget(target, node, cmd, before)
+        refuseSameDots(node, text, before, after)
 
         if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
-            refuseSameDots(node, text, before, after)
             // Codex P2 (#564): an empty request is a CLEAR — it has no keyevent
             // representation, but the stale-length delete pass below is exactly
             // how to honor it, so it must not throw here. Non-empty text must
@@ -2166,8 +2166,8 @@ class CommandDispatcher(
             snapshotNodeIndex = optionalInt(cmd, "snapshotNodeIndex"),
             before = before,
         )
+        refuseSameDots(node, text, before, after)
         if (outcome == TextInputRecipe.SetTextOutcome.REJECTED) {
-            refuseSameDots(node, text, before, after)
             throw SetTextRejectedException(
                 "The input is not visible to the user and ignored ACTION_SET_TEXT; the keyevent fallback is not used for such an input.",
                 mutation = MutationDisposition.NONE,
@@ -2182,6 +2182,7 @@ class CommandDispatcher(
             .put("inputResolution", "identifier-focused-hidden")
     }
 
+    // For every outcome: a new password that is itself made of dots reads back as ACCEPTED.
     // POSSIBLE, so that nothing is typed again: the app may have kept the new password.
     private fun refuseSameDots(node: AccessibilityNodeInfo, requested: String, before: String?, after: String?) {
         if (!node.isPassword || !TextInputRecipe.sameDots(requested, before, after)) return
