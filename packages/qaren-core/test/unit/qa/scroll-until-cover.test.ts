@@ -1,5 +1,6 @@
-// The bug: with a dialog, a sheet or a dim over a list, iOS 27.2 leaves the list out of its tree. A quoted Scroll until
-// then dragged over the middle of the window, so on the cover: it pressed a dim closed, or reported a missing target.
+// The bug: with a dialog, a sheet or a dim over a list, iOS 27.2 usually leaves the list out of its tree. A quoted
+// Scroll until then dragged over the middle of the window, so on the cover: it pressed a dim closed, or reported a
+// missing target.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -98,7 +99,8 @@ const add = (
   return state.hosts.push([parent, type, testID, frame, { order, ...facts }]) - 1;
 };
 
-// The recorded screen as iOS 27.2 lists it under a view that takes touches: only the app and its window are left.
+// The recorded screen as iOS 27.2 usually lists it under a view that takes touches: only the app and its window are
+// left.
 async function under(state: Recorded, ...listed: RowFact[]): Promise<Shown> {
   const rows = [...state.rows.slice(0, 2), ...listed];
   return { screen: await reading({ ...state, rows }, false), layout: layout(state) };

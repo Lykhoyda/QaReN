@@ -28,10 +28,10 @@ const isPage = (type: string, holder: string): boolean =>
   (/^RNS\w*Screen(IOS)?$/.test(type) && !presentedKind(type)) || holder.endsWith('ViewPager');
 
 /**
- * What covers the list a scroll step for [target] would drag, on an iOS screen that lists no list. iOS 27.2 leaves a
- * list out of its tree under a view that takes touches, so only [layout], a read of React alone, still places the list
- * and what lies over its middle. `clear` when the read shows no cover, and where dragging the cover may bring the target.
- * No answer when the read does not tell.
+ * What covers the list a scroll step for [target] would drag, on an iOS screen that lists no list. iOS 27.2 usually
+ * leaves a list out of its tree under a view that takes touches; then only [layout], a read of React alone, still
+ * places the list and what lies over its middle. `clear` when the read shows no cover, and where dragging the cover may
+ * bring the target. No answer when the read does not tell.
  */
 export function listCover(
   target: Target,
