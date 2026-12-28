@@ -18,8 +18,6 @@ export interface BarScreen {
   // The reading a step polls, and the one that lists every view.
   short: BarRow[];
   everyView: BarRow[];
-  // The reading a failure is explained from, where a test needs it.
-  full?: BarRow[];
   hosts: HostFact[];
 }
 

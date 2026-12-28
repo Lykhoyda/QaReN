@@ -455,11 +455,11 @@ test("iOS does not take an app's own view named inputView for the keyboard", asy
 
 test("iOS names the keyboard over words that an app's own view named inputView holds", async () => {
   // Recorded on an iPhone 17 simulator, iOS 27.2: the app's view runs from y 256 past the bottom of the screen, and the
-  // full reading lists it before iOS's own layer.
-  const { short, full } = recordedBar('own');
-  const named = full!.flatMap(([, , testID, , [, y]]) => (testID === 'inputView' ? [y] : []));
+  // reading of every view lists it before iOS's own layer.
+  const { short, everyView } = recordedBar('own');
+  const named = everyView.flatMap(([, , testID, , [, y]]) => (testID === 'inputView' ? [y] : []));
   assert.deepEqual(named, [256, 573]);
-  const shown = { wait: ios('wait', short), full: ios('full', full!) };
+  const shown = { wait: ios('wait', short), full: ios('full', everyView) };
   for (const line of ['✓ "Deep words"', '1. Wait for "Deep words" to appear'])
     namesTheKeyboard(await walked(line, shown), 'text');
 });

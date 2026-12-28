@@ -119,6 +119,21 @@ test('a Wait keeps failing on a bar where a view of a higher window lies over th
   await passes('Previous', tools);
 });
 
+test("a Wait keeps failing on a bar under an app's banner in a window of its own", async () => {
+  const tools = recordedBar('tools');
+  const window = tools.everyView.push([0, 'Window', null, null, [0, 0, 402, 874], true]) - 1;
+  tools.everyView.push([window, 'Other', null, 'No connection', [0, 500, 402, 100], true]);
+  await fails('Finish', tools);
+});
+
+test("a Wait keeps failing on a bar's button under a view of a higher window with the button's own frame", async () => {
+  const tools = recordedBar('tools');
+  const [, , , , frame] = tools.everyView.find(([, , testID]) => testID === 'bar-finish')!;
+  const top = tools.everyView.findLastIndex(([, type]) => type === 'Window');
+  tools.everyView.push([top, 'Other', null, 'Saved', [...frame], true]);
+  await fails('Finish', tools);
+});
+
 test("a Wait passes on the bar's words over an app's row that starts behind them", async () => {
   // Recorded, the row behind the bar is as high as the words. Here its top edge cuts through them.
   const tools = recordedBar('tools');

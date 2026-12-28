@@ -1144,6 +1144,8 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const window = bar && ancestorsOf(element).find(isWindow);
   if (bar && !window) return false;
   const behind = window ? screen.elements.indexOf(window) : 0;
+  const keyboard = bar && screen.elements.find((e) => nativeTypeOf(e) === 'Keyboard');
+  const keyboardWindow = keyboard && ancestorsOf(keyboard).find(isWindow);
   const inAlert = insideAlert(element);
   const touch = reactTouchAt(screen, x, y, bar);
   // Nothing of the app lies over its alert, and React knows none of the alert's views.
@@ -1165,11 +1167,16 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     if (inAlert && behindAppAlert(other, screen)) return false;
     const rect = elementFrame(other);
     if (!rect || !pointInside(x, y, rect)) return false;
+    // React's answer above says nothing of a window over the bar's. iOS holds the keyboard in such a window, in see-through
+    // views that span the bar too; a view of any other window over the bar may be an app's banner.
+    if (window && !ancestorsOf(other).includes(window))
+      return !(
+        holds(rect, open) && [other, ...ancestorsOf(other)].some((e) => e === keyboardWindow)
+      );
     // Neither of these tells a cover, so React's answer above stands for both. iOS lists see-through views of the whole
-    // area over every React Native screen, and over a docked bar only in the keyboard's own window. It lists the views of
-    // a list by position, so the card around an element can stand beside it, before it.
-    const seeThrough = holds(rect, open) && !(window && ancestorsOf(other).includes(window));
-    if (seeThrough || (i < listedAt && holds(rect, frame))) return false;
+    // area over every React Native screen. It lists the views of a list by position, so the card around an element can
+    // stand beside it, before it.
+    if ((!bar && holds(rect, open)) || (i < listedAt && holds(rect, frame))) return false;
     // iOS lists the shapes an SVG draws under the SVG's own row, in frames React does not report.
     const drawnBy = ancestorsOf(other).flatMap((holder) => elementFrame(holder) ?? []);
     if (drawnBy.some((holder) => ownIcons.some((icon) => nearRect(holder, icon)))) return false;
