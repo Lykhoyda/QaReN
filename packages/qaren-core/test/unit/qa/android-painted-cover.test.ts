@@ -834,6 +834,37 @@ test('a cover that leaves within the time of the line passes it, with no drag on
   }
 });
 
+// The page of a release build with its list at a height, as before and after a header has loaded above it.
+const placed = (page: Saved[], top: number) =>
+  page.map(
+    ([parent, type, id, rect, ...rest]): Saved =>
+      type === 'widget.ScrollView'
+        ? [parent, type, '', [0, top, 1080, HEIGHT - top], ...rest]
+        : [parent, type, id, rect, ...rest],
+  );
+const LOADING = placed(release({ before: [{ rect: WHOLE }], hidden: [WHOLE] }), 0);
+const LOADED = placed(UNCOVERED, 264);
+
+test('a list that shows in another place once its cover left does not end a step that sent no drag', async () => {
+  const { outcome, failure, drags } = await walked(
+    LOADING,
+    `1. Scroll down until "${rowAt('release cover', 1170).id}"\n`,
+    { later: [[3_000, LOADED]] },
+  );
+  assert.deepEqual([outcome, drags], ['pass', 0], failure);
+});
+
+test('a list that changes under a cover after a drag ends the step, for the drag may have opened a page', async () => {
+  const { failure, drags } = await walked(placed(UNCOVERED, 0), '1. Scroll down until "row-59"\n', {
+    later: [
+      [400, LOADING],
+      [3_000, LOADED],
+    ],
+  });
+  assert.match(failure, /SCROLL_NAVIGATED/);
+  assert.equal(drags, 1);
+});
+
 test('a cover that stays fails the line once its 15 seconds are over', async () => {
   for (const [line, plan] of PLANS(rowAt('release cover', 1170))) {
     const { outcome, drags, elapsed, hidden } = await walked('release cover', plan);

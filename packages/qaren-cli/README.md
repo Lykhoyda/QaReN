@@ -6541,8 +6541,11 @@ costs no picture.
 - While the cover leaves no room for a drag, or no vertical drag can bring the named row
   out, such as from under a panel along one side that holds the row's whole text, the
   step reads again every 0.5 seconds, for up to 15 seconds in all, and goes on once the
-  cover is gone. If it stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a
-  sideways step with `is covered`, and `a view over the list hides its words`.
+  cover is gone. The list may sit in another place by then, for example under a header
+  that loaded, as long as the step has sent no drag. After a drag, such a change ends the
+  step with `SCROLL_NAVIGATED`, because the drag may have opened another page. If the
+  cover stays, the step refuses with `SCROLL_BAND_TOO_SMALL`, or for a sideways step with
+  `is covered`, and `a view over the list hides its words`.
 - The exception is a cover with a vertical list of its own whose content reaches that
   list's lower edge, such as a picker or sheet with many options. Android can name the
   page's list last there. A drag on the page's list that starts on the cover's list then

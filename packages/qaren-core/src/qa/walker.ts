@@ -9179,6 +9179,14 @@ async function walkBlockScoped(
             by: waited,
             since: -Infinity,
           };
+          // Before the first drag, what changed while a cover was there is not this step's doing. After one it may be.
+          const uncovered = async (read: Observation): Promise<boolean> => {
+            if (!attempts) {
+              container = sideways ? undefined : scrollUntilContainer(item.until!, read.screen);
+              beforeScroll = { screen: read.screen, container };
+            }
+            return visible(read);
+          };
           const overList = (cover: Element | undefined): string =>
             cover ? `; a view over the list hides its words (${coverWords(cover)})` : '';
           // The drag this step sends next, or the reason why it has none.
@@ -9241,13 +9249,13 @@ async function walkBlockScoped(
                 if (deps.now() >= deadline) throw replayMiss ?? new EvidenceExpired(true);
                 observation = await nextRead();
                 coverWaitMs += deps.now() - from;
-                found = await visible(observation);
+                found = await uncovered(observation);
                 continue;
               }
               const again = await look.confirm(observation);
               if (again) {
                 speakFor(again);
-                found = await visible(again);
+                found = await uncovered(again);
                 continue;
               }
             }
