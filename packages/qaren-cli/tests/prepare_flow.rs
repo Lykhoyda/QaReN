@@ -1820,6 +1820,8 @@ fn ios_metro_answering_only_on_ipv6_is_restarted_once_on_all_interfaces_and_the_
     assert_metro_restart_disclosure(&receipt, "");
     let starts = expo_starts(&mock);
     assert_eq!(starts.len(), 2);
+    // The second Metro starts like the first one.
+    assert_eq!(common::app_starts(&mock.calls), ["expo-ios-build-help", "expo-run-ios", "expo-start", "expo-start"]);
     assert!(starts[0].args.iter().any(|a| a == "--localhost"));
     assert!(!starts[1].args.iter().any(|a| a == "--localhost"));
     let pin = (HOSTNAME_PIN.0.to_string(), HOSTNAME_PIN.1.to_string());
@@ -10043,18 +10045,20 @@ fn ios_metro_preserves_effective_pnpm_options_or_inherited_fallback() {
             assert!(metro.env.contains(&(key.into(), expected.clone())));
         }
         // The macOS smoke (tests/metro_bind_smoke.rs) builds its start from these inputs: this is the run's own call.
-        assert_eq!(
-            metro,
-            &qaren::adapters::metro::start_spec(
+        let start = qaren::package_manager::app_cli_spec(
+            qaren::adapters::metro::start_spec(
                 &repo.join("test-app"),
                 8791,
                 qaren::adapters::metro::Listen::Loopback,
                 false,
                 &[&preload, &pin],
                 Some(base),
-            )
-            .held()
-        );
+            ),
+            qaren::package_manager::Manager::Pnpm,
+            &repo.join("test-app"),
+        )
+        .unwrap();
+        assert_eq!(metro, &start.held());
         assert_eq!(receipt.outcomes.contains_key("pnpm_node_options"), fallback);
         assert!(!receipt.to_json().contains("private-config-error"));
         assert_eq!(mock.remaining(), 0);
@@ -11847,4 +11851,500 @@ fn an_npm_tree_installed_with_scripts_ignored_is_reinstalled_with_its_postinstal
     assert_eq!(ran, 1, "{:?}", changed.outcomes);
     assert!(changed.outcomes["npm_install"].contains("npm's ignore-scripts, os, cpu or libc setting"), "{:?}", changed.outcomes);
     assert_eq!(std::fs::read_to_string(app.join("postinstall-ran")).unwrap(), "yes");
+}
+
+// ---- pnpm starts ----
+
+const STOP_WORKER: &str = "QAREN_PNPM_STOP_WORKER";
+
+// What a stopped start leaves: the exit code of the receipt's refusal and the next step QaReN writes for it.
+const PNPM_STOPS: [(&str, &str, &str); 4] = [
+    ("search_path_lost", "PNPM_LAUNCH_UNSUPPORTED", "pnpm 9 to 12"),
+    ("start_file_missing", "PNPM_LAUNCH_UNSUPPORTED", "list expo as a dependency of the app or the workspace root, and remove the `modulesDir` setting"),
+    ("start_file_unknown", "PNPM_LAUNCH_UNSUPPORTED", "pnpm 9 to 12"),
+    ("node_pin_mixed", "PNPM_NODE_PIN_UNUSABLE", "official Node"),
+];
+
+// Output that must not stop a run as a refusal, each in the words a start prints and the way it then ends.
+const NOT_STOPS: [(&str, &str); 7] = [
+    ("the line with another exit code", "echo 'qaren-stop search_path_lost: made up' >&2; exit 1"),
+    ("the exit code without a line", "exit 78"),
+    ("the line, then a signal", "echo 'qaren-stop search_path_lost: made up' >&2; kill -9 $$"),
+    ("a word QaReN does not print", "echo 'qaren-stop another_word: made up' >&2; exit 78"),
+    ("a line that only holds the words", "echo 'note: qaren-stop search_path_lost: made up' >&2; exit 78"),
+    ("a word without its cause", "echo 'qaren-stop search_path_lost:' >&2; exit 78"),
+    ("a word inside a longer one", "echo 'qaren-stop search_path_lost_again: made up' >&2; exit 78"),
+];
+
+fn executable(path: &std::path::Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+// The folder first on the worker's PATH. Its `pnpm` runs `exec` the way pnpm does, with the app's bin folder first.
+struct StandInPnpm {
+    bin: std::path::PathBuf,
+}
+
+impl StandInPnpm {
+    // Runs one test again in a process whose PATH holds the stand-in, with a listed registry variable set.
+    fn worker(test: &str, run: fn(&StandInPnpm)) {
+        if let Some(bin) = std::env::var_os(STOP_WORKER) {
+            run(&StandInPnpm { bin: bin.into() });
+            return;
+        }
+        let bin = common::temp_dir("qaren-stand-in-pnpm");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(STOP_WORKER, &*bin)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("PRIVATE_REGISTRY_TOKEN", "synthetic-registry-value")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    // `before` runs in pnpm itself after it built its own PATH, before it starts the command.
+    fn write(&self, before: &str) {
+        executable(
+            &self.bin.join("pnpm"),
+            &format!(
+                "#!/bin/sh\necho \"value:$PRIVATE_REGISTRY_TOKEN\"; echo \"value:$PRIVATE_REGISTRY_TOKEN\" >&2\nwhile :; do case \"$1\" in --config.*) shift;; *) break;; esac; done\n[ \"$1\" = exec ] || exit 97\nshift\nPATH=\"$PWD/node_modules/.bin:$PATH\"; export PATH\n{before}\nexec \"$@\"\n"
+            ),
+        );
+    }
+
+    // An app and a pnpm that QaReN has to stop with `word`. Every program an app could start leaves `app-ran`.
+    fn arrange(&self, word: &str, app: &std::path::Path) {
+        let ran = format!("#!/bin/sh\necho ran >> '{}'\n", app.join("app-ran").display());
+        executable(&app.join("node_modules/.bin/expo"), &ran);
+        self.write(match word {
+            "search_path_lost" => "unset QAREN_HOSTS",
+            "node_pin_mixed" => {
+                executable(&self.bin.join("pinned/node"), &ran);
+                executable(&self.bin.join("pinned/git"), &ran);
+                "PATH=\"${0%/*}/pinned:$PATH\"; export PATH"
+            }
+            _ => "",
+        });
+        if word == "start_file_unknown" {
+            executable(&app.join("node_modules/.bin/node"), &ran);
+        }
+    }
+}
+
+// Every byte the run kept: its receipt and all files in its folder, without the app itself.
+fn kept_by_run(runs_root: &std::path::Path, receipt: &qaren::receipt::Receipt) -> String {
+    let mut written = serde_json::to_string(receipt).unwrap();
+    let mut folders = vec![RunRecord::run_dir(runs_root, &receipt.run_id)];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                written.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    written
+}
+
+// `expected` is the stop of the start, or None for a start that failed in its own way.
+fn assert_start_ended(
+    case: &str,
+    receipt: &qaren::receipt::Receipt,
+    runs_root: &std::path::Path,
+    (log, withheld): (&str, bool),
+    expected: Option<(&str, &str, &str)>,
+) {
+    let json: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+    let failure = &json["failure"];
+    let Some((word, code, next)) = expected else {
+        assert_eq!(failure["code"], "BUILD_FAILED", "{case}: {json}");
+        assert_eq!(json["result"], "failed", "{case}");
+        assert!(failure["subreason"].is_null(), "{case}: {failure}");
+        return;
+    };
+    assert_eq!(failure["code"], code, "{case}: {json}");
+    assert_eq!(json["result"], "refused", "{case}");
+    assert_eq!(failure["subreason"], word, "{case}");
+    assert!(failure["next_action"].as_str().unwrap().contains(next), "{case}: {failure}");
+    let kept = std::fs::read(RunRecord::run_dir(runs_root, &receipt.run_id).join("logs").join(log)).unwrap();
+    let kept = String::from_utf8_lossy(&kept);
+    let written = kept_by_run(runs_root, receipt);
+    assert!(!written.contains("synthetic-registry-value"), "{case}: {written}");
+    if withheld {
+        assert_eq!(kept, "[private output withheld]\n", "{case}");
+        assert!(!written.contains("qaren-stop"), "{case}: {written}");
+    } else {
+        assert!(kept.contains(&format!("qaren-stop {word}: ")), "{case}: {kept}");
+    }
+}
+
+// Intent: an installed package's own command never runs in place of the computer's node or git, so a pnpm start that
+// cannot promise it stops before the app runs. A prebuild that receives a listed registry variable keeps none of its
+// output, and the run still names the reason: the word of that one start and its exit code, and never one alone.
+#[test]
+fn a_withheld_prebuild_that_stops_keeps_only_its_refusal() {
+    StandInPnpm::worker("a_withheld_prebuild_that_stops_keeps_only_its_refusal", |pnpm| {
+        for (word, code, next) in PNPM_STOPS {
+            withheld_prebuild(pnpm, word, |app| pnpm.arrange(word, app), Some((word, code, next)));
+        }
+        for (case, ending) in NOT_STOPS {
+            withheld_prebuild(pnpm, case, |_| pnpm.write(ending), None);
+        }
+    });
+}
+
+fn withheld_prebuild(
+    pnpm: &StandInPnpm,
+    case: &str,
+    arrange: impl FnOnce(&std::path::Path),
+    expected: Option<(&str, &str, &str)>,
+) {
+    assert!(std::env::var("PATH").unwrap().starts_with(pnpm.bin.to_str().unwrap()));
+    let repo = common::temp_repo();
+    let app = repo.join("test-app");
+    std::fs::create_dir(app.join("ios")).unwrap();
+    let scenario = write_scenario(
+        &repo,
+        &format!("{}deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN]\n", ios_scenario_yaml(8791)),
+    );
+    arrange(&app);
+    let mut mock = MockRunner::new();
+    mock.real_piped = Some((
+        "expo-prebuild".into(),
+        qaren::exec::RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into()),
+    ));
+    if case == "start_file_missing" {
+        // QaReN reads the same start file for its question before the build, so it goes only after that.
+        let expo = app.join("node_modules/.bin/expo");
+        mock.observe = Some(Box::new(move |spec| {
+            if spec.label == "expo-prebuild" {
+                std::fs::remove_file(&expo).unwrap();
+            }
+        }));
+    }
+    script_ios_prepare_to_claim(&mut mock, &repo);
+    mock.expect_run("ps", CmdOutput::success(LSTART));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+
+    let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+
+    assert_eq!(mock.remaining(), 0, "{case}: {}", receipt.to_json());
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "expo-prebuild").count(), 1, "{case}");
+    assert!(!app.join("app-ran").exists(), "{case}: a program of the app ran");
+    assert_start_ended(case, &receipt, &repo, ("expo-prebuild.log", true), expected);
+}
+
+// Intent: the same promise for Metro, whose first start and restart outlive the command that started them, in a run with
+// a private input, which keeps nothing they print. The word also reaches the run when the helper has lost its own counts
+// and reads no line for them, and after more output than one read of the helper takes.
+#[test]
+fn a_withheld_metro_start_that_stops_keeps_only_its_refusal() {
+    StandInPnpm::worker("a_withheld_metro_start_that_stops_keeps_only_its_refusal", |pnpm| {
+        for log in ["metro.log", "metro-restart.log"] {
+            for (word, code, next) in PNPM_STOPS {
+                withheld_metro(pnpm, word, log, false, |app| pnpm.arrange(word, app), Some((word, code, next)));
+            }
+            withheld_metro(
+                pnpm,
+                "search_path_lost",
+                log,
+                true,
+                |app| {
+                    pnpm.arrange("search_path_lost", app);
+                    pnpm.write("unset QAREN_HOSTS; head -c 3000000 /dev/zero | tr '\\0' 'x' | fold -w 99");
+                },
+                Some(PNPM_STOPS[0]),
+            );
+            for (case, ending) in NOT_STOPS {
+                withheld_metro(pnpm, case, log, false, |_| pnpm.write(ending), None);
+            }
+        }
+    });
+}
+
+fn withheld_metro(
+    pnpm: &StandInPnpm,
+    case: &str,
+    log: &str,
+    counts_lost: bool,
+    arrange: impl FnOnce(&std::path::Path),
+    expected: Option<(&str, &str, &str)>,
+) {
+    assert!(std::env::var("PATH").unwrap().starts_with(pnpm.bin.to_str().unwrap()));
+    let repo = common::temp_repo();
+    let app = repo.join("test-app");
+    let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+    arrange(&app);
+    let mut mock = MockRunner::new();
+    mock.real_group = Some((
+        log.into(),
+        qaren::exec::RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into()),
+    ));
+    let (expo, runs, counts) = (app.join("node_modules/.bin/expo"), repo.to_path_buf(), log.replace(".log", ".bundle-registrations"));
+    let missing = case == "start_file_missing";
+    let mut starts = 0;
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label != "expo-start" {
+            return;
+        }
+        starts += 1;
+        assert_eq!(starts, 1, "only the start under test runs for real");
+        if missing {
+            std::fs::remove_file(&expo).unwrap();
+        }
+        if counts_lost {
+            // A folder in place of the helper's count file, so it gives up counting before it reads a line.
+            let run = std::fs::read_dir(&runs).unwrap().map(|entry| entry.unwrap().path());
+            let run = run.into_iter().find(|path| path.join("run.json").exists()).unwrap();
+            std::fs::create_dir(run.join("logs").join(&counts)).unwrap();
+        }
+    }));
+    if log == "metro.log" {
+        script_validation(&mut mock, &repo, IOS_TOOLS);
+        mock.expect_run("lsof", free_port());
+        mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+        mock.expect_run("ps", CmdOutput::success("qaren prepare\n"));
+        common::script_ios_deps(&mut mock);
+        script_ios_build_until_metro(&mut mock, "expo run:ios", |_| {});
+        mock.expect_run("pnpm config get node-options", CmdOutput::success("undefined\n"));
+        mock.expect_run(
+            "simctl list devices -j",
+            CmdOutput::success(&common::sim_inventory(common::CREATED_UDID, "Booted")),
+        );
+        mock.expect_run("simctl install", CmdOutput::success(""));
+    } else {
+        script_ios_prepare_until_metro_owned(&mut mock, &repo, |_| {});
+        common::script_metro_bind_ipv6_only(&mut mock, 8791);
+        script_metro_group_stop(&mut mock, LSTART, "6001", "6000");
+        mock.expect_run("pnpm config get node-options", CmdOutput::success("undefined\n"));
+    }
+
+    let entries = vec![("QAREN_INPUT_EMAIL".into(), "qa.tester@staging.example.test".into())];
+    let values = std::sync::Arc::new(qaren::redact::InputValues::from_entries(entries));
+    let receipt = qaren::redact::with_input_scope(values, || prepare(&mut mock, &prepare_args(&scenario, false, None)));
+
+    assert_eq!(mock.remaining(), 0, "{case} {log}: {}", receipt.to_json());
+    assert!(!app.join("app-ran").exists(), "{case} {log}: a program of the app ran");
+    assert_start_ended(&format!("{case} {log}"), &receipt, &repo, (log, true), expected);
+    // Reading the reason leaves the ended start for cleanup, which proves its group gone and forgets it.
+    let pid = mock.gated_group.expect("the start ran");
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert!(record.resources.metro.is_none(), "{case} {log}: {:?}", record.resources.metro);
+    assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) }, -1, "{case} {log}: {pid} was not collected");
+}
+
+// Intent: the same promise for the Android build that Expo runs, with its log kept. That start is also the run's Metro,
+// so the run learns of its end while it waits, and must leave the ended process for cleanup to collect.
+#[test]
+fn an_android_build_through_expo_that_stops_names_its_refusal() {
+    StandInPnpm::worker("an_android_build_through_expo_that_stops_names_its_refusal", |pnpm| {
+        for (word, code, next) in PNPM_STOPS {
+            expo_run_android(pnpm, word, |app| pnpm.arrange(word, app), Some((word, code, next)));
+        }
+        for (case, ending) in NOT_STOPS {
+            expo_run_android(pnpm, case, |_| pnpm.write(ending), None);
+        }
+    });
+}
+
+fn expo_run_android(
+    pnpm: &StandInPnpm,
+    case: &str,
+    arrange: impl FnOnce(&std::path::Path),
+    expected: Option<(&str, &str, &str)>,
+) {
+    assert!(std::env::var("PATH").unwrap().starts_with(pnpm.bin.to_str().unwrap()));
+    let repo = common::temp_repo();
+    let app = repo.join("test-app");
+    let scenario = write_scenario(&repo, &common::android_scenario_yaml(8792));
+    let sdk = android_sdk(&repo);
+    arrange(&app);
+    if case == "start_file_missing" {
+        std::fs::remove_file(app.join("node_modules/.bin/expo")).unwrap();
+    }
+    let mut mock = MockRunner::new();
+    mock.real_group = Some((
+        "build.log".into(),
+        qaren::exec::RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into()),
+    ));
+    script_android_through_farm_allocation(&mut mock, &repo);
+
+    let receipt = prepare(
+        &mut mock,
+        &prepare_args(&scenario, false, Some(sdk.to_string_lossy().into_owned())),
+    );
+
+    assert_eq!(mock.remaining(), 0, "{case}: {}", receipt.to_json());
+    assert_eq!(mock.calls.iter().filter(|c| c.label == "expo-run-android").count(), 1, "{case}");
+    assert!(!app.join("app-ran").exists(), "{case}: a program of the app ran");
+    assert_start_ended(case, &receipt, &repo, ("build.log", false), expected);
+    let pid = mock.gated_group.expect("the start ran");
+    let record = RunRecord::load(&repo, &receipt.run_id).unwrap();
+    assert_eq!(record.resources.metro.map(|metro| metro.spawned.pid), Some(pid), "{case}");
+    assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) }, pid, "{case}: {pid} was taken from cleanup");
+}
+
+// The start file pnpm 9 to 12 writes for an app's own tool, cut to the lines that choose the Node it runs on.
+const PNPM_START_FILE: &str = r#"#!/bin/sh
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
+
+if [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/../expo/bin/cli" "$@"
+else
+  exec node  "$basedir/../expo/bin/cli" "$@"
+fi
+"#;
+
+// A Node that only says whose it is, in `started`, and answers the question QaReN asks Expo before a build.
+fn stand_in_node(whose: &str, answer: &str) -> String {
+    format!("#!/bin/sh\necho {whose} >> started\ncat <<'ANSWER'\n{answer}ANSWER\n")
+}
+
+// An app that asks for its own Node, installed by a pnpm that did not install it. `locked`: its lockfile names that Node.
+fn app_with_missing_node(app: &std::path::Path, locked: bool) {
+    std::fs::write(
+        app.join("package.json"),
+        r#"{"dependencies":{"expo":"58.0.0"},"devEngines":{"runtime":{"name":"node","version":"22.12.0","onFail":"download"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("pnpm-lock.yaml"), pnpm_lockfile(locked)).unwrap();
+    std::fs::create_dir_all(app.join("node_modules/.pnpm")).unwrap();
+    std::fs::write(app.join("node_modules/.pnpm/lock.yaml"), pnpm_lockfile(false)).unwrap();
+    executable(&app.join("node_modules/.bin/expo"), PNPM_START_FILE);
+}
+
+fn pnpm_lockfile(names_node: bool) -> String {
+    let node = if names_node {
+        "    devDependencies:\n      node:\n        specifier: runtime:22.12.0\n        version: runtime:22.12.0\n"
+    } else {
+        ""
+    };
+    format!("lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      expo:\n        specifier: 58.0.0\n        version: 58.0.0\n{node}")
+}
+
+// Intent: the computer's Node never runs in place of the Node an app pins once QaReN has installed that app. The same
+// missing pin is tried on both sides of the install: before it, in a dry run, the computer's Node may answer and the
+// receipt says so; after an install that succeeded without it, the run stops before any tool of the app starts.
+#[test]
+fn a_node_pin_still_missing_after_the_install_stops_the_run_before_any_tool_starts() {
+    StandInPnpm::worker("a_node_pin_still_missing_after_the_install_stops_the_run_before_any_tool_starts", |pnpm| {
+        executable(&pnpm.bin.join("node"), &stand_in_node("computer", common::IOS_BUILD_HELP));
+        for (locked, why) in [
+            // pnpm 9 does not know the request, so its frozen install succeeds and says nothing.
+            (false, "package.json asks for runtime:22.12.0, and pnpm-lock.yaml does not name it"),
+            // pnpm-workspace.yaml says `runtime: false`: the lockfile names the Node and the install leaves it out.
+            (true, "runtime:22.12.0 is wanted and no runtime is installed"),
+        ] {
+            let repo = common::temp_repo();
+            let app = repo.join("test-app");
+            let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+            app_with_missing_node(&app, locked);
+            let started = || std::fs::read_to_string(app.join("started")).unwrap_or_default();
+
+            let mut mock = MockRunner::new();
+            mock.real_private = Some("expo-ios-build-help".into());
+            script_validation(&mut mock, &repo, IOS_TOOLS);
+            mock.expect_run("lsof", free_port());
+            mock.expect_run("ls-files", CmdOutput::success(""));
+            mock.expect_run("pnpm exec node", CmdOutput::failed(1, ""));
+            common::script_xcode(&mut mock);
+            let planned = prepare(&mut mock, &prepare_args(&scenario, true, None));
+            assert_eq!(planned.result, ReceiptResult::Planned, "{}", planned.to_json());
+            assert_eq!(started(), "computer\n");
+            let note = planned.outcomes.get("node_pin").expect("the dry run says whose Node answered");
+            assert!(note.contains("the computer's Node") && note.contains(why), "{note}");
+
+            let mut mock = MockRunner::new();
+            mock.real_private = Some("expo-ios-build-help".into());
+            script_pnpm_until_install(&mut mock, &repo);
+            mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+            let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+            let json: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+            let failure = &json["failure"];
+            assert_eq!(started(), "computer\n", "no Node ran after the install: {failure}");
+            assert_eq!(failure["code"], "PNPM_NODE_PIN_UNUSABLE", "{json}");
+            assert_eq!((&json["result"], &failure["phase"]), (&"refused".into(), &"deps".into()), "{failure}");
+            assert_eq!(failure["subreason"], "node_pin_not_installed", "{failure}");
+            assert!(failure["detail"].as_str().unwrap().contains(why), "{failure}");
+            assert!(failure["next_action"].as_str().unwrap().contains("pnpm install"), "{failure}");
+            assert_eq!(mock.remaining(), 0);
+        }
+    });
+}
+
+// The guard for the refusal above: the same app, whose install does bring the Node, goes on with that Node, not with the
+// computer's. Its answer to the first question is one QaReN refuses, which ends the run there.
+#[test]
+fn a_node_pin_that_the_install_brings_runs_the_apps_tools() {
+    StandInPnpm::worker("a_node_pin_that_the_install_brings_runs_the_apps_tools", |pnpm| {
+        executable(&pnpm.bin.join("node"), &stand_in_node("computer", common::IOS_BUILD_HELP));
+        let repo = common::temp_repo();
+        let app = repo.join("test-app");
+        let scenario = write_scenario(&repo, &ios_scenario_yaml(8791));
+        app_with_missing_node(&app, true);
+        let mut mock = MockRunner::new();
+        mock.real_private = Some("expo-ios-build-help".into());
+        let installed = app.clone();
+        mock.observe = Some(Box::new(move |spec| {
+            if spec.label == "pnpm-install" {
+                let node = installed.join("node_modules/.pnpm/node@runtime+22.12.0/node_modules/node");
+                executable(&node.join("bin/node"), &stand_in_node("pinned", "no option\n"));
+                std::fs::write(node.join("package.json"), r#"{"name":"node","version":"22.12.0"}"#).unwrap();
+                std::os::unix::fs::symlink(&node, installed.join("node_modules/node")).unwrap();
+                std::fs::write(installed.join("node_modules/.pnpm/lock.yaml"), pnpm_lockfile(true)).unwrap();
+            }
+        }));
+        script_pnpm_until_install(&mut mock, &repo);
+        mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+        let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+        assert_eq!(std::fs::read_to_string(app.join("started")).unwrap(), "pinned\n", "{}", receipt.to_json());
+        assert_eq!(receipt.failure.unwrap().code, FailureCode::IosBuildCapabilityUnavailable);
+        assert_eq!(mock.remaining(), 0);
+    });
+}
+
+// Intent: a request for a Node that came after the last install makes pnpm's own frozen install fail. That stays the
+// failure, and its detail also names the missing Node, which pnpm's words do not and a list of registry names hides.
+#[test]
+fn a_failed_frozen_install_keeps_its_failure_and_names_the_missing_node_pin() {
+    const OUTDATED: &str = " ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date with <ROOT>/package.json\n";
+    for (listed, said, kept) in [
+        (false, OUTDATED, "ERR_PNPM_OUTDATED_LOCKFILE"),
+        (true, "[private output withheld]", "[private output withheld]"),
+    ] {
+        for asks in [true, false] {
+            let repo = common::temp_repo();
+            let app = repo.join("test-app");
+            let deps = if listed { "deps:\n  registry_auth_env: [PRIVATE_REGISTRY_TOKEN]\n" } else { "" };
+            let scenario = write_scenario(&repo, &format!("{}{deps}", ios_scenario_yaml(8791)));
+            app_with_missing_node(&app, false);
+            if !asks {
+                std::fs::write(app.join("package.json"), r#"{"dependencies":{"expo":"58.0.0"}}"#).unwrap();
+            }
+            let mut mock = MockRunner::new();
+            script_pnpm_until_install(&mut mock, &repo);
+            mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::failed(1, said));
+            let receipt = prepare(&mut mock, &prepare_args(&scenario, false, None));
+            let failure = receipt.failure.clone().unwrap();
+            assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed), "{failure:?}");
+            assert_eq!(receipt.result, ReceiptResult::Failed);
+            assert!(failure.subreason.is_none(), "{failure:?}");
+            let detail = failure.detail.to_string();
+            assert!(detail.contains("exit=1") && detail.contains(kept), "{detail}");
+            assert_eq!(
+                detail.contains("package.json asks for runtime:22.12.0, and pnpm-lock.yaml does not name it"),
+                asks,
+                "{detail}"
+            );
+            assert_eq!(mock.remaining(), 0);
+        }
+    }
 }

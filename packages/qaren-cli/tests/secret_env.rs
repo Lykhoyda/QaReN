@@ -29,6 +29,9 @@ const SECRETS: &[&str] = &[
     "APP_CREDENTIALS_FILE",
     "SIGN_PRIVATE_KEY_FILE",
     "simpletoken",
+    // How npm and pnpm read a registry login from a variable.
+    "npm_config_//r.example/:_auth",
+    "PNPM_CONFIG_//R.EXAMPLE/:_AUTH",
     "typesafe_api_key",
     "APP_SECRET_OVERRIDE",
 ];
@@ -256,6 +259,19 @@ fn run_registry_fixture(dir: &Path, spec: &CmdSpec, route: &str) -> String {
 
 // `kept` is what a run tells its runner once it knows that the app uses npm.
 fn run_registry_fixture_keeping(dir: &Path, spec: &CmdSpec, route: &str, kept: &[&str]) -> String {
+    let policy = qaren::redact::ChildPolicy {
+        kept: kept.iter().map(|name| name.to_string()).collect(),
+        pnpm: None,
+    };
+    run_registry_fixture_under(dir, spec, route, &policy)
+}
+
+fn run_registry_fixture_under(
+    dir: &Path,
+    spec: &CmdSpec,
+    route: &str,
+    policy: &qaren::redact::ChildPolicy,
+) -> String {
     let _ = std::fs::remove_file(dir.join("observed"));
     let log = dir.join("child.log");
     let wrapper = dir.join("registry-log-helper");
@@ -265,7 +281,7 @@ fn run_registry_fixture_keeping(dir: &Path, spec: &CmdSpec, route: &str, kept: &
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut runner = RealRunner::with_log_executable(wrapper);
-    runner.keep_from_children(&kept.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    runner.restrict_children(policy);
     match route {
         "captured" => {
             assert!(runner.run(spec).ok());
@@ -417,6 +433,94 @@ fn prebuild_descendant_fixture_worker() {
             !requested.is_empty()
         );
         assert!(!observed.lines().any(|line| line == "unrequested"));
+    }
+}
+
+// Intent: a pnpm app's own settings stay readable where a registry variable is hidden, because pnpm 9 and 10 ignore a
+// whole .npmrc that reads a missing variable, and newer ones stop at such a pnpm-workspace.yaml.
+#[test]
+fn a_hidden_registry_variable_leaves_a_pnpm_apps_settings_readable_on_every_spawn_path() {
+    registry_worker("pnpm_stand_in_fixture_worker");
+}
+
+#[test]
+fn pnpm_stand_in_fixture_worker() {
+    let Some(dir) = std::env::var_os("QAREN_DECLARED_FIXTURE_DIR") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    std::fs::write(dir.join("package.json"), "{}").unwrap();
+    std::fs::write(
+        dir.join(".npmrc"),
+        "//r.example/:_authToken=${PRIVATE_REGISTRY_TOKEN}\n//r.example/:_auth=${REGISTRY_AUTH}\n//s.example/:_auth=${EMPTY_AUTH}\n//t.example/:_auth=${ABSENT_AUTH}\n# ${COMMENTED_AUTH}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pnpm-workspace.yaml"),
+        "registries:\n  default: https://${WORKSPACE_AUTH}.example\n",
+    )
+    .unwrap();
+    const LISTED: &[&str] = &[
+        "PRIVATE_REGISTRY_TOKEN",
+        "REGISTRY_AUTH",
+        "EMPTY_AUTH",
+        "ABSENT_AUTH",
+        "COMMENTED_AUTH",
+        "WORKSPACE_AUTH",
+    ];
+    let listed: Vec<String> = LISTED.iter().map(|name| name.to_string()).collect();
+    let real = |name: &str| match name {
+        "EMPTY_AUTH" => Some(""),
+        "ABSENT_AUTH" => None,
+        _ => Some("synthetic-value"),
+    };
+    // What a child gets in place of the value, when the name is hidden from it.
+    let in_a_build = |name: &str| match name {
+        "REGISTRY_AUTH" | "EMPTY_AUTH" => Some(""),
+        "WORKSPACE_AUTH" => Some("withheld-by-qaren"),
+        // Its looks have always hidden the first; no settings file reads the other.
+        "PRIVATE_REGISTRY_TOKEN" | "COMMENTED_AUTH" => None,
+        _ => real(name),
+    };
+    let outside_install = |name: &str| match name {
+        "PRIVATE_REGISTRY_TOKEN" => Some(""),
+        _ => in_a_build(name),
+    };
+    type Seen<'a> = &'a dyn Fn(&str) -> Option<&'static str>;
+    let children: [(&str, bool, Seen); 6] = [
+        ("pnpm-install", false, &real),
+        ("expo-prebuild", false, &real),
+        ("expo-run-ios", false, &in_a_build),
+        ("pnpm-node-options", false, &in_a_build),
+        ("pnpm-install", true, &outside_install),
+        ("expo-run-ios", true, &in_a_build),
+    ];
+    for (label, outside, expected) in children {
+        for route in ["captured", "piped", "group"] {
+            let mut spec = declared_spec(label, "/usr/bin/env > observed", LISTED).cwd(dir);
+            for name in LISTED {
+                spec = match real(name) {
+                    Some(value) => spec.env(name, value),
+                    None => spec,
+                };
+            }
+            let policy = qaren::package_manager::child_policy(
+                &RealRunner::new(),
+                dir,
+                qaren::package_manager::Manager::Pnpm,
+                &listed,
+                outside,
+            );
+            let observed = run_registry_fixture_under(dir, &spec, route, &policy);
+            let observed = names(&observed);
+            for name in LISTED {
+                assert_eq!(
+                    observed.get(name).copied(),
+                    expected(name),
+                    "{label} {route}, outside code: {outside}: {name}"
+                );
+            }
+        }
     }
 }
 
@@ -581,6 +685,57 @@ fn withheld_output_fixture_worker() {
     let public = RealRunner::new().run(&declared_spec("npm-config", ANSWER, &["PRIVATE_REGISTRY_TOKEN"]).cwd(dir));
     assert!(withheld(&public.summary()) && !public.stdout.contains("ignore-scripts"));
     install_route_writes_no_registry_output(dir);
+}
+
+// Intent: an install that receives a login or a client's key from a variable can print it, so its output is
+// held back without a list too, and only then.
+#[test]
+fn a_pnpm_install_that_receives_a_login_from_a_variable_withholds_its_output_without_a_list() {
+    for (name, value, withheld) in [
+        ("npm_config__auth", "synthetic-login", true),
+        ("PNPM_CONFIG_KEY", "synthetic-key", true),
+        ("pnpm_config_//r.example/:key", "synthetic-key", true),
+        ("npm_config___r_example__key", "synthetic-key", true),
+        ("npm_config__auth", "", false),
+        ("npm_config_//r.example/:username", "synthetic-user", false),
+        ("npm_config_registry", "https://r.example/", false),
+        // Hidden from every child, so there is nothing to print.
+        ("npm_config_//r.example/:_auth", "synthetic-login", false),
+    ] {
+        let dir = common::temp_repo();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "received_login_fixture_worker", "--nocapture"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("QAREN_RECEIVED_LOGIN_DIR", &dir)
+            .env("QAREN_RECEIVED_LOGIN_WITHHELD", withheld.to_string())
+            .env(name, value)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.status.success(), "{name}={value}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+}
+
+#[test]
+fn received_login_fixture_worker() {
+    let Some(dir) = std::env::var_os("QAREN_RECEIVED_LOGIN_DIR") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    let withheld = std::env::var("QAREN_RECEIVED_LOGIN_WITHHELD").unwrap() == "true";
+    for (label, outside, holds_back) in [
+        ("pnpm-install", false, withheld),
+        ("pnpm-install", true, false),
+        ("expo-run-ios", false, false),
+    ] {
+        let mut runner = RealRunner::new();
+        let policy = qaren::package_manager::child_policy(&runner, dir, qaren::package_manager::Manager::Pnpm, &[], outside);
+        runner.restrict_children(&policy);
+        let told = runner.run(&CmdSpec::new(label, "/bin/sh", &["-c", LEAK], 5).cwd(dir)).summary();
+        assert_eq!(told.contains("[private output withheld]"), holds_back, "{label} outside: {outside}: {told}");
+        assert_eq!(told.contains("synthetic-registry-error"), !holds_back, "{label} outside: {outside}: {told}");
+    }
 }
 
 // The install route as a run takes it: the start gate of every build, on its private terminal, spawned piped with the

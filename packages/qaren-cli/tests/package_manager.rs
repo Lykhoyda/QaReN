@@ -1122,6 +1122,18 @@ fn committed_npm_app() -> App {
     app
 }
 
+// The same app under either manager; only its lockfile and package.json say which.
+fn committed_app(manager: Manager) -> App {
+    let app = committed_npm_app();
+    if manager == Manager::Pnpm {
+        std::fs::remove_file(app.root().join("package-lock.json")).unwrap();
+        app.package_json(None).file("pnpm-lock.yaml", PNPM_LOCK_HEAD);
+        git(&app.repo, &["add", "."]);
+        git(&app.repo, &["commit", "-qm", "pnpm"]);
+    }
+    app
+}
+
 fn qaren(app: &App, bin: &Path, args: &[&str]) -> (serde_json::Value, Option<i32>) {
     qaren_on_path(app, &format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()), args)
 }
@@ -1249,23 +1261,33 @@ fn dry_run_with_expo_cli(app: &App, cli: &str, more: &str, env: &[(&str, &str)])
 
 // Intent: the security review's finding that an installed package with a command named `node` ran in place of Node, with
 // QaReN's environment, although the install had run no package script. The app's Expo CLI and what it starts get the
-// computer's programs; a tool that only the app has is still found.
+// computer's programs; a tool that only the app has is still found. A pnpm app is owed the same, also when a script of
+// its own starts QaReN, because pnpm then puts the package folders first for QaReN too.
 #[test]
-fn a_package_command_never_replaces_the_computers_program_for_an_npm_app() {
+fn a_package_command_never_replaces_the_computers_program() {
     use std::os::unix::fs::PermissionsExt;
-    let app = committed_npm_app();
-    for (tool, says) in [("node", "package-node"), ("app-only-tool", "app-only")] {
-        app.file(&format!("node_modules/.bin/{tool}"), &format!("#!/bin/sh\necho {says}\n"));
-        let path = app.root().join("node_modules/.bin").join(tool);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for manager in [Manager::Npm, Manager::Pnpm] {
+        let app = committed_app(manager);
+        for (tool, says) in [("node", "package-node"), ("app-only-tool", "app-only")] {
+            app.file(&format!("node_modules/.bin/{tool}"), &format!("#!/bin/sh\necho {says}\n"));
+            let path = app.root().join("node_modules/.bin").join(tool);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let first = format!(
+            "{}:{}:{}",
+            app.root().join("node_modules/.bin").display(),
+            app.repo.join("recording-bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let started_by_the_app = [("PATH", first.as_str())];
+        let saw = dry_run_with_expo_cli(
+            &app,
+            "const run = (...a) => require('child_process').execFileSync(...a).toString().trim();\nconst saw = { node: run('node', ['-p', '6 * 7']), tool: run('app-only-tool') };",
+            "",
+            if manager == Manager::Pnpm { &started_by_the_app } else { &[] },
+        );
+        assert_eq!(saw, serde_json::json!({ "node": "42", "tool": "app-only" }), "{manager:?}");
     }
-    let saw = dry_run_with_expo_cli(
-        &app,
-        "const run = (...a) => require('child_process').execFileSync(...a).toString().trim();\nconst saw = { node: run('node', ['-p', '6 * 7']), tool: run('app-only-tool') };",
-        "",
-        &[],
-    );
-    assert_eq!(saw, serde_json::json!({ "node": "42", "tool": "app-only" }));
 }
 
 // Intent: the security review's finding that a listed registry variable whose name does not look secret reached the
@@ -1321,53 +1343,195 @@ fn a_login_in_an_npm_setting_variable_reaches_neither_an_npm_apps_own_code_nor_n
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&told).unwrap(), serde_json::json!(["npm_config_registry"]));
 }
 
-// Intent: npm support changes nothing for pnpm apps, a fork's included: its install keeps the listed variables, and git
-// is asked nothing more.
+// Intent: doctor knows whose app it is before it starts its first tool, so none of them sees a registry variable of a
+// pnpm app, listed or not.
 #[test]
-fn a_pnpm_apps_fork_still_installs_with_the_listed_registry_variables() {
-    const HEAD: &str = "1111111111111111111111111111111111111111";
+fn no_tool_that_doctor_starts_for_a_pnpm_app_receives_a_registry_variable() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = committed_app(Manager::Pnpm);
+    app.file(
+        ".qaren/config.yaml",
+        "appId: com.rndevagent.testapp\ndevClientScheme: rndatest\nregistryAuthEnv: [REGISTRY_AUTH]\n",
+    );
+    let bin = app.repo.join("seeing-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let seen = app.repo.join("seen");
+    for tool in ["xcodebuild", "xcrun", "pnpm", "corepack", "pod"] {
+        let path = bin.join(tool);
+        std::fs::write(&path, format!("#!/bin/sh\n{{ echo tool:{tool}; /usr/bin/env; }} >> '{}'\nexit 1\n", seen.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let config = app.root().join(".qaren/config.yaml");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let logins = [
+        ("REGISTRY_AUTH", "synthetic-listed"),
+        ("NPM_TOKEN", "synthetic-automatic"),
+        ("npm_config__auth", "synthetic-login"),
+        ("npm_config_key", "synthetic-key"),
+        ("npm_config_//registry.example.test/:_auth", "synthetic-login"),
+        ("APP_MODE", "ordinary-value"),
+    ];
+    qaren_with(&app, &path, &logins, &["doctor", "--json", "--config", &config.to_string_lossy()]);
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    let first = if cfg!(target_os = "macos") { "tool:xcodebuild\n" } else { "tool:" };
+    assert!(seen.starts_with(first) && seen.contains("tool:pnpm\n"), "{seen}");
+    assert_eq!(seen.matches("tool:").count(), seen.matches("ordinary-value").count(), "{seen}");
+    assert!(!seen.contains("synthetic"), "{seen}");
+}
+
+const PR_COMMIT: &str = "1111111111111111111111111111111111111111";
+
+// A pull request of a pnpm app, resolved up to its install. `set` are the variables of the person's shell; `version` is
+// what pnpm answers when the run has to ask it.
+fn resolve_pnpm_pr(
+    app: &App,
+    fork: bool,
+    listed: &[&str],
+    set: &[(&str, &str)],
+    version: Option<CmdOutput>,
+) -> (Result<qaren::candidate::Resolved, qaren::failure::Failure>, common::IosBuildRunner) {
+    let mut scenario = common::scenario_from(&common::ios_scenario_yaml(8799));
+    scenario.deps.registry_auth_env = listed.iter().map(|name| name.to_string()).collect();
+    let pr = qaren::github::PrInfo {
+        number: 12,
+        url: "https://github.com/o/r/pull/12".into(),
+        head_ref_oid: PR_COMMIT.into(),
+        head_ref_name: "feature".into(),
+        is_cross_repository: fork,
+        labels: Vec::new(),
+    };
+    let mut mock = common::IosBuildRunner::new();
+    mock.environment.extend(set.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+    mock.expect_run("rev-parse --show-toplevel", CmdOutput::success(&format!("{}\n", app.repo.display())));
+    mock.expect_run("rev-parse HEAD", CmdOutput::success(&format!("{PR_COMMIT}\n")));
+    mock.expect_run("status --porcelain", CmdOutput::success(""));
+    if !fork {
+        mock.expect_run("remote get-url origin", CmdOutput::success("https://github.com/o/r.git\n"));
+    }
+    if let Some(version) = version {
+        mock.expect_run("pnpm --version", version);
+    }
+    let options = qaren::candidate::Resolve {
+        pull_request: Some(qaren::worktree::PullRequest { checkout: &app.repo, target: "12", info: &pr }),
+        ..Default::default()
+    };
+    let resolved = qaren::candidate::resolve_with(&mut mock, &scenario, &app.repo, options);
+    assert_eq!(mock.remaining(), 0);
+    (resolved, mock)
+}
+
+// Intent: a fork's pnpm install receives none of the project's registry variables, the six that need no list included.
+#[test]
+fn a_pnpm_apps_fork_is_granted_no_registry_variable_with_or_without_a_list() {
     let app = App::new();
     app.package_json(None).file("pnpm-lock.yaml", PNPM_LOCK_HEAD);
-    let mut scenario = common::scenario_from(&common::ios_scenario_yaml(8799));
-    scenario.deps.registry_auth_env = vec!["REGISTRY_AUTH".into()];
-    for fork in [true, false] {
-        let pr = qaren::github::PrInfo {
-            number: 12,
-            url: "https://github.com/o/r/pull/12".into(),
-            head_ref_oid: HEAD.into(),
-            head_ref_name: "feature".into(),
-            is_cross_repository: fork,
-            labels: Vec::new(),
-        };
-        let mut mock = MockRunner::new();
-        mock.expect_run("rev-parse --show-toplevel", CmdOutput::success(&format!("{}\n", app.repo.display())));
-        mock.expect_run("rev-parse HEAD", CmdOutput::success(&format!("{HEAD}\n")));
-        mock.expect_run("status --porcelain", CmdOutput::success(""));
-        let options = qaren::candidate::Resolve {
-            pull_request: Some(qaren::worktree::PullRequest { checkout: &app.repo, target: "12", info: &pr }),
-            ..Default::default()
-        };
-        let resolved = qaren::candidate::resolve_with(&mut mock, &scenario, &app.repo, options).unwrap();
-        assert_eq!(resolved.granted, ["REGISTRY_AUTH"], "fork: {fork}");
-        assert_eq!(resolved.withheld, None, "fork: {fork}");
-        assert_eq!(mock.remaining(), 0);
+    for listed in [&["REGISTRY_AUTH"][..], &[]] {
+        for fork in [true, false] {
+            let (resolved, mock) = resolve_pnpm_pr(&app, fork, listed, &[], None);
+            let resolved = resolved.unwrap();
+            assert_eq!(resolved.granted, if fork { &[] } else { listed }, "fork: {fork}");
+            assert_eq!(resolved.withheld.is_some(), fork, "{listed:?}");
+            assert_eq!(mock.policy.pnpm.as_ref().unwrap().outside, fork, "{listed:?}");
+        }
     }
 }
 
-// Intent: npm support changes nothing for pnpm apps, whose tools go on inheriting a listed name that does not look
-// secret.
+// Intent: a fork whose own settings read a variable that QaReN withholds stops with that cause before its install, which
+// would fail without saying why, or sign in with an empty value. pnpm 9 reads no settings in pnpm-workspace.yaml, and an
+// answer that names no version proves nothing.
 #[test]
-fn a_pnpm_apps_tools_still_inherit_a_listed_registry_variable_that_does_not_look_secret() {
-    let app = committed_npm_app();
-    std::fs::remove_file(app.root().join("package-lock.json")).unwrap();
-    app.package_json(None).file("pnpm-lock.yaml", PNPM_LOCK_HEAD);
+fn a_pnpm_apps_fork_that_reads_a_withheld_variable_is_refused_before_its_install() {
+    const NPMRC: &str = "//registry.example.test/:_authToken=${NAME}\n";
+    const SETTINGS: &str = "packages: []\nregistries:\n  '@o': https://registry.example.test/${NAME}/\n";
+    let answers = |version: &str| CmdOutput::success(&format!("{version}\n"));
+    for (file, text, name, listed, value, version, refused) in [
+        (".npmrc", NPMRC, "REGISTRY_AUTH", true, "synthetic-value", None, true),
+        (".npmrc", NPMRC, "NPM_TOKEN", false, "synthetic-value", None, true),
+        (".npmrc", NPMRC, "NPM_TOKEN", false, "", None, false),
+        // Not listed and none of the six: a variable like any other in the shell, which nothing withholds.
+        (".npmrc", NPMRC, "REGISTRY_AUTH", false, "synthetic-value", None, false),
+        ("../.npmrc", NPMRC, "REGISTRY_AUTH", true, "synthetic-value", None, true),
+        ("../pnpm-workspace.yaml", SETTINGS, "REGISTRY_AUTH", true, "synthetic-value", Some(answers("10.34.10")), true),
+        ("../pnpm-workspace.yaml", SETTINGS, "REGISTRY_AUTH", true, "synthetic-value", Some(answers("9.15.9")), false),
+        (
+            "../pnpm-workspace.yaml",
+            SETTINGS,
+            "REGISTRY_AUTH",
+            true,
+            "synthetic-value",
+            Some(CmdOutput::failed(1, "no pnpm")),
+            false,
+        ),
+    ] {
+        let app = App::new();
+        app.package_json(None).file("pnpm-lock.yaml", PNPM_LOCK_HEAD);
+        if file.starts_with("..") && !file.ends_with(".yaml") {
+            app.file("../pnpm-workspace.yaml", "packages: []\n");
+        }
+        app.file(file, &text.replace("NAME", name));
+        let listed: &[&str] = if listed { &[name] } else { &[] };
+        let case = format!("{file} {name} listed: {listed:?} value: {value:?}");
+        let (resolved, _) = resolve_pnpm_pr(&app, true, listed, &[(name, value)], version);
+        let Err(failure) = resolved else {
+            assert!(!refused, "{case}");
+            continue;
+        };
+        assert!(refused, "{case}: {failure:?}");
+        assert_eq!((failure.phase.as_str(), failure.code), ("validate", FailureCode::RegistryAuthWithheld), "{case}");
+        assert!(failure.code.is_refusal());
+        assert!(failure.detail.contains(&format!("${{{name}}}")), "{case}: {}", failure.detail);
+        assert!(failure.detail.contains("comes from a fork"), "{case}: {}", failure.detail);
+        assert!(failure.next_action.contains("open a pull request from that branch"), "{case}: {}", failure.next_action);
+        assert!(!format!("{failure:?}").contains("synthetic-value"), "{case}");
+    }
+    // One's own pull request keeps the variable, so nothing is withheld from it.
+    let app = App::new();
+    app.package_json(None).file("pnpm-lock.yaml", PNPM_LOCK_HEAD).file(".npmrc", &NPMRC.replace("NAME", "NPM_TOKEN"));
+    assert!(resolve_pnpm_pr(&app, false, &[], &[("NPM_TOKEN", "synthetic-value")], None).0.is_ok());
+}
+
+// Intent: a pnpm app's Metro and builds never see a variable listed in `registryAuthEnv`. One that nobody lists still
+// passes.
+#[test]
+fn a_listed_registry_variable_never_reaches_a_pnpm_apps_own_code_whatever_its_name() {
+    let app = committed_app(Manager::Pnpm);
     let saw = dry_run_with_expo_cli(
         &app,
-        "const saw = process.env.REGISTRY_AUTH ?? null;",
+        "const saw = { auth: process.env.REGISTRY_AUTH ?? null, unlisted: process.env.APP_MODE ?? null, home: !!process.env.HOME };",
         "deps:\n  registry_auth_env: [REGISTRY_AUTH]\n",
-        &[("REGISTRY_AUTH", "synthetic-registry-value")],
+        &[("REGISTRY_AUTH", "synthetic-registry-value"), ("APP_MODE", "test")],
     );
-    assert_eq!(saw, "synthetic-registry-value");
+    assert_eq!(saw, serde_json::json!({ "auth": null, "unlisted": "test", "home": true }));
+}
+
+// Intent: a pnpm app's list that names a variable every program needs, or one QaReN sets itself, ends the run before any
+// program of the app starts, and doctor says the same. An npm app may still list HOME.
+#[test]
+fn a_pnpm_apps_list_that_names_a_variable_no_build_can_lose_is_refused_by_a_run_and_by_doctor() {
+    for (name, why) in [("HOME", "every program needs it"), ("Node_Options", "QaReN sets it itself")] {
+        let app = committed_app(Manager::Pnpm);
+        let started = app.repo.join("expo-started");
+        app.file("node_modules/expo/bin/cli", &format!("#!/bin/sh\n: > '{}'\n", started.display()));
+        app.file(".qaren/config.yaml", &format!("appId: com.rndevagent.testapp\ndevClientScheme: rndatest\nregistryAuthEnv: [{name}]\n"));
+        std::fs::write(
+            app.repo.join("scenario.yaml"),
+            format!("{}deps:\n  registry_auth_env: [{name}]\n", common::ios_scenario_yaml(8799)),
+        )
+        .unwrap();
+        git(&app.repo, &["add", "."]);
+        git(&app.repo, &["commit", "-qm", "listed"]);
+        let bin = recording_tools(&app.repo);
+        let (receipt, code) = qaren(&app, &bin, &["prepare", "scenario.yaml", "--dry-run", "--json"]);
+        assert_eq!((code, receipt["result"].as_str()), (Some(1), Some("failed")), "{receipt}");
+        assert_eq!(receipt["failure"]["code"], "SCENARIO_INVALID", "{receipt}");
+        let detail = receipt["failure"]["detail"].as_str().unwrap();
+        assert!(detail.contains(name) && detail.contains(why), "{detail}");
+        let row = doctor_row(&app, &bin, "package-manager");
+        assert_eq!(row["status"], "fail", "{row}");
+        assert!(row.to_string().contains(why), "{row}");
+        assert!(!started.exists());
+        assert!(!tool_calls(&app.repo).iter().any(|call| call.starts_with("pnpm")), "{:?}", tool_calls(&app.repo));
+    }
 }
 
 fn doctor_row(app: &App, bin: &Path, id: &str) -> serde_json::Value {
@@ -1653,7 +1817,7 @@ fn the_ios_build_probe_of_an_npm_app_asks_the_expo_package_the_build_launches() 
         &format!("node {} run:ios --help", cli.display()),
         CmdOutput::success(common::IOS_BUILD_HELP),
     );
-    qaren::adapters::ios::require_build_for(&mut mock, &app, None, Manager::Npm).unwrap();
+    qaren::adapters::ios::require_build_for(&mut mock, &app, None, Manager::Npm, true).unwrap();
     let spec = &mock.calls[0];
     assert_eq!(spec.program, "node");
     assert_eq!(spec.args, [cli.to_string_lossy().as_ref(), "run:ios", "--help"]);
@@ -1665,7 +1829,7 @@ fn the_ios_build_probe_of_an_npm_app_asks_the_expo_package_the_build_launches() 
     std::fs::remove_file(&cli).unwrap();
     let mut mock = MockRunner::new();
     let failure =
-        qaren::adapters::ios::require_build_for(&mut mock, &app, None, Manager::Npm).unwrap_err();
+        qaren::adapters::ios::require_build_for(&mut mock, &app, None, Manager::Npm, true).unwrap_err();
     assert_eq!(failure.code, FailureCode::IosBuildCapabilityUnavailable);
     assert!(mock.calls.is_empty(), "no Expo package must not fall back to a global Expo CLI");
 }

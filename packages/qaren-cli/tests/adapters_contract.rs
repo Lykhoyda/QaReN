@@ -819,6 +819,8 @@ fn explicit_ios_workspace_build_is_finite_generic_and_preserves_literal_names() 
     assert_eq!(
         spec.env,
         [
+            // A build phase that starts pnpm must not make it install the app again.
+            ("pnpm_config_verify_deps_before_run".into(), "false".into()),
             ("EXPO_NO_TELEMETRY".into(), "1".into()),
             ("RCT_NO_LAUNCH_PACKAGER".into(), "1".into()),
         ]

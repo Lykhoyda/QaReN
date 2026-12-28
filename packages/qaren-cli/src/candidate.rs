@@ -69,6 +69,14 @@ pub fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+// The nearest folder at or above `dir` holding a `.git` entry, for those who may not ask git: doctor's rows add no command,
+// and the rules for a scenario's app come before the first one. A check asks `git rev-parse --show-toplevel`.
+pub(crate) fn checkout_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|here| std::fs::symlink_metadata(here.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
 // An explicit worktree must BE a git toplevel, not merely live inside one:
 // binding to a parent repo would couple the run to files outside the project
 // the scenario named.
@@ -1257,7 +1265,7 @@ pub struct Resolved {
     pub candidate: Candidate,
     // The listed registry variables its install, that install's settings read and its Expo prebuild may receive.
     pub granted: Vec<String>,
-    // Why they receive none, when the app's config lists some.
+    // Why they receive none: for an npm app only when its config lists some.
     pub withheld: Option<crate::worktree::Outside>,
 }
 
@@ -1273,6 +1281,10 @@ pub fn resolve_with(
         pull_request,
         provenance_only,
     } = options;
+    let listed = &scenario.deps.registry_auth_env;
+    if let Some(app_root) = app_root {
+        crate::package_manager::restrict_early(runner, app_root, declared, listed);
+    }
     let repo_root = match &scenario.candidate.worktree {
         Some(worktree) => resolve_explicit_worktree(runner, worktree)?,
         None => {
@@ -1388,23 +1400,15 @@ pub fn resolve_with(
         }
     }
     let manager = crate::package_manager::select(&project_root, &repo_root, declared)?;
-    // The scrub knows a secret by how its name looks, so a listed NPM_AUTH would pass it into the app's own code. pnpm
-    // apps keep that inheritance.
-    let kept = match manager {
-        crate::package_manager::Manager::Npm => {
-            crate::package_manager::kept_names(runner, &scenario.deps.registry_auth_env)
-        }
-        crate::package_manager::Manager::Pnpm => Vec::new(),
-    };
-    runner.keep_from_children(&kept);
-    let listed = &scenario.deps.registry_auth_env;
-    // The .npmrc of a pull request picks the server npm sends a token to, and its package scripts can read one, so an npm
-    // app receives none for a pull request from outside the repository, which anyone can open. Origin is asked only when
-    // an npm install could need a registry variable, so every other run keeps its commands.
+    let pnpm = manager == crate::package_manager::Manager::Pnpm;
+    crate::package_manager::check_listed_names(manager, listed)?;
+    // The .npmrc of a pull request picks the server the install sends a token to, and its package scripts can read one, so
+    // a pull request from outside the repository, which anyone can open, receives none. A pnpm install is given some
+    // variables without a list, so origin is always asked there; for npm only when its install could need one.
     let outside = match pull_request {
         Some(pr)
-            if manager == crate::package_manager::Manager::Npm
-                && (pr.info.is_cross_repository
+            if pnpm
+                || (pr.info.is_cross_repository
                     || !provenance_only
                         && (!listed.is_empty()
                             || !crate::package_manager::registry_auth_names(&project_root)?.is_empty())) =>
@@ -1413,10 +1417,17 @@ pub fn resolve_with(
         }
         _ => None,
     };
+    // A scrub that knows a secret only by how its name looks would pass a listed NPM_AUTH into the app's own code.
+    let policy = crate::package_manager::child_policy(runner, &project_root, manager, listed, outside.is_some());
+    runner.restrict_children(&policy);
     // Installed-app provenance reads no registry or install settings: nothing installs.
     if !provenance_only {
         if let Some(outside) = &outside {
-            crate::package_manager::check_withheld_registry_auth(&project_root, outside)?;
+            if pnpm {
+                crate::package_manager::check_withheld_pnpm_settings(runner, &project_root, &policy, outside)?;
+            } else {
+                crate::package_manager::check_withheld_registry_auth(&project_root, outside)?;
+            }
         } else {
             crate::package_manager::check_registry_auth(
                 runner,
@@ -1480,7 +1491,7 @@ pub fn resolve_with(
     Ok(Resolved {
         candidate,
         granted: if outside.is_some() { Vec::new() } else { listed.clone() },
-        withheld: outside.filter(|_| !listed.is_empty()),
+        withheld: outside.filter(|_| pnpm || !listed.is_empty()),
     })
 }
 

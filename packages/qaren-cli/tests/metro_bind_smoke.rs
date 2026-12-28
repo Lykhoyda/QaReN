@@ -408,7 +408,8 @@ fn qarens_own_metro_answers_on_ipv4_loopback() {
             ),
             manager,
             &app,
-        );
+        )
+        .unwrap();
         command = spec.rendered();
         // Checked before any socket opens: this job must never serve beyond loopback. Both iOS shapes
         // pass --localhost, and every shape passes the listen pin, which must be on disk.

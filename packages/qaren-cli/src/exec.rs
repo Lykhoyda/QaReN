@@ -1,4 +1,6 @@
 use crate::host_capacity::HostReading;
+use crate::pnpm_start::{AppStart, StartStop};
+use crate::redact::ChildPolicy;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -38,6 +40,9 @@ pub struct CmdSpec {
     // The spawn_group child runs nothing until `start_held`, and ends unstarted if this process is gone before that.
     #[serde(skip)]
     pub(crate) held: bool,
+    // How a pnpm app's `expo` or `node` starts; `started` fills it in.
+    #[serde(skip)]
+    pub(crate) app_start: Option<AppStart>,
     pub label: String,
     pub program: String,
     pub args: Vec<String>,
@@ -62,6 +67,7 @@ impl CmdSpec {
             keep_open: None,
             private_terminal: program == "pnpm",
             held: false,
+            app_start: None,
             label: label.to_string(),
             program: program.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
@@ -185,39 +191,52 @@ pub struct CmdOutput {
     pub duration_ms: u64,
 }
 
-// The flag is true when stdout was UTF-8 as printed, so its text is the command's own bytes.
-pub struct PrivateOutput(CmdOutput, bool);
+pub struct PrivateOutput {
+    output: CmdOutput,
+    // True when stdout was UTF-8 as printed, so its text is the command's own bytes.
+    exact: bool,
+    stop: Option<StartStop>,
+}
 
 impl PrivateOutput {
+    fn plain(output: CmdOutput) -> Self {
+        PrivateOutput { output, exact: true, stop: None }
+    }
+
+    // Why a pnpm app's program was not started. The words around it stay private.
+    pub fn start_stop(&self) -> Option<StartStop> {
+        self.stop
+    }
+
     pub fn duration_ms(&self) -> u64 {
-        self.0.duration_ms
+        self.output.duration_ms
     }
 
     pub fn clean(&self) -> bool {
-        self.0.ok() && self.0.stderr.is_empty()
+        self.output.ok() && self.output.stderr.is_empty()
     }
 
     pub fn stdout(&self) -> &str {
-        &self.0.stdout
+        &self.output.stdout
     }
 
     // None when the command printed bytes that are not UTF-8, which stdout() shows as U+FFFD.
     pub fn exact_stdout(&self) -> Option<&str> {
-        self.1.then_some(self.0.stdout.as_str())
+        self.exact.then_some(self.output.stdout.as_str())
     }
 
     pub fn exit_code(&self) -> Option<i32> {
-        self.0.exit_code
+        self.output.exit_code
     }
 
     pub fn timed_out(&self) -> bool {
-        self.0.timed_out
+        self.output.timed_out
     }
 
     pub fn summary(&self) -> String {
         format!(
             "exit={:?} timed_out={} [private output withheld]",
-            self.0.exit_code, self.0.timed_out
+            self.output.exit_code, self.output.timed_out
         )
     }
 }
@@ -303,6 +322,10 @@ pub trait ChildHandle {
     fn kill_group(&mut self);
     // SIGTERM to the leader only, so it can close what it opened before the group is killed.
     fn terminate(&mut self);
+    // Why a pnpm app's program was not started; asked after `try_wait` gave the exit.
+    fn start_stop(&mut self) -> Option<StartStop> {
+        None
+    }
 }
 
 struct RealChildHandle {
@@ -314,6 +337,7 @@ struct RealChildHandle {
     reaped: bool,
     // The label of a command on a private terminal, and the runner's list for what it leaves.
     session: Option<(String, AllLeft)>,
+    exit: Option<i32>,
 }
 
 impl RealChildHandle {
@@ -352,6 +376,7 @@ impl ChildHandle for RealChildHandle {
         };
         if exit.is_some() {
             self.reaped = true;
+            self.exit = exit;
             let drained = self.log.flush();
             self.finish_command(exit == Some(0) && drained.is_ok());
             drained?;
@@ -380,6 +405,10 @@ impl ChildHandle for RealChildHandle {
             unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
         }
     }
+
+    fn start_stop(&mut self) -> Option<StartStop> {
+        self.log.start_stop(self.exit)
+    }
 }
 
 pub trait Runner {
@@ -405,7 +434,7 @@ pub trait Runner {
     }
     fn run_private(&mut self, spec: &CmdSpec, input: &[u8]) -> PrivateOutput {
         if let Some(reason) = self.cancellation() {
-            return PrivateOutput(CmdOutput::failed(4, &reason), true);
+            return PrivateOutput::plain(CmdOutput::failed(4, &reason));
         }
         self.execute_private(spec, input, true)
     }
@@ -439,7 +468,7 @@ pub trait Runner {
         _input: &[u8],
         _interruptible: bool,
     ) -> PrivateOutput {
-        PrivateOutput(CmdOutput::failed(1, "private capture unsupported"), true)
+        PrivateOutput::plain(CmdOutput::failed(1, "private capture unsupported"))
     }
     fn spawn_group_unchecked(
         &mut self,
@@ -481,9 +510,9 @@ pub trait Runner {
     fn cancellation(&self) -> Option<String> {
         None
     }
-    // Replaces the names this runner keeps from its children, whatever they look like. Only a registry child that is
-    // granted one still receives it. A runner that wraps another must forward this.
-    fn keep_from_children(&mut self, _names: &[String]) {}
+    // Replaces what decides which variables this runner's children receive, and, for a pnpm app, the order of their search
+    // path. A runner that wraps another must forward this.
+    fn restrict_children(&mut self, _policy: &ChildPolicy) {}
     // Reaps an exited spawn_group child this process owns; never blocks or signals.
     fn try_reap(&mut self, _pid: i32) -> bool {
         false
@@ -509,6 +538,11 @@ pub trait Runner {
     // is not collected: cleanup reaps it later. Any other pid, or no answer, is false, which proves nothing.
     fn child_exited(&mut self, _pid: i32) -> bool {
         false
+    }
+    // Why a pnpm app's program was not started, for a spawn_group child that is gone. Like `child_exited` it leaves the
+    // child to cleanup. A runner that wraps another must forward this.
+    fn start_stop(&mut self, _pid: i32) -> Option<StartStop> {
+        None
     }
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
         crate::adapters::android::server_version(port)
@@ -593,7 +627,7 @@ impl Runner for DeadlineRunner<'_> {
         }
         match self.capped(spec) {
             Some(spec) => self.inner.execute_private(&spec, input, interruptible),
-            None => PrivateOutput(Self::expired(), true),
+            None => PrivateOutput::plain(Self::expired()),
         }
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
@@ -629,8 +663,8 @@ impl Runner for DeadlineRunner<'_> {
     fn cancellation(&self) -> Option<String> {
         self.inner.cancellation()
     }
-    fn keep_from_children(&mut self, names: &[String]) {
-        self.inner.keep_from_children(names);
+    fn restrict_children(&mut self, policy: &ChildPolicy) {
+        self.inner.restrict_children(policy);
     }
     fn try_reap(&mut self, pid: i32) -> bool {
         self.inner.try_reap(pid)
@@ -643,6 +677,9 @@ impl Runner for DeadlineRunner<'_> {
     }
     fn child_exited(&mut self, pid: i32) -> bool {
         self.inner.child_exited(pid)
+    }
+    fn start_stop(&mut self, pid: i32) -> Option<StartStop> {
+        self.inner.start_stop(pid)
     }
     fn private_terminal(&mut self) -> Result<(), String> {
         self.inner.private_terminal()
@@ -718,8 +755,8 @@ impl Runner for CleanupRunner<'_> {
     fn commands_executed(&self) -> u64 {
         self.0.commands_executed()
     }
-    fn keep_from_children(&mut self, names: &[String]) {
-        self.0.keep_from_children(names);
+    fn restrict_children(&mut self, policy: &ChildPolicy) {
+        self.0.restrict_children(policy);
     }
     fn try_reap(&mut self, pid: i32) -> bool {
         self.0.try_reap(pid)
@@ -732,6 +769,9 @@ impl Runner for CleanupRunner<'_> {
     }
     fn child_exited(&mut self, pid: i32) -> bool {
         self.0.child_exited(pid)
+    }
+    fn start_stop(&mut self, pid: i32) -> Option<StartStop> {
+        self.0.start_stop(pid)
     }
     fn private_terminal(&mut self) -> Result<(), String> {
         self.0.private_terminal()
@@ -757,6 +797,17 @@ impl Runner for CleanupRunner<'_> {
 /// process group stay reserved until the caller reaps it. An error means the kernel could not
 /// answer, for example because `pid` is no longer a child of this process.
 pub(crate) fn exited_unreaped(pid: i32) -> std::io::Result<bool> {
+    Ok(ended_unreaped(pid)?.is_some())
+}
+
+// The code of a child that ended by itself. None for one that still runs, for an end by a signal and for no answer.
+fn exit_code_unreaped(pid: i32) -> Option<i32> {
+    let ended = ended_unreaped(pid).ok().flatten()?;
+    // SAFETY: a SIGCHLD answer carries this field.
+    (ended.si_code == libc::CLD_EXITED).then(|| unsafe { ended.si_status() })
+}
+
+fn ended_unreaped(pid: i32) -> std::io::Result<Option<libc::siginfo_t>> {
     // A wait that neither blocks nor collects: the kernel's own answer for this one child.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     loop {
@@ -777,7 +828,7 @@ pub(crate) fn exited_unreaped(pid: i32) -> std::io::Result<bool> {
         }
     }
     // A zeroed answer means "no change yet"; only this child's own exit counts.
-    Ok(info.si_signo == libc::SIGCHLD && unsafe { info.si_pid() } == pid)
+    Ok((info.si_signo == libc::SIGCHLD && unsafe { info.si_pid() } == pid).then_some(info))
 }
 
 pub struct RealRunner {
@@ -793,7 +844,7 @@ pub struct RealRunner {
     // The gates of the children that wait for `start_held`.
     held: std::collections::HashMap<i32, std::process::ChildStdin>,
     left: AllLeft,
-    kept: Vec<String>,
+    policy: ChildPolicy,
 }
 
 impl RealRunner {
@@ -812,7 +863,7 @@ impl RealRunner {
             sessions: Vec::new(),
             held: std::collections::HashMap::new(),
             left: AllLeft::default(),
-            kept: Vec::new(),
+            policy: ChildPolicy::default(),
         }
     }
 
@@ -854,8 +905,17 @@ impl Runner for RealRunner {
     fn host_reading(&mut self) -> Option<HostReading> {
         crate::host_capacity::read_host()
     }
+    fn env_var(&self, name: &str) -> Option<String> {
+        self.env_var_os(name)?.into_string().ok()
+    }
     fn env_var_os(&self, name: &str) -> Option<OsString> {
-        std::env::var_os(name)
+        let value = std::env::var_os(name)?;
+        // What QaReN looks for on this path must be what its children then find there.
+        Some(if name == "PATH" && self.policy.pnpm.is_some() {
+            crate::pnpm_start::search_path(&value)
+        } else {
+            value
+        })
     }
     fn loopback_refuses(&self, port: u16) -> bool {
         crate::adapters::android::server_absent(port)
@@ -866,19 +926,24 @@ impl Runner for RealRunner {
         }
         exited_unreaped(pid).unwrap_or(false)
     }
+    fn start_stop(&mut self, pid: i32) -> Option<StartStop> {
+        // Only this runner's own child: another process can have the number of one that is collected.
+        let exit = self.children.contains_key(&pid).then(|| exit_code_unreaped(pid))?;
+        self.logs.iter_mut().find(|log| log.leader == Some(pid))?.start_stop(exit)
+    }
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
         self.executed += 1;
         let started = Instant::now();
         crate::progress::started(&spec.label, false);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
-        let output = capture(spec, &started, None, None, &self.left, &self.kept, || {
+        let output = capture(spec, &started, None, None, &self.left, &self.policy, || {
             if interruptible {
                 self.cancellation()
             } else {
                 None
             }
         })
-        .map(|(output, _)| output)
+        .map(|captured| captured.output)
         .unwrap_or_else(|e| io_failure(&started, format!("{}: {e}", spec.label)));
         let output = match self.flush_logs() {
             Ok(()) => output,
@@ -906,25 +971,23 @@ impl Runner for RealRunner {
         let started = Instant::now();
         crate::progress::started(&spec.label, false);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
-        let probe = self.log_executable.clone();
+        let mut probe = RealRunner::with_log_executable(self.log_executable.clone());
+        probe.policy = self.policy.clone();
         let mut group = None;
         let mut on_spawn = |pid: u32| {
             let pid = pid as i32;
             // The identity read runs while this runner waits on the gated child, so it uses a runner of its own.
-            let identity = crate::runrecord::capture_pid_identity(
-                &mut RealRunner::with_log_executable(probe.clone()),
-                pid,
-            );
+            let identity = crate::runrecord::capture_pid_identity(&mut probe, pid);
             let open = opened(pid, identity);
             if open {
                 group = Some(pid);
             }
             open
         };
-        let output = capture(spec, &started, None, Some(&mut on_spawn), &self.left, &self.kept, || {
+        let output = capture(spec, &started, None, Some(&mut on_spawn), &self.left, &self.policy, || {
             self.cancellation()
         })
-        .map(|(output, _)| output)
+        .map(|captured| captured.output)
         .unwrap_or_else(|e| io_failure(&started, format!("{}: {e}", spec.label)));
         let output = match self.flush_logs() {
             Ok(()) => output,
@@ -948,18 +1011,18 @@ impl Runner for RealRunner {
     ) -> PrivateOutput {
         self.executed += 1;
         let started = Instant::now();
-        let (output, exact) = capture(spec, &started, Some(input), None, &self.left, &self.kept, || {
+        let captured = capture(spec, &started, Some(input), None, &self.left, &self.policy, || {
             if interruptible {
                 self.cancellation()
             } else {
                 None
             }
         })
-        .unwrap_or_else(|_| (CmdOutput::failed(1, "private capture failed"), true));
+        .unwrap_or_else(|_| PrivateOutput::plain(CmdOutput::failed(1, "private capture failed")));
         if self.flush_logs().is_err() {
-            return PrivateOutput(CmdOutput::failed(1, "log drain failed"), true);
+            return PrivateOutput::plain(CmdOutput::failed(1, "log drain failed"));
         }
-        PrivateOutput(output, exact)
+        captured
     }
 
     fn spawn_group_unchecked(
@@ -974,44 +1037,36 @@ impl Runner for RealRunner {
         let line_count = spec.count_lines.then(|| log::line_count_path(log_path));
         let result = (|| {
             let terminal = spec.private_terminal.then(terminal::open).transpose()?;
-            let (drain, output, error) = log::LogDrain::spawn_paired(
+            let (mut drain, output, error) = log::LogDrain::spawn_paired(
                 &self.log_executable,
                 log_path,
-                spec.withhold_log || spec.withholds_registry_output(),
+                spec.withhold_log || self.policy.withholds_output(spec),
                 spec.env
                     .iter()
                     .any(|(key, value)| key == "DEBUG" && value == log::METRO_REQUEST_LOG),
                 line_count.as_deref(),
                 spec.recording_started.as_deref(),
+                spec.app_start.is_some(),
                 terminal.as_ref(),
             )?;
+            let started_spec = spec.started();
             let held;
             let (spec, stdin) = if spec.held {
-                held = behind_shell(&format!("{START_GATE} \"$@\" </dev/null"), spec);
+                held = behind_shell(&format!("{START_GATE} \"$@\" </dev/null"), &started_spec);
                 (&held, Stdio::piped())
             } else {
-                (spec, Stdio::null())
+                (&started_spec, Stdio::null())
             };
-            let mut cmd = Command::new(&spec.program);
-            cmd.args(&spec.args)
-                .stdin(stdin)
+            let mut cmd = child_command(spec, &self.policy);
+            cmd.stdin(stdin)
                 .stdout(Stdio::from(OwnedFd::from(output)))
                 .stderr(Stdio::from(OwnedFd::from(error)));
-            if let Some(dir) = &spec.cwd {
-                cmd.current_dir(dir);
-            }
-            for (k, v) in &spec.env {
-                cmd.env(k, v);
-            }
-            for k in &spec.unset {
-                cmd.env_remove(k);
-            }
             if let Some(reason) = self.cancellation() {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             }
-            crate::redact::scrub_child_env(&mut cmd, &spec.label, &spec.registry_auth_env, &self.kept);
             let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let pid = child.id() as i32;
+            drain.leader = Some(pid);
             if let Some(gate) = child.stdin.take() {
                 self.held.insert(pid, gate);
             }
@@ -1103,7 +1158,7 @@ impl Runner for RealRunner {
         crate::progress::started(&spec.label, true);
         crate::events::cmd(&spec.label, crate::events::Edge::Start, None, None);
         let result = (|| {
-            let withhold = spec.withhold_log || spec.withholds_registry_output();
+            let withhold = spec.withhold_log || self.policy.withholds_output(spec);
             let withhold_stdout = withhold && !spec.core_log;
             let terminal = spec.private_terminal.then(terminal::open).transpose()?;
             let count = log::line_count_path(stderr_log);
@@ -1115,6 +1170,7 @@ impl Runner for RealRunner {
                     false,
                     Some(&count),
                     None,
+                    spec.app_start.is_some(),
                     terminal.as_ref(),
                 )?;
                 (log, Stdio::from(OwnedFd::from(stdout)), stderr)
@@ -1125,28 +1181,18 @@ impl Runner for RealRunner {
                     withhold,
                     spec.core_log,
                     Some(&count),
+                    spec.app_start.is_some(),
                     terminal.as_ref(),
                 )?;
                 (log, Stdio::piped(), stderr)
             };
-            let mut cmd = Command::new(&spec.program);
-            cmd.args(&spec.args)
-                .stdin(Stdio::piped())
+            let mut cmd = child_command(&spec.started(), &self.policy);
+            cmd.stdin(Stdio::piped())
                 .stdout(stdout)
                 .stderr(Stdio::from(OwnedFd::from(stderr)));
-            if let Some(dir) = &spec.cwd {
-                cmd.current_dir(dir);
-            }
-            for (k, v) in &spec.env {
-                cmd.env(k, v);
-            }
-            for k in &spec.unset {
-                cmd.env_remove(k);
-            }
             if let Some(reason) = self.cancellation() {
                 return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
             }
-            crate::redact::scrub_child_env(&mut cmd, &spec.label, &spec.registry_auth_env, &self.kept);
             let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
             let stdin = child.stdin.take().expect("stdin is piped");
             let stdout: Box<dyn BufRead + Send> = if withhold_stdout {
@@ -1169,6 +1215,7 @@ impl Runner for RealRunner {
                     session: spec
                         .private_terminal
                         .then(|| (spec.label.clone(), self.left.clone())),
+                    exit: None,
                 }),
             })
         })();
@@ -1200,8 +1247,8 @@ impl Runner for RealRunner {
         self.executed
     }
 
-    fn keep_from_children(&mut self, names: &[String]) {
-        self.kept = names.to_vec();
+    fn restrict_children(&mut self, policy: &ChildPolicy) {
+        self.policy = policy.clone();
     }
 
     fn cancellation(&self) -> Option<String> {
@@ -1233,6 +1280,26 @@ fn capture_stream(stream: &mut UnixStream, output: &mut Vec<u8>) -> std::io::Res
         }
     }
     Ok(())
+}
+
+// Every command starts from here, so the policy sees each one. The caller connects its streams.
+fn child_command(spec: &CmdSpec, policy: &ChildPolicy) -> Command {
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args);
+    if let Some(dir) = &spec.cwd {
+        cmd.current_dir(dir);
+    }
+    for (key, value) in &spec.env {
+        cmd.env(key, value);
+    }
+    for key in &spec.unset {
+        cmd.env_remove(key);
+    }
+    policy.apply(&mut cmd, &spec.label, &spec.registry_auth_env);
+    if policy.pnpm.is_some() || spec.app_start.is_some() {
+        crate::pnpm_start::order_path(&mut cmd, spec);
+    }
+    cmd
 }
 
 // The child leads a group of its own: its pid is the one number QaReN records, signals and checks.
@@ -1381,10 +1448,10 @@ pub(crate) fn run_captured(
     left: &AllLeft,
     cancellation: impl Fn() -> Option<String>,
 ) -> std::io::Result<CmdOutput> {
-    capture(spec, started, input, None, left, &[], cancellation).map(|(output, _)| output)
+    capture(spec, started, input, None, left, &ChildPolicy::default(), cancellation)
+        .map(|captured| captured.output)
 }
 
-// The flag is false when stdout held bytes that are not UTF-8 and were replaced.
 // With `on_spawn` the command waits behind the start gate and takes no `input`: `on_spawn` sees the group leader before
 // the start line is written, and false stops and reaps the group unstarted.
 fn capture(
@@ -1393,10 +1460,11 @@ fn capture(
     input: Option<&[u8]>,
     on_spawn: Option<&mut dyn FnMut(u32) -> bool>,
     left: &AllLeft,
-    kept: &[String],
+    policy: &ChildPolicy,
     cancellation: impl Fn() -> Option<String>,
-) -> std::io::Result<(CmdOutput, bool)> {
+) -> std::io::Result<PrivateOutput> {
     use std::os::unix::process::CommandExt;
+    let spec = &spec.started();
     if input.is_some_and(|bytes| bytes.len() > MAX_CAPTURE_BYTES) {
         return Err(std::io::Error::other("command input exceeded 16 MiB"));
     }
@@ -1414,7 +1482,7 @@ fn capture(
     // A private capture's streams reach only its own parser through PrivateOutput, which never prints them; the
     // registry probes among them must still read their answer while a granted name is present.
     let withhold = spec.withhold_log
-        || (spec.withholds_registry_output()
+        || (policy.withholds_output(spec)
             && (input.is_none()
                 || !matches!(
                     spec.label.as_str(),
@@ -1447,20 +1515,10 @@ fn capture(
     } else {
         spec
     };
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .stdin(child_stdin)
+    let mut cmd = child_command(spec, policy);
+    cmd.stdin(child_stdin)
         .stdout(Stdio::from(OwnedFd::from(out)))
         .stderr(shell_err);
-    if let Some(dir) = &spec.cwd {
-        cmd.current_dir(dir);
-    }
-    for (k, v) in &spec.env {
-        cmd.env(k, v);
-    }
-    for k in &spec.unset {
-        cmd.env_remove(k);
-    }
     if let Some(fd) = spec.keep_open {
         // SAFETY: only async-signal-safe fcntl runs between fork and exec. It clears close-on-exec
         // in the child's copy alone.
@@ -1476,7 +1534,6 @@ fn capture(
     if let Some(reason) = cancellation() {
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, reason));
     }
-    crate::redact::scrub_child_env(&mut cmd, &spec.label, &spec.registry_auth_env, kept);
     let mut terminal = spec.private_terminal.then(terminal::open).transpose()?;
     let mut child = spawn_leader(&mut cmd, terminal.as_ref())?;
     let leader = child.id() as i32;
@@ -1567,6 +1624,7 @@ fn capture(
         );
     }
     let exit_code = result?;
+    let stop = spec.app_start.as_ref().and_then(|start| start.stop([&out, &err], exit_code));
     let (stdout, exact) = match String::from_utf8_lossy(&out) {
         _ if withhold => (String::new(), true),
         std::borrow::Cow::Borrowed(text) => (text.to_string(), true),
@@ -1583,7 +1641,7 @@ fn capture(
         timed_out,
         duration_ms: started.elapsed().as_millis() as u64,
     };
-    Ok((output, exact))
+    Ok(PrivateOutput { output, exact, stop })
 }
 
 // The child is its own group leader, so -pid addresses the whole group.
@@ -2076,7 +2134,10 @@ impl Runner for MockRunner {
         interruptible: bool,
     ) -> PrivateOutput {
         self.private_inputs.push(input.to_vec());
-        PrivateOutput(self.execute(spec, interruptible), true)
+        let output = self.execute(spec, interruptible);
+        let printed = [output.stdout.as_bytes(), output.stderr.as_bytes()];
+        let stop = spec.app_start.as_ref().and_then(|start| start.stop(printed, output.exit_code));
+        PrivateOutput { output, exact: true, stop }
     }
 
     fn spawn_piped_unchecked(

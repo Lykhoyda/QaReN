@@ -478,6 +478,72 @@ fn dynamic_android_reused_build_refuses_repeated_evaluation_failure_without_rewr
     assert_eq!(mock.remaining(), 0);
 }
 
+// Intent: every start of a pnpm app's own programs, on both platforms, goes through the script that puts the
+// computer's programs first, and once. The names QaReN sets on the children of such a run can be in no list, because
+// hiding a listed name would take the setting away again.
+#[test]
+fn every_start_of_a_pnpm_apps_own_programs_goes_through_the_start_script_once() {
+    let (repo, app) = dynamic_app();
+    let mut android = android_mock();
+    script_prepare(&mut android, &repo, &app, STABLE, true);
+    script_fingerprint(&mut android, STABLE);
+    script_walk(&mut android);
+    let receipt = run(&mut android, &android_request(&repo, &app));
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{}", receipt.to_json());
+    let evaluated = ["expo-fingerprint-resolve", "expo-fingerprint", "expo-fingerprint-ci"];
+    let expected = [&evaluated[..], &["expo-prebuild"], &evaluated, &["expo-start"], &evaluated].concat();
+    assert_eq!(common::app_starts(&android.calls), expected);
+
+    let (repo, app) = app_repo();
+    let mut ios = MockRunner::new();
+    script_preflight(&mut ios, &repo);
+    script_provision(&mut ios);
+    script_drift_status(&mut ios);
+    script_host_probe(&mut ios, UDID, hosts_absent());
+    ios.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut ios);
+    script_teardown(&mut ios);
+    let receipt = run(&mut ios, &request(&repo, &app, 30));
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{}", receipt.to_json());
+    assert_eq!(common::app_starts(&ios.calls), ["expo-ios-build-help", "expo-run-ios", "expo-start"]);
+
+    let set_by_qaren = android.calls.iter().chain(&ios.calls).flat_map(|call| call.started().env);
+    let accepted: Vec<String> = set_by_qaren
+        .map(|(name, _)| name)
+        .filter(|name| {
+            let list = [name.clone()];
+            qaren::package_manager::check_listed_names(qaren::package_manager::Manager::Pnpm, &list).is_ok()
+        })
+        .collect();
+    assert_eq!(accepted, Vec::<String>::new());
+}
+
+// Intent: a config that could not be read is asked for once more; a stopped pnpm start is not, since the second one stops too.
+#[test]
+fn dynamic_android_recheck_that_qaren_stopped_ends_the_run_without_a_second_evaluation() {
+    let (repo, app) = dynamic_app();
+    let mut req = android_request(&repo, &app);
+    seed_build(&repo, &app, &req, STABLE, STABLE);
+    req.runs_root = repo.join("runs-stopped");
+    let mut mock = android_mock();
+    script_prepare(&mut mock, &repo, &app, STABLE, false);
+    mock.expect_run("ls-files", CmdOutput::success(FILES));
+    mock.expect_run(
+        "require.resolve",
+        CmdOutput::failed(78, &format!("qaren-stop search_path_lost: {CANARY}\n")),
+    );
+    script_failed_ready_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(failure.code, FailureCode::PnpmLaunchUnsupported);
+    assert_eq!(failure.subreason.as_deref(), Some("search_path_lost"));
+    assert!(!receipt.to_json().contains(CANARY));
+}
+
 #[test]
 fn dynamic_android_recheck_names_the_changed_file_or_else_the_native_part() {
     for (part, changed, expected) in [

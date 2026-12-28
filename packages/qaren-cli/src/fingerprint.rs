@@ -1068,6 +1068,28 @@ pub fn compute_with(
     platform_dir: &str,
     recorded: Option<crate::package_manager::Manager>,
 ) -> Result<NativeFingerprint, Failure> {
+    evaluate(runner, repo_root, project_root, platform_dir, recorded, true)
+}
+
+// For a dry run, which installs nothing: a Node that the app pins may still be missing.
+pub fn compute_planned(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    project_root: &Path,
+    platform_dir: &str,
+    recorded: Option<crate::package_manager::Manager>,
+) -> Result<NativeFingerprint, Failure> {
+    evaluate(runner, repo_root, project_root, platform_dir, recorded, false)
+}
+
+fn evaluate(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    project_root: &Path,
+    platform_dir: &str,
+    recorded: Option<crate::package_manager::Manager>,
+    installed: bool,
+) -> Result<NativeFingerprint, Failure> {
     let manager = crate::package_manager::Manager::of_record(recorded);
     let started = runner.monotonic_ms();
     let Ok(project_rel_path) = project_root.strip_prefix(repo_root) else {
@@ -1195,7 +1217,7 @@ pub fn compute_with(
     let mut expo_unavailable = None;
     if platform_dir == "ios" && (dynamic_config.is_some() || expo_package.is_some()) {
         let started = runner.monotonic_ms();
-        let expo = expo_fingerprint(runner, project_root, platform_dir, manager);
+        let expo = expo_fingerprint(runner, project_root, platform_dir, manager, installed)?;
         expo_fingerprint_ms = Some(runner.monotonic_ms().saturating_sub(started));
         match expo {
             Ok(expo) => evaluated = Some(expo),
@@ -1203,7 +1225,7 @@ pub fn compute_with(
         }
     } else if platform_dir == "android" && dynamic_config.is_some() {
         let started = runner.monotonic_ms();
-        let expo = android_expo_fingerprint(runner, project_root, manager);
+        let expo = android_expo_fingerprint(runner, project_root, manager, installed)?;
         expo_fingerprint_ms = Some(runner.monotonic_ms().saturating_sub(started));
         match expo {
             Ok((expo, ci)) => {
@@ -1429,61 +1451,83 @@ pub fn expo_fingerprint_spec(label: &str, project_root: &Path, args: &[&str]) ->
         .env("EXPO_NO_TELEMETRY", "1")
 }
 
+// Inside, why the app's config could not be evaluated: the native files then stand alone, and it may be asked again.
+// Outside, a start that QaReN stopped or did not make: that ends the run, whatever else could still be read.
+type Evaluated<T> = Result<Result<T, String>, Failure>;
+
+fn app_node_spec(
+    spec: CmdSpec,
+    manager: crate::package_manager::Manager,
+    project_root: &Path,
+    installed: bool,
+) -> Result<CmdSpec, Failure> {
+    if installed {
+        crate::package_manager::app_cli_spec(spec, manager, project_root)
+    } else {
+        Ok(crate::package_manager::planned_app_cli_spec(spec, manager, project_root))
+    }
+}
+
 // Evaluated config stays in private capture; failure reasons contain no config or error output.
 fn expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
     platform: &str,
     manager: crate::package_manager::Manager,
-) -> Result<String, String> {
-    let cli = resolve_expo_fingerprint(runner, project_root, manager)?;
-    generate_expo_fingerprint(runner, project_root, platform, &cli, false, manager)
+    installed: bool,
+) -> Evaluated<String> {
+    match resolve_expo_fingerprint(runner, project_root, manager, installed)? {
+        Ok(cli) => generate_expo_fingerprint(runner, project_root, platform, &cli, false, manager, installed),
+        Err(reason) => Ok(Err(reason)),
+    }
 }
 
 fn android_expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
     manager: crate::package_manager::Manager,
-) -> Result<(String, String), String> {
-    let cli = resolve_expo_fingerprint(runner, project_root, manager)?;
+    installed: bool,
+) -> Evaluated<(String, String)> {
+    let cli = match resolve_expo_fingerprint(runner, project_root, manager, installed)? {
+        Ok(cli) => cli,
+        Err(reason) => return Ok(Err(reason)),
+    };
     // Prebuild removes CI; Gradle and expo run:android set CI=1. Both views
     // must be available before either may authorize native reuse.
-    let expo = generate_expo_fingerprint(runner, project_root, "android", &cli, false, manager);
-    let ci = generate_expo_fingerprint(runner, project_root, "android", &cli, true, manager);
-    match (expo, ci) {
+    let expo = generate_expo_fingerprint(runner, project_root, "android", &cli, false, manager, installed)?;
+    let ci = generate_expo_fingerprint(runner, project_root, "android", &cli, true, manager, installed)?;
+    Ok(match (expo, ci) {
         (Ok(expo), Ok(ci)) => Ok((expo, ci)),
         (Err(expo), Err(ci)) => Err(format!("expo: {expo}; expo-ci: {ci}")),
         (Err(reason), _) => Err(format!("expo: {reason}")),
         (_, Err(reason)) => Err(format!("expo-ci: {reason}")),
-    }
+    })
 }
 
 fn resolve_expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
     manager: crate::package_manager::Manager,
-) -> Result<String, String> {
+    installed: bool,
+) -> Evaluated<String> {
     let root = project_root.to_string_lossy();
-    let resolved = runner.run_private(
-        &crate::package_manager::app_cli_spec(
-            expo_fingerprint_spec(
-                "expo-fingerprint-resolve",
-                project_root,
-                &["-e", RESOLVE_EXPO_FINGERPRINT, &root],
-            ),
-            manager,
-            project_root,
-        ),
-        &[],
+    let spec = expo_fingerprint_spec(
+        "expo-fingerprint-resolve",
+        project_root,
+        &["-e", RESOLVE_EXPO_FINGERPRINT, &root],
     );
+    let resolved = runner.run_private(&app_node_spec(spec, manager, project_root, installed)?, &[]);
+    if let Some(stop) = resolved.start_stop() {
+        return Err(stop.failure("plan"));
+    }
     let cli = last_line(resolved.stdout());
     if !exited_zero(&resolved) || !cli.starts_with('/') || !cli.ends_with("/bin/cli.js") {
-        return Err(format!(
+        return Ok(Err(format!(
             "@expo/fingerprint does not resolve through the app's expo install ({})",
             outcome(&resolved)
-        ));
+        )));
     }
-    Ok(cli.to_string())
+    Ok(Ok(cli.to_string()))
 }
 
 fn generate_expo_fingerprint(
@@ -1493,7 +1537,8 @@ fn generate_expo_fingerprint(
     cli: &str,
     ci: bool,
     manager: crate::package_manager::Manager,
-) -> Result<String, String> {
+    installed: bool,
+) -> Evaluated<String> {
     let mut spec = expo_fingerprint_spec(
         if ci {
             "expo-fingerprint-ci"
@@ -1507,15 +1552,21 @@ fn generate_expo_fingerprint(
         spec.unset.retain(|key| key != "CI");
         spec = spec.env("CI", "1");
     }
-    let spec = crate::package_manager::app_cli_spec(spec, manager, project_root);
-    let generated = runner.run_private(&spec, &[]);
+    let generated = runner.run_private(&app_node_spec(spec, manager, project_root, installed)?, &[]);
+    if let Some(stop) = generated.start_stop() {
+        return Err(stop.failure("plan"));
+    }
     if !exited_zero(&generated) {
-        return Err(format!(
+        return Ok(Err(format!(
             "@expo/fingerprint fingerprint:generate did not complete ({})",
             outcome(&generated)
-        ));
+        )));
     }
-    let result = serde_json::from_str::<serde_json::Value>(last_line(generated.stdout()))
+    Ok(evaluated_hash(last_line(generated.stdout())))
+}
+
+fn evaluated_hash(printed: &str) -> Result<String, String> {
+    let result = serde_json::from_str::<serde_json::Value>(printed)
         .map_err(|_| "@expo/fingerprint output carried no hex hash".to_string())?;
     let hash = result
         .get("hash")

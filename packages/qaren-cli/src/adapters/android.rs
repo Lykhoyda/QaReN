@@ -55,6 +55,7 @@ fn ssh_base(host: &str, args: &[String], label: &str, timeout_seconds: u64) -> C
         keep_open: None,
         private_terminal: false,
         held: false,
+        app_start: None,
         label: label.to_string(),
         program: "ssh".to_string(),
         args: full,
@@ -117,6 +118,7 @@ pub fn tunnel_spec(host: &str, adb_port: u16) -> CmdSpec {
         keep_open: None,
         private_terminal: false,
         held: false,
+        app_start: None,
         label: "ssh-tunnel".to_string(),
         program: "ssh".to_string(),
         args: vec![
@@ -882,6 +884,7 @@ pub fn gradle_assemble_spec(
         ],
         deadline_seconds,
     )
+    .without_pnpm_install()
     .cwd(&project_root.join("android"))
     .env("CI", "1")
     .env("EXPO_NO_TELEMETRY", "1");

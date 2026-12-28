@@ -1,7 +1,7 @@
 use crate::adapters::pnpm;
 use crate::buildplan::{self, DepsPrewarm, PREWARM_SCHEMA};
 use crate::candidate::{self, Candidate};
-use crate::exec::{CmdSpec, Runner};
+use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
 use crate::receipt::{Receipt, ReceiptResult};
 use crate::redact::redact_secrets;
@@ -17,6 +17,7 @@ pub struct PrewarmArgs {
 // checkout's install lock under the host lock root while pnpm writes its node_modules.
 pub fn prewarm(runner: &mut dyn Runner, args: &PrewarmArgs, lock_root: &Path) -> Receipt {
     let started_ms = runner.now_epoch_ms();
+    crate::package_manager::restrict_from_scenario(runner, &args.scenario_path);
     let mut receipt = match prewarm_validated(runner, args, lock_root, started_ms) {
         Ok(receipt) => receipt,
         Err(err) => {
@@ -93,6 +94,19 @@ fn prewarm_validated(
     }
 }
 
+// The fetch comes first, so it is the step that misses a login QaReN hides from pnpm.
+fn step_failure(runner: &mut dyn Runner, step: &str, output: &CmdOutput, fix: &str) -> Failure {
+    let fix = match crate::package_manager::hidden_login_advice(runner) {
+        Some(advice) => format!("{fix}. {advice}"),
+        None => fix.to_string(),
+    };
+    pnpm::deps_failure(
+        runner,
+        format!("{step}: {}", redact_secrets(&output.summary())),
+        &fix,
+    )
+}
+
 fn prewarm_locked(
     runner: &mut dyn Runner,
     scenario: &Scenario,
@@ -118,12 +132,9 @@ fn prewarm_locked(
     )
     .map_err(|f| Box::new((f, Some(cand.clone()))))?;
     if !fetch.ok() {
+        let fix = "fix the dependency fetch (credentials/registry access), then re-run prewarm";
         return Err(Box::new((
-            pnpm::deps_failure(
-                runner,
-                format!("pnpm fetch: {}", redact_secrets(&fetch.summary())),
-                "fix the dependency fetch (credentials/registry access), then re-run prewarm",
-            ),
+            step_failure(runner, "pnpm fetch", &fetch, fix),
             Some(cand),
         )));
     }
@@ -143,19 +154,13 @@ fn prewarm_locked(
     )
     .map_err(|f| Box::new((f, Some(cand.clone()))))?;
     if !install.ok() {
+        let fix = if scenario.deps.registry_auth_env.is_empty() {
+            "fix the dependency install (credentials/registry access), then re-run prewarm"
+        } else {
+            "dependency output was withheld; check the declared registry auth environment names and registry setup, then re-run prewarm"
+        };
         return Err(Box::new((
-            pnpm::deps_failure(
-                runner,
-                format!(
-                    "pnpm install --frozen-lockfile: {}",
-                    redact_secrets(&install.summary())
-                ),
-                if scenario.deps.registry_auth_env.is_empty() {
-                    "fix the dependency install (credentials/registry access), then re-run prewarm"
-                } else {
-                    "dependency output was withheld; check the declared registry auth environment names and registry setup, then re-run prewarm"
-                },
-            ),
+            step_failure(runner, "pnpm install --frozen-lockfile", &install, fix),
             Some(cand),
         )));
     }

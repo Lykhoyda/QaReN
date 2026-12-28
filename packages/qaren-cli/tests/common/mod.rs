@@ -514,6 +514,29 @@ pub const IOS_LAUNCHER_SYMBOLS: &str = "+[EXDevLauncherController initialUrlFrom
 
 pub const IOS_BUILD_HELP: &str = "Usage\n  npx expo run:ios\nOptions\n  --no-bundler                     Skip starting the Metro bundler\n  -d, --device [device]            Device name, UDID, or \"generic\" for build-only\n  -o, --output <path>              Directory to output the built app binary\n";
 
+// The label of each start of a pnpm app's own `expo` or `node`, after proving that it goes through QaReN's script once,
+// also when the command is asked for a second time, and that no other command does.
+pub fn app_starts(calls: &[qaren::exec::CmdSpec]) -> Vec<String> {
+    let mut labels = Vec::new();
+    for call in calls {
+        let started = call.started();
+        let scripts = |spec: &qaren::exec::CmdSpec| spec.args.iter().filter(|arg| arg.contains("qaren-stop $1")).count();
+        assert_eq!(scripts(call), 0, "{}: the command a person reads stays short", call.label);
+        assert_eq!(started.started().args, started.args, "{}", call.label);
+        let words: Vec<&str> = std::iter::once(call.program.as_str())
+            .chain(call.args.iter().map(String::as_str))
+            .filter(|word| !word.starts_with("--config."))
+            .collect();
+        let own = words.iter().any(|word| word.ends_with("node_modules/.bin/expo"))
+            || words.windows(3).any(|w| w[0] == "pnpm" && w[1] == "exec" && matches!(w[2], "expo" | "node"));
+        assert_eq!(scripts(&started), usize::from(own), "{}: {}", call.label, call.rendered());
+        if own {
+            labels.push(call.label.clone());
+        }
+    }
+    labels
+}
+
 pub fn script_ios_deps(mock: &mut MockRunner) {
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("expo run:ios --help", CmdOutput::success(IOS_BUILD_HELP));
@@ -827,6 +850,9 @@ pub struct IosBuildRunner {
     pub real_gated: Option<(String, Vec<String>)>,
     // The process group the gated stand-in ran in.
     pub gated_group: Option<i32>,
+    // (log file name, runner): the start that writes this log really runs in its own group, through the production
+    // runner and its log helper. From then on every ps read runs for real, and nothing listens on a port.
+    pub real_group: Option<(String, qaren::exec::RealRunner)>,
     // After the gated stand-in started, the process-group inventory cannot be read.
     pub gated_inventory_fails: bool,
     // A private command with this label runs for real, such as npm reading its own configuration.
@@ -849,8 +875,8 @@ pub struct IosBuildRunner {
     build_lock_dir: Option<PathBuf>,
     // The disposable home every real manager child of this runner reads its settings from.
     manager_home: Option<TempRepo>,
-    // The names the run keeps from its children, passed on to the real runner of a real_private command.
-    pub kept: Vec<String>,
+    // What the run lets its children receive, passed on to every real runner here.
+    pub policy: qaren::redact::ChildPolicy,
 }
 
 impl IosBuildRunner {
@@ -1217,8 +1243,17 @@ impl std::io::Write for BuildStart {
 }
 
 impl qaren::exec::Runner for IosBuildRunner {
-    fn keep_from_children(&mut self, names: &[String]) {
-        self.kept = names.to_vec();
+    fn restrict_children(&mut self, policy: &qaren::redact::ChildPolicy) {
+        self.policy = policy.clone();
+        for (_, real) in self.real_piped.iter_mut().chain(&mut self.real_group) {
+            real.restrict_children(policy);
+        }
+    }
+    fn start_stop(&mut self, pid: i32) -> Option<qaren::pnpm_start::StartStop> {
+        match self.real_group.as_mut().filter(|_| self.gated_group == Some(pid)) {
+            Some((_, real)) => real.start_stop(pid),
+            None => self.inner.start_stop(pid),
+        }
     }
     fn private_terminal(&mut self) -> Result<(), String> {
         self.inner.private_terminal()
@@ -1267,6 +1302,13 @@ impl qaren::exec::Runner for IosBuildRunner {
         // The production runner drains its log helpers with every command, so a log is whole after the next one.
         if let Some((_, real)) = self.real_piped.as_mut() {
             real.flush_logs().unwrap();
+        }
+        if let Some((_, real)) = self.real_group.as_mut() {
+            real.flush_logs().unwrap();
+            if self.gated_group.is_some() && spec.program == "lsof" {
+                self.inner.calls.push(spec.clone());
+                return CmdOutput::failed(1, "");
+            }
         }
         if self.gated_group.is_some() && spec.program == "ps" {
             self.inner.calls.push(spec.clone());
@@ -1363,7 +1405,7 @@ impl qaren::exec::Runner for IosBuildRunner {
             self.inner.calls.push(spec.clone());
             let isolated = self.isolated(spec);
             let mut real = qaren::exec::RealRunner::new();
-            real.keep_from_children(&self.kept);
+            real.restrict_children(&self.policy);
             return real.execute_private(&isolated, input, interruptible);
         }
         // Answered from the bundle the build wrote, so a check that reads the wrong one picks the wrong one.
@@ -1438,6 +1480,18 @@ impl qaren::exec::Runner for IosBuildRunner {
                 .unwrap();
             }
         }
+        if self.real_group.as_ref().is_some_and(|(name, _)| log.ends_with(name)) {
+            if let Some(observe) = self.observe.as_mut() {
+                observe(spec);
+            }
+            self.inner.calls.push(spec.clone());
+            self.inner.spawned_logs.push(log.to_path_buf());
+            let isolated = self.isolated(spec);
+            let spawned = self.real_group.as_mut().unwrap().1.spawn_group_unchecked(&isolated, log)?;
+            self.inner.held.push(spawned.pid);
+            self.gated_group = Some(spawned.pid);
+            return Ok(spawned);
+        }
         self.inner.spawn_group_unchecked(spec, log)
     }
     fn run_gated(
@@ -1476,7 +1530,16 @@ impl qaren::exec::Runner for IosBuildRunner {
             }),
             "{pid} must be recorded before opening its gate"
         );
-        Ok(())
+        match self.real_group.as_mut().filter(|_| self.gated_group == Some(pid)) {
+            Some((_, real)) => real.start_held(pid),
+            None => Ok(()),
+        }
+    }
+    fn try_reap(&mut self, pid: i32) -> bool {
+        match self.real_group.as_mut().filter(|_| self.gated_group == Some(pid)) {
+            Some((_, real)) => real.try_reap(pid),
+            None => self.inner.try_reap(pid),
+        }
     }
     fn spawn_piped_unchecked(
         &mut self,
@@ -1588,7 +1651,7 @@ impl qaren::exec::Runner for IosBuildRunner {
     }
     fn sleep(&mut self, duration: std::time::Duration) {
         // The scripted clock moves at once; a real child needs real time to reach its exit between polls.
-        if self.real_piped.is_some() {
+        if self.real_piped.is_some() || self.real_group.is_some() {
             std::thread::sleep(duration.min(std::time::Duration::from_millis(20)));
         }
         self.inner.sleep(duration);

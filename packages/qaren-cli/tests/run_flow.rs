@@ -8198,6 +8198,44 @@ fn android_check_prebuild_failure_is_build_failed() {
     assert_eq!(receipt.cleanup["device_lease"], "removed");
 }
 
+// Intent: a stop belongs to a start QaReN runs through pnpm. Direct Gradle runs the app's own script, so one that prints
+// the same line and ends the same way is a failed build, never QaReN's refusal of a pnpm launch.
+#[test]
+fn a_gradle_build_that_ends_like_a_stopped_pnpm_start_is_a_failed_build() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repo, app) = app_repo();
+    let req = android_request(&repo, &app);
+    let mut mock = android_mock();
+    mock.real_piped = Some((
+        "gradle-assemble".into(),
+        qaren::exec::RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into()),
+    ));
+    let gradlew = app.join("android/gradlew");
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == "gradle-assemble" {
+            std::fs::write(&gradlew, "#!/bin/sh\necho 'qaren-stop search_path_lost: made up' >&2\nexit 78\n").unwrap();
+            std::fs::set_permissions(&gradlew, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }));
+    script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(mock.remaining(), 0, "{:?}", receipt.failure);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((receipt.result, failure.code), (ReceiptResult::Failed, FailureCode::BuildFailed), "{failure:?}");
+    assert!(failure.subreason.is_none(), "{failure:?}");
+    let log = RunRecord::run_dir(&req.runs_root, &receipt.run_id).join("logs/gradle-assemble.log");
+    assert!(std::fs::read_to_string(log).unwrap().contains("qaren-stop search_path_lost: made up"));
+}
+
 #[test]
 fn android_check_present_android_dir_skips_prebuild() {
     use qaren::buildplan::{save_json, state_path, NativeCacheState, CACHE_SCHEMA};
@@ -13122,8 +13160,11 @@ impl PrRunner {
 }
 
 impl Runner for PrRunner {
-    fn keep_from_children(&mut self, names: &[String]) {
-        self.inner.keep_from_children(names);
+    fn restrict_children(&mut self, policy: &qaren::redact::ChildPolicy) {
+        self.inner.restrict_children(policy);
+    }
+    fn start_stop(&mut self, pid: i32) -> Option<qaren::pnpm_start::StartStop> {
+        self.inner.start_stop(pid)
     }
     fn private_terminal(&mut self) -> Result<(), String> {
         self.inner.private_terminal()
@@ -13321,11 +13362,26 @@ fn script_pr_fetch_head_from(mock: &mut MockRunner, repo: &Path, fork: bool) {
     mock.expect_run("update-ref -d", CmdOutput::success(""));
 }
 
+// Every pull request of a pnpm app asks which repository origin names: its install is given registry variables without a
+// list too.
+fn script_pr_origin(mock: &mut MockRunner) {
+    mock.expect_run("remote get-url origin", CmdOutput::success("https://github.com/o/r.git\n"));
+}
+
 fn script_pr_admit(mock: &mut MockRunner, wt: &Path) {
+    script_pr_checkout(mock, wt);
+    script_pr_origin(mock);
+    script_pr_admitted_tools(mock);
+}
+
+fn script_pr_checkout(mock: &mut MockRunner, wt: &Path) {
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // toplevel of the worktree
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // explicit worktree
     mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
     mock.expect_run("git", CmdOutput::success(""));
+}
+
+fn script_pr_admitted_tools(mock: &mut MockRunner) {
     for tool in IOS_TOOLS {
         mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
     }
@@ -17847,10 +17903,8 @@ fn script_android_pr_preflight(
     }
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
     script_pr_head_inputs(mock, &repo.join("test-app"));
-    mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // toplevel of the worktree
-    mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // explicit worktree
-    mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
-    mock.expect_run("git", CmdOutput::success(""));
+    script_pr_checkout(mock, wt);
+    script_pr_origin(mock);
     for tool in ANDROID_TOOLS {
         mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
     }
@@ -23201,7 +23255,7 @@ fn a_listed_registry_variable_reaches_npm_for_the_repositorys_own_pull_request_a
             .collect();
         let granted = if withheld.is_some() { vec![] } else { vec!["REGISTRY_AUTH".to_string()] };
         assert_eq!(grants, [granted.clone(), granted], "{case}");
-        assert_eq!(runner.inner.kept, ["REGISTRY_AUTH"], "{case}");
+        assert_eq!(runner.inner.policy.kept, ["REGISTRY_AUTH"], "{case}");
         let told = failure.next_action.split_once("none of the variables registryAuthEnv lists");
         assert_eq!(told.is_some(), withheld.is_some(), "{case}: {}", failure.next_action);
         let noted = receipt.outcomes.get("registry_auth");
@@ -23210,6 +23264,123 @@ fn a_listed_registry_variable_reaches_npm_for_the_repositorys_own_pull_request_a
             assert!(told.contains(why), "{case}: {told}");
             assert!(noted.contains(why), "{case}: {noted}");
         }
+    }
+}
+
+// Intent: a pull request from outside the repository never receives the project's
+// registry variables: its pnpm install gets neither the listed ones nor the six that need no list, and when it fails, the
+// run says so and why. What each child is given for either answer is the policy's own test in src/redact.rs.
+#[test]
+fn a_pnpm_apps_registry_variables_reach_only_the_repositorys_own_pull_request() {
+    const ORIGIN: Option<&str> = Some("https://github.com/o/r.git");
+    for listed in [true, false] {
+        for (target, fork, origin, withheld) in [
+            ("12", false, Some("git@work-alias:O/r.git"), None),
+            (PR_ADDRESS, false, ORIGIN, None),
+            ("12", true, None, Some("comes from a fork")),
+            ("12", false, Some("https://github.com/someone/r.git"), Some("belongs to github.com/o/r")),
+            (PR_ADDRESS_ELSEWHERE, false, ORIGIN, Some("the address you gave is on github.example.net")),
+            ("12", false, Some("work-alias:o/r.git"), Some("cannot read an owner and a repository in origin's address")),
+        ] {
+            let case = format!("target: {target}, fork: {fork}, origin: {origin:?}, listed: {listed}");
+            let (repo, app) = app_repo();
+            let mut req = pr_request(&repo, &app);
+            req.pr.as_mut().unwrap().target = target.into();
+            if listed {
+                let config = std::fs::read_to_string(&req.config_path).unwrap();
+                std::fs::write(&req.config_path, config + "registryAuthEnv: [REGISTRY_AUTH]\n").unwrap();
+            }
+            let wt = req.runs_root.join(run_id()).join("wt");
+            let mut runner = pnpm_pr_runner(&app);
+            let mock = &mut runner.inner;
+            script_pr_fetch_head_from(mock, &repo, fork);
+            script_plan_requiring(mock, &repo, &[], &[]);
+            mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+            mock.expect_run("worktree add --detach", CmdOutput::success(""));
+            script_pr_head_inputs(mock, &app);
+            script_pr_checkout(mock, &wt);
+            if let Some(origin) = origin {
+                mock.expect_run("remote get-url origin", CmdOutput::success(&format!("{origin}\n")));
+            }
+            script_pr_admitted_tools(mock);
+            mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::failed(1, "ERR_PNPM_FETCH_401"));
+            mock.expect_run("du -sk", CmdOutput::success("4\n"));
+            mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+            let receipt = run(&mut runner, &req);
+
+            assert_eq!(runner.inner.remaining(), 0, "{case}: {:?}", labels(&runner.inner));
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{case}");
+            let policy = &runner.inner.policy;
+            assert_eq!(policy.kept, if listed { &["REGISTRY_AUTH"][..] } else { &[] }, "{case}");
+            assert_eq!(policy.pnpm.as_ref().unwrap().outside, withheld.is_some(), "{case}");
+            let noted = receipt.outcomes.get("registry_auth");
+            assert_eq!(noted.is_some(), withheld.is_some(), "{case}: {noted:?}");
+            let told = failure.next_action.split_once("QaReN gave pnpm no registry variable");
+            assert_eq!(told.is_some(), withheld.is_some(), "{case}: {}", failure.next_action);
+            if let (Some(noted), Some((_, told)), Some(why)) = (noted, told, withheld) {
+                assert!(noted.contains(why), "{case}: {noted}");
+                assert!(told.contains(why), "{case}: {told}");
+                assert!(told.contains("open a pull request from that branch"), "{case}: {told}");
+            }
+        }
+    }
+}
+
+// Intent: a login in a variable whose name ends in `:_auth` is hidden like one ending
+// in `:_authToken`: the install of someone who signed in that way fails, so the run names the ending and the way that
+// works. The name itself holds the registry's address and is in nothing that the run writes.
+#[test]
+fn a_pnpm_install_that_fails_without_a_hidden_login_names_the_way_to_give_it_and_no_registry() {
+    for (name, value, advised) in [
+        ("npm_config_//private.example.test/:_auth", "synthetic-login", true),
+        ("PNPM_CONFIG_//PRIVATE.EXAMPLE.TEST/:_AUTH", "synthetic-login", true),
+        ("npm_config_//private.example.test/:_auth", "", false),
+        // The advice names a `:_auth` line, the wrong one for a token.
+        ("npm_config_//private.example.test/:_authToken", "synthetic-login", false),
+    ] {
+        let (repo, app) = app_repo();
+        let req = request(&repo, &app, 30);
+        let mut mock = MockRunner::new();
+        mock.environment.insert(name.into(), value.into());
+        script_preflight(&mut mock, &repo);
+        mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::failed(1, "ERR_PNPM_FETCH_401"));
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(mock.remaining(), 0, "{name}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{name}");
+        for words in ["ends in :_auth", "~/.npmrc", "`registryAuthEnv`"] {
+            assert_eq!(failure.next_action.contains(words), advised, "{name}={value}: {}", failure.next_action);
+        }
+        let mut written = receipt.to_json();
+        let mut folders = vec![req.runs_root.join(&receipt.run_id)];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    written.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        assert!(written.contains("DEPS_INSTALL_FAILED"), "{name}: the run wrote its record");
+        assert!(!written.to_lowercase().contains("private.example.test"), "{name}: {written}");
+    }
+}
+
+fn pnpm_pr_runner(app: &Path) -> PrRunner {
+    PrRunner {
+        inner: MockRunner::new(),
+        app: app.to_path_buf(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
     }
 }
 

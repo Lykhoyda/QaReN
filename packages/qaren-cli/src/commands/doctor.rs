@@ -197,6 +197,29 @@ pub fn doctor(
     let runtime_root = canonical(&qaren_home.join("runtime"));
     let config_file = cwd.join(config_path.unwrap_or(Path::new(DEFAULT_CONFIG_PATH)));
     let (config_row, config) = config_check(&config_file);
+    let app_root =
+        crate::run::app_root_for(&config_file, cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    // Only the selected package manager's rows; an app without npm evidence keeps pnpm's. Selection
+    // looks for parent lockfiles up to the app's Git checkout root, as a check does.
+    let repo_root = crate::candidate::checkout_root(&app_root).unwrap_or_else(|| app_root.clone());
+    let declared = config
+        .as_ref()
+        .and_then(|c| c.package_manager.as_deref())
+        .and_then(crate::package_manager::Manager::parse);
+    let registry_auth_env = config
+        .as_ref()
+        .map(|c| c.registry_auth_env.clone())
+        .unwrap_or_default();
+    let manager = crate::package_manager::select(&app_root, &repo_root, declared);
+    // Before the first tool, as in a run.
+    if let Ok(manager) = manager {
+        let policy = crate::package_manager::child_policy(runner, &app_root, manager, &registry_auth_env, false);
+        runner.restrict_children(&policy);
+    }
+    // A list that a run refuses leaves no manager here either, so none of the app's tools starts.
+    let manager = manager.and_then(|manager| {
+        crate::package_manager::check_listed_names(manager, &registry_auth_env).map(|()| manager)
+    });
     let set = |name: &str| runner.env_var(name).filter(|value| !value.is_empty());
     let path_dirs: Vec<PathBuf> = set("PATH")
         .map(|path| std::env::split_paths(&path).collect())
@@ -212,26 +235,11 @@ pub fn doctor(
         .as_ref()
         .and_then(|c| c.ios.as_ref()?.runtime.clone());
     let qaren_hits = find_on_path(&path_dirs, "qaren");
-    let app_root =
-        crate::run::app_root_for(&config_file, cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let compiler = if cfg!(target_os = "macos") {
         crate::ios_toolchain::CompilerIdentity::collect(runner)
     } else {
         crate::ios_toolchain::CompilerIdentity::collect_xcode(runner)
     };
-
-    // Only the selected package manager's rows; an app without npm evidence keeps pnpm's. Selection
-    // looks for parent lockfiles up to the app's Git checkout root, as a check does.
-    let repo_root = checkout_root(&app_root).unwrap_or_else(|| app_root.clone());
-    let declared = config
-        .as_ref()
-        .and_then(|c| c.package_manager.as_deref())
-        .and_then(crate::package_manager::Manager::parse);
-    let manager = crate::package_manager::select(&app_root, &repo_root, declared);
-    let registry_auth_env = config
-        .as_ref()
-        .map(|c| c.registry_auth_env.clone())
-        .unwrap_or_default();
     let mut checks = vec![
         xcode(Some(&compiler)),
         ios_toolchain_match(runner, &app_root, cfg!(target_os = "macos").then_some(compiler)),
@@ -892,14 +900,6 @@ fn node_check(runner: &mut dyn Runner, configured: Option<&str>) -> Check {
     }
 }
 
-// The nearest folder at or above `dir` holding a `.git` entry. Doctor reads the disk instead of asking git, so
-// its rows add no command; a check takes the same root from `git rev-parse --show-toplevel`.
-fn checkout_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|here| std::fs::symlink_metadata(here.join(".git")).is_ok())
-        .map(Path::to_path_buf)
-}
-
 fn manager_check(
     runner: &mut dyn Runner,
     manager: &Result<crate::package_manager::Manager, crate::failure::Failure>,
@@ -909,8 +909,6 @@ fn manager_check(
     // The same app-local registry and install admission checks a run makes before any install, so doctor never
     // passes an app a check refuses.
     if let Ok(manager @ crate::package_manager::Manager::Npm) = manager {
-        let kept = crate::package_manager::kept_names(runner, registry_auth_env);
-        runner.keep_from_children(&kept);
         if let Err(failure) = crate::package_manager::check_registry_auth(runner, app_root, *manager, registry_auth_env)
             .and_then(|()| crate::package_manager::admit_install(runner, app_root, *manager))
         {

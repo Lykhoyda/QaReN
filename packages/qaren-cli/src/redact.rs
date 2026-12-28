@@ -1172,6 +1172,105 @@ mod tests {
         assert_eq!(refused.code, crate::failure::FailureCode::CoreRefused);
         assert!(resolved.inherited().is_empty());
     }
+
+    fn pnpm_policy(listed: &[&str], outside: bool) -> super::ChildPolicy {
+        super::ChildPolicy {
+            kept: listed.iter().map(|name| name.to_string()).collect(),
+            pnpm: Some(super::PnpmChildren { outside, stand_ins: vec![] }),
+        }
+    }
+
+    // Intent: a pnpm app's build, its Metro and code from outside its repository never see a registry variable, while
+    // the install of one's own code keeps the ones it needs. Each row is one line of the README's table.
+    #[test]
+    fn a_pnpm_app_hands_its_registry_variables_to_its_own_install_and_to_no_build() {
+        const INSTALL: usize = 0;
+        const FETCH: usize = 1;
+        const OWN: usize = 2;
+        const REST: usize = 3;
+        let children: [&[&str]; 4] = [
+            &["pnpm-install"],
+            &["pnpm-fetch"],
+            &["expo-prebuild", "deps-cache-pnpm", "deps-cache-config"],
+            &[
+                "expo-ios-build-help",
+                "expo-fingerprint-resolve",
+                "expo-fingerprint",
+                "expo-fingerprint-ci",
+                "expo-run-ios",
+                "expo-run-android",
+                "expo-start",
+                "xcodebuild-ios",
+                "gradle-assemble",
+                "pnpm-node-options",
+                "node-version",
+                "git-ls-files",
+            ],
+        ];
+        let all = [true; 4];
+        let none = [false; 4];
+        let login = [true, true, false, false];
+        let listed = ["REGISTRY_AUTH", "PRIVATE_REGISTRY_TOKEN", "npm_config__auth", "npm_config_//r.example/:_auth"];
+        // Which children get the name in one's own code, and whether outside code gets it.
+        for (name, own, outside) in [
+            ("HOME", all, true),
+            ("PATH", all, true),
+            ("LANG", all, true),
+            ("npm_config_registry", all, true),
+            ("TYPESAFE_API_KEY", none, false),
+            ("QAREN_INPUT_PASSWORD", none, false),
+            ("RN_QAREN_FIXTURE_REGISTRY", none, false),
+            ("UNLISTED_TOKEN", none, false),
+            // A login in a name with the registry's address, however it is spelled, and listed too.
+            ("npm_config_//r.example/:_auth", none, false),
+            ("pnpm_config_//r.example/:_auth", none, false),
+            ("NPM_CONFIG_//R.EXAMPLE/:_AUTH", none, false),
+            ("npm_config_//r.example/:_authToken", none, false),
+            ("pnpm_config_//r.example/:_authToken", none, false),
+            ("npm_config_//r.example/:_password", none, false),
+            // A login or a client's key that does not look like one; listing it takes it no further.
+            ("npm_config__auth", login, false),
+            ("pnpm_config__auth", login, false),
+            ("Npm_Config__Auth", login, false),
+            ("npm_config_key", login, false),
+            ("PNPM_CONFIG_KEY", login, false),
+            ("npm_config_//r.example/:username", login, false),
+            ("pnpm_config_//r.example/:keyfile", login, false),
+            // The names that pnpm 9 and 10 give those settings in a package script's environment.
+            ("npm_config___r_example__key", login, false),
+            ("npm_config___r_example__username", login, false),
+            ("REGISTRY_AUTH", [true, true, true, false], false),
+            ("PRIVATE_REGISTRY_TOKEN", [true, false, true, false], false),
+            ("registry_auth", all, true),
+            ("NPM_TOKEN", [true, false, true, false], false),
+            ("NODE_AUTH_TOKEN", [true, false, true, false], false),
+            ("YARN_NPM_AUTH_TOKEN", [true, false, true, false], false),
+            ("COREPACK_NPM_TOKEN", [true, false, true, false], false),
+            ("GITHUB_TOKEN", [true, false, true, false], false),
+            ("GH_TOKEN", [true, false, true, false], false),
+        ] {
+            for at in [INSTALL, FETCH, OWN, REST] {
+                for label in children[at] {
+                    for (from_outside, expected) in [(false, own[at]), (true, outside)] {
+                        let policy = pnpm_policy(&listed, from_outside);
+                        let given = policy.gives(label, std::ffi::OsStr::new(name), &policy.kept);
+                        assert_eq!(given, expected, "{name} for {label}, outside code: {from_outside}");
+                    }
+                }
+            }
+        }
+        // The six usual names need no list.
+        let unlisted = pnpm_policy(&[], false);
+        for name in ["NPM_TOKEN", "NODE_AUTH_TOKEN", "YARN_NPM_AUTH_TOKEN", "COREPACK_NPM_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] {
+            assert!(unlisted.gives("pnpm-install", std::ffi::OsStr::new(name), &[]), "{name}");
+            assert!(!unlisted.gives("expo-run-ios", std::ffi::OsStr::new(name), &[]), "{name}");
+        }
+        assert!(unlisted.gives("expo-run-ios", std::ffi::OsStr::new("REGISTRY_AUTH"), &[]));
+        // QaReN's own GitHub calls and its own child are no app's children.
+        let policy = pnpm_policy(&["GH_TOKEN"], true);
+        assert!(policy.gives("gh-pr-view", std::ffi::OsStr::new("GH_TOKEN"), &[]));
+        assert!(policy.gives("core-walk", std::ffi::OsStr::new("TYPESAFE_API_KEY"), &[]));
+    }
 }
 
 pub struct InputValues {
@@ -1681,7 +1780,7 @@ pub fn valid_registry_auth_env_names(names: &[String]) -> bool {
     names.len() <= 64 && names.iter().all(|name| valid_registry_auth_env_name(name))
 }
 
-// Classification only: which children may receive registry auth. What each receives is `registry_grant`.
+// Classification only: which children may receive registry auth. What each receives is `ChildPolicy::gives`.
 pub(crate) fn is_registry_child(label: &str) -> bool {
     is_pnpm_registry_child(label) || is_app_registry_child(label)
 }
@@ -1707,8 +1806,9 @@ const PNPM_AUTOMATIC_GRANTS: [&str; 6] = [
     "GH_TOKEN",
 ];
 
-// pnpm's children keep their six usual names plus the listed ones. An npm app's children receive only the
-// valid names the app lists in `registryAuthEnv`; an empty list grants nothing.
+// The grant for an npm app and for a command that belongs to no app; for a pnpm app `ChildPolicy::gives` decides. An npm
+// app's children receive only the valid names the app lists in `registryAuthEnv`, so an empty list grants nothing. The
+// labels of pnpm's children get their six usual names plus the listed ones.
 pub(crate) fn registry_grant(label: &str, key: &std::ffi::OsStr, registry_auth_env: &[String]) -> bool {
     let listed = valid_registry_auth_env_names(registry_auth_env)
         && registry_auth_env
@@ -1739,54 +1839,149 @@ pub fn scrub_secret_env(
     label: &str,
     registry_auth_env: &[String],
 ) {
-    scrub_child_env(command, label, registry_auth_env, &[]);
+    ChildPolicy::default().apply(command, label, registry_auth_env);
 }
 
-// Every program needs these to run or to find its files, and none is a credential. An app whose client certificate is
-// at `${HOME}/client.pem` has to list HOME.
-const NEVER_KEPT: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"];
+// Every program needs these to run or to find its files, and none is a credential. An npm app whose client certificate
+// is at `${HOME}/client.pem` has to list HOME; a pnpm app's list may name none of them.
+pub(crate) const NEVER_KEPT: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"];
 
-// Also removes the names in `kept`, which need not look secret.
-pub(crate) fn scrub_child_env(
-    command: &mut std::process::Command,
-    label: &str,
-    registry_auth_env: &[String],
-    kept: &[String],
-) {
-    let keys: std::collections::BTreeSet<_> = std::env::vars_os()
-        .map(|(key, _)| key)
-        .chain(command.get_envs().map(|(key, _)| key.to_owned()))
-        .filter(|key| {
-            let name = key.as_encoded_bytes().to_ascii_uppercase();
-            if fixture_env(&name) {
-                // No build, registry allowlist or inherited reader option can arm a later launch.
-                return !(label == "core-walk" && (key == RECOVERY_FIXTURE || key == RECOVERY_LEDGER));
+// Which of the user's variables a run's children receive. The default knows a secret only by how its name looks: it is
+// for a command that belongs to no app, and for the time before QaReN knows whose run it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChildPolicy {
+    // Kept from every child that is not granted them, although they need not look secret.
+    pub kept: Vec<String>,
+    // Set for a pnpm app, whose `kept` are the names it lists.
+    pub pnpm: Option<PnpmChildren>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PnpmChildren {
+    // The code is a pull request's from outside the repository: no child receives anything for a registry.
+    pub outside: bool,
+    // What a child gets in place of a name this policy hides from it, so that pnpm still reads the app's settings.
+    pub stand_ins: Vec<(String, &'static str)>,
+}
+
+// A registry login that a manager reads from a variable, by its name without the manager's prefix and in lower case.
+// The looks of `:_authToken`, `:_auth` and `:_password` give them away, but not `_auth`, a whole login in one value, or
+// `key`, a client's private key. All that is read for one registry alone (`//host/:setting`) belongs to its login there,
+// such as `keyfile`, the place of that key.
+pub(crate) fn login_setting(setting: &str) -> bool {
+    matches!(setting, "_auth" | "key") || setting.starts_with("//")
+}
+
+// pnpm reads both prefixes.
+fn pnpm_login_setting(name: &str) -> Option<&str> {
+    let setting = name.strip_prefix("npm_config_").or(name.strip_prefix("pnpm_config_"))?;
+    // pnpm 9 and 10 hand a package script a setting for one registry as `__<host>__<setting>`.
+    (login_setting(setting) || setting.starts_with("__")).then_some(setting)
+}
+
+fn looks_secret(upper: &[u8]) -> bool {
+    upper.starts_with(b"QAREN_INPUT_")
+        || [b"TOKEN".as_slice(), b"_API_KEY", b"APIKEY", b":_AUTH"]
+            .iter()
+            .any(|suffix| upper.ends_with(suffix))
+        || [
+            b"SECRET".as_slice(),
+            b"PASSWORD",
+            b"PASSWD",
+            b"_CREDENTIALS",
+            b"_PRIVATE_KEY",
+        ]
+        .iter()
+        .any(|part| upper.windows(part.len()).any(|window| window == *part))
+}
+
+impl ChildPolicy {
+    // Whether the child `label` receives the variable `key`.
+    fn gives(&self, label: &str, key: &std::ffi::OsStr, registry_auth_env: &[String]) -> bool {
+        let upper = key.as_encoded_bytes().to_ascii_uppercase();
+        if fixture_env(&upper) {
+            // No build, registry allowlist or inherited reader option can arm a later launch.
+            return label == "core-walk" && (key == RECOVERY_FIXTURE || key == RECOVERY_LEDGER);
+        }
+        let model = key == "TYPESAFE_API_KEY" && matches!(label, "core-walk" | "plan-preflight");
+        let github = crate::github::is_github_child(label) && (key == "GH_TOKEN" || key == "GITHUB_TOKEN");
+        if model || github || NEVER_KEPT.iter().any(|name| key == *name) {
+            return true;
+        }
+        let secret = looks_secret(&upper);
+        let kept = self.kept.iter().any(|kept| key == kept.as_str());
+        let Some(pnpm) = &self.pnpm else {
+            return !(secret || kept) || registry_grant(label, key, registry_auth_env);
+        };
+        let login = pnpm_login_setting(&key.to_string_lossy().to_ascii_lowercase()).is_some();
+        let automatic = PNPM_AUTOMATIC_GRANTS.iter().any(|name| key == *name);
+        if !(kept || login || automatic) {
+            return !secret;
+        }
+        !pnpm.outside
+            && match label {
+                "pnpm-install" => !(login && secret),
+                "expo-prebuild" | "deps-cache-pnpm" | "deps-cache-config" => !login,
+                "pnpm-fetch" => !secret,
+                _ => false,
             }
-            let secret = kept
-                .iter()
-                .any(|kept| key == std::ffi::OsStr::new(kept) && !NEVER_KEPT.contains(&kept.as_str()))
-                || name.starts_with(b"QAREN_INPUT_")
-                || [b"TOKEN".as_slice(), b"_API_KEY", b"APIKEY"]
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-                || [
-                    b"SECRET".as_slice(),
-                    b"PASSWORD",
-                    b"PASSWD",
-                    b"_CREDENTIALS",
-                    b"_PRIVATE_KEY",
-                ]
-                .iter()
-                .any(|part| name.windows(part.len()).any(|window| window == *part));
-            let model =
-                key == "TYPESAFE_API_KEY" && matches!(label, "core-walk" | "plan-preflight");
-            let github = crate::github::is_github_child(label)
-                && (key == "GH_TOKEN" || key == "GITHUB_TOKEN");
-            let registry = registry_grant(label, key.as_os_str(), registry_auth_env);
-            secret && !model && !registry && !github
-        })
-        .collect();
-    for key in keys {
-        command.env_remove(key);
+    }
+
+    pub(crate) fn apply(
+        &self,
+        command: &mut std::process::Command,
+        label: &str,
+        registry_auth_env: &[String],
+    ) {
+        let mut set: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+        for (key, value) in command.get_envs() {
+            match value {
+                Some(value) => set.insert(key.to_owned(), value.to_owned()),
+                None => set.remove(key),
+            };
+        }
+        set.retain(|key, _| !self.gives(label, key, registry_auth_env));
+        for key in set.keys() {
+            command.env_remove(key);
+        }
+        for (name, stand_in) in self.pnpm.iter().flat_map(|pnpm| &pnpm.stand_ins) {
+            // A name that was hidden before this policy, or that was not set, stays absent, and an empty one stays empty:
+            // pnpm says about them what it always did.
+            let key = std::ffi::OsStr::new(name);
+            let hidden_here = !looks_secret(&key.as_encoded_bytes().to_ascii_uppercase())
+                || registry_grant(label, key, &self.kept);
+            if let Some(value) = set.get(key).filter(|_| hidden_here) {
+                command.env(name, if value.is_empty() { "" } else { *stand_in });
+            }
+        }
+    }
+
+    // Whether the install would receive this variable if the code were one's own.
+    pub(crate) fn withholds_from_outside(&self, name: &str) -> bool {
+        let Some(pnpm) = self.pnpm.clone() else {
+            return false;
+        };
+        let own = ChildPolicy {
+            kept: self.kept.clone(),
+            pnpm: Some(PnpmChildren { outside: false, ..pnpm }),
+        };
+        let received = |policy: &ChildPolicy| policy.gives("pnpm-install", std::ffi::OsStr::new(name), &[]);
+        received(&own) && !received(self)
+    }
+
+    // An install that receives a login or a client's key can print it, with no list too.
+    pub(crate) fn withholds_output(&self, spec: &crate::exec::CmdSpec) -> bool {
+        spec.withholds_registry_output()
+            || self.pnpm.is_some()
+                && matches!(spec.label.as_str(), "pnpm-install" | "pnpm-fetch")
+                && std::env::vars_os().any(|(key, value)| {
+                    let name = key.to_string_lossy().to_ascii_lowercase();
+                    pnpm_login_setting(&name)
+                        .is_some_and(|setting| {
+                            matches!(setting, "_auth" | "key") || setting.ends_with(":key") || setting.ends_with("__key")
+                        })
+                        && !value.is_empty()
+                        && self.gives(&spec.label, &key, &spec.registry_auth_env)
+                })
     }
 }

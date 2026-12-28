@@ -265,6 +265,7 @@ fn roots_failure(detail: String) -> Failure {
 // Saved plan blocks under the current app's .qaren/actions; read-only.
 fn actions(args: &[String], json: bool) -> ExitCode {
     let mut runner = RealRunner::new();
+    qaren::package_manager::restrict_from_current_dir(&mut runner);
     let app_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let result = match args {
         [sub] if sub == "list" => qaren::actions::list(&mut runner, &app_root).map(|entries| {
@@ -767,6 +768,10 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         return deliver("doctor", &text, ExitCode::from(report.exit_code()));
     }
     let mut runner = RealRunner::new();
+    // These four are told their app and set its rules themselves.
+    if !matches!(verb.as_str(), "check" | "pr" | "prepare" | "prewarm") {
+        qaren::package_manager::restrict_from_current_dir(&mut runner);
+    }
     let receipt = match verb.as_str() {
         "check" | "pr" => {
             let platform = match platform.as_deref() {

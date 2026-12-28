@@ -1,4 +1,5 @@
 use super::terminal::Terminal;
+use super::StartStop;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -17,6 +18,7 @@ pub const LINE_COUNT_ARG: &str = "--line-count";
 // Two descriptor numbers: the private terminal this helper holds and reads for the command it logs.
 const TERMINAL_ARG: &str = "--terminal";
 const RECORDING_STARTED_ARG: &str = "--recording-started";
+const START_STOP_ARG: &str = "--start-stop";
 // What `xcrun simctl io <udid> recordVideo` prints once frames are being captured.
 pub const RECORDING_STARTED: &str = "Recording started";
 const LINE_COUNT_INTERVAL: Duration = Duration::from_secs(1);
@@ -31,6 +33,10 @@ const MAX_LINE: usize = 64 * 1024;
 pub(super) struct LogDrain {
     child: Child,
     control: UnixStream,
+    // Where the helper keeps why a pnpm app's program was not started. Set only for such a start.
+    stop: Option<PathBuf>,
+    // The process whose output this is, once a spawn_group start has one.
+    pub(super) leader: Option<i32>,
 }
 
 impl LogDrain {
@@ -40,10 +46,11 @@ impl LogDrain {
         withhold: bool,
         core_log: bool,
         line_count: Option<&Path>,
+        app_start: bool,
         terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream)> {
         let (drain, output, _) = Self::start(
-            executable, path, false, withhold, false, core_log, line_count, None, terminal,
+            executable, path, false, withhold, false, core_log, line_count, None, app_start, terminal,
         )?;
         Ok((drain, output))
     }
@@ -56,6 +63,7 @@ impl LogDrain {
         count_bundle_requests: bool,
         line_count: Option<&Path>,
         recording_started: Option<&Path>,
+        app_start: bool,
         terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream, UnixStream)> {
         let (drain, output, error) = Self::start(
@@ -67,6 +75,7 @@ impl LogDrain {
             false,
             line_count,
             recording_started,
+            app_start,
             terminal,
         )?;
         Ok((
@@ -85,8 +94,17 @@ impl LogDrain {
         core_log: bool,
         line_count: Option<&Path>,
         recording_started: Option<&Path>,
+        app_start: bool,
         terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream, Option<UnixStream>)> {
+        let stop = app_start.then(|| start_stop_path(path));
+        if let Some(stop) = &stop {
+            // An earlier start's word must never answer for this one.
+            match std::fs::remove_file(stop) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
@@ -187,13 +205,16 @@ impl LogDrain {
         if let Some(marker) = recording_started {
             command.arg(RECORDING_STARTED_ARG).arg(marker);
         }
+        if let Some(stop) = &stop {
+            command.arg(START_STOP_ARG).arg(stop);
+        }
         crate::redact::scrub_secret_env(&mut command, "", &[]);
         let child = command.spawn()?;
         let error = second.map(|(stderr_input, stderr_output)| {
             drop(stderr_input);
             stderr_output
         });
-        let mut drain = Self { child, control };
+        let mut drain = Self { child, control, stop, leader: None };
         let initialized = drain
             .control
             .write_all(&key_len.to_be_bytes())
@@ -238,12 +259,32 @@ impl LogDrain {
             "log redactor did not drain",
         ))
     }
+
+    // `exit` is that of the start whose output this is. The helper ends once it has read everything, so its end makes the
+    // answer final; a checkpoint proves only what was read by then. A process that the start left behind can hold the
+    // output open, so the wait has a limit.
+    pub(super) fn start_stop(&mut self, exit: Option<i32>) -> Option<StartStop> {
+        let path = self.stop.as_ref()?;
+        if !StartStop::may_exit_with(exit) {
+            return None;
+        }
+        let deadline = Instant::now() + DRAIN_TIMEOUT;
+        while !path.exists() && Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let word = std::fs::read_to_string(path).ok()?;
+        StartStop::of(StartStop::from_word(word.trim_end()), exit)
+    }
 }
 
 impl Drop for LogDrain {
     fn drop(&mut self) {
         let _ = self.flush();
     }
+}
+
+fn start_stop_path(log: &Path) -> PathBuf {
+    log.with_extension("start-stop")
 }
 
 pub fn bundle_requests_path(log: &Path) -> PathBuf {
@@ -439,6 +480,8 @@ struct Sink {
     lines: Option<LineCount>,
     // A value-free fact kept through withholding: the marker is created once, holding no output.
     recording_started: Option<PathBuf>,
+    // The same for the word of a pnpm start that stopped itself. The cause on that line stays withheld.
+    start_stop: Option<PathBuf>,
 }
 
 impl Sink {
@@ -478,8 +521,19 @@ impl Sink {
         self.recording_started = None;
     }
 
+    fn observe_start_stop(&mut self, line: &[u8]) {
+        let Some(stop) = StartStop::in_line(line) else {
+            return;
+        };
+        if let Some(path) = self.start_stop.take() {
+            // A failed write leaves no word, so the run ends with the command's own failure.
+            let _ = BundleRequests::write(&path, format!("{}\n", stop.word()));
+        }
+    }
+
     fn line(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.observe_recording_started(bytes);
+        self.observe_start_stop(bytes);
         if let Some(bundles) = &mut self.bundles {
             // A count that may lag reads as no request, so a failed write retires the signal instead.
             if bundles.observe(bytes).is_err() {
@@ -509,6 +563,7 @@ impl Lines {
                 && sink.bundles.is_none()
                 && sink.lines.is_none()
                 && sink.recording_started.is_none()
+                && sink.start_stop.is_none()
             {
                 return Ok(());
             }
@@ -576,6 +631,7 @@ impl CommandLog {
                 bundles: None,
                 lines: None,
                 recording_started: None,
+                start_stop: None,
             },
             lines: Lines::default(),
         })
@@ -674,6 +730,11 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
         .position(|arg| arg == RECORDING_STARTED_ARG)
         .and_then(|at| args.get(at + 1))
         .map(PathBuf::from);
+    let start_stop = args
+        .iter()
+        .position(|arg| arg == START_STOP_ARG)
+        .and_then(|at| args.get(at + 1))
+        .map(PathBuf::from);
     let ends: Option<[RawFd; 2]> = args
         .iter()
         .position(|arg| arg == TERMINAL_ARG)
@@ -692,6 +753,7 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
         bundles,
         lines,
         recording_started,
+        start_stop,
     };
     if std::env::args().any(|arg| arg == WITHHOLD_ARG) {
         log.withheld = true;
