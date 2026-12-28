@@ -6190,8 +6190,13 @@ shows through is not an alert: words in one, or on the page behind it, count. A 
 step cannot rely on those words still being there. A message shorter than the gap
 between two readings (about 0.9 s on a busy iOS screen) can still be missed, and so can
 a message the platform does not list, such as an Android system toast. On iOS the early
-readings carry no field values. Words already on screen before the Tap never pass this
-way. Any step between the Tap and the Wait turns it off. The Wait's picture is taken
+readings carry no field values. Words already on screen before the Tap do not pass this
+way, also when the phone left them out of its list and React's part of that reading held
+them, such as the text of a control with a label of its own. A development build's
+reading names only controls and testIDs, and an installed app's has no React part. So a
+plain text the phone draws and leaves out of its list before the Tap, such as one in a
+labelled view that is no control, can still count as new.
+Any step between the Tap and the Wait turns it off. The Wait's picture is taken
 after the words have gone and does not show them. QaReN cannot tell whether a plain view
 hid the words during the early reading: on an iOS development build the row is marked as
 an unchecked cover; on Android and in installed apps only the row's sentence tells, and

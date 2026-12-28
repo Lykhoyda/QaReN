@@ -1294,6 +1294,23 @@ for (const [name, next, before, seen] of [
     assert.equal(pressRetry.wordsAppeared(next as never, before, seen as Screen), false);
   });
 
+// Views the phone's list leaves out, such as one hidden from accessibility or a text under a labelled view.
+for (const [name, words, host, text] of [
+  ['a view with that testID', TOAST_ID, { testID: TOAST_ID, hidden: true }, { kind: 'none' }],
+  ['a text with those words', WORDS, {}, { kind: 'block', content: `${WORDS} today` }],
+] as const)
+  test(`U1: words are not new when React drew ${name} on the old screen`, () => {
+    const before = oldScreen();
+    before.reactHostEvidence = {
+      hosts: [{ role: null, roleSource: 'none', capabilities: {}, ...host }],
+      complete: true,
+      typography: { nodes: [{ hostType: 'RCTText', text }], complete: true },
+    } as never;
+    const next = waitFor(`Wait for "${words}" to appear`);
+    assert.equal(pressRetry.wordsAppeared(next, before, screens.open()), false);
+    assert.equal(pressRetry.wordsAppeared(next, oldScreen(), screens.open()), true);
+  });
+
 for (const [name, late, words, left] of [
   ['the message has gone', screens.gone, WORDS, true],
   ['only a longer text is left', screens.longerText, WORDS, true],

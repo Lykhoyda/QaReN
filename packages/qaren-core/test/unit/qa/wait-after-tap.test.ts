@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
-import type { Screen } from '../../../dist/qa/screen.js';
+import type { DigestEntry, Screen } from '../../../dist/qa/screen.js';
 import {
   androidDialog,
   iosDialog,
@@ -208,6 +208,36 @@ for (const [name, story] of [
   test(`G2: a reading before the send that ${name} is the old screen`, async () => {
     failedAt(await walkAfterTap({ after: then(screens.gone), ...story }), 2);
   });
+
+// Drawn on the old screen, though the phone's list left the words out. React's part of the same reading held them.
+const control = (label?: string) =>
+  node('Button', label, { x: 21, y: 500, width: 200, height: 44 }, { identifier: 'open' });
+const heldByReact: Record<string, DigestEntry> = {
+  'as the text of a control with a label of its own': {
+    role: 'button',
+    testID: 'open',
+    label: 'Open',
+    text: WORDS,
+  },
+  'as the placeholder of an empty field': {
+    role: 'textinput',
+    testID: 'open',
+    placeholder: WORDS,
+  },
+  'in a control hidden from accessibility': { role: 'button', text: WORDS, hidden: true },
+};
+for (const [name, entry] of Object.entries(heldByReact))
+  test(`G10: words React held before the Tap ${name} are not new`, async () => {
+    const before = () => phone([save, control(entry.label)], [entry]);
+    assert.doesNotMatch(JSON.stringify(before().elements.map((e) => e.label)), new RegExp(WORDS));
+    failedAt(await walkAfterTap({ before, after: then(screens.gone) }), 2);
+  });
+
+test('G10: other words React held before the Tap do not stop the early pass', async () => {
+  const entry = { role: 'button', testID: `${WORDS} row`, label: 'Open', text: 'Reminder' };
+  const before = () => phone([save, control('Open')], [entry]);
+  passedEarly(await walkAfterTap({ before, after: then(screens.gone) }));
+});
 
 test('G2: a reading before the send without the words does not stop the early pass', async () => {
   passedEarly(await walkAfterTap({ after: then(screens.gone), presend: () => phone([save]) }));

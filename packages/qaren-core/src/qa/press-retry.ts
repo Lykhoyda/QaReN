@@ -22,6 +22,7 @@ import {
   appAlertInFront,
   elementFrame,
   pressChangedScreen,
+  reactHolds,
   type Element,
   type Screen,
 } from './screen.js';
@@ -245,7 +246,10 @@ export function recoveredPressProven(
   return a === 'fail' && b === 'pass' && c === 'pass';
 }
 
-/** Whether one reading after the Tap shows the next quoted Wait's words, which its last reading before the Tap listed nowhere. */
+/**
+ * Whether one reading after the Tap shows the next quoted Wait's words, which its last reading before the Tap held
+ * nowhere: neither in the phone's list nor in React's part, which also has words the phone draws and leaves out.
+ */
 export function wordsAppeared(next: Item | undefined, before: Screen, seen: Screen): boolean {
   if (next?.kind !== 'wait' || next.precondition || next.person) return false;
   if (next.target.quoted === undefined) return false;
@@ -253,6 +257,7 @@ export function wordsAppeared(next: Item | undefined, before: Screen, seen: Scre
   if (before.appProcessIdentifier !== seen.appProcessIdentifier) return false;
   if (absenceEvidence(before, next.target.quoted, undefined, 'unavailable').verdict !== 'absent')
     return false;
+  if (reactHolds(before, next.target.quoted)) return false;
   return successorVotes(next, [before, seen, seen])?.votes[1] === 'pass';
 }
 
