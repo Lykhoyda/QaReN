@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { prepareReader, withFixture } from '../../../dist/qa/fixture/keys.js';
 import { ledger } from '../../../dist/qa/fixture/send-ledger.js';
+import { ownClock } from '../../helpers/own-clock.ts';
 
 const app = 'com.rndevagent.testapp';
 const nonce = randomBytes(32).toString('hex');
@@ -32,6 +33,7 @@ for (const mode of [
     const path = join(dir, 'recovery-sends.jsonl');
     const sockets = new Set<Socket>();
     let accepts = 0;
+    const heard = Promise.withResolvers<void>();
     const peer = createServer((socket) => {
       accepts++;
       sockets.add(socket);
@@ -43,6 +45,7 @@ for (const mode of [
         assert.equal(hello.pid, process.pid);
         assert.ok(hello.birth > 0);
         assert.match(hello.c, /^[0-9a-f]{64}$/);
+        heard.resolve();
         if (mode === 'silent') return;
         const mac = createHmac('sha256', mode === 'bad mac' ? 'wrong' : nonce)
           .update(hello.instanceId + hello.c + 'core')
@@ -69,6 +72,8 @@ for (const mode of [
       PATH: '/bin',
     };
     const connects: number[] = [];
+    // Only the silent peer uses up the hello's 200 ms, so only its case moves the clock.
+    const advance = ownClock(t);
     const connect = t.mock.method((await import('node:net')).Socket.prototype, 'connect');
     await withFixture(
       { appId: mode === 'wrong app' ? `${app}.other` : app, runDir: dir },
@@ -81,14 +86,29 @@ for (const mode of [
         assert.deepEqual(readdirSync(dir), []);
         const target = mode === 'wrong launch' ? `${app}.other` : app;
         for (let launch = 0; launch < 2; launch++) {
-          const started = performance.now();
-          const options = await prepareReader(target);
-          const elapsed = performance.now() - started;
-          connects.push(connect.mock.callCount());
-          if (mode === 'silent' && launch === 0) {
-            assert.ok(elapsed >= 180 && elapsed < 350, `one 200 ms deadline, observed ${elapsed}`);
+          const prepared = prepareReader(target);
+          if (launch === 0 && (mode === 'silent' || mode === 'refused')) {
+            let ended = false;
+            void prepared.then(() => (ended = true));
+            // Closing a socket takes a few turns of the event loop, however long each one lasts.
+            const endsNow = async () => {
+              for (let turn = 0; turn < 20 && !ended; turn++) await advance(0);
+              return ended;
+            };
+            if (mode === 'silent') {
+              await heard.promise;
+              await advance(199);
+              assert.equal(await endsNow(), false, 'the hello ended before its 200 ms deadline');
+              await advance(1);
+              assert.equal(await endsNow(), true, 'the hello outlived its 200 ms deadline');
+            } else {
+              const socket = connect.mock.calls[0].this as Socket;
+              await new Promise((resolve) => socket.once('close', resolve));
+              assert.equal(await endsNow(), true, 'a refused hello waited for its deadline');
+            }
           }
-          if (mode === 'refused') assert.ok(elapsed < 180);
+          const options = await prepared;
+          connects.push(connect.mock.callCount());
           if (mode === 'target changed' && launch === 1) {
             assert.equal(await prepareReader(`${app}.other`), undefined);
             assert.equal(await prepareReader(app), undefined);

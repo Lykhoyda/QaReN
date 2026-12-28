@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resetState, sleep } from '../../dist/cdp/state.js';
+import { ownClock } from '../helpers/own-clock.ts';
 
 function makeTarget() {
   const calls = [];
@@ -108,10 +109,12 @@ test('resetState calls every setter exactly once', () => {
   ]);
 });
 
-test('sleep resolves after approximately the given delay', async () => {
-  const start = Date.now();
-  await sleep(30);
-  const elapsed = Date.now() - start;
-  assert.ok(elapsed >= 25, `expected >= 25ms, got ${elapsed}ms`);
-  assert.ok(elapsed < 200, `expected < 200ms, got ${elapsed}ms`);
+test('sleep resolves after the given delay', async (t) => {
+  const advance = ownClock(t);
+  let resolved = false;
+  void sleep(30).then(() => (resolved = true));
+  await advance(29);
+  assert.equal(resolved, false, 'resolved before 30 ms');
+  await advance(1);
+  assert.equal(resolved, true, 'still pending after 30 ms');
 });

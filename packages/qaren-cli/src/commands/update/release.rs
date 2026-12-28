@@ -378,16 +378,20 @@ mod tests {
         );
     }
 
-    /// A curl stand-in: the API answers 403 at once, so the page fallback runs, and that request
-    /// ignores --max-time and sleeps; each call is counted in `calls`.
+    // A page request with a whole budget of its own would end this much after the total.
+    const API_TAKES: Duration = Duration::from_secs(2);
+
+    /// A curl stand-in: the API answers 403 after `API_TAKES`, so the page fallback runs, and that
+    /// request ignores --max-time and sleeps; each call is counted in `calls`.
     fn stand_in(root: &std::path::Path) -> GithubReleases {
         use std::os::unix::fs::PermissionsExt;
         let script = root.join("curl");
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho call >> '{}'\ncase \"$*\" in *api.github.com*) printf '{{}}\\n403' ;; *) exec sleep 30 ;; esac\n",
-                root.join("calls").display()
+                "#!/bin/sh\necho call >> '{}'\ncase \"$*\" in *api.github.com*) sleep {}; printf '{{}}\\n403' ;; *) exec sleep 30 ;; esac\n",
+                root.join("calls").display(),
+                API_TAKES.as_secs()
             ),
         )
         .unwrap();
@@ -424,10 +428,7 @@ mod tests {
         let began = Instant::now();
         let error = port.latest().unwrap_err();
         let took = began.elapsed();
-        assert!(
-            took < RELEASE_READ_BUDGET + Duration::from_millis(300),
-            "{took:?}"
-        );
+        assert!(took < RELEASE_READ_BUDGET + API_TAKES, "{took:?}");
         assert_eq!(
             std::fs::read_to_string(root.join("calls"))
                 .unwrap()
