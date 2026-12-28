@@ -25,6 +25,13 @@ pub fn is_invisible(c: char) -> bool {
         | '\u{e0000}'..='\u{e0fff}')
 }
 
+impl Folded {
+    // Whether the word at the character before this index goes on at it.
+    fn goes_on(&self, i: usize) -> bool {
+        i > 0 && i < self.chars.len() && self.words[i - 1] && self.words[i] && !self.gaps[i]
+    }
+}
+
 const SOFT_HYPHEN: char = '\u{ad}';
 
 fn typed(c: char) -> char {
@@ -78,7 +85,8 @@ struct Unit {
 // joins none: "ㄳ" after a name is drawn beside it, although Unicode would compose it into the last syllable.
 fn composes(first: &str, next: &str) -> bool {
     let half_width = |text: &str| text.starts_with(|c| matches!(c, '\u{ffa1}'..='\u{ffdc}'));
-    (next.starts_with(|c| matches!(c, '\u{1160}'..='\u{11ff}')) || half_width(first) && half_width(next))
+    (next.starts_with(|c| matches!(c, '\u{1160}'..='\u{11ff}'))
+        || half_width(first) && half_width(next))
         && plain(&format!("{first}{next}")) != plain(first) + &plain(next)
 }
 
@@ -182,9 +190,6 @@ pub fn listed_spans(text: &str, listed: &[String]) -> Vec<(usize, usize)> {
         return Vec::new();
     }
     let hay = fold(text);
-    // Whether the word at the character before this index goes on at it.
-    let goes_on =
-        |i: usize| i > 0 && i < hay.chars.len() && hay.words[i - 1] && hay.words[i] && !hay.gaps[i];
     let mut found = Vec::new();
     for entry in listed {
         let seen: String = entry.chars().filter(|&c| !is_invisible(c)).collect();
@@ -204,11 +209,11 @@ pub fn listed_spans(text: &str, listed: &[String]) -> Vec<(usize, usize)> {
                 continue;
             }
             if whole {
-                if words[0] && goes_on(from) {
+                if words[0] && hay.goes_on(from) {
                     continue;
                 }
-                if words[needle.len() - 1] && goes_on(to) {
-                    if hay.chars[to] != 's' || goes_on(to + 1) {
+                if words[needle.len() - 1] && hay.goes_on(to) {
+                    if hay.chars[to] != 's' || hay.goes_on(to + 1) {
                         continue;
                     }
                     to += 1;
@@ -218,6 +223,26 @@ pub fn listed_spans(text: &str, listed: &[String]) -> Vec<(usize, usize)> {
         }
     }
     found
+}
+
+// Where the text's end breaks off a listed text at one of its spaces, so that the rest may follow on the next line.
+// First words of up to four letters count only at the start of a word, or "Al Moore" would hide the end of "critical".
+pub fn open_start(text: &str, listed: &[String]) -> Option<usize> {
+    let hay = fold(text);
+    let end = hay.chars.len() - usize::from(hay.chars.last() == Some(&' '));
+    let opens = |entry: &String| {
+        let seen: String = entry.chars().filter(|&c| !is_invisible(c)).collect();
+        let needle = fold(seen.trim());
+        let starts = |at: &usize| {
+            let words = &needle.chars[..*at];
+            needle.chars[*at] == ' '
+                && hay.chars[..end].ends_with(words)
+                && !(hay.goes_on(end - at) && is_whole_word(&String::from_iter(words)))
+        };
+        let last = (0..needle.chars.len()).rev().find(starts)?;
+        Some(hay.spans[end - last].0)
+    };
+    listed.iter().filter_map(opens).min()
 }
 
 pub fn mask(text: &str, listed: &[String]) -> String {

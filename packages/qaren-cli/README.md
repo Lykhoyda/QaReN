@@ -10870,6 +10870,9 @@ What a listed text does in a run:
   failing step out of the pull request too.
 - It is masked in the report, the comment, the plan's public title, QaReN's logs and
   the questions sent to Jev.
+- In QaReN's logs, the first words of a listed text at the end of a line are masked too,
+  because the rest can follow on the next line. With `Robin Hood` listed, a line that ends in
+  "Robin" loses that word.
 - The verdict, the pictures of steps in the run folder, the proof of a Tap and what a
   check finds stay the same. `✓ "Welcome, Robin"` still passes on that screen.
 - `ledger.json` keeps the number of listed texts and the plan lines where one was first

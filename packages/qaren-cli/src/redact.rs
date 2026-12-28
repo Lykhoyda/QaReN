@@ -481,9 +481,42 @@ pub fn redact_output(raw: &str) -> String {
     }
     // Known keys go first, so that no listed text can split one and leave its parts.
     let safe = redact_github_tokens(&redact_api_key(raw));
-    let mut spans = crate::listed::listed_spans(&safe, &listed);
-    spans.extend(capture_input_scope().map_or_else(Vec::new, |scope| scope.matches(&safe)));
-    redact_credentials(&crate::listed::mask_spans(&safe, spans))
+    let spans = crate::listed::listed_spans(&safe, &listed);
+    mask_output(&safe, spans)
+}
+
+fn mask_output(safe: &str, mut spans: Vec<(usize, usize)>) -> String {
+    spans.extend(capture_input_scope().map_or_else(Vec::new, |scope| scope.matches(safe)));
+    redact_credentials(&crate::listed::mask_spans(safe, spans))
+}
+
+/// `redact_output` for one line of a log that is written as it comes. A program can break a listed text over lines, and
+/// a written line is never taken back or held up, so the first words of a listed text at a line's end are masked at
+/// once, whether or not the rest follows. `open` keeps those words for the stream's next line.
+pub fn redact_output_line(raw: &str, open: &mut String) -> String {
+    let listed = listed_texts();
+    if listed.is_empty() {
+        return redact_plain(raw);
+    }
+    let safe = redact_github_tokens(&redact_api_key(raw));
+    let before = open.len();
+    let text = std::mem::take(open) + &safe;
+    let mut spans = crate::listed::listed_spans(&text, &listed);
+    if let Some(start) = crate::listed::open_start(&text, &listed) {
+        let words =
+            text.trim_end_matches(|c: char| c.is_whitespace() || crate::listed::is_invisible(c));
+        spans.push((start, words.len()));
+        // One space stands for the break, so blank lines do not add up.
+        *open = format!("{} ", &words[start..]);
+    }
+    let in_line = |(from, to): (usize, usize)| {
+        let to = to.checked_sub(before)?;
+        let from = from.saturating_sub(before);
+        // A mask that began on an earlier line keeps this line's break and indent.
+        let from = to - safe[from..to].trim_start().len();
+        (from < to).then_some((from, to))
+    };
+    mask_output(&safe, spans.into_iter().filter_map(in_line).collect())
 }
 
 fn redact_credentials(raw: &str) -> String {
