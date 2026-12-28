@@ -5770,11 +5770,18 @@ The step keeps the centred window drag when no layout read has named a cover:
   read, and neither has a screen with 1,000 views or more or a read that takes over 1 s.
 - An unquoted target.
 - A target that iOS lists although it lists no scroll container, and a cover with a web
-  view in it: a drag on the cover may bring the target.
+  view in it: a drag on the cover may bring the target. It can also land beside the web
+  view, and close a background that closes on a press.
 - A view over a list inside an accessible group, which iOS never lists. A `Modal` or a
   sheet over such a list still counts.
 - A native sheet of another library than `react-native-screens` or
   `@lodev09/react-native-true-sheet`, unless React lays it out over the list.
+
+A cover's own list inside an accessible group is not scrolled either when the page behind
+the cover has a list too. iOS lists neither of them, so the step names the cover and sends
+no drag, although a person could scroll the list in it. A plain `Scroll down` step still
+sends one drag there, near the middle of the screen. It moves that list when it starts on
+it, and it does not look for a target.
 
 On a list that iOS still lists under a cover, the band rules above apply, and they know
 only the views that iOS lists. Under some full-screen views, such as a see-through
