@@ -1333,24 +1333,27 @@ async function runNativeVerifyInput(
 // read. An empty read waits there behind that work; any answer, also an error, shows that the app came past it.
 async function appSilence(client: CDPClient): Promise<AppSilence | undefined> {
   const until = performance.now() + defaultTimeout('android');
-  const ask = () =>
-    client.evaluate('0', false, Math.max(1, Math.ceil(until - performance.now())), 'read').then(
+  const left = () => Math.ceil(until - performance.now());
+  // The client reconnects by itself. While it still tries a link, that link already counts as connected, and a
+  // question on it is lost without an error if the client gives the link up.
+  const linked = async () => {
+    while (left() > 0 && (!client.isConnected || client.reconnectState.active))
+      await cancellableSleep(Math.min(200, left()));
+    return left() > 0;
+  };
+  const ask = async (): Promise<AppSilence | undefined> => {
+    if (!(await linked())) return 'connection-lost';
+    return client.evaluate('0', false, Math.max(1, left()), 'read').then(
       () => undefined,
-      (error: unknown): AppSilence | undefined => {
+      (error: unknown) => {
         if (isAbort(error) || error instanceof QaDispatchError) throw error;
         if (error instanceof CDPProtocolError) return undefined;
         return error instanceof CDPRequestTimeoutError ? 'no-answer' : 'connection-lost';
       },
     );
+  };
   const silence = await ask();
-  if (silence !== 'connection-lost') return silence;
-  // The client reconnects by itself; a second attempt from here would race it.
-  let left = until - performance.now();
-  while (left > 0 && !client.isConnected) {
-    await cancellableSleep(Math.min(200, left));
-    left = until - performance.now();
-  }
-  return left > 0 ? ask() : silence;
+  return silence === 'connection-lost' ? ask() : silence;
 }
 
 async function finalVerification(

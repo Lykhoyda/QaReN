@@ -6,6 +6,7 @@ import {
   resetActiveSessionInMemoryForTest,
   setActiveSessionInMemoryForTest,
 } from '../../../dist/agent-device-wrapper.js';
+import { CDPClient } from '../../../dist/cdp-client.js';
 import { clearRefMap, updateRefMapFromFlat } from '../../../dist/fast-runner-ref-map.js';
 import { createDeviceFillHandler } from '../../../dist/handlers/device-interact.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
@@ -26,6 +27,7 @@ import {
 } from '../../../dist/runners/qaren-android-runner-client.js';
 import { failResult, type ToolResult } from '../../../dist/utils.js';
 import { CLOSED, NO_REPLY, appClient } from '../../helpers/app-client.ts';
+import { NO_REPLY as UNANSWERED, startFakeCDP } from '../../helpers/fake-cdp-server.js';
 import { actAdapter } from './act-adapter.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 
@@ -63,7 +65,7 @@ interface Script {
   secure?: boolean;
   secret?: boolean;
   // Without one, the app has no connection when the Fill starts.
-  app?: ReturnType<typeof appClient>;
+  app?: { client: unknown };
   fill?: () => Promise<ToolResult>;
 }
 
@@ -260,6 +262,60 @@ test('a connection that comes back is asked again before the last read', async (
 
   const silent = appClient([CLOSED, NO_REPLY], 1);
   failsOnceWith(await fill({ reads: [read('exact')], app: silent }), NO_ANSWER);
+});
+
+// The client's own check of a new link takes 1.5 s, and it counts the link as connected meanwhile. When the app is still
+// busy, it gives the link up without failing the questions on it, and opens the next one 2 s later.
+test('a text is kept when the app first answers on the second link after a drop', async (t) => {
+  const metro = await startFakeCDP(0, {
+    targets: [
+      { id: 'page', title: 'qa.app', vm: 'Hermes', deviceName: 'Pixel 5', appId: 'qa.app' },
+    ],
+  });
+  let dropped = false;
+  let checks = 0;
+  metro.setResponse('Runtime.evaluate', (params: unknown) => {
+    const { expression } = params as { expression: string };
+    if (expression === '0' && !dropped) {
+      dropped = true;
+      metro.disconnectAll();
+      return UNANSWERED;
+    }
+    if (dropped && expression === '1+1') checks++;
+    // The setup of a link watches for this request and would otherwise wait for it twice.
+    if (expression.startsWith('void fetch('))
+      metro.emitEvent('Network.requestWillBeSent', {
+        requestId: `${checks}`,
+        request: { url: '', method: 'GET' },
+      });
+    return dropped && checks < 2 ? UNANSWERED : { result: { type: 'boolean', value: true } };
+  });
+  const client = new CDPClient(metro.port);
+  t.after(async () => {
+    await client.disconnect();
+    await metro.close();
+  });
+  await client.autoConnect(metro.port);
+  const result = await fill({ reads: [read('exact')], app: { client } });
+  assert.equal(result.verdict, 'PASS', result.reasons.join('\n'));
+  assert.equal(result.reasons.join('\n').includes('UNVERIFIED_FILL'), false);
+  assert.equal(checks, 2);
+});
+
+test('no question goes out on a link that the client still tries', async () => {
+  const kept = appClient([undefined], 0, undefined, 1);
+  const passes = await fill({ reads: [read('exact')], app: kept });
+  assert.equal(passes.verdict, 'PASS', passes.reasons.join('\n'));
+  assert.equal(kept.asked.length, 1);
+
+  const refusing = appClient([undefined], 0, undefined, 1);
+  const untilItAnswers = {
+    app: refusing,
+    get reads() {
+      return [refusing.answered ? unchanged : read('exact')];
+    },
+  };
+  failsOnceWith(await fill(untilItAnswers), UNCHANGED);
 });
 
 test('a connection that stays away fails the Fill and names itself', async (t) => {

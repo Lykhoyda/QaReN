@@ -9,9 +9,15 @@ export const CLOSED = new CDPTargetClosedError('closed');
 export const REFUSED = new CDPProtocolError(-32000, 'context gone');
 
 // An app's connection that answers one question after another; the last answer repeats. After CLOSED it stays away for
-// as many looks at `isConnected` as `awayFor` says. Each answer takes 20 ms, so that a read which does not wait for
-// it finds `answered` still false.
-export function appClient(answers: (Error | undefined)[], awayFor = 0, onLook = () => {}) {
+// as many looks at `isConnected` as `awayFor` says. For as many looks at `reconnectState` as `trying` says the client
+// still tries the link, and a question asked meanwhile gets no reply. Each answer takes 20 ms, so that a read which does
+// not wait for it finds `answered` still false.
+export function appClient(
+  answers: (Error | undefined)[],
+  awayFor = 0,
+  onLook = () => {},
+  trying = 0,
+) {
   const asked: unknown[][] = [];
   let away = 0;
   let answered = false;
@@ -27,8 +33,14 @@ export function appClient(answers: (Error | undefined)[], awayFor = 0, onLook = 
         away--;
         return false;
       },
+      reconnectState: {
+        get active() {
+          return trying > 0 && trying-- > 0;
+        },
+      },
       evaluate: async (...args: unknown[]) => {
-        const answer = answers[Math.min(asked.push(args), answers.length) - 1];
+        const next = answers[Math.min(asked.push(args), answers.length) - 1];
+        const answer = trying > 0 ? NO_REPLY : next;
         await new Promise((resolve) => setTimeout(resolve, 20));
         if (answer === CLOSED) away = awayFor;
         if (answer) throw answer;
