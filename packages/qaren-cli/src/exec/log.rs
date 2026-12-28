@@ -905,8 +905,8 @@ mod command_log_tests {
         })
     }
 
-    // Source: a review comment on the pull request for AI-799. A program can break a listed text of several words over
-    // lines, and no part of it may stay readable in the log.
+    // Source: AI-799. A program can break a listed text of several words over lines, and no part of it may stay readable
+    // in the log.
     #[test]
     fn a_listed_text_broken_over_lines_is_masked_on_each_of_them() {
         for (printed, kept) in [
@@ -947,7 +947,7 @@ mod command_log_tests {
         }
     }
 
-    // Source: the same comment. Someone who follows the log, or finds it after QaReN was killed, has every finished line.
+    // Source: AI-799. Someone who follows the log, or finds it after QaReN was killed, has every finished line.
     #[test]
     fn a_line_that_may_open_a_listed_text_is_in_the_log_before_the_next_one_comes() {
         let seen = kept_log(
@@ -967,6 +967,7 @@ mod command_log_tests {
         );
     }
 
+    // Source: AI-799. A listed name is hidden in logs whatever the length of the lines it stands on.
     #[test]
     fn a_listed_text_broken_after_a_long_line_is_masked_and_a_dropped_line_opens_none() {
         let long = "x".repeat(60 * 1024);
@@ -988,6 +989,21 @@ mod command_log_tests {
         );
     }
 
+    // Source: AI-799. A listed text may start with any sign. A log helper that stops on one takes every later command of
+    // the run with it, cleanup included.
+    #[test]
+    fn a_listed_text_that_starts_with_a_lone_accent_leaves_empty_and_unfinished_output_alone() {
+        for (printed, kept) in [
+            ("", ""),
+            ("tail", "tail"),
+            ("by ˚Robin\nHood", "by [REDACTED_INPUT]\n[REDACTED_INPUT]"),
+        ] {
+            let log = kept_log(&["˚Robin Hood"], &[printed]);
+            assert_eq!(log.last().unwrap(), kept, "{printed:?}");
+        }
+    }
+
+    // Source: AI-799. Both streams of a command share its log, in the order their lines come.
     #[test]
     fn a_line_of_the_other_stream_does_not_end_a_listed_text() {
         let dir = crate::test_tmp::TestDir::new("log-streams");

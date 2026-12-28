@@ -1708,8 +1708,8 @@ fn a_listed_text_in_the_output_of_npm_ci_is_masked_in_the_log_a_failed_install_n
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-// Source: a review comment on the pull request for AI-799. A program is killed inside a listed text that it breaks over
-// lines: the log keeps every line it printed, in order, and no word of the name.
+// Source: AI-799. A program is killed inside a listed text that it breaks over lines: the log keeps every line it
+// printed, in order, and no word of the name.
 #[test]
 fn a_program_killed_inside_a_broken_listed_text_leaves_all_its_lines_and_no_part_of_the_name() {
     let listed = vec!["Lady Marian Lee".into()];

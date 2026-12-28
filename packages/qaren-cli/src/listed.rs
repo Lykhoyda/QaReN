@@ -239,7 +239,8 @@ pub fn open_start(text: &str, listed: &[String]) -> Option<usize> {
                 && hay.chars[..end].ends_with(words)
                 && !(hay.goes_on(end - at) && is_whole_word(&String::from_iter(words)))
         };
-        let last = (0..needle.chars.len()).rev().find(starts)?;
+        // Never zero characters: a text that starts with a lone accent folds to a space first, which opens nothing.
+        let last = (1..needle.chars.len()).rev().find(starts)?;
         Some(hay.spans[end - last].0)
     };
     listed.iter().filter_map(opens).min()

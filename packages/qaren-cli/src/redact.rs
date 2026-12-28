@@ -1787,7 +1787,8 @@ pub fn log_redaction_values() -> Vec<String> {
     capture_input_scope().map_or_else(Vec::new, |scope| scope.values())
 }
 
-// The project's private texts, hidden from here on in every log line and in the public plan title.
+// The project's private texts, hidden from here on in every log line, in quoted command output and in the public plan
+// title.
 pub fn hide_listed_texts(texts: &[String]) {
     if let Some(scope) = capture_input_scope() {
         *scope
