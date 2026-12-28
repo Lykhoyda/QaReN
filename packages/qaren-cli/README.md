@@ -5122,18 +5122,25 @@ open native sheet:
 
 - a word iOS draws itself, such as "Back" of a native header or "More" of a sixth tab;
 - a word inside a picture;
-- words split over a text and the placeholder of a field, over a text and the title of a native
-  header, or over two tabs; and words split over two texts when QaReN cannot read one of them as
-  plain and the phone does not list it by its own words, such as, beside a plain text, the text
-  of a `TouchableOpacity` with a label of its own or an animated text hidden from accessibility;
+- words split over two views, when one holds its part in a placeholder of a field, a title of a
+  native header, tab or pull-to-refresh control, a label of an element or a spoken value, such as
+  a text and the label of a button, the labels of two buttons or two tabs; and words split over
+  two texts when QaReN cannot read one of them as plain and the phone does not list it by its own
+  words, such as, beside a plain text, the text of a `TouchableOpacity` with a label of its own or
+  an animated text hidden from accessibility;
 - words the app stores with a decomposed accent, as on every screen;
-- a label with a no-break space where the plan has a plain one;
+- words with a no-break space, in a label, a placeholder, a title or a spoken value, where the
+  plan has a plain one;
+- a spoken number, or another spoken value that is not text, on a view that is not marked
+  accessible, when the page behind an open form sheet of `react-native-screens` is hidden from
+  accessibility and no other view is shown outside the sheet;
 - words behind a screen that native code opened, when the phone still lists a view of the page;
 - the label of an element, such as a button, in a view without a height, when no view without
   a size on the screen has a testID: the rule above does not look at such a screen.
 
-Behind a `Modal` the check was already open to most of these. Two cases there used to be unsure
-and now pass wrongly: words split over a text and a placeholder, and the no-break space.
+Behind a `Modal` the check was already open to many of these. These used to be unsure there and
+now pass wrongly: words split over a text and a placeholder, over a text and the label of an
+element or a spoken value, or over two labels, and a no-break space in a label or a spoken value.
 
 The sheet rules have these other limits:
 
