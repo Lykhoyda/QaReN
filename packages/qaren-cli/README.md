@@ -5760,7 +5760,9 @@ says what covers the list: a React Native `Modal`, a native sheet or a screen sh
 this one, each with the first testID inside it; or a view, by its testID or else by its
 frame. Close the cover in an earlier step, for example with a Tap on its close control.
 Whether the target is in the list is not known then, so the failure does not say that it
-is missing.
+is missing. A saved step whose stored testID is not on the screen waits those 15 s only
+once. The [walk from the plan's words](#saved-blocks) that follows looks for them once and
+sends no drag: it passes if they are on the screen, and otherwise the step fails as above.
 
 The step keeps the centred window drag when no layout read has named a cover:
 

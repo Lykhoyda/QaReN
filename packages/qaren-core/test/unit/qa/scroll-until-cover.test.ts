@@ -3,12 +3,15 @@
 // missing target.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
-import { parsePlan } from '../../../dist/qa/plan.js';
+import { readBlock, serializeBlock, writeBlock } from '../../../dist/qa/blocks.js';
+import { parsePlan, type Block } from '../../../dist/qa/plan.js';
 import { join, type ReactHostEvidence, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
-import { walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import {
   elementOf,
@@ -31,15 +34,19 @@ const DOWN = `1. Scroll down until "${TARGET}"`;
 
 const modelFree = scriptedJudge(() => assert.fail('a quoted line is model-free'));
 
-// Runs one line on an iPhone that shows [shown], and lists the drags the app got.
-async function walk(
-  line: string,
-  shown: Shown | ((drags: number, ms: number) => Shown),
-  change?: (deps: WalkerDeps) => void,
-) {
+type Shows = Shown | ((drags: number, ms: number) => Shown);
+
+// An iPhone that shows [shown], and the drags the app got.
+function phone(shown: Shows) {
   const { deps, rows, actions } = walker([], modelFree);
   const now = () => (typeof shown === 'function' ? shown(actions.length, deps.now()) : shown);
   deps.platform = 'ios';
+  const { scroll } = deps;
+  deps.scroll = async (direction, context) => {
+    // The iOS runner's client does this before each send: from then on the line is not walked again.
+    context.authorize();
+    return scroll(direction, context);
+  };
   deps.captureScreen = async () => {
     await deps.sleep(100);
     return now().screen;
@@ -51,9 +58,19 @@ async function walk(
     },
     everyView: async () => assert.fail('React alone tells what lies over the list'),
   };
+  return { deps, rows, actions };
+}
+
+const reasonOf = (failure: { seen?: Parameters<typeof renderReason>[0] } | undefined): string =>
+  failure?.seen === undefined
+    ? ''
+    : renderReason(failure.seen, (text) => text).split('; last observed on screen: ')[0];
+
+// Runs one line on that iPhone.
+async function walk(line: string, shown: Shows, change?: (deps: WalkerDeps) => void) {
+  const { deps, rows, actions } = phone(shown);
   change?.(deps);
   const result = await walkBlock(parsePlan(line).blocks![0], deps);
-  const seen = result.failure?.seen;
   return {
     outcome: result.block.outcome,
     refusal: result.refusal?.code,
@@ -62,10 +79,7 @@ async function walk(
     cause: result.failure?.cause,
     suggestion: result.failure?.suggestion,
     row: rows.at(-1),
-    reason:
-      seen === undefined
-        ? ''
-        : renderReason(seen, (text) => text).split('; last observed on screen: ')[0],
+    reason: reasonOf(result.failure),
   };
 }
 
@@ -348,6 +362,15 @@ test("a dim is named also while Expo's floating button for the development menu 
   assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
 });
 
+test('a dim over text that nothing places is named: no recovery may press it closed', async () => {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  const shown = await under(state);
+  shown.screen.unresolvedText = [TARGET];
+  const { drags, reason } = await walk(DOWN, shown);
+  assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+});
+
 test('a target described in words still gets the drags', async () => {
   const state = recorded('list');
   dialog('qa-dialog')(state);
@@ -487,3 +510,97 @@ for (const [name, shown] of Object.entries(STILL_DRAGGED))
     assert.equal(drags.length, 6);
     assert.equal(cause, 'scroll_target_absent');
   });
+
+// The bug: a saved step whose stored testID was not on the screen ended the run with that miss. The cover was not
+// named, and the line was not walked again from the plan's words.
+const SAVED = 'Scroll down until "Last profile"';
+const APP = { appId: 'com.example.app', platform: 'ios' as const };
+function savedStep(): { block: Block; yaml: string } {
+  const [block] = parsePlan(`1. ${SAVED}`).blocks!;
+  const saved = serializeBlock(
+    block,
+    [
+      {
+        block: block.slug,
+        line: 1,
+        text: block.items[0].raw,
+        attempt: 1,
+        kind: 'step',
+        resolvedBy: 'exact',
+        t: 0,
+        outcome: 'pass',
+        selector: { id: 'profile-row-old' },
+      },
+    ],
+    APP,
+  );
+  assert.ok('yaml' in saved, JSON.stringify(saved));
+  return { block, yaml: saved.yaml };
+}
+async function replay(shown: Shows) {
+  const appRoot = mkdtempSync(joinPath(tmpdir(), 'scroll-until-cover-'));
+  try {
+    mkdirSync(joinPath(appRoot, '.qaren'));
+    const { block, yaml } = savedStep();
+    writeBlock(appRoot, block.slug, yaml);
+    const { deps, actions } = phone(shown);
+    const { verdict, path, steps, failure } = await runPlan([block], deps, [], { ...APP, appRoot });
+    return {
+      drags: actions,
+      ms: deps.now(),
+      path,
+      rows: steps.map(({ outcome }) => outcome),
+      verdict,
+      cause: failure?.cause,
+      reason: reasonOf(failure),
+    };
+  } finally {
+    rmSync(appRoot, { recursive: true, force: true });
+  }
+}
+async function dimmed(...listed: RowFact[]): Promise<Shown> {
+  const state = recorded('list');
+  overScreen('qa-dim')(state);
+  return under(state, ...listed);
+}
+
+for (const [name, after] of [
+  ['stays', dimmed],
+  // The first walk of the line has given this cover its 15 s.
+  ['leaves only when the line is walked again', () => uncovered(targetShown)],
+] as const)
+  test(`a saved step with a changed testID names a cover that ${name}, without a drag`, async () => {
+    const [covered, later] = [await dimmed(), await after()];
+    const { drags, reason, cause, rows, path, ms } = await replay((_, ms) =>
+      ms < 15_200 ? covered : later,
+    );
+    assert.deepEqual([drags, reason], [[], said('the view "qa-dim"')]);
+    assert.equal(cause, 'scroll_container_unreachable');
+    assert.deepEqual([rows, path], [['retry', 'fail'], 'replay→walk@1']);
+    assert.ok(ms <= 16_500, `gave up after ${ms} ms, not after the 15 s a cover gets to leave`);
+  });
+
+test("a saved step with a changed testID passes on the plan's words on the cover, without a drag", async () => {
+  const shown = await dimmed([1, 'StaticText', 'qa-dim-text', [75, 341, 252, 20]]);
+  shown.screen.elements.find(({ testID }) => testID === 'qa-dim-text')!.label = 'Last profile';
+  shown.screen.visibleText.push('Last profile');
+  const { drags, verdict, path } = await replay(shown);
+  assert.deepEqual([drags, verdict, path], [[], 'PASS', 'replay→walk@1']);
+});
+
+test('a saved step with a changed testID names a cover that comes after its drag', async () => {
+  const open = await under(recorded('list'));
+  const covered = await dimmed();
+  const { drags, reason, rows } = await replay((sent) => (sent ? covered : open));
+  assert.deepEqual([drags, rows], [['scroll down'], ['fail']]);
+  assert.match(reason, /the view "qa-dim" covers the list .* so no further drag was sent$/);
+});
+
+test('a saved login step with a changed testID names the cover: no line of it is walked again', async () => {
+  const { block, yaml } = savedStep();
+  const stored = readBlock(yaml);
+  assert.ok(!('invalid' in stored));
+  const { deps, actions } = phone(await dimmed());
+  const { failure } = await walkBlock(loginBlock(block.slug, stored), deps);
+  assert.deepEqual([actions, reasonOf(failure)], [[], said('the view "qa-dim"')]);
+});

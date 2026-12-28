@@ -1214,6 +1214,9 @@ export interface WalkSequence {
     number,
     { startedAt: number; deadline?: number; devErrorDismissals: number; looked?: true }
   >;
+  // What still covered the list when a saved scroll step had missed its stored selector, with the operation of its
+  // line. This cover has had its time to leave, so the walk of the line from the plan's words sends no drag.
+  coverWaited?: { operation: number; by: ListCover };
   publicationInterrupted?: boolean;
   continuity?: ContinuityEvent[];
   continuityEventsDropped?: number;
@@ -8568,10 +8571,14 @@ async function walkBlockScoped(
             ? undefined
             : scrollUntilContainer(item.until, observation.screen);
           // Before blaming the app: a stored selector's miss re-walks, and unresolved text or an
-          // expired capture refuses with its own cause, as the loop's end does.
+          // expired capture refuses with its own cause, as the loop's end does. A cover is the better cause than
+          // a miss of a line that is not walked again, or than unresolved text, whose recovery could press the cover.
           const unreached = async (reason: string, cover?: ListCover): Promise<WalkOutcome> => {
-            if (replayMiss) throw replayMiss;
-            if (unsure) throw unresolvedText(item.until!.quoted!);
+            if (replayMiss && (!cover || (replay && !mutationStarted))) {
+              if (cover) sequence.coverWaited = { operation: operationFor(item.line), by: cover };
+              throw replayMiss;
+            }
+            if (unsure && !cover) throw unresolvedText(item.until!.quoted!);
             usable(observation, item, deadline);
             const outcome = judged(
               failed(
@@ -8596,19 +8603,27 @@ async function walkBlockScoped(
               cover ? 'scroll_container_unreachable' : 'scroll_target_absent',
             );
           };
+          const waited =
+            sequence.coverWaited?.operation === operationFor(item.line)
+              ? sequence.coverWaited.by
+              : undefined;
           // The cover named over the list, and since when: a loading or closing view may leave by itself. It holds until a
           // read shows it gone, since a drag would land on it.
-          let covered: { by: ListCover; since: number } | undefined;
+          let covered: { by: ListCover; since: number } | undefined = waited && {
+            by: waited,
+            since: -Infinity,
+          };
           while (!found && attempts < SCROLL_ATTEMPTS && deps.now() < deadline) {
             if (observation.screen.front === 'dialog') throw dialogInFront(item.until.phrase);
-            const over = await listCovered(item.until, observation.screen);
+            const over = waited ? undefined : await listCovered(item.until, observation.screen);
             if (over === 'clear') covered = undefined;
             else if (over) covered = { by: over, since: covered?.since ?? deps.now() };
             if (covered) {
               const until = Math.min(covered.since + WAIT_BUDGET_MS, deadline);
               if (deps.now() + WAIT_POLL_MS >= until) {
                 scrollBands.set(item.line, { status: 'unreachable' });
-                return unreached(coveredReason(covered.by, attempts), covered.by);
+                // Without the await, a miss that unreached throws would skip the catch that re-walks the line.
+                return await unreached(coveredReason(covered.by, attempts), covered.by);
               }
               await pause(WAIT_POLL_MS);
               observation = await captureOnce(item, false, false, 'resolve', deadline);
