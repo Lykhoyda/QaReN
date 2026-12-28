@@ -5,8 +5,39 @@ use qaren::exec::CmdOutput;
 use std::num::NonZeroU32;
 use std::path::Path;
 
+const OWN_PROCESS_TEST: &str = "QAREN_TEST_ADAPTERS_OWN_PROCESS";
+
+// A test that writes an executable and then execs it runs in a test process of its own.
+// A sibling test's spawn copies this process's descriptors, and they close only when that
+// copy execs: a write handle open at the copy keeps the file busy (ETXTBSY) until then,
+// and no close, chmod or rename by the writer retires it. The parent's spawns cannot hold
+// a file that only the child process creates.
+// Returns true in the parent once the child passed exactly this test; false in the child.
+fn ran_in_own_test_process(name: &str) -> bool {
+    if std::env::var_os(OWN_PROCESS_TEST).is_some_and(|test| test == name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1"])
+        .env(OWN_PROCESS_TEST, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{name}: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[test]
 fn swift_probe_is_bounded_and_preserves_the_selected_build_environment() {
+    if ran_in_own_test_process(
+        "swift_probe_is_bounded_and_preserves_the_selected_build_environment",
+    ) {
+        return;
+    }
     use qaren::exec::{RealRunner, Runner};
     use std::os::unix::fs::PermissionsExt;
     let fixture = common::temp_repo();
@@ -575,6 +606,10 @@ fn fake_xcodebuild(root: &Path) -> std::path::PathBuf {
 // U2 and U4: the wrapper caps build invocations once, passes the rest through, keeps its process id and marks only real caps.
 #[test]
 fn xcodebuild_wrapper_caps_only_build_invocations_in_its_own_process() {
+    if ran_in_own_test_process("xcodebuild_wrapper_caps_only_build_invocations_in_its_own_process")
+    {
+        return;
+    }
     let root = common::temp_repo();
     let bin = fake_xcodebuild(&root);
     let build_dir = root.join("ios-build");
@@ -646,6 +681,11 @@ fn xcodebuild_wrapper_caps_only_build_invocations_in_its_own_process() {
 
 #[test]
 fn expo_ios_build_gets_the_wrapper_only_with_a_cap_and_a_resolvable_xcodebuild() {
+    if ran_in_own_test_process(
+        "expo_ios_build_gets_the_wrapper_only_with_a_cap_and_a_resolvable_xcodebuild",
+    ) {
+        return;
+    }
     let root = common::temp_repo();
     let bin = fake_xcodebuild(&root);
     let path = format!("relative/dir:{}", bin.display());
@@ -932,6 +972,76 @@ fn ios_output_accepts_one_direct_app_with_extra_build_products() {
     assert!(output.join("Pods.framework").is_dir());
 }
 
+// An Xcode project with an App Clip builds two apps into one products directory.
+#[test]
+fn ios_workspace_products_give_the_app_with_the_configured_identifier() {
+    const APP: &str = "com.rndevagent.testapp";
+    let readable = |id: &str| CmdOutput::success(&common::ios_app_info_of(id));
+    let unreadable = || CmdOutput::failed(1, "PRIVATE_PLIST_ERROR");
+    // Each case lists the bundles in the order they are read, then the one picked or the words of the refusal.
+    for (bundles, expected) in [
+        (
+            vec![
+                ("Native.app", readable(APP)),
+                ("NativeClip.app", readable(common::APP_CLIP_ID)),
+            ],
+            Ok("Native.app"),
+        ),
+        (
+            vec![
+                ("Clip.app", readable(common::APP_CLIP_ID)),
+                ("Native.app", readable(APP)),
+            ],
+            Ok("Native.app"),
+        ),
+        (
+            vec![("Broken.app", unreadable()), ("Native.app", readable(APP))],
+            Ok("Native.app"),
+        ),
+        (
+            vec![("NativeClip.app", readable(common::APP_CLIP_ID))],
+            Err(vec![
+                "no built",
+                APP,
+                "NativeClip.app (com.rndevagent.testapp.Clip)",
+            ]),
+        ),
+        (
+            vec![("Native.app", unreadable())],
+            Err(vec!["no built", "Native.app (bundle identifier not readable)"]),
+        ),
+        (vec![], Err(vec!["no built", APP, "found none"])),
+        (
+            vec![("Native.app", readable(APP)), ("Other.app", readable(APP))],
+            Err(vec![
+                "2 built",
+                "Native.app (com.rndevagent.testapp), Other.app (com.rndevagent.testapp)",
+            ]),
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let products = repo.join("Debug-iphonesimulator");
+        std::fs::create_dir_all(products.join("Pods.framework")).unwrap();
+        let mut mock = qaren::exec::MockRunner::new();
+        for (name, info) in bundles {
+            std::fs::create_dir(products.join(name)).unwrap();
+            mock.expect_run(&format!("/{name}/Info.plist"), info);
+        }
+        let picked = ios::built_workspace_app(&mut mock, &products, APP);
+        assert_eq!(mock.remaining(), 0);
+        match expected {
+            Ok(name) => assert_eq!(picked.unwrap(), products.join(name)),
+            Err(words) => {
+                let refusal = picked.unwrap_err();
+                for word in words {
+                    assert!(refusal.contains(word), "{refusal}");
+                }
+                assert!(!refusal.contains("PRIVATE_PLIST_ERROR"));
+            }
+        }
+    }
+}
+
 #[test]
 fn ios_output_cannot_be_redirected_to_an_ambient_build() {
     let repo = common::temp_repo();
@@ -951,9 +1061,155 @@ fn ios_artifact_requires_a_built_initial_url_launcher_not_just_a_successful_buil
     mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
     mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
     mock.expect_run("otool -L", CmdOutput::success("test.app/binary:\n"));
-    mock.expect_run("nm", CmdOutput::success("_main\n"));
-    assert!(ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").is_err());
+    mock.expect_run("nm", CmdOutput::success(""));
+    assert_eq!(
+        ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+        "app does not prove support for direct Metro launch via --initialUrl: binary has no Expo dev launcher code; install expo-dev-client and use a Debug build"
+    );
     assert_eq!(mock.remaining(), 0);
+}
+
+const DEBUG_LINK: &str = "test.app/binary:\n\t@rpath/binary.debug.dylib (compatibility version 0.0.0, current version 0.0.0)\n";
+const FRAMEWORK_LINK: &str = "test.app/image:\n\t@rpath/React.framework/React (compatibility version 0.0.0, current version 0.0.0)\n\t@rpath/EXDevLauncher.framework/EXDevLauncher (compatibility version 0.0.0, current version 0.0.0)\n";
+const NO_LINK: &str = "test.app/image:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1356.0.0)\n";
+const LAUNCHER_ARGUMENT: &str = "000000000015ce95  --initialUrl\n0000000000154465  --initialUrl\n";
+
+fn write_dev_launcher_framework(app: &std::path::Path) -> std::path::PathBuf {
+    let framework = app.join("Frameworks/EXDevLauncher.framework");
+    std::fs::create_dir_all(&framework).unwrap();
+    let image = framework.join("EXDevLauncher");
+    std::fs::write(&image, "framework image").unwrap();
+    image
+}
+
+// Source: AI-884. A default Expo SDK 59 build links the launcher as a prebuilt framework.
+#[test]
+fn ios_launcher_verification_reads_the_launcher_framework_the_app_links() {
+    for links in [vec![DEBUG_LINK, FRAMEWORK_LINK], vec![FRAMEWORK_LINK]] {
+        let repo = common::temp_repo();
+        let app = repo.join("test.app");
+        common::write_ios_app(&app);
+        std::fs::write(app.join("binary.debug.dylib"), "debug image").unwrap();
+        let framework = write_dev_launcher_framework(&app);
+        let mut mock = qaren::exec::MockRunner::new();
+        mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
+        mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
+        for (image, output) in ["binary", "binary.debug.dylib"].iter().zip(&links) {
+            mock.expect_run(
+                &format!("otool -L {}", app.join(image).display()),
+                CmdOutput::success(output),
+            );
+        }
+        mock.expect_run("nm", CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS));
+        mock.expect_run("__cstring", CmdOutput::success(LAUNCHER_ARGUMENT));
+        let verified = ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest");
+        assert!(verified.is_ok(), "{verified:?}");
+        assert_eq!(mock.remaining(), 0);
+        for read in &mock.calls[mock.calls.len() - 2..] {
+            assert_eq!(read.args.last().unwrap(), &framework.to_string_lossy());
+        }
+    }
+}
+
+// Source: AI-884. Each refusal names its own cause, without the tools' private output.
+#[test]
+fn ios_launcher_refusals_name_the_image_and_the_cause() {
+    const FRAMEWORK: &str = "Frameworks/EXDevLauncher.framework/EXDevLauncher";
+    let failed = || CmdOutput::failed(1, "PRIVATE_BINARY_CONTENT");
+    let timed_out = || CmdOutput {
+        timed_out: true,
+        ..CmdOutput::success("")
+    };
+    // nm's answer for the framework that Expo ships for Release builds.
+    let release_stub = || CmdOutput {
+        stderr: "EXDevLauncher: no symbols\n".into(),
+        ..CmdOutput::success("")
+    };
+    let renamed = common::IOS_LAUNCHER_SYMBOLS.replace("start:launchOptions:", "start:options:");
+    let linked = |last: Vec<CmdOutput>| {
+        let mut reads = vec![
+            CmdOutput::success(DEBUG_LINK),
+            CmdOutput::success(FRAMEWORK_LINK),
+        ];
+        reads.extend(last);
+        reads
+    };
+    for (framework_present, reads, cause) in [
+        (
+            true,
+            linked(vec![release_stub()]),
+            format!("{FRAMEWORK} has no Expo dev launcher code; install expo-dev-client and use a Debug build"),
+        ),
+        (
+            false,
+            linked(vec![]),
+            format!("the app links {FRAMEWORK}, but the bundle has no such file"),
+        ),
+        (
+            true,
+            linked(vec![CmdOutput::success(&renamed)]),
+            format!("the Expo dev launcher in {FRAMEWORK} has no -[EXDevLauncherController start:launchOptions:]; QaReN does not support this expo-dev-launcher version"),
+        ),
+        (
+            true,
+            linked(vec![
+                CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS),
+                CmdOutput::success(""),
+            ]),
+            format!("the Expo dev launcher in {FRAMEWORK} has no --initialUrl argument; QaReN does not support this expo-dev-launcher version"),
+        ),
+        (
+            true,
+            vec![failed()],
+            "xcrun otool failed to read binary".into(),
+        ),
+        (
+            true,
+            vec![CmdOutput::success(DEBUG_LINK), timed_out()],
+            "xcrun otool timed out reading binary.debug.dylib".into(),
+        ),
+        (
+            true,
+            linked(vec![failed()]),
+            format!("xcrun nm failed to read {FRAMEWORK}"),
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let app = repo.join("test.app");
+        common::write_ios_app(&app);
+        std::fs::write(app.join("binary.debug.dylib"), "debug image").unwrap();
+        if framework_present {
+            write_dev_launcher_framework(&app);
+        }
+        let mut mock = qaren::exec::MockRunner::new();
+        mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
+        mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
+        for output in reads {
+            mock.expect_run("xcrun", output);
+        }
+        assert_eq!(
+            ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+            format!("app does not prove support for direct Metro launch via --initialUrl: {cause}")
+        );
+        assert_eq!(mock.remaining(), 0, "{cause}");
+    }
+}
+
+// Source: AI-884. The framework counts only as a regular file inside the bundle.
+#[test]
+fn ios_launcher_framework_outside_the_bundle_is_refused_before_any_read() {
+    let repo = common::temp_repo();
+    let app = repo.join("test.app");
+    common::write_ios_app(&app);
+    let outside = repo.join("outside");
+    write_dev_launcher_framework(&outside);
+    std::os::unix::fs::symlink(outside.join("Frameworks"), app.join("Frameworks")).unwrap();
+    let mut mock = qaren::exec::MockRunner::new();
+    assert_eq!(
+        ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+        "app bundle contains a symlink or special file"
+    );
+    assert!(mock.calls.is_empty());
 }
 
 #[test]
@@ -984,17 +1240,20 @@ fn ios_launcher_verification_checks_the_linked_image_and_argument_and_refuses_lo
             mock.expect_run("otool -L", CmdOutput::success(if debug {
                 "test.app/binary:\n  @rpath/binary.debug.dylib (compatibility version 0.0.0, current version 0.0.0)\n"
             } else { "test.app/binary:\n" }));
+            if debug {
+                mock.expect_run("otool -L", CmdOutput::success(NO_LINK));
+            }
             mock.expect_run("nm", CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS));
             mock.expect_run("otool -v -s __TEXT __cstring", output);
             let result = ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest");
             assert_eq!(result.is_ok(), supported);
             assert!(!format!("{result:?}").contains("PRIVATE_BINARY_CONTENT"));
-            for spec in &mock.calls[3..] {
+            for spec in &mock.calls[mock.calls.len() - 2..] {
                 assert_eq!(spec.args.last().unwrap(), &image.to_string_lossy());
                 assert_eq!(spec.program, "/bin/bash");
-                assert!(spec.args.iter().any(|a| a.contains("| grep ")));
+                assert!(spec.args.iter().any(|a| a.contains("| { grep ")));
             }
-            assert_eq!(mock.private_inputs.len(), 5);
+            assert_eq!(mock.private_inputs.len(), if debug { 6 } else { 5 });
             assert_eq!(mock.remaining(), 0);
         }
     }
@@ -1005,7 +1264,10 @@ fn ios_launcher_verification_checks_the_linked_image_and_argument_and_refuses_lo
     let mut mock = qaren::exec::MockRunner::new();
     mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
     mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
-    assert!(ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").is_err());
+    assert_eq!(
+        ios::verify_app(&mut mock, &app, "com.rndevagent.testapp", "rndatest").unwrap_err(),
+        "app does not prove support for direct Metro launch via --initialUrl: the bundle contains main.jsbundle, so the app can run without Metro; use a Debug build"
+    );
     assert_eq!(mock.remaining(), 0);
 }
 
@@ -1028,14 +1290,15 @@ fn ios_launcher_verification_accepts_a_linked_debug_image_with_spaces_in_its_nam
         CmdOutput::success("My App.app/My App:\n\t@rpath/My App.debug.dylib (compatibility version 0.0.0, current version 0.0.0)\n"),
     );
     mock.expect_run(
-        &format!(
-            "grep -F EXDevLauncherController qaren-probe {}",
-            image.display()
-        ),
+        &format!("otool -L {}", image.display()),
+        CmdOutput::success(NO_LINK),
+    );
+    mock.expect_run(
+        &format!("qaren-probe {}", image.display()),
         CmdOutput::success(common::IOS_LAUNCHER_SYMBOLS),
     );
     mock.expect_run(
-        &format!("--initialUrl$' qaren-probe {}", image.display()),
+        &format!("qaren-probe {}", image.display()),
         CmdOutput::success("0000000100012345  --initialUrl\n"),
     );
 
@@ -1512,6 +1775,7 @@ fn crash_report_yields_only_tokens_for_this_app_on_this_simulator() {
     let udid = "AAAABBBB-1111-2222-3333-444455556666";
     let report = |bundle: &str, device: &str, exception: &str, reason: &str| {
         let body = serde_json::json!({
+            "pid": 4711,
             "procPath": format!("/Users/someone/Library/Developer/CoreSimulator/Devices/{device}/data/App.app/App"),
             "exception": {"type": exception},
             "termination": {"namespace": "DYLD", "indicator": "Library missing", "reasons": [reason]},
@@ -1525,6 +1789,7 @@ fn crash_report_yields_only_tokens_for_this_app_on_this_simulator() {
         ios::parse_crash_report(&report(app, udid, "EXC_CRASH", dylib), app, udid),
         Some(ios::CrashFacts {
             occurred_at_ms: None,
+            pid: Some(4711),
             exception: Some("EXC_CRASH".into()),
             termination: Some("DYLD Library missing".into()),
             missing_library: Some("libMissing.dylib".into()),
@@ -1819,8 +2084,12 @@ fn app_removal_commands_are_exact_and_routed_through_the_private_server() {
     );
     let apk = "/data/app/~~AbC==/com.rndevagent.testapp-XyZ==/base.apk";
 
-    let list =
-        android::pm_list_packages_spec(adb, 15037, "127.0.0.1:5555", "com.rndevagent.testapp");
+    let list = android::pm_list_packages_with_kept_data_spec(
+        adb,
+        15037,
+        "127.0.0.1:5555",
+        "com.rndevagent.testapp",
+    );
     assert_eq!(list.label, "adb-pm-list-packages");
     assert_eq!(list.program, "/sdk/platform-tools/adb");
     assert_eq!(
@@ -1832,6 +2101,7 @@ fn app_removal_commands_are_exact_and_routed_through_the_private_server() {
             "pm",
             "list",
             "packages",
+            "-u",
             "com.rndevagent.testapp"
         ]
     );
@@ -2117,10 +2387,9 @@ fn metro_logs_each_request_on_receipt_to_the_drained_stderr() {
         &[],
         None,
     );
-    assert!(spec.env.contains(&(
-        "DEBUG".to_string(),
-        qaren::exec::log::METRO_REQUEST_LOG.to_string()
-    )));
+    assert!(spec
+        .env
+        .contains(&("DEBUG".to_string(), "Metro:Server,Metro:HMR".to_string())));
     assert!(!spec.env.iter().any(|(k, _)| k == "LOG_EVENTS"));
 }
 
@@ -2478,10 +2747,8 @@ fn adb_server_shell_reads_a_device_property_through_the_host_protocol() {
     let started = std::time::Instant::now();
     assert!(shell(stalled).unwrap_err().contains("within 3 s"));
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
-    assert!(shell(port).unwrap_err().contains("cannot connect"));
+    let error = common::with_refused_port(shell).unwrap_err();
+    assert!(error.contains("cannot connect"), "{error}");
 }
 
 #[test]
@@ -2854,6 +3121,45 @@ fn reverse_listed_matches_the_device_side_port_only() {
     assert_eq!(spec.args, ["-s", "emulator-5554", "reverse", "--list"]);
 }
 
+// The port tables of an API 36 emulator, and the rows of listeners that `adb reverse` refused there.
+#[test]
+fn a_device_port_is_held_by_a_listener_on_any_address() {
+    let tables = include_str!("fixtures/android-tcp-tables.txt");
+    let boot = android::parse_held_ports(&CmdOutput::success(tables));
+    assert!(boot.complete);
+    assert_eq!(boot.holder(8872), Some(1002));
+    assert_eq!(boot.holder(5555), Some(2000));
+    // Its row is an outgoing connection.
+    assert_eq!(boot.holder(33808), None);
+    assert_eq!(boot.holder(8805), None);
+    for (address, listener) in [
+        ("127.0.0.1", "   1: 0100007F:2265 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 24137 1 0000000000000000 100 0 0 10 0"),
+        ("0.0.0.0", "   1: 00000000:2265 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 22270 1 0000000000000000 100 0 0 10 0"),
+        ("10.0.2.15", "   0: 0F02000A:2265 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 23468 1 0000000000000000 100 0 0 10 0"),
+        ("::", "   0: 00000000000000000000000000000000:2265 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 22424 1 0000000000000000 100 0 0 10 0"),
+        ("::1", "   1: 00000000000000000000000001000000:2265 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 24597 1 0000000000000000 100 0 0 10 0"),
+    ] {
+        let held = android::parse_held_ports(&CmdOutput::success(&format!("{tables}{listener}\n")));
+        assert_eq!(held.holder(8805), Some(2000), "{address}");
+    }
+}
+
+// `cat` prints the table it can read and exits 1 for the other: a listener found is proof, a port not found is not.
+#[test]
+fn half_read_port_tables_still_prove_a_listener() {
+    let tables = include_str!("fixtures/android-tcp-tables.txt");
+    let ipv6 = tables.rfind("  sl ").unwrap();
+    let half = CmdOutput {
+        exit_code: Some(1),
+        stdout: tables[..ipv6].to_string(),
+        stderr: "cat: /proc/net/tcp6: No such file or directory".to_string(),
+        ..Default::default()
+    };
+    let held = android::parse_held_ports(&half);
+    assert_eq!(held.holder(8872), Some(1002));
+    assert!(!held.complete);
+}
+
 #[test]
 fn expo_is_offline_by_default_and_online_requires_an_explicit_override() {
     let mut runner = qaren::exec::MockRunner::new();
@@ -3008,6 +3314,251 @@ fn server_absent_is_only_a_refused_connect() {
     let port = listener.local_addr().unwrap().port();
     assert!(!android::server_absent(port));
     drop(listener.accept().unwrap());
-    drop(listener);
-    assert!(android::server_absent(port));
+    assert!(common::with_refused_port(android::server_absent));
+}
+
+// AI-583 F1/F4: the Android native compile cap's marker, receipt words and retry causes. Marker and log fixtures
+// are real Test App builds (P1 capped, L6 low disk) or a hand edit of one (R11), with machine paths replaced.
+mod native_cap {
+    use super::*;
+
+    const KEEP: &str = "keep this checkout's own native build folders";
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/native-cap")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    fn without_slots(marker: &str) -> String {
+        marker
+            .lines()
+            .filter(|line| !line.starts_with("slot "))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    // The words a run folder whose marker holds `marker` gives at `jobs`.
+    fn words(marker: Option<&str>, jobs: u32, retry: Option<android::CapFailure>) -> String {
+        let run_dir = common::temp_repo();
+        if let Some(marker) = marker {
+            let dir = run_dir.join(android::NATIVE_CAP_DIR);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("marker"), marker).unwrap();
+        }
+        android::native_cap_applied(&run_dir, NonZeroU32::new(jobs).unwrap(), retry)
+    }
+
+    // R2: six pooled modules and their twelve bound tasks claim the cap.
+    #[test]
+    fn a_complete_marker_claims_the_cap() {
+        assert_eq!(
+            words(Some(&fixture("P1-marker.txt")), 4, None),
+            "at most 4 CMake jobs at once (6 modules)"
+        );
+    }
+
+    // R3: an unbound task or a failed hook, a missing marker and an unreadable one claim nothing.
+    #[test]
+    fn a_marker_that_proves_less_claims_nothing() {
+        for (marker, want) in [
+            (
+                Some(
+                    "agp :app\npool :app:debug\nunbound :app:buildCMakeDebug[arm64-v8a]\n"
+                        .to_string(),
+                ),
+                "uncapped (unbound :app:buildCMakeDebug[arm64-v8a])",
+            ),
+            (
+                Some("agp :app\nerror pool :app java.lang.IllegalStateException\n".to_string()),
+                "uncapped (error pool :app java.lang.IllegalStateException)",
+            ),
+            (None, "uncapped (the Gradle cap script did not run)"),
+            (
+                Some("agp :app\nhello there\n".to_string()),
+                "uncapped (unreadable cap marker)",
+            ),
+            (
+                Some("agp :app\n".repeat(2001)),
+                "uncapped (unreadable cap marker)",
+            ),
+            (
+                Some(format!("agp :{}\n", "a".repeat(600))),
+                "uncapped (unreadable cap marker)",
+            ),
+            (
+                // Each line is valid and short, and fewer than 2,000: only the 64 KiB limit refuses it.
+                Some(format!("agp :{}\n", "a".repeat(400)).repeat(200)),
+                "uncapped (unreadable cap marker)",
+            ),
+        ] {
+            assert_eq!(words(marker.as_deref(), 4, None), want);
+        }
+    }
+
+    // R4, R4b, R4c: no CMake module, and ndk-build modules counted apart.
+    #[test]
+    fn ndk_build_modules_are_named_apart() {
+        assert_eq!(words(Some("agp :app\n"), 4, None), "none (no CMake build)");
+        assert_eq!(
+            words(
+                Some("agp :app\npool :app:debug\nslot :app:buildCMakeDebug[arm64-v8a]\nagp :lib\nndkbuild :lib:debug\n"),
+                4,
+                None
+            ),
+            "at most 4 CMake jobs at once (1 modules); ndk-build modules uncapped: 1"
+        );
+        assert_eq!(
+            words(Some("agp :lib\nndkbuild :lib:debug\n"), 4, None),
+            "none (no CMake build); ndk-build modules uncapped: 1"
+        );
+    }
+
+    // R12: modules were decided but no native task was bound.
+    #[test]
+    fn no_bound_task_claims_no_cap() {
+        for name in ["P1-marker.txt", "L6-marker.txt"] {
+            assert_eq!(
+                words(Some(&without_slots(&fixture(name))), 4, None),
+                "none (no CMake task ran)"
+            );
+        }
+    }
+
+    // R10, R11: under 5 GiB free, modules with the developer's folders keep them.
+    #[test]
+    fn low_disk_modules_keep_the_developers_folders() {
+        assert_eq!(
+            words(Some(&fixture("L6-marker.txt")), 4, None),
+            format!(
+                "one CMake module at a time, jobs uncapped (under 5 GiB free: 6 modules {KEEP})"
+            )
+        );
+        assert_eq!(
+            words(Some(&fixture("R11-mixed-marker.txt")), 4, None),
+            format!(
+                "at most 4 CMake jobs at once in 1 modules; 5 modules {KEEP}, jobs uncapped (under 5 GiB free)"
+            )
+        );
+    }
+
+    // S2's words: which retry ran is the caller's knowledge, the rest is the retry's own marker.
+    #[test]
+    fn retry_words_name_what_was_dropped() {
+        let script = Some(android::CapFailure::Script);
+        let pool = Some(android::CapFailure::PoolRejected);
+        assert_eq!(
+            words(None, 4, script),
+            "uncapped (the cap script failed the build; retried once without it)"
+        );
+        assert_eq!(
+            words(Some("agp :app\nslot :app:buildCMakeDebug[arm64-v8a]\n"), 4, pool),
+            "one CMake module at a time, jobs uncapped (ninja did not accept QaReN's job pool; retried once without the pool)"
+        );
+        assert_eq!(
+            words(Some("agp :app\n"), 4, pool),
+            "uncapped (ninja did not accept QaReN's job pool; the retry bound no native task)"
+        );
+    }
+
+    // R5: N and the floor are the only values filled in; the run's paths arrive as properties.
+    #[test]
+    fn the_script_carries_both_levers_and_no_run_path() {
+        let text = android::native_cap_script(NonZeroU32::new(3).unwrap());
+        for needle in [
+            "'-DCMAKE_JOB_POOLS=qaren_native=3'",
+            "'-DCMAKE_JOB_POOL_COMPILE=qaren_native'",
+            "'-DCMAKE_JOB_POOL_LINK=qaren_native'",
+            ">= 5368709120L",
+            "hash_key.txt",
+            "externalNativeBuild.cmake.path == null",
+            "maxParallelUsages.set(1)",
+            "n.startsWith('buildCMake') || n.startsWith('configureCMake')",
+            "note(\"unbound ${t.path}\")",
+            "System.getProperty('qaren.nativeCap.pool') != 'off'",
+            "System.getProperty('qaren.nativeCap.marker')",
+        ] {
+            assert!(text.contains(needle), "missing {needle}");
+        }
+        // The low-disk test reads the developer's folders only; QaReN's own pool string appears once.
+        assert_eq!(text.matches("-DCMAKE_JOB_POOLS=").count(), 1);
+        assert!(!text.contains('@'), "a placeholder is left");
+        assert_eq!(
+            text.matches("try {").count(),
+            text.matches("catch (Throwable").count()
+        );
+        assert!(!text.contains(".qaren-gradle") && !text.contains("/tmp"));
+    }
+
+    // R1's adapter half and R9: the arguments name the run's script and marker, and a failed write changes nothing.
+    #[test]
+    fn the_cap_reaches_the_gradle_command_or_leaves_it_unchanged() {
+        let run_dir = common::temp_repo();
+        let jobs = NonZeroU32::new(4).unwrap();
+        let mut spec = android::gradle_assemble_spec(&run_dir, "arm64-v8a", 60, None);
+        let before = spec.args.clone();
+        android::cap_native_compile(&mut spec, &run_dir, jobs, true).unwrap();
+        let dir = run_dir.join(android::NATIVE_CAP_DIR);
+        let script = dir.join("qaren-native-cap.gradle");
+        assert_eq!(
+            spec.args[before.len()..],
+            [
+                "--init-script".to_string(),
+                script.display().to_string(),
+                format!("-Dqaren.nativeCap.marker={}", dir.join("marker").display()),
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            android::native_cap_script(jobs)
+        );
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut slot_only = android::gradle_assemble_spec(&run_dir, "arm64-v8a", 60, None);
+        android::cap_native_compile(&mut slot_only, &run_dir, jobs, false).unwrap();
+        assert_eq!(slot_only.args.last().unwrap(), "-Dqaren.nativeCap.pool=off");
+
+        let blocked = common::temp_repo();
+        std::fs::write(blocked.join(android::NATIVE_CAP_DIR), "not ours").unwrap();
+        let mut unchanged = android::gradle_assemble_spec(&blocked, "arm64-v8a", 60, None);
+        assert!(android::cap_native_compile(&mut unchanged, &blocked, jobs, true).is_err());
+        assert_eq!(unchanged.args, before);
+        assert_eq!(
+            std::fs::read_to_string(blocked.join(android::NATIVE_CAP_DIR)).unwrap(),
+            "not ours"
+        );
+    }
+
+    // R6, R8: only Gradle blaming the script, or ninja refusing the pool, is the cap's failure.
+    #[test]
+    fn only_the_caps_own_failures_get_a_retry() {
+        assert_eq!(
+            android::cap_failure(&fixture("P4-script-throws.txt")),
+            Some(android::CapFailure::Script)
+        );
+        assert_eq!(
+            android::cap_failure(&fixture("P3-pool-rejected.txt")),
+            Some(android::CapFailure::PoolRejected)
+        );
+        assert_eq!(android::cap_failure(&fixture("compile-error.txt")), None);
+        // Under --warning-mode all, Gradle names the script in a deprecation's location too.
+        let warned = format!(
+            "Initialization script '<RUN_DIR>/.qaren-gradle/qaren-native-cap.gradle': line 12\n{}",
+            fixture("compile-error.txt")
+        );
+        assert_eq!(android::cap_failure(&warned), None);
+    }
 }

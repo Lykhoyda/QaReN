@@ -9,6 +9,9 @@ import { PassThrough } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { repairRunner } from '../../../dist/domain/mock-world.js';
+import { inMock, mockWorld } from '../qa/judgment-fixtures.ts';
+import '../../helpers/unhurried-identity.ts';
 
 const RUNNER = 'dev.lykhoyda.qaren.androidrunner';
 
@@ -143,9 +146,14 @@ test('a runner the device killed for memory before readiness refuses ANDROID_DEV
     exited = false;
     const before = spawns.length;
     const pending = android.startAndroidRunner('emulator-test', 'com.example.app', 0);
-    while (spawns.length === before) await setImmediate();
+    let ended = false;
+    const end = () => {
+      ended = true;
+    };
+    pending.then(end, end);
+    while (spawns.length === before && !ended) await setImmediate();
     exited = true;
-    spawns.at(-1)!.emit('exit', 0, null);
+    if (!ended) spawns.at(-1)!.emit('exit', 0, null);
     return pending.then(
       () => assert.fail('a runner that exited must not be ready'),
       (error: Error) => error.message,
@@ -165,4 +173,30 @@ test('a runner the device killed for memory before readiness refuses ANDROID_DEV
   assert.match(crashed, /^Android runner instrumentation exited before readiness \(code 0\)/);
   assert.equal(probes.length, 2);
   assert.equal(android.getAndroidRunnerState(), null);
+
+  await t.test(
+    'a named mock walk starts it once per repair and twice in all, and never for an app that is gone',
+    async () => {
+      const refused = () =>
+        android.startAndroidRunner('emulator-test', 'com.example.app', 0).then(
+          () => assert.fail('no runner may start'),
+          (error: Error) => error.message,
+        );
+      const limited = 'qaren-android-runner not started: this mocked run may not start it again';
+      const world = mockWorld();
+      const repair = (run: () => Promise<unknown>) => inMock(() => repairRunner(run, false), world);
+      const first = spawns.length;
+      assert.deepEqual(await repair(async () => [await startThenExit(), await refused()]), [
+        crashed,
+        limited,
+      ]);
+      assert.equal(await repair(startThenExit), crashed);
+      assert.equal(await repair(refused), limited);
+      assert.deepEqual([spawns.length - first, world.starts], [2, 2]);
+
+      Object.assign(world, { starts: 0, alive: false });
+      assert.equal(await repair(refused), 'mock app lost');
+      assert.deepEqual([spawns.length - first, world.starts], [2, 0]);
+    },
+  );
 });

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const BIRTH: &str = "Wed Aug 12 16:01:00 2026";
+const BIRTH_UTC: &str = "Wed Aug 12 14:01:00 2026";
 const DEVICE: &str = "AAAABBBB-1111-2222-3333-444455556666";
 
 fn failure_recovery(failure: &Failure) -> Recovery {
@@ -108,8 +109,9 @@ struct FakeRunner {
 impl FakeRunner {
     fn output(&mut self, spec: &CmdSpec) -> CmdOutput {
         match spec.label.as_str() {
+            "ps-lstart-utc" => CmdOutput::success(if self.alive { BIRTH_UTC } else { "" }),
             "ps-lstart" => {
-                if spec.args.iter().any(|s| s == "7002") { return CmdOutput::success("foreign birth"); }
+                if spec.args.iter().any(|s| s == "7002") { return CmdOutput::success("Wed Aug 12 16:02:00 2026"); }
                 if spec.args.iter().any(|s| s == "999") {
                     return if self.fault == "owner_unknown" {
                         CmdOutput::failed(1, "denied")
@@ -122,10 +124,13 @@ impl FakeRunner {
                 if self.fault == "identity_unknown" {
                     return CmdOutput::failed(1, "denied");
                 }
+                if self.fault == "other_zone" {
+                    return CmdOutput::success("Wed Aug 12 23:01:00 2026");
+                }
                 if self.fault == "identity_changed"
                     || (self.fault == "change_after_term" && self.signals.len() >= 2)
                 {
-                    return CmdOutput::success("Thu Aug 13 16:01:00 2026");
+                    return CmdOutput::success("Thu Aug 13 16:01:07 2026");
                 }
                 CmdOutput::success(if self.alive { BIRTH } else { "" })
             }
@@ -314,6 +319,9 @@ impl FakeRunner {
 impl Runner for FakeRunner {
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
         let out = self.output(spec);
+        if spec.label == "ps-lstart-utc" {
+            return out;
+        }
         self.mock.expect_run(&spec.program, out);
         self.mock.execute(spec, interruptible)
     }
@@ -420,6 +428,24 @@ fn explicit_cleanup_reaps_both_lossless_command_families_and_is_idempotent() {
         );
         assert_eq!(fake.signals, previous);
     }
+}
+
+// ps prints local times nine hours ahead of UTC here; the run was recorded two hours ahead of it.
+#[test]
+fn a_recorded_driver_is_reaped_from_another_time_zone() {
+    let (root, mut record, mut fake) = fixture("QarenIosRunner");
+    record.resources.runner_drivers[0].identity.started_utc = Some(BIRTH_UTC.into());
+    record.save(&root).unwrap();
+    fake.fault = "other_zone";
+    let receipt = fake.run_cleanup(RunnerCleanupPolicy::ReapRecordedDriver);
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Cleaned,
+        "{}",
+        receipt.to_json()
+    );
+    assert_eq!(fake.signals, ["-INT", "-TERM", "-KILL"]);
+    assert!(!record.resources.lease.unwrap().lock_dir.exists());
 }
 
 #[test]

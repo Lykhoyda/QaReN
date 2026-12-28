@@ -22,7 +22,7 @@ fn installed_request(repo: &Path, app: &Path) -> RunRequest {
 // Preflight of an installed-app check: no pnpm, no Metro port; the tool check names only git, node, ps and xcrun.
 fn script_installed_preflight(mock: &mut MockRunner, repo: &Path) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(mock, repo);
+    script_installed_plan(mock, repo, serde_json::Value::Null);
     script_installed_device(mock, repo);
 }
 
@@ -51,12 +51,7 @@ fn container(bundle: &Path) -> CmdOutput {
 fn script_installed_launch(mock: &mut MockRunner, bundle: &Path) {
     script_app_presence(mock, true);
     mock.expect_run("simctl get_app_container", container(bundle));
-    mock.expect_run(
-        "Info.plist",
-        CmdOutput::success(
-            r#"{"CFBundleShortVersionString":"1.4.0","CFBundleVersion":"42","CFBundleExecutable":"rndevagenttest"}"#,
-        ),
-    );
+    mock.expect_run("Info.plist", CmdOutput::success(INSTALLED_PLIST));
     mock.expect_run("simctl launch --terminate-running-process", CmdOutput::success(""));
 }
 
@@ -107,6 +102,8 @@ fn installed_app_walks_the_installed_release_build_and_leaves_it_in_place() {
     script_installed_launch(&mut mock, &bundle);
     script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
     let req = installed_request(&repo, &app);
+    // This mode builds nothing, so a build store it could not use does not stop it.
+    cache_root_with_mode(&req.native_cache_root, 0o755);
 
     let receipt = run(&mut mock, &req);
 
@@ -154,6 +151,135 @@ fn installed_app_walks_the_installed_release_build_and_leaves_it_in_place() {
     let line = "Tested the installed app (version 1.4.0, build 42): no React evidence, no model, strict media rules, no recording.";
     assert_eq!(report.matches(line).count(), 1, "{report}");
 }
+
+// A plan can name the release build it was written for; another installed build is refused, not started.
+#[test]
+fn installed_app_refuses_a_version_or_build_the_plan_does_not_name_before_any_launch() {
+    for (required, named, case) in [
+        (
+            serde_json::json!({"version":"1.4.0","build":"43"}),
+            "version \"1.4.0\" build \"43\"",
+            "wrong build",
+        ),
+        (
+            serde_json::json!({"version":"1.4"}),
+            "version \"1.4\"",
+            "a shorter version",
+        ),
+        (
+            serde_json::json!({"build":"042"}),
+            "build \"042\"",
+            "the same number in other text",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let bundle = installed_bundle(&repo, Some("release javascript"));
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_installed_plan(&mut mock, &repo, required);
+        script_installed_device(&mut mock, &repo);
+        script_app_presence(&mut mock, true);
+        mock.expect_run("simctl get_app_container", container(&bundle));
+        mock.expect_run("Info.plist", CmdOutput::success(INSTALLED_PLIST));
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{case}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(
+            failure.code,
+            FailureCode::InstalledAppVersionMismatch,
+            "{failure:?}"
+        );
+        assert_eq!(
+            failure.detail.as_str(),
+            format!("the plan requires {APP_ID} {named}; the installed app is version \"1.4.0\" build \"42\"; QaReN launched nothing")
+        );
+        let next = format!("install {APP_ID} {named} and re-run; or, if the installed build is the one to test, edit the plan's requires app line");
+        assert_eq!(
+            failure.next_action.as_str(),
+            format!("qaren cleanup {} --json; then {next}", run_id())
+        );
+        assert_eq!(mock.remaining(), 0, "{case}");
+        assert!(
+            device_changing(&mock).is_empty(),
+            "{:?}",
+            device_changing(&mock)
+        );
+        assert!(!labels(&mock).iter().any(|l| l == "core-walk"), "{case}");
+    }
+}
+
+#[test]
+fn installed_app_walks_the_build_the_plan_names_and_says_it_matched() {
+    let (repo, app) = app_repo();
+    let bundle = installed_bundle(&repo, Some("release javascript"));
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(
+        &mut mock,
+        &repo,
+        serde_json::json!({"version":"1.4.0","build":"42"}),
+    );
+    script_installed_device(&mut mock, &repo);
+    script_installed_launch(&mut mock, &bundle);
+    script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
+
+    let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(
+        receipt.outcomes["required_app"],
+        "matched: version \"1.4.0\" build \"42\""
+    );
+    let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+    assert_eq!(sent["phase"], "plan-preflight");
+    assert_eq!(sent["requiredApp"], true);
+}
+
+// An older core skips a requires app line above ## QA, so its silence must stop the run.
+#[test]
+fn installed_app_refuses_a_core_that_does_not_say_whether_the_plan_names_a_build() {
+    for (reply, says) in [
+        (None, "QaReN's core is older than this command"),
+        (
+            Some(serde_json::json!({})),
+            "runtime input admission refused",
+        ),
+        (
+            Some(serde_json::json!({"version":""})),
+            "runtime input admission refused",
+        ),
+        (
+            Some(serde_json::json!({"version":"1.4.0","minimum":"1"})),
+            "runtime input admission refused",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan_replies(
+            &mut mock,
+            &repo,
+            &[],
+            &[],
+            reply.clone(),
+            Some("hide-text"),
+        );
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{reply:?}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{reply:?}");
+        assert!(failure.detail.as_str().starts_with(says), "{failure:?}");
+        assert_eq!(receipt.run_id, "none", "{reply:?}");
+        assert_eq!(mock.remaining(), 0, "{reply:?}");
+    }
+}
+
+const INSTALLED_PLIST: &str = r#"{"CFBundleShortVersionString":"1.4.0","CFBundleVersion":"42","CFBundleExecutable":"rndevagenttest"}"#;
 
 const MODE_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
 
@@ -350,10 +476,14 @@ fn installed_app_forces_strict_media_rules_and_names_the_mode_to_the_core() {
         assert_eq!(payload["appSource"], "installed");
         assert_eq!(receipt.outcomes["video_policy"], "strict");
         assert_eq!(receipt.outcomes["video_policy_source"], "installed-app mode");
-        assert!(
-            !receipt.outcomes["video"].contains("--record"),
-            "{}",
-            receipt.outcomes["video"]
+        // Screenshots are taken here, so their privacy cause stays; there is no video for it to withhold.
+        assert_eq!(
+            receipt.outcomes["video"],
+            "not recorded: installed-app mode makes no recording"
+        );
+        assert_eq!(
+            check_video::video_lines(Path::new(&receipt.artifacts["report"]).parent().unwrap()),
+            ["- Video not recorded: installed-app mode makes no recording"]
         );
         assert_eq!(receipt.outcomes["media_withheld"], "generic-value/other@line 2");
         assert!(!receipt.hints.iter().any(|hint| hint.code == "MEDIA_WITHHELD_GENERIC_VALUE"));
@@ -631,7 +761,7 @@ fn installed_app_reclaims_a_dead_run_that_borrowed_its_simulator() {
 }
 
 // The two preflight replies of a plan with no inputs; the inventory carries no login snapshot.
-fn script_plan_without_login(mock: &mut MockRunner, repo: &Path) {
+fn script_plan_without_login(mock: &mut MockRunner, repo: &Path, installed: bool) {
     mock.environment
         .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
@@ -640,9 +770,13 @@ fn script_plan_without_login(mock: &mut MockRunner, repo: &Path) {
         CmdOutput::success(r#"{"ok":true,"inputProtocol":1,"requiredInputs":[]}"#),
     );
     let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
-    let output = private_preflight(serde_json::json!({"ok":true,"prepared":{
+    let mut output = private_preflight(serde_json::json!({"ok":true,"prepared":{
         "hash":qaren::candidate::sha256_hex(&plan),"blocks":[]
     },"jev":probe_json()}));
+    if installed {
+        output["requiredApp"] = serde_json::Value::Null;
+        output["screenContent"] = "hide-text".into();
+    }
     mock.expect_run(
         "walk.js --preflight-stdin",
         CmdOutput::success(&output.to_string()),
@@ -662,7 +796,7 @@ fn installed_app_drops_a_configured_login_block_before_its_inputs_are_read() {
     configure_login_block(&app);
     let bundle = installed_bundle(&repo, Some("release javascript"));
     let mut mock = MockRunner::new();
-    script_plan_without_login(&mut mock, &repo);
+    script_plan_without_login(&mut mock, &repo, true);
     script_installed_device(&mut mock, &repo);
     script_installed_launch(&mut mock, &bundle);
     script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
@@ -689,7 +823,7 @@ fn without_the_flag_a_login_block_needs_its_snapshot_in_the_inventory() {
     let (repo, app) = app_repo();
     configure_login_block(&app);
     let mut mock = MockRunner::new();
-    script_plan_without_login(&mut mock, &repo);
+    script_plan_without_login(&mut mock, &repo, false);
 
     let receipt = run(&mut mock, &request(&repo, &app, 30));
 
@@ -735,7 +869,7 @@ fn apk_sha(sha: &str) -> CmdOutput {
 // pnpm probe and no Metro port.
 fn script_android_installed_preflight(mock: &mut MockRunner, repo: &Path) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(mock, repo);
+    script_installed_plan(mock, repo, serde_json::Value::Null);
     script_borrow(mock, ONE_EMULATOR, EMULATOR);
     script_android_installed_after_borrow(mock, repo);
 }
@@ -775,8 +909,17 @@ fn script_android_installed_launch(mock: &mut MockRunner) {
 
 // The walk, the post-walk read of the APK, then teardown up to the borrowed-emulator release.
 fn script_android_installed_walk(mock: &mut MockRunner, after_sha: &str) {
+    script_android_installed_walk_result(mock, &pass_stdout(), 0, after_sha);
+}
+
+fn script_android_installed_walk_result(
+    mock: &mut MockRunner,
+    stdout: &str,
+    exit: i32,
+    after_sha: &str,
+) {
     script_drift_status(mock);
-    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    mock.expect_spawn_piped("walk.js", 9000, stdout, Some(exit));
     script_core_identity(mock);
     script_drift_status(mock);
     mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
@@ -863,6 +1006,34 @@ fn android_installed_app_walks_the_installed_release_apk_and_leaves_it_in_place(
 }
 
 #[test]
+fn android_installed_app_open_timeout_gets_android_advice_with_private_output_withheld() {
+    // The iOS advice names a runner build or download; an Android open does not normally run one.
+    let (repo, app) = app_repo();
+    let mut mock = android_mock();
+    script_android_installed_preflight(&mut mock, &repo);
+    script_android_installed_launch(&mut mock);
+    let result = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "INSTALLED_APP_OPEN_TIMEOUT",
+        "message": "[private output withheld]",
+    });
+    let stdout = format!("{}\n", envelope(3, "result", &result.to_string()));
+    script_android_installed_walk_result(&mut mock, &stdout, 4, ANDROID_APK_SHA);
+
+    let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert_eq!(
+        failure.next_action,
+        "re-run once; if it repeats, report the code with the run id"
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+}
+
+#[test]
 fn android_installed_app_refuses_a_missing_split_or_development_apk_before_any_launch() {
     for (case, script, code, next) in [
         (
@@ -916,6 +1087,55 @@ fn android_installed_app_refuses_a_missing_split_or_development_apk_before_any_l
             adb_calls(&mock)
         );
         assert!(android_app_changing(&mock).is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn android_installed_app_refuses_a_version_or_build_the_plan_does_not_name_before_any_stop() {
+    for (required, named) in [
+        (
+            serde_json::json!({"version":"19.9.0","build":"1991"}),
+            "version \"19.9.0\" build \"1991\"",
+        ),
+        (
+            serde_json::json!({"version":"19.9.1"}),
+            "version \"19.9.1\"",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = android_mock();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_installed_plan(&mut mock, &repo, required);
+        script_borrow(&mut mock, ONE_EMULATOR, EMULATOR);
+        script_android_installed_after_borrow(&mut mock, &repo);
+        mock.expect_run("pm path com.rndevagent.testapp", pm_path_single());
+        mock.expect_run("unzip -l", apk_listing(true));
+        mock.expect_run(
+            "dumpsys package com.rndevagent.testapp",
+            CmdOutput::success(DUMPSYS_PACKAGE),
+        );
+
+        let receipt = run(&mut mock, &android_installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{named}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(
+            failure.code,
+            FailureCode::InstalledAppVersionMismatch,
+            "{failure:?}"
+        );
+        assert_eq!(
+            failure.detail.as_str(),
+            format!("the plan requires {APP_ID} {named}; the installed app is version \"19.9.0\" build \"1990\"; QaReN launched nothing")
+        );
+        assert_eq!(mock.remaining(), 0, "{named}");
+        assert!(
+            !adb_calls(&mock)
+                .iter()
+                .any(|c| c.contains("monkey") || c.contains("force-stop")),
+            "{:?}",
+            adb_calls(&mock)
+        );
     }
 }
 
@@ -994,7 +1214,8 @@ fn android_installed_app_refuses_an_unreadable_apk_a_failed_stop_or_no_process_b
 fn android_installed_app_refuses_an_emulator_below_android_9_before_any_app_read() {
     let (repo, app) = app_repo();
     let mut mock = android_mock();
-    android_until_borrow(&repo, &mut mock);
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script_borrow_api(&mut mock, ONE_EMULATOR, EMULATOR, 27);
 
     let receipt = run(&mut mock, &android_installed_request(&repo, &app));
@@ -1036,7 +1257,8 @@ fn android_installed_app_refuses_a_phone_before_the_lease() {
     let mut req = android_installed_request(&repo, &app);
     req.device = Some(PHONE.into());
     let mut mock = android_mock();
-    android_until_borrow(&repo, &mut mock);
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script_phone_borrow(&mut mock, PHONE_BESIDE_OFFLINE_EMULATOR);
 
     let receipt = run(&mut mock, &req);
@@ -1054,4 +1276,395 @@ fn android_installed_app_refuses_a_phone_before_the_lease() {
         "install the release APK on an Android emulator and pass its serial with --device; or drop --installed-app"
     );
     assert!(android_app_changing(&mock).is_empty());
+}
+
+// The offline plan check promises no process cleanup; a real check stops this same helper.
+#[test]
+fn a_dry_run_lists_an_orphaned_device_helper_and_leaves_it_running() {
+    for (dry_run, outcome) in [
+        (true, qaren::device_helpers::Outcome::Listed),
+        (false, qaren::device_helpers::Outcome::StoppedTerm),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
+        if !dry_run {
+            mock.expect_run(
+                "simctl list devices -j",
+                CmdOutput::success(r#"{"devices":{}}"#),
+            );
+        }
+        let mut runner = common::host::HostRunner::new(mock);
+        runner.processes = Some(format!(
+            "4242 1 {} 960.0 S Sun Nov 15 12:34:56 2026 netsimd /sdk/emulator/netsimd\n",
+            unsafe { libc::geteuid() }
+        ));
+        let mut req = installed_request(&repo, &app);
+        req.dry_run = dry_run;
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(
+            receipt.result == ReceiptResult::Planned,
+            dry_run,
+            "{:?}",
+            receipt.failure
+        );
+        assert_eq!(receipt.device_helpers[0].outcome, Some(outcome));
+        assert_eq!(
+            runner
+                .calls
+                .iter()
+                .any(|c| c.label == "device-helper-signal"),
+            !dry_run
+        );
+        assert_eq!(runner.inner.remaining(), 0);
+        assert!(!req.runs_root.exists());
+        assert!(!req.lock_root.exists());
+    }
+}
+
+// Source: the report that a failed check of an installed production app put on-screen text in the terminal, the
+// receipt and the run folder.
+#[test]
+fn an_installed_run_hides_screen_text_unless_the_config_says_otherwise() {
+    for (line, policy, source) in [
+        ("", "hide-text", "installed-app default"),
+        ("hide-text", "hide-text", ".qaren/config.yaml"),
+        ("hide-all", "hide-all", ".qaren/config.yaml"),
+        ("show", "show", ".qaren/config.yaml"),
+    ] {
+        let (repo, app) = app_repo();
+        if !line.is_empty() {
+            let config = app.join(".qaren/config.yaml");
+            let mut yaml = std::fs::read_to_string(&config).unwrap();
+            yaml.push_str(&format!("installedApp:\n  screenContent: {line}\n"));
+            std::fs::write(&config, yaml).unwrap();
+        }
+        let bundle = installed_bundle(&repo, Some("release javascript"));
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        // `show` hides nothing, so the core is not asked to repeat it.
+        let repeated = (policy != "show").then_some(policy);
+        script_plan_replies(
+            &mut mock,
+            &repo,
+            &[],
+            &[],
+            Some(serde_json::Value::Null),
+            repeated,
+        );
+        script_installed_device(&mut mock, &repo);
+        script_installed_launch(&mut mock, &bundle);
+        script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        let asked: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+        assert_eq!(
+            asked.get("screenContent").and_then(|v| v.as_str()),
+            repeated
+        );
+        assert_eq!(core_request_payload(&mock)["screenContent"], policy);
+        assert_eq!(receipt.outcomes["screen_content_policy"], policy);
+        assert_eq!(receipt.outcomes["screen_content_policy_source"], source);
+    }
+}
+
+#[test]
+fn withheld_pictures_name_the_setting_in_the_receipt() {
+    let (repo, app) = app_repo();
+    let bundle = installed_bundle(&repo, Some("release javascript"));
+    let mut mock = MockRunner::new();
+    script_installed_preflight(&mut mock, &repo);
+    script_installed_launch(&mut mock, &bundle);
+    let media = r#"{"screenshots":{"reason":"run-policy","line":0,"count":1},"video":{"reason":"run-policy","line":0}}"#;
+    script_installed_walk(
+        &mut mock,
+        &generic_value_stdout(media, Some("eligible")),
+        0,
+        container(&bundle),
+    );
+
+    let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert!(
+        receipt.outcomes["media_withheld"].starts_with("run-policy"),
+        "{}",
+        receipt.outcomes["media_withheld"]
+    );
+}
+
+// Navigation-only mode: an installed production or TestFlight build may be navigated and never changed, so the
+// CLI hands the rule to the core, proves the core took it and says which rule ran.
+const TARGETS: [&str; 2] = ["tab-tasks", "tab-home"];
+
+fn declare_navigation(app: &Path, interaction: &str) {
+    let config = app.join(".qaren/config.yaml");
+    let mut yaml = std::fs::read_to_string(&config).unwrap();
+    yaml.push_str(&format!(
+        "installedApp:\n{interaction}  navigationTargets:\n    - tab-tasks\n    - tab-home\n"
+    ));
+    std::fs::write(&config, yaml).unwrap();
+}
+
+fn script_inventory_with(mock: &mut MockRunner, required: &[&str]) {
+    mock.environment
+        .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput::success(
+            &serde_json::json!({"ok":true,"inputProtocol":1,"requiredInputs":required}).to_string(),
+        ),
+    );
+}
+
+fn script_navigation_preflight(mock: &mut MockRunner, repo: &Path, confirmed: bool) {
+    script_inventory_with(mock, &[]);
+    let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
+    let mut output = private_preflight(serde_json::json!({"ok":true,"prepared":{
+        "hash":qaren::candidate::sha256_hex(&plan),"blocks":[]
+    },"jev":probe_json()}));
+    output["requiredApp"] = serde_json::Value::Null;
+    output["screenContent"] = "hide-text".into();
+    if confirmed {
+        output["navigationOnly"] = true.into();
+    }
+    mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(&output.to_string()));
+}
+
+// One scripted navigation-only walk. `stdout` is the core's whole stream.
+fn navigation_run(
+    stdout: &str,
+    exit: i32,
+    declared: &str,
+    edit: impl Fn(&mut RunRequest),
+) -> (qaren::receipt::Receipt, MockRunner, common::TempRepo) {
+    let (repo, app) = app_repo();
+    declare_navigation(&app, declared);
+    let bundle = installed_bundle(&repo, Some("release javascript"));
+    let mut mock = MockRunner::new();
+    script_navigation_preflight(&mut mock, &repo, true);
+    script_installed_device(&mut mock, &repo);
+    script_installed_launch(&mut mock, &bundle);
+    script_installed_walk(&mut mock, stdout, exit, container(&bundle));
+    let mut req = installed_request(&repo, &app);
+    edit(&mut req);
+    let receipt = run(&mut mock, &req);
+    (receipt, mock, repo)
+}
+
+fn confirmed(stdout: &str) -> String {
+    stdout.replace(r#""verdict":"#, r#""interaction":"navigation-only","verdict":"#)
+}
+
+fn no_device_command(mock: &MockRunner) -> bool {
+    !mock
+        .calls
+        .iter()
+        .any(|c| c.program == "xcrun" || c.program.ends_with("adb") || c.rendered().contains("simctl"))
+}
+
+#[test]
+fn a_plan_outside_navigation_only_mode_refuses_before_any_device_command() {
+    let (repo, app) = app_repo();
+    declare_navigation(&app, "  interaction: navigation-only\n");
+    let req = installed_request(&repo, &app);
+    let plan = req.plan_file.display().to_string();
+    let mut mock = MockRunner::new();
+    script_inventory_with(&mut mock, &[]);
+    mock.expect_run(
+        "walk.js --preflight-stdin",
+        CmdOutput {
+            exit_code: Some(4),
+            stdout: serde_json::json!({
+                "ok": false, "code": "PLAN_NOT_NAVIGATION_ONLY", "message": "fixed",
+                "refused": [{"line": 4, "reason": "navigation-only mode types nothing", "nextAction": "remove the line"}],
+                "jev": probe_json()
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    );
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused, "{:?}", receipt.failure);
+    assert_eq!(receipt.run_id, "none");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanNotNavigationOnly);
+    assert_eq!(failure.phase, "preflight");
+    assert_eq!(
+        failure.detail.as_str(),
+        format!("{plan}: line 4: navigation-only mode types nothing")
+    );
+    assert_eq!(
+        failure.next_action.as_str(),
+        format!("edit {plan} at line 4: remove the line; then re-run")
+    );
+    assert_eq!(receipt.outcomes["interaction_policy"], "navigation-only");
+    assert_eq!(receipt.outcomes["interaction_policy_source"], ".qaren/config.yaml");
+    let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+    assert_eq!(sent["quotedOnly"], true);
+    assert_eq!(sent["navigationOnly"], serde_json::json!({ "targets": TARGETS }));
+    assert!(no_device_command(&mock), "{:?}", labels(&mock));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn a_plan_input_refuses_navigation_only_mode_without_being_asked_for() {
+    let (repo, app) = app_repo();
+    let mut req = installed_request(&repo, &app);
+    req.navigation_only = true;
+    let mut mock = MockRunner::new();
+    script_inventory_with(&mut mock, &["PASSWORD"]);
+
+    let receipt = run(&mut mock, &req);
+
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanNotNavigationOnly);
+    assert_eq!(
+        failure.detail.as_str(),
+        "the plan declares inputs; navigation-only mode types nothing"
+    );
+    assert!(no_device_command(&mock), "{:?}", labels(&mock));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn a_runtime_that_does_not_confirm_navigation_only_mode_never_reaches_the_device() {
+    let (repo, app) = app_repo();
+    let mut req = installed_request(&repo, &app);
+    req.navigation_only = true;
+    let mut mock = MockRunner::new();
+    script_navigation_preflight(&mut mock, &repo, false);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert_eq!(
+        failure.detail.as_str(),
+        "this QaReN runtime did not confirm navigation-only mode"
+    );
+    assert!(no_device_command(&mock), "{:?}", labels(&mock));
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn the_receipt_the_report_and_the_core_state_the_interaction_policy_of_the_run() {
+    let moved = |req: &mut RunRequest| {
+        let outside = req.runs_root.parent().unwrap().join("staging.yaml");
+        std::fs::copy(&req.config_path, &outside).unwrap();
+        req.config_path = outside;
+    };
+    let cases: [(&str, &str, &dyn Fn(&mut RunRequest)); 3] = [
+        ("--navigation-only", "  interaction: full\n", &|req| req.navigation_only = true),
+        (".qaren/config.yaml", "  interaction: navigation-only\n", &|_| {}),
+        ("external config (staging.yaml)", "  interaction: navigation-only\n", &moved),
+    ];
+    for (source, declared, edit) in cases {
+        let (receipt, mock, _repo) = navigation_run(&confirmed(&pass_stdout()), 0, declared, edit);
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{source}: {:?}", receipt.failure);
+        assert_eq!(receipt.outcomes["interaction_policy"], "navigation-only", "{source}");
+        assert_eq!(receipt.outcomes["interaction_policy_source"], source);
+        assert_eq!(
+            core_request_payload(&mock)["interaction"],
+            serde_json::json!({ "policy": "navigation-only", "targets": TARGETS }),
+            "{source}"
+        );
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        assert!(report.contains("Interaction policy: navigation-only (source: "), "{report}");
+        assert_eq!(mock.remaining(), 0, "{source}");
+    }
+
+    // Full stays available on staging, stated or not, and the core is not told of a limit.
+    for (declared, source) in [(None, "default"), (Some("  interaction: full\n"), ".qaren/config.yaml")] {
+        let (repo, app) = app_repo();
+        if let Some(declared) = declared {
+            declare_navigation(&app, declared);
+        }
+        let bundle = installed_bundle(&repo, Some("release javascript"));
+        let mut mock = MockRunner::new();
+        script_installed_preflight(&mut mock, &repo);
+        script_installed_launch(&mut mock, &bundle);
+        script_installed_walk(&mut mock, &pass_stdout(), 0, container(&bundle));
+
+        let receipt = run(&mut mock, &installed_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{source}: {:?}", receipt.failure);
+        assert_eq!(receipt.outcomes["interaction_policy"], "full", "{source}");
+        assert_eq!(receipt.outcomes["interaction_policy_source"], source);
+        assert!(core_request_payload(&mock).get("interaction").is_none(), "{source}");
+        let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+        assert!(sent.get("navigationOnly").is_none(), "{source}");
+    }
+}
+
+#[test]
+fn a_walk_whose_core_does_not_confirm_navigation_only_mode_is_refused() {
+    for stdout in [
+        pass_stdout(),
+        pass_stdout().replace(r#""verdict":"#, r#""interaction":"full","verdict":"#),
+    ] {
+        let (receipt, mock, _repo) = navigation_run(&stdout, 0, "", |req| req.navigation_only = true);
+        assert_eq!(receipt.result, ReceiptResult::Refused);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert!(
+            failure
+                .detail
+                .contains("the core did not confirm navigation-only mode for this walk"),
+            "{}",
+            failure.detail
+        );
+        assert_eq!(mock.remaining(), 0);
+    }
+}
+
+const NAVIGATION_STEP: &str = "This run used navigation-only mode: QaReN typed nothing and answered no prompt. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
+
+#[test]
+fn navigation_only_failures_name_the_mode_and_never_the_full_mode_advice() {
+    let fail = r#"{"verdict":"FAIL","path":"walk","blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],"steps":[],"jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,"failure":{"step":2,"seen":"no Tasks","kind":"step"}}"#;
+    let stream = |result: &str| {
+        format!("{}\n{}\n", envelope(2, "admitted", "{}"), envelope(3, "result", result))
+    };
+    let (receipt, _, _repo) = navigation_run(&confirmed(&stream(fail)), 1, "", |req| {
+        req.navigation_only = true;
+        req.hold = Some(false);
+    });
+    assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::PlanStepFailed);
+    assert!(failure.next_action.ends_with(NAVIGATION_STEP), "{}", failure.next_action);
+    assert!(!failure.next_action.contains(MODE_STEP), "{}", failure.next_action);
+
+    for (code, mapped, next) in [
+        (
+            "NAVIGATION_ONLY_DIALOG",
+            FailureCode::NavigationOnlyDialog,
+            "answer the dialog on the device by hand, then re-run",
+        ),
+        (
+            "INTERACTION_POLICY_VIOLATION",
+            FailureCode::InteractionPolicyViolation,
+            "report the code and run ID; this is a QaReN defect",
+        ),
+    ] {
+        let refusal = serde_json::json!({ "verdict": "REFUSED", "code": code, "message": "nothing was sent" });
+        let (receipt, _, _repo) = navigation_run(&stream(&refusal.to_string()), 4, "", |req| {
+            req.navigation_only = true
+        });
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{code}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, mapped, "{code}");
+        assert_eq!(failure.next_action.as_str(), next, "{code}");
+        assert!(failure.detail.matches(code).count() <= 1, "{}", failure.detail);
+    }
 }

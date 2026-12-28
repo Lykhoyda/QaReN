@@ -1,10 +1,5 @@
 import { sleep as cancellableSleep } from '../domain/cancellation.js';
-import {
-  runNative as _runAgentDeviceImpl,
-  hasActiveSession,
-  getActiveSession,
-} from '../agent-device-wrapper.js';
-import { detectPlatform } from './platform-utils.js';
+import { runNative as _runAgentDeviceImpl, hasActiveSession } from '../agent-device-wrapper.js';
 import { fetchFindCandidates, pressCandidate } from './device-interact.js';
 import type { FindCandidate } from './device-interact.js';
 
@@ -73,13 +68,6 @@ export interface PickerResult {
   pickerPresent?: boolean;
 }
 
-export interface PickerOutcome {
-  dismissed: boolean;
-  reason: string;
-  pickerPresent?: boolean;
-  platform?: 'ios' | 'android' | null;
-}
-
 // GH #136: structural matcher for dev-client picker rows. The picker shows
 // rows shaped like `<host>:<port>` — host may be a LAN IPv4 address, an
 // Android emulator alias (10.0.2.2), a `.local` mDNS name, or a bare DNS
@@ -99,18 +87,6 @@ function looksLikeNetworkHost(host: string): boolean {
   if (IPV4_QUAD_RE.test(host)) return true;
   if (VERSION_SHAPE_RE.test(host)) return false;
   return HOSTNAME_RE.test(host);
-}
-
-export function parsePortPatternEntry(text: string | null | undefined): string | null {
-  if (typeof text !== 'string' || text.length === 0) return null;
-  for (const match of text.matchAll(PORT_PATTERN)) {
-    const host = match[1];
-    const portNum = Number.parseInt(match[2], 10);
-    if (portNum < 80 || portNum > 65535) continue;
-    if (!looksLikeNetworkHost(host)) continue;
-    return `${host}:${portNum}`;
-  }
-  return null;
 }
 
 // Rows that appear in the dev-client picker but are NOT server entries.
@@ -137,7 +113,7 @@ const HEADER_PATTERNS = [/development servers/i];
  *      is anchored to a complete trimmed line so a decorative row like
  *      `"Open localhost in browser"` cannot short-circuit the smarter
  *      port-pattern path.
- *   2. Port-pattern via parsePortPatternEntry (catches LAN IPs, .local
+ *   2. Port-pattern (catches LAN IPs, .local
  *      hostnames, and DNS names that show up on real-world dev setups).
  *   3. First non-header, non-footer row below the picker title — the row
  *      a user would tap with their finger when the URL is hidden.
@@ -257,40 +233,6 @@ export async function handleDevClientPicker(preferredPort?: number): Promise<Pic
   }
 
   return { dismissed: false, reason: 'Dev Client picker not detected', pickerPresent: false };
-}
-
-/**
- * GH #136 sub-3 / GH #523 sub-3: the single guarded seam every on-demand/auto
- * consumer routes through. The historical iOS short-circuit protected against
- * the legacy agent-device daemon respawning (D1219); every primitive this flow
- * needs (snapshot -i, press @ref) now routes through qaren-ios-runner on iOS, so
- * both platforms take the real dismiss path. Returns null ONLY when no device
- * session is open, so the MCP tool can surface a NO_SESSION error.
- */
-export async function clearDevClientPickerIfPresent(
-  platform?: 'ios' | 'android',
-  preferredPort?: number,
-): Promise<PickerOutcome | null> {
-  if (preferredPort === undefined) {
-    return {
-      dismissed: false,
-      platform: platform ?? null,
-      reason: 'Exact authority-bound Metro port is required; no picker row was selected.',
-    };
-  }
-  // SessionState.platform is typed `string | undefined`, so narrow it to the
-  // valid platforms before it can short-circuit the detectPlatform() fallback.
-  const sessionPlatform = getActiveSession()?.platform;
-  const resolved =
-    platform ??
-    (sessionPlatform === 'ios' || sessionPlatform === 'android' ? sessionPlatform : undefined) ??
-    (await detectPlatform());
-  if (resolved !== 'ios' && resolved !== 'android') {
-    return { dismissed: false, platform: null, reason: 'No iOS/Android device detected.' };
-  }
-  const res = await handleDevClientPicker(preferredPort);
-  if (res === null) return null;
-  return { ...res, platform: resolved };
 }
 
 /**

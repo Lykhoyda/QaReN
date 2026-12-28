@@ -1,0 +1,25 @@
+{
+  "schema": "qaren-run/1",
+  "run_id": "check-20261012T182516Z",
+  "created_at": "2026-10-12T18:25:16Z",
+  "phase": "cleaned",
+  "terminal": {
+    "verdict": "PASS",
+    "cancelled": false,
+    "finalVerification": {
+      "tested": "fdaff093690cd932e0c7dc3b9021fa78bc2bede6",
+      "match": true
+    },
+    "ownershipProven": true
+  },
+  "candidate": {
+    "app_id": "com.rndevagent.testapp",
+    "git_sha": "fdaff093690cd932e0c7dc3b9021fa78bc2bede6",
+    "git_dirty": false
+  },
+  "prepare": {
+    "pid": 54618,
+    "started_at": "Mon Oct 12 20:25:16 2026",
+    "command": "qaren pr 102 --plan-file /plans/102.md --json"
+  }
+}

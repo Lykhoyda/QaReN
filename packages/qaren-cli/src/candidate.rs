@@ -3,18 +3,64 @@ use crate::failure::{Failure, FailureCode};
 use crate::scenario::Scenario;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Candidate {
     pub repo_root: PathBuf,
     pub project_root: PathBuf,
+    // The selected app's folder when it is not the project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_root: Option<PathBuf>,
     pub app_id: String,
     pub git_sha: String,
     pub git_dirty: bool,
     pub lockfile_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_fingerprint: Option<String>,
+    pub worktree_fingerprint: Option<WorktreeFingerprint>,
+    // Absent for pnpm, so a pnpm candidate serializes as it always has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_manager: Option<crate::package_manager::Manager>,
+}
+
+impl Candidate {
+    pub fn manager(&self) -> crate::package_manager::Manager {
+        crate::package_manager::Manager::of_record(self.package_manager)
+    }
+}
+
+// The digest decides whether the checkout changed. The state of each file behind it only lets a failure name
+// what changed, and never leaves the process: beside a file name in a shared run.json, it could be checked
+// against guessed contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WorktreeFingerprint {
+    digest: String,
+    #[serde(skip)]
+    files: BTreeMap<String, u64>,
+}
+
+impl PartialEq for WorktreeFingerprint {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+
+impl WorktreeFingerprint {
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    fn changed_files<'a>(&'a self, now: &'a Self) -> Vec<&'a str> {
+        self.files
+            .keys()
+            .chain(now.files.keys())
+            .filter(|path| self.files.get(*path) != now.files.get(*path))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -75,65 +121,187 @@ fn resolve_explicit_worktree(runner: &mut dyn Runner, worktree: &str) -> Result<
     Ok(canonical)
 }
 
-pub fn worktree_fingerprint(repo_root: &Path, porcelain: &str) -> Result<String, String> {
-    use std::os::unix::ffi::OsStrExt;
-    let entries = parse_porcelain_z(porcelain).ok_or("invalid git status records")?;
-    let mut hasher = Sha256::new();
-    hasher.update(porcelain.as_bytes());
-    let mut paths: Vec<_> = entries
-        .into_iter()
-        .flat_map(PorcelainEntry::paths)
-        .collect();
-    paths.sort_unstable();
-    paths.dedup();
-    for path in paths {
-        let relative = Path::new(path);
-        if relative
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err("git status path escapes the candidate".into());
-        }
-        let full = repo_root.join(relative);
-        let mut parent = repo_root.to_path_buf();
-        for component in relative.parent().into_iter().flat_map(Path::components) {
-            parent.push(component);
-            if std::fs::symlink_metadata(&parent).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err("git status path has a symlinked parent".into());
-            }
-        }
-        hasher.update((path.len() as u64).to_le_bytes());
-        hasher.update(path.as_bytes());
-        let metadata = match std::fs::symlink_metadata(&full) {
-            Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                hasher.update(b"absent");
-                continue;
-            }
-            Err(_) => return Err("cannot inspect dirty candidate file".into()),
-        };
-        let content = if metadata.file_type().is_symlink() {
-            hasher.update(b"symlink");
-            std::fs::read_link(&full)
-                .map_err(|_| "cannot read candidate symlink")?
-                .as_os_str()
-                .as_bytes()
-                .to_vec()
-        } else if metadata.is_file() {
-            hasher.update(b"file");
-            std::fs::read(&full).map_err(|_| "cannot read dirty candidate file")?
-        } else {
-            return Err("git status entry is not a candidate file".into());
-        };
-        hasher.update((content.len() as u64).to_le_bytes());
-        hasher.update(&content);
-        use std::os::unix::fs::PermissionsExt;
-        hasher.update((metadata.permissions().mode() & 0o111).to_le_bytes());
-    }
-    Ok(format!("{:x}", hasher.finalize()))
+// Above this size a changed file is compared by size and modification time: reading a forgotten 10 GiB disk
+// image whole took about 36 s at every comparison, the first of them before any device work. The limit is
+// generous because a tool that rewrites a file with the same bytes also moves its modification time, and that
+// false drift fails the run.
+const CONTENT_LIMIT: u64 = 256 * 1024 * 1024;
+
+const UNREAD_ADVICE: &str =
+    "move any the app does not use out of the checkout, or add untracked ones to .gitignore";
+
+const NAMED_CHANGES: usize = 5;
+
+fn is_over_content_limit(metadata: &std::fs::Metadata) -> bool {
+    metadata.is_file() && metadata.len() > CONTENT_LIMIT
 }
 
-#[derive(Clone, Copy)]
+fn unread_bytes(repo_root: &Path, path: &str) -> Option<u64> {
+    std::fs::symlink_metadata(repo_root.join(path))
+        .ok()
+        .filter(is_over_content_limit)
+        .map(|metadata| metadata.len())
+}
+
+// A changed file for a person to read, with its size when its content is not read. Debug quoting keeps a control
+// character in a file name off the terminal.
+fn file_phrase(path: &str, unread: Option<u64>) -> String {
+    match unread {
+        Some(bytes) => format!(
+            "{path:?} ({:.1} GiB)",
+            bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+        ),
+        None => format!("{path:?}"),
+    }
+}
+
+// The same inside a failure detail, where a name with the words "private key" would make the redaction withhold
+// the whole detail.
+fn failure_file_phrase(path: &str, unread: Option<u64>) -> String {
+    if crate::redact::names_private_key(path) {
+        return "a file whose name is withheld".to_string();
+    }
+    file_phrase(path, unread)
+}
+
+// The changed files the fingerprint does not read, as a phrase for a person.
+fn unread_files(repo_root: &Path, porcelain: &str) -> Option<String> {
+    let mut unread: Vec<(u64, &str)> = parse_porcelain_z(porcelain)?
+        .into_iter()
+        .filter_map(|entry| Some((unread_bytes(repo_root, entry.path)?, entry.path)))
+        .collect();
+    unread.sort_unstable_by(|a, b| b.cmp(a));
+    let (bytes, largest) = unread.first()?;
+    let named = file_phrase(largest, Some(*bytes));
+    Some(match unread.len() - 1 {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    })
+}
+
+// The files behind a drift, as a phrase for its failure detail. Very large ones come first, so the advice about
+// them never stands without a name.
+fn changed_files_phrase(repo_root: &Path, changed: Vec<&str>) -> Option<String> {
+    let mut files: Vec<_> = changed
+        .into_iter()
+        .map(|path| (std::cmp::Reverse(unread_bytes(repo_root, path)), path))
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    let (std::cmp::Reverse(largest), _) = files.first()?;
+    let mut phrase = files
+        .iter()
+        .take(NAMED_CHANGES)
+        .map(|(std::cmp::Reverse(unread), path)| failure_file_phrase(path, *unread))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > NAMED_CHANGES {
+        phrase.push_str(&format!(" and {} more", files.len() - NAMED_CHANGES));
+    }
+    if largest.is_some() {
+        phrase.push_str(&format!(
+            " (very large files are compared by size and modification time: {UNREAD_ADVICE})"
+        ));
+    }
+    Some(phrase)
+}
+
+struct FileState {
+    kind: &'static [u8],
+    content: Vec<u8>,
+    executable: u32,
+}
+
+// None is a file that is no longer there.
+fn file_state(repo_root: &Path, path: &str) -> Result<Option<FileState>, &'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let relative = Path::new(path);
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("git status path escapes the candidate");
+    }
+    let full = repo_root.join(relative);
+    let mut parent = repo_root.to_path_buf();
+    for component in relative.parent().into_iter().flat_map(Path::components) {
+        parent.push(component);
+        if std::fs::symlink_metadata(&parent).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("git status path has a symlinked parent");
+        }
+    }
+    let metadata = match std::fs::symlink_metadata(&full) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("cannot inspect dirty candidate file"),
+    };
+    let (kind, content): (&[u8], _) = if metadata.file_type().is_symlink() {
+        let target = std::fs::read_link(&full).map_err(|_| "cannot read candidate symlink")?;
+        (b"symlink", target.as_os_str().as_bytes().to_vec())
+    } else if is_over_content_limit(&metadata) {
+        // The status-change time stays out: tagging or syncing a file moves it without touching the
+        // content, which would be false drift.
+        let seen = format!(
+            "{} {}.{}",
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec()
+        );
+        (b"unread", seen.into_bytes())
+    } else if metadata.is_file() {
+        let content = std::fs::read(&full).map_err(|_| "cannot read dirty candidate file")?;
+        (b"file", content)
+    } else {
+        return Err("git status entry is not a candidate file");
+    };
+    Ok(Some(FileState {
+        kind,
+        content,
+        executable: metadata.permissions().mode() & 0o111,
+    }))
+}
+
+pub fn worktree_fingerprint(
+    repo_root: &Path,
+    porcelain: &str,
+) -> Result<WorktreeFingerprint, String> {
+    let entries = parse_porcelain_z(porcelain).ok_or("invalid git status records")?;
+    let mut digest = Sha256::new();
+    digest.update(porcelain.as_bytes());
+    // Each file's state starts from its whole status entry: staging it or pairing a rename differently moves the
+    // digest too.
+    let mut states: BTreeMap<&str, DefaultHasher> = BTreeMap::new();
+    for entry in entries {
+        for path in entry.paths() {
+            entry.hash(states.entry(path).or_default());
+        }
+    }
+    let mut files = BTreeMap::new();
+    for (path, mut state) in states {
+        let file = file_state(repo_root, path)
+            .map_err(|why| format!("{why}: {}", failure_file_phrase(path, None)))?;
+        digest.update((path.len() as u64).to_le_bytes());
+        digest.update(path.as_bytes());
+        match file {
+            None => digest.update(b"absent"),
+            Some(file) => {
+                digest.update(file.kind);
+                digest.update((file.content.len() as u64).to_le_bytes());
+                digest.update(&file.content);
+                digest.update(file.executable.to_le_bytes());
+                (file.kind, file.content, file.executable).hash(&mut state);
+            }
+        }
+        files.insert(path.to_string(), state.finish());
+    }
+    Ok(WorktreeFingerprint {
+        digest: format!("{:x}", digest.finalize()),
+        files,
+    })
+}
+
+#[derive(Clone, Copy, Hash)]
 struct PorcelainEntry<'a> {
     status: &'a str,
     path: &'a str,
@@ -206,9 +374,9 @@ pub(crate) fn is_untracked_watchman_cookie(
 pub fn porcelain_without_qaren_state(
     porcelain_stdout: &str,
     repo_root: &Path,
-    project_root: &Path,
+    app_root: &Path,
 ) -> String {
-    let app_qaren = project_root
+    let app_qaren = app_root
         .strip_prefix(repo_root)
         .ok()
         .map(|relative| relative.join(".qaren"));
@@ -224,6 +392,7 @@ pub fn porcelain_without_qaren_state(
             && !entry.paths().all(|path| {
                 let path_ref = Path::new(path);
                 is_qaren_state_path(path)
+                    || is_gradle_output_path(repo_root, path_ref)
                     || actions.as_deref().is_some_and(|actions| {
                         path_ref == actions
                             || path_ref.parent() == Some(actions)
@@ -247,6 +416,31 @@ pub fn porcelain_without_qaren_state(
 
 fn is_qaren_state_path(path: &str) -> bool {
     path == ".qaren" || path.starts_with(".qaren/")
+}
+
+// The run's own Android build writes here, between the baseline and the comparison. Only the Gradle script beside the
+// folder tells Gradle's output from a source package or a JavaScript build that is also named `build`.
+pub(crate) fn is_gradle_output_path(repo_root: &Path, path: &Path) -> bool {
+    // Gradle makes folders, so an entry that is itself named `build` is a person's file, link or repository.
+    path.ancestors().skip(1).any(|folder| {
+        let scripts: &[&str] = match folder.file_name().and_then(|name| name.to_str()) {
+            Some("build" | ".cxx") => &["build.gradle", "build.gradle.kts"],
+            // These lie at the top of a whole build, such as the Gradle plugin a module brings, and that folder may hold
+            // no build script.
+            Some(".gradle" | ".kotlin") => &[
+                "build.gradle",
+                "build.gradle.kts",
+                "settings.gradle",
+                "settings.gradle.kts",
+            ],
+            _ => return false,
+        };
+        folder.parent().is_some_and(|project| {
+            scripts
+                .iter()
+                .any(|script| repo_root.join(project).join(script).is_file())
+        })
+    })
 }
 
 // Only file-level untracked integration outputs belong to the session.
@@ -512,11 +706,7 @@ pub fn filter_integration_entries(
 // The project's pnpm-lock.yaml hash, None when it is absent (a deletion is
 // compared as drift); any other read failure leaves the candidate unreadable.
 pub fn lockfile_sha256(project_root: &Path) -> Result<Option<String>, String> {
-    match std::fs::read(project_root.join("pnpm-lock.yaml")) {
-        Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read pnpm-lock.yaml: {}", e.kind())),
-    }
+    crate::package_manager::lockfile_sha256(project_root, crate::package_manager::Manager::Pnpm)
 }
 
 // Why a recorded candidate did not verify. Drifted is a proven change to a
@@ -629,7 +819,7 @@ fn verify_unchanged_inner(
     let project_state = porcelain_without_qaren_state(
         &porcelain.stdout,
         &recorded.repo_root,
-        &recorded.project_root,
+        recorded.app_root.as_ref().unwrap_or(&recorded.project_root),
     );
     let project_state = if tolerate_integration {
         filter_integration_entries(
@@ -644,23 +834,49 @@ fn verify_unchanged_inner(
     };
     let dirty_now = !project_state.trim().is_empty();
     if dirty_now != recorded.git_dirty {
+        // One side is clean, so every file the other side lists is a change.
+        let changed = match &recorded.worktree_fingerprint {
+            _ if dirty_now => parse_porcelain_z(&project_state)
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(PorcelainEntry::paths)
+                .collect(),
+            Some(before) => before.files.keys().map(String::as_str).collect(),
+            None => Vec::new(),
+        };
+        let changed = changed_files_phrase(&recorded.repo_root, changed)
+            .map(|files| format!("{files}; "))
+            .unwrap_or_default();
         return Err(Drifted(format!(
-            "worktree cleanliness changed: recorded dirty={}, now dirty={dirty_now}",
+            "worktree cleanliness changed: {changed}recorded dirty={}, now dirty={dirty_now}",
             recorded.git_dirty
         )));
     }
-    let fingerprint_now =
-        worktree_fingerprint(&recorded.repo_root, &project_state).map_err(Drifted)?;
-    if let Some(fp) = recorded.worktree_fingerprint.as_deref() {
-        if fp != fingerprint_now {
-            return Err(Drifted(format!(
-                "worktree contents changed: recorded fingerprint {fp}, now {fingerprint_now}"
-            )));
+    let now = worktree_fingerprint(&recorded.repo_root, &project_state).map_err(Drifted)?;
+    if let Some(before) = &recorded.worktree_fingerprint {
+        if before != &now {
+            let digests = format!("recorded fingerprint {}, now {}", before.digest, now.digest);
+            // A dirty candidate without files was read back from a run record.
+            let changed = if before.files.is_empty() {
+                Vec::new()
+            } else {
+                before.changed_files(&now)
+            };
+            return Err(Drifted(
+                match changed_files_phrase(&recorded.repo_root, changed) {
+                    Some(files) => format!("worktree contents changed: {files}; {digests}"),
+                    None => format!(
+                        "worktree contents changed: {digests}; the run record does not hold which file changed"
+                    ),
+                },
+            ));
         }
     }
-    let lockfile_now = lockfile_sha256(&recorded.project_root).map_err(Unreadable)?;
+    let manager = recorded.manager();
+    let lockfile_now = crate::package_manager::lockfile_sha256(&recorded.project_root, manager)
+        .map_err(Unreadable)?;
     if lockfile_now != recorded.lockfile_sha256 {
-        return Err(Drifted("pnpm-lock.yaml changed".to_string()));
+        return Err(Drifted(format!("{} changed", manager.lockfile())));
     }
     Ok(())
 }
@@ -670,6 +886,188 @@ pub fn resolve(
     scenario: &Scenario,
     scenario_dir: &Path,
 ) -> Result<Candidate, Failure> {
+    resolve_for_app(runner, scenario, scenario_dir, None)
+}
+
+// `app_root` is the selected app's folder when its config lies below the project root. Only the blocks, plans, playbooks
+// and QA profile in its `.qaren` are left out, of this reading and of every later comparison alike; its source counts.
+pub fn resolve_for_app(
+    runner: &mut dyn Runner,
+    scenario: &Scenario,
+    scenario_dir: &Path,
+    app_root: Option<&Path>,
+) -> Result<Candidate, Failure> {
+    let options = Resolve {
+        app_root,
+        ..Resolve::default()
+    };
+    resolve_with(runner, scenario, scenario_dir, options).map(|resolved| resolved.candidate)
+}
+
+// How `resolve_with` reads the app beyond its Git provenance.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Resolve<'a> {
+    // As in `resolve_for_app`.
+    pub app_root: Option<&'a Path>,
+    // The app config's `packageManager` key; without it the app's lockfile and package.json decide.
+    pub declared: Option<crate::package_manager::Manager>,
+    // The pull request under test: the worktree must be exactly its head before any package file is read.
+    pub pull_request: Option<crate::worktree::PullRequest<'a>>,
+    // Installed-app mode installs and builds nothing, so it reads no registry or install settings.
+    pub provenance_only: bool,
+}
+
+// The files that decide the manager and what it installs. A clean status does not see ignored files, and a sparse
+// checkout can leave a committed file out, so in every pull request's worktree each one on disk must be a regular
+// file the head commits with the same bytes (the pinned commit is the evidence: its blobs cannot change), and each
+// the head commits must be on disk as one; anything else refuses before any of them is read.
+const HEAD_MANAGER_INPUTS: [&str; 5] = [
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+];
+
+pub(crate) fn check_head_manager_inputs(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    project_root: &Path,
+    pinned: &str,
+) -> Result<(), Failure> {
+    let refuse = |detail: String| {
+        Failure::new(
+            "pr",
+            FailureCode::CandidateUnavailable,
+            detail,
+            "re-run qaren pr; the worktree must hold exactly the files the pull request head commits",
+        )
+    };
+    let mut on_disk = Vec::new();
+    for name in HEAD_MANAGER_INPUTS {
+        match std::fs::symlink_metadata(project_root.join(name)) {
+            Ok(meta) => on_disk.push((name, meta.file_type().is_file())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(refuse(format!(
+                    "cannot inspect {} in the pull request worktree ({})",
+                    name,
+                    error.kind()
+                )))
+            }
+        }
+    }
+    let rel = project_root.strip_prefix(repo_root).unwrap_or(Path::new(""));
+    let paths: Vec<String> = HEAD_MANAGER_INPUTS
+        .iter()
+        .map(|name| rel.join(name).to_string_lossy().into_owned())
+        .collect();
+    let mut args = vec![
+        "-C".to_string(),
+        repo_root.to_string_lossy().into_owned(),
+        "ls-tree".into(),
+        "-z".into(),
+        "--full-tree".into(),
+        pinned.to_string(),
+        "--".into(),
+    ];
+    args.extend(paths.iter().cloned());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    // The paths are the app's literal file names, never patterns.
+    let listed = runner.run(&CmdSpec::new("git-head-inputs", "git", &arg_refs, 30).env("GIT_LITERAL_PATHSPECS", "1"));
+    if !listed.ok() {
+        return Err(refuse(format!(
+            "cannot list the pull request head's package files: {}",
+            listed.summary()
+        )));
+    }
+    let mut committed = Vec::new();
+    for entry in listed.stdout.split('\0').filter(|e| !e.is_empty()) {
+        // <mode> SP <type> SP <object> TAB <path>
+        let Some((meta, path)) = entry.split_once('\t') else {
+            return Err(refuse(format!("unreadable git ls-tree entry {entry:?}")));
+        };
+        let regular = meta.starts_with("100644 blob ") || meta.starts_with("100755 blob ");
+        let object = meta.rsplit(' ').next().unwrap_or_default().to_string();
+        committed.push((path.to_string(), regular, object));
+    }
+    let mut compare = Vec::new();
+    for (name, path) in HEAD_MANAGER_INPUTS.iter().zip(&paths) {
+        let disk = on_disk.iter().find(|(n, _)| n == name).map(|(_, file)| *file);
+        let head = committed.iter().find(|(p, _, _)| p == path);
+        match (disk, head.map(|(_, regular, _)| *regular)) {
+            (None, None) => {}
+            (Some(true), Some(true)) => compare.push((*name, path.clone(), head.unwrap().2.clone())),
+            (Some(_), None) => {
+                return Err(refuse(format!(
+                    "{name} is in the pull request worktree but the head does not commit it"
+                )))
+            }
+            (None, Some(_)) => {
+                return Err(refuse(format!(
+                    "the pull request head commits {name} but the worktree does not hold it"
+                )))
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "{name} is not a regular file in both the pull request head and its worktree"
+                )))
+            }
+        }
+    }
+    if compare.is_empty() {
+        return Ok(());
+    }
+    // Git's object ids of the worktree bytes exactly as they are: no clean filter or line-ending conversion, which
+    // could make other bytes hash to the committed blob.
+    let mut args = vec![
+        "-C".to_string(),
+        repo_root.to_string_lossy().into_owned(),
+        "hash-object".into(),
+        "--no-filters".into(),
+        "--".into(),
+    ];
+    args.extend(compare.iter().map(|(_, path, _)| path.clone()));
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let hashed = runner.run(&CmdSpec::new("git-head-input-ids", "git", &arg_refs, 30));
+    let ids: Vec<&str> = hashed.stdout.lines().collect();
+    if !hashed.ok() || ids.len() != compare.len() {
+        return Err(refuse(format!(
+            "cannot read the pull request worktree's package files: {}",
+            hashed.summary()
+        )));
+    }
+    for ((name, _, committed), id) in compare.iter().zip(ids) {
+        if id.trim() != committed {
+            return Err(refuse(format!(
+                "{name} in the pull request worktree differs from the file its head commits"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct Resolved {
+    pub candidate: Candidate,
+    // The listed registry variables its install, that install's settings read and its Expo prebuild may receive.
+    pub granted: Vec<String>,
+    // Why they receive none, when the app's config lists some.
+    pub withheld: Option<crate::worktree::Outside>,
+}
+
+pub fn resolve_with(
+    runner: &mut dyn Runner,
+    scenario: &Scenario,
+    scenario_dir: &Path,
+    options: Resolve,
+) -> Result<Resolved, Failure> {
+    let Resolve {
+        app_root,
+        declared,
+        pull_request,
+        provenance_only,
+    } = options;
     let repo_root = match &scenario.candidate.worktree {
         Some(worktree) => resolve_explicit_worktree(runner, worktree)?,
         None => {
@@ -782,19 +1180,90 @@ pub fn resolve(
             "ensure git can inspect the checkout",
         ));
     }
-    let lockfile = project_root.join("pnpm-lock.yaml");
-    let lockfile_sha256 = match std::fs::read(&lockfile) {
+    // A pull request's checkout is compared with its pinned head before its package files are read. A clean status at
+    // that head proves its tracked files; it cannot see an ignored or sparse-checkout-omitted manager input, which
+    // `check_head_manager_inputs` proves before this runs.
+    if let Some(pinned) = pull_request.map(|pr| pr.info.head_ref_oid.as_str()) {
+        let state = porcelain_without_qaren_state(
+            &porcelain.stdout,
+            &repo_root,
+            app_root.unwrap_or(&project_root),
+        );
+        if git_sha != pinned || !state.trim().is_empty() {
+            return Err(Failure::new(
+                "pr",
+                FailureCode::PrWorktreeFailed,
+                format!(
+                    "the worktree is at {git_sha} (dirty={}), not the clean pull request head {pinned}",
+                    !state.trim().is_empty()
+                ),
+                "re-run qaren pr; the worktree must hold exactly the pull request head",
+            ));
+        }
+    }
+    let manager = crate::package_manager::select(&project_root, &repo_root, declared)?;
+    // The scrub knows a secret by how its name looks, so a listed NPM_AUTH would pass it into the app's own code. pnpm
+    // apps keep that inheritance.
+    let kept = match manager {
+        crate::package_manager::Manager::Npm => {
+            crate::package_manager::kept_names(runner, &scenario.deps.registry_auth_env)
+        }
+        crate::package_manager::Manager::Pnpm => Vec::new(),
+    };
+    runner.keep_from_children(&kept);
+    let listed = &scenario.deps.registry_auth_env;
+    // The .npmrc of a pull request picks the server npm sends a token to, and its package scripts can read one, so an npm
+    // app receives none for a pull request from outside the repository, which anyone can open. Origin is asked only when
+    // an npm install could need a registry variable, so every other run keeps its commands.
+    let outside = match pull_request {
+        Some(pr)
+            if manager == crate::package_manager::Manager::Npm
+                && (pr.info.is_cross_repository
+                    || !provenance_only
+                        && (!listed.is_empty()
+                            || !crate::package_manager::registry_auth_names(&project_root)?.is_empty())) =>
+        {
+            crate::worktree::outside_origin(runner, &pr)
+        }
+        _ => None,
+    };
+    // Installed-app provenance reads no registry or install settings: nothing installs.
+    if !provenance_only {
+        if let Some(outside) = &outside {
+            crate::package_manager::check_withheld_registry_auth(&project_root, outside)?;
+        } else {
+            crate::package_manager::check_registry_auth(
+                runner,
+                &project_root,
+                manager,
+                listed,
+            )?;
+        }
+        crate::package_manager::admit_install(runner, &project_root, manager)?;
+    }
+    let lockfile = project_root.join(manager.lockfile());
+    let lockfile_sha256 = match crate::package_manager::read_file(&lockfile) {
         Ok(bytes) => Some(sha256_hex(&bytes)),
         Err(e) => {
             return Err(Failure::new(
                 "validate",
                 FailureCode::CandidatePathInvalid,
                 format!("cannot read {} for provenance: {e}", lockfile.display()),
-                "the candidate must carry a pnpm-lock.yaml; commit one or fix project_root",
+                format!(
+                    "the candidate must carry a {}; commit one or fix project_root",
+                    manager.lockfile()
+                ),
             ))
         }
     };
-    let project_state = porcelain_without_qaren_state(&porcelain.stdout, &repo_root, &project_root);
+    let app_root = app_root
+        .filter(|root| *root != project_root)
+        .map(Path::to_path_buf);
+    let project_state = porcelain_without_qaren_state(
+        &porcelain.stdout,
+        &repo_root,
+        app_root.as_ref().unwrap_or(&project_root),
+    );
     // Handoff-mode baselines are normalized through the integration filter so
     // the same comparison holds before and after the session applies (or has
     // left applied) its declared integration surface.
@@ -812,6 +1281,9 @@ pub fn resolve(
     } else {
         project_state
     };
+    if let Some(files) = unread_files(&repo_root, &project_state) {
+        eprintln!("▸ very large changed or untracked files in this checkout: {files}. QaReN looks for changes in them by size and modification time, but a run without --installed-app still reads native inputs, such as files under the app's assets/, in full: that is slow at this size. A change to one during such a run can fail it. To avoid both, {UNREAD_ADVICE}");
+    }
     let fingerprint = worktree_fingerprint(&repo_root, &project_state).map_err(|detail| {
         Failure::new(
             "validate",
@@ -820,14 +1292,21 @@ pub fn resolve(
             "restore readable candidate files and retry",
         )
     })?;
-    Ok(Candidate {
+    let candidate = Candidate {
         repo_root,
         project_root,
+        app_root,
         app_id: scenario.candidate.app_id.clone(),
         git_sha,
         git_dirty: !project_state.trim().is_empty(),
         lockfile_sha256,
         worktree_fingerprint: Some(fingerprint),
+        package_manager: manager.recorded(),
+    };
+    Ok(Resolved {
+        candidate,
+        granted: if outside.is_some() { Vec::new() } else { listed.clone() },
+        withheld: outside.filter(|_| !listed.is_empty()),
     })
 }
 

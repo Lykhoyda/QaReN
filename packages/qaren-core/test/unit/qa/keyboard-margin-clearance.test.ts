@@ -64,6 +64,7 @@ interface Shape {
   noFrame?: boolean;
   nativeHidden?: boolean;
   higherWindow?: Rect;
+  extra?: NativeNode[];
 }
 
 function screen({
@@ -84,6 +85,7 @@ function screen({
   noFrame,
   nativeHidden,
   higherWindow,
+  extra = [],
 }: Shape = {}): Screen {
   const all: NativeNode[] = [
     { ref: '@app', type: 'Application', rect: { x: 0, y: 0, width: 400, height: 800 } },
@@ -162,6 +164,7 @@ function screen({
     ...(higherWindow
       ? [{ ref: '@higher', type: 'Window', parentIndex: 0, rect: higherWindow }]
       : []),
+    ...extra,
     ...(keyboard !== false
       ? [{ ref: '@keyboard', type: 'Keyboard', parentIndex: 0, rect: keyboardRect }]
       : []),
@@ -197,14 +200,26 @@ function screen({
   };
 }
 
+interface Submit {
+  // The target is a plain native view that only React names, by this role.
+  role?: string;
+  labelOnly?: boolean;
+  rect?: Rect;
+}
+
 // A capture whose React hit test runs when it carries native presence: the overlay's host takes the
 // touch at the target's centre. An ordinary capture (presence false) carries no presence.
-async function hitTested(overlay: Rect, keyboard = true, withPresence = true): Promise<Screen> {
+async function hitTested(
+  overlay: Rect,
+  keyboard = true,
+  withPresence = true,
+  { role, labelOnly, rect = keyboard ? EDGE : FOOTER }: Submit = {},
+): Promise<Screen> {
   const base = nativeCapture();
   base.keyboardVisible = keyboard;
   const presence = (nodeIndex: number) => ({ ...base.nodes[1].presence, nodeIndex });
   const views = [
-    { id: 'submit', label: 'Continue', rect: keyboard ? EDGE : FOOTER },
+    { id: labelOnly ? undefined : 'submit', label: 'Continue', rect },
     { id: 'bar', label: 'Bar', rect: overlay },
   ];
   base.nodes = [
@@ -225,7 +240,7 @@ async function hitTested(overlay: Rect, keyboard = true, withPresence = true): P
       index: i + 2,
       depth: 2,
       parentIndex: 1,
-      type: 'Button',
+      type: role && view.label === 'Continue' ? 'Other' : 'Button',
       identifier: view.id,
       label: view.label,
       enabled: true,
@@ -294,7 +309,16 @@ async function hitTested(overlay: Rect, keyboard = true, withPresence = true): P
     appId: 'com.test',
     native: async () => (withPresence ? base : { ...base, presenceCapture: undefined }),
     react: async () => ({
-      interactive: [],
+      interactive: role
+        ? [
+            {
+              role,
+              testID: labelOnly ? undefined : 'submit',
+              text: 'Continue',
+              capabilities: { press: true, fill: false },
+            },
+          ]
+        : [],
       hostEvidence: evidence,
       verdict: { state: 'ok', path: 'interactive', complete: true },
     }),
@@ -432,13 +456,19 @@ test('T2: a real overlay cutting the band keeps the clearance scroll and its ref
 const INNER_BAR: Rect = { x: 0, y: 470, width: 400, height: 30 };
 
 // Serves the capture mode the walker asks for; the keyboard is up until the first dismissal.
-function modeAware(f: ReturnType<typeof device>, late = false, bar = INNER_BAR): boolean[] {
+function modeAware(
+  f: ReturnType<typeof device>,
+  late = false,
+  bar = INNER_BAR,
+  submit?: (keyboard: boolean) => Submit,
+): boolean[] {
   const modes: boolean[] = [];
   f.deps.captureScreen = async (options) => {
     f.calls.push('capture');
     const presence = options?.platformPresence === true;
     modes.push(presence);
-    const s = await hitTested(bar, count(f, 'dismiss') === 0, presence);
+    const keyboard = count(f, 'dismiss') === 0;
+    const s = await hitTested(bar, keyboard, presence, submit?.(keyboard));
     if (presence && late) {
       s.coverage = { ...s.coverage!, native: 'incomplete' };
       s.captureCoverage = { ...(s.captureCoverage ?? s.coverage), native: 'incomplete' };
@@ -471,6 +501,28 @@ test('T2b: the one presence recapture names the bar: no clearance, the clearance
   assert.match(seen(outcome), OFF_SCREEN);
 });
 
+for (const [labelOnly, before, after, sent] of [
+  [false, 'button', 'button', ['scroll', 'press']],
+  [false, 'button', 'link', ['scroll']],
+  [true, 'button', 'button', ['scroll', 'press']],
+  [true, 'button', 'link', ['scroll']],
+  // Without a testID only a button is found again.
+  [true, 'link', 'link', ['scroll']],
+] as const) {
+  test(`T2b: a ${before} only React names, ${labelOnly ? 'without' : 'with'} a testID, that the scroll clears as a ${after}: ${sent.join(', ')}`, async () => {
+    const f = device();
+    modeAware(f, false, INNER_BAR, () =>
+      count(f, 'scroll')
+        ? { role: after, labelOnly, rect: ABOVE }
+        : { role: before, labelOnly, rect: EDGE },
+    );
+    const step = parsePlan(`1. Tap "${labelOnly ? 'Continue' : 'submit'}"\n`).blocks![0];
+    const outcome = await walkBlock(step, f.deps);
+    assert.deepEqual(dispatched(f), sent, JSON.stringify({ calls: f.calls, seen: seen(outcome) }));
+    assert.equal(outcome.block.outcome, sent.length === 2 ? 'pass' : 'fail');
+  });
+}
+
 test('T1: on real capture modes, the recapture proves nothing covers the centre: clearance, one press', async () => {
   const f = device();
   const modes = modeAware(f, false, { x: 0, y: 100, width: 400, height: 40 });
@@ -484,6 +536,29 @@ test('T1: on real capture modes, the recapture proves nothing covers the centre:
   assert.equal(count(f, 'dismiss'), 1);
   assert.equal(count(f, 'scroll'), 0);
   assert.equal(count(f, 'press'), 1);
+});
+
+test('a button only React names keeps its identity across both kinds of read: clearance, one press', async () => {
+  const f = device();
+  modeAware(f, false, { x: 0, y: 100, width: 400, height: 40 }, () => ({ role: 'button' }));
+  const outcome = await walkBlock(tap(), f.deps);
+  assert.equal(
+    outcome.block.outcome,
+    'pass',
+    JSON.stringify({ calls: f.calls, seen: seen(outcome) }),
+  );
+  assert.deepEqual(dispatched(f), ['dismiss-keyboard', 'press']);
+});
+
+test('a target that comes back from the clearance as another control is refused with no press', async () => {
+  const f = device();
+  modeAware(f, false, { x: 0, y: 100, width: 400, height: 40 }, (keyboard) => ({
+    role: keyboard ? 'button' : 'link',
+  }));
+  const outcome = await walkBlock(tap(), f.deps);
+  assert.equal(outcome.block.outcome, 'fail');
+  assert.deepEqual(dispatched(f), ['dismiss-keyboard']);
+  assert.match(seen(outcome), /did not settle across 4 captures/);
 });
 
 test('T2b: a late presence recapture still clears the keyboard, then presses once', async () => {
@@ -1311,6 +1386,43 @@ for (const shape of [
   });
 }
 
+// As the Android runner reports the text handle that the clearance swipe raises and the blur removes.
+const TEXT_HANDLE: NativeNode = {
+  ref: '@handle',
+  type: 'android.view.View',
+  parentIndex: 1,
+  identifier: 'insertion_handle',
+  textHandle: true,
+  rect: { x: 60, y: 440, width: 40, height: 40 },
+};
+
+// On API 30 and API 37 emulators the handle's going was the only difference in every logged refusal.
+test('a text handle that goes away with the keyboard still sends the tap', async () => {
+  const resolved = screen({ keyboard: false, rect: FOOTER });
+  const f = androidDevice(screen({ rect: UNDER, extra: [TEXT_HANDLE] }), resolved);
+  expectAndroidProofPress(f, resolved);
+  const result = await walkBlock(tap(), f.deps);
+  assert.equal(result.block.outcome, 'pass', JSON.stringify(result.failure));
+  assert.deepEqual(dispatched(f), ['scroll', 'dismiss-keyboard', 'press']);
+});
+
+const SAME_ID: NativeNode = { ...TEXT_HANDLE, ref: '@same-id', textHandle: undefined };
+for (const [name, gone] of [
+  ['an app row', { title: 'Typing a note', extra: [TEXT_HANDLE] }],
+  ['an app element with the same testID as the text handle', { extra: [TEXT_HANDLE, SAME_ID] }],
+] as [string, Shape][]) {
+  test(`${name} that goes away with the keyboard refuses the tap`, async () => {
+    const f = androidDevice(
+      screen({ rect: UNDER, ...gone }),
+      screen({ keyboard: false, rect: FOOTER }),
+    );
+    const result = await walkBlock(tap(), f.deps);
+    assert.equal(result.block.outcome, 'fail');
+    assert.match(seen(result), /ACTION_CONTEXT_CHANGED/);
+    assert.deepEqual(dispatched(f), ['scroll', 'dismiss-keyboard']);
+  });
+}
+
 test('AI-796 A1 viewport routes through one ordinary scroll with no keyboard clearance', async () => {
   const f = device(
     screen({ rect: UNDER, list: true, listRect: { x: 0, y: 120, width: 400, height: 370 } }),
@@ -1410,7 +1522,9 @@ test('B0 competing cause: duplicate same-spelling identifiers', async () => {
   assert.notEqual(result.failure?.suggestion, B0_NEXT);
 });
 
-test('B0 rejected Wait poll is not revived by the admitted recovery read', async () => {
+// A Wait that fails under the keyboard says so, also when its time limit cut its last poll: the complete read after it
+// shows the text still covered.
+test('B0 a cut Wait poll leaves the miss to the complete read after it', async () => {
   const f = device(screen(B0_TITLE));
   f.deps.platform = 'android';
   const capture = f.deps.captureScreen;
@@ -1422,8 +1536,8 @@ test('B0 rejected Wait poll is not revived by the admitted recovery read', async
   const result = await walkBlock(b0Plan('wait'), f.deps);
   assert.equal(reads, 4);
   assert.equal(result.block.outcome, 'fail');
-  assert.notEqual(result.failure?.subreason, 'keyboard-covered');
-  assert.notEqual(result.failure?.suggestion, B0_NEXT);
+  assert.equal(result.failure?.subreason, 'keyboard-covered', seen(result));
+  assert.equal(result.failure?.suggestion, B0_NEXT);
 });
 
 for (const kind of ['check', 'wait'] as const) {
@@ -1595,7 +1709,7 @@ test('B0 parity keeps verdicts and dependency calls', async (t) => {
     assert.deepEqual(calls, B0_CALLS[name], name);
     if (name === '550 ms deadline')
       assert.match(seen(result), /ITEM_DEADLINE_EXCEEDED|VISIBILITY_UNSURE/);
-    if (platform === 'ios') assert.notEqual(result.failure?.subreason, 'keyboard-covered');
+    if (platform === 'ios') assert.equal(result.failure?.subreason, 'keyboard-covered', name);
   }
 
   for (const selector of [{ text: 'Continue' }, { id: 'submit' }] as const) {

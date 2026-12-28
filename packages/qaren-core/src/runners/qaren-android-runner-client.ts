@@ -14,7 +14,7 @@ import {
   unavailableProvenance,
   type ProvenanceReporter,
 } from '../qa/label-provenance.js';
-import { currentInputs } from '../qa/inputs.js';
+import { runnerMessage, runnerStartOutput } from './runner-text.js';
 /*
  * Copyright (c) 2026 Anton Lykhoyda
  * SPDX-License-Identifier: MIT
@@ -51,6 +51,7 @@ import {
   withDeadline,
   interruptible,
 } from '../domain/cancellation.js';
+import { mockWorldLost, prepareRunnerStart } from '../domain/mock-world.js';
 import type { ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -110,6 +111,9 @@ import { readProcessBirth } from '../lifecycle/process-birth.js';
 import { openAuthorityStore } from '../util/sqlite-store.js';
 import {
   ANDROID_RUNNER_ARTIFACT_UNAVAILABLE,
+  ANDROID_RUNNER_BUILD_CEILING_MS,
+  ANDROID_RUNNER_BUILD_FAILED,
+  ANDROID_RUNNER_BUILD_TIMEOUT,
   failureText,
   resolveAndroidInstallAction,
   runnerInstallBlock,
@@ -164,7 +168,7 @@ const ANDROID_REBUILD_COMPLETION_RETRY_MS = 1_000;
 const ANDROID_REBUILD_COMPLETION_ATTEMPTS = 5;
 const ANDROID_REBUILD_CLEANUP_TIMEOUT_MS = 30_000;
 const ADB_CLEANUP_TIMEOUT_MS = 5_000;
-const GRADLE_BUILD_TIMEOUT_MS = 600_000; // cold assembleDebug can take minutes on a fresh machine
+const GRADLE_BUILD_TIMEOUT_MS = ANDROID_RUNNER_BUILD_CEILING_MS;
 const ADB_INSTALL_TIMEOUT_MS = 120_000;
 // Android writes a process's exit record once both its death and the low-memory killer's report have
 // arrived, which can trail the instrumentation's own exit by a moment.
@@ -261,7 +265,7 @@ export interface RunAndroidArgs {
 interface RunnerResponse {
   ok: boolean;
   data?: unknown;
-  error?: { message: string; code?: string; mutation?: string; reason?: string };
+  error?: { message: string; code?: string; mutation?: string; reason?: string; cover?: unknown };
   v?: number;
 }
 
@@ -283,6 +287,8 @@ interface RunnerSnapshotNode {
   clickable?: boolean;
   heading?: boolean;
   scrollable?: boolean;
+  textHandle?: boolean;
+  drawingOrder?: number;
   secure?: boolean;
   focused?: boolean;
 }
@@ -656,6 +662,166 @@ async function replaceBlockedRunnerApps(
   await step('the one reinstall failed too', installPair);
 }
 
+function apkSha256(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+/** Gradle exited unsuccessfully; its message is the one open has always shown. */
+export class RunnerGradleBuildError extends Error {}
+
+interface GradleProgress {
+  lastTask?: string;
+}
+
+function lastGradleTask(error: unknown): string | undefined {
+  const stdout = (error as { stdout?: unknown } | null)?.stdout;
+  if (typeof stdout !== 'string' && !Buffer.isBuffer(stdout)) return undefined;
+  return String(stdout)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('> Task'))
+    .at(-1);
+}
+
+async function runRunnerGradleBuild({
+  signal,
+  timeoutMs,
+  progress,
+  killSignal,
+}: {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  progress?: GradleProgress;
+  killSignal?: NodeJS.Signals;
+}): Promise<void> {
+  try {
+    // An abort of this explicit signal (not the ambient one) rejects through Node with the stdout
+    // printed so far, which names the last Gradle task.
+    const result = await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
+      cwd: RN_ANDROID_RUNNER_DIR,
+      maxBuffer: 10 * 1024 * 1024,
+      signal,
+      ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
+      ...(killSignal ? { killSignal } : {}),
+    });
+    // A build that returns after its bound still names the task it last ran.
+    if (progress) progress.lastTask = lastGradleTask(result) ?? progress.lastTask;
+  } catch (err) {
+    if (progress) progress.lastTask = lastGradleTask(err) ?? progress.lastTask;
+    throwIfCancelled(signal);
+    if (isAbort(err)) throw err;
+    throw new RunnerGradleBuildError(
+      `qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in ${RN_ANDROID_RUNNER_DIR}). ` +
+        `Ensure the Android SDK + a JDK are installed and on PATH. ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+}
+
+// One-shot: the pair prepare built in this process, taken and cleared by the next open.
+let preparedRunnerBuild: AndroidRunnerBuildIdentity | undefined;
+
+export type AndroidRunnerBuildBound =
+  | { kind: 'ceiling' }
+  | { kind: 'walk-reserve'; reserveMs: number; suggestedWalkSeconds: number };
+
+export type AndroidRunnerBuildStatus = 'built' | 'embedded' | 'deferred';
+
+/**
+ * Builds a source runtime's runner pair before the app's attach clock starts. Embedded runtimes and
+ * runner roots open cannot build return at once with no timer; open then keeps its own refusals.
+ */
+export async function prepareAndroidRunnerBuild({
+  limitAt,
+  bound,
+  beforeBuild,
+}: {
+  limitAt: number;
+  bound: AndroidRunnerBuildBound;
+  beforeBuild?: () => Promise<void>;
+}): Promise<{ status: AndroidRunnerBuildStatus; ms: number }> {
+  const started = performance.now();
+  const elapsed = () => performance.now() - started;
+  let artifacts: ReturnType<typeof resolveAndroidRunnerArtifacts>;
+  try {
+    artifacts = resolveAndroidRunnerArtifacts(
+      { appApk: APK_APP, testApk: APK_TEST },
+      runtimeModuleDirForTest,
+    );
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return { status: 'deferred', ms: elapsed() };
+  }
+  if (artifacts.provenance !== 'build-local') return { status: 'embedded', ms: elapsed() };
+  if (!existsSync(GRADLEW)) return { status: 'deferred', ms: elapsed() };
+
+  const ambient = cancellationSignal();
+  const timer = new AbortController();
+  const bounded = new Error('the Android runner build reached its bound');
+  const remaining = limitAt - performance.now();
+  if (remaining <= 0) timer.abort(bounded);
+  const handle = remaining > 0 ? setTimeout(() => timer.abort(bounded), remaining) : undefined;
+  // The timer can fire late behind synchronous lock and hash work; the monotonic clock is the bound.
+  const checkBound = () => {
+    if (!timer.signal.aborted && performance.now() >= limitAt) timer.abort(bounded);
+    timer.signal.throwIfAborted();
+  };
+  let phase: 'driver check' | 'fence wait' | 'gradle build' = 'driver check';
+  let probed = false;
+  const progress: GradleProgress = {};
+  try {
+    if (beforeBuild) await interruptible(beforeBuild, timer.signal);
+    probed = true;
+    checkBound();
+    phase = 'fence wait';
+    const signal = cancellationSignal(timer.signal);
+    // On abort the fence stops this process group's provisioning children before it rejects. It
+    // releases its row only once they are proven gone, otherwise keeps it marked retained, and
+    // never changes another owner's row.
+    await withAndroidRunnerApkLock(
+      ANDROID_APK_LOCK,
+      async () => {
+        phase = 'gradle build';
+        checkBound();
+        // The fence stops the provisioning group afterwards; this signal is only the direct abort.
+        await runRunnerGradleBuild({ signal, progress, killSignal: 'SIGKILL' });
+        const built = {
+          appSha256: apkSha256(artifacts.appApk),
+          testSha256: apkSha256(artifacts.testApk),
+        };
+        checkBound();
+        preparedRunnerBuild = built;
+      },
+      { signal },
+    );
+    return { status: 'built', ms: elapsed() };
+  } catch (error) {
+    preparedRunnerBuild = undefined;
+    if (ambient?.aborted) throw error;
+    // A foreign driver's refusal wins over a bound reached while the probe was answering.
+    if (!probed && error !== bounded) throw error;
+    if (timer.signal.aborted) {
+      const at =
+        bound.kind === 'ceiling'
+          ? `the ${ANDROID_RUNNER_BUILD_CEILING_MS / 1000} s build ceiling`
+          : `its ${Math.ceil(bound.reserveMs / 1000)} s reserve of the walk budget for attaching the app`;
+      const suggestion =
+        bound.kind === 'walk-reserve'
+          ? `; suggested walk budget: at least ${bound.suggestedWalkSeconds} s`
+          : '';
+      throw new Error(
+        `${ANDROID_RUNNER_BUILD_TIMEOUT}: QaReN's own Android runner build stopped in ${phase} after ${(elapsed() / 1000).toFixed(1)} s at ${at}; last Gradle step seen: ${progress.lastTask ?? 'none'}; the app was not attached yet${suggestion}`,
+        { cause: error },
+      );
+    }
+    if (error instanceof RunnerGradleBuildError)
+      throw new Error(`${ANDROID_RUNNER_BUILD_FAILED}: ${error.message}`, { cause: error });
+    throw error;
+  } finally {
+    if (handle) clearTimeout(handle);
+  }
+}
+
 async function ensureAndroidRunnerInstalled(
   deviceId?: string,
   opts: { forceReinstall?: boolean; signal?: AbortSignal } = {},
@@ -717,28 +883,26 @@ async function ensureAndroidRunnerInstalled(
       // Gradle's incremental build establishes the expected bytes for the current
       // shipped source, even when APKs from an earlier checkout still exist.
       if (artifacts.provenance === 'build-local') {
-        try {
-          await execFileAsync(GRADLEW, buildGradleAssembleArgs(), {
-            cwd: RN_ANDROID_RUNNER_DIR,
-            timeout: GRADLE_BUILD_TIMEOUT_MS,
-            maxBuffer: 10 * 1024 * 1024,
-            signal: opts.signal,
-          });
-        } catch (err) {
-          throwIfCancelled(opts.signal);
-          if (isAbort(err)) throw err;
-          throw new Error(
-            `qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in ${RN_ANDROID_RUNNER_DIR}). ` +
-              `Ensure the Android SDK + a JDK are installed and on PATH. ${err instanceof Error ? err.message : String(err)}`,
-            { cause: err },
-          );
+        // The prepared pair is used once, and only while its exact bytes are still the outputs.
+        const prepared = preparedRunnerBuild;
+        preparedRunnerBuild = undefined;
+        if (
+          prepared &&
+          existsSync(artifacts.appApk) &&
+          existsSync(artifacts.testApk) &&
+          apkSha256(artifacts.appApk) === prepared.appSha256 &&
+          apkSha256(artifacts.testApk) === prepared.testSha256
+        ) {
+          process.stderr.write('qaren-core: android-open gradle=skipped\n');
+        } else {
+          await runRunnerGradleBuild({ signal: opts.signal, timeoutMs: GRADLE_BUILD_TIMEOUT_MS });
         }
       }
 
       throwIfCancelled(opts.signal);
       const expectedBuild: AndroidRunnerBuildIdentity = {
-        appSha256: createHash('sha256').update(readFileSync(artifacts.appApk)).digest('hex'),
-        testSha256: createHash('sha256').update(readFileSync(artifacts.testApk)).digest('hex'),
+        appSha256: apkSha256(artifacts.appApk),
+        testSha256: apkSha256(artifacts.testApk),
       };
       if (
         artifacts.expectedBuild &&
@@ -1594,6 +1758,7 @@ export async function invalidateAndroidRunnerApks(
   rm: (path: string) => void = (p) => rmSync(p, { force: true }),
   signal?: AbortSignal,
 ): Promise<void> {
+  preparedRunnerBuild = undefined;
   await withAndroidRunnerApkLock(
     ANDROID_APK_LOCK,
     async () => {
@@ -1791,6 +1956,7 @@ async function startAndroidRunnerAttempt(
   const signal = cancellationSignal(opts._rebuildSignal);
   const preparation = prepareReader(authority.appId);
   const fixture = preparation ? await preparation : undefined;
+  const takeStart = await prepareRunnerStart('qaren-android-runner');
   return new Promise((resolve, reject) => {
     let resolved = false;
     let forwardRemoved = false;
@@ -1805,6 +1971,12 @@ async function startAndroidRunnerAttempt(
     if (preparation && signal?.aborted) {
       removeForward();
       return reject(signal.reason);
+    }
+    try {
+      takeStart();
+    } catch (error) {
+      removeForward();
+      return reject(error);
     }
     const spawnedAt = Date.now();
     const child = spawn(
@@ -1838,9 +2010,7 @@ async function startAndroidRunnerAttempt(
     // its ~64KB buffer and wedge the child.
     let diag = '';
     const capture = (chunk: Buffer) => {
-      diag = currentInputs()?.hasInputs
-        ? '[private output withheld]'
-        : (diag + chunk.toString('utf-8')).slice(-4_000);
+      diag = runnerStartOutput(diag, chunk.toString('utf-8'));
     };
     child.stdout?.on('data', capture);
     child.stderr?.on('data', capture);
@@ -2459,6 +2629,7 @@ export async function sendActiveAndroidPlayProtectDecline(
       if (!capability && !command) return 'runner-stale';
       if (!capability || !command) return 'press-refused';
       throwIfCancelled();
+      if (mockWorldLost()) throw new QaDispatchError('MOCK_SCENARIO_LOST');
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0) return 'press-refused';
       const request = {
@@ -2475,6 +2646,7 @@ export async function sendActiveAndroidPlayProtectDecline(
   } catch (error) {
     throwIfCancelled();
     if (isAbort(error)) throw error;
+    if (error instanceof QaDispatchError && error.code === 'MOCK_SCENARIO_LOST') throw error;
     if (error instanceof DeclineOwnershipError || runnerState !== expected || !leaseMatches())
       return 'authority-changed';
     return 'press-refused';
@@ -2975,6 +3147,8 @@ function mapRunnerNodesToFlat(nodes: RunnerSnapshotNode[], qa = false): FlatNode
     if (qa && n.heading === true) flat.heading = true;
     if (qa && n.focused === true) flat.focused = true;
     if (qa && typeof n.scrollable === 'boolean') flat.scrollable = n.scrollable;
+    if (qa && n.textHandle === true) flat.textHandle = true;
+    if (qa && isNonNegativeSafeInteger(n.drawingOrder)) flat.drawingOrder = n.drawingOrder;
     if (n.label !== undefined) flat.label = n.label;
     if (n.identifier !== undefined) flat.identifier = n.identifier;
     if (n.packageName !== undefined) flat.packageName = n.packageName;
@@ -3181,6 +3355,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
   if (args.keyboardWaitMs !== undefined) body.keyboardWaitMs = args.keyboardWaitMs;
   if (args.secureInput !== undefined) body.secureInput = args.secureInput;
   if (args.operationToken !== undefined) body.operationToken = args.operationToken;
+  if (args.qaContext?.coverScreenshotAllowed) body.coverScreenshot = true;
 
   let resp: RunnerResponse;
   let recovery: TransportRecovery | undefined;
@@ -3314,17 +3489,17 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       ...(recovery ? { transportRecovery: recovery } : {}),
       ...(mutation !== undefined ? { mutation } : {}),
       ...(reason !== undefined ? { reason } : {}),
+      ...(code === 'FOCUS_TARGET_OCCLUDED' ? { cover: resp.error?.cover } : {}),
     };
+    const shown = runnerMessage(message, code, args);
     if (code) {
       return failResult(
-        message,
+        shown,
         code as Parameters<typeof failResult>[1],
         Object.keys(failExtras).length > 0 ? failExtras : undefined,
       );
     }
-    return Object.keys(failExtras).length > 0
-      ? failResult(message, failExtras)
-      : failResult(message);
+    return Object.keys(failExtras).length > 0 ? failResult(shown, failExtras) : failResult(shown);
   }
 
   if (args.command === 'tap') {
@@ -3379,6 +3554,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
       keyboardVisible?: unknown;
       presenceCapture?: unknown;
       pointScale?: unknown;
+      statusBarBottom?: unknown;
       requiresFreshGeneration?: unknown;
     };
     if (Array.isArray(data.nodes)) {
@@ -3399,11 +3575,18 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
         presence && typeof presence === 'object' && 'pointScale' in presence
           ? presence.pointScale
           : undefined;
+      const statusBar =
+        typeof data.statusBarBottom === 'number' &&
+        Number.isFinite(data.statusBarBottom) &&
+        data.statusBarBottom > 0
+          ? { statusBarBottom: data.statusBarBottom }
+          : {};
       const outcome: RefMapUpdateOutcome = staleGeneration
         ? { applied: false, reason: 'snapshot-ref-freshness-unknown' }
         : updateRefMapFromFlat(flat, {
             ...freshness,
             pointScale: data.pointScale ?? presencePointScale,
+            ...statusBar,
           });
       const snapshotVerdict = buildSnapshotVerdict('qaren-android-runner', flat.length, outcome);
       const producerDropped = data.normalizationDroppedNodes;
@@ -3421,6 +3604,7 @@ export async function runAndroid(args: RunAndroidArgs): Promise<ToolResult> {
           data.pointScale > 0
             ? { pointScale: data.pointScale }
             : {}),
+          ...statusBar,
           ...(typeof data.truncated === 'boolean' ? { truncated: data.truncated } : {}),
           ...(Number.isSafeInteger(dropped) ? { normalizationDroppedNodes: dropped } : {}),
           ...freshness,

@@ -1,13 +1,14 @@
 use crate::adapters::{android, ios};
-use crate::buildplan::BuildDecision;
+use crate::buildplan::{BuildDecision, BuildPlan};
 use crate::cancel::ensure_running;
 use crate::candidate::{self, sha256_hex};
+use crate::check_video::CheckVideo;
 use crate::commands::cleanup::{
     cleanup_core, cleanup_process_group, release_lease_outcome, retained_lease_outcome,
     unclean_legs, Outcome,
 };
 use crate::commands::prepare::{self, finish_receipt, Ctx, FailureCodeStr};
-use crate::config::CheckConfig;
+use crate::config::{CheckConfig, ScreenContent};
 use crate::core::{self, Budgets, CoreRequest, CoreTarget, Verdict};
 use crate::events::{self, StageState};
 use crate::exec::{CmdSpec, Runner};
@@ -16,15 +17,19 @@ use crate::failure::{
     DOUBLE_TAP_ANDROID_REFUSAL,
 };
 use crate::github::{self, PrInfo};
+use crate::interaction::{self, InteractionPolicy, Resolved};
 use crate::ios_target::IosTarget;
 use crate::lease;
+use crate::mock_scenario::{self, preflight, MockConfirmation, MockScenarioName, MockSummary};
 use crate::publish::PrRunRecord;
 use crate::receipt::{Receipt, ReceiptResult};
 use crate::reclaim;
 use crate::recipes;
 use crate::record::{self, VideoStatus};
-use crate::redact::OutputText;
-use crate::report::{self, ReportInput};
+use crate::redact::{MachineIdentity, OutputText};
+use crate::report::{self, ReportInput, RunVideo};
+use crate::request_fixtures;
+use crate::required_app::RequiredApp;
 use crate::runrecord::{
     capture_pid_identity, BorrowedAndroid, BorrowedDeviceResource, BorrowedEmulatorResource,
     FinalVerification, IosSimResource, Phase, PlayProtectSummary, PrWorktreeResource, Resources,
@@ -34,6 +39,7 @@ use crate::scenario::{
     is_emulator_serial, is_usb_serial, is_wireless_serial, AndroidDeviceSpec, AndroidEmulatorSpec,
     BuildSpec, CandidateSpec, DepsSpec, IosSpec, MetroSpec, Platform, Scenario, SCENARIO_SCHEMA,
 };
+use crate::tested_on::{self, TestedDevice};
 use crate::timefmt;
 use crate::worktree;
 use serde_json::Value;
@@ -63,6 +69,10 @@ pub struct RunRequest {
     pub fresh_install: bool,
     // qaren check --installed-app: walk the app already installed on the simulator; never build, install or remove it.
     pub installed_app: bool,
+    // --navigation-only: tightens an installed-app walk to listed taps, scrolls and Go back.
+    pub navigation_only: bool,
+    // --mock-scenario: launch the development build in this scenario, which the app itself implements.
+    pub mock_scenario: Option<MockScenarioName>,
     pub runtime_dir: PathBuf,
     pub node: Option<PathBuf>,
     pub lock_root: PathBuf,
@@ -72,6 +82,8 @@ pub struct RunRequest {
     pub budgets: Budgets,
     // `qaren pr`: the run happens on a detached worktree at this PR's head.
     pub pr: Option<PrTarget>,
+    // qaren check --pace, in milliseconds.
+    pub pace_ms: Option<u64>,
     // --hold / --no-hold; None leaves the decision to hold_on_fail.
     pub hold: Option<bool>,
     // qaren check --record: record this walk under the same rules as qaren pr.
@@ -80,6 +92,14 @@ pub struct RunRequest {
     pub continuation: Option<crate::continuation::Request>,
     // --team: the Apple development team that signs QaReN's runner on a physical iPhone.
     pub team: Option<String>,
+    // qaren check --installed-app --dry-run: stop before the first device read.
+    pub dry_run: bool,
+    // The system this check runs on (std::env::consts::OS); iOS checks need macOS.
+    pub host_os: &'static str,
+    // qaren check --no-build: refuse NATIVE_BUILD_REQUIRED when the build decision is not Reuse.
+    pub no_build: bool,
+    // qaren check --app <path.apk>: install a verified copy of this development APK instead of building one.
+    pub app_file: Option<PathBuf>,
 }
 
 const HOLD_REASON: &str = "retained for inspection";
@@ -158,12 +178,19 @@ pub fn resolve_node_for_record(record: &RunRecord) -> PathBuf {
 
 pub struct PrTarget {
     pub target: String,
+    // The only head commit this run may test.
+    pub commit: Option<String>,
 }
 
 struct PrState {
     info: PrInfo,
     repo_root: PathBuf,
+    // Both are relative to the repository: where the run's commands start, and the folder of the app whose config is
+    // selected. They differ when --config names an app below the folder the run started in.
+    project_rel: String,
     app_rel: String,
+    // Why its npm install receives none of the listed registry variables.
+    withheld: Option<worktree::Outside>,
 }
 
 pub(crate) struct Device {
@@ -175,8 +202,8 @@ pub(crate) struct Device {
     needs_boot: bool,
     // Wall-clock time the inventory showed the simulator Booted.
     booted_at_ms: Option<u64>,
-    // Set when the selection's lock read could not tell; the run proceeds and says so.
-    lock_note: Option<String>,
+    // The receipt outcome of the selection's lock read: how long it waited, or that it could not tell.
+    lock_note: Option<(String, String)>,
 }
 
 // The stderr notice for a config without a `video` key (dev mode); an explicit policy prints none.
@@ -194,6 +221,21 @@ fn platform_str(platform: Platform) -> &'static str {
         Platform::Ios => "ios",
         Platform::Android => "android",
     }
+}
+
+/// iOS checks drive Xcode's simulator and device tools, which exist only on macOS. A check on any
+/// other host is refused after the plan checks a dry run also makes and before it borrows a
+/// device, so a config or plan error still reads as itself.
+pub fn refuse_ios_off_macos(host_os: &str, platform: Platform) -> Result<(), Failure> {
+    if platform != Platform::Ios || host_os == "macos" {
+        return Ok(());
+    }
+    Err(Failure::new(
+        "preflight",
+        FailureCode::PlatformUnsupported,
+        format!("iOS checks need Xcode on a Mac; this host runs {host_os}"),
+        "run iOS checks on a Mac, or pass --platform android",
+    ))
 }
 
 pub fn validate_boot_device(
@@ -258,21 +300,29 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
     let started_ms = runner.now_epoch_ms();
     let os = runner.host_os();
     let host_start = crate::host_capacity::sample(runner, os);
-    let helpers = crate::device_helpers::stop_orphans(runner, os, true);
+    let machine = tested_on::machine_name(&*runner, &MachineIdentity::current());
+    let named = machine.as_ref().ok().cloned().flatten();
+    // A refused name stops no process either.
+    let helpers =
+        crate::device_helpers::stop_orphans(runner, os, !req.dry_run && machine.is_ok());
     let mut preflight_jev = None;
     let mut preflight_play_protect = None;
     // A PR worktree created before the run record owns it; removed here if the run never got that far.
     let mut unowned_worktree = None;
     // The port of an adb server this run started; every receipt says so, refusals included.
     let mut adb_server_started = None;
+    // Known once the config is read; every later receipt states it, refusals included.
+    let mut interaction = None;
     let mut receipt = match run_inner(
         runner,
         req,
         started_ms,
+        machine,
         &mut preflight_jev,
         &mut preflight_play_protect,
         &mut unowned_worktree,
         &mut adb_server_started,
+        &mut interaction,
     ) {
         Ok(receipt) => receipt,
         Err(failure) => {
@@ -291,7 +341,8 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
                 result,
                 &failure.phase.clone(),
                 timefmt::iso8601_utc(runner.now_epoch_ms()),
-            );
+            )
+            .with_mock(req.mock_scenario.clone().map(MockSummary::requested));
             receipt.next_action = failure.next_action.to_string();
             receipt.failure = Some(failure);
             receipt.play_protect = preflight_play_protect;
@@ -310,7 +361,11 @@ fn run_scoped(runner: &mut dyn Runner, req: &RunRequest) -> Receipt {
         let (name, note) = adb_server_note(port);
         receipt.outcomes.entry(name).or_insert(note);
     }
+    for (name, note) in interaction.iter().flat_map(Resolved::outcomes) {
+        receipt.outcomes.entry(name).or_insert(note);
+    }
     receipt.preflight_jev = preflight_jev;
+    receipt.machine = named;
     crate::commands::finish_host(runner, &mut receipt, host_start, &helpers);
     receipt
 }
@@ -338,6 +393,25 @@ fn non_development_notice(runner: &mut dyn Runner, udid: &str, app_id: &str) -> 
     prepare::embedded_js_bundle(&bundle).map(|_| format!("a non-development build of {app_id} was installed when this run started. A default run replaces the installed app with QaReN's development build; --fresh-install removes it first. To test an installed build as it is: qaren check --installed-app"))
 }
 
+// Raised before the build lock, prebuild, install and the continuation decision, so the app on the device is unchanged.
+fn native_build_required(plan: &BuildPlan) -> Failure {
+    let mut failure = Failure::new(
+        "build_decision",
+        FailureCode::NativeBuildRequired,
+        format!(
+            "--no-build: this run needs {} native build: {}",
+            match plan.decision {
+                BuildDecision::Clean => "a clean",
+                _ => "an incremental",
+            },
+            plan.reason
+        ),
+        "run the same check once without --no-build; QaReN then builds and stores the app, and later runs with --no-build reuse it",
+    );
+    failure.evidence = plan.evidence.clone();
+    failure
+}
+
 fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
     Failure::new(
         "preflight",
@@ -345,6 +419,28 @@ fn installed_app_unsupported(detail: &str, next: &str) -> Failure {
         detail,
         next,
     )
+}
+
+// Returned before any device read, lease or run folder, so it names what only the run itself can check.
+fn dry_run_receipt(runner: &dyn Runner, req: &RunRequest, physical: bool) -> Receipt {
+    let not_checked = match req.platform {
+        Platform::Ios if physical => "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing",
+        Platform::Ios => "the simulator, the installed app, its version, the Git worktree, the Xcode tools",
+        Platform::Android => "the emulator, the installed app, its version, the Git worktree, the Android tools",
+    };
+    let mut receipt = Receipt::new(
+        verb(req),
+        "none",
+        ReceiptResult::Planned,
+        "planned",
+        timefmt::iso8601_utc(runner.now_epoch_ms()),
+    );
+    receipt
+        .outcomes
+        .insert("not_checked".to_string(), not_checked.to_string());
+    receipt.next_action = "re-run without --dry-run to test the app".to_string();
+    events::stage("preflight", StageState::Passed, None, None);
+    receipt
 }
 
 // Returned before a run record exists, so each next step reaches the receipt as written.
@@ -375,17 +471,35 @@ fn run_inner(
     runner: &mut dyn Runner,
     req: &RunRequest,
     started_ms: u64,
+    machine: Result<Option<String>, Failure>,
     preflight_jev: &mut Option<core::JevRollup>,
     preflight_play_protect: &mut Option<PlayProtectSummary>,
     unowned_worktree: &mut Option<(PathBuf, PathBuf)>,
     adb_server_started: &mut Option<u16>,
+    interaction: &mut Option<Resolved>,
 ) -> Result<Receipt, Failure> {
     events::stage("preflight", StageState::Running, None, None);
+    let machine = machine?;
     let physical_udid = req
         .device
         .as_deref()
         .filter(|_| req.platform == Platform::Ios)
         .and_then(crate::ios_target::canonical_physical_udid);
+    let mock = req.mock_scenario.as_ref();
+    let phone =
+        |serial: &String| req.platform == Platform::Android && android::is_physical_serial(serial);
+    if mock.is_some()
+        && (req.installed_app
+            || req.continuation.is_some()
+            || req.pr.is_some()
+            || physical_udid.is_some()
+            || req.device.as_ref().is_some_and(phone))
+    {
+        return Err(mock_scenario::failure(
+            "preflight",
+            mock_scenario::UNSUPPORTED,
+        ));
+    }
     if physical_udid.is_some() {
         iphone::refuse_pairs(req)?;
     }
@@ -433,6 +547,26 @@ fn run_inner(
             ),
         };
     let mut login_block_dropped = false;
+    let screen_content = req
+        .installed_app
+        .then(|| match config.installed_app.screen_content {
+            Some(declared) => (declared, video_policy_source.clone()),
+            None => (ScreenContent::HideText, "installed-app default".to_string()),
+        });
+    if req.installed_app {
+        *interaction = Some(interaction::resolve(
+            req.navigation_only,
+            config.declared_interaction(),
+            InteractionPolicy::Full,
+            &video_policy_source,
+        ));
+    }
+    let navigation_only = interaction
+        .as_ref()
+        .is_some_and(|resolved| resolved.policy == InteractionPolicy::NavigationOnly);
+    if let Some(resolved) = interaction.as_ref().filter(|_| navigation_only) {
+        eprintln!("▸ navigation-only mode: QaReN sends only taps on listed navigation targets, scrolls and Go back, and on a simulator may close an open keyboard ({})", resolved.source);
+    }
     if req.installed_app {
         if config.video == record::VideoPolicy::NonStrict {
             eprintln!("▸ installed-app mode: strict video rules apply; `video: non-strict` in the config is not used");
@@ -440,7 +574,14 @@ fn run_inner(
         config.video = record::VideoPolicy::Strict;
         video_policy_source = "installed-app mode".to_string();
         if config.login_block.is_some() {
-            eprintln!("▸ installed-app mode: the login block is not replayed; write the login steps in the plan");
+            eprintln!(
+                "▸ installed-app mode: the login block is not replayed; {}",
+                if navigation_only {
+                    "sign in on the device by hand"
+                } else {
+                    "write the login steps in the plan"
+                }
+            );
             config.login_block = None;
             config.login_marker = None;
             login_block_dropped = true;
@@ -465,8 +606,20 @@ fn run_inner(
     let plan = read_plan(&req.plan_file)?;
     let mut prepared_pr = None;
     let login_source = if let Some(target) = &req.pr {
-        let (repo_root, app_rel) = locate_worktree(runner, &req.project_root)?;
+        let (repo_root, project_rel) = locate_worktree(runner, &req.project_root)?;
+        let app_rel = selected_app_rel(req, &repo_root)?;
         let info = github::pr_view(runner, &target.target, &repo_root)?;
+        if let Some(asked) = target.commit.as_ref().filter(|c| **c != info.head_ref_oid) {
+            return Err(Failure::new(
+                "pr",
+                FailureCode::PrHeadMoved,
+                format!(
+                    "the pull request's head is {}, not the requested commit {asked}; nothing of it was fetched or run",
+                    info.head_ref_oid
+                ),
+                "name the commit to test with --commit, then re-run",
+            ));
+        }
         worktree::fetch_head(runner, &repo_root, &info)?;
         let content = match config.login_block.as_deref() {
             Some(slug) => {
@@ -477,7 +630,9 @@ fn run_inner(
         prepared_pr = Some(PrState {
             info,
             repo_root,
+            project_rel,
             app_rel,
+            withheld: None,
         });
         serde_json::json!({ "kind": "git", "content": content })
     } else {
@@ -492,8 +647,20 @@ fn run_inner(
         &config,
         req.platform,
         &login_source,
+        mock,
     )?;
+    let login_steps = preflight::login_steps(&inventory)
+        .ok_or_else(|| mock_scenario::failure("preflight", mock_scenario::PROTOCOL))?;
     let names = inventory_names(&inventory)?;
+    // Before any secret is asked for: the mode types nothing, so no input can be used.
+    if navigation_only && !names.is_empty() {
+        return Err(Failure::new(
+            "preflight",
+            FailureCode::PlanNotNavigationOnly,
+            "the plan declares inputs; navigation-only mode types nothing",
+            "remove the lines that use an input",
+        ));
+    }
     // A pull request's login block may only use inputs the owner's plan or login block declares.
     if req.pr.is_some() && config.login_block.is_some() {
         let owned = serde_json::json!({ "kind": "owned", "appRoot": app_root_for(&req.config_path, &req.project_root)? });
@@ -506,6 +673,7 @@ fn run_inner(
             &config,
             req.platform,
             &owned,
+            mock,
         )?;
         let declared = inventory_names(&owner_inventory)?;
         let undeclared: Vec<_> = names
@@ -521,7 +689,7 @@ fn run_inner(
                     "the pull request's login block names runtime inputs the owner's plan and login block do not declare: {}",
                     crate::redact::redact_inputs(&undeclared.join(", "))
                 ),
-                "declare these inputs in the plan or the checked-out login block, or remove them from the pull request's login block",
+                "declare these inputs in the plan or the checked-out login block, or remove them from the pull request's login block; if the checkout's saved blocks are not used, `qaren doctor` says why",
             ));
         }
         let candidate_non_secret = non_secret_names(&inventory, &names)?;
@@ -569,7 +737,13 @@ fn run_inner(
                     resolved_inputs.inherit(&source.inputs.names, source.inputs.strict)?;
                     Ok(source)
                 }
-                Err(unproven) if request.relaunch_if_unproven => Err(unproven.reason),
+                // A mocked source is refused for good: its app state never came from a real server.
+                Err(unproven)
+                    if request.relaunch_if_unproven
+                        && unproven.failure.code != FailureCode::MockScenarioUnsupported =>
+                {
+                    Err(unproven.reason)
+                }
                 Err(unproven) => return Err(unproven.failure),
             },
         ),
@@ -577,11 +751,11 @@ fn run_inner(
     resolved_inputs.declare_test_pii(&test_pii);
     // Like its inputs, the source run's private text reaches this run however it opens the app. A relaunch from a
     // source with no readable app record cannot know what that run typed or saw, and the relaunched app keeps its
-    // data, so it counts as private history.
-    let inherited_history = match &continued_from {
-        Some(Ok(source)) => source.private_history,
-        Some(Err(_)) => true,
-        None => false,
+    // data, so it counts as private history and as answered requests.
+    let (inherited_history, inherited_answers) = match &continued_from {
+        Some(Ok(source)) => (source.private_history, source.answered_requests),
+        Some(Err(_)) => (true, true),
+        None => (false, false),
     };
     // A run continued from this one inherits every name this run masked, its own and the ones it inherited.
     let input_record = crate::continuation::InputRecord {
@@ -602,7 +776,7 @@ fn run_inner(
         eprintln!("{notice}");
     }
     let login_snapshot = inventory.get("loginSnapshot").cloned();
-    let prepared = preflight_inputs(
+    let (prepared, required_app) = preflight_inputs(
         runner,
         &node,
         &req.runtime_dir,
@@ -615,6 +789,11 @@ fn run_inner(
         preflight_jev,
         req.installed_app,
         physical_udid.is_some(),
+        screen_content.as_ref().map(|(policy, _)| *policy),
+        navigation_only.then(|| config.navigation_targets()),
+        mock,
+        inherited_history && req.platform == Platform::Android,
+        matches!(continued_from, Some(Ok(_))) && req.platform == Platform::Android,
     )?;
     // The parser read the file by path; the walk must use the bytes that passed.
     if read_plan(&req.plan_file)? != plan {
@@ -628,9 +807,30 @@ fn run_inner(
             "leave the plan file alone during the run, then re-run",
         ));
     }
-    if req.pr.is_none()
-        && config.login_block.is_some()
-        && input_inventory(
+    let fixture_lines = request_fixtures::references(&prepared);
+    let fixtures = match (fixture_lines.is_empty(), &prepared_pr) {
+        (true, _) => None,
+        (false, Some(pr)) => Some(request_fixtures::read_at_head(
+            runner,
+            &pr.repo_root,
+            &pr.info.head_ref_oid,
+            &pr.app_rel,
+            &fixture_lines,
+        )),
+        (false, None) => Some(request_fixtures::read_local(
+            &app_root_for(&req.config_path, &req.project_root)?,
+            &fixture_lines,
+        )),
+    };
+    // A cancelled git command reads like a file that cannot be read.
+    ensure_running(runner, "preflight")?;
+    let fixtures = fixtures.transpose()?;
+    let answered_requests = fixtures.is_some() || inherited_answers;
+    if answered_requests {
+        crate::redact::withhold_for_request_fixtures();
+    }
+    if req.pr.is_none() && config.login_block.is_some() {
+        let again = input_inventory(
             runner,
             &node,
             &req.runtime_dir,
@@ -639,11 +839,29 @@ fn run_inner(
             &config,
             req.platform,
             &login_source,
-        )? != inventory
-    {
-        return Err(input_refused());
+            mock,
+        )?;
+        if again != inventory {
+            return Err(changed_inventory(mock, &inventory, &again));
+        }
     }
-    // A continued check runs on the source run's simulator unless --device names another, which decides as other_device.
+    if req.dry_run {
+        return Ok(dry_run_receipt(runner, req, physical_udid.is_some()));
+    }
+    refuse_ios_off_macos(req.host_os, req.platform)?;
+    if req.platform == Platform::Ios && !req.installed_app {
+        prepare::check_cache_root(&req.native_cache_root)?;
+    }
+    // Read before any device is borrowed, so a file aapt2 cannot read never costs a lease.
+    let supplied_apk = match &req.app_file {
+        Some(path) => Some(crate::app_file::read(
+            runner,
+            req.android_home.as_deref(),
+            path,
+        )?),
+        None => None,
+    };
+    // A continued check runs on the source run's device unless --device names another, which decides as other_device.
     let source_device = continued_from
         .as_ref()
         .and_then(|source| source.as_ref().ok())
@@ -655,6 +873,7 @@ fn run_inner(
             team,
             products,
             &config.app_id,
+            required_app.as_ref(),
         )?),
         _ => None,
     };
@@ -680,6 +899,17 @@ fn run_inner(
             adb_server_started,
         )?,
     };
+    if mock.is_some()
+        && device
+            .android
+            .as_ref()
+            .is_some_and(|android| android.physical)
+    {
+        return Err(mock_scenario::failure(
+            "preflight",
+            mock_scenario::UNSUPPORTED,
+        ));
+    }
     if let Some(android) = device.android.as_ref().filter(|_| req.installed_app) {
         // Proven on emulators only; a phone adds a USB claim and its own install protection to the start.
         if android.physical {
@@ -699,6 +929,14 @@ fn run_inner(
             ));
         }
     }
+    if let (Some(apk), Some(android)) = (&supplied_apk, device.android.as_ref()) {
+        crate::app_file::check_suitable(
+            apk,
+            &config.app_id,
+            config.dev_client_scheme.as_deref().unwrap_or_default(),
+            android,
+        )?;
+    }
     let android_env = device.android.as_ref().map(|borrowed| core::AndroidEnv {
         serial: borrowed.serial.clone(),
         server_port: borrowed.server_port,
@@ -716,7 +954,9 @@ fn run_inner(
         let PrState {
             info,
             repo_root,
+            project_rel,
             app_rel,
+            withheld,
         } = pr;
         let claim = claim_run_dir(&req.runs_root, &run_id)?;
         run_id = claim.run_id.clone();
@@ -728,11 +968,13 @@ fn run_inner(
         // leaves it under the run directory for `git worktree prune`; add durable intent if that bites.
         *unowned_worktree = Some((repo_root.clone(), wt.clone()));
         worktree::add_prepared(runner, &repo_root, &info, &wt)?;
-        project_root = if app_rel == "." {
-            wt
+        refuse_linked_project_path(&wt, &project_rel)?;
+        project_root = if project_rel == "." {
+            wt.clone()
         } else {
-            wt.join(&app_rel)
+            wt.join(&project_rel)
         };
+        candidate::check_head_manager_inputs(runner, &wt, &project_root, &info.head_ref_oid)?;
         if req.platform == Platform::Ios {
             if let Some(workspace) = config.ios.as_ref().and_then(|ios| ios.build.as_ref()) {
                 ios::validate_workspace(&project_root, workspace)?;
@@ -741,11 +983,18 @@ fn run_inner(
         pr_state = Some(PrState {
             info,
             repo_root,
+            project_rel,
             app_rel,
+            withheld,
         });
     }
+    // In `qaren pr` this is the app's folder in the worktree, so blocks are read, replayed and saved there.
+    let app_root = match &pr_state {
+        Some(pr) => worktree::app_root(&worktree::pr_worktree_path(&run_dir), &pr.app_rel)?,
+        None => app_root_for(&req.config_path, &project_root)?,
+    };
     if pr_state.is_some() && config.login_block.is_some() {
-        let actual_source = serde_json::json!({ "kind": "owned", "appRoot": app_root_for(&req.config_path, &project_root)? });
+        let actual_source = serde_json::json!({ "kind": "owned", "appRoot": app_root });
         let actual = input_inventory(
             runner,
             &node,
@@ -755,15 +1004,41 @@ fn run_inner(
             &config,
             req.platform,
             &actual_source,
+            mock,
         )?;
         if actual != inventory {
             return Err(input_refused());
         }
     }
+    if let Some(pinned) = fixtures.as_ref().filter(|_| pr_state.is_some()) {
+        request_fixtures::verify_checkout(&app_root, &fixture_lines, pinned)?;
+    }
     let (repo_root, project_rel) = locate_worktree(runner, &project_root)?;
-    let scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
+    let mut scenario = build_scenario(&config, req.platform, &device, &repo_root, &project_rel);
     scenario.validate()?;
-    let cand = candidate::resolve(runner, &scenario, &project_root)?;
+    let resolved = candidate::resolve_with(
+        runner,
+        &scenario,
+        &project_root,
+        candidate::Resolve {
+            app_root: Some(&app_root),
+            declared: config
+                .package_manager
+                .as_deref()
+                .and_then(crate::package_manager::Manager::parse),
+            pull_request: pr_state.as_ref().zip(req.pr.as_ref()).map(|(pr, asked)| worktree::PullRequest {
+                checkout: &pr.repo_root,
+                target: &asked.target,
+                info: &pr.info,
+            }),
+            provenance_only: req.installed_app,
+        },
+    )?;
+    let cand = resolved.candidate;
+    scenario.deps.registry_auth_env = resolved.granted;
+    if let Some(pr) = &mut pr_state {
+        pr.withheld = resolved.withheld;
+    }
     let continuation = match (continued_from, &req.continuation) {
         (Some(source), Some(request)) => Some(crate::continuation::Pending {
             from_run: request.from_run.clone(),
@@ -773,7 +1048,7 @@ fn run_inner(
                 device: device.id.clone(),
                 app_id: config.app_id.clone(),
                 metro_port: config.metro_port,
-                app_root: app_root_for(&req.config_path, &project_root)?,
+                app_root: app_root.clone(),
                 source: crate::continuation::SourceFingerprint::of(&cand),
             },
         }),
@@ -792,7 +1067,11 @@ fn run_inner(
         ensure_running(runner, "prereqs")?;
         None
     } else {
-        prepare::check_prereqs(runner, &scenario, req.android_home.as_deref())?;
+        prepare::check_prereqs(runner, &scenario, req.android_home.as_deref(), cand.manager())?;
+        if cand.manager() != crate::package_manager::Manager::Pnpm {
+            ensure_running(runner, "prereqs")?;
+            None
+        } else {
         let probe = crate::adapters::pnpm::prove_group(
             runner,
             &crate::adapters::pnpm::group_probe_spec(&cand.project_root),
@@ -813,6 +1092,9 @@ fn run_inner(
                     ),
                     crate::adapters::pnpm::GROUP_FIX,
                 ));
+            }
+            crate::adapters::pnpm::GroupOutcome::NoTerminal(reason) => {
+                return Err(crate::adapters::pnpm::no_terminal("prereqs", crate::package_manager::Manager::Pnpm, &reason));
             }
             crate::adapters::pnpm::GroupOutcome::TimedOut => {
                 let durations: Vec<String> = probe
@@ -839,7 +1121,18 @@ fn run_inner(
             }
         }
         Some(probe)
+        }
     };
+    let mock_launch = mock
+        .map(|name| {
+            let nonce = mock_scenario::MockNonce::generate(runner.random_source())
+                .map_err(|_| mock_scenario::entropy_failure())?;
+            Ok(mock_scenario::MockLaunchSpec {
+                name: name.clone(),
+                nonce,
+            })
+        })
+        .transpose()?;
     std::fs::create_dir_all(&req.runs_root).map_err(|e| {
         Failure::new(
             "preflight",
@@ -930,7 +1223,9 @@ fn run_inner(
         }),
         _ => None,
     };
-    resources.ios_physical = physical.as_ref().map(iphone::Admitted::resource);
+    resources.ios_physical = physical
+        .as_ref()
+        .map(|admitted| admitted.resource(&*runner, &req.runtime_dir, &project_root));
     if let Some(borrowed) = &device.android {
         let home = req
             .android_home
@@ -973,6 +1268,7 @@ fn run_inner(
         schema: RUN_SCHEMA.to_string(),
         run_id: run_id.clone(),
         created_at: timefmt::iso8601_utc(started_ms),
+        machine,
         scenario,
         scenario_path: req.config_path.clone(),
         scenario_sha256: sha256_hex(config_raw.as_bytes()),
@@ -995,7 +1291,9 @@ fn run_inner(
         metro_bind: None,
         play_protect: preflight_play_protect.clone(),
         app_process: None,
+        mock: mock.cloned().map(MockSummary::requested),
         continuation: None,
+        pace_ms: req.pace_ms,
     };
     if let Err(f) = record.save(&req.runs_root) {
         return Err(lease::release_or_annotate(&lease, f));
@@ -1019,6 +1317,12 @@ fn run_inner(
             ("video_policy_source".into(), video_policy_source.clone()),
         ]
         .into_iter()
+        .chain(screen_content.iter().flat_map(|(policy, source)| {
+            [
+                ("screen_content_policy".into(), policy.as_str().into()),
+                ("screen_content_policy_source".into(), source.clone()),
+            ]
+        }))
         .chain(login_block_dropped.then(|| {
             (
                 "login_block".to_string(),
@@ -1026,24 +1330,25 @@ fn run_inner(
             )
         }))
         .chain(adb_server_started.map(adb_server_note))
-        .chain(
-            device
-                .lock_note
-                .clone()
-                .map(|note| ("device_lock".to_string(), note)),
-        )
+        .chain(interaction.iter().flat_map(Resolved::outcomes))
+        .chain(device.lock_note.clone())
         .collect(),
         verb: verb(req),
         bundle_requests_at_launch: None,
+        app_launched_ms: None,
         android_launch_url: None,
         manifest_warm: None,
         lane_owned: req.platform == Platform::Ios
             && (req.boot_device || req.restart_device || req.fresh_install),
         build_deadline_ms: None,
         build_limit: None,
+        mock_launch,
         host_wait_ms: 0,
         continuation,
     };
+    let supplied_copy_path = supplied_apk
+        .as_ref()
+        .map(|_| run_dir.join(crate::app_file::COPY_NAME));
     // resolved_inputs borrows the scope, so the move closure takes a reference, never the scope itself.
     let input_values: &crate::redact::InputValues = &input_owner;
     // Returning a receipt prevents ? from escaping this resource-owning scope.
@@ -1079,9 +1384,22 @@ fn run_inner(
             };
             ctx.notes.push(("device_lease".to_string(), note));
         }
+        // Copied before anything else in the run can take time, so the file is read once more as soon as possible.
+        let supplied_copy = match &supplied_apk {
+            Some(apk) => match crate::app_file::copy_into(apk, &run_dir) {
+                Ok(copy) => Some(copy),
+                Err(f) => return finish_failed(ctx, f),
+            },
+            None => None,
+        };
         // The `usb-<serial>` claim `prepare android_usb` and handoff take, so the two routes exclude each other.
         if let Some(phone) = device.android.as_ref().filter(|a| a.physical) {
             if let Err(f) = prepare::claim_usb_device(&mut ctx, &req.lock_root, &phone.serial) {
+                return finish_failed(ctx, f);
+            }
+        }
+        if device.android.is_some() && !req.installed_app {
+            if let Err(f) = prepare::check_device_metro_port(&mut ctx) {
                 return finish_failed(ctx, f);
             }
         }
@@ -1190,13 +1508,14 @@ fn run_inner(
             }
         }
         if req.platform == Platform::Ios && !req.installed_app {
-            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
+            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref(), &req.lock_root) {
                 return finish_failed(ctx, f);
             }
-            if let Err(f) = ios::require_build(
+            if let Err(f) = ios::require_build_for(
                 ctx.runner,
                 &ctx.record.candidate.project_root,
                 ctx.record.scenario.build.ios_workspace.as_ref(),
+                ctx.record.candidate.manager(),
             ) {
                 return finish_failed(ctx, f);
             }
@@ -1265,7 +1584,7 @@ fn run_inner(
         }
 
         if req.platform == Platform::Android && !req.installed_app {
-            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref()) {
+            if let Err(f) = install_run_deps(&mut ctx, &config, pr_state.as_ref(), &req.lock_root) {
                 return finish_failed(ctx, f);
             }
         }
@@ -1296,11 +1615,17 @@ fn run_inner(
                     Ok(()) => None,
                     Err(f) => return finish_failed(ctx, f),
                 },
-                None => match prepare::launch_installed_app(&mut ctx) {
+                None => match prepare::launch_installed_app(&mut ctx, required_app.as_ref()) {
                     Ok(js) => Some(js),
                     Err(f) => return finish_failed(ctx, f),
                 },
             };
+            if let Some(required) = &required_app {
+                ctx.notes.push((
+                    "required_app".to_string(),
+                    format!("matched: {}", required.describe()),
+                ));
+            }
             events::stage("install_launch_ready", StageState::Passed, None, None);
             events::stage("verify", StageState::Skipped, None, None);
             (ctx.mark("install_launch_ready", t), js)
@@ -1310,11 +1635,22 @@ fn run_inner(
             }
             events::stage("build_decision", StageState::Running, None, None);
 
-            let plan_decision = match prepare::plan_build(&mut ctx) {
-                Ok(plan) => plan,
-                Err(f) => return finish_failed(ctx, f),
+            // A supplied APK is the build: no fingerprint, cache read or build decision of QaReN's own.
+            let plan_decision = match (&supplied_apk, &supplied_copy) {
+                (Some(apk), Some(copy)) => {
+                    ctx.record.runtime_version =
+                        Some(crate::expo_updates::RuntimeVersion::android());
+                    crate::app_file::build_plan(apk, copy.clone())
+                }
+                _ => match prepare::plan_build(&mut ctx) {
+                    Ok(plan) => plan,
+                    Err(f) => return finish_failed(ctx, f),
+                },
             };
             ctx.record.build = Some(plan_decision.clone());
+            if req.no_build && plan_decision.decision != BuildDecision::Reuse {
+                return finish_failed(ctx, native_build_required(&plan_decision));
+            }
             if plan_decision.decision != BuildDecision::Reuse {
                 // A native build installs a new bundle, which ends the kept process: decide before building.
                 if let Err(f) = prepare::decide_continuation(&mut ctx, &plan_decision, None) {
@@ -1352,7 +1688,11 @@ fn run_inner(
                 return finish_failed(ctx, f);
             }
             let t = ctx.mark("plan", t);
-            let decision = plan_decision.decision.as_str();
+            let decision = if plan_decision.is_supplied() {
+                "supplied"
+            } else {
+                plan_decision.decision.as_str()
+            };
             events::stage("build_decision", StageState::Passed, Some(decision), None);
 
             if plan_decision.decision == BuildDecision::Reuse {
@@ -1394,13 +1734,21 @@ fn run_inner(
             }
             let t = ctx.mark("build_and_ready", t);
             events::stage("verify", StageState::Running, None, None);
-            let fp = match prepare::recheck_fingerprint(&mut ctx, &plan_decision) {
-                Ok(fp) => fp,
-                Err(f) => return finish_failed(ctx, f),
+            // A supplied APK has no fingerprint of this checkout to recheck.
+            let fp = match plan_decision.is_supplied() {
+                true => None,
+                false => match prepare::recheck_fingerprint(&mut ctx, &plan_decision, "verify") {
+                    Ok(fp) => Some(fp),
+                    Err(f) => return finish_failed(ctx, f),
+                },
             };
-            if plan_decision.decision != BuildDecision::Reuse && !ios_build {
-                if let Err(f) = prepare::record_build_result(&mut ctx, &fp) {
-                    return finish_failed(ctx, f);
+            if let Some(fp) =
+                fp.filter(|_| plan_decision.decision != BuildDecision::Reuse && !ios_build)
+            {
+                if !prepare::apk_is_stored(&ctx) {
+                    if let Err(f) = prepare::record_build_result(&mut ctx, &fp) {
+                        return finish_failed(ctx, f);
+                    }
                 }
                 prepare::release_build_lock(&mut ctx);
             }
@@ -1459,19 +1807,14 @@ fn run_inner(
         if let Err(f) = ctx.save() {
             return finish_failed(ctx, f);
         }
-        // In `qaren pr` the app root is the PR worktree's, so blocks replay and save there.
-        let app_root = match app_root_for(&req.config_path, &project_root) {
-            Ok(root) => root,
-            Err(f) => return finish_failed(ctx, f),
-        };
         let status_before = worktree_status(ctx.runner, &app_root);
         if let Err(f) = ensure_running(ctx.runner, "walk") {
             return finish_failed(ctx, f);
         }
         // ⑧: the recording starts before the walk so it shows the first step.
         let mut video = None;
-        // Taken before the spawn, so the trim offset can only cut later than the true admission frame.
-        let recording_from = ctx.runner.now_epoch_ms();
+        // Used as is only when no recorder starts; record::start returns the kept attempt's own origin.
+        let mut recording_from = ctx.runner.now_epoch_ms();
         let recording_requested = pr_state.is_some() || req.record;
         if inherited_history {
             // A recording cannot mask private text the source run learned; no capture is made to keep locally. The
@@ -1479,6 +1822,12 @@ fn run_inner(
             events::stage("recording", StageState::Skipped, None, None);
             video = Some(VideoStatus::unavailable(
                 "inherited private history withholds recording".to_string(),
+            ));
+        } else if fixtures.is_some() {
+            // Any text of a fixture may reach the screen, so nothing is recorded, and --record cannot change that.
+            events::stage("recording", StageState::Skipped, None, None);
+            video = Some(VideoStatus::unavailable(
+                "request fixtures withhold recording".to_string(),
             ));
         } else if !recording_requested {
             events::stage("recording", StageState::Skipped, None, None);
@@ -1510,33 +1859,20 @@ fn run_inner(
                 },
                 None => record::RecordTarget::Ios(&device.id),
             };
-            if let Err(status) = record::start(ctx.runner, &mut ctx.record, &ctx.runs_root, target)
-            {
-                events::stage("recording", StageState::Failed, None, None);
-                video = Some(status);
+            match record::start(ctx.runner, &mut ctx.record, &ctx.runs_root, target) {
+                Ok(from) => recording_from = from,
+                Err(status) => {
+                    events::stage("recording", StageState::Failed, None, None);
+                    video = Some(status);
+                }
             }
         }
         // Any exit after this point carries the check's video statement; the normal path replaces it.
-        if pr_state.is_none() {
-            let provisional = match &video {
-                _ if req.installed_app => {
-                    "not recorded: installed-app mode makes no recording".to_string()
-                }
-                Some(status)
-                    if status.reason() == Some(record::VideoReason::PrivateHistoryWithheld) =>
-                {
-                    status.to_string()
-                }
-                _ if !req.record => {
-                    "not recorded; pass --record to qaren check to record this walk".to_string()
-                }
-                Some(status) => status.to_string(),
-                None => "unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)".to_string(),
-            };
-            ctx.notes.push(("video".to_string(), provisional));
-            if let Some(status) = video.as_ref().filter(|_| !req.installed_app) {
-                video_reason_notes(&mut ctx.notes, status);
-            }
+        let mut check_video = pr_state
+            .is_none()
+            .then(|| CheckVideo::before_walk(req.installed_app, req.record, video.as_ref()));
+        if let Some(check_video) = &check_video {
+            check_video.note(&mut ctx.notes);
         }
         let recording_ready = ctx.runner.now_epoch_ms();
         if req.platform == Platform::Ios && physical.is_none() && resolved_inputs.has_inputs() {
@@ -1574,12 +1910,30 @@ fn run_inner(
             platform: platform_str(req.platform).to_string(),
             app_id: config.app_id.clone(),
             app_root: app_root.clone(),
+            own_blocks_only: pr_state.is_some(),
             run_dir: run_dir.clone(),
             lease: lease.wire(),
             login_block: config.login_block.clone(),
             video_policy: config.video.rules(),
             login_marker: config.login_marker.clone(),
-            app_source: req.installed_app.then_some("installed"),
+            app_source: match mock {
+                Some(_) => Some("mock"),
+                None => req.installed_app.then_some("installed"),
+            },
+            mock_scenario: ctx
+                .mock_launch
+                .as_ref()
+                .map(|launch| core::CoreMockScenario {
+                    v: mock_scenario::MOCK_PROTOCOL_VERSION,
+                    name: launch.name.to_string(),
+                    nonce: launch.nonce.as_str().to_string(),
+                    login_steps: login_steps.clone(),
+                }),
+            screen_content: screen_content.as_ref().map(|(policy, _)| *policy),
+            interaction: navigation_only.then(|| core::CoreInteraction {
+                policy: InteractionPolicy::NavigationOnly.as_str(),
+                targets: config.navigation_targets().to_vec(),
+            }),
             play_protect_auto_decline,
             continued: ctx
                 .record
@@ -1587,8 +1941,16 @@ fn run_inner(
                 .as_ref()
                 .filter(|decided| decided.state == crate::continuation::State::Continued)
                 .and_then(|_| ctx.continuation.as_ref()?.kept())
-                .map(|kept| core::ContinuedApp { pid: kept.pid }),
+                .and_then(|kept| kept.pid())
+                .map(|pid| core::ContinuedApp {
+                    pid,
+                    bundle_requests: (req.platform == Platform::Android)
+                        .then(|| ctx.record.resources.metro.as_ref())
+                        .flatten()
+                        .map(|metro| crate::exec::log::bundle_requests_path(&metro.log)),
+                }),
             private_history: inherited_history,
+            pace_ms: req.pace_ms,
             target: CoreTarget {
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -1598,15 +1960,21 @@ fn run_inner(
                 metro_bundle_requests: ctx
                     .bundle_requests_at_launch
                     .zip(ctx.record.resources.metro.as_ref())
-                    .map(
-                        |((at_launch, (completed, failed)), metro)| core::MetroBundleRequests {
-                            path: crate::exec::log::bundle_requests_path(&metro.log),
-                            at_launch,
-                            outcomes_path: crate::exec::log::bundle_outcomes_path(&metro.log),
-                            completed_at_launch: completed,
-                            failed_at_launch: failed,
-                        },
-                    ),
+                    .map(|(at_launch, metro)| core::MetroBundleRequests {
+                        path: crate::exec::log::bundle_requests_path(&metro.log),
+                        at_launch: at_launch.requests,
+                        outcomes_path: crate::exec::log::bundle_outcomes_path(&metro.log),
+                        completed_at_launch: at_launch.outcomes.0,
+                        failed_at_launch: at_launch.outcomes.1,
+                        registered: at_launch.registered.map(|registered_at_launch| {
+                            core::BundleRegistrations {
+                                registered_path: crate::exec::log::bundle_registrations_path(
+                                    &metro.log,
+                                ),
+                                registered_at_launch,
+                            }
+                        }),
+                    }),
                 manifest_warm: ctx.manifest_warm.clone(),
                 warm_lane: ctx.record.resources.lane.is_some(),
                 android_launch_url: ctx.android_launch_url.clone(),
@@ -1675,8 +2043,10 @@ fn run_inner(
             &spec,
             &core_log,
             &core_request,
-            (resolved_inputs.has_inputs() || login_snapshot.is_some()).then_some(&resolved_inputs),
+            (resolved_inputs.has_inputs() || login_snapshot.is_some() || fixtures.is_some())
+                .then_some(&resolved_inputs),
             login_snapshot.as_ref(),
+            fixtures.as_ref(),
         ) {
             Ok(child) => child,
             Err(f) => {
@@ -1703,12 +2073,23 @@ fn run_inner(
             return finish_failed(ctx, f);
         }
         let mut driver_notes = Vec::new();
+        let mut confirmation_unsaved = None;
         core_child.watch_build_slot(&ctx.record);
         let mut outcome = {
             let record = &mut ctx.record;
             let runs_root = &ctx.runs_root;
             let udid = device.id.clone();
-            core::wait(ctx.runner, core_child, req.budgets, &mut |runner, pid| {
+            core::wait_recording(ctx.runner, core_child, req.budgets, &mut |runner, told| {
+                let pid = match told {
+                    core::Announced::Driver(pid) => pid,
+                    core::Announced::Admitted => {
+                        if let Some(mock) = record.mock.as_mut() {
+                            mock.confirmation = MockConfirmation::Confirmed;
+                            confirmation_unsaved = record.save(runs_root).err();
+                        }
+                        return;
+                    }
+                };
                 match runner_driver(runner, pid, &udid) {
                     Some(driver) => {
                         record.resources.runner_drivers.push(driver);
@@ -1731,6 +2112,32 @@ fn run_inner(
                 }
             })
         };
+        if navigation_only
+            && outcome.failure.is_none()
+            && !matches!(outcome.verdict, Verdict::Refused { .. })
+            && outcome.interaction.as_deref() != Some(InteractionPolicy::NavigationOnly.as_str())
+        {
+            let message = "the core did not confirm navigation-only mode for this walk";
+            outcome.ledger.verdict = "REFUSED".to_string();
+            outcome.verdict = Verdict::Refused {
+                code: "CORE_REFUSED".to_string(),
+                message: message.to_string(),
+            };
+        }
+        // A core that dropped the pace would pass a walk nobody could follow.
+        let pace_unconfirmed = outcome.failure.is_none()
+            && !matches!(outcome.verdict, Verdict::Refused { .. })
+            && outcome.ledger.pace_ms != req.pace_ms;
+        if pace_unconfirmed {
+            let message = "the core did not confirm the --pace this run asked for";
+            outcome.ledger.verdict = "REFUSED".to_string();
+            outcome.verdict = Verdict::Refused {
+                code: "CORE_REFUSED".to_string(),
+                message: message.to_string(),
+            };
+        }
+        // A synthesized or refused ledger carries no echo; the report still names the pace asked for.
+        outcome.ledger.pace_ms = req.pace_ms;
         // Only a PASS or FAIL ledger the core wrote reports whether it promoted an input to secret: core::wait sets
         // failure on a ledger it synthesized, and a refusal can end the walk before its ledger. Read before later
         // checks replace the failure or verdict.
@@ -1750,6 +2157,12 @@ fn run_inner(
         });
         for note in driver_notes {
             ctx.notes.push(("runner_driver".to_string(), note));
+        }
+        if let Some(f) = confirmation_unsaved {
+            ctx.notes.push((
+                "mock_confirmation".to_string(),
+                format!("not persisted: {}", f.detail),
+            ));
         }
         // A wire violation, or a core that ended without a result line, can hide a runner driver announcement.
         if req.platform == Platform::Ios
@@ -1868,11 +2281,18 @@ fn run_inner(
             .as_ref()
             .is_some_and(|failure| failure.code == FailureCode::RunCancelled)
             || matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "RUN_CANCELLED");
+        let mocked = outcome.mock;
+        if let (Some(facts), Some(mock)) = (mocked, ctx.record.mock.as_mut()) {
+            if facts.lost {
+                mock.confirmation = MockConfirmation::Lost;
+            }
+        }
         match verified {
             Ok(()) => ctx
                 .notes
                 .push(("candidate_drift".to_string(), "none".to_string())),
-            Err(check) if cancelled_walk => {
+            // The lost scenario is the cause; a drift found after it must not turn it into a FAIL.
+            Err(check) if cancelled_walk || mocked.is_some_and(|facts| facts.lost) => {
                 ctx.notes
                     .push(("candidate_drift".to_string(), check.detail().to_string()));
             }
@@ -1918,9 +2338,63 @@ fn run_inner(
                 ctx.notes.push(("candidate_drift".to_string(), detail));
             }
         }
+        // The kept Android app reloads its JavaScript in the same process when it asks Metro for a bundle, and this
+        // run's Metro is new, so any request at all, before step 1 or during the walk, reset the state it kept. The
+        // refusal replaces the walk's verdict before the ledger, the run record and cleanup read it; the walk's rows
+        // and failure stay in the ledger as its evidence. A walk that left the kept process keeps that loss instead,
+        // since a new process asks for a bundle too.
+        let late_reload = if req.platform == Platform::Android
+            && ctx.runner.cancellation().is_none()
+            && ctx
+                .record
+                .continuation
+                .as_ref()
+                .is_some_and(|decided| decided.state == crate::continuation::State::Continued)
+            && !matches!(&outcome.verdict, Verdict::Refused { code, .. }
+                if code == "CONTINUATION_UNPROVEN" || code == "APP_PROCESS_CHANGED")
+            && !outcome
+                .ledger
+                .continuity_events
+                .iter()
+                .any(|event| event.counted && event.owner() == "app")
+        {
+            use crate::continuation::Reason;
+            let requests = ctx
+                .record
+                .resources
+                .metro
+                .as_ref()
+                .and_then(|metro| crate::exec::log::read_bundle_requests(&metro.log));
+            let reason = match requests {
+                Some(0) => None,
+                Some(_) => Some(Reason::AppReloaded),
+                None => Some(Reason::AppReloadUnknown),
+            };
+            reason.map(|reason| {
+                let walked = match &outcome.verdict {
+                    Verdict::Pass => None,
+                    Verdict::Fail => Some(plan_step_failure(outcome.ledger.failure.as_ref()).detail),
+                    Verdict::Refused { code, message } => Some(crate::redact::OutputText::from_output(
+                        &format!("{code}: {message}"),
+                    )),
+                };
+                outcome.verdict = Verdict::Refused {
+                    code: "CONTINUATION_UNPROVEN".to_string(),
+                    message: format!(
+                        "the kept app's JavaScript state is not proven kept through the walk ({reason})"
+                    ),
+                };
+                outcome.ledger.verdict = "REFUSED".to_string();
+                outcome.ledger.continuation = Some(reason);
+                (reason, walked)
+            })
+        } else {
+            None
+        };
         // The canonical plan copy goes to .qaren/plans only, never into run evidence.
         outcome.ledger.video_policy = config.video;
         outcome.ledger.video_policy_source = Some(video_policy_source.clone());
+        outcome.ledger.mock = ctx.record.mock.clone();
         let recipe = outcome.ledger.recipe.take();
         let ledger_path = run_dir.join("ledger.json");
         if let Err(e) = std::fs::write(
@@ -1934,6 +2408,27 @@ fn run_inner(
         }
         let mut hints = Vec::new();
         let written = outcome.ledger.blocks_written.as_deref().unwrap_or_default();
+        let mut blocks = Vec::new();
+        let mut corpus_refusal = None;
+        let actions = if pr_state.is_some() {
+            let refused;
+            (blocks, refused) = worktree::copy_blocks(&app_root, written, &run_dir.join("blocks"));
+            if !refused.is_empty() {
+                ctx.notes.push((
+                    "blocks_not_saved".to_string(),
+                    format!("could not preserve {}", refused.join(", ")),
+                ));
+            }
+            crate::actions::own_actions_dir(&app_root).ok()
+        } else {
+            match crate::actions::actions_dir(ctx.runner, &app_root) {
+                Ok(actions) => Some(actions),
+                Err(refusal) => {
+                    corpus_refusal = Some(refusal);
+                    None
+                }
+            }
+        };
         let slugs: std::collections::BTreeSet<_> = written
             .iter()
             .chain(
@@ -1946,13 +2441,18 @@ fn run_inner(
             )
             .collect();
         for slug in slugs {
+            let run_only = pr_state.is_some() && written.contains(slug);
+            // The run-only hint says the run's evidence holds the block.
+            if run_only && !blocks.contains(slug) {
+                continue;
+            }
+            let Some(actions) = &actions else { break };
             if let Some(hint) = crate::actions::login_hint(
-                ctx.runner,
-                &app_root,
+                actions,
                 slug,
                 platform_str(req.platform),
                 &config,
-                pr_state.is_none() || !written.contains(slug),
+                !run_only,
             ) {
                 hints.push(hint);
             }
@@ -1964,8 +2464,27 @@ fn run_inner(
         {
             hints.push(crate::actions::corpus_hint(written.len()));
         }
+        // Git answers here a second time, after the walk, and a cancelled or slow call refuses a corpus that the walk did
+        // use. So the hint needs a run that shows no use of it. A run without a result names no block: there only Git's
+        // own word that it tracks the link shows it.
+        if let Some(refusal) = &corpus_refusal {
+            let ledger = &outcome.ledger;
+            let used = !written.is_empty()
+                || ledger
+                    .blocks
+                    .iter()
+                    .any(|block| block.source != "discovered")
+                || ledger.steps.iter().any(|row| {
+                    row.origin == Some(core::RowOrigin::Support)
+                        && Some(&row.block) == config.login_block.as_ref()
+                });
+            let known = !ledger.blocks.is_empty()
+                || matches!(refusal, crate::actions::CorpusRefusal::TrackedLink(_));
+            if known && !used && ctx.runner.cancellation().is_none() {
+                hints.push(crate::actions::corpus_refused_hint(refusal));
+            }
+        }
         let mut early_cleanup = Vec::new();
-        let mut blocks = Vec::new();
         if ctx.record.resources.recorder.is_some() {
             let outcome = record::stop(ctx.runner, &mut ctx.record, &ctx.runs_root);
             let state = if outcome.clean() {
@@ -1983,31 +2502,30 @@ fn run_inner(
             }
             early_cleanup.push(("recorder".to_string(), outcome.render()));
         }
-        if pr_state.is_some() {
-            let refused;
-            (blocks, refused) = worktree::copy_blocks(
-                ctx.runner,
-                &project_root,
-                outcome.ledger.blocks_written.as_deref().unwrap_or_default(),
-                &run_dir.join("blocks"),
-            );
-            if !refused.is_empty() {
-                ctx.notes.push((
-                    "blocks_not_saved".to_string(),
-                    format!("could not preserve {}", refused.join(", ")),
-                ));
-            }
-        }
-
         // Read before teardown stops the runner hosts, so a later check --continue-from can prove it walks on this
-        // same process. A cancelled run ends as RUN_CANCELLED and is never continued from.
-        if req.platform == Platform::Ios
+        // same process. A cancelled run ends as RUN_CANCELLED and is never continued from, nor is a mocked one.
+        if physical.is_none()
             && pr_state.is_none()
             && !req.installed_app
+            && mock.is_none()
             && ctx.runner.cancellation().is_none()
         {
             let source = crate::continuation::SourceFingerprint::of(&ctx.record.candidate);
-            let identity = ios::observe_app_process(ctx.runner, &device.id, &config.app_id);
+            let identity = match (req.platform, ctx.record.resources.adb_endpoint()) {
+                (Platform::Ios, _) => {
+                    ios::observe_app_process(ctx.runner, &device.id, &config.app_id)
+                }
+                (Platform::Android, Some((adb, serial, server_port))) => {
+                    crate::adapters::android::observe_app_process(
+                        ctx.runner,
+                        &adb,
+                        server_port,
+                        &serial,
+                        &config.app_id,
+                    )
+                }
+                (Platform::Android, None) => crate::continuation::AppIdentity::Unknown,
+            };
             let mut inputs = input_record.clone();
             // The declarations miss a test-pii input the core promoted to secret at a private fill target; where the
             // result cannot rule one out, the secret tier is recorded.
@@ -2031,15 +2549,18 @@ fn run_inner(
                 private_history: inherited_history
                     || outcome.ledger.private_history
                     || tier_unreported,
+                answered_requests,
             });
         }
-        let runner_simulator = ctx
+        let simulator = ctx
             .record
             .resources
             .ios_simulator
             .as_ref()
-            .filter(|_| !ctx.record.resources.runner_drivers.is_empty())
             .map(|sim| sim.udid.clone());
+        let runner_simulator = simulator
+            .clone()
+            .filter(|_| !ctx.record.resources.runner_drivers.is_empty());
         // A phone is the owner's: QaReN's runner never stays on it for inspection.
         let hold = physical.is_none() && hold_after_walk(&mut ctx, req, &plan, &outcome);
         let (mut cleanup, mut all_clean, mut ownership_proven) = teardown(
@@ -2052,9 +2573,32 @@ fn run_inner(
             matches!(outcome.verdict, Verdict::Pass),
         );
         cleanup.splice(..0, early_cleanup);
-        let t = ctx.mark("teardown", t);
+        let mut t = ctx.mark("teardown", t);
+        let mut app_crash = None;
+        let mut waited_ms = 0;
+        let launched_ms = ctx.app_launched_ms.unwrap_or(ctx.started_ms);
+        if let Some((udid, window)) =
+            simulator.zip(outcome.ledger.app_crash_window(launched_ms))
+        {
+            app_crash = app_crash_words(ctx.runner, &config.app_id, &udid, window);
+            let read_at = ctx.mark("app_crash_report", t);
+            waited_ms = read_at.saturating_sub(t);
+            t = read_at;
+        }
+        if let Some(restart) = outcome.ledger.attach_restart {
+            let crash = app_crash
+                .as_ref()
+                .filter(|_| !outcome.ledger.refused_for_ended_app())
+                .map(|words| format!("; {words}"))
+                .unwrap_or_default();
+            ctx.notes.push((
+                "app_restarted_at_attach".to_string(),
+                format!("{}{crash}", restart.note()),
+            ));
+        }
         if let Some(udid) = runner_simulator {
-            let wait_seconds = springboard_scan_wait_seconds(&outcome);
+            let wait_seconds =
+                springboard_scan_wait_seconds(&outcome).saturating_sub(waited_ms / 1000);
             if let Some(note) =
                 springboard_crash_after(ctx.runner, &udid, runner_started_at, wait_seconds)
             {
@@ -2088,15 +2632,26 @@ fn run_inner(
         if let Some(hint) = report::generic_value_hint(&outcome.ledger, req.installed_app) {
             hints.push(hint);
         }
+        if let Some(hint) = report::drawn_text_hint(&outcome.ledger) {
+            hints.push(hint);
+        }
+        if let Some(hint) = report::cover_hint(&outcome.ledger) {
+            hints.push(hint);
+        }
         let boundary = |core: &dyn Fn() -> Failure| {
-            walk_failure(
+            let failure = walk_failure(
                 outcome.failure.clone(),
                 core,
                 outcome.ledger.failure.as_ref(),
                 &ctx.runs_root,
                 &ctx.record,
-                req.installed_app,
-            )
+                match (req.installed_app, navigation_only) {
+                    (_, true) => Some(NAVIGATION_ONLY_STEP),
+                    (true, false) => Some(INSTALLED_APP_STEP),
+                    (false, false) => None,
+                },
+            );
+            with_link_note(failure, &outcome.ledger)
         };
         let (mut result, mut failure) = match &outcome.verdict {
             Verdict::Pass => (ReceiptResult::Pass, None),
@@ -2120,7 +2675,17 @@ fn run_inner(
                         "prove",
                         refusal_code(code),
                         format!("{code}: {message}"),
-                        if hide_line {
+                        if pace_unconfirmed {
+                            CORE_MISMATCH_NEXT_ACTION
+                        } else if let Some(facts) = mocked {
+                            Failure::mock_refusal_next_action(
+                                code,
+                                facts.remedy,
+                                req.platform == Platform::Android,
+                                play_protect_auto_decline,
+                                outcome.ledger.failure.as_ref(),
+                            )
+                        } else if hide_line {
                             Failure::keyboard_hide_refusal_next_action(code, message)
                         } else {
                             let manual = if play_protect_auto_decline == Some(false) {
@@ -2130,6 +2695,12 @@ fn run_inner(
                             };
                             manual
                                 .or_else(|| Failure::draw_refusal_next_action(code, subreason))
+                                .or_else(|| {
+                                    Failure::android_installed_open_next_action(
+                                        code,
+                                        req.platform == Platform::Android,
+                                    )
+                                })
                                 .unwrap_or_else(|| {
                                     Failure::core_refusal_next_action_for(code, message)
                                 })
@@ -2145,6 +2716,29 @@ fn run_inner(
                 })),
             ),
         };
+        // Android admission can refuse before the core compares the kept pid, as when the app it attaches to is
+        // gone; the identity read above then proves the loss, which outranks the attach refusal. A cancelled run
+        // reads no identity, so its RUN_CANCELLED stands. On iOS the core itself saw the kept process end, so the
+        // loss holds whatever runs now.
+        let ended_at_attach = outcome.ledger.refused_for_ended_app();
+        let gone_before_walk = ((req.platform == Platform::Android || ended_at_attach)
+            && !outcome.admitted
+            && late_reload.is_none()
+            && matches!(outcome.verdict, Verdict::Refused { .. }))
+        .then(|| {
+            let kept = ctx.continuation.as_ref().and_then(|pending| pending.kept());
+            match ctx.record.app_process.as_ref().map(|record| &record.identity) {
+                Some(crate::continuation::AppIdentity::NotRunning) => {
+                    Some(crate::continuation::Reason::AppNotRunning)
+                }
+                _ if ended_at_attach => Some(crate::continuation::Reason::AppProcessChanged),
+                Some(now) if now.is_known() && Some(now) != kept => {
+                    Some(crate::continuation::Reason::AppProcessChanged)
+                }
+                _ => None,
+            }
+        })
+        .flatten();
         // A continued walk that left the kept process says at which line, whatever its verdict: a field or press
         // step reports the change as an ordinary failure, and a later refusal can supersede it. One that never
         // started on the kept process is unproven.
@@ -2155,7 +2749,7 @@ fn run_inner(
                 Verdict::Refused { code, .. } => Some(code.as_str()),
                 _ => None,
             };
-            let never_on_it = refused == Some("CONTINUATION_UNPROVEN");
+            let never_on_it = refused == Some("CONTINUATION_UNPROVEN") && late_reload.is_none();
             let changed_refusal = refused == Some("APP_PROCESS_CHANGED");
             // A capture snapshot or runner recovery can count a change without a line before the step that names
             // one; the loss is still mid-walk, at the earliest line any event or the refused step names.
@@ -2177,11 +2771,25 @@ fn run_inner(
                         .flatten()
                 });
             if decided.state == crate::continuation::State::Continued {
-                if never_on_it {
-                    decided.lose(false, None);
+                if let Some((reason, walked)) = &late_reload {
+                    decided.lose_for(*reason, true, None);
+                    let mut refused = pending.lost_after_continue("prove", *reason);
+                    refused.evidence.extend(walked.clone());
+                    failure = Some(refused);
+                } else if let Some(reason) = never_on_it
+                    // The core names the reason in a closed field: its sentence is masked under strict inputs.
+                    .then(|| {
+                        outcome
+                            .ledger
+                            .continuation
+                            .unwrap_or(crate::continuation::Reason::AppProcessChanged)
+                    })
+                    .or(gone_before_walk)
+                {
+                    decided.lose_for(reason, false, None);
                     if let Some(failure) = failure.as_mut() {
                         let seen = failure.detail.clone();
-                        *failure = pending.changed_after_continue("attach");
+                        *failure = pending.lost_after_continue("attach", reason);
                         failure.evidence.push(seen);
                     }
                 } else if process_left {
@@ -2193,8 +2801,11 @@ fn run_inner(
             // Only an admission-caused refusal takes the admission overlay; a CLI-owned verification refusal keeps its own phase and next step.
             let cause = if matches!(
                 failure.code,
-                FailureCode::CandidateUnavailable | FailureCode::BundleLoadFailed
-            ) {
+                FailureCode::CandidateUnavailable
+                    | FailureCode::BundleLoadFailed
+                    | FailureCode::ContinuationUnproven
+            ) || mock_scenario::refusal(code).is_some()
+            {
                 None
             } else if code == "RUN_CANCELLED"
                 && !outcome.admitted
@@ -2203,10 +2814,16 @@ fn run_inner(
                 Some(crate::failure::AdmissionCause::RunCancelled)
             } else {
                 outcome.ledger.admission.as_ref().and_then(|facts| {
-                    crate::failure::AdmissionCause::from_facts(
+                    crate::failure::AdmissionCause::from_app_end(
                         facts,
-                        req.platform == Platform::Android,
+                        outcome.ledger.attach_restart.is_some(),
                     )
+                    .or_else(|| {
+                        crate::failure::AdmissionCause::from_facts(
+                            facts,
+                            req.platform == Platform::Android,
+                        )
+                    })
                 })
             };
             if let Some(cause) = cause {
@@ -2216,6 +2833,12 @@ fn run_inner(
                 *failure = failure
                     .clone()
                     .with_admission_recovery(cause, outcome.ledger.admission.clone());
+            }
+            if let Some(words) = app_crash
+                .as_ref()
+                .filter(|_| outcome.ledger.refused_for_ended_app())
+            {
+                failure.detail = OutputText::from_output(&format!("{}; {words}", failure.detail));
             }
         }
         if outcome.ledger.press_evidence.is_some() {
@@ -2233,24 +2856,45 @@ fn run_inner(
                 }
             }
         }
-        let lost_sent_read = |code: FailureCode, progress: &core::WalkProgress| {
-            progress.refused_line_sent
-                && code == FailureCode::CoreRefused
-                && matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "NATIVE_CAPTURE_UNAVAILABLE")
+        // Whether advice to start a new check could repeat an action the app may already have received.
+        let may_repeat = |code: FailureCode, progress: Option<&core::WalkProgress>| {
+            let sent = progress.is_some_and(|progress| progress.refused_line_sent);
+            let lost_read = matches!(
+                code,
+                FailureCode::CoreRefused
+                    | FailureCode::MockScenarioLost
+                    | FailureCode::MockProtocolUnavailable
+            ) && matches!(&outcome.verdict, Verdict::Refused { code, .. } if match code.as_str() {
+                "NATIVE_CAPTURE_UNAVAILABLE" => true,
+                "CORE_REFUSED" | mock_scenario::LOST | mock_scenario::PROTOCOL => mocked.is_some(),
+                _ => false,
+            });
+            // A mock remedy's advice is for a step that sent nothing, except for a link that iOS asked to open in
+            // another app: the app under test never got that one, so a new check repeats nothing.
+            let remedied = mocked
+                .and_then(|facts| facts.remedy)
+                .is_some_and(|remedy| remedy != crate::failure::MockRemedy::LinkOtherApp);
+            mocked.is_some_and(|facts| facts.unsettled) || (sent && (lost_read || remedied))
+        };
+        let inspect = || {
+            OutputText::from_output(&format!(
+                "{} {}",
+                crate::failure::UNCERTAIN_REVIEW,
+                crate::failure::UNCERTAIN_STOP
+            ))
         };
         let project_refusal = |mut failure: Failure, line: Option<u64>| {
             failure.step = line;
-            if let Some(progress) = outcome.ledger.walk_progress(line) {
-                if lost_sent_read(failure.code, &progress) {
-                    // A fresh run could repeat the sent action, even with a press recovery ladder.
-                    failure.recovery = None;
-                    failure.next_action = OutputText::from_output(&format!(
-                        "{} {}", crate::failure::UNCERTAIN_REVIEW, crate::failure::UNCERTAIN_STOP
-                    ));
-                }
-                failure = failure.with_walk_progress(progress);
+            let progress = outcome.ledger.walk_progress(line);
+            if may_repeat(failure.code, progress.as_ref()) {
+                // A fresh run could repeat the sent action, even with a press recovery ladder.
+                failure.recovery = None;
+                failure.next_action = inspect();
             }
-            failure
+            match progress {
+                Some(progress) => failure.with_walk_progress(progress),
+                None => failure,
+            }
         };
         let mut tested_older_commit = None;
         let mut published_video = None;
@@ -2270,8 +2914,11 @@ fn run_inner(
             video_continuity = continuity;
             tested_older_commit = older;
             published_video = Some(video);
-        } else if req.record && ctx.runner.cancellation().is_none() {
-            // A cancelled run refuses the encoder's commands, so the provisional note stays.
+        } else if check_video == Some(CheckVideo::Unfinalized)
+            && ctx.runner.cancellation().is_none()
+        {
+            // A cancelled run refuses the encoder's commands, so the provisional note stays. When no recorder ran, the
+            // reason from before the walk stays too: a restart of the app is not why the video is missing.
             let (video, _) = finish_video(
                 &mut ctx,
                 &run_dir,
@@ -2282,13 +2929,9 @@ fn run_inner(
                 recording_ready,
                 core_request.t0,
             );
-            check_video_notes(
-                &mut ctx.notes,
-                &run_dir,
-                &video,
-                config.video,
-                &outcome.ledger,
-            );
+            let finished = CheckVideo::finished(video, &run_dir, &outcome.ledger);
+            finished.note(&mut ctx.notes);
+            check_video = Some(finished);
         }
 
         let note = |key: &str| {
@@ -2298,15 +2941,27 @@ fn run_inner(
                 .map(|(_, value)| value.clone())
         };
         let installed_app = note("installed_app_version").zip(note("installed_app_build"));
+        let report_device = match &ctx.record.machine {
+            Some(machine) => format!("{}, machine {machine}", device.name),
+            None => device.name.clone(),
+        };
         let report_input = ReportInput {
-            video: published_video.as_ref(),
-            installed_app: installed_app.as_ref().map(|(version, build)| {
-                (version.as_str(), build.as_str(), final_verification.matched)
-            }),
+            video: published_video
+                .as_ref()
+                .map(RunVideo::PullRequest)
+                .or(check_video.as_ref().map(RunVideo::Check)),
+            installed_app: installed_app.as_ref().zip(interaction.as_ref()).map(
+                |((version, build), interaction)| report::InstalledAppReport {
+                    version,
+                    build,
+                    unchanged: final_verification.matched,
+                    interaction,
+                },
+            ),
             run_id: &run_id,
             platform: platform_str(req.platform),
             app_id: &config.app_id,
-            device: &device.name,
+            device: &report_device,
             ledger: &outcome.ledger,
         };
         let choose_cancel = |late, result: &mut ReceiptResult, failure: &mut Option<Failure>| {
@@ -2327,6 +2982,8 @@ fn run_inner(
                 };
                 project_refusal(failure, line)
             });
+        } else if let Some(failure) = failure.as_mut().filter(|f| may_repeat(f.code, None)) {
+            failure.next_action = inspect();
         }
         if let Err(late) = ensure_running(ctx.runner, "finalize") {
             choose_cancel(late, &mut result, &mut failure);
@@ -2383,6 +3040,9 @@ fn run_inner(
                 &report_input,
                 failure.as_ref(),
                 ctx.record.resources.ios_physical.as_ref(),
+                ctx.record.build.as_ref().and_then(|plan| {
+                    report::render_supplied_apk(plan, result, failure.as_ref())
+                }),
             );
         }
         let pr_bytes = if let (Some(pr), Some(video)) = (&pr_state, &published_video) {
@@ -2398,7 +3058,10 @@ fn run_inner(
                 platform: platform_str(req.platform).to_string(),
                 app_id: config.app_id.clone(),
                 device: device.name.clone(),
+                tested_device: tested_device(&device),
+                machine: ctx.record.machine.clone(),
                 plan_sha256: sha256_hex(plan.as_bytes()),
+                plan_title: recipes::title(&plan),
                 video_reason: video.reason(),
                 video_interruption: crate::publish::VideoInterruption::from_ledger(
                     video,
@@ -2424,6 +3087,7 @@ fn run_inner(
                 blocks,
                 identity_values: identity_values(&device, config.metro_port, &ctx.record.resources),
                 proof_in_description: config.proof_in_description == Some(true),
+                keep_blocks_local: config.keep_blocks_local == Some(true),
             };
             Some(serde_json::to_vec_pretty(&pr_record).unwrap_or_default())
         } else {
@@ -2446,6 +3110,7 @@ fn run_inner(
         };
         let facts = recipes::RunFacts {
             pr: pr_state.is_some(),
+            mocked: mock.is_some(),
             save_plans: config.save_plans != Some(false),
             in_book: recipes::in_book(&app_root, &req.plan_file),
             walk,
@@ -2476,6 +3141,9 @@ fn run_inner(
                         &report_input,
                         failure.as_ref(),
                         ctx.record.resources.ios_physical.as_ref(),
+                        ctx.record.build.as_ref().and_then(|plan| {
+                            report::render_supplied_apk(plan, result, failure.as_ref())
+                        }),
                     );
                     report_path = path.or(report_path);
                     report_error = error;
@@ -2570,8 +3238,7 @@ fn run_inner(
         }
         // Both normal teardown and iOS runner cleanup can replace the original inspection advice.
         if let Some(failure) = receipt.failure.as_mut().filter(|f| {
-            (!all_clean || runner_cleanup.is_some())
-                && f.progress.as_ref().is_some_and(|p| lost_sent_read(f.code, p))
+            (!all_clean || runner_cleanup.is_some()) && may_repeat(f.code, f.progress.as_ref())
         }) {
             let step = match runner_cleanup {
                 Some(r) if r.next_rung.is_none() => r.runner_next_action(&run_id),
@@ -2585,7 +3252,20 @@ fn run_inner(
         settle_uncertain(&mut receipt, &owed);
         receipt
     };
-    Ok(held(ctx))
+    let mut receipt = held(ctx);
+    // The copy is as large as the APK and the receipt keeps its digest, so a finished run does not keep it.
+    if let Some(copy) = supplied_copy_path {
+        match std::fs::remove_file(&copy) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                receipt.outcomes.insert(
+                    "supplied_apk_copy".to_string(),
+                    format!("{} was not removed: {e}", copy.display()),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(receipt)
 }
 
 // A report lands up to 45 s after the crash; finding one is lane health and never changes the result.
@@ -2613,27 +3293,61 @@ fn springboard_crash_after(
     since_ms: u64,
     wait_seconds: u64,
 ) -> Option<String> {
+    let window = core::CrashWindow {
+        since_ms,
+        until_ms: None,
+        process: core::CrashedProcess::Any,
+        wait_seconds,
+    };
+    let facts = wait_for_crash(runner, ios::SPRINGBOARD_BUNDLE_ID, udid, window)??;
+    let exception = facts
+        .exception
+        .map(|e| format!(" ({e})"))
+        .unwrap_or_default();
+    Some(format!(
+        "Observed a SpringBoard crash at {} on this simulator{exception}; attribution to this run is unverified; the result stands",
+        timefmt::iso8601_utc(facts.occurred_at_ms?)
+    ))
+}
+
+fn app_crash_words(
+    runner: &mut dyn Runner,
+    app_id: &str,
+    udid: &str,
+    window: core::CrashWindow,
+) -> Option<String> {
+    let found = wait_for_crash(runner, app_id, udid, window)?;
+    Some(match found.and_then(|facts| Some((facts.occurred_at_ms?, facts))) {
+        Some((at_ms, facts)) => format!(
+            "crash report of {}: {}",
+            timefmt::iso8601_utc(at_ms),
+            facts.words()
+        ),
+        None => "no crash report had arrived yet, look in ~/Library/Logs/DiagnosticReports".into(),
+    })
+}
+
+// One look a second until the report is there, the wait is over or the run is cancelled. None: without a home folder
+// there is nowhere to look.
+fn wait_for_crash(
+    runner: &mut dyn Runner,
+    bundle_id: &str,
+    udid: &str,
+    window: core::CrashWindow,
+) -> Option<Option<ios::CrashFacts>> {
     let reports = Path::new(&runner.env_var("HOME")?).join("Library/Logs/DiagnosticReports");
-    let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms);
-    for left in (0..=wait_seconds).rev() {
-        if let Some(facts) =
-            ios::recent_crash_facts(&reports, ios::SPRINGBOARD_BUNDLE_ID, udid, since)
-        {
-            let exception = facts
-                .exception
-                .map(|e| format!(" ({e})"))
-                .unwrap_or_default();
-            return Some(format!(
-                "Observed a SpringBoard crash at {} on this simulator{exception}; attribution to this run is unverified; the result stands",
-                timefmt::iso8601_utc(facts.occurred_at_ms?)
-            ));
+    let holds = |at_ms, pid| window.holds(at_ms, pid);
+    for left in (0..=window.wait_seconds).rev() {
+        let found = ios::newest_crash_facts(&reports, bundle_id, udid, holds);
+        if found.is_some() {
+            return Some(found);
         }
         if left == 0 || runner.cancellation().is_some() {
             break;
         }
         runner.sleep(std::time::Duration::from_secs(1));
     }
-    None
+    Some(None)
 }
 
 // ⑨: encode, trim and the window notes, shared by pr and check --record.
@@ -2651,6 +3365,42 @@ fn finish_video(
     let mut continuity = Vec::new();
     let raw = record::raw_capture(&run_dir.join("media"));
     let video = video.unwrap_or_else(|| record::finalize(ctx.runner, run_dir));
+    let ledger = &outcome.ledger;
+    // The copy skips setup while preserving admission and pre-plan login boundaries.
+    let offset = ledger.admitted_at_ms.map(|admitted| {
+        admitted
+            .max(ledger.publish_from_ms.unwrap_or(admitted))
+            .saturating_sub(recording_from)
+            .max(outcome.first_step_start_ms.unwrap_or(0))
+    });
+    // Row t is relative to t0, taken after the recording started, so it can only cut before the true last-row frame.
+    let end = ledger.steps.iter().map(|s| s.t).max();
+    let window = offset
+        .zip(end)
+        .filter(|_| !ledger.publication_interrupted);
+    // A recording from before the login's end stays on screen until the next frame, so the copy starts at a frame
+    // recorded after it. The raw capture is read before it is reclaimed.
+    let after_login = ledger
+        .publish_from_ms
+        .zip(window)
+        .filter(|_| video == VideoStatus::Available)
+        .map(|(login, (_, end))| {
+            let from = login.saturating_sub(recording_from);
+            // The end counts from t0, so lines that took less time than the recorder's start end before the login
+            // here: a frame between them cannot be told from one after the last line.
+            let first = if from < end {
+                record::first_frame_between(ctx.runner, run_dir, from, end)
+            } else {
+                record::FirstFrame::NotRecorded
+            };
+            AfterLogin {
+                login_ended_at: login,
+                from,
+                end,
+                recorder_start_ms: t0.saturating_sub(recording_from),
+                first,
+            }
+        });
     if video == VideoStatus::Available {
         if let Some(bytes) = reclaim_raw_capture(run_dir) {
             ctx.notes.push((
@@ -2662,33 +3412,78 @@ fn finish_video(
             ));
         }
     }
-    // The copy skips setup while preserving admission and pre-plan login boundaries.
     // A privacy-withheld status made no capture, so an interrupted walk cannot replace its reason.
     let withheld = matches!(
         video.reason(),
         Some(
-            record::VideoReason::RuntimeInputWithheld | record::VideoReason::PrivateHistoryWithheld
+            record::VideoReason::RuntimeInputWithheld
+                | record::VideoReason::PrivateHistoryWithheld
+                | record::VideoReason::RequestFixtureWithheld
         )
     );
-    let video = if video == VideoStatus::Available
+    let first = match after_login {
+        Some(AfterLogin {
+            from,
+            first: record::FirstFrame::At(first),
+            ..
+        }) => Some((from, first)),
+        _ => None,
+    };
+    let video = if let Some(after) = after_login.filter(|_| first.is_none()) {
+        clip_without_a_recorded_frame(ctx, run_dir, ledger, platform, t0, &after)
+    } else if video == VideoStatus::Available
         || (outcome.ledger.publication_interrupted && !withheld)
     {
-        let offset = outcome.ledger.admitted_at_ms.map(|admitted| {
-            admitted
-                .max(outcome.ledger.publish_from_ms.unwrap_or(admitted))
-                .saturating_sub(recording_from)
-                .max(outcome.first_step_start_ms.unwrap_or(0))
-        });
-        // Row t is relative to t0, taken after the recording started, so it can only cut before the true last-row frame.
-        let end = outcome.ledger.steps.iter().map(|s| s.t).max();
-        let video = record::publication_copy(
-            ctx.runner,
-            run_dir,
-            offset,
-            end,
-            outcome.ledger.publication_interrupted,
-        );
+        let late_start = first.filter(|(_, first)| offset < Some(*first));
+        let offset = offset.max(first.map(|(_, first)| first));
+        let short = first
+            .and(offset.zip(end))
+            .filter(|(start, end)| end.saturating_sub(*start) < record::SHORTEST_LOGIN_CLIP_MS);
+        let video = match short {
+            Some((start, end)) => record::shortest_login_clip(ctx.runner, run_dir, start, end),
+            None => record::publication_copy(
+                ctx.runner,
+                run_dir,
+                offset,
+                end,
+                outcome.ledger.publication_interrupted,
+            ),
+        };
+        if let Some((start, end)) = short.filter(|_| video == VideoStatus::Available) {
+            ctx.notes.push((
+                "video_held_frame".into(),
+                format!("the last line came {} ms after the clip's start at {start} ms; the clip holds its last frame until it is 1 s long", end.saturating_sub(start)),
+            ));
+        }
+        let ended_early = match offset {
+            Some(start)
+                if short.is_none() && video.reason() == Some(record::VideoReason::TrimFailed) =>
+            {
+                record::recording_ended_before(ctx.runner, run_dir, start)
+                    .map(|recorded| (start, recorded))
+            }
+            _ => None,
+        };
+        let video = match ended_early.zip(end) {
+            Some(((start, recorded), end)) => {
+                let held = record::hold_last_frame(ctx.runner, run_dir, start, end);
+                if held == VideoStatus::Available {
+                    ctx.notes.push((
+                        "video_held_frame".into(),
+                        format!("the recorder wrote no frame after {recorded} ms and the clip starts at {start} ms; the whole clip shows the last recorded frame"),
+                    ));
+                }
+                held
+            }
+            None => video,
+        };
         if video == VideoStatus::Available {
+            if let Some((from, first)) = late_start {
+                ctx.notes.push((
+                    "video_late_start".into(),
+                    format!("the recorder wrote no frame between {from} ms, when the login replay ended, and {first} ms; the clip starts there, because an earlier frame can still show the login screen"),
+                ));
+            }
             if let Some(offset) = offset.filter(|_| platform == Platform::Ios) {
                 if let Some(stalls) = record::detect_continuity(
                     ctx.runner,
@@ -2713,6 +3508,11 @@ fn finish_video(
                         },
                     ));
                 }
+                if let Some(added) =
+                    record::end_on_last_picture(ctx.runner, run_dir, &outcome.ledger)
+                {
+                    ctx.notes.push(("video_end_picture".into(), added));
+                }
             }
             if let Some((start, end)) = offset.zip(end).and_then(|(start, end)| {
                 let admitted = outcome.ledger.admitted_at_ms?;
@@ -2730,6 +3530,75 @@ fn finish_video(
         video
     };
     (video, continuity)
+}
+
+// What the recorder wrote after a login replay; `from` and `end` count from the recording's start.
+struct AfterLogin {
+    login_ended_at: u64,
+    from: u64,
+    end: u64,
+    recorder_start_ms: u64,
+    first: record::FirstFrame,
+}
+
+// The recorder writes a frame only when the screen changes, so a screen that stayed still after the login replay
+// left none, and the frame before it can still show the login. A plan line's own picture stands in for it.
+fn clip_without_a_recorded_frame(
+    ctx: &mut Ctx,
+    run_dir: &Path,
+    ledger: &core::Ledger,
+    platform: Platform,
+    t0: u64,
+    after: &AfterLogin,
+) -> VideoStatus {
+    let last_line = if after.from < after.end {
+        format!("{} ms, the last line", after.end)
+    } else {
+        format!(
+            "the last line, which ended {} ms later: the recorder took {} ms to start, so a later frame can come from after that line",
+            (after.end + after.recorder_start_ms).saturating_sub(after.from),
+            after.recorder_start_ms
+        )
+    };
+    let span = format!(
+        "between {} ms, when the login replay ended, and {last_line}; it shows no earlier frame, because it can still show the login screen",
+        after.from
+    );
+    let unavailable =
+        |reason: record::VideoReason| VideoStatus::unavailable(reason.public_detail().into());
+    if after.first == record::FirstFrame::Unreadable {
+        ctx.notes.push((
+            "video_frame_not_held".into(),
+            format!("QaReN could not read which frames were recorded {span}"),
+        ));
+        return unavailable(record::VideoReason::TrimFailed);
+    }
+    let shown =
+        record::show_first_picture_after(ctx.runner, run_dir, ledger, t0, after.login_ended_at);
+    let (video, instead) = match shown {
+        Some((line, VideoStatus::Available)) => (
+            VideoStatus::Available,
+            format!("; the clip shows line {line}'s own picture for 1 s"),
+        ),
+        Some((line, failed)) => (
+            failed,
+            format!("; QaReN could not make a clip of line {line}'s own picture"),
+        ),
+        None => (
+            unavailable(record::VideoReason::NoFrameAfterLogin),
+            String::new(),
+        ),
+    };
+    ctx.notes.push((
+        "video_frame_not_held".into(),
+        format!("QaReN found no frame recorded {span}{instead}"),
+    ));
+    if video == VideoStatus::Available && platform == Platform::Ios {
+        if let Some(added) = record::end_on_last_picture(ctx.runner, run_dir, ledger) {
+            ctx.notes.push(("video_end_picture".into(), added));
+        }
+    }
+    video
 }
 
 // The pull-request run's video statement and its head re-check.
@@ -2762,7 +3631,7 @@ fn finish_pr_video(
     if let Some(line) = report::video_outcome_line(
         &outcome.ledger,
         &outcome.ledger.video_publication.clone().unwrap_or_default(),
-        Some(&video),
+        &video,
     ) {
         ctx.notes.push(("video_summary".into(), line));
     }
@@ -2780,49 +3649,6 @@ fn finish_pr_video(
     (video, continuity, tested_older_commit)
 }
 
-// A check names only the trimmed copy, and the declared policy's privacy verdict for that file alone.
-fn check_video_notes(
-    notes: &mut Vec<(String, String)>,
-    run_dir: &Path,
-    video: &VideoStatus,
-    policy: record::VideoPolicy,
-    ledger: &core::Ledger,
-) {
-    notes.retain(|(key, _)| key != "video");
-    notes.push(("video".to_string(), video.to_string()));
-    video_reason_notes(notes, video);
-    let published = record::published_video_path(run_dir);
-    if let (VideoStatus::Available, Ok(file)) = (video, published.strip_prefix(run_dir)) {
-        if published.is_file() {
-            notes.push(("video_file".to_string(), file.display().to_string()));
-            let verdict = policy.publication(
-                &ledger.video_publication.clone().unwrap_or_default(),
-                ledger.non_strict_publication.as_ref(),
-            );
-            let name = serde_json::to_value(&verdict)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_string))
-                .unwrap_or_default();
-            let verdict = match verdict.withholding_reason() {
-                None => name,
-                Some(reason) => format!("{name}: {reason}; keep this file local"),
-            };
-            notes.push(("video_policy_verdict".to_string(), verdict));
-        }
-    }
-}
-
-// The typed no-recording reason and its next step, replacing any earlier statement.
-fn video_reason_notes(notes: &mut Vec<(String, String)>, video: &VideoStatus) {
-    notes.retain(|(key, _)| key != "videoReason" && key != "video_next_step");
-    if let Some(code) = video.reason() {
-        notes.push(("videoReason".into(), code.as_str().into()));
-    }
-    if let Some(step) = record::video_next_step(video) {
-        notes.push(("video_next_step".to_string(), step.to_string()));
-    }
-}
-
 // The raw capture in this run's own directory is redundant once a playable video.mp4 replaces it.
 fn reclaim_raw_capture(run_dir: &Path) -> Option<u64> {
     let raw = record::raw_capture(&run_dir.join("media"));
@@ -2830,6 +3656,23 @@ fn reclaim_raw_capture(run_dir: &Path) -> Option<u64> {
         .ok()
         .filter(|m| m.is_file())?;
     std::fs::remove_file(&raw).ok().map(|()| meta.len())
+}
+
+fn tested_device(device: &Device) -> TestedDevice {
+    let (device_type, runtime) = match &device.ios {
+        Some(IosTarget::Simulator {
+            device_type,
+            runtime,
+        }) => (Some(device_type.clone()), Some(runtime.clone())),
+        _ => (None, None),
+    };
+    let android = device.android.as_ref();
+    TestedDevice {
+        device_type,
+        runtime,
+        api_level: android.map(|target| target.api_level),
+        emulator: android.is_some_and(|target| !target.physical),
+    }
 }
 
 // The run's own identifiers, kept privately in pr.json so publication can redact them as whole words.
@@ -2902,6 +3745,16 @@ pub fn app_root_for(config_path: &Path, project_root: &Path) -> Result<PathBuf, 
     Ok(root)
 }
 
+// The folder of the app whose config is selected, relative to the repository. That config lies in the owner's
+// checkout, so only this path finds the same app in a pull request's commit or its worktree.
+fn selected_app_rel(req: &RunRequest, repo_root: &Path) -> Result<String, Failure> {
+    let app = app_root_for(&req.config_path, &req.project_root)?;
+    Ok(match app.strip_prefix(repo_root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        _ => ".".to_string(),
+    })
+}
+
 pub fn worktree_status(runner: &mut dyn Runner, app_root: &Path) -> Option<BTreeSet<String>> {
     let output = runner.run(&CmdSpec::new(
         "git-worktree-status",
@@ -2968,10 +3821,15 @@ fn write_final_report(
     input: &ReportInput<'_>,
     failure: Option<&Failure>,
     phone: Option<&crate::runrecord::IosPhysicalResource>,
+    supplied: Option<String>,
 ) -> (Option<PathBuf>, Option<Failure>) {
     match report::write_final(run_dir, input, failure) {
         Ok(path) => {
-            let error = phone.and_then(|phone| report::write_physical_iphone(&path, phone).err());
+            let error = phone
+                .and_then(|phone| report::write_physical_iphone(&path, phone).err())
+                .or_else(|| {
+                    supplied.and_then(|section| report::append_section(&path, &section).err())
+                });
             (Some(path), error)
         }
         Err(error) => (None, Some(error)),
@@ -2979,6 +3837,9 @@ fn write_final_report(
 }
 
 fn refusal_code(code: &str) -> FailureCode {
+    if let Some((code, _, _)) = mock_scenario::refusal(code) {
+        return code;
+    }
     match code {
         "DEV_TARGET_MISSING" => FailureCode::DevTargetMissing,
         "PRESS_NOT_REGISTERED" => FailureCode::PressNotRegistered,
@@ -2996,11 +3857,15 @@ fn refusal_code(code: &str) -> FailureCode {
         "CONTINUATION_UNPROVEN" => FailureCode::ContinuationUnproven,
         "IOS_RUNNER_SIGNING_FAILED" => FailureCode::IosRunnerSigningFailed,
         "IOS_OWNER_PROMPT_PRESENT" => FailureCode::IosOwnerPromptPresent,
+        "PLAN_NOT_NAVIGATION_ONLY" => FailureCode::PlanNotNavigationOnly,
+        "NAVIGATION_ONLY_DIALOG" => FailureCode::NavigationOnlyDialog,
+        "INTERACTION_POLICY_VIOLATION" => FailureCode::InteractionPolicyViolation,
         "RUNNER_INSTALL_BLOCKED"
         | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
         | "ANDROID_PLAY_PROTECT_PROMPT"
         | "ANDROID_DEVICE_LOW_MEMORY"
         | "ANDROID_WALK_PLAY_PROTECT_IN_FRONT"
+        | "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"
         | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT"
         | "ANDROID_WALK_OTHER_APP_IN_FRONT"
         | "ANDROID_WALK_LAUNCHER_IN_FRONT" => FailureCode::DeviceUnavailable,
@@ -3194,6 +4059,19 @@ mod block_start_tests {
         }
     }
 
+    // Intent of the Open link step: an Open link refusal is a refusal of the run (exit 4), never a failed step.
+    #[test]
+    fn open_link_refusals_stay_core_refusals() {
+        for code in [
+            "LINK_NOT_DELIVERED",
+            "LINK_SCHEME_NOT_REGISTERED",
+            "LINK_SCHEME_UNREADABLE",
+            "LINK_WARM_UNSUPPORTED",
+        ] {
+            assert_eq!(refusal_code(code), FailureCode::CoreRefused, "{code}");
+        }
+    }
+
     #[test]
     fn no_hide_method_refusal_names_the_setting() {
         assert_eq!(
@@ -3307,6 +4185,8 @@ mod block_start_tests {
                 admitted: true,
                 first_step_start_ms: None,
                 announcements_complete: true,
+                interaction: None,
+                mock: None,
             };
             assert_eq!(
                 springboard_scan_wait_seconds(&outcome),
@@ -3367,7 +4247,7 @@ fn app_presence(
     let Some(emulator) = android else {
         return ios::probe_app_presence(runner, udid, app_id);
     };
-    let list = runner.run(&android::pm_list_packages_spec(
+    let list = runner.run(&android::pm_list_packages_with_kept_data_spec(
         &emulator.platform_tools.join("adb"),
         emulator.server_port,
         &emulator.serial,
@@ -3606,9 +4486,7 @@ fn hold_after_walk(
     }
     let target_class = match &outcome.verdict {
         Verdict::Fail => true,
-        Verdict::Refused { code, .. } => {
-            code.starts_with("TARGET_") || code == "PRESS_NOT_REGISTERED"
-        }
+        Verdict::Refused { code, .. } => crate::failure::target_class_refusal(code),
         Verdict::Pass => false,
     };
     // A synthesized failure (deadline kill, missing result, contract violation) is not a plan deviation.
@@ -3630,11 +4508,28 @@ fn install_run_deps(
     ctx: &mut Ctx,
     config: &CheckConfig,
     pr: Option<&PrState>,
+    lock_root: &Path,
 ) -> Result<(), Failure> {
     if let Some(pr) = pr {
         crate::deps_cache::restore(ctx, &pr.repo_root, config.deps_cache != Some(false))?;
     }
-    prepare::install_deps(ctx)?;
+    let withheld = pr.and_then(|pr| pr.withheld.as_ref());
+    if let Some(outside) = withheld {
+        ctx.notes.push((
+            "registry_auth".into(),
+            format!("npm received none of the variables registryAuthEnv lists: {}", outside.why),
+        ));
+    }
+    prepare::install_deps(ctx, lock_root).map_err(|mut failure| {
+        // The app's own .npmrc reads none here, or the run had refused; the person's own, or a package script, still can.
+        if let Some(outside) = withheld.filter(|_| failure.code == FailureCode::DepsInstallFailed) {
+            failure.next_action = crate::redact::OutputText::from_output(&format!(
+                "{}. QaReN gave npm none of the variables registryAuthEnv lists, because {}. If the install needs one: {}",
+                failure.next_action, outside.why, outside.next
+            ));
+        }
+        failure
+    })?;
     if pr.is_some() {
         crate::deps_cache::stage(ctx)?;
     }
@@ -3708,6 +4603,15 @@ fn teardown(
         outcomes.push(("recorder".to_string(), outcome));
     }
     let producers_gone = crate::commands::cleanup::producers_quiescent(&outcomes);
+    if let Some(outcome) = crate::commands::cleanup::remove_iphone_runner_log(
+        ctx.runner,
+        &mut ctx.record,
+        producers_gone,
+        node,
+        runtime_dir,
+    ) {
+        outcomes.push(("iphone_runner_log".to_string(), outcome));
+    }
     if let Some(outcome) = crate::commands::cleanup::retire_iphone_runner(
         ctx.runner,
         &mut ctx.record,
@@ -4349,8 +5253,10 @@ pub(crate) fn borrow_android(
         .ok_or_else(|| malformed("AVD name"))?
     };
     // Read only, before the lease: a showing secure lock cannot be recovered, so stop before any build.
-    let lock = android::read_lock_state(runner, &adb, port, &serial);
-    if lock.secure_lock_showing() {
+    let refuses = android::LockState::secure_lock_showing;
+    let (lock, answered_after) =
+        settled_lock_state(runner, &adb, port, &serial, "device", refuses)?;
+    if refuses(&lock) {
         return Err(device_refusal(android::device_locked(
             &serial,
             &lock,
@@ -4370,10 +5276,68 @@ pub(crate) fn borrow_android(
         }),
         needs_boot: false,
         booted_at_ms: None,
-        lock_note: lock
-            .unknown()
-            .then(|| format!("unknown at selection ({}); proceeding", lock.describe())),
+        lock_note: match answered_after {
+            // A key of its own: the lock read before the install writes device_lock again.
+            Some(seconds) => Some(("lock_service".into(), format!("answered after {seconds} s"))),
+            None => lock.unknown().then(|| {
+                let note = format!("unknown at selection ({}); proceeding", lock.describe());
+                ("device_lock".into(), note)
+            }),
+        },
     })
+}
+
+// The slowest measured emulator connected the service 71 s after sys.boot_completed read 1.
+const LOCK_SERVICE_WAIT_MS: u64 = 180_000;
+const LOCK_SERVICE_POLL_MS: u64 = 2_000;
+// Android corrects the values it assumed one at a time after the service answers: emulators without a lock
+// still read secure=true 5 s later on Android 16, and showing=true 3 s later on Android 17.
+const LOCK_REFUSAL_SETTLE_MS: u64 = 10_000;
+
+// The lock state once Android's lock-screen service has answered and, where `refuses` holds, once it has held
+// long enough to be believed; and the seconds that took when the first read did not settle it. A system UI
+// that restarts disconnects the service again, so a later read can wait too.
+pub(crate) fn settled_lock_state(
+    runner: &mut dyn Runner,
+    adb: &Path,
+    port: u16,
+    serial: &str,
+    phase: &str,
+    refuses: fn(&android::LockState) -> bool,
+) -> Result<(android::LockState, Option<u64>), Failure> {
+    let started = runner.monotonic_ms();
+    let mut lock = android::read_lock_state(runner, adb, port, serial);
+    if lock.answered != Some(false) && !refuses(&lock) {
+        return Ok((lock, None));
+    }
+    let progress = "android-lock-service";
+    crate::progress::started(progress, true);
+    // Whether this device's output can tell: then a read that says nothing has failed, and settles nothing.
+    let mut tells = lock.answered.is_some();
+    let mut refusing_since = None;
+    let settled = loop {
+        if let Err(cancelled) = ensure_running(runner, phase) {
+            break Err(cancelled);
+        }
+        let waited = runner.monotonic_ms().saturating_sub(started);
+        if lock.answered != Some(false) && refuses(&lock) {
+            if waited - *refusing_since.get_or_insert(waited) >= LOCK_REFUSAL_SETTLE_MS {
+                break Ok((lock, Some(waited / 1000)));
+            }
+        } else if lock.answered == Some(true) || !tells {
+            break Ok((lock, Some(waited / 1000)));
+        } else {
+            refusing_since = None;
+            if waited >= LOCK_SERVICE_WAIT_MS {
+                break Err(device_refusal(android::lock_service_not_ready(serial, waited / 1000)));
+            }
+        }
+        runner.sleep(std::time::Duration::from_millis(LOCK_SERVICE_POLL_MS));
+        lock = android::read_lock_state(runner, adb, port, serial);
+        tells |= lock.answered.is_some();
+    };
+    crate::progress::finished(progress, settled.is_ok());
+    settled
 }
 
 // A phone's one cause on the run's port (None when it is `device` there). An offline or absent phone
@@ -4551,6 +5515,32 @@ fn select_android(
     }
 }
 
+// The pull request's package files are read at the project path the caller named. A folder on that path the head commits
+// as a link could lead to another app, whose files would then be compared with themselves, so only real folders are
+// followed; this reads the disk alone, so a pnpm app's pull request runs no extra command.
+fn refuse_linked_project_path(worktree: &Path, project_rel: &str) -> Result<(), Failure> {
+    let mut path = worktree.to_path_buf();
+    for part in Path::new(project_rel).components() {
+        let std::path::Component::Normal(name) = part else {
+            continue;
+        };
+        path.push(name);
+        let real_folder = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+        if !real_folder {
+            return Err(Failure::new(
+                "pr",
+                FailureCode::CandidateUnavailable,
+                format!(
+                    "{} in the pull request worktree is not a folder the head commits, such as a link to another folder",
+                    path.strip_prefix(worktree).unwrap_or(&path).display()
+                ),
+                "check the pull request's app path: every folder on it must be a real folder in the head commit",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn locate_worktree(
     runner: &mut dyn Runner,
     project_root: &Path,
@@ -4694,12 +5684,14 @@ fn start_events(runner: &dyn Runner, req: &RunRequest, run_id: &str, run_dir: &P
     .into_iter()
     .filter_map(|(enabled, name)| enabled.then_some(name))
     .collect();
+    let mock = req.mock_scenario.clone().map(MockSummary::requested);
     events::run(
         run_id,
         verb(req),
         platform_str(req.platform),
         &client,
         &flags,
+        mock.as_ref(),
     );
     events::attach(&run_dir.join("logs").join("events.jsonl"));
     crate::progress::watch_hint(run_id);
@@ -4749,7 +5741,7 @@ fn walk_failure(
     ledger: Option<&core::LedgerFailure>,
     runs_root: &Path,
     record: &RunRecord,
-    installed_app: bool,
+    mode_note: Option<&str>,
 ) -> Failure {
     // A CLI-owned cause (deadline, cancellation, candidate drift) supersedes the walk and keeps its own guidance.
     let (mut failure, ledger) = match cli {
@@ -4764,7 +5756,9 @@ fn walk_failure(
         failure.app_alert = seen.app_alert.clone();
         failure.step_cause = seen.cause.filter(|cause| *cause == core::StepCause::KeyboardHide);
         failure.screen = seen.screen.clone();
-        if let Some(suggestion) = &seen.suggestion {
+        // A step to add never brings back a scenario the app lost.
+        let mocked = mock_scenario::refusal(&failure.code_str()).is_some();
+        if let Some(suggestion) = seen.suggestion.as_ref().filter(|_| !mocked) {
             failure.next_action = suggestion.clone();
             failure.suggestion = Some(suggestion.clone());
         }
@@ -4793,18 +5787,16 @@ fn walk_failure(
             OutputText::from_output(&format!("{words}; {}", failure.next_action.as_str()));
     }
     // Before the repeat note, which wraps the next action rather than replacing it.
-    if installed_app
-        && failure.code == FailureCode::PlanStepFailed
-        && !previous_press
-        && uncertain.is_none()
-    {
+    if let Some(note) = mode_note.filter(|_| {
+        failure.code == FailureCode::PlanStepFailed && !previous_press && uncertain.is_none()
+    }) {
         let base = failure.next_action.as_str().trim_end();
         let stop = if base.ends_with(['.', '!', '?']) {
             ""
         } else {
             "."
         };
-        let text = OutputText::from_output(&format!("{base}{stop} {INSTALLED_APP_STEP}"));
+        let text = OutputText::from_output(&format!("{base}{stop} {note}"));
         failure.next_action = text.clone();
         failure.suggestion = Some(text);
     }
@@ -4821,6 +5813,48 @@ fn walk_failure(
         }
         failure.repeat = Some(repeat);
     }
+    failure
+}
+
+// The line right after a passed Open link line failed: an app can drop a link that reaches it while it loads,
+// and no system reports that. The verdict and its own next action stay.
+fn with_link_note(mut failure: Failure, ledger: &core::Ledger) -> Failure {
+    let named = failure.subreason.as_deref().is_some_and(|subreason| {
+        [
+            "duplicate-id",
+            "app-alert-in-front",
+            "keyboard-covered",
+            "text-cut",
+            PREVIOUS_PLAN_PRESS,
+        ]
+        .contains(&subreason)
+            || crate::failure::uncertain_words_for(subreason, failure.step_cause).is_some()
+    });
+    let missed = matches!(
+        failure.code,
+        FailureCode::PlanStepFailed | FailureCode::BlockStartMissing
+    );
+    let Some(seen) = ledger.failure.as_ref().filter(|_| missed && !named) else {
+        return failure;
+    };
+    let before = ledger.steps.iter().rev().find(|row| {
+        row.line != 0 && row.line != seen.step && row.origin != Some(core::RowOrigin::Support)
+    });
+    let Some(line) = before
+        .filter(|row| row.outcome == "pass" && row.link.is_some())
+        .map(|row| row.line)
+    else {
+        return failure;
+    };
+    let base = failure.next_action.as_str().trim_end();
+    let stop = if base.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    failure.next_action = OutputText::from_output(&format!(
+        "{base}{stop} The app may have ignored the link on line {line}. An app can drop a link that arrives while it is still loading. If line {line} ran on a loading screen, put Wait for \"<text or testID of the ready screen>\" before it and re-run. Otherwise check the app's link handling."
+    ));
     failure
 }
 
@@ -4980,6 +6014,8 @@ const PREVIOUS_PLAN_PRESS: &str = "previous-plan-press";
 
 const INSTALLED_APP_STEP: &str = "This run used --installed-app: QaReN read the native screen only. A target must carry an accessibility identifier (testID) or an exact visible label; a control known only to React is not found, a name shared by a labelled container of unproven role and a control inside it is ambiguous, and an unplanned app screen or login wall is not handled (add those steps to the plan). Quote the control's own testID, or run without --installed-app.";
 
+const NAVIGATION_ONLY_STEP: &str = "This run used navigation-only mode: QaReN typed nothing and answered no prompt. If a prompt or another screen is in front, answer or close it on the device by hand, then re-run.";
+
 const REPEAT_SCAN: usize = 20;
 
 pub(crate) fn cleanup_first(cleanup: &str, failure: &Failure) -> String {
@@ -5032,6 +6068,8 @@ fn repeat_of(runs_root: &Path, record: &RunRecord, failure: &Failure) -> Option<
                 && previous.candidate.git_sha == record.candidate.git_sha
                 && previous.candidate.worktree_fingerprint == record.candidate.worktree_fingerprint
                 && previous.plan_sha256.as_deref() == Some(plan)
+                && previous.mock.as_ref().map(|mock| &mock.scenario)
+                    == record.mock.as_ref().map(|mock| &mock.scenario)
         })
         .collect();
     let same_failure = |previous: &RunRecord| {
@@ -5130,9 +6168,9 @@ pub(crate) fn claim_run_dir(runs_root: &Path, base_id: &str) -> Result<RunDirCla
     ))
 }
 
-const PRIVATE_REPLY_MAX: usize = 4 * 1024 * 1024;
+pub(crate) const PRIVATE_REPLY_MAX: usize = 4 * 1024 * 1024;
 
-fn input_refused() -> Failure {
+pub(crate) fn input_refused() -> Failure {
     Failure::new(
         "preflight",
         FailureCode::CoreRefused,
@@ -5141,7 +6179,15 @@ fn input_refused() -> Failure {
     )
 }
 
-fn inventory_names(value: &Value) -> Result<Vec<String>, Failure> {
+// With the login file unchanged, a mocked check blames the core for a second answer that differs.
+fn changed_inventory(mock: Option<&MockScenarioName>, first: &Value, again: &Value) -> Failure {
+    if mock.is_some() && first["loginSnapshot"] == again["loginSnapshot"] {
+        return mock_scenario::failure("preflight", mock_scenario::PROTOCOL);
+    }
+    input_refused()
+}
+
+pub(crate) fn inventory_names(value: &Value) -> Result<Vec<String>, Failure> {
     if value.get("inputProtocol").and_then(Value::as_u64) != Some(1)
         || value.get("ok").and_then(Value::as_bool) != Some(true)
     {
@@ -5192,7 +6238,11 @@ fn non_secret_names(value: &Value, required: &[String]) -> Result<Vec<String>, F
     Ok(names)
 }
 
-fn plan_unparseable(value: &Value, plan_file: &Path) -> Option<Failure> {
+pub(crate) fn plan_lines_refused(
+    code: FailureCode,
+    value: &Value,
+    plan_file: &Path,
+) -> Option<Failure> {
     let entries = value.get("refused")?.as_array()?;
     if entries.is_empty() {
         return None;
@@ -5214,7 +6264,7 @@ fn plan_unparseable(value: &Value, plan_file: &Path) -> Option<Failure> {
     }
     Some(Failure::new(
         "preflight",
-        FailureCode::PlanUnparseable,
+        code,
         problems.join("; "),
         format!("{}; then re-run", repairs.join("; ")),
     ))
@@ -5230,14 +6280,21 @@ fn input_inventory(
     config: &CheckConfig,
     platform: Platform,
     source: &Value,
+    mock: Option<&MockScenarioName>,
 ) -> Result<Value, Failure> {
     let mut request = serde_json::json!({ "v": 1, "phase": "input-inventory", "plan": plan, "platform": platform_str(platform), "appId": config.app_id });
     if let Some(slug) = &config.login_block {
         request["login"] = serde_json::json!({ "slug": slug, "source": source });
     }
+    if let Some(name) = mock {
+        request["mockScenario"] = name.preflight();
+    }
     let mut bytes = serde_json::to_vec(&request).map_err(|_| input_refused())?;
     bytes.push(b'\n');
     let output = runner.run_private(&core::private_preflight_spec(node, runtime), &bytes);
+    if mock.is_some() {
+        return preflight::inventory(&output, plan, plan_file, config.login_block.as_deref());
+    }
     if output.timed_out() || output.stdout().len() > PRIVATE_REPLY_MAX {
         return Err(input_refused());
     }
@@ -5245,7 +6302,10 @@ fn input_inventory(
     if output.exit_code() == Some(4)
         && value.get("code").and_then(Value::as_str) == Some("PLAN_UNPARSEABLE")
     {
-        return Err(plan_unparseable(&value, plan_file).unwrap_or_else(input_refused));
+        return Err(
+            plan_lines_refused(FailureCode::PlanUnparseable, &value, plan_file)
+                .unwrap_or_else(input_refused),
+        );
     }
     if output.exit_code() != Some(0) {
         return Err(input_refused());
@@ -5334,7 +6394,7 @@ fn request_fault_refusal_copy(code: &str) -> Option<&'static str> {
 }
 
 // The core's prose is never echoed: only its fixed iOS Hide reply selects the Hide copy and advice.
-fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
+pub(crate) fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     let code = match platform {
         Platform::Ios => "KEYBOARD_PLATFORM_UNSUPPORTED",
         Platform::Android => "KEYBOARD_ENTER_UNAVAILABLE",
@@ -5366,7 +6426,7 @@ fn keyboard_refusal(value: &Value, platform: Platform) -> Option<Failure> {
 }
 
 // An Android plan with a Double tap line: only the core's fixed reply is accepted, never other prose.
-fn double_tap_refusal(value: &Value, platform: Platform) -> Option<Failure> {
+pub(crate) fn double_tap_refusal(value: &Value, platform: Platform) -> Option<Failure> {
     let code = "DOUBLE_TAP_UNSUPPORTED";
     let fields = value.as_object()?;
     if platform != Platform::Android
@@ -5402,9 +6462,25 @@ fn physical_plan_refusal(value: &Value) -> Option<Failure> {
     }
     Some(installed_app_unsupported(
         message,
-        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run",
+        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, or run it with --navigation-only once the app's owner lists its navigation testIDs in installedApp.navigationTargets, then re-run",
     ))
 }
+
+const CORE_MISMATCH_NEXT_ACTION: &str =
+    "run qaren update so the command and its core match; with QAREN_RUNTIME set, build that core again; then re-run";
+
+fn core_without_required_app() -> Failure {
+    Failure::new(
+        "preflight",
+        FailureCode::CoreRefused,
+        "QaReN's core is older than this command: it did not say whether the plan names an app version, so a wrong build could pass",
+        CORE_MISMATCH_NEXT_ACTION,
+    )
+}
+
+// The core's fixed reply, matched exactly.
+const NAVIGATION_ONLY_ANDROID: &str =
+    "navigation-only mode is not available on Android in this version";
 
 #[allow(clippy::too_many_arguments)]
 fn preflight_inputs(
@@ -5420,7 +6496,12 @@ fn preflight_inputs(
     accounting: &mut Option<core::JevRollup>,
     quoted_only: bool,
     physical_iphone: bool,
-) -> Result<Value, Failure> {
+    screen_content: Option<ScreenContent>,
+    navigation_targets: Option<&[String]>,
+    mock: Option<&MockScenarioName>,
+    private_history: bool,
+    continued: bool,
+) -> Result<(Value, Option<RequiredApp>), Failure> {
     let unavailable = || {
         Failure::new(
             "preflight",
@@ -5435,17 +6516,54 @@ fn preflight_inputs(
     }
     if quoted_only {
         request["quotedOnly"] = Value::Bool(true);
+        request["requiredApp"] = Value::Bool(true);
+    }
+    if let Some(targets) = navigation_targets {
+        request["navigationOnly"] = serde_json::json!({ "targets": targets });
+    }
+    // The run this one continues saw private text, so no plan line goes to Jev and the probe is never sent.
+    if private_history {
+        request["privateHistory"] = Value::Bool(true);
+    }
+    // The core refuses the restart line here: a kept app has no new process to wait for.
+    if continued {
+        request["continued"] = Value::Bool(true);
     }
     // The core refuses a phone plan that acts here, before admission reads the phone.
     if physical_iphone {
         request["physicalIphone"] = Value::Bool(true);
+    }
+    if let Some(name) = mock {
+        request["mockScenario"] = name.preflight();
+    }
+    // A core that does not know the setting ignores it and would report the screen it was told to hide.
+    let hidden = screen_content.filter(|policy| *policy != ScreenContent::Show);
+    if let Some(policy) = hidden {
+        request["screenContent"] = policy.as_str().into();
     }
     let mut bytes = Vec::new();
     inputs
         .write_private(&mut bytes, &request, None)
         .map_err(|_| input_refused())?;
     // The core decides whether the plan needs Jev; a missing key fails its probe before any device.
-    let output = runner.run_private(&core::private_preflight_spec(node, runtime), &bytes);
+    let mut spec = core::private_preflight_spec(node, runtime);
+    // Without the key no core, however old, can probe Jev or judge a plan line after private text.
+    if private_history {
+        spec = spec.env_remove("TYPESAFE_API_KEY");
+    }
+    let output = runner.run_private(&spec, &bytes);
+    if mock.is_some() {
+        return preflight::plan(
+            &output,
+            plan,
+            plan_file,
+            platform,
+            inventory,
+            accounting,
+            unavailable,
+        )
+        .map(|prepared| (prepared, None));
+    }
     if output.stdout().len() > PRIVATE_REPLY_MAX {
         return Err(input_refused());
     }
@@ -5459,6 +6577,25 @@ fn preflight_inputs(
         && !output.timed_out()
         && value.get("ok").and_then(Value::as_bool) == Some(true)
     {
+        if hidden.is_some_and(|policy| {
+            value.get("screenContent").and_then(Value::as_str) != Some(policy.as_str())
+        }) {
+            return Err(Failure::new(
+                "preflight",
+                FailureCode::CoreRefused,
+                "the QaReN core this command runs is older than the command and cannot hide the app's screen text; nothing was sent to the device",
+                "reinstall this QaReN release so the command and its core match, then re-run",
+            ));
+        }
+        // A runtime that predates the mode ignores the request and would walk the plan unrestricted.
+        if navigation_targets.is_some() && value.get("navigationOnly") != Some(&Value::Bool(true)) {
+            return Err(Failure::new(
+                "preflight",
+                FailureCode::CoreRefused,
+                "this QaReN runtime did not confirm navigation-only mode",
+                "use the runtime that ships with this qaren; unset QAREN_RUNTIME if it points elsewhere",
+            ));
+        }
         if value.get("inputProtocol").and_then(Value::as_u64) != Some(1)
             || inventory_names(&value)? != inputs.names()
             || non_secret_names(&value, inputs.names())?
@@ -5475,11 +6612,20 @@ fn preflight_inputs(
                         "jevRequired",
                     ]
                     .contains(&key.as_str())
+                        && !(quoted_only && key == "requiredApp")
+                        && !(hidden.is_some() && key == "screenContent")
+                        && !(key == "navigationOnly" && navigation_targets.is_some())
                 })
             })
         {
             return Err(input_refused());
         }
+        // A core older than the requires app line skips one above ## QA, so its silence never means there is none.
+        let required_app = match value.get("requiredApp") {
+            Some(reply) => RequiredApp::from_reply(reply).ok_or_else(input_refused)?,
+            None if quoted_only => return Err(core_without_required_app()),
+            None => None,
+        };
         let prepared = value
             .get("prepared")
             .filter(|p| p.get("blocks").is_some_and(Value::is_array));
@@ -5493,7 +6639,7 @@ fn preflight_inputs(
                         .iter()
                         .any(|c| c.scope == "preflight" && c.outcome == "ok"))
             {
-                return Ok(prepared.clone());
+                return Ok((prepared.clone(), required_app));
             }
         }
         return Err(unavailable());
@@ -5503,7 +6649,45 @@ fn preflight_inputs(
         value.get("code").and_then(Value::as_str),
     ) {
         (Some(4), Some("PLAN_UNPARSEABLE")) if !output.timed_out() => {
-            Err(plan_unparseable(&value, plan_file).unwrap_or_else(input_refused))
+            Err(
+                plan_lines_refused(FailureCode::PlanUnparseable, &value, plan_file)
+                    .unwrap_or_else(input_refused),
+            )
+        }
+        (Some(4), Some("JEV_WITHHELD")) if private_history && !output.timed_out() => {
+            Err(
+                plan_lines_refused(FailureCode::CoreRefused, &value, plan_file)
+                    .map(|lines| {
+                        Failure::new(
+                            "preflight",
+                            FailureCode::CoreRefused,
+                            format!(
+                                "JEV_WITHHELD: the check this one continues saw private text, so no plan line is sent to Jev; {}",
+                                lines.detail.as_str()
+                            ),
+                            lines.next_action.as_str(),
+                        )
+                    })
+                    .unwrap_or_else(input_refused),
+            )
+        }
+        (Some(4), Some("PLAN_NOT_NAVIGATION_ONLY"))
+            if navigation_targets.is_some() && !output.timed_out() =>
+        {
+            Err(
+                plan_lines_refused(FailureCode::PlanNotNavigationOnly, &value, plan_file)
+                    .unwrap_or_else(input_refused),
+            )
+        }
+        (Some(4), Some("CORE_REFUSED"))
+            if value.get("message").and_then(Value::as_str) == Some(NAVIGATION_ONLY_ANDROID) =>
+        {
+            Err(Failure::new(
+                "preflight",
+                FailureCode::CoreRefused,
+                NAVIGATION_ONLY_ANDROID,
+                "run this plan on iOS; navigation-only mode is not proven on Android yet",
+            ))
         }
         (Some(4), Some("CORE_REFUSED")) => Err(
             if value.get("message").and_then(Value::as_str) == Some("runtime input privacy refused")
@@ -5587,7 +6771,7 @@ mod last_screen_tests {
             Some(seen),
             Path::new("/nonexistent-qaren-runs"),
             &record,
-            false,
+            None,
         )
     }
 
@@ -5750,6 +6934,48 @@ mod last_screen_tests {
         );
     }
 
+    // The approved design of named mock runs: a mocked run and an ordinary one are never each other's
+    // history.
+    #[test]
+    fn a_repeated_failure_counts_only_runs_of_its_own_kind() {
+        let root = crate::test_tmp::TestDir::new("qaren-repeat-mocked");
+        let failure = step_failure(&ledger_failure(screen()));
+        let name = MockScenarioName::parse("comments-roundtrip");
+        let mark = name.ok().map(MockSummary::requested);
+        let ran = |time: &str, mock: &Option<MockSummary>, passed: bool| {
+            let mut run = record(&format!("check-20261208T{time}Z"), "abc");
+            run.mock.clone_from(mock);
+            run.failure = (!passed).then(|| failure.clone());
+            run.terminal = passed.then(|| {
+                serde_json::from_value(json!({
+                    "verdict": "PASS", "cancelled": false, "ownershipProven": true,
+                    "finalVerification": {"tested": "candidate", "match": true},
+                }))
+                .unwrap()
+            });
+            run.save(&root).unwrap();
+            run
+        };
+        let seen = |run: &RunRecord| {
+            let repeat = repeat_of(&root, run, &failure).unwrap();
+            let at = |id: &str| id[15..21].to_string();
+            (
+                at(&repeat.previous_run_id),
+                repeat.count,
+                repeat.passed_since.map(|id| at(&id)),
+            )
+        };
+        ran("100000", &None, false);
+        ran("101000", &mark, false);
+        ran("102000", &mark, true);
+        let mocked = ran("120000", &mark, false);
+        let ordinary = ran("110000", &None, false);
+        assert_eq!(seen(&ordinary), ("100000".into(), 1, None));
+        assert_eq!(seen(&mocked), ("101000".into(), 1, Some("102000".into())));
+        ran("103000", &None, true);
+        assert_eq!(seen(&ordinary), ("100000".into(), 1, Some("103000".into())));
+    }
+
     #[test]
     fn scroll_causes_round_trip_and_unknown_causes_are_dropped() {
         for cause in [
@@ -5807,7 +7033,7 @@ mod last_screen_tests {
             Some(&render_error),
             &root,
             &record("check-20261030T082000Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::PlanStepFailed);
         assert_eq!(failure.step, Some(2));
@@ -5831,7 +7057,7 @@ mod last_screen_tests {
         .unwrap();
         let current = record("check-20261030T082000Z", "abc");
         let resolve = || plan_step_failure(Some(&seen));
-        let fail = walk_failure(None, &resolve, Some(&seen), &root, &current, false);
+        let fail = walk_failure(None, &resolve, Some(&seen), &root, &current, None);
         assert_eq!(fail.code, FailureCode::PlanStepFailed);
         assert_eq!(fail.step, Some(2));
         assert_eq!(fail.subreason.as_deref(), Some("duplicate-id"));
@@ -5869,7 +7095,7 @@ mod last_screen_tests {
         assert_eq!(durable["subreason"], "duplicate-id");
         assert_eq!(durable["recovery"]["reason"], "duplicate_wait_target");
         let cli = Failure::new("verify", FailureCode::CandidateDrifted, "drifted", "re-run");
-        let fail = walk_failure(Some(cli), &resolve, Some(&seen), &root, &current, false);
+        let fail = walk_failure(Some(cli), &resolve, Some(&seen), &root, &current, None);
         assert_eq!(fail.code, FailureCode::CandidateDrifted);
         assert!(fail.recovery.is_none());
         assert_eq!(fail.next_action.as_str(), "re-run");
@@ -5936,7 +7162,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &current,
-            false,
+            None,
         );
         let mut receipt = Receipt::new(
             "check",
@@ -5973,7 +7199,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &first,
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::PlanStepFailed);
         assert!(failure.screen.is_some());
@@ -5994,7 +7220,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T082000Z", "abc"),
-            false,
+            None,
         );
         assert!(again.repeat.is_some());
         assert_eq!(again.next_action.as_str(), "inspect_last_observed_screen");
@@ -6009,7 +7235,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T083000Z", "abc"),
-            false,
+            None,
         );
         assert!(kept.recovery.is_none());
         assert_eq!(kept.next_action.as_str(), "re-run");
@@ -6029,7 +7255,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T081500Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::PlanStepFailed);
         assert_eq!(failure.suggestion, Some(suggestion));
@@ -6097,7 +7323,7 @@ mod last_screen_tests {
             )
         };
         let mut first = record("check-20261030T081500Z", "abc");
-        let failure = walk_failure(None, &refusal, Some(&seen), &root, &first, false);
+        let failure = walk_failure(None, &refusal, Some(&seen), &root, &first, None);
         assert_eq!(failure.code, FailureCode::BlockStartMissing);
         assert_eq!(failure.subreason.as_deref(), Some("absent"));
         assert!(failure.screen.is_some());
@@ -6111,7 +7337,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &record("check-20261030T082000Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(again.code, FailureCode::BlockStartMissing);
         assert_eq!(
@@ -6122,6 +7348,58 @@ mod last_screen_tests {
             .next_action
             .starts_with("same failure, plan unchanged: run check-20261030T081500Z"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    // Intent of the Open link step: a link that the app dropped shows only at the next line, so that line's advice names it.
+    #[test]
+    fn a_line_that_fails_right_after_a_passed_link_line_names_the_link() {
+        const NOTE: &str = "The app may have ignored the link on line 2. An app can drop a link that arrives while it is still loading. If line 2 ran on a loading screen, put Wait for \"<text or testID of the ready screen>\" before it and re-run. Otherwise check the app's link handling.";
+        let row = |line: u64, outcome: &str| {
+            json!({ "block": "b", "origin": "plan", "line": line, "attempt": 1, "kind": "step",
+                "resolvedBy": "exact", "t": 0, "outcome": outcome })
+        };
+        let link = || {
+            let mut row = row(2, "pass");
+            row["link"] = json!({ "start": "open", "prompt": "none" });
+            row
+        };
+        let advice = |steps: Vec<Value>, step: u64, subreason: &str, code: FailureCode| {
+            let ledger: core::Ledger = serde_json::from_value(json!({
+                "verdict": "FAIL", "path": "walk", "blocks": [], "steps": steps,
+                "jev": { "calls": 0, "medianMs": 0 },
+                "llmTurns": 0, "escapes": 0, "recoveries": 0,
+                "failure": { "step": step, "seen": "TARGET_WAIT_TIMEOUT: not observed", "subreason": subreason }
+            }))
+            .unwrap();
+            let core = || Failure::new("walk", code, "line failed", "read the report, then re-run");
+            let failure = walk_failure(
+                None,
+                &core,
+                ledger.failure.as_ref(),
+                Path::new("/nonexistent-qaren-runs"),
+                &record("check-20261030T090000Z", "abc"),
+                None,
+            );
+            with_link_note(failure, &ledger).next_action.to_string()
+        };
+        let failed = FailureCode::PlanStepFailed;
+        assert_eq!(
+            advice(vec![link(), row(3, "fail"), row(3, "fail")], 3, "absent", failed),
+            format!("read the report, then re-run. {NOTE}")
+        );
+        let start = advice(vec![link(), row(4, "fail")], 4, "absent", FailureCode::BlockStartMissing);
+        assert!(start.ends_with(NOTE), "{start}");
+        for steps in [
+            vec![link(), row(3, "pass"), row(4, "fail")],
+            vec![row(1, "pass"), row(4, "fail")],
+        ] {
+            let other = advice(steps, 4, "absent", failed);
+            assert!(!other.contains("ignored the link"), "{other}");
+        }
+        for subreason in ["duplicate-id", "app-alert-in-front", "previous-plan-press"] {
+            let named = advice(vec![link(), row(3, "fail")], 3, subreason, failed);
+            assert!(!named.contains("ignored the link"), "{subreason}: {named}");
+        }
     }
 
     #[test]
@@ -6138,7 +7416,7 @@ mod last_screen_tests {
             Some(&ledger_failure(screen())),
             Path::new("/nonexistent-qaren-runs"),
             &record("check-20261030T090000Z", "abc"),
-            false,
+            None,
         );
         assert_eq!(failure.code, FailureCode::CandidateDrifted);
         assert_eq!(
@@ -6174,7 +7452,7 @@ mod last_screen_tests {
             Some(&seen),
             &root,
             &current,
-            false,
+            None,
         );
         assert_eq!(failure.step, Some(3));
         assert_eq!(
@@ -6286,7 +7564,7 @@ mod last_screen_tests {
             Some(seen),
             root,
             &record(run_id, "abc"),
-            true,
+            Some(INSTALLED_APP_STEP),
         )
     }
 
@@ -6458,7 +7736,7 @@ mod last_screen_tests {
                 Some(&ledger_failure(screen())),
                 Path::new("/nonexistent-qaren-runs"),
                 &record("check-20261030T090000Z", "abc"),
-                true,
+                Some(INSTALLED_APP_STEP),
             );
             assert_eq!(kept.next_action.as_str(), own);
             assert!(kept.suggestion.is_none());
@@ -6516,7 +7794,7 @@ mod uncertain_reason_tests {
             Some(seen),
             root,
             record,
-            installed,
+            installed.then_some(INSTALLED_APP_STEP),
         )
     }
 
@@ -6562,7 +7840,7 @@ mod uncertain_reason_tests {
             Some(&seen("unknown")),
             none,
             &record("check-1", "ios"),
-            false,
+            None,
         );
         assert_eq!(refused.next_action.as_str(), "follow the refusal");
     }
@@ -6638,6 +7916,7 @@ mod uncertain_reason_tests {
             ("keyboard-visible", "Hide the keyboard may have acted, and the keyboard was still shown afterwards"),
             ("deadline-expired", "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden"),
             ("context-unverified", "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards"),
+            ("app-process-changed", "Hide the keyboard may have acted, and the original app process changed or stopped"),
         ] {
             let record = record("check-1", "android");
             let failure = walk(&hide(subreason), none, &record, false);
@@ -6657,6 +7936,29 @@ mod uncertain_reason_tests {
             settle_uncertain(&mut receipt, &Owed::read(&record, true));
             assert!(receipt.next_action.starts_with(&format!("{words}; ")), "{subreason}");
             assert!(!receipt.next_action.contains("tap"), "{subreason}");
+        }
+        // The same diagnostic on an earlier run must not turn uncertainty into repeat advice.
+        let root = crate::test_tmp::TestDir::new("hide-repeat");
+        let changed = hide("app-process-changed");
+        let mut first = record("check-1", "android");
+        first.failure = Some(walk(&changed, &root, &first, false));
+        first.save(&root).unwrap();
+        let next = record("check-2", "android");
+        let failure = walk(&changed, &root, &next, false);
+        assert!(failure.repeat.is_none());
+        let mut receipt = Receipt::new("check", &next.run_id, ReceiptResult::Fail, "walking", next.created_at.clone());
+        receipt.failure = Some(failure);
+        settle_uncertain(&mut receipt, &Owed::read(&next, false));
+        let advice = &receipt.next_action;
+        let (before, after) = advice.split_once("qaren cleanup check-2 --json").unwrap();
+        assert!(before.contains(crate::failure::UNCERTAIN_REVIEW));
+        assert!(after.ends_with(crate::failure::UNCERTAIN_STOP));
+        assert_eq!(receipt.failure.unwrap().next_action.as_str(), advice);
+        assert!(receipt.recovery.unwrap().own_cleanup_required);
+        for cause in [None, Some(core::StepCause::ScrollDispatchFailed)] {
+            let mut other = hide("app-process-changed");
+            other.cause = cause;
+            assert_eq!(walk(&other, none, &next, false).next_action.as_str(), GENERIC);
         }
         // A scroll cause keeps the receipt exactly as before: no step cause, the shared words.
         let scroll: core::LedgerFailure = serde_json::from_value(json!({
@@ -6955,7 +8257,7 @@ mod uncertain_ladder_tests {
             Some(&seen),
             Path::new("/nonexistent-qaren-runs"),
             &record(),
-            false,
+            None,
         )
     }
 
@@ -7074,11 +8376,13 @@ mod uncertain_ladder_tests {
             notes: Vec::new(),
             verb: "check",
             bundle_requests_at_launch: None,
+            app_launched_ms: None,
             android_launch_url: None,
             manifest_warm: None,
             lane_owned: false,
             build_deadline_ms: None,
             build_limit: None,
+            mock_launch: None,
             host_wait_ms: 0,
             continuation: None,
         };
@@ -7139,6 +8443,7 @@ mod uncertain_ladder_tests {
             "press-retry-screen-changed",
             "press-retry-target-changed",
             "press-retry-no-effect",
+            "press-retry-keyboard-closed",
             "press-retry-evidence-unavailable",
         ] {
             let detail = "ACTION_OUTCOME_UNCERTAIN: No effect was observed within the window. The original action may have taken effect.";
@@ -7152,7 +8457,7 @@ mod uncertain_ladder_tests {
             ] {
                 let root = runs_root(reason);
                 let record = final_record(&root, kept);
-                let failure = walk_failure(None, &|| plan_step_failure(Some(&seen)), Some(&seen), &root, &record, false);
+                let failure = walk_failure(None, &|| plan_step_failure(Some(&seen)), Some(&seen), &root, &record, None);
                 let receipt = settled(failure, &record, kept.clean);
                 let printed: Value = serde_json::from_str(&receipt.to_json()).unwrap();
                 assert_eq!(printed["result"], "fail");
@@ -7429,7 +8734,7 @@ mod uncertain_ladder_tests {
             Some(&seen("absent")),
             Path::new("/nonexistent-qaren-runs"),
             &record(),
-            false,
+            None,
         );
         let mut refused = Failure::new("walk", FailureCode::CoreRefused, "refused", "follow the refusal");
         refused.subreason = Some("unknown".into());

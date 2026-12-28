@@ -12,8 +12,18 @@ export const WITHHOLD_CAUSES = [
   'continued-private',
   // Not a privacy latch: the run's device gives no screenshots in this build.
   'physical-device',
+  // Not a privacy latch either: the run's own setting withholds pictures of the app.
+  'run-policy',
+  // The run answers app requests from fixture files, whose content may be on any screen.
+  'request-fixture',
+  // A secure field held a value this run can neither read nor explain by what it typed there.
+  'unread-secure',
 ] as const;
 export type WithholdCause = (typeof WITHHOLD_CAUSES)[number];
+export type ScreenWithholdCause = Extract<
+  WithholdCause,
+  'continued-private' | 'run-policy' | 'request-fixture' | 'unread-secure'
+>;
 export const MEDIA_KINDS = [
   'input',
   'other',
@@ -44,6 +54,14 @@ export const INPUT_SCREEN_TEXT_WITHHELD =
   '[screen text withheld: the run holds secret runtime inputs]';
 export const CONTINUED_SCREEN_TEXT_WITHHELD =
   '[screen text withheld: the check this run continues saw private text]';
+
+export const POLICY_SCREEN_TEXT_WITHHELD =
+  "[screen text withheld: this run does not keep text from the app's screen]";
+
+export const FIXTURE_SCREEN_TEXT_WITHHELD = '[screen text withheld: request fixtures]';
+
+export const UNREAD_SECURE_SCREEN_TEXT_WITHHELD =
+  '[screen text withheld: a secure field held a value this run did not type]';
 
 export const devErrorWithheld = (lines: number): string =>
   `A development error overlay was in front; ${lines} lines withheld.`;
@@ -84,7 +102,7 @@ const privateScreens = new WeakMap<
   }
 >();
 const uncertainPrivateInputs = new WeakSet<Element>();
-// Elements of a screen observed under inherited history: a diagnostic names their identifiers only masked.
+// Elements of a screen observed while the run withholds its screens: a diagnostic names their identifiers only masked.
 const withheldIdentifiers = new WeakSet<Element>();
 
 export function shownIdentifier(element: Element): string | undefined {
@@ -277,6 +295,76 @@ export function isPrivateInput(element: Element): boolean {
 
 export function nativeLabelMayBeValue(element: Element): boolean {
   return inputPrivacy.get(element)?.nativeLabelMayBeValue ?? false;
+}
+
+const BULLET = /[•●]/u;
+
+// The bullets a secure field reads back when it holds text. iOS reports them as the value; Android reports the field's
+// text, so its bullets, as the label. A placeholder made of bullets counts only without proof that the field is empty.
+function secureBullets(element: Element): string | undefined {
+  if (!element.secure) return undefined;
+  const read = fieldTexts(element).find((text) => BULLET.test(text));
+  return inputPrivacy.get(element)?.reactEmpty === true && read === element.placeholder?.trim()
+    ? undefined
+    : read;
+}
+
+const fieldTexts = (element: Element): string[] =>
+  [
+    inputPrivacy.get(element)?.nativeValue || element.value,
+    nativeLabelMayBeValue(element) ? element.label : undefined,
+  ].filter((text) => text !== undefined);
+
+// Whether a reading is what a secure field shows for `value`, or with `partly` for the start of it. The native runners
+// count a mask in graphemes or in UTF-16 units, and Android shows the last typed character for a moment.
+function masks(reading: string, value: string, partly = false): boolean {
+  const shown = reading.split('');
+  return [
+    value.split(''),
+    [...new Intl.Segmenter().segment(value)].map((part) => part.segment),
+  ].some(
+    (typed) =>
+      (partly ? shown.length < typed.length : shown.length === typed.length) &&
+      shown.every((unit, index) => BULLET.test(unit) || unit === typed[index]),
+  );
+}
+
+// One field this run typed into. Without a testID only a secure one is kept, and it is known by its place among the
+// screen's inputs without one: Android names no filled field, and two fields may share a label.
+interface TypedField {
+  ids: string[];
+  place?: number;
+  label?: string;
+  // None once the field no longer showed what was typed: it then explains nothing, but still counts as typed into.
+  values: string[];
+  // It has read back a whole typed value, so a shorter reading is no longer typing cut short.
+  whole: boolean;
+}
+
+function explains(field: TypedField, reading: string): boolean {
+  if (field.values.some((value) => masks(reading, value))) return (field.whole = true);
+  return !field.whole && field.values.some((value) => masks(reading, value, true));
+}
+
+const authoredLabel = (element: Element | undefined): string | undefined => {
+  const label = element?.label?.trim();
+  return label && !BULLET.test(label) ? label : undefined;
+};
+
+const namesAnother = (field: TypedField, label: string | undefined): boolean =>
+  !!label && !!field.label && label !== field.label;
+
+// Whether the input at the place of a typed field without a testID still holds what this run typed there. Once it was
+// seen empty again, under another name or with any other text, the next bullets in it may be the app's.
+function stillTyped(field: TypedField, element: Element | undefined): boolean {
+  if (!element) return false;
+  const shown =
+    !element.secure &&
+    fieldTexts(element).some((text) => field.values.some((value) => value.trim() === text.trim()));
+  if (shown) return (field.whole = true);
+  if (!element.secure || namesAnother(field, authoredLabel(element))) return false;
+  const reading = secureBullets(element);
+  return reading === undefined ? !field.whole : explains(field, reading);
 }
 
 // An input label equal to its own or a private value is that value, at any length.
@@ -859,40 +947,68 @@ export class ObservedPrivacy {
     protectedValue: boolean;
   }>();
   private shown: Element[] = [];
-  // The kept app may show private text an earlier check learned; this process never saw those values.
-  private inherited = false;
+  // Why no screen of this run leaves: the kept app may show private text an earlier check learned and this process
+  // never saw, the run's own setting says so, a fixture's content may show, or a secure field held a value the app put
+  // there, which any later screen may show as plain text.
+  private withheldFor?: ScreenWithholdCause;
+  private withholdsPictures = false;
+  private policyApplied = false;
   private readonly storedIdentities = new Set<string>();
+  private typedFields: TypedField[] = [];
+  private readonly places = new WeakMap<Element, number>();
 
   constructor(private readonly typed: readonly string[] = []) {}
 
   // A continued check cannot mask what it never learned, so every screen counts as private for media and text.
   inheritHistory(): void {
-    this.inherited = true;
-    // Runtime inputs are classified before the session opens; the inherited history covers more, so it names the cause.
-    const latch: MediaLatch = { reason: 'continued-private' };
-    if (this.firstLatch?.reason === 'runtime-input') this.firstLatch = latch;
-    if (this.windowLatch?.reason === 'runtime-input') this.windowLatch = latch;
-    if (this.latestLatch?.reason === 'runtime-input') this.latestLatch = latch;
+    this.withholdScreens({ cause: 'continued-private', pictures: true });
+  }
+
+  // Every screen counts as private: its text, labels and testIDs stay in this process, and with `pictures` so does
+  // all media. An inherited history names the cause ahead of any other, whichever is applied first.
+  withholdScreens({ cause, pictures }: { cause: ScreenWithholdCause; pictures: boolean }): void {
+    if (cause !== 'continued-private') this.policyApplied = true;
+    if (this.withheldFor !== 'continued-private') this.withheldFor = cause;
+    if (!pictures) return;
+    this.withholdsPictures = true;
+    // Runtime inputs and fixtures are known before the session opens; a later cause covers more, so it is named.
+    const latch: MediaLatch = { reason: this.withheldFor };
+    const narrower = (held?: MediaLatch): boolean =>
+      held?.reason === 'runtime-input' || held?.reason === 'request-fixture';
+    if (narrower(this.firstLatch)) this.firstLatch = latch;
+    if (narrower(this.windowLatch)) this.windowLatch = latch;
+    if (narrower(this.latestLatch)) this.latestLatch = latch;
     this.mark(latch, true);
   }
 
-  // Under inherited history a replay or a saved login block acts on identities an earlier walk saved. Output masks
+  // While screens are withheld a replay or a saved login block acts on identities an earlier walk saved. Output masks
   // them like any app identifier. They stay out of the private set, which also drives resolution and the persisted
-  // check, so the step still resolves and a patched save can write them back to the file they came from.
+  // check, so the step still resolves and a patched save can write them back to the file they came from. They are
+  // remembered from the start, since a secure field can withhold the screens in the middle of a run.
   maskStoredIdentities(values: Iterable<string>): void {
-    if (!this.inherited) return;
     for (const value of values) if (value) this.storedIdentities.add(value);
   }
 
-  get inheritedHistory(): boolean {
-    return this.inherited;
+  get screensWithheld(): boolean {
+    return this.withheldFor !== undefined;
+  }
+
+  // True for every reason but an inherited history: a saved block's step without a selector may then have had one.
+  get policyWithheld(): boolean {
+    return this.policyApplied;
+  }
+
+  // Why no screen text of this run leaves, for sentences built outside this class; an inherited history names it first.
+  get screenWithholdCause(): ScreenWithholdCause | undefined {
+    return this.withheldFor;
   }
 
   // Value-free: whether a check continuing from this one could meet private text it cannot mask. Runtime input
-  // values are excluded because the CLI carries those to the next check itself. iOS reports a secure field's value
-  // as bullets, which hold no private text, so a sign-in that typed only runtime inputs records no history. A read
-  // equal to its own field's placeholder names the field when it reads as nothing else and capture proved the field empty;
-  // a secure field's label names it when capture proved the label is that field's authored accessibilityLabel.
+  // values are excluded because the CLI carries those to the next check itself. A secure field reads back as bullets,
+  // which hold no private text, so a sign-in that typed only runtime inputs records no history. Bullets this run did
+  // not type stand for a value nobody can mask, so they do record it. A read equal to its own field's placeholder names
+  // the field when it reads as nothing else and capture proved the field empty; a secure field's label names it when
+  // capture proved the label is that field's authored accessibilityLabel.
   // When true, the continued check withholds under continued-private ahead of any runtime-input cause; when false,
   // its runtime inputs alone decide what it withholds.
   get learnedPrivate(): boolean {
@@ -903,7 +1019,9 @@ export class ObservedPrivacy {
     const read = (values: Iterable<string>): boolean =>
       own([...values].filter((value) => !this.fieldNames.has(value) || this.reads.has(value)));
     return (
-      this.inherited ||
+      this.withheldFor === 'continued-private' ||
+      this.withheldFor === 'request-fixture' ||
+      this.withheldFor === 'unread-secure' ||
       read(this.secret) ||
       read(this.observed) ||
       read(this.concealed) ||
@@ -945,8 +1063,10 @@ export class ObservedPrivacy {
     this.latestLatch = undefined;
     this.secretLatestLatch = undefined;
     this.shown = screen.elements.filter((element) => !element.offscreen);
-    if (this.inherited) {
-      this.mark({ reason: 'continued-private' }, true);
+    const cause = privateScreens.get(screen)?.cause;
+    this.withholdUnreadSecure(screen, cause);
+    if (this.withheldFor) {
+      if (this.withholdsPictures) this.mark({ reason: this.withheldFor }, true);
       for (const element of screen.elements) withheldIdentifiers.add(element);
     }
     for (const field of this.concealedFields)
@@ -957,8 +1077,11 @@ export class ObservedPrivacy {
         { reason: 'concealed-fill' },
         [...this.concealedFields].some((field) => field.protectedValue),
       );
-    const cause = privateScreens.get(screen)?.cause;
     if (cause) this.mark(cause);
+    this.record(screen);
+  }
+
+  private record(screen: Screen): void {
     for (const value of privateScreens.get(screen)?.secrets ?? []) this.secret.add(value);
     for (const value of inputValues(screen)) this.observed.add(value);
     for (const value of inputValues(screen, true)) this.concealed.add(value);
@@ -1048,9 +1171,102 @@ export class ObservedPrivacy {
     if (secret) this.markSecret({ reason: 'echo', source: secret.provenance });
   }
 
+  // For a reading no step acts on. What it shows is as private from now on as after any other reading, but `observe` would
+  // count it as a step's, and a concealed field it does not show would no longer hold the media once a login starts the
+  // publishable window anew.
+  observeBetweenSteps(screen: Screen): void {
+    const cause = privateScreens.get(screen)?.cause;
+    if (cause) this.mark(cause);
+    this.withholdUnreadSecure(screen, cause);
+    this.record(screen);
+  }
+
+  private withholdUnreadSecure(screen: Screen, cause: MediaLatch | undefined): void {
+    if (!this.holdsUnreadSecure(screen) || this.withheldFor === 'continued-private') return;
+    // The secure field on this screen stays the first cause named for media.
+    if (cause) this.mark(cause);
+    this.withholdScreens({ cause: 'unread-secure', pictures: true });
+  }
+
   didFill(value?: string): void {
     this.filled = true;
     if (value) this.filledValues.add(value);
+  }
+
+  // Called once a fill's text may have reached the app. The walk observes every screen before it acts on it, so a value
+  // the app had already put in the field was counted then, and this record never explains it.
+  didTypeInto(value: string, element: Element | undefined, ...names: (string | undefined)[]): void {
+    const ids = [element?.testID, ...names].filter((id): id is string => !!id);
+    const place = element && this.places.get(element);
+    if (!ids.length && (!element?.secure || place === undefined)) return;
+    const label = authoredLabel(element);
+    const known = ids.length
+      ? this.typedFields.find((field) => field.ids.some((id) => ids.includes(id)))
+      : this.unnamedRecord(place, label);
+    if (!known) this.typedFields.push({ ids, place, label, values: [value], whole: false });
+    else {
+      known.ids.push(...ids);
+      known.place = place;
+      // Without a testID an earlier value would explain one of its length that the app fills in later. One testID can
+      // stand on several fields, so there every value typed counts.
+      known.values = ids.length ? [...known.values, value] : [value];
+      // Without a testID, fewer bullets after a whole reading may be the earlier value and not the start of this one.
+      known.whole = !ids.length && known.whole;
+    }
+  }
+
+  // The record of a field without a testID that was typed into before. A second record for it would outnumber the fields
+  // on screen and end the proof of every one, so a field that moved after it was emptied is found again by its label.
+  private unnamedRecord(place?: number, label?: string): TypedField | undefined {
+    const unnamed = this.typedFields.filter((field) => !field.ids.length);
+    return (
+      unnamed.find((field) => field.place === place && !namesAnother(field, label)) ??
+      unnamed.find((field) => !field.values.length && field.label === label)
+    );
+  }
+
+  // A secure field shows a value this run did not type. A field with a testID is explained by typing into that testID.
+  // One without is explained only at the place where the run typed, so typing into one never explains its neighbour, and
+  // only while every app screen shows it there: a field that emptied, moved or scrolled away is withheld. From the first
+  // app screen with fewer secure fields than the run typed into, none of them is explained any more, because the field
+  // now at such a place may be another one. That covers a typed password the app shows, unless that screen has as many
+  // other secure fields as the run typed into. With as many fields as before, one that takes the place of a typed one
+  // between two reads, with bullets that fit and no label of another field, is still taken for it: without a testID
+  // nothing tells them apart.
+  private holdsUnreadSecure(screen: Screen): boolean {
+    // A part keeps the places its whole screen gave: the walk observes that one first.
+    const inputs = screen.part
+      ? []
+      : screen.elements.filter(
+          (element) =>
+            !element.testID && (element.secure || (element.nativeKind ?? element.kind) === 'input'),
+        );
+    inputs.forEach((element, place) => this.places.set(element, place));
+    const wholeApp = screen.front === 'app' && !screen.part;
+    if (
+      wholeApp &&
+      inputs.filter((element) => element.secure).length <
+        this.typedFields.filter((field) => !field.ids.length).length
+    )
+      this.typedFields = this.typedFields.filter((field) => field.ids.length);
+    const unread = screen.elements.some((element) => {
+      const reading = secureBullets(element);
+      const id = element.testID;
+      return (
+        reading !== undefined &&
+        !this.typedFields.some((field) =>
+          id
+            ? field.ids.includes(id) && explains(field, reading)
+            : !field.ids.length &&
+              field.place === this.places.get(element) &&
+              stillTyped(field, element),
+        )
+      );
+    });
+    if (wholeApp)
+      for (const field of this.typedFields)
+        if (!field.ids.length && !stillTyped(field, inputs[field.place!])) field.values = [];
+    return unread;
   }
 
   observePrivateFill(value: string): void {
@@ -1175,9 +1391,10 @@ export class ObservedPrivacy {
     return modelMask(values, source, this.privateSet(), this.codeElements);
   }
 
-  // A continued check inherits no values, so any identifier may hold private text the earlier check learned.
+  // A continued check inherits no values and a run that withholds its screens learns none to mask, so any identifier
+  // may hold private text.
   redactIdentifier(text: string): string {
-    return this.inherited ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
+    return this.withheldFor ? MASK : matchPrivate(text, this.privateSet(), 'identifier').text;
   }
 
   redactElementLabel(element: Element): string {
@@ -1188,7 +1405,7 @@ export class ObservedPrivacy {
 
   redact(text: string): string {
     const masked = matchPrivate(text, this.privateSet(), 'durable').text;
-    if (!this.storedIdentities.size) return masked;
+    if (!this.withheldFor || !this.storedIdentities.size) return masked;
     const stored = [...this.storedIdentities].map((text) => ({
       text,
       provenance: 'observed' as const,
@@ -1205,9 +1422,17 @@ export class ObservedPrivacy {
     // An error overlay shows stack frames, paths and interpolated values: only its line count leaves.
     if (screen.devError) return devErrorWithheld(screen.visibleText.length);
     if (concealsScreen(screen)) return SCREEN_TEXT_WITHHELD;
-    // Inherited history covers more than runtime inputs, so it names the cause when both apply.
-    if (this.inherited) return CONTINUED_SCREEN_TEXT_WITHHELD;
+    return this.runTextWithheld();
+  }
+
+  // The sentence for every screen of this run. Inherited history and an unread secure value cover more than runtime
+  // inputs, so they name the cause when both apply; the run's setting is named only when nothing else withholds the text.
+  runTextWithheld(): string | undefined {
+    if (this.withheldFor === 'continued-private') return CONTINUED_SCREEN_TEXT_WITHHELD;
+    if (this.withheldFor === 'unread-secure') return UNREAD_SECURE_SCREEN_TEXT_WITHHELD;
     if (this.strictInputValues.size) return INPUT_SCREEN_TEXT_WITHHELD;
+    if (this.withheldFor === 'request-fixture') return FIXTURE_SCREEN_TEXT_WITHHELD;
+    if (this.withheldFor === 'run-policy') return POLICY_SCREEN_TEXT_WITHHELD;
   }
 
   screenText(screen: Screen): string[] {

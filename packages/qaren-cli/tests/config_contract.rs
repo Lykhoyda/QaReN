@@ -385,6 +385,21 @@ fn proof_in_description_is_an_optional_boolean() {
 }
 
 #[test]
+fn keep_blocks_local_is_an_optional_boolean() {
+    assert_eq!(
+        load("appId: com.test.app\n").unwrap().keep_blocks_local,
+        None
+    );
+    assert_eq!(
+        load("appId: com.test.app\nkeepBlocksLocal: true\n")
+            .unwrap()
+            .keep_blocks_local,
+        Some(true)
+    );
+    assert!(load("appId: com.test.app\nkeepBlocksLocal: maybe\n").is_err());
+}
+
+#[test]
 fn video_policy_is_explicit_and_invalid_values_refuse_without_echoing_them() {
     use qaren::record::VideoPolicy;
     let repo = common::temp_repo();
@@ -419,6 +434,67 @@ fn video_policy_is_explicit_and_invalid_values_refuse_without_echoing_them() {
     }
 }
 
+// Source: the report that a failed check of an installed production app put on-screen text in the terminal, the
+// receipt and the run folder. A misread setting would show the screen its owner meant to hide.
+#[test]
+fn installed_app_screen_content_takes_three_words_and_refuses_anything_else() {
+    use qaren::config::ScreenContent;
+    for (block, expected) in [
+        ("", None),
+        (
+            "installedApp:\n  screenContent: show\n",
+            Some(ScreenContent::Show),
+        ),
+        (
+            "installedApp:\n  screenContent: hide-text\n",
+            Some(ScreenContent::HideText),
+        ),
+        (
+            "installedApp:\n  screenContent: hide-all\n",
+            Some(ScreenContent::HideAll),
+        ),
+    ] {
+        let config = load(&config_yaml(block)).unwrap();
+        assert_eq!(config.installed_app.screen_content, expected, "{block}");
+    }
+    for value in [
+        "hide",
+        "Hide-all",
+        "hideAll",
+        "true",
+        "null",
+        "",
+        "private-canary",
+    ] {
+        let failure = load(&config_yaml(&format!(
+            "installedApp:\n  screenContent: {value}\n"
+        )))
+        .unwrap_err();
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid, "{value}");
+        assert!(!failure.detail.contains("private-canary"));
+        assert!(
+            failure
+                .next_action
+                .contains("installedApp.screenContent must be show, hide-text or hide-all"),
+            "{value}: {}",
+            failure.next_action
+        );
+    }
+    for (block, seen) in [
+        (
+            "installedApp:\n  screen_content: hide-all\n",
+            "`installedApp:` has a key for `screenContent` in another spelling",
+        ),
+        (
+            "screenContent: hide-all\n",
+            "the top level has a key for `screenContent`, which is read only under `installedApp:`",
+        ),
+    ] {
+        let failure = load(&config_yaml(block)).unwrap_err();
+        assert!(failure.detail.contains(seen), "{}", failure.detail);
+    }
+}
+
 #[test]
 fn manifest_deadline_defaults_to_420_seconds_and_validates_overrides() {
     let (config, _) = load_raw(&config_yaml("")).unwrap();
@@ -441,7 +517,7 @@ fn manifest_deadline_defaults_to_420_seconds_and_validates_overrides() {
 const AGAIN: &str = "; then run the same command again";
 
 // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
 #[test]
 fn the_documented_attach_limit_shape_loads_as_every_2_x_release_read_it() {
@@ -559,7 +635,7 @@ fn faults_that_are_not_named_keep_the_general_refusal_for_the_selected_file() {
         );
         let next = failure.next_action.to_string();
         assert!(
-            next.starts_with("fix the config file (video must be strict or non-strict; keys: "),
+            next.starts_with("fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: "),
             "{next}"
         );
         assert!(!next.contains(".qaren/config.yaml"), "{next}");
@@ -619,8 +695,8 @@ fn every_value_refusal_names_its_key_and_never_what_the_file_held() {
         ),
         (
             "packageManager: private-canary\n",
-            "`packageManager` is not pnpm, the only package manager this release supports",
-            "set `packageManager: pnpm` or remove the key",
+            "`packageManager` is not pnpm or npm",
+            "set `packageManager` to pnpm or npm, or remove the key so QaReN reads the app's lockfile",
         ),
         (
             "metroPort: 1023\n",
@@ -728,4 +804,77 @@ fn android_play_protect_auto_decline_accepts_only_boolean_values() {
     let failure = load("appId: a\nplayProtectAutoDecline: false\n").unwrap_err();
     assert_eq!(failure.code, FailureCode::ScenarioInvalid);
     assert!(failure.detail.contains("playProtectAutoDecline"));
+}
+
+// Intent: the owner of an app decides what a run may tap, so a mistyped rule must refuse rather than fall back.
+#[test]
+fn installed_app_interaction_and_navigation_targets_load_or_refuse() {
+    use qaren::interaction::InteractionPolicy;
+    let yaml = |block: &str| format!("appId: com.test.app\ninstalledApp:\n{block}");
+    let config = load(&yaml(
+        "  interaction: navigation-only\n  navigationTargets:\n    - tab-home\n    - tab-profile\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        config.declared_interaction(),
+        Some(InteractionPolicy::NavigationOnly)
+    );
+    assert_eq!(config.navigation_targets(), ["tab-home", "tab-profile"]);
+    let full = load(&yaml("  interaction: full\n")).unwrap();
+    assert_eq!(full.declared_interaction(), Some(InteractionPolicy::Full));
+    let absent = load("appId: com.test.app\n").unwrap();
+    assert_eq!(absent.declared_interaction(), None);
+    assert!(absent.navigation_targets().is_empty());
+
+    let many: String = (0..201).map(|n| format!("    - tab-{n}\n")).collect();
+    let long = "x".repeat(257);
+    for (block, words) in [
+        ("  interaction: readonly\n".to_string(), ["navigation-only", "full"]),
+        (
+            "  navigationTargets: [tab-home, tab-home]\n".to_string(),
+            ["once", "navigationTargets"],
+        ),
+        (
+            "  navigationTargets: [\" \"]\n".to_string(),
+            ["testID", "navigationTargets"],
+        ),
+        (
+            format!("  navigationTargets:\n{many}"),
+            ["200", "navigationTargets"],
+        ),
+        (
+            format!("  navigationTargets: [{long}]\n"),
+            ["256", "navigationTargets"],
+        ),
+        (
+            "  navigationTarget: [tab-home]\n".to_string(),
+            ["navigationTarget", "installedApp"],
+        ),
+    ] {
+        let (_, failure) = refused(&yaml(&block));
+        assert_eq!(failure.code, FailureCode::ScenarioInvalid, "{block}");
+        let text = format!("{} {}", failure.detail, failure.next_action);
+        for word in words {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+    }
+}
+
+// npm app support: pnpm and npm load as written; an absent key leaves the
+// choice to the app's lockfile.
+#[test]
+fn package_manager_loads_pnpm_and_npm_and_stays_unset_when_absent() {
+    for value in ["pnpm", "npm"] {
+        let config = load(&format!("appId: a\npackageManager: {value}\n")).unwrap();
+        assert_eq!(config.package_manager.as_deref(), Some(value));
+    }
+    assert_eq!(load("appId: a\n").unwrap().package_manager, None);
+    for value in ["bun", "yarn", "npm@11", "''"] {
+        let failure = load(&format!("appId: a\npackageManager: {value}\n")).unwrap_err();
+        assert_eq!(
+            failure.detail.to_string().rsplit(": ").next().unwrap(),
+            "`packageManager` is not pnpm or npm",
+            "{value}"
+        );
+    }
 }

@@ -11,6 +11,7 @@ import {
   androidFirstViewsFromActivityTop,
 } from '../../../dist/handlers/device-session.js';
 import { withCancellation } from '../../../dist/domain/cancellation.js';
+import { nodeStandIn } from '../../helpers/node-stand-in.ts';
 
 const appId = 'com.example.synthetic';
 const serial = 'synthetic-android';
@@ -25,10 +26,10 @@ async function delayedFixtureAdb(t: TestContext, delayMs: number) {
   const executable = join(directory, 'adb');
   await writeFile(
     executable,
-    `#!${process.execPath}
+    nodeStandIn(`
     if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(['-s', serial, 'shell', 'dumpsys', 'activity', 'top']))}) process.exit(2);
     setTimeout(() => process.stdout.write(${JSON.stringify(loaded)}), ${delayMs});
-  `,
+  `),
   );
   await chmod(executable, 0o700);
   process.env.PATH = `${directory}:${previousPath ?? ''}`;

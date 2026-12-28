@@ -1,17 +1,28 @@
 import { cleanAdmissionFacts, type AdmissionFacts } from './admission-facts.js';
 import { RunInputs, withInputs, currentInputs, type InheritedInput } from './inputs.js';
 import { cleanDiagnostic } from './diagnostics.js';
-import { INPUT_FREE_DIAGNOSTIC_STAGES } from './timing.js';
+import { keptWithoutInputs, PACE_MAX_MS, PACE_MIN_MS } from './timing.js';
 import { ObservedPrivacy } from './privacy.js';
+import { isScreenContent, type ScreenContent } from './screen-content.js';
 import { assertLoginPolicy, inputInventory } from './input-preflight.js';
 import { readBlock } from './blocks.js';
 import { isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { Ledger, LedgerRow, StepStart, WalkResult } from './ledger.js';
+import type { Ledger, LedgerRow, RefusedLedger, Remedy, StepStart, WalkResult } from './ledger.js';
 import { ledgerWithoutResult } from './ledger.js';
-import type { PreparedPlan } from './plan.js';
+import {
+  MOCK_PROTOCOL_VERSION,
+  MOCK_SCENARIO_LOST,
+  type MockUnconfirmed,
+  type MockWalkScenario,
+  mockRefusal,
+  validMockScenario,
+} from './mock-scenario.js';
+import { planRequestFixtures, type PreparedPlan } from './plan.js';
+import { parseRequestFixtures } from './request-faults.js';
 import { type JevCall, isRecord } from './questions.js';
 import type { LoginMarker } from './recover.js';
+import { isMockWalk } from '../domain/mock-world.js';
 import { isValidActionId } from '../domain/path-safety.js';
 import { isAndroidDevClientLaunchUrl } from '../handlers/app-lifecycle.js';
 import { parseIosPhysicalTarget, type IosPhysicalTarget } from '../domain/ios-physical-target.js';
@@ -50,6 +61,9 @@ export interface WireTarget {
     outcomesPath?: string;
     completedAtLaunch?: number;
     failedAtLaunch?: number;
+    // iOS: the count of apps whose bundle has run, from a Metro log drain that counts them.
+    registeredPath?: string;
+    registeredAtLaunch?: number;
   };
   // The CLI's last dev client manifest warm-up before launch.
   manifestWarm?: { ms: number; attempts: number };
@@ -73,6 +87,8 @@ export interface WireRequest {
   platform: 'ios' | 'android';
   appId: string;
   appRoot: string;
+  // A pull request run: its blocks are read and saved only in its own worktree, never through a link.
+  ownBlocksOnly?: true;
   runDir: string;
   lease: string;
   target: WireTarget;
@@ -81,13 +97,24 @@ export interface WireRequest {
   loginBlock?: string;
   loginMarker?: LoginMarker;
   loginSnapshot?: { slug: string; content: string | null };
-  // The app already installed on the device: no debugger, no bundle proof, no model.
-  appSource?: 'installed';
-  // check --continue-from: the CLI proved this iOS process is the one an earlier run left on screen and did
-  // not launch it again; the walk must start and stay on it.
-  continued?: { pid: number };
+  // installed: the app already on the device, with no debugger, no bundle proof and no model.
+  // mock: a development build the CLI launched into the named scenario below.
+  appSource?: 'installed' | 'mock';
+  mockScenario?: MockWalkScenario;
+  // Navigation-only mode: the closed set of inputs, and the testIDs a Tap may name.
+  interaction?: { policy: 'navigation-only'; targets: string[] };
+  // check --continue-from: the CLI proved this process is the one an earlier run left on screen and did not
+  // launch it again; the walk must start and stay on it. Android only: the file holding this run's Metro
+  // bundle-request count, which must stay 0, since a bundle request reloads the kept app's JavaScript.
+  continued?: { pid: number; bundleRequests?: string };
   // The run this one continues from may have shown private text this process never learned: no screen leaves.
   privateHistory?: true;
+  // What a run of an installed app keeps of the app's screen. Missing means hide-text: an older CLI sends no key.
+  screenContent?: ScreenContent;
+  // check --pace: the least time in ms between the last acting or waiting step's pass and the next paced step.
+  paceMs?: number;
+  // Fixture texts by file name, from the private request line only; parsePublicRequest never returns them.
+  requestFixtures?: ReadonlyMap<string, string>;
 }
 
 // Exactly one of id or text, never empty.
@@ -108,15 +135,74 @@ export interface Refusal extends Partial<Omit<Ledger, 'verdict'>> {
   message: string;
   lease: string;
   admission?: AdmissionFacts;
+  // Mocked walks only: why the app did not confirm, the advice to print, which stop ended a walk
+  // without its ledger, and a scenario loss that happened beside a more important stop.
+  unconfirmed?: MockUnconfirmed;
+  remedy?: Remedy;
+  stop?: 'cancel' | 'privacy' | 'teardown';
+  lost?: true;
+  // CONTINUATION_UNPROVEN only: the closed reason, which survives the masking of the message.
+  continuation?:
+    | 'app_not_running'
+    | 'app_process_changed'
+    | 'app_identity_unknown'
+    | 'app_reloaded'
+    | 'app_reload_unknown';
 }
 
-export type ResultPayload = Ledger | Refusal;
+// interaction and paceMs: the walk's confirmation that it ran under the mode and the pace the CLI asked for.
+export type ResultPayload = (Ledger | Refusal) & {
+  interaction?: 'navigation-only';
+  paceMs?: number;
+};
 
 export function resultForWalk(result: WalkResult, lease: string): ResultPayload {
   return result.verdict === 'REFUSED' ? { ...result, lease } : result;
 }
 
+// A lost scenario replaces the walk's verdict and keeps what the walk observed, its failed line included.
+export function lostMockResult(
+  walked: Partial<Omit<RefusedLedger, 'verdict'>> & { interaction?: unknown },
+  lease: string,
+  failed: { line: number; sent: boolean } | undefined,
+): Refusal {
+  const {
+    interaction: _interaction,
+    recipe: _recipe,
+    refusedPlanLine: _line,
+    refusedLineSent: _sent,
+    ...observed
+  } = walked;
+  return {
+    ...observed,
+    ...(failed && failed.line === observed.failure?.step
+      ? { refusedPlanLine: failed.line, ...(failed.sent ? { refusedLineSent: true as const } : {}) }
+      : {}),
+    // Advice for the refusal this one replaces.
+    remedy: undefined,
+    ...mockRefusal(MOCK_SCENARIO_LOST),
+    verdict: 'REFUSED',
+    lease,
+  };
+}
+
+function validInteraction(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    Object.keys(value).sort().join(',') === 'policy,targets' &&
+    value.policy === 'navigation-only' &&
+    Array.isArray(value.targets) &&
+    value.targets.every((target) => typeof target === 'string' && target.trim() !== '')
+  );
+}
+
 export class WireError extends Error {}
+
+export class RequestFixturesInvalid extends WireError {
+  constructor() {
+    super('request fixtures are invalid');
+  }
+}
 
 // The result line and the exit code must agree: 0 PASS, 1 FAIL, 4 typed refusal.
 export function exitCodeFor(result: ResultPayload): 0 | 1 | 4 {
@@ -173,17 +259,20 @@ const TYPES: ReadonlySet<string> = new Set([
   'cancel',
 ]);
 
-// The outcome signal is all-or-nothing: a path with both launch baselines, or none of them.
-function outcomesSignalValid(signal: NonNullable<WireTarget['metroBundleRequests']>): boolean {
-  const { outcomesPath, completedAtLaunch, failedAtLaunch } = signal;
-  if (outcomesPath === undefined && completedAtLaunch === undefined && failedAtLaunch === undefined)
-    return true;
+// Each optional signal is all-or-nothing: a path with its launch baselines, or none of them.
+function signalValid(path: unknown, ...atLaunch: unknown[]): boolean {
+  if (path === undefined && atLaunch.every((count) => count === undefined)) return true;
   return (
-    typeof outcomesPath === 'string' &&
-    isAbsolute(outcomesPath) &&
-    [completedAtLaunch, failedAtLaunch].every(
-      (count) => Number.isSafeInteger(count) && (count as number) >= 0,
-    )
+    typeof path === 'string' &&
+    isAbsolute(path) &&
+    atLaunch.every((count) => Number.isSafeInteger(count) && (count as number) >= 0)
+  );
+}
+
+function optionalSignalsValid(signal: NonNullable<WireTarget['metroBundleRequests']>): boolean {
+  return (
+    signalValid(signal.outcomesPath, signal.completedAtLaunch, signal.failedAtLaunch) &&
+    signalValid(signal.registeredPath, signal.registeredAtLaunch)
   );
 }
 
@@ -256,6 +345,7 @@ export function parsePublicRequest(line: string): WireRequest {
     typeof p.appId !== 'string' ||
     typeof p.appRoot !== 'string' ||
     !isAbsolute(p.appRoot) ||
+    (p.ownBlocksOnly !== undefined && p.ownBlocksOnly !== true) ||
     typeof p.runDir !== 'string' ||
     typeof p.lease !== 'string' ||
     !target ||
@@ -272,7 +362,7 @@ export function parsePublicRequest(line: string): WireRequest {
         !isAbsolute(target.metroBundleRequests.path) ||
         !Number.isSafeInteger(target.metroBundleRequests.atLaunch) ||
         target.metroBundleRequests.atLaunch < 0 ||
-        !outcomesSignalValid(target.metroBundleRequests))) ||
+        !optionalSignalsValid(target.metroBundleRequests))) ||
     (target.manifestWarm !== undefined &&
       (!Number.isSafeInteger(target.manifestWarm?.ms) ||
         target.manifestWarm.ms < 0 ||
@@ -287,18 +377,39 @@ export function parsePublicRequest(line: string): WireRequest {
     (p.videoPolicy !== undefined &&
       !['strict', 'non-strict', 'undeclared'].includes(p.videoPolicy)) ||
     (p.playProtectAutoDecline !== undefined && typeof p.playProtectAutoDecline !== 'boolean') ||
-    (p.appSource !== undefined && p.appSource !== 'installed') ||
+    (p.appSource !== undefined && !['installed', 'mock'].includes(p.appSource)) ||
+    (p.appSource === 'mock'
+      ? !validMockScenario(p.mockScenario, 'walk') || p.privateHistory !== undefined
+      : p.mockScenario !== undefined) ||
+    (p.interaction !== undefined &&
+      (p.appSource !== 'installed' || !validInteraction(p.interaction))) ||
     (p.continued !== undefined &&
-      (p.platform !== 'ios' ||
+      ((p.platform !== 'ios' && p.platform !== 'android') ||
         p.appSource !== undefined ||
         !isRecord(p.continued) ||
-        Object.keys(p.continued).join(',') !== 'pid' ||
+        !(
+          Object.keys(p.continued).sort().join(',') === 'pid' ||
+          (p.platform === 'android' &&
+            Object.keys(p.continued).sort().join(',') === 'bundleRequests,pid' &&
+            typeof p.continued.bundleRequests === 'string' &&
+            isAbsolute(p.continued.bundleRequests))
+        ) ||
         !Number.isSafeInteger(p.continued.pid) ||
         p.continued.pid < 1)) ||
-    (p.privateHistory !== undefined && (p.privateHistory !== true || p.platform !== 'ios')) ||
+    (p.paceMs !== undefined &&
+      (!Number.isSafeInteger(p.paceMs) || p.paceMs < PACE_MIN_MS || p.paceMs > PACE_MAX_MS)) ||
+    (p.privateHistory !== undefined &&
+      (p.privateHistory !== true ||
+        (p.platform !== 'ios' && p.platform !== 'android') ||
+        p.appSource !== undefined)) ||
+    (p.screenContent !== undefined &&
+      (p.appSource !== 'installed' || !isScreenContent(p.screenContent))) ||
     (target.iosPhysical !== undefined &&
       (p.platform !== 'ios' ||
         p.appSource !== 'installed' ||
+        // The walk derives these from the request's interaction; the target never brings its own.
+        (target.iosPhysical as Partial<IosPhysicalTarget> | null)?.navigationTargets !==
+          undefined ||
         parseIosPhysicalTarget(target.iosPhysical)?.hardwareUdid !== target.deviceId));
   if (bad) throw new WireError('the request payload is missing required fields');
   if (p.runId !== envelope.runId) throw new WireError('the request payload names another run');
@@ -319,6 +430,7 @@ export function parsePublicRequest(line: string): WireRequest {
     'platform',
     'appId',
     'appRoot',
+    'ownBlocksOnly',
     'runDir',
     'lease',
     'target',
@@ -328,8 +440,12 @@ export function parsePublicRequest(line: string): WireRequest {
     'loginMarker',
     'loginSnapshot',
     'appSource',
+    'mockScenario',
+    'interaction',
     'continued',
     'privateHistory',
+    'screenContent',
+    'paceMs',
   ];
   return Object.fromEntries(
     Object.entries(publicRequest).filter(([key]) => keys.includes(key)),
@@ -362,6 +478,11 @@ export function parsePrivateRequest(line: string): {
   const request = parsePublicRequest(line);
   const payload = parseEnvelope(line)!.payload;
   if (!isRecord(payload)) throw new WireError('runtime inputs are invalid');
+  const fixtures = parseRequestFixtures(
+    payload.requestFixtures,
+    request.platform === 'ios' && !request.appSource ? planRequestFixtures(request.plan) : [],
+  );
+  if (!fixtures) throw new RequestFixturesInvalid();
   if (request.loginSnapshot !== undefined) {
     const snap = request.loginSnapshot;
     if (
@@ -408,7 +529,9 @@ export function parsePrivateRequest(line: string): {
     for (const text of [request.runId, request.appId, request.lease, request.loginBlock ?? ''])
       inputs.assertHashSafe(text);
   });
-  return { request, inputs, privacy };
+  if (fixtures.size === 0) return { request, inputs, privacy };
+  privacy.withholdScreens({ cause: 'request-fixture', pictures: true });
+  return { request: { ...request, requestFixtures: fixtures }, inputs, privacy };
 }
 
 export function parseRequest(line: string): WireRequest {
@@ -423,9 +546,10 @@ export async function readPrivateRequest(input: AsyncIterable<Buffer | string>) 
 
 export interface WireWriter {
   diagnostic(payload: unknown): void;
-  admitted(): void;
+  admitted(mocked?: boolean): void;
   start(payload: StepStart): void;
-  row(payload: LedgerRow): void;
+  // `sent`: whether this step's own action may have reached the app; only a mocked walk says so.
+  row(payload: LedgerRow, sent?: boolean): void;
   runnerDriver(pid: number): void;
   result(payload: ResultPayload): 0 | 1 | 4;
   readonly seq: number;
@@ -462,11 +586,9 @@ export function createWriter(write: (line: string) => void, runId: string): Wire
             'label-provenance',
             'interruption-rejected',
             'press-retry',
+            'mock-phase',
           ].includes(String(clean.kind)) &&
-          !(
-            clean.kind === 'metric' &&
-            INPUT_FREE_DIAGNOSTIC_STAGES.some((stage) => stage === clean.stage)
-          )
+          !(clean.kind === 'metric' && keptWithoutInputs(clean.stage, isMockWalk()))
         )
           return;
         if (clean.kind === 'block-outcome' || clean.kind === 'login-outcome') {
@@ -481,9 +603,11 @@ export function createWriter(write: (line: string) => void, runId: string): Wire
         // Diagnostics cannot change the run's outcome.
       }
     },
-    admitted: () => send('admitted', {}),
-    start: ({ operationId, line, kind, t }) => send('start', { operationId, line, kind, t }),
-    row: (payload) => send('row', payload),
+    admitted: (mocked = false) =>
+      send('admitted', mocked ? { mockProtocol: MOCK_PROTOCOL_VERSION } : {}),
+    start: ({ operationId, line, kind, t, mock }) =>
+      send('start', { operationId, line, kind, t, ...mock }),
+    row: (payload, sent) => send('row', sent === undefined ? payload : { ...payload, sent }),
     // The CLI records the driver's own process group before it can outlive this child.
     runnerDriver: (pid) => {
       if (!closed) send('resource', { kind: 'runner_driver', pid });

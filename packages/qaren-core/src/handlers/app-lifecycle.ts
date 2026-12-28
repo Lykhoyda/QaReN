@@ -9,6 +9,7 @@ const execFile = promisify(execFileCb);
 
 const TERMINATE_TIMEOUT_MS = 10_000;
 const LAUNCH_TIMEOUT_MS = 15_000;
+const LINK_COMMAND_TIMEOUT_MS = 10_000;
 // The CLI's own dev-client launch bound; a loaded host can take longer than 15 s to relaunch.
 const DEV_CLIENT_LAUNCH_TIMEOUT_MS = 60_000;
 const IOS_UDID_RE = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
@@ -31,12 +32,18 @@ export function buildIosLaunchArgv(bundleId: string, deviceId?: string): string[
   return ['simctl', 'launch', resolveIosLifecycleTarget(deviceId), bundleId];
 }
 
+export interface MockLaunchArgs {
+  name: string;
+  nonce: string;
+}
+
 export function buildIosRelaunchArgv(
   bundleId: string,
   deviceId: string,
   initialUrl: string,
+  mockScenario?: MockLaunchArgs,
 ): string[] {
-  return [
+  const argv = [
     'simctl',
     'launch',
     '--terminate-running-process',
@@ -45,6 +52,10 @@ export function buildIosRelaunchArgv(
     '--initialUrl',
     initialUrl,
   ];
+  if (mockScenario) {
+    argv.push('--qaren-mock-scenario', mockScenario.name, '--qaren-mock-nonce', mockScenario.nonce);
+  }
+  return argv;
 }
 
 // Terminates and relaunches the dev client on the exact simulator, pointed at its Metro.
@@ -52,11 +63,25 @@ export async function relaunchIosDevClient(
   bundleId: string,
   deviceId: string,
   initialUrl: string,
+  mockScenario?: MockLaunchArgs,
+  exec: typeof execFile = execFile,
 ): Promise<void> {
-  await execFile('xcrun', buildIosRelaunchArgv(bundleId, deviceId, initialUrl), {
-    timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS,
-    encoding: 'utf8',
-  });
+  try {
+    await exec('xcrun', buildIosRelaunchArgv(bundleId, deviceId, initialUrl, mockScenario), {
+      timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS,
+      encoding: 'utf8',
+    });
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (mockScenario) {
+      throw new Error(
+        classifyExecError(error).timedOut
+          ? 'the mock dev-client relaunch command timed out'
+          : 'the mock dev-client relaunch command failed',
+      );
+    }
+    throw error;
+  }
 }
 
 export function buildIosTerminateArgv(bundleId: string, deviceId?: string): string[] {
@@ -120,11 +145,12 @@ export function buildAndroidDevClientStartArgv(
   appId: string,
   serial: string,
   url: string,
+  mockScenario?: MockLaunchArgs,
 ): string[] {
   if (!/^[A-Za-z0-9._]+$/.test(appId))
     throw new Error('the dev-client start needs an exact Android app id');
   if (url.includes("'")) throw new Error('the dev-client start needs a launch URL without a quote');
-  return [
+  const argv = [
     ...resolveAndroidLifecycleTarget(serial),
     'shell',
     'am',
@@ -136,8 +162,19 @@ export function buildAndroidDevClientStartArgv(
     'true',
     '-d',
     `'${url}'`,
-    appId,
   ];
+  if (mockScenario) {
+    argv.push(
+      '--es',
+      'qaren.mock.scenario',
+      mockScenario.name,
+      '--es',
+      'qaren.mock.nonce',
+      mockScenario.nonce,
+    );
+  }
+  argv.push(appId);
+  return argv;
 }
 
 // Sent once: a command that outlives its limit is reported as timed out and never sent again.
@@ -145,16 +182,100 @@ export async function startAndroidDevClient(
   appId: string,
   serial: string,
   url: string,
+  mockScenario?: MockLaunchArgs,
+  exec: typeof execFile = execFile,
 ): Promise<'sent' | 'timed_out'> {
-  const argv = buildAndroidDevClientStartArgv(appId, serial, url);
+  const argv = buildAndroidDevClientStartArgv(appId, serial, url, mockScenario);
   try {
-    await execFile('adb', argv, { timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS, encoding: 'utf8' });
+    await exec('adb', argv, { timeout: DEV_CLIENT_LAUNCH_TIMEOUT_MS, encoding: 'utf8' });
     return 'sent';
   } catch (error) {
     if (isAbort(error)) throw error;
     // A deadline, not an output overflow, which also kills the child.
     if (classifyExecError(error).timedOut) return 'timed_out';
+    if (mockScenario) throw new Error('the mock dev-client start command failed');
     throw error;
+  }
+}
+
+export function buildIosOpenLinkArgv(deviceId: string, url: string): string[] {
+  return ['simctl', 'openurl', resolveIosLifecycleTarget(deviceId), url];
+}
+
+// No BROWSABLE category: the development launcher of some Expo SDKs crashes on it. The link stands in single
+// quotes because adb joins its arguments into one line for the device's own shell.
+export function buildAndroidOpenLinkArgv(appId: string, serial: string, url: string): string[] {
+  return [
+    ...resolveAndroidLifecycleTarget(serial),
+    'shell',
+    'am',
+    'start',
+    '-W',
+    '-a',
+    'android.intent.action.VIEW',
+    '-d',
+    deviceQuoted(url),
+    '-p',
+    androidAppId(appId),
+  ];
+}
+
+// Asks with BROWSABLE, which the send leaves out: a link no browser could open is not one the app offers.
+export function buildAndroidResolveLinkArgv(appId: string, serial: string, link: string): string[] {
+  return [
+    ...resolveAndroidLifecycleTarget(serial),
+    'shell',
+    'cmd',
+    'package',
+    'resolve-activity',
+    '-a',
+    'android.intent.action.VIEW',
+    '-c',
+    'android.intent.category.BROWSABLE',
+    '-d',
+    deviceQuoted(link),
+    '-p',
+    androidAppId(appId),
+  ];
+}
+
+function deviceQuoted(url: string): string {
+  if (url.includes("'")) throw new Error('the link command needs a link without a single quote');
+  return `'${url}'`;
+}
+
+function androidAppId(appId: string): string {
+  if (!/^[A-Za-z0-9._]+$/.test(appId))
+    throw new Error('the link command needs an exact Android app id');
+  return appId;
+}
+
+export type LinkCommand = (
+  file: string,
+  args: string[],
+  options: { timeout: number; encoding: 'utf8' },
+) => Promise<{ stdout: string; stderr: string }>;
+
+// Sent once. A failure is one fixed word: the command, its output and its error can hold the whole link.
+export async function sendLink(
+  app: { platform: 'ios' | 'android'; appId: string; deviceId: string },
+  url: string,
+  run: LinkCommand = execFile,
+): Promise<'sent' | 'failed'> {
+  const ios = app.platform === 'ios';
+  const args = ios
+    ? buildIosOpenLinkArgv(app.deviceId, url)
+    : buildAndroidOpenLinkArgv(app.appId, app.deviceId, url);
+  try {
+    const { stdout, stderr } = await run(ios ? 'xcrun' : 'adb', args, {
+      timeout: LINK_COMMAND_TIMEOUT_MS,
+      encoding: 'utf8',
+    });
+    // Older Android versions end `am start` with exit code 0 although nothing was started.
+    return /^Error(?: type \d+)?:?/m.test(`${stdout}\n${stderr}`) ? 'failed' : 'sent';
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    return 'failed';
   }
 }
 

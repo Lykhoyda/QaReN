@@ -8,6 +8,7 @@ import {
   hashAsset,
   assembleManifest,
   checkRunnerInputs,
+  checkQarenTarballs,
 } from '../../../../scripts/build-runner-manifest.mts';
 
 function withTempFile(name, content, fn) {
@@ -88,4 +89,62 @@ test('runner zips come as a pair unless an explicit Android-only candidate names
       () => checkRunnerInputs({ ...input, androidOnlyCandidate: true }),
       /android-only-candidate/,
     );
+});
+
+// Ask: a source build installs on hosted x86_64 Linux CI from a manifest made in the same job;
+// releases keep the exact Apple silicon platform set.
+test('a source build may list a Linux row beside or without the Apple silicon row; a release never does', () => {
+  const dev = '2.7.0-dev.0123456789ab';
+  const dir = mkdtempSync(join(tmpdir(), 'gh382-linux-'));
+  try {
+    const linux = join(dir, `qaren-${dev}-linux-x64-gnu.tar.gz`);
+    const darwin = join(dir, `qaren-${dev}-darwin-arm64.tar.gz`);
+    writeFileSync(linux, 'linux tarball bytes');
+    writeFileSync(darwin, 'darwin tarball');
+
+    const linuxOnly = assembleManifest({ version: dev, qarenTarballs: { 'linux-x64-gnu': linux } });
+    assert.deepEqual(linuxOnly.assets.qaren, {
+      'linux-x64-gnu': {
+        name: `qaren-${dev}-linux-x64-gnu.tar.gz`,
+        sha256: createHash('sha256').update('linux tarball bytes').digest('hex'),
+        bytes: 19,
+      },
+    });
+    const both = assembleManifest({
+      version: dev,
+      qarenTarballs: { 'darwin-arm64': darwin, 'linux-x64-gnu': linux },
+    });
+    assert.deepEqual(Object.keys(both.assets.qaren), ['darwin-arm64', 'linux-x64-gnu']);
+    assert.equal(both.assets.qaren['darwin-arm64'].bytes, 14);
+
+    assert.equal('qaren' in assembleManifest({ version: dev, qarenTarballs: {} }).assets, false);
+
+    const release = '2.7.0';
+    const releaseLinux = join(dir, `qaren-${release}-linux-x64-gnu.tar.gz`);
+    writeFileSync(releaseLinux, 'x');
+    assert.throws(
+      () =>
+        assembleManifest({ version: release, qarenTarballs: { 'linux-x64-gnu': releaseLinux } }),
+      /source build only; v2\.7\.0 is a release/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a qaren row names exactly its own version and platform, so no tarball stands in for another', () => {
+  const dev = '2.7.0-dev.0123456789ab';
+  const cases = [
+    ['linux-x64-gnu', `qaren-${dev}-darwin-arm64.tar.gz`],
+    ['darwin-arm64', `qaren-${dev}-linux-x64-gnu.tar.gz`],
+    ['linux-x64-gnu', 'qaren-2.7.0-dev.ffffffffffff-linux-x64-gnu.tar.gz'],
+    ['linux-x64-gnu', `qaren-${dev}-linux-x64-gnu.tgz`],
+  ];
+  for (const [platform, name] of cases) {
+    assert.throws(
+      () => checkQarenTarballs({ version: dev, qarenTarballs: { [platform]: `/x/${name}` } }),
+      { message: `--qaren-${platform} must name qaren-${dev}-${platform}.tar.gz, not ${name}` },
+      `${platform} <- ${name}`,
+    );
+  }
 });

@@ -281,6 +281,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
             heading: true,
             scrollable: true,
             clickable: true,
+            drawingOrder: 2,
             rect,
           },
           {
@@ -292,6 +293,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
             visibleToUser: true,
             scrollable: false,
             clickable: false,
+            drawingOrder: 0,
             rect,
           },
           {
@@ -300,6 +302,7 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
             parentIndex: 0,
             type: 'android.view.View',
             clickable: 'false',
+            drawingOrder: '3',
             rect,
           },
         ],
@@ -320,7 +323,13 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
   );
   const nodes = (
     envelope.data as {
-      nodes: { label?: string; heading?: boolean; scrollable?: boolean; clickable?: boolean }[];
+      nodes: {
+        label?: string;
+        heading?: boolean;
+        scrollable?: boolean;
+        clickable?: boolean;
+        drawingOrder?: number;
+      }[];
     }
   ).nodes;
   assert.equal(nodes.find((n) => n.label === 'Section title')?.heading, true);
@@ -333,6 +342,10 @@ test('runAndroid QA snapshot keeps only explicit heading, scrollability and clic
     [undefined, true, false, undefined],
   );
   assert.equal(Object.hasOwn(nodes[0], 'clickable'), false);
+  assert.deepEqual(
+    nodes.map((n) => n.drawingOrder),
+    [undefined, 2, 0, undefined],
+  );
   assert.equal(Object.hasOwn(nodes[3], 'clickable'), false);
 });
 

@@ -21,12 +21,21 @@ package dev.lykhoyda.qaren.androidrunner
 object QaHierarchy {
     const val MAX_NODES = 600
     const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+    private const val FRONT_POLL_MS = 50L
 
     // The packages whose front window is a system dialog: the permission controllers and the framework.
     val SYSTEM_DIALOG_OWNERS = setOf(
         "com.google.android.permissioncontroller",
         "com.android.permissioncontroller",
         "android",
+    )
+
+    // Android's own text cursor and selection handles. The full id is the proof: [normalizeIdentifier]
+    // drops the package, and an app may use the same short name.
+    private val TEXT_HANDLE_IDS = setOf(
+        "android:id/insertion_handle",
+        "android:id/selection_start_handle",
+        "android:id/selection_end_handle",
     )
 
     data class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -65,7 +74,7 @@ object QaHierarchy {
         // A null child vanished or could not be read; it is counted as dropped.
         val children: List<RawNode?>,
         val editable: Boolean = false,
-        // AccessibilityNodeInfo.drawingOrder among its siblings, read on API 24 and later.
+        // AccessibilityNodeInfo.drawingOrder among its siblings, from 1; 0 when Android set none, null below API 24.
         val drawingOrder: Int? = null,
         // AccessibilityNodeInfo.isClickable: only an enabled, visible, clickable view takes a touch.
         val clickable: Boolean = false,
@@ -89,6 +98,8 @@ object QaHierarchy {
         val bounds: Bounds,
         val root: RawNode? = null,
         val focused: Boolean = false,
+        // The navigation bar of a device whose launcher draws it; see [isLauncherBar].
+        val launcherBar: Boolean = false,
     )
 
     data class QaNode(
@@ -117,6 +128,7 @@ object QaHierarchy {
         val focused: Boolean = false,
         // Emitted for every node; not a presence fact and not part of any screen-change comparison.
         val scrollable: Boolean = false,
+        val textHandle: Boolean = false,
     )
 
     sealed interface Front {
@@ -168,6 +180,17 @@ object QaHierarchy {
         return ImeState.SHOWN
     }
 
+    /**
+     * Whether [window] is the navigation bar where the launcher draws it instead of SystemUI, as on every
+     * large screen and on some phones. [launcher] is the package the device's own settings give the bar to.
+     * The launcher opens its app list, folders and menus over the app in system windows too, or stretches
+     * the bar for them: those take focus or reach the display's middle. The bar's reported area can end
+     * short of the display's edge, so the edge is no part of the proof.
+     */
+    fun isLauncherBar(window: RawWindow, launcher: String?, display: Bounds): Boolean =
+        launcher != null && window.packageName == launcher && window.kind == WindowKind.SYSTEM && !window.focused &&
+            !window.bounds.contains((display.left + display.right) / 2, (display.top + display.bottom) / 2)
+
     /** Which windows the snapshot reads, from window metadata alone; null when the app has no window. */
     fun front(windows: List<RawWindow>, appPackage: String): Front? {
         val appWindows = windows
@@ -183,11 +206,51 @@ object QaHierarchy {
                 (it.kind == WindowKind.APPLICATION || it.kind == WindowKind.SYSTEM) &&
                     it.packageName != appPackage &&
                     it.packageName != SYSTEM_UI_PACKAGE &&
+                    !it.launcherBar &&
                     it.layer > top.layer &&
                     it.bounds.intersects(top.bounds)
             }
             .maxByOrNull { it.layer }
         return if (foreign != null) Front.Alert(foreign, keyboard) else Front.App(appWindows, keyboard)
+    }
+
+    /**
+     * [front], waiting out the moment a closing full-screen window of the app is still listed with its
+     * root already gone, before Android lists the app's window behind it again. A named application
+     * window of another package ends the wait at once: the app is not coming back by itself.
+     */
+    fun awaitFront(
+        appPackage: String,
+        budgetMs: Long,
+        now: () -> Long,
+        sleep: (Long) -> Unit,
+        windows: () -> List<RawWindow>,
+    ): Front? {
+        val deadline = now() + budgetMs
+        while (true) {
+            val listed = windows()
+            front(listed, appPackage)?.let { return it }
+            val left = deadline - now()
+            if (left <= 0 || listed.any { it.kind == WindowKind.APPLICATION && it.packageName != null }) return null
+            sleep(minOf(FRONT_POLL_MS, left))
+        }
+    }
+
+    /**
+     * The bottom edge of the status bar in front of the app, null when none is shown. The touch guard
+     * refuses a swipe that crosses it. SystemUI owns the notification shade too, so a window that
+     * reaches past the display's middle is not a bar.
+     */
+    fun statusBarBottom(windows: List<RawWindow>, appPackage: String, display: Bounds): Int? {
+        val app = (front(windows, appPackage) as? Front.App)?.windows?.last() ?: return null
+        return windows
+            .filter {
+                it.kind == WindowKind.SYSTEM && it.packageName == SYSTEM_UI_PACKAGE && it.layer > app.layer &&
+                    !it.bounds.isEmpty && it.bounds.top <= display.top &&
+                    it.bounds.left <= display.left && it.bounds.right >= display.right &&
+                    it.bounds.bottom <= (display.top + display.bottom) / 2
+            }
+            .maxOfOrNull { it.bounds.bottom }
     }
 
     // Android drops a window that a touch-modal window in front of it covers, so a system dialog
@@ -611,6 +674,7 @@ object QaHierarchy {
             source = raw,
             focused = raw.focused,
             scrollable = raw.scrollable,
+            textHandle = raw.viewIdResourceName in TEXT_HANDLE_IDS,
         )
     }
 }

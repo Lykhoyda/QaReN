@@ -17,13 +17,21 @@ import {
   ownedActionPathIdentityMatches,
   splitYaml,
   resolveActionPath,
+  type CorpusScope,
 } from '../domain/action-store.js';
 import { parseM7Header, serializeM7Header } from '../domain/reusable-action.js';
 import { atomicWriter } from '../domain/atomic-writer.js';
-import type { Block, Item } from './plan.js';
+import type { Block, Item, RequiredApp } from './plan.js';
 import type { DrawStyle } from '../domain/stroke-path.js';
-import { normalizedSlug, parseKeyboardStep, parseStep, slugify } from './plan.js';
+import {
+  isPersonStep,
+  normalizedSlug,
+  parseKeyboardStep,
+  parseStepDeclaration,
+  slugify,
+} from './plan.js';
 import type { LedgerRow, Selector } from './ledger.js';
+import { answersFromFixture } from './request-faults.js';
 import { WAIT_BUDGET_MS } from './timing.js';
 import { type PrivateSet, matchPrivate, planLineBody, projectPlanLine } from './privacy.js';
 
@@ -31,8 +39,8 @@ export type BlockPlatform = 'ios' | 'android';
 
 export interface StoredStep {
   raw: string;
-  // A request fault step is never stored (serializeBlock refuses it).
-  kind: Exclude<Item['kind'], 'request-fault'>;
+  // A request fault step, a restart line and an Open link step are never stored (serializeBlock refuses them).
+  kind: Exclude<Item['kind'], 'request-fault' | 'app-restart' | 'link'>;
   selector?: Selector;
   double?: true;
   text?: string;
@@ -58,8 +66,16 @@ export interface StoredBlock {
 export function loginStepsAllowed(steps: StoredStep[]): steps is (StoredStep & {
   kind: Exclude<StoredStep['kind'], 'keyboard-enter' | 'keyboard-hide'>;
 })[] {
-  return steps.every((step) => step.kind !== 'keyboard-enter' && step.kind !== 'keyboard-hide');
+  return steps.every(
+    (step) =>
+      step.kind !== 'keyboard-enter' &&
+      step.kind !== 'keyboard-hide' &&
+      !(step.kind === 'wait' && isPersonStep(planLineBody(step.raw))),
+  );
 }
+
+// A saved check that kept its text is found on screen by that text; any other is the model's to judge.
+export const literalCheck = (step: StoredStep): boolean => step.text !== undefined;
 
 export class BlockWriteError extends Error {
   constructor(
@@ -126,6 +142,10 @@ function commandsFor(item: Item, selector: Selector | undefined, platform: Block
       ];
     case 'request-fault':
       throw new Error('a request fault step is refused before serialization');
+    case 'app-restart':
+      throw new Error('a restart line is refused before serialization');
+    case 'link':
+      throw new Error('an Open link step is refused before serialization');
     case 'field':
       return ['# qaren: field'];
     case 'check':
@@ -165,16 +185,22 @@ export function persistedItemHit(
   );
 }
 
-// The canonical saved plan holds only the # title, block titles and raw plan lines, each checked like a block file.
+// The canonical saved plan holds only the # title, the requires app line, block titles and raw plan lines, each checked like a block file.
 export function recipeMarkdown(
   title: string | undefined,
   blocks: readonly Block[],
   privateSet: PrivateSet,
+  requiredApp?: RequiredApp,
 ): { slug: string; markdown: string } | { unsavable: string } {
+  // A link can carry a token, and a recipe holds the author's lines whole. First, because its
+  // hidden values would name a typed value as the reason.
+  if (blocks.some((block) => block.items.some((item) => item.kind === 'link')))
+    return { unsavable: 'contains an Open link step' };
   const withheld = { unsavable: 'contains a protected plan-typed value' };
   const hit = (text: string): boolean => matchPrivate(text, privateSet, 'persisted').hit;
   if (
     (title !== undefined && hit(title)) ||
+    (requiredApp !== undefined && hit(requiredApp.raw)) ||
     blocks.some(
       (block) =>
         hit(block.title) ||
@@ -183,6 +209,13 @@ export function recipeMarkdown(
     )
   )
     return withheld;
+  // The plan needs its fixture file, which a recipe does not carry.
+  if (
+    blocks.some((block) =>
+      block.items.some((item) => item.kind === 'request-fault' && answersFromFixture(item.fault)),
+    )
+  )
+    return { unsavable: 'contains an Answer step' };
   let slug: string;
   try {
     slug = slugify(title ?? blocks[0].title);
@@ -191,10 +224,12 @@ export function recipeMarkdown(
   }
   if (hit(slug)) return withheld;
   const lines = title !== undefined ? [`# ${title}`, '', '## QA'] : ['## QA'];
+  if (requiredApp) lines.push('', requiredApp.raw);
   for (const block of blocks)
     lines.push('', `### ${block.title}`, ...block.items.map((i) => i.raw));
   const admission = [
     title ?? '',
+    requiredApp?.raw ?? '',
     ...blocks.flatMap((block) => [block.title, ...block.items.map((i) => planLineBody(i.raw))]),
   ].join('\n');
   return matchPrivate(admission, { values: privateSet.values }, 'persisted').hit
@@ -207,6 +242,8 @@ export function serializeBlock(
   rows: readonly Pick<LedgerRow, 'block' | 'line' | 'outcome' | 'selector' | 'reactCoverage'>[],
   meta: { appId: string; platform: BlockPlatform },
   privateSet: PrivateSet = { values: [] },
+  // The run withholds testIDs and labels, so a step without a selector may have had one.
+  screenWithheld = false,
 ): { yaml: string } | { unsavable: string } {
   const gap = rows.find((row) => row.reactCoverage !== undefined);
   if (gap) return { unsavable: `line ${gap.line}: React coverage ${gap.reactCoverage}` };
@@ -232,6 +269,11 @@ export function serializeBlock(
     // A fault rule shapes the app's requests for the rest of a walk, which a stored block cannot replay.
     if (item.kind === 'request-fault')
       return { unsavable: `line ${item.line}: a request fault step is not saved in a block` };
+    // A replay sends the step in front of the line without knowing that a restart follows it.
+    if (item.kind === 'app-restart')
+      return { unsavable: `line ${item.line}: a restart of the app is not saved in a block` };
+    if (item.kind === 'link')
+      return { unsavable: `line ${item.line}: an Open link step is not saved in a block` };
     let selector: Selector | undefined;
     if (needsSelector(item)) {
       const passed = rows.filter(
@@ -243,8 +285,8 @@ export function serializeBlock(
           unsavable:
             // A quoted Wait: true for a visible and a hidden-in-place pass alike, and value-free (it decides on no
             // row text). A phrase Wait keeps today's text: its visible target has no testID or label.
-            item.kind === 'wait' && item.target.quoted !== undefined
-              ? `line ${item.line}: this Wait stored no selector: its target has no testID or label, or privacy withholds it as a protected value`
+            screenWithheld || (item.kind === 'wait' && item.target.quoted !== undefined)
+              ? `line ${item.line}: this ${item.kind === 'wait' ? 'Wait' : 'step'} stored no selector: its target has no testID or label, or privacy withholds it as a protected value`
               : item.kind === 'wait' || item.kind === 'scroll'
                 ? `line ${item.line}: the visible target has no testID or label to store`
                 : `line ${item.line}: element has no testID or label`,
@@ -322,7 +364,7 @@ function storedStep(
       ? { raw, kind: 'keyboard-enter' }
       : undefined;
   }
-  const declared = parseStep(body);
+  const declared = parseStepDeclaration(body);
   const hide = !!declared && !('refuse' in declared) && declared.kind === 'keyboard-hide';
   if (hide || commands.includes(keyboardHideComment))
     return hide &&
@@ -332,7 +374,14 @@ function storedStep(
       first === keyboardHideComment
       ? { raw, kind: 'keyboard-hide' }
       : undefined;
-  if (declared && !('refuse' in declared) && declared.kind === 'request-fault') return undefined;
+  if (
+    declared &&
+    !('refuse' in declared) &&
+    (declared.kind === 'request-fault' ||
+      declared.kind === 'app-restart' ||
+      declared.kind === 'link')
+  )
+    return undefined;
   const echo =
     declared && !('refuse' in declared) && declared.kind === 'echo' ? declared : undefined;
   const field = declared && !('refuse' in declared) && declared.kind === 'field';
@@ -402,7 +451,6 @@ function storedStep(
     return { raw, kind: 'fill', selector: tap, text: typed, ...alwaysRetype };
   const slot = only(typed, ['input']) ?? only(typed, ['input', 'sensitivity']);
   if (commands.length === 2 && tap && validInputName(slot?.input)) {
-    const declared = parseStep(planLineBody(raw));
     if (
       !declared ||
       'refuse' in declared ||
@@ -581,8 +629,8 @@ function readOwnedFile(path: string): string | null {
   }
 }
 
-export function loadBlock(appRoot: string, slug: string): string | null {
-  const path = resolveActionPath(appRoot, slug);
+export function loadBlock(appRoot: string, slug: string, scope?: CorpusScope): string | null {
+  const path = resolveActionPath(appRoot, slug, scope);
   return path ? readOwnedFile(path) : null;
 }
 
@@ -612,8 +660,17 @@ export function storedFits(
   return 'yaml' in again && again.yaml === text;
 }
 
-export function writeBlock(appRoot: string, slug: string, text: string): 'written' | 'unchanged' {
-  const { filePath: canonicalPath, identity } = captureOwnedActionWriteContext(appRoot, slug);
+export function writeBlock(
+  appRoot: string,
+  slug: string,
+  text: string,
+  scope?: CorpusScope,
+): 'written' | 'unchanged' {
+  const { filePath: canonicalPath, identity } = captureOwnedActionWriteContext(
+    appRoot,
+    slug,
+    scope,
+  );
   const owned = (): void => {
     if (!ownedActionPathIdentityMatches(identity))
       throw new BlockWriteError(
@@ -623,7 +680,7 @@ export function writeBlock(appRoot: string, slug: string, text: string): 'writte
   };
   return atomicWriter.withLock(canonicalPath, () => {
     owned();
-    const path = resolveActionPath(appRoot, slug) ?? canonicalPath;
+    const path = resolveActionPath(appRoot, slug, scope) ?? canonicalPath;
     const existing = readOwnedFile(path);
     if (existing === text) return 'unchanged';
     const previous = existing !== null ? parseM7Header(existing) : null;

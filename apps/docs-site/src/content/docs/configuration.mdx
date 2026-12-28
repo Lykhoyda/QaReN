@@ -25,7 +25,7 @@ loginMarker:
 | `appId`           | string           | —       | Required. The app's bundle ID on iOS or package name on Android.                              |
 | `devClientScheme` | string           | —       | Required for `check` and `pr`. The app's registered dev-client URI scheme, 1–128 bytes matching `[A-Za-z][A-Za-z0-9+.-]*`. |
 | `video` | `strict` or `non-strict` | dev mode (non-strict rules) | Screenshot and video privacy policy; see [video](#video). |
-| `packageManager`  | string           | `pnpm`  | The app's package manager. Only `pnpm` is supported.                                          |
+| `packageManager`  | `pnpm` or `npm` | read from the app | The app's package manager. Unset, QaReN picks it from the app's lockfile and `package.json`; see [package managers](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#package-managers). |
 | `metroPort`       | integer          | `8791`  | The port of the Metro server the run starts. At least `1024`.                                 |
 | `nodePath`        | string           | `node` on `PATH` | An absolute path to the Node binary to use. It must be Node 24 or newer.             |
 | `registryAuthEnv` | list of strings  | `[]`    | Names, never values, of extra environment variables kept for private-registry auth; see the [registry-auth scope and output policy](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence). |
@@ -33,9 +33,11 @@ loginMarker:
 | `loginMarker`     | object           | —       | What shows the login screen: exactly one non-empty `id` (a `testID`) or `text` (a label).     |
 | `savePlans`       | boolean          | `true`  | Whether `check` saves fully passing plans into `.qaren/plans/` and flags or clears saved plans; see [saved plans](../plans/#saved-plans). |
 | `proofInDescription` | boolean       | `false` | Opt in to the [description publication contract](../pull-requests/#the-description). |
+| `keepBlocksLocal` | boolean          | `false` | Keep saved blocks in the run folder: `publish` never commits, pushes or posts them; see [saved blocks](../pull-requests/#saved-blocks). |
 | `depsCache` | boolean | `true` | Dependency reuse for `pr`; see the [cache contract and cold-run switch](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-a-pull-request). |
 | `ios`             | object           | —       | iOS settings, below.                                                                          |
 | `android`         | object           | —       | Android settings, below.                                                                      |
+| `installedApp`    | object           | —       | Settings for `check --installed-app`; see [installedApp](#installedapp).                       |
 | `build`           | object           | See below | Native build priority and worker cap; see [build](#build).                                  |
 | `deadlines`       | object           | See below | Preparation budgets; see [deadlines](#deadlines).                                           |
 
@@ -88,6 +90,32 @@ for the Android wait and refusal behavior.
 
 For `check` and `pr` device selection, follow the
 [Android run contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
+
+## `installedApp`
+
+Only `check --installed-app` reads this block.
+
+| Key             | Type                             | Default     | Meaning                                                  |
+| --------------- | -------------------------------- | ----------- | -------------------------------------------------------- |
+| `screenContent` | `show`, `hide-text` or `hide-all` | `hide-text` | What the run keeps of the app's screen. |
+| `interaction` | `navigation-only` or `full` | `full` | `navigation-only` limits QaReN to taps on the listed testIDs, scrolls and `Go back`; on a simulator it may also close an open keyboard. |
+| `navigationTargets` | list of strings | `[]` | The exact testIDs navigation-only mode may tap. The app's owner decides what belongs here. |
+
+`hide-text` keeps the app's screen text, labels and testIDs out of the run's output, and
+screenshots stay. `hide-all` withholds screenshots too. `show` reports both. See
+[screen text of an installed app](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#screen-text-of-an-installed-app)
+for the side effects.
+
+```yaml
+installedApp:
+  interaction: navigation-only
+  navigationTargets:
+    - tab-home
+    - tab-profile
+```
+
+See the [navigation-only contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#navigation-only-mode)
+for its limits and the staging example.
 
 ## build
 
@@ -209,6 +237,7 @@ see the
 | `QAREN_HOME`          | Selects the per-user storage root; see the [storage and state lookup contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#release-and-source-builds-side-by-side). |
 | `QAREN_LOCK_ROOT`     | Explicit lock namespace; see the [lock-root contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup) for precedence and validation. |
 | `QAREN_MACHINE_LOCKS` | Machine-wide locks are on by default; `0` opts out to per-home locks; see the [lock-root contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup) for safe switching. |
-| `QAREN_NATIVE_CACHE_ROOT` | An exact private absolute directory for reusable iOS builds. Defaults on macOS to `/private/var/tmp/qaren-native-cache-<uid>`, shared across HOME values for that user. |
+| `QAREN_MACHINE_NAME`  | Your own name for this machine, such as `mac-1`, shown publicly in the pull request comment; see [the rules for the name](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#name-the-machine-in-the-report). |
+| `QAREN_NATIVE_CACHE_ROOT` | An exact private absolute directory, owned by you with mode `0700`, for reusable iOS builds; `qaren doctor` checks it. Defaults on macOS to `/private/var/tmp/qaren-native-cache-<uid>`, shared across HOME values for that user. |
 | `QAREN_WALK_SECONDS`  | The walk budget in seconds. Defaults to `1200`.                                 |
 | `QAREN_STEP_SECONDS`  | The per-step budget in seconds. Defaults to `1200`.                             |

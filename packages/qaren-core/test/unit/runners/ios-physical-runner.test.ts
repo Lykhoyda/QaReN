@@ -122,6 +122,18 @@ test('the phone runner env carries the bind address, app pid and physical flag, 
   });
 });
 
+// Intent: the phone's runner holds its own list of testIDs it may tap, and none means it only reads.
+test('the phone runner env carries the listed testIDs, and no list at all without one', () => {
+  const env = buildRunnerPhysicalEnv({ ...physical, navigationTargets: ['tab-home', 'tab "x"'] });
+  assert.equal(env.RN_RUNNER_NAVIGATION_TARGETS, '["tab-home","tab \\"x\\""]');
+  assert.equal(env.TEST_RUNNER_RN_RUNNER_NAVIGATION_TARGETS, '["tab-home","tab \\"x\\""]');
+  assert.ok(
+    !Object.keys(buildRunnerPhysicalEnv({ ...physical, navigationTargets: [] })).some((name) =>
+      name.includes('NAVIGATION_TARGETS'),
+    ),
+  );
+});
+
 test('the runner host brackets IPv6, keeps IPv4 plain and leaves a simulator on loopback', () => {
   assert.equal(runnerHttpHost(undefined), '127.0.0.1');
   assert.equal(runnerHttpHost({ tunnelAddress: 'fd00::1' }), '[fd00::1]');

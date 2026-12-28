@@ -1,4 +1,5 @@
 use crate::failure::{Failure, FailureCode};
+use crate::interaction::InteractionPolicy;
 use crate::scenario::{
     require_launch_scheme, BuildArch, BuildOwner, BuildPriority, Deadlines, IosWorkspaceBuild,
     Platform,
@@ -42,8 +43,9 @@ pub struct CheckConfig {
     pub app_id: String,
     #[serde(default = "d_video", deserialize_with = "declared_video_policy")]
     pub video: crate::record::VideoPolicy,
-    #[serde(default = "d_package_manager")]
-    pub package_manager: String,
+    // Unset: the app's lockfile and package.json choose (`crate::package_manager::select`).
+    #[serde(default)]
+    pub package_manager: Option<String>,
     #[serde(
         default,
         deserialize_with = "crate::redact::deserialize_registry_auth_env"
@@ -55,6 +57,8 @@ pub struct CheckConfig {
     pub ios: Option<IosConfig>,
     #[serde(default)]
     pub android: Option<AndroidConfig>,
+    #[serde(default)]
+    pub installed_app: InstalledAppConfig,
     #[serde(default)]
     pub node_path: Option<String>,
     #[serde(default)]
@@ -68,6 +72,8 @@ pub struct CheckConfig {
     #[serde(default)]
     pub proof_in_description: Option<bool>,
     #[serde(default)]
+    pub keep_blocks_local: Option<bool>,
+    #[serde(default)]
     pub deps_cache: Option<bool>,
     #[serde(default)]
     pub build: BuildConfig,
@@ -75,6 +81,9 @@ pub struct CheckConfig {
     #[serde(default)]
     pub deadlines: Deadlines,
 }
+
+pub const MAX_NAVIGATION_TARGETS: usize = 200;
+pub const MAX_NAVIGATION_TARGET_BYTES: usize = 256;
 
 // Overrides for how hard a native build may use the machine.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -139,6 +148,51 @@ pub struct IosDeviceConfig {
     pub team: Option<String>,
 }
 
+// Only `check --installed-app` reads this block.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InstalledAppConfig {
+    #[serde(default, deserialize_with = "declared_screen_content")]
+    pub screen_content: Option<ScreenContent>,
+    #[serde(default)]
+    pub interaction: Option<String>,
+    #[serde(default)]
+    pub navigation_targets: Vec<String>,
+}
+
+// What a run keeps of the app's screen: everything, pictures only, or neither text nor pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScreenContent {
+    Show,
+    HideText,
+    HideAll,
+}
+
+impl ScreenContent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::HideText => "hide-text",
+            Self::HideAll => "hide-all",
+        }
+    }
+}
+
+// A key left empty refuses too: read as absent, it would pick a policy the file does not name.
+fn declared_screen_content<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ScreenContent>, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "show" => Ok(Some(ScreenContent::Show)),
+        "hide-text" => Ok(Some(ScreenContent::HideText)),
+        "hide-all" => Ok(Some(ScreenContent::HideAll)),
+        _ => Err(serde::de::Error::custom(
+            "installedApp.screenContent must be show, hide-text or hide-all",
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AndroidConfig {
@@ -154,10 +208,6 @@ fn deserialize_optional_bool<'de, D: serde::Deserializer<'de>>(
     bool::deserialize(d).map(Some)
 }
 
-fn d_package_manager() -> String {
-    "pnpm".to_string()
-}
-
 // No `video` key: dev mode is the default and privacy (strict) is opt-in.
 fn d_video() -> crate::record::VideoPolicy {
     crate::record::VideoPolicy::DefaultNonStrict
@@ -168,6 +218,17 @@ fn d_metro_port() -> u16 {
 }
 
 impl CheckConfig {
+    pub fn declared_interaction(&self) -> Option<InteractionPolicy> {
+        self.installed_app
+            .interaction
+            .as_deref()
+            .and_then(InteractionPolicy::parse)
+    }
+
+    pub fn navigation_targets(&self) -> &[String] {
+        &self.installed_app.navigation_targets
+    }
+
     pub fn play_protect_auto_decline(&self) -> bool {
         self.android
             .as_ref()
@@ -218,7 +279,7 @@ impl CheckConfig {
                 ),
                 None => (
                     format!("{} does not parse as check configuration", path.display()),
-                    "fix the config file (video must be strict or non-strict; keys: video, appId, packageManager, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
+                    "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp (screenContent, interaction: navigation-only or full, navigationTargets: a list of testIDs), nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)".to_string(),
                 ),
             };
             ConfigRefusal {
@@ -264,10 +325,14 @@ impl CheckConfig {
                 "list at most 64 names, each matching [A-Za-z_][A-Za-z0-9_]* and at most 128 ASCII bytes, and neither TYPESAFE_API_KEY nor a name starting with QAREN_INPUT_ (in any letter case)",
             ));
         }
-        if self.package_manager != "pnpm" {
+        if self
+            .package_manager
+            .as_deref()
+            .is_some_and(|value| crate::package_manager::Manager::parse(value).is_none())
+        {
             return Err(invalid(
-                "`packageManager` is not pnpm, the only package manager this release supports",
-                "set `packageManager: pnpm` or remove the key",
+                "`packageManager` is not pnpm or npm",
+                "set `packageManager` to pnpm or npm, or remove the key so QaReN reads the app's lockfile",
             ));
         }
         if self.metro_port < 1024 {
@@ -295,6 +360,33 @@ impl CheckConfig {
                     "set `nodePath` to the absolute path of a Node 24 or newer binary, or remove the key",
                 ));
             }
+        }
+        if self
+            .installed_app
+            .interaction
+            .as_deref()
+            .is_some_and(|declared| InteractionPolicy::parse(declared).is_none())
+        {
+            return Err(invalid(
+                "`interaction` under `installedApp:` is not navigation-only or full",
+                "set `interaction` under `installedApp:` to navigation-only or full, or remove the key",
+            ));
+        }
+        let targets = &self.installed_app.navigation_targets;
+        if targets.len() > MAX_NAVIGATION_TARGETS
+            || targets.iter().any(|target| {
+                target.trim().is_empty() || target.len() > MAX_NAVIGATION_TARGET_BYTES
+            })
+            || targets
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != targets.len()
+        {
+            return Err(invalid(
+                "`navigationTargets` under `installedApp:` is not a list of at most 200 different, non-empty testIDs of at most 256 bytes",
+                "list each navigation control's testID once under `navigationTargets`, at most 200 of them and at most 256 bytes each",
+            ));
         }
         if self.login_block.is_some() != self.login_marker.is_some() {
             return Err(invalid(

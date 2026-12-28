@@ -238,7 +238,18 @@ test('without an earlier wait the suggestion names only the missing wait', async
   const ledger = await ledgerOf('1. Tap "Profile"\n', device.deps);
   assert.equal(
     ledger.failure?.suggestion,
-    'insert Wait for "Profile" before line 1; the first screen had not rendered it yet',
+    'insert Wait for "Profile" before line 1; the screen had not rendered it yet',
+  );
+});
+
+// A URL field can have a link as its placeholder, but a Wait for that same link would refuse.
+test('a launch miss on a link-shaped Fill target gives ordinary not-found advice', async () => {
+  const device = app(lateProfile(Infinity));
+  const ledger = await ledgerOf('1. Type "https://example.com" into "https://"\n', device.deps);
+  assert.match(ledger.failure!.seen, new RegExp(`^${LAUNCH_MISS}: `));
+  assert.equal(
+    ledger.failure?.suggestion,
+    'the target of line 1 was not on the last observed screen, which lists 0 enabled controls in failure.screen; consider reading that screen in source and inserting the missing step before line 1',
   );
 });
 

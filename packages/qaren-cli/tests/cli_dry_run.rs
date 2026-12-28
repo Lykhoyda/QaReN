@@ -1,5 +1,6 @@
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -142,6 +143,75 @@ fn team_is_only_valid_for_check_on_a_physical_iphone() {
     }
 }
 
+// An Android check continues under the iOS rules: pr, --installed-app and --app still end the kept app, so each is a
+// usage error before any run, and --continue-from alone on Android is not.
+#[test]
+fn android_continuation_keeps_the_ios_usage_rules() {
+    let continuing = [
+        "--platform",
+        "android",
+        "--continue-from",
+        "check-20260101T000000Z",
+    ];
+    for (verb, extra, says) in [
+        (
+            &["pr", "12"][..],
+            &[][..],
+            "--continue-from is only valid for check",
+        ),
+        (
+            &["check"][..],
+            &["--installed-app"][..],
+            "--continue-from keeps the running app; it cannot be combined with --installed-app",
+        ),
+        (
+            &["check"][..],
+            &["--app", "a.apk"][..],
+            "--app cannot be combined with --continue-from",
+        ),
+        (
+            &["check"][..],
+            &["--fresh-install"][..],
+            "--continue-from keeps the running app; it cannot be combined with --fresh-install",
+        ),
+    ] {
+        let home = common::temp_repo();
+        let mut args: Vec<&str> = verb.to_vec();
+        args.extend(["--plan-file", "p.md"]);
+        args.extend(continuing);
+        args.extend(extra);
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+    }
+    let home = common::temp_repo();
+    let mut args = vec![
+        "check",
+        "--plan-file",
+        "p.md",
+        "--config",
+        "/nonexistent/qaren-config",
+    ];
+    args.extend(continuing);
+    let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
+        .args(&args)
+        .output()
+        .unwrap();
+    assert_ne!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn hold_flags_are_check_only() {
     for flag in ["--hold", "--no-hold"] {
@@ -155,6 +225,92 @@ fn hold_flags_are_check_only() {
         assert!(String::from_utf8_lossy(&output.stderr)
             .contains("--hold and --no-hold are only valid for check"));
     }
+}
+
+// Intent: the one commit a caller allows is never misread as no limit.
+#[test]
+fn commit_takes_a_full_id_and_only_for_pr() {
+    let full = "a".repeat(40);
+    let capitals = "A".repeat(40);
+    for args in [
+        ["pr", "12", "--plan-file", "missing", "--commit", "abc1234"].as_slice(),
+        ["pr", "12", "--plan-file", "missing", "--commit", &capitals].as_slice(),
+        ["check", "--plan-file", "missing", "--commit", &full].as_slice(),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("--commit is only valid for pr and takes a full lowercase commit id"));
+    }
+}
+
+// Intent: the commit named on the command line is the one the run compares with GitHub's answer.
+#[test]
+fn pr_compares_the_named_commit_with_the_head_before_any_fetch() {
+    let repo = common::temp_repo();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&*repo)
+        .status();
+    assert!(git.unwrap().success());
+    let tools = repo.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let head = "b".repeat(40);
+    let view = serde_json::json!({
+        "number": 12, "url": "https://github.com/o/r/pull/12", "headRefOid": head,
+        "headRefName": "feature", "isCrossRepository": false, "labels": []
+    });
+    let calls = repo.join("calls");
+    for (name, then) in [
+        ("gh", format!("printf '%s' '{view}'")),
+        ("git", "PATH=\"$REAL_PATH\" exec git \"$@\"".to_string()),
+    ] {
+        let path = tools.join(name);
+        let script = format!("#!/bin/sh\nprintf '{name} %s\\n' \"$*\" >> \"$CALLS\"\n{then}\n");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(
+        repo.join("app.yaml"),
+        "appId: com.rndevagent.testapp\ndevClientScheme: testapp\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("plan.md"), "# Home\n\n- See \"Home\"\n").unwrap();
+    let real_path = std::env::var("PATH").unwrap();
+    let run = |commit: &str| {
+        let _ = std::fs::remove_file(&calls);
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(["pr", "12", "--plan-file", "plan.md", "--config", "app.yaml"])
+            .args(["--commit", commit, "--json"])
+            .current_dir(&*repo)
+            .env("QAREN_HOME", repo.join("home"))
+            .env("PATH", format!("{}:{real_path}", tools.display()))
+            .env("REAL_PATH", &real_path)
+            .env("CALLS", &calls)
+            .output()
+            .unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+        let calls = std::fs::read_to_string(&calls)
+            .unwrap_or_else(|e| panic!("no tool was called ({e}): {receipt}"));
+        (output.status.code(), receipt, calls)
+    };
+
+    let (code, receipt, calls) = run(&"a".repeat(40));
+    assert_eq!(code, Some(4), "{receipt}");
+    assert_eq!(receipt["failure"]["code"], "PR_HEAD_MOVED");
+    assert!(calls.contains("gh pr view 12"), "{calls}");
+    assert!(!calls.contains(" fetch "), "{calls}");
+
+    // The head itself goes on to its fetch, which this repository without an origin cannot answer.
+    let (code, receipt, calls) = run(&head);
+    assert_eq!(code, Some(1), "{receipt}");
+    assert_eq!(receipt["failure"]["code"], "PR_WORKTREE_FAILED");
+    assert!(calls.contains("fetch origin pull/12/head"), "{calls}");
 }
 
 #[test]
@@ -197,7 +353,9 @@ fn fresh_install_is_check_only_and_opt_in() {
 fn status_of_unknown_run_exits_3_with_receipt() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ghost = format!("ghost-run-{}", std::process::id());
+    let home = common::temp_dir("ghost-run");
     let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
         .current_dir(manifest_dir)
         .args(["status", &ghost, "--json"])
         .output()
@@ -451,7 +609,9 @@ fn remove_app_flags_are_usage_errors_unless_paired_on_cleanup() {
 fn confirmed_removal_of_unknown_run_is_refused_with_receipt() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ghost = format!("ghost-run-{}", std::process::id());
+    let home = common::temp_dir("ghost-run");
     let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
         .current_dir(manifest_dir)
         .args([
             "cleanup",
@@ -468,6 +628,40 @@ fn confirmed_removal_of_unknown_run_is_refused_with_receipt() {
     let value: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(value["result"], "refused");
     assert_eq!(value["failure"]["code"], "RUN_RECORD_UNAVAILABLE");
+}
+
+#[test]
+fn doctor_reads_the_native_cache_folder_the_environment_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = common::temp_dir("doctor-native-cache");
+    let store = home.join("store");
+    std::fs::create_dir(&store).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (value, expected) in [
+        (std::ffi::OsStr::new("relative"), "invalid absolute path"),
+        #[cfg(target_os = "macos")]
+        (store.as_os_str(), "has mode 0755 and needs mode 0700"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env_clear()
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("PATH", &home)
+            .env("QAREN_NATIVE_CACHE_ROOT", value)
+            .args(["doctor", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let row = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "native-cache")
+            .unwrap();
+        assert_eq!(row["status"], "fail", "{row}");
+        assert!(row["detail"].as_str().unwrap().contains(expected), "{row}");
+    }
 }
 
 // `doctor --json --device <device>` against a closed adb port, so no row reads this host's real
@@ -833,4 +1027,568 @@ fn installed_app_is_a_check_only_flag() {
     assert!(!stderr.contains("unknown flag"), "{stderr}");
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_only_host_probes(&receipt);
+}
+
+const PHONE: &str = "00008130-0000000000000001";
+const PHONE_TARGET: &[&str] = &["--device", PHONE, "--team", "ABCDE12345"];
+const READ_ONLY_PLAN: &str = "1. Wait for \"Claims\" within 10 s\n✓ \"Claims overview\"\n";
+
+struct OfflineApp {
+    repo: common::TempRepo,
+    commands: std::path::PathBuf,
+}
+
+impl OfflineApp {
+    // Every program a check starts is a recorder here, so a device, Git, Xcode or adb command shows
+    // up in the list and reaches nothing. Only node goes on to the real core. adb sits apart because
+    // QaReN starts it from ANDROID_HOME, never through PATH.
+    fn new(plan: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = common::temp_repo();
+        let app = repo.join("test-app");
+        std::fs::create_dir_all(app.join(".qaren")).unwrap();
+        std::fs::write(
+            app.join(".qaren/config.yaml"),
+            "appId: com.rndevagent.testapp\nmetroPort: 8791\ndevClientScheme: rndatest\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("plan.md"), plan).unwrap();
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap();
+        let node = format!(
+            "exec '{}' \"$@\"",
+            String::from_utf8(node.stdout).unwrap().trim()
+        );
+        let commands = repo.join("commands.log");
+        let bin = repo.join("bin");
+        let platform_tools = repo.join("android-sdk/platform-tools");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&platform_tools).unwrap();
+        for tool in [
+            "node", "ps", "cat", "sysctl", "vm_stat", "git", "xcrun", "adb", "lsof", "which", "df",
+            "pnpm",
+        ] {
+            let then = match tool {
+                "node" => node.as_str(),
+                "ps" => "echo '1 0 0 0.0 S Sun Nov 15 12:34:56 2026 init /sbin/init'",
+                _ => "",
+            };
+            let path = if tool == "adb" { &platform_tools } else { &bin }.join(tool);
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"{tool} $*\" >> '{}'\n{then}\n",
+                    commands.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        Self { repo, commands }
+    }
+
+    fn check(&self, args: &[&str]) -> std::process::Output {
+        self.check_command(args).output().unwrap()
+    }
+
+    fn check_command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+        command
+            .current_dir(self.repo.join("test-app"))
+            .env("PATH", self.repo.join("bin"))
+            .env("HOME", &*self.repo)
+            .env("QAREN_HOME", self.repo.join("qaren-home"))
+            .env("QAREN_LOCK_ROOT", self.repo.join("locks"))
+            .env("QAREN_NATIVE_CACHE_ROOT", self.repo.join("store"))
+            .env_remove("QAREN_NODE")
+            .env("ANDROID_HOME", self.repo.join("android-sdk"))
+            .env_remove("QAREN_RUNTIME")
+            .env_remove("TYPESAFE_API_KEY")
+            .args(["check", "--installed-app", "--plan-file", "plan.md"])
+            .args(args);
+        command
+    }
+
+    fn commands(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.commands)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| match line.split_once("/qa/walk.js") {
+                Some((_, args)) => format!("node <core>/qa/walk.js{args}"),
+                None => line.to_string(),
+            })
+            .collect()
+    }
+
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        fn list(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    list(&path, found);
+                }
+                found.push(path);
+            }
+        }
+        let mut found = Vec::new();
+        list(&self.repo, &mut found);
+        found.retain(|path| *path != self.commands);
+        found.sort();
+        found
+    }
+}
+
+fn receipt_of(output: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{e}: exit {:?}, stderr {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+// The offline plan check promises no device command, lease, run folder or model call.
+#[test]
+fn a_check_dry_run_runs_only_host_readings_and_the_plan_checks() {
+    #[cfg(target_os = "macos")]
+    const HOST_SAMPLE: [&str; 2] = [
+        "vm_stat ",
+        "sysctl hw.logicalcpu vm.loadavg kern.memorystatus_vm_pressure_level hw.memsize vm.swapusage",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    const HOST_SAMPLE: [&str; 2] = ["cat /proc/meminfo", "cat /proc/loadavg /proc/stat"];
+    for (target, unchecked) in [
+        (
+            PHONE_TARGET,
+            "the iPhone, the installed app, its version, the Git worktree, the Xcode tools, signing",
+        ),
+        (
+            &[][..],
+            "the simulator, the installed app, its version, the Git worktree, the Xcode tools",
+        ),
+        (
+            &["--platform", "android"][..],
+            "the emulator, the installed app, its version, the Git worktree, the Android tools",
+        ),
+    ] {
+        let app = OfflineApp::new(READ_ONLY_PLAN);
+        let before = app.files();
+        let output = app.check(&[target, &["--dry-run", "--json"]].concat());
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(0), "{receipt}");
+        assert_eq!(receipt["verb"], "check");
+        assert_eq!(receipt["result"], "planned");
+        assert_eq!(receipt["run_id"], "none");
+        assert_eq!(receipt["outcomes"]["not_checked"], unchecked);
+        assert_eq!(receipt["preflight_jev"]["calls"], 0);
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("not checked: {unchecked}")));
+        assert_eq!(
+            app.commands(),
+            [
+                HOST_SAMPLE[0],
+                HOST_SAMPLE[1],
+                "ps -axww -o pid=,ppid=,uid=,pcpu=,stat=,lstart=,ucomm=,args=",
+                "node --version",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "node <core>/qa/walk.js --preflight-stdin",
+                HOST_SAMPLE[0],
+                HOST_SAMPLE[1],
+            ],
+            "{target:?}"
+        );
+        assert_eq!(app.files(), before, "{target:?}");
+    }
+}
+
+// Intent: a caller that closed stderr still gets the check's receipt and exit code when the check prints
+// notices before the receipt.
+#[test]
+fn a_check_that_prints_notices_answers_when_stderr_has_no_reader() {
+    let app = OfflineApp::new(READ_ONLY_PLAN);
+    std::fs::write(
+        app.repo.join("test-app/.qaren/config.yaml"),
+        "appId: com.rndevagent.testapp\ndevClientScheme: rndatest\nvideo: non-strict\nloginBlock: sign-in\nloginMarker: { id: home }\n",
+    )
+    .unwrap();
+    let args = ["--navigation-only", "--dry-run", "--json"];
+    let readable = app.check(&args);
+    let said = String::from_utf8_lossy(&readable.stderr);
+    for notice in [
+        "navigation-only mode:",
+        "strict video rules apply",
+        "the login block is not replayed",
+    ] {
+        assert!(said.contains(notice), "{notice}: {said}");
+    }
+    let output = common::readerless(&mut app.check_command(&args), libc::STDERR_FILENO)
+        .output()
+        .unwrap();
+    let receipt = receipt_of(&output);
+    assert_eq!(receipt["result"], "planned", "{receipt}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+// Ask: run QaReN on hosted Linux CI. An iOS check there runs only what its dry run runs, the
+// host readings and the plan checks, then refuses as unsupported before any device tool, lease
+// or run folder.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn an_ios_check_off_macos_is_refused_before_any_device_command() {
+    for (target, installed) in [
+        (&[][..], false),
+        (&["--platform", "ios"][..], false),
+        (PHONE_TARGET, true),
+    ] {
+        let app = OfflineApp::new(READ_ONLY_PLAN);
+        let before = app.files();
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .current_dir(app.repo.join("test-app"))
+            .env("PATH", app.repo.join("bin"))
+            .env("HOME", &*app.repo)
+            .env("QAREN_HOME", app.repo.join("qaren-home"))
+            .env("QAREN_LOCK_ROOT", app.repo.join("locks"))
+            .env("QAREN_NATIVE_CACHE_ROOT", app.repo.join("store"))
+            .env_remove("QAREN_RUNTIME")
+            .args(["check", "--plan-file", "plan.md", "--json"])
+            .args(installed.then_some("--installed-app"))
+            .args(target)
+            .output()
+            .unwrap();
+        let receipt = receipt_of(&output);
+        assert_eq!(output.status.code(), Some(4), "{target:?} {receipt}");
+        assert_eq!(receipt["result"], "refused");
+        assert_eq!(receipt["run_id"], "none");
+        assert_eq!(receipt["failure"]["code"], "PLATFORM_UNSUPPORTED");
+        assert_eq!(
+            receipt["failure"]["detail"],
+            format!(
+                "iOS checks need Xcode on a Mac; this host runs {}",
+                std::env::consts::OS
+            )
+        );
+        assert_eq!(
+            app.commands(),
+            [
+                "cat /proc/meminfo",
+                "cat /proc/loadavg /proc/stat",
+                "ps -axww -o pid=,ppid=,uid=,pcpu=,stat=,lstart=,ucomm=,args=",
+                "node --version",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "node <core>/qa/walk.js --preflight-stdin",
+                "cat /proc/meminfo",
+                "cat /proc/loadavg /proc/stat",
+            ],
+            "{target:?}"
+        );
+        assert_eq!(app.files(), before, "{target:?}");
+    }
+}
+
+// The offline plan check gives the refusal, code and line numbers the run itself gives.
+#[test]
+fn a_check_dry_run_refuses_what_the_run_refuses() {
+    for (plan, target, code, says) in [
+        (
+            "1. Wait for \"Claims\"\n2. Tap \"Claims\"\n",
+            PHONE_TARGET,
+            "INSTALLED_APP_UNSUPPORTED",
+            "plan line 2 would act on the app",
+        ),
+        (
+            "1. Wait for \"Claims\"\n✓ the claims look right\n",
+            PHONE_TARGET,
+            "PLAN_UNPARSEABLE",
+            "line 2: this line needs the model",
+        ),
+        (
+            "1. Wait for \"Home\"\n2. Wait for \"Claims\" within 60 s\n",
+            PHONE_TARGET,
+            "PLAN_UNPARSEABLE",
+            "line 2: a Wait time limit must lie between 1 s and the default allowance",
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--device", PHONE],
+            "IOS_RUNNER_SIGNING_FAILED",
+            "needs the Apple development team",
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--device", PHONE, "--team", "ABCDE12345", "--boot-device"],
+            "INSTALLED_APP_UNSUPPORTED",
+            "--boot-device is not available on a physical iPhone",
+        ),
+        (
+            "1. Wait for \"Claims\"\n2. Tap \"Claims\"\n",
+            &["--navigation-only"],
+            "PLAN_NOT_NAVIGATION_ONLY",
+            "line 2",
+        ),
+        (
+            "1. Wait for \"Claims\"\n2. Ask the person to \"open Claims\" and wait for \"Claim list\"\n",
+            &["--navigation-only"],
+            "PLAN_NOT_NAVIGATION_ONLY",
+            "line 2: navigation-only mode asks no person to act",
+        ),
+        (
+            READ_ONLY_PLAN,
+            &["--fresh-install"],
+            "INSTALLED_APP_UNSUPPORTED",
+            "--fresh-install uninstalls the app",
+        ),
+    ] {
+        let app = OfflineApp::new(plan);
+        let outputs = [&["--json"][..], &["--json", "--dry-run"]]
+            .map(|mode| app.check(&[target, mode].concat()));
+        for output in &outputs {
+            let receipt = receipt_of(output);
+            assert_eq!(output.status.code(), Some(4), "{receipt}");
+            assert_eq!(receipt["result"], "refused");
+            assert_eq!(receipt["failure"]["code"], code);
+            let detail = receipt["failure"]["detail"].as_str().unwrap();
+            assert!(detail.contains(says), "{detail}");
+        }
+        let [real, dry] = outputs.map(|output| receipt_of(&output)["next_action"].clone());
+        assert_eq!(real, dry);
+    }
+}
+
+#[test]
+fn a_check_dry_run_needs_installed_app_and_rejects_flags_it_cannot_honor() {
+    let only = "--dry-run is only valid for prepare and for check --installed-app";
+    let conflict = "check --dry-run reads no device, so it cannot be combined with";
+    let simulator = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
+    for (args, says) in [
+        (&["check"][..], only),
+        (&["pr", "12"], only),
+        (&["check", "--installed-app", "--hold"], conflict),
+        (&["check", "--installed-app", "--no-hold"], conflict),
+        (
+            &["check", "--installed-app", "--device", simulator, "--boot-device"],
+            conflict,
+        ),
+        (
+            &["check", "--installed-app", "--device", simulator, "--restart-device"],
+            conflict,
+        ),
+        (
+            &["check", "--installed-app", "--device", simulator, "--shutdown-device-on-exit"],
+            conflict,
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(args)
+            .args(["--plan-file", "plan.md", "--dry-run"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with(says), "{args:?}: {stderr}");
+    }
+}
+
+// Each pairing that cannot honour --no-build is a usage error before any run starts.
+#[test]
+fn no_build_pairings_are_usage_errors_before_any_run() {
+    for (args, says) in [
+        (
+            &["pr", "12", "--plan-file", "p.md", "--no-build"][..],
+            "--no-build is not available for qaren pr",
+        ),
+        (
+            &["check", "--plan-file", "p.md", "--installed-app", "--no-build"][..],
+            "--no-build cannot be combined with --installed-app",
+        ),
+        (
+            &["check", "--plan-file", "p.md", "--fresh-install", "--no-build"][..],
+            "--no-build cannot be combined with --fresh-install",
+        ),
+        (
+            &["prepare", "scenario.yaml", "--no-build"][..],
+            "--no-build is only valid for check",
+        ),
+    ] {
+        let home = common::temp_repo();
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(!home.join("home").join("runs").exists(), "{args:?}");
+    }
+}
+
+// Intent: the mode limits a walk of an installed app; on any other run the flag would promise a limit that is not there.
+#[test]
+fn navigation_only_needs_installed_app() {
+    for args in [
+        vec!["check", "--plan-file", "p.md", "--navigation-only"],
+        vec!["pr", "1", "--plan-file", "p.md", "--navigation-only"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--navigation-only is only valid for check --installed-app"),
+            "{stderr}"
+        );
+    }
+}
+
+// Intent: --pace takes whole seconds from 1 to 10 on check only; anything else is a usage error before a run exists.
+#[test]
+fn a_pace_outside_1_to_10_whole_seconds_or_another_verb_is_a_usage_error() {
+    let home = common::temp_repo();
+    let range = "--pace takes a whole number of seconds from 1 to 10";
+    for (args, says) in [
+        (&["check", "--plan-file", "p.md", "--pace", "0"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "11"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "x"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "2.5"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace", "+4"][..], range),
+        (&["check", "--plan-file", "p.md", "--pace"][..], range),
+        (
+            &["pr", "12", "--plan-file", "p.md", "--pace", "4"][..],
+            "--pace is not available for qaren pr",
+        ),
+        (
+            &["status", "check-1", "--pace", "4"][..],
+            "--pace is only valid for check",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(!home.join("home").join("runs").exists(), "{args:?}");
+    }
+}
+
+// `--app` names an Android development APK for check; each pairing that cannot use it is a usage error before any run.
+#[test]
+fn app_pairings_are_usage_errors_before_any_run() {
+    for (args, says) in [
+        (
+            &[
+                "pr",
+                "12",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app is not available for qaren pr",
+        ),
+        (
+            &["check", "--plan-file", "p.md", "--app", "a.apk"][..],
+            "--app takes an Android APK and needs --platform android",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "ios",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app takes an Android APK and needs --platform android",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--installed-app",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app cannot be combined with --installed-app",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--continue-from",
+                "check-20260101T000000Z",
+                "--app",
+                "a.apk",
+            ][..],
+            "--app cannot be combined with --continue-from",
+        ),
+        (
+            &[
+                "check",
+                "--plan-file",
+                "p.md",
+                "--platform",
+                "android",
+                "--app",
+            ][..],
+            "--app",
+        ),
+    ] {
+        let home = common::temp_repo();
+        let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+            .env("QAREN_HOME", home.join("home"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(!home.join("home").join("runs").exists(), "{args:?}");
+    }
+}
+
+// --no-build beside --app is no usage error: the run goes on to read its config.
+#[test]
+fn app_with_no_build_is_accepted() {
+    let home = common::temp_repo();
+    let output = Command::new(env!("CARGO_BIN_EXE_qaren"))
+        .env("QAREN_HOME", home.join("home"))
+        .current_dir(&*home)
+        .args([
+            "check",
+            "--plan-file",
+            "p.md",
+            "--platform",
+            "android",
+            "--app",
+            "a.apk",
+            "--no-build",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("SCENARIO_UNREADABLE"), "{stdout}");
 }

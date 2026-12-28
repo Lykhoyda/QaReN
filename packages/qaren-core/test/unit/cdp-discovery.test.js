@@ -1,3 +1,4 @@
+import '../helpers/no-adb.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { filterValidTargets, selectTarget } from '../../dist/cdp/discovery.js';

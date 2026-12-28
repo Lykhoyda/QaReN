@@ -14,6 +14,7 @@ import {
   probeIosExternalRunnerAdmission,
 } from '../../../dist/runners/external-runner-detect.js';
 import { freshInstallPreflight } from '../../../dist/qa/fresh-install-preflight.js';
+import { nodeStandIn } from '../../helpers/node-stand-in.ts';
 
 const UDID = 'FC78646A-56D5-4737-9CD0-A360D622F3B3';
 const OTHER = 'AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB';
@@ -202,11 +203,9 @@ test('admission evidence distinguishes scan and identity failures using reason c
 test('fresh-install CLI reports failed observer acquisition without exposing its output', async () => {
   await fixture(async (root, marker) => {
     const observer = join(root, 'observer');
-    await writeFile(
-      observer,
-      `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(secret)});\n`,
-      { mode: 0o755 },
-    );
+    await writeFile(observer, nodeStandIn(`process.stdout.write(${JSON.stringify(secret)});\n`), {
+      mode: 0o755,
+    });
     const result = await invoke(root, marker, [...args, '--process-observer', observer], {
       FAKE_PS_STDOUT: driver('QaReN-Runner', OTHER),
     });
@@ -1657,8 +1656,7 @@ async function fixture(run: (root: string, marker: string) => Promise<void>) {
   try {
     await writeFile(
       join(root, 'ps'),
-      `#!${process.execPath}
-const fs = require('node:fs');
+      nodeStandIn(`const fs = require('node:fs');
 fs.appendFileSync(process.env.FAKE_PS_MARKER, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.env.FAKE_PS_MODE === 'timeout') setInterval(() => {}, 1000);
 else if (process.env.FAKE_PS_MODE === 'large-table') {
@@ -1674,7 +1672,7 @@ else {
   process.stderr.write(process.env.FAKE_PS_STDERR || '');
   process.exitCode = Number(process.env.FAKE_PS_EXIT || 0);
 }
-`,
+`),
       { mode: 0o755 },
     );
     await run(root, marker);
@@ -1895,8 +1893,7 @@ test('CLI identity disambiguation keeps observer output private and refuses unkn
     const observer = join(root, 'observer');
     await writeFile(
       observer,
-      `#!${process.execPath}
-const fs = require('node:fs');
+      nodeStandIn(`const fs = require('node:fs');
 fs.appendFileSync(process.env.FAKE_OBSERVER_MARKER, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.env.FAKE_OBSERVER_MODE === 'timeout') setInterval(() => {}, 1000);
 else {
@@ -1904,7 +1901,7 @@ else {
   process.stderr.write(process.env.FAKE_OBSERVER_STDERR || '');
   process.exitCode = Number(process.env.FAKE_OBSERVER_EXIT || 0);
 }
-`,
+`),
       { mode: 0o755 },
     );
     const output = {
@@ -2120,15 +2117,14 @@ test('CLI Android admission scans the selected emulator and fails closed', async
   try {
     await writeFile(
       join(root, 'adb'),
-      `#!${process.execPath}
-const fs = require('node:fs');
+      nodeStandIn(`const fs = require('node:fs');
 fs.appendFileSync(process.env.FAKE_ADB_MARKER, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.env.FAKE_ADB_MODE === 'timeout') setInterval(() => {}, 1000);
 else {
   process.stdout.write(process.env.FAKE_ADB_STDOUT || '');
   process.exitCode = Number(process.env.FAKE_ADB_EXIT || 0);
 }
-`,
+`),
       { mode: 0o755 },
     );
     const run = (argv: string[], env: Record<string, string>) =>
@@ -3182,7 +3178,7 @@ test('AI-469: the entry answers the driver check only when asked, and marks its 
   try {
     await writeFile(
       join(root, 'adb'),
-      `#!${process.execPath}\nprocess.stdout.write(process.env.FAKE_ADB_STDOUT || '');\n`,
+      nodeStandIn(`process.stdout.write(process.env.FAKE_ADB_STDOUT || '');\n`),
       { mode: 0o755 },
     );
     const run = (argv: string[], stdout: string) =>
@@ -3247,10 +3243,9 @@ test('AI-469: the entry answers the driver check only when asked, and marks its 
     const observer = join(root, 'observer');
     await writeFile(
       observer,
-      `#!${process.execPath}
-const pid = Number(process.argv[3]);
+      nodeStandIn(`const pid = Number(process.argv[3]);
 process.stdout.write(JSON.stringify({ v: 1, pid, birth: { seconds: 1, micros: 0 }, executable: ${JSON.stringify(runner)}, argv: [${JSON.stringify(runner)}] }));
-`,
+`),
       { mode: 0o755 },
     );
     const table = { FAKE_PS_STDOUT: `${ordinary}4242 ${runner}\n` };

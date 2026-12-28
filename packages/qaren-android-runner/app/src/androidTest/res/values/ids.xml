@@ -3,4 +3,5 @@
     <!-- The counter fixture's compiled view IDs: a resource-identified native text leaf and its sibling. -->
     <item name="qa_counter" type="id" />
     <item name="qa_counter_sibling" type="id" />
+    <item name="qa_counter_row" type="id" />
 </resources>

@@ -1,5 +1,5 @@
 // GH #136 / D690+: dev-client picker reliability. Tests cover the new pure
-// helpers (parsePortPatternEntry, parseFirstServerEntry) and the dismissPicker
+// parser (parseFirstServerEntry) and the dismissPicker
 // integration that uses them, including auto-advance race detection and the
 // tightened waitForBundle cadence. Mock the agent-device wrapper via the
 // underscore-prefixed test seams (_setRunAgentDeviceForTest, _setHasSessionForTest)
@@ -9,51 +9,45 @@ import assert from 'node:assert/strict';
 
 const MOD_PATH = '../../dist/handlers/dev-client-picker.js';
 
-// ── parsePortPatternEntry: pure host:port matcher ────────────────────
+// ── parseFirstServerEntry: host:port rows ─────────────────────────────
 
-test('parsePortPatternEntry: matches IPv4 LAN address with Metro port', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  assert.equal(parsePortPatternEntry('192.168.1.5:8081'), '192.168.1.5:8081');
+test('parseFirstServerEntry: matches IPv4 LAN address with Metro port', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
+  assert.equal(parseFirstServerEntry('192.168.1.5:8081'), '192.168.1.5:8081');
 });
 
-test('parsePortPatternEntry: matches Android emulator alias', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  assert.equal(parsePortPatternEntry('10.0.2.2:8081'), '10.0.2.2:8081');
+test('parseFirstServerEntry: matches Android emulator alias', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
+  assert.equal(parseFirstServerEntry('10.0.2.2:8081'), '10.0.2.2:8081');
 });
 
-test('parsePortPatternEntry: matches hostname with port', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  assert.equal(parsePortPatternEntry('antons-macbook.local:8081'), 'antons-macbook.local:8081');
+test('parseFirstServerEntry: matches hostname with port', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
+  assert.equal(parseFirstServerEntry('antons-macbook.local:8081'), 'antons-macbook.local:8081');
 });
 
-test('parsePortPatternEntry: extracts entry from a noisy snapshot blob', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  const snapshot = 'Development servers\nqaren-test-app\n192.168.1.5:8081\nEnter URL manually';
-  assert.equal(parsePortPatternEntry(snapshot), '192.168.1.5:8081');
+test('parseFirstServerEntry: ignores non-port colons', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
+  assert.equal(parseFirstServerEntry('Updated at 11:42 AM'), null);
+  assert.equal(parseFirstServerEntry('http://example.com:443/path'), 'example.com:443');
 });
 
-test('parsePortPatternEntry: ignores non-port colons', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  assert.equal(parsePortPatternEntry('Updated at 11:42 AM'), null);
-  assert.equal(parsePortPatternEntry('http://example.com:443/path'), 'example.com:443');
+test('parseFirstServerEntry: rejects ports < 80 (avoids version strings)', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
+  assert.equal(parseFirstServerEntry('react-native:0.76'), null);
+  assert.equal(parseFirstServerEntry('v1.2:34'), null);
 });
 
-test('parsePortPatternEntry: rejects ports < 80 (avoids version strings)', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  assert.equal(parsePortPatternEntry('react-native:0.76'), null);
-  assert.equal(parsePortPatternEntry('v1.2:34'), null);
+test('parseFirstServerEntry: rejects ports > 65535', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
+  assert.equal(parseFirstServerEntry('host:99999'), null);
 });
 
-test('parsePortPatternEntry: rejects ports > 65535', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  assert.equal(parsePortPatternEntry('host:99999'), null);
-});
-
-test('parsePortPatternEntry: returns null on empty/null input', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
-  assert.equal(parsePortPatternEntry(''), null);
-  assert.equal(parsePortPatternEntry(null), null);
-  assert.equal(parsePortPatternEntry(undefined), null);
+test('parseFirstServerEntry: returns null on empty/null input', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
+  assert.equal(parseFirstServerEntry(''), null);
+  assert.equal(parseFirstServerEntry(null), null);
+  assert.equal(parseFirstServerEntry(undefined), null);
 });
 
 // ── parseFirstServerEntry: orchestrates matcher fallbacks ────────────
@@ -115,20 +109,20 @@ test('parseFirstServerEntry: footer deny-list is case-insensitive', async () => 
   assert.equal(parseFirstServerEntry(snapshot), 'qaren-test-app');
 });
 
-test('parsePortPatternEntry: rejects version-shape pseudo-hosts', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
+test('parseFirstServerEntry: rejects version-shape pseudo-hosts', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
   // Build/version banners on the picker (e.g., "build v1.2.3:456") must
   // not be returned as tap targets. (Gemini P2.)
-  assert.equal(parsePortPatternEntry('build v1.2.3:1234'), null);
-  assert.equal(parsePortPatternEntry('v123:456'), null);
+  assert.equal(parseFirstServerEntry('build v1.2.3:1234'), null);
+  assert.equal(parseFirstServerEntry('v123:456'), null);
 });
 
-test('parsePortPatternEntry: still accepts real hostnames alongside version-shapes', async () => {
-  const { parsePortPatternEntry } = await import(MOD_PATH);
+test('parseFirstServerEntry: still accepts real hostnames alongside version-shapes', async () => {
+  const { parseFirstServerEntry } = await import(MOD_PATH);
   // After the version-shape filter, a real `host:port` later in the same
   // string is still picked up.
   const text = 'build v1.2.3:1234 server 192.168.1.5:8081';
-  assert.equal(parsePortPatternEntry(text), '192.168.1.5:8081');
+  assert.equal(parseFirstServerEntry(text), '192.168.1.5:8081');
 });
 
 // ── dismissPicker: integration with parseFirstServerEntry ────────────

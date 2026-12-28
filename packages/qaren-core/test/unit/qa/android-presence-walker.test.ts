@@ -17,7 +17,11 @@ import {
   RUNNER_PROTOCOL_VERSION,
   getPluginVersion,
 } from '../../../dist/runners/protocol.js';
-import { clearRefMap, getScreenPointScale } from '../../../dist/fast-runner-ref-map.js';
+import {
+  clearRefMap,
+  getScreenPointScale,
+  getStatusBarBottom,
+} from '../../../dist/fast-runner-ref-map.js';
 import { buildDirectionalScrollCliArgs } from '../../../dist/handlers/device-interact.js';
 import {
   resetActiveSessionInMemoryForTest,
@@ -254,6 +258,41 @@ test('Android alert dismissal cannot count a descendant projection change as a c
   assert.deepEqual(modes, [false, true, false]);
 });
 
+// The comparison that ignores Android's text handles also judges alert presses.
+test('Android alert dismissal cannot count a vanished text handle as a callback effect', async () => {
+  const fixture = androidPresenceCapture();
+  const { nodes } = fixture.data;
+  const add = (parentIndex: number, fields: Record<string, unknown>) => {
+    const index = nodes.length;
+    const node = { ...structuredClone(nodes[4]), index, parentIndex, ...fields };
+    node.depth = nodes[parentIndex].depth + 1;
+    node.presence.nodeIndex = index;
+    nodes.push(node);
+    return index;
+  };
+  const alert = add(2, { type: 'Alert', label: 'Discard the note?' });
+  add(alert, { type: 'android.widget.Button', label: 'Discard' });
+  add(1, {
+    type: 'android.view.View',
+    label: '',
+    identifier: 'insertion_handle',
+    textHandle: true,
+    rect: { x: 60, y: 1360, width: 60, height: 60 },
+  });
+  const f = walker(
+    [],
+    scriptedJudge(() => assert.fail('quoted alert press must be model-free')),
+  );
+  f.deps.captureScreen = capturingModes(() => fixture);
+  f.deps.press = async () => {
+    nodes.splice(alert);
+    return { ok: true, proven: false };
+  };
+  const result = await runPlan(parsePlan('1. Tap "Discard"').blocks!, f.deps);
+  assert.equal(result.verdict, 'PASS', JSON.stringify(result));
+  assert.equal(result.steps[0].unverifiedPress, true);
+});
+
 test('Android retains ambiguity between real siblings under a derived container label', async () => {
   const fixture = descendantContainer();
   const sibling = structuredClone(fixture.data.nodes[3]);
@@ -378,6 +417,23 @@ test('the Android capture retains its point scale for scroll gesture insets', as
   assert.equal(getScreenPointScale(), 1);
 });
 
+test('the status bar the Android runner reports reaches the screen and the scroll', async () => {
+  const read = async (statusBarBottom: unknown) => {
+    const fixture = androidPresenceCapture();
+    Object.assign(fixture.data, { statusBarBottom });
+    return capturing(() => fixture)({ platformPresence: true });
+  };
+  assert.equal((await read(142)).statusBarBottom, 142);
+  assert.equal(getStatusBarBottom(), 142);
+  for (const unusable of [undefined, null, 0, -1, '142']) {
+    assert.equal((await read(unusable)).statusBarBottom, undefined, String(unusable));
+    assert.equal(getStatusBarBottom(), undefined, String(unusable));
+  }
+  await read(142);
+  clearRefMap();
+  assert.equal(getStatusBarBottom(), undefined);
+});
+
 for (const platformPresence of [false, true]) {
   test(`Android snapshot density keeps scroll endpoints 48 dp from window edges with presence=${platformPresence}`, async () => {
     const fixture = androidPresenceCapture();
@@ -421,7 +477,8 @@ test('an Android phrase tap on a visible unique control refuses with the presenc
   const f = walker([], j);
   f.deps.captureScreen = capturing(coveredByChrome, undefined, requests);
   const result = await runPlan(parsePlan('1. Tap the Open Pager QA button').blocks!, f.deps);
-  assert.notEqual(result.verdict, 'PASS');
+  assert.equal(result.verdict, 'REFUSED');
+  assert.equal(result.code, 'SCREEN_EVIDENCE_INCOMPLETE');
   // The real Test App's Home refuses with this gap: its hosts cannot anchor to not-hittable nodes.
   assert.match(
     result.failure?.seen ?? '',

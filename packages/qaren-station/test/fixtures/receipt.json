@@ -1,0 +1,16 @@
+{
+  "commands_executed": 0,
+  "emitted_at": "2026-12-19T15:22:42Z",
+  "failure": {
+    "code": "RUN_RECORD_UNAVAILABLE",
+    "detail": "cannot read /private/run-home/runs/check-20261219T000000Z/run.json: No such file or directory (os error 2)",
+    "next_action": "pass a run id that exists under .qaren/runs/",
+    "phase": "load"
+  },
+  "next_action": "pass a run id that exists under .qaren/runs/",
+  "phase": "load",
+  "result": "refused",
+  "run_id": "check-20261219T000000Z",
+  "schema": "qaren/1",
+  "verb": "cleanup"
+}

@@ -1,0 +1,46 @@
+> Task :react-native-worklets:copyDebugJniLibsProjectOnly
+
+> Task :react-native-screens:buildCMakeDebug[arm64-v8a] FAILED
+C/C++: ninja: Entering directory `<APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/.cxx/Debug/596k5b2n/arm64-v8a'
+C/C++: <ANDROID_HOME>/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang++ --target=aarch64-none-linux-android24 --sysroot=<ANDROID_HOME>/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/sysroot -DFOLLY_NO_CONFIG=1 -Drnscreens_EXPORTS -I<APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/../cpp -isystem <GRADLE_USER_HOME>/caches/9.3.1/transforms/c174bdaddf1c0c6aae661bdd72ab083c/transformed/react-android-0.85.3-debug/prefab/modules/reactnative/include -isystem <GRADLE_USER_HOME>/caches/9.3.1/transforms/c174bdaddf1c0c6aae661bdd72ab083c/transformed/react-android-0.85.3-debug/prefab/modules/jsi/include -isystem <GRADLE_USER_HOME>/caches/9.3.1/transforms/ea766dde9f3ea3c01d2fedc68bbc91e7/transformed/fbjni-0.7.0/prefab/modules/fbjni/include -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D__BIONIC_NO_PAGE_SIZE_MACRO -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security   -fno-limit-debug-info  -fPIC -std=c++20 -MD -MT CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o -MF CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o.d -o CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o -c '<APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/src/main/cpp/OnLoad.cpp'
+C/C++: <APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/src/main/cpp/OnLoad.cpp:9:26: error: expected expression
+C/C++:     9 | int qaren_probe_broken = ;
+C/C++:       |                          ^
+C/C++: 1 error generated.
+
+[Incubating] Problems report is available at: file://<APP>/android/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':react-native-screens:buildCMakeDebug[arm64-v8a]'.
+> com.android.ide.common.process.ProcessException: ninja: Entering directory `<APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/.cxx/Debug/596k5b2n/arm64-v8a'
+  [1/2] Building CXX object CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o
+  FAILED: CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o 
+  <ANDROID_HOME>/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang++ --target=aarch64-none-linux-android24 --sysroot=<ANDROID_HOME>/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/sysroot -DFOLLY_NO_CONFIG=1 -Drnscreens_EXPORTS -I<APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/../cpp -isystem <GRADLE_USER_HOME>/caches/9.3.1/transforms/c174bdaddf1c0c6aae661bdd72ab083c/transformed/react-android-0.85.3-debug/prefab/modules/reactnative/include -isystem <GRADLE_USER_HOME>/caches/9.3.1/transforms/c174bdaddf1c0c6aae661bdd72ab083c/transformed/react-android-0.85.3-debug/prefab/modules/jsi/include -isystem <GRADLE_USER_HOME>/caches/9.3.1/transforms/ea766dde9f3ea3c01d2fedc68bbc91e7/transformed/fbjni-0.7.0/prefab/modules/fbjni/include -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D__BIONIC_NO_PAGE_SIZE_MACRO -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security   -fno-limit-debug-info  -fPIC -std=c++20 -MD -MT CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o -MF CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o.d -o CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o -c '<APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/src/main/cpp/OnLoad.cpp'
+  <APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/src/main/cpp/OnLoad.cpp:9:26: error: expected expression
+      9 | int qaren_probe_broken = ;
+        |                          ^
+  1 error generated.
+  ninja: build stopped: subcommand failed.
+  
+  C++ build system [build] failed while executing:
+      <ANDROID_HOME>/cmake/3.22.1/bin/ninja \
+        -C \
+        <APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android/.cxx/Debug/596k5b2n/arm64-v8a \
+        rnscreens
+    from <APP>/node_modules/.pnpm/<PKG>/node_modules/react-native-screens/android
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD FAILED in 20s

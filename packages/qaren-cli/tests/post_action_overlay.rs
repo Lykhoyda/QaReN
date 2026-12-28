@@ -90,11 +90,13 @@ fn every_report_verdict_discloses_development_overlay_warnings() {
     };
     let pr = PrRun {
         tested_sha: "abcdef1234567",
+        tested_on: None,
         tested_older_commit: false,
         video: &VideoStatus::Available,
         video_continuity: &[],
         screenshot: None,
         plan_sha256: "plan-hash",
+        plan_title: None,
         video_publication: &VideoPublication::Eligible,
     };
     let machine = MachineIdentity::default();

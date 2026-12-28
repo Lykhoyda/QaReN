@@ -3,12 +3,13 @@
 use super::RunRequest;
 use crate::adapters::ios_device::{self, AppRead};
 use crate::config::CheckConfig;
-use crate::core::CorePhysical;
+use crate::core::{CorePhysical, NATIVE_RUNNER_ROOT_ENV, QAREN_ROOT_ENV};
 use crate::exec::Runner;
 use crate::failure::{Failure, FailureCode};
 use crate::ios_target::{
     DeveloperInstall, IdentityReread, InstallIdentity, PhysicalIphone, RunnerProducts, TeamId,
 };
+use crate::required_app::RequiredApp;
 use crate::runrecord::{IosPhysicalResource, RunnerProductObservation};
 
 fn unsupported(detail: &str, next: &str) -> Failure {
@@ -97,7 +98,19 @@ pub(crate) struct Admitted {
 }
 
 impl Admitted {
-    pub(crate) fn resource(&self) -> IosPhysicalResource {
+    pub(crate) fn resource(
+        &self,
+        runner: &dyn Runner,
+        runtime_dir: &std::path::Path,
+        core_dir: &std::path::Path,
+    ) -> IosPhysicalResource {
+        // The core resolves a relative runtime or override from its own working folder.
+        let override_root = |name| {
+            runner
+                .env_var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(|value| core_dir.join(value))
+        };
         IosPhysicalResource {
             hardware_udid: self.iphone.hardware_udid.clone(),
             coredevice_id: self.iphone.coredevice_id.clone(),
@@ -114,6 +127,10 @@ impl Admitted {
             app_developer_install: DeveloperInstall::from(self.identity.built_by_developer),
             app_identity: None,
             retired: false,
+            runner_runtime: Some(core_dir.join(runtime_dir)),
+            native_runner_root: override_root(NATIVE_RUNNER_ROOT_ENV),
+            qaren_root: override_root(QAREN_ROOT_ENV),
+            runner_log_owed: false,
         }
     }
 
@@ -148,6 +165,7 @@ pub(super) fn admit(
     team: TeamId,
     products: RunnerProducts,
     app_id: &str,
+    required: Option<&RequiredApp>,
 ) -> Result<Admitted, Failure> {
     let iphone = ios_device::admit(runner, hardware_udid)?;
     let identity = match ios_device::read_app(runner, &iphone.coredevice_id, app_id) {
@@ -166,6 +184,9 @@ pub(super) fn admit(
             ))
         }
     };
+    if let Some(required) = required {
+        required.admit("preflight", app_id, &identity.version, &identity.build)?;
+    }
     foreign_driver(runner, &iphone)?;
     Ok(Admitted {
         iphone,

@@ -140,6 +140,11 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
             media.push(("/mediaWithheld".to_string(), serde_json::to_value(value)?));
         }
     }
+    if let Some(value) = projected.get("drawnText") {
+        if let Ok(value) = serde_json::from_value::<crate::core::DrawnTextSummary>(value.clone()) {
+            media.push(("/drawnText".to_string(), serde_json::to_value(value)?));
+        }
+    }
     if let Some(note) = projected
         .pointer("/outcomes/video_policy")
         .and_then(serde_json::Value::as_str)
@@ -169,6 +174,33 @@ pub fn durable_json<T: serde::Serialize>(value: &T) -> serde_json::Result<String
                     media.push((
                         format!("/steps/{index}/screenshotWithheld"),
                         serde_json::to_value(cause)?,
+                    ));
+                }
+            }
+            if let Some(value) = row.get("drawnText") {
+                if let Ok(drawn) = serde_json::from_value::<crate::core::DrawnText>(value.clone()) {
+                    media.push((
+                        format!("/steps/{index}/drawnText"),
+                        serde_json::to_value(drawn)?,
+                    ));
+                }
+            }
+            if let Some(value) = row.get("drawnCause") {
+                if let Ok(cause) = serde_json::from_value::<crate::core::DrawnCause>(value.clone())
+                {
+                    media.push((
+                        format!("/steps/{index}/drawnCause"),
+                        serde_json::to_value(cause)?,
+                    ));
+                }
+            }
+            if let Some(value) = row.get("coverUnproven") {
+                if let Ok(cover) =
+                    serde_json::from_value::<crate::core::CoverUnproven>(value.clone())
+                {
+                    media.push((
+                        format!("/steps/{index}/coverUnproven"),
+                        serde_json::to_value(cover)?,
                     ));
                 }
             }
@@ -472,6 +504,19 @@ impl MachineIdentity {
         let mut machine = self.clone();
         machine.values.extend(values.iter().cloned());
         machine
+    }
+
+    // Whether a name is this computer's host name, with or without its domain, or its user name.
+    pub fn is_named(&self, name: &str) -> bool {
+        let host = self.hostname.as_deref();
+        [
+            host,
+            host.and_then(|h| h.split('.').next()),
+            self.username.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|own| own.eq_ignore_ascii_case(name))
     }
 }
 
@@ -1064,6 +1109,9 @@ mod tests {
 pub struct InputValues {
     entries: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
     test_pii_only: std::sync::atomic::AtomicBool,
+    // This run, or one it continues from, answered app requests from fixture files, whose text no redaction value
+    // covers once the app shows it.
+    request_fixtures: std::sync::atomic::AtomicBool,
 }
 
 pub struct ResolvedInputs<'a> {
@@ -1090,6 +1138,7 @@ impl InputValues {
                 .filter(|(key, _)| key.as_encoded_bytes().starts_with(b"QAREN_INPUT_"))
                 .collect(),
             test_pii_only: Default::default(),
+            request_fixtures: Default::default(),
         }
     }
 
@@ -1105,6 +1154,11 @@ impl InputValues {
 
     pub fn has_namespace(&self) -> bool {
         !self.entries.is_empty()
+    }
+
+    fn answers_requests(&self) -> bool {
+        self.request_fixtures
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn values(&self) -> Vec<String> {
@@ -1456,15 +1510,26 @@ pub fn with_input_scope<T>(
 
 pub fn private_output_mode() -> bool {
     capture_input_scope().is_some_and(|scope| {
-        scope.has_namespace()
-            && !scope
-                .test_pii_only
-                .load(std::sync::atomic::Ordering::SeqCst)
+        scope.answers_requests()
+            || scope.has_namespace()
+                && !scope
+                    .test_pii_only
+                    .load(std::sync::atomic::Ordering::SeqCst)
     })
 }
 
-pub fn input_namespace_present() -> bool {
-    capture_input_scope().is_some_and(|scope| scope.has_namespace())
+// Command output, excerpts and logs are withheld whole in such a run, because an app or a tool may print private text.
+pub fn withholds_command_output() -> bool {
+    capture_input_scope().is_some_and(|scope| scope.has_namespace() || scope.answers_requests())
+}
+
+// From here to the end of this run, as if it held a secret input. Set before any app process starts.
+pub fn withhold_for_request_fixtures() {
+    if let Some(scope) = capture_input_scope() {
+        scope
+            .request_fixtures
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 // What a log helper must redact when its output is not withheld.
@@ -1548,11 +1613,47 @@ pub fn valid_registry_auth_env_names(names: &[String]) -> bool {
     names.len() <= 64 && names.iter().all(|name| valid_registry_auth_env_name(name))
 }
 
+// Classification only: which children may receive registry auth. What each receives is `registry_grant`.
 pub(crate) fn is_registry_child(label: &str) -> bool {
+    is_pnpm_registry_child(label) || is_app_registry_child(label)
+}
+
+fn is_pnpm_registry_child(label: &str) -> bool {
     matches!(
         label,
         "pnpm-install" | "expo-prebuild" | "deps-cache-pnpm" | "deps-cache-config"
     )
+}
+
+// npm's install and config reads, and an npm app's Expo prebuild.
+pub(crate) fn is_app_registry_child(label: &str) -> bool {
+    matches!(label, "npm-install" | "npm-config" | "expo-prebuild-app")
+}
+
+const PNPM_AUTOMATIC_GRANTS: [&str; 6] = [
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "YARN_NPM_AUTH_TOKEN",
+    "COREPACK_NPM_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+];
+
+// pnpm's children keep their six usual names plus the listed ones. An npm app's children receive only the
+// valid names the app lists in `registryAuthEnv`; an empty list grants nothing.
+pub(crate) fn registry_grant(label: &str, key: &std::ffi::OsStr, registry_auth_env: &[String]) -> bool {
+    let listed = valid_registry_auth_env_names(registry_auth_env)
+        && registry_auth_env
+            .iter()
+            .any(|allowed| key == std::ffi::OsStr::new(allowed));
+    if is_pnpm_registry_child(label) {
+        PNPM_AUTOMATIC_GRANTS.iter().any(|allowed| key == std::ffi::OsStr::new(allowed)) || listed
+    } else {
+        // A listed fixture name never reaches a child (scrub_secret_env always removes it), so it grants nothing.
+        is_app_registry_child(label)
+            && listed
+            && !fixture_env(&key.as_encoded_bytes().to_ascii_uppercase())
+    }
 }
 
 pub(crate) const RECOVERY_FIXTURE: &str = "QAREN_RECOVERY_FIXTURE";
@@ -1570,6 +1671,20 @@ pub fn scrub_secret_env(
     label: &str,
     registry_auth_env: &[String],
 ) {
+    scrub_child_env(command, label, registry_auth_env, &[]);
+}
+
+// Every program needs these to run or to find its files, and none is a credential. An app whose client certificate is
+// at `${HOME}/client.pem` has to list HOME.
+const NEVER_KEPT: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"];
+
+// Also removes the names in `kept`, which need not look secret.
+pub(crate) fn scrub_child_env(
+    command: &mut std::process::Command,
+    label: &str,
+    registry_auth_env: &[String],
+    kept: &[String],
+) {
     let keys: std::collections::BTreeSet<_> = std::env::vars_os()
         .map(|(key, _)| key)
         .chain(command.get_envs().map(|(key, _)| key.to_owned()))
@@ -1579,7 +1694,10 @@ pub fn scrub_secret_env(
                 // No build, registry allowlist or inherited reader option can arm a later launch.
                 return !(label == "core-walk" && (key == RECOVERY_FIXTURE || key == RECOVERY_LEDGER));
             }
-            let secret = name.starts_with(b"QAREN_INPUT_")
+            let secret = kept
+                .iter()
+                .any(|kept| key == std::ffi::OsStr::new(kept) && !NEVER_KEPT.contains(&kept.as_str()))
+                || name.starts_with(b"QAREN_INPUT_")
                 || [b"TOKEN".as_slice(), b"_API_KEY", b"APIKEY"]
                     .iter()
                     .any(|suffix| name.ends_with(suffix))
@@ -1596,21 +1714,7 @@ pub fn scrub_secret_env(
                 key == "TYPESAFE_API_KEY" && matches!(label, "core-walk" | "plan-preflight");
             let github = crate::github::is_github_child(label)
                 && (key == "GH_TOKEN" || key == "GITHUB_TOKEN");
-            let registry = is_registry_child(label)
-                && ([
-                    "NPM_TOKEN",
-                    "NODE_AUTH_TOKEN",
-                    "YARN_NPM_AUTH_TOKEN",
-                    "COREPACK_NPM_TOKEN",
-                    "GITHUB_TOKEN",
-                    "GH_TOKEN",
-                ]
-                .iter()
-                .any(|allowed| key == *allowed)
-                    || (valid_registry_auth_env_names(registry_auth_env)
-                        && registry_auth_env
-                            .iter()
-                            .any(|allowed| key.as_os_str() == std::ffi::OsStr::new(allowed))));
+            let registry = registry_grant(label, key.as_os_str(), registry_auth_env);
             secret && !model && !registry && !github
         })
         .collect();

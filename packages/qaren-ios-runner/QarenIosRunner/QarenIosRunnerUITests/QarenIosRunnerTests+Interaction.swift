@@ -675,6 +675,52 @@ extension QarenIosRunnerTests {
     ))
   }
 
+  // Fixed words only: a prompt's title and labels never leave the runner in a refusal.
+  func systemAlertInterruptionResponse(claimed: XCUIElement) -> Response {
+    let started = ProcessInfo.processInfo.systemUptime
+    let outcome = SystemAlertInterruption.waitUntilUsable(
+      timeout: 2.0, poll: 0.1,
+      now: { ProcessInfo.processInfo.systemUptime },
+      sleep: { self.sleepFor($0) },
+      look: { self.lookAtClaimedPrompt(claimed) }
+    )
+    let mutation = ledger.mutation
+    NSLog(
+      "RN_FAST_RUNNER_SYSTEM_PROMPT_LEFT outcome=%@ mutation=%@ waitedMs=%d",
+      outcome.rawValue, mutation, Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+    )
+    if outcome == .appOwned { return Self.appAlertInterruptionResponse(singleGesture: mutation == "none") }
+    if outcome == .unusable, mutation == "none" {
+      return Response(ok: false, error: ErrorPayload(
+        code: "SYSTEM_ALERT_UNREADABLE",
+        message: "SYSTEM_ALERT_UNREADABLE: a system prompt is open over the app and shows no button QaReN can press; no gesture was performed.",
+        mutation: mutation
+      ))
+    }
+    let sent = mutation == "none" ? "no gesture was performed" : "a gesture of this command may have run"
+    return Response(ok: false, error: ErrorPayload(
+      code: "SYSTEM_ALERT_INTERRUPTION",
+      message: "SYSTEM_ALERT_INTERRUPTION: a system prompt opened over the app and none of its buttons was pressed; \(sent).",
+      mutation: mutation
+    ))
+  }
+
+  private func lookAtClaimedPrompt(_ claimed: XCUIElement) -> SystemAlertInterruption.Look {
+    var usable = false
+    _ = RunnerObjCExceptionCatcher.catchException({ usable = self.systemPromptShowsUsableButton() })
+    if usable { return .usable }
+    // Existence comes first: reading the type or frame of an element that is gone costs XCTest about two seconds.
+    var exists: Bool?
+    let unread = RunnerObjCExceptionCatcher.catchException({ exists = claimed.exists })
+    if exists == true, isTargetAppAlert(claimed) || isTargetAppSheet(claimed) { return .appOwned }
+    if exists == true || unread != nil { return .present }
+    var shown = false
+    let unreadSpringboard = RunnerObjCExceptionCatcher.catchException({
+      shown = self.springboard.alerts.count > 0 || self.springboard.sheets.count > 0
+    })
+    return shown || unreadSpringboard != nil ? .present : .absent
+  }
+
   static let movedDispatchMessage =
     "TARGET_MOVED_BEFORE_DISPATCH: target moved before dispatch; no tap or typing was performed. Refresh the snapshot and retry."
 
@@ -738,8 +784,10 @@ extension QarenIosRunnerTests {
     var live: CGRect?
     var liveIdentity: DispatchGuard.NodeIdentity?
     // Reading a stack of alerts costs more than the hit test's budget, so it runs first and the
-    // budget starts again after it. The restarted deadline shadows the caller's so the hittability read
-    // uses it too: on a large React Native tree the caller's has passed by the time the lookup ends.
+    // budget starts again after it, with at least a strict tap's seconds: a tap on a stacked alert is
+    // sent only to its proven front target, and a slow simulator took 0.48 s to find that target again.
+    // The restarted deadline shadows the caller's so the hittability read uses it too: on a large
+    // React Native tree the caller's has passed by the time the lookup ends.
     var front: XCUIElement?
     var deadline = deadline
     if retainedInsideAppAlert(index) {
@@ -748,7 +796,9 @@ extension QarenIosRunnerTests {
       _ = RunnerObjCExceptionCatcher.catchException({ open = app.alerts.count })
       if open >= 2, budget > 0 {
         front = frontAppAlertTwin(predicate: predicate, type: retained.type, index: index, app: app)
-        if front != nil { deadline = ProcessInfo.processInfo.systemUptime + budget }
+        if front != nil {
+          deadline = ProcessInfo.processInfo.systemUptime + max(budget, DispatchGuard.tapCheckSeconds(requireLiveHit: true))
+        }
       }
     }
     let check = DispatchGuard.hitTest(

@@ -3,12 +3,15 @@ import {
   execFile as execFileCb,
   interruptible,
   cancellationSignal,
+  timeLeft,
   sleep,
   withCancellation,
 } from '../domain/cancellation.js';
 import { QaDispatchError, type QaDispatchContext } from '../domain/qa-dispatch.js';
+import { appProcessIds, PROCESS_LOOK_MS } from '../domain/app-process.js';
 import { setPlayProtectPhase } from '../domain/play-protect-prompt.js';
 import type { TimingContext } from '../qa/timing.js';
+import { isMockWalk } from '../domain/mock-world.js';
 import { admitAndroidOpen, type AndroidOpenAdmission } from '../qa/android-front.js';
 import type { AndroidFrontHold } from '../qa/walker.js';
 import { promisify } from 'node:util';
@@ -45,6 +48,7 @@ import {
   detectIosExternalRunner,
   foreignRunnerNotice,
 } from '../runners/external-runner-detect.js';
+import { foregroundTimeoutMessage } from '../runners/runner-text.js';
 import { ensureSingleRunner } from '../runners/ensure-single-runner.js';
 import { foreignGateEnabled } from '../lifecycle/foreign-flow-gate.js';
 import { suppressIOSAutocorrect } from '../runners/suppress-ios-autocorrect.js';
@@ -89,12 +93,19 @@ interface SnapshotArgs {
   sessionName?: string;
   /** Attach to the exact already-running app process without relaunching it. */
   attachOnly?: boolean;
+  /** A run's first open on iOS: start the runner attach-only when the app is running, with a full
+   * start as the fallback; ignored on Android and when attachOnly is true. */
+  attachFirst?: boolean;
+  /** Told the process that the open's own iOS launch answered with. */
+  iosAppLaunched?: (pid: number) => Promise<void>;
   /** AI-523: performance.now() ms by which the open must finish; its iOS runner start fits inside. */
   openDeadline?: number;
   /** An attach-only open on a physical iPhone: the CLI launched and proved the app; no simctl runs. */
   iosPhysical?: IosPhysicalTarget;
   platformPresence?: boolean;
   presenceBudgetMs?: number;
+  /** iOS: list every view, also one with no label, testID or value. */
+  everyView?: boolean;
 }
 
 /**
@@ -140,9 +151,10 @@ export function iosAppJobRunning(launchctlList: string, bundleId: string): boole
 export async function iosAppProcessId(
   bundleId: string,
   deviceId: string,
+  until = Infinity,
 ): Promise<number | undefined> {
   const { stdout } = await execFile('xcrun', buildIosAppRunningArgs(deviceId), {
-    timeout: 5000,
+    timeout: timeLeft(5000, until),
     encoding: 'utf8',
   });
   return iosAppJobPid(stdout, bundleId);
@@ -157,17 +169,14 @@ export function buildAndroidPidofArgs(bundleId: string, deviceId?: string): stri
   return [...(deviceId ? ['-s', deviceId] : []), 'shell', 'pidof', bundleId];
 }
 
+export const APP_PROCESSES_UNREAD = "the app's processes could not be read";
+
+// A failed read rejects, as in the iOS probe: an adb that lost the device says nothing about the app.
 async function defaultAndroidProbe(bundleId: string, deviceId?: string): Promise<boolean> {
-  try {
-    const { stdout } = await execFile('adb', buildAndroidPidofArgs(bundleId, deviceId), {
-      timeout: 3000,
-      encoding: 'utf8',
-    });
-    return stdout.trim().length > 0;
-  } catch (error) {
-    if (isAbort(error)) throw error;
-    return false;
-  }
+  const read = await adbPidof(buildAndroidPidofArgs(bundleId, deviceId), performance.now() + 3000);
+  const answer = androidPidofAnswer(read);
+  if (answer === 'fault') throw new Error(APP_PROCESSES_UNREAD);
+  return answer === 'running';
 }
 
 export type AndroidPidofRead = {
@@ -194,9 +203,10 @@ export function androidPidofAnswer({
   return 'fault';
 }
 
-async function adbPidof(args: string[]): Promise<AndroidPidofRead> {
+async function adbPidof(args: string[], until = Infinity): Promise<AndroidPidofRead> {
+  const timeout = timeLeft(5000, until);
   try {
-    const { stdout, stderr } = await execFile('adb', args, { timeout: 5000, encoding: 'utf8' });
+    const { stdout, stderr } = await execFile('adb', args, { timeout, encoding: 'utf8' });
     return { code: 0, stdout, stderr };
   } catch (error) {
     if (isAbort(error)) throw error;
@@ -210,7 +220,7 @@ async function adbPidof(args: string[]): Promise<AndroidPidofRead> {
   }
 }
 
-// Unlike the liveness probe above, a failed read rejects, and "not running" needs two empty reads a second apart.
+// Unlike in the liveness probe above, "not running" needs two empty reads a second apart.
 export async function androidAppProcess(
   appId: string,
   serial: string,
@@ -233,14 +243,54 @@ export async function androidAppProcess(
   }
 }
 
-// The app's one process id, undefined when two empty reads a second apart show it is not running;
-// a failed read, or more than one id, rejects.
+// The app's one process id, undefined when two empty reads a second apart show it is not running. Several ids are
+// looked at again after a second, which leaves out a short-lived child; a failed read, or no single app process
+// then, rejects. A live app is in every answer, so with `known`, the process the caller compares with, one answer
+// is enough: `known` when it is listed, any other id when it is not.
 export async function androidAppProcessId(
   appId: string,
   serial: string,
-  run: (args: string[]) => Promise<AndroidPidofRead> = adbPidof,
-  pause: (ms: number) => Promise<void> = sleep,
+  {
+    known,
+    until = Infinity,
+    run = adbPidof,
+    pause = sleep,
+  }: {
+    known?: number;
+    until?: number;
+    run?: TimedAdbRead;
+    pause?: (ms: number) => Promise<void>;
+  } = {},
 ): Promise<number | undefined> {
+  for (let attempt = 1; ; attempt++) {
+    const ids = await androidAppProcessIds(appId, serial, until, run);
+    if (known !== undefined && ids.includes(known)) return known;
+    if (ids.length === 1 || (known !== undefined && ids.length)) return ids[0];
+    if (!ids.length && attempt === 2) return undefined;
+    // The pause and at least a moment to read after it.
+    timeLeft(PROCESS_LOOK_MS, until - PROCESS_LOOK_MS);
+    await pause(PROCESS_LOOK_MS);
+    if (!ids.length) continue;
+    const running = appProcessIds(ids, await androidProcessParents(ids, serial, until, run));
+    if (running.length === 1) return running[0];
+    throw new Error(
+      running.length
+        ? 'more than one process of the app is running, as when it is open in two profiles'
+        : "the app's process ended while it was read",
+    );
+  }
+}
+
+// `until` is a performance.now() deadline, as in adbPidof.
+type TimedAdbRead = (args: string[], until: number) => Promise<AndroidPidofRead>;
+
+// Every id one answer prints; an empty list is one empty answer, not yet proof that the app is gone.
+export async function androidAppProcessIds(
+  appId: string,
+  serial: string,
+  until: number,
+  run: TimedAdbRead = adbPidof,
+): Promise<number[]> {
   if (
     typeof appId !== 'string' ||
     !/^[A-Za-z0-9._]+$/.test(appId) ||
@@ -248,17 +298,51 @@ export async function androidAppProcessId(
     !serial
   )
     throw new Error('the app process read needs an exact app id and adb serial');
-  const args = [...resolveAndroidLifecycleTarget(serial), 'shell', 'pidof', appId];
-  for (let attempt = 1; ; attempt++) {
-    const read = await run(args);
-    const answer = androidPidofAnswer(read);
-    const pids = read.stdout.split(/\s+/).filter((token) => /^\d+$/.test(token));
-    if (answer === 'fault' || (answer === 'running' && pids.length !== 1))
-      throw new Error("the app's single process could not be read");
-    if (answer === 'running') return Number(pids[0]);
-    if (attempt === 2) return undefined;
-    await pause(1000);
+  const read = await run(
+    [...resolveAndroidLifecycleTarget(serial), 'shell', 'pidof', appId],
+    until,
+  );
+  const answer = androidPidofAnswer(read);
+  if (answer === 'fault') throw new Error(APP_PROCESSES_UNREAD);
+  if (answer === 'none') return [];
+  return read.stdout
+    .split(/\s+/)
+    .filter((token) => /^\d+$/.test(token))
+    .map(Number);
+}
+
+// The parent of each given id that is still running. The header line is the answer: with no row to print,
+// Android 11 exits 0 and Android 14 and later exit 1.
+export async function androidProcessParents(
+  ids: readonly number[],
+  serial: string,
+  until: number,
+  run: TimedAdbRead = adbPidof,
+): Promise<Map<number, number>> {
+  if (!ids.length || !ids.every((id) => Number.isSafeInteger(id) && id > 0) || !serial)
+    throw new Error('the parent read needs process ids and an adb serial');
+  const read = await run(
+    [
+      ...resolveAndroidLifecycleTarget(serial),
+      'shell',
+      'ps',
+      '-o',
+      'PID,PPID',
+      '-p',
+      ids.join(','),
+    ],
+    until,
+  );
+  const [header, ...rows] = read.stdout.trim().split(/\r?\n/);
+  if (read.killed || !/^\s*PID\s+PPID\s*$/.test(header ?? ''))
+    throw new Error("the processes' parents could not be read");
+  const parents = new Map<number, number>();
+  for (const row of rows) {
+    const [, id, parent] = /^\s*(\d+)\s+(\d+)\s*$/.exec(row) ?? [];
+    if (id === undefined) throw new Error("the processes' parents could not be read");
+    parents.set(Number(id), Number(parent));
   }
+  return parents;
 }
 
 export function buildAndroidAppLaunchArgs(deviceId: string, appId: string): string[] {
@@ -288,7 +372,7 @@ class AndroidAppLaunchError extends Error {
 }
 
 interface DeviceSnapshotDependencies {
-  probeAndroidUi?: (deviceId: string, appId: string) => Promise<ToolResult>;
+  probeAndroidUi?: (deviceId: string, appId: string, readOnly: boolean) => Promise<ToolResult>;
   probeReactNativeUi?: (
     platform: 'ios' | 'android',
     deviceId: string,
@@ -296,13 +380,13 @@ interface DeviceSnapshotDependencies {
   ) => Promise<boolean>;
   isAppRunning?: (platform: string, appId: string, deviceId: string) => Promise<boolean>;
   startAndroidRunner?: (deviceId: string, appId: string) => Promise<unknown>;
-  launchIosApp?: (deviceId: string, appId: string) => Promise<unknown>;
+  launchIosApp?: (deviceId: string, appId: string) => Promise<{ stdout: string } | void>;
   launchAndroidApp?: (deviceId: string, appId: string) => Promise<void>;
   admitAndroidOpen?: (
     deviceId: string,
     appId: string,
     budgetMs: number,
-    launch: () => Promise<void>,
+    launch: (() => Promise<void>) | undefined,
   ) => Promise<AndroidOpenAdmission>;
   bindRunner?: (
     platform: 'ios' | 'android',
@@ -329,13 +413,19 @@ export function createDeviceSnapshotHandler(
 ): (args: SnapshotArgs) => Promise<ToolResult> {
   const probeAndroidUi =
     deps.probeAndroidUi ??
-    ((deviceId: string, appId: string) =>
-      runAndroid({ command: 'snapshot', deviceId, bundleId: appId, interactiveOnly: false }));
+    ((deviceId: string, appId: string, readOnly: boolean) =>
+      runAndroid({
+        command: 'snapshot',
+        deviceId,
+        bundleId: appId,
+        interactiveOnly: false,
+        ...(readOnly ? { qaReadOnly: true } : {}),
+      }));
   const isAppRunningFn =
     deps.isAppRunning ??
     ((platform: string, appId: string, deviceId: string) =>
       isAppRunning(platform, appId, undefined, deviceId).catch((error: unknown) => {
-        if (isAbort(error)) throw error;
+        if (isAbort(error) || platform === 'android') throw error;
         return false;
       }));
   const startAndroidRunnerFn =
@@ -435,7 +525,19 @@ export function createDeviceSnapshotHandler(
       // invalidates CDP sessions and can race Metro bundle loading.
       // A phone has no simctl: the CLI proved its app process, and the runner binds only that pid.
       if (args.attachOnly && !physical) {
-        const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
+        const running = await interruptible(() =>
+          isAppRunningFn(platform, appId, deviceId).catch((error: unknown) => {
+            if (isAbort(error) || platform !== 'android') throw error;
+            return undefined;
+          }),
+        );
+        if (running === undefined) {
+          return failResult(
+            `attachOnly=true but QaReN could not tell whether ${appId} is running on ${platform}: ${APP_PROCESSES_UNREAD}.`,
+            'NOT_CONNECTED',
+            { reason: 'app-processes-unread' },
+          );
+        }
         if (!running) {
           return failResult(
             `attachOnly=true but ${appId} is not running on ${platform}. Launch it manually or drop attachOnly.`,
@@ -465,15 +567,35 @@ export function createDeviceSnapshotHandler(
                   args.openDeadline - OPEN_AFTER_RUNNER_MS,
                   Math.min(args.openDeadline, performance.now() + READY_TIMEOUT_MS),
                 );
+          // A full start shows the runner's own app over the target before the launch below returns it.
+          // Attach-only keeps the target in front, but fails when it is not running, so it is tried
+          // only while the ladder's one full retry still has a window of its own.
+          const attachFirst = args.attachFirst === true && args.attachOnly !== true;
+          const roomForTwoStarts = (): boolean =>
+            readyDeadline === undefined ||
+            readyDeadline - performance.now() >= 2 * READY_TIMEOUT_MS;
+          const findFullStartReason = async (): Promise<
+            'short-deadline' | 'app-not-running' | undefined
+          > => {
+            if (!roomForTwoStarts()) return 'short-deadline';
+            const running = await interruptible(() => isAppRunningFn(platform, appId, deviceId));
+            if (!running) return 'app-not-running';
+            // The read itself takes time from the start's deadline.
+            return roomForTwoStarts() ? undefined : 'short-deadline';
+          };
+          const fullStartReason = attachFirst ? await findFullStartReason() : undefined;
+          const tryAttachFirst = attachFirst && fullStartReason === undefined;
           const ready = await interruptible(() =>
             ensureIosRunner(deviceId, appId, {
               allowArtifactRebuild: true,
               attachOnly: args.attachOnly === true,
+              ...(tryAttachFirst ? { attachFirst: true } : {}),
               ...(readyDeadline !== undefined ? { readyDeadline } : {}),
               ...(physical ? { physical } : {}),
             }),
           );
           if (!ready.ok) {
+            if (tryAttachFirst) openNote('ios-open start=failed after=attach-first');
             // AI-523: a start QaReN interrupted may still be initializing XCTest; never wait on it
             // again here. In a run, teardown interrupts its recorded driver and keeps the lease
             // until it exits; elsewhere the driver's exit clears its handle.
@@ -489,8 +611,15 @@ export function createDeviceSnapshotHandler(
           upgradeNote = ready.note ?? consumePendingFastRunnerArtifactNote();
           // Full-open foregrounding may be best-effort; attach-only activation
           // is performed by XCTest under target process-identity checks.
-          if (!args.attachOnly) {
-            await interruptible(() =>
+          const attached = args.attachOnly === true || ready.attachFirst === 'attached';
+          if (attachFirst) {
+            const reason =
+              fullStartReason ??
+              (ready.attachFirst === 'full-retry' ? 'attach-only-not-ready' : 'other');
+            openNote(`ios-open start=${attached ? 'attach-only' : `full reason=${reason}`}`);
+          }
+          if (!attached) {
+            const launch = await interruptible(() =>
               deps.launchIosApp
                 ? deps.launchIosApp(deviceId, appId)
                 : execFile('xcrun', ['simctl', 'launch', deviceId, appId], {
@@ -500,6 +629,9 @@ export function createDeviceSnapshotHandler(
             ).catch((error) => {
               if (isAbort(error)) throw error;
             });
+            // `simctl launch` answers "<bundle id>: <pid>".
+            const pid = launch && /: (\d+)\s*$/.exec(launch.stdout)?.[1];
+            if (pid) await args.iosAppLaunched?.(Number(pid));
           }
         } else {
           // GH #418: open may invalidate stale runner APKs + Gradle-rebuild.
@@ -518,14 +650,17 @@ export function createDeviceSnapshotHandler(
           };
           // Check before launch so an optional Play Protect prompt can be declined once, or left
           // in front for the operator when auto-decline is disabled.
-          const walkOpen = args.openDeadline !== undefined && !args.attachOnly;
+          // A mock walk never launches here: the CLI launched the app with its scenario.
+          const walkOpen = args.openDeadline !== undefined && (!args.attachOnly || isMockWalk());
           let launch: 'sent' | 'skipped' | undefined;
           if (walkOpen) {
             openNote('android-open runner=ready');
             const budget = Math.min(5_000, args.openDeadline! - performance.now());
             const opening: AndroidOpenAdmission =
               budget > 0
-                ? await interruptible(() => admitOpen(deviceId, appId, budget, sendLaunch))
+                ? await interruptible(() =>
+                    admitOpen(deviceId, appId, budget, args.attachOnly ? undefined : sendLaunch),
+                  )
                 : { kind: 'not-applicable' };
             if (opening.kind !== 'not-applicable') {
               openNote(`play-protect-recovery scope=open cut=admission result=${opening.kind}`);
@@ -543,8 +678,12 @@ export function createDeviceSnapshotHandler(
             await sendLaunch();
             launch = 'sent';
           }
-          if (walkOpen) openNote(`launch=${launch}`);
-          const readiness = await interruptible(() => probeAndroidUi(deviceId, appId));
+          if (walkOpen) openNote(`launch=${launch ?? 'skipped'}`);
+          // An ordinary runner snapshot starts the app's launcher activity when the app is not in front; an
+          // attach-only open must read the app it found, never start it.
+          const readiness = await interruptible(() =>
+            probeAndroidUi(deviceId, appId, args.attachOnly === true),
+          );
           if (readiness.isError) {
             const envelope = JSON.parse(readiness.content[0]?.text ?? '{}') as {
               error?: string;
@@ -559,8 +698,7 @@ export function createDeviceSnapshotHandler(
                 'NATIVE_CAPTURE_UNAVAILABLE',
                 'SYSTEM_DIALOG_INTERRUPTED',
               ].includes(readCode ?? '') ||
-              (readCode === 'RUNNER_ERROR' &&
-                envelope.error === `Package ${appId} did not foreground within 10000ms`);
+              (readCode === 'RUNNER_ERROR' && envelope.error === foregroundTimeoutMessage(appId));
             throw new Error(
               `${envelope.code ?? 'ANDROID_UI_NOT_READY'}: ${envelope.error ?? 'the app did not expose its UI through accessibility after launch'}`,
             );
@@ -828,6 +966,7 @@ export function createDeviceSnapshotHandler(
       args.qaReadOnly,
       args.presenceBudgetMs,
       args.qaTiming,
+      args.everyView,
     );
     const nodes = parseSnapshotNodes(result);
 
@@ -885,6 +1024,7 @@ export function createDeviceSnapshotHandler(
               args.qaReadOnly,
               args.presenceBudgetMs,
               args.qaTiming,
+              args.everyView,
             ),
           parseNodes: parseSnapshotNodes,
           reacquire:
@@ -1016,11 +1156,15 @@ async function rawSnapshot(
   qaReadOnly?: boolean,
   presenceBudgetMs?: number,
   qaTiming?: TimingContext,
+  everyView?: boolean,
 ): Promise<ToolResult> {
+  const platform = getActiveSession()?.platform;
   return runNative(
-    platformPresence === true && presencePlatform(getActiveSession()?.platform)
+    platformPresence === true && presencePlatform(platform)
       ? ['snapshot', '--platform-presence']
-      : ['snapshot', '-i'],
+      : everyView === true && platform === 'ios'
+        ? ['snapshot', '--raw']
+        : ['snapshot', '-i'],
     { qaContext, qaReadOnly, presenceBudgetMs, qaTiming },
   );
 }

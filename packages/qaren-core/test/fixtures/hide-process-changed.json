@@ -1,0 +1,30 @@
+{
+  "verdict": "FAIL",
+  "path": "walk",
+  "blocks": [{ "key": "plan", "outcome": "fail", "source": "discovered" }],
+  "steps": [
+    {
+      "block": "plan",
+      "origin": "plan",
+      "line": 1,
+      "attempt": 1,
+      "kind": "step",
+      "resolvedBy": "exact",
+      "t": 40,
+      "outcome": "fail",
+      "text": "1. Hide the keyboard",
+      "reason": "ACTION_OUTCOME_UNCERTAIN: Hide the keyboard may have acted, and the keyboard was not proven hidden afterwards; APP_PROCESS_CHANGED"
+    }
+  ],
+  "jev": { "calls": 0, "medianMs": 0 },
+  "llmTurns": 0,
+  "escapes": 0,
+  "recoveries": 0,
+  "continuityEvents": [{ "signal": "app-process-changed", "line": 1, "atMs": 40, "counted": true }],
+  "failure": {
+    "step": 1,
+    "seen": "ACTION_OUTCOME_UNCERTAIN: Hide the keyboard may have acted, and the keyboard was not proven hidden afterwards; APP_PROCESS_CHANGED",
+    "cause": "keyboard_hide",
+    "subreason": "app-process-changed"
+  }
+}

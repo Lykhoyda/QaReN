@@ -1,0 +1,19 @@
+{
+  "name": "qaren-station",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "QaReN station: turns the needs-qa label on a pull request into a published QaReN report on an unattended Mac.",
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit",
+    "test": "yarn typecheck && node ../../scripts/test-tmp-guard.mts -- node --test --test-concurrency=4 'test/*.test.ts'"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript7": "npm:typescript@^7.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

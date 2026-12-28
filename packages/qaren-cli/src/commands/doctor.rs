@@ -1,4 +1,5 @@
 use crate::adapters::{android, ios, pnpm};
+use crate::buildplan::FolderRule;
 use crate::commands::prepare::missing_android_sdk;
 use crate::commands::update::{dev_version, DEV_COMMIT, INSTALLER, PLUGIN_MANIFEST};
 use crate::config::{AndroidConfig, CheckConfig, DEFAULT_CONFIG_PATH};
@@ -219,6 +220,18 @@ pub fn doctor(
         crate::ios_toolchain::CompilerIdentity::collect_xcode(runner)
     };
 
+    // Only the selected package manager's rows; an app without npm evidence keeps pnpm's. Selection
+    // looks for parent lockfiles up to the app's Git checkout root, as a check does.
+    let repo_root = checkout_root(&app_root).unwrap_or_else(|| app_root.clone());
+    let declared = config
+        .as_ref()
+        .and_then(|c| c.package_manager.as_deref())
+        .and_then(crate::package_manager::Manager::parse);
+    let manager = crate::package_manager::select(&app_root, &repo_root, declared);
+    let registry_auth_env = config
+        .as_ref()
+        .map(|c| c.registry_auth_env.clone())
+        .unwrap_or_default();
     let mut checks = vec![
         xcode(Some(&compiler)),
         ios_toolchain_match(runner, &app_root, cfg!(target_os = "macos").then_some(compiler)),
@@ -226,13 +239,7 @@ pub fn doctor(
         ios_simulator_log(),
         raw_logs(),
         node_check(runner, configured_node.as_deref()),
-        tool(
-            runner,
-            "pnpm",
-            "pnpm",
-            Status::Fail,
-            "enable it: `corepack enable && corepack prepare pnpm@latest --activate && (cd / && pnpm --version)`",
-        ),
+        manager_check(runner, &manager, &app_root, &registry_auth_env),
         tool(
             runner,
             "corepack",
@@ -253,7 +260,9 @@ pub fn doctor(
             Err(_) => Check::warn("deps-cache", "dependency cache inventory unreadable", "inspect QAREN_HOME/runs/deps-cache permissions"),
         },
     ];
-    checks.push(pnpm_source(runner, &app_root));
+    if matches!(manager, Ok(crate::package_manager::Manager::Pnpm)) {
+        checks.push(pnpm_source(runner, &app_root));
+    }
     checks.extend(android_checks(
         runner,
         config.as_ref().and_then(|c| c.android.as_ref()),
@@ -294,6 +303,11 @@ pub fn doctor(
         &names,
     ));
     checks.extend(host::checks(runner, std::env::consts::OS));
+    checks.extend(host::linux_rows(
+        runner,
+        std::env::consts::OS,
+        Path::new("/dev/kvm"),
+    ));
     checks.push(expo_mode(runner));
     checks.extend(watchman::checks(
         runner,
@@ -402,7 +416,7 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-fn find_on_path(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
+pub(crate) fn find_on_path(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
     dirs.iter()
         .map(|dir| dir.join(name))
         .filter(|candidate| executable(candidate))
@@ -577,6 +591,80 @@ pub fn held_note(lock_root: &Path, runs_root: &Path, udid: &str) -> Option<Strin
         holder.run_id,
         crate::lease::cleanup_command(&holder.run_id, &holder)
     ))
+}
+
+fn writable(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(folder.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 })
+}
+
+// The folder rules a check applies to the iOS build store, read without creating the folder.
+pub fn native_cache_row(root: Result<PathBuf, String>) -> Check {
+    const ID: &str = "native-cache";
+    let root = match root {
+        Ok(root) => root,
+        Err(error) => {
+            return Check::fail(
+                ID,
+                format!("{error}; every check and prepare stops on it"),
+                "set QAREN_NATIVE_CACHE_ROOT to an absolute path with no `.` or `..` part, or unset it to use the default folder",
+            )
+        }
+    };
+    if !cfg!(target_os = "macos") {
+        return Check::skip(ID, "used by iOS builds only, which need a Mac");
+    }
+    let shown = printable(&root.display().to_string());
+    let fix = crate::buildplan::NATIVE_ROOT_FIX;
+    let fault = match crate::buildplan::inspect_native_root(&root) {
+        Ok(exists) => {
+            let deepest = root.ancestors().find(|folder| folder.is_dir());
+            let deepest = deepest.unwrap_or(Path::new("/"));
+            return if !writable(deepest) {
+                Check::warn(
+                    ID,
+                    format!(
+                        "no iOS build can be stored in {shown}: you cannot write to {}; iOS checks still run, but keep no build for reuse",
+                        printable(&deepest.display().to_string())
+                    ),
+                    format!("connect the drive it is on, or {fix} that you can write to"),
+                )
+            } else if exists {
+                Check::pass(ID, format!("{shown} is private, mode 0700"))
+            } else {
+                Check::pass(
+                    ID,
+                    format!("{shown} does not exist yet; the first stored iOS build creates it"),
+                )
+            };
+        }
+        Err(fault) => fault,
+    };
+    let repair = match fault.rule {
+        FolderRule::Mode { needed, .. } if fault.yours => {
+            Some(format!("chmod {needed:04o} {}", sh(fault.folder.display())))
+        }
+        FolderRule::Acl if fault.yours => Some(format!("chmod -N {}", sh(fault.folder.display()))),
+        FolderRule::Link => fault.folder.canonicalize().ok().map(|real| {
+            let rest = root.strip_prefix(&fault.folder).unwrap_or(Path::new(""));
+            // Collecting the parts drops the trailing slash an empty rest leaves.
+            let direct: PathBuf = real.join(rest).components().collect();
+            format!("export QAREN_NATIVE_CACHE_ROOT={}", sh(direct.display()))
+        }),
+        _ => None,
+    };
+    Check::fail(
+        ID,
+        format!(
+            "{fault} ({}); iOS checks and prepares stop on it",
+            printable(&fault.folder.display().to_string())
+        ),
+        match repair {
+            Some(command) => format!("run `{command}`, or {fix}"),
+            None => fix.to_string(),
+        },
+    )
 }
 
 const BUILD_LOCK_FIX: &str = "a check or prepare waits for it within its build budget; if the holder is dead, run its qaren cleanup from its home (its resources only)";
@@ -804,6 +892,68 @@ fn node_check(runner: &mut dyn Runner, configured: Option<&str>) -> Check {
     }
 }
 
+// The nearest folder at or above `dir` holding a `.git` entry. Doctor reads the disk instead of asking git, so
+// its rows add no command; a check takes the same root from `git rev-parse --show-toplevel`.
+fn checkout_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|here| std::fs::symlink_metadata(here.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
+fn manager_check(
+    runner: &mut dyn Runner,
+    manager: &Result<crate::package_manager::Manager, crate::failure::Failure>,
+    app_root: &std::path::Path,
+    registry_auth_env: &[String],
+) -> Check {
+    // The same app-local registry and install admission checks a run makes before any install, so doctor never
+    // passes an app a check refuses.
+    if let Ok(manager @ crate::package_manager::Manager::Npm) = manager {
+        let kept = crate::package_manager::kept_names(runner, registry_auth_env);
+        runner.keep_from_children(&kept);
+        if let Err(failure) = crate::package_manager::check_registry_auth(runner, app_root, *manager, registry_auth_env)
+            .and_then(|()| crate::package_manager::admit_install(runner, app_root, *manager))
+        {
+            return Check::problem("npm", Status::Fail, failure.detail.to_string(), failure.next_action.to_string());
+        }
+    }
+    match manager {
+        Ok(crate::package_manager::Manager::Pnpm) => tool(
+            runner,
+            "pnpm",
+            "pnpm",
+            Status::Fail,
+            "enable it: `corepack enable && corepack prepare pnpm@latest --activate && (cd / && pnpm --version)`",
+        ),
+        Ok(manager @ crate::package_manager::Manager::Npm) => {
+            let check = tool(
+                runner,
+                "npm",
+                "npm",
+                Status::Fail,
+                "npm ships with Node; install Node 24 or newer and put its bin folder on PATH",
+            );
+            match runner.private_terminal() {
+                Err(reason) if check.status == Status::Pass => {
+                    let refusal = pnpm::no_terminal("prereqs", *manager, &reason);
+                    Check::warn(
+                        "npm",
+                        format!("{}; PRIVATE_TERMINAL_UNAVAILABLE: {}", check.detail, refusal.detail),
+                        refusal.next_action.to_string(),
+                    )
+                }
+                _ => check,
+            }
+        }
+        Err(failure) => Check::problem(
+            "package-manager",
+            Status::Fail,
+            failure.detail.to_string(),
+            failure.next_action.to_string(),
+        ),
+    }
+}
+
 fn tool(
     runner: &mut dyn Runner,
     id: &'static str,
@@ -812,11 +962,12 @@ fn tool(
     fix: &str,
 ) -> Check {
     // Outside any project, so corepack neither refuses nor downloads a repository-pinned version.
-    let output = runner.run(
-        &CmdSpec::new(&format!("{program}-version"), program, &["--version"], 10)
-            .cwd(Path::new("/"))
-            .env("COREPACK_ENABLE_NETWORK", "0"),
-    );
+    let mut spec = CmdSpec::new(&format!("{program}-version"), program, &["--version"], 10)
+        .cwd(Path::new("/"))
+        .env("COREPACK_ENABLE_NETWORK", "0");
+    // So a host with no free terminal is reported by pnpm-source alone, not as a missing pnpm.
+    spec.private_terminal = false;
+    let output = runner.run(&spec);
     if output.ok() {
         let version = output.stdout.trim().lines().next().unwrap_or_default();
         return Check::pass(id, format!("{program} {version}"));
@@ -860,6 +1011,11 @@ fn pnpm_source(runner: &mut dyn Runner, project_root: &Path) -> Check {
             "pnpm-source",
             format!("{detail}; PNPM_PROCESS_GROUP_UNSUPPORTED: exec did not prove process-group preservation ({})", output.summary()),
             pnpm::GROUP_FIX,
+        ),
+        pnpm::GroupOutcome::NoTerminal(ref reason) => Check::warn(
+            "pnpm-source",
+            format!("{detail}; PRIVATE_TERMINAL_UNAVAILABLE: {reason}"),
+            pnpm::TERMINAL_FIX,
         ),
         pnpm::GroupOutcome::TimedOut => Check::warn(
             "pnpm-source",
@@ -1457,7 +1613,7 @@ fn video_policy_check(policy: crate::record::VideoPolicy, file: &Path) -> Check 
         VideoPolicy::Undeclared => Check::warn("video", format!("not declared in {source} (strict rules apply)"),
             "add video: non-strict when this app shows test data only, or video: strict"),
         VideoPolicy::DefaultNonStrict => Check::warn("video", format!("not declared in {source} (dev mode: non-strict rules apply)"),
-            "add video: strict when this app can show real private data, or video: non-strict to keep dev mode"),
+            "add video: strict when this app can show real private data, or video: non-strict to keep dev mode; strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it"),
         VideoPolicy::Strict => Check::pass("video", format!("strict declared in {source} (today's privacy checks apply)")),
         VideoPolicy::NonStrict => Check::pass("video", format!("non-strict declared in {source} (videos may be published; secret inputs stay withheld)")),
     }
@@ -1513,12 +1669,19 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
     if config.android.is_some() {
         platforms.push("android");
     }
+    let actions = crate::actions::actions_dir(runner, root);
     platforms
         .into_iter()
         .map(|platform| {
             if let Some(slug) = &config.login_block {
-                let Some(text) =
-                    crate::actions::show_for(runner, root, slug, platform, &config.app_id)
+                let Ok(actions) = &actions else {
+                    return Check::warn(
+                        "login",
+                        format!("loginBlock {slug}: this checkout's saved blocks are not used"),
+                        "use a real .qaren/actions directory, or see the saved-blocks row",
+                    );
+                };
+                let Some(text) = crate::actions::show_for(actions, slug, platform, &config.app_id)
                 else {
                     return Check::warn(
                         "login",
@@ -1554,14 +1717,8 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
                     .unwrap_or_default()
                     .into_iter()
                     .filter_map(|entry| {
-                        crate::actions::login_hint(
-                            runner,
-                            root,
-                            &entry.slug,
-                            platform,
-                            config,
-                            true,
-                        )
+                        let actions = actions.as_ref().ok()?;
+                        crate::actions::login_hint(actions, &entry.slug, platform, config, true)
                     })
                     .collect();
                 if hints.is_empty() {
@@ -1586,7 +1743,9 @@ fn login_checks(runner: &mut dyn Runner, root: &Path, config: Option<&CheckConfi
 }
 
 fn saved_blocks_check(runner: &mut dyn Runner, root: &Path, configured: bool) -> Check {
-    use crate::actions::{actions_dir, corpus_hint, corpus_location, CorpusLocation};
+    use crate::actions::{
+        actions_dir, corpus_hint, corpus_location, CorpusLocation, CorpusRefusal,
+    };
     let local = match corpus_location(runner, root) {
         CorpusLocation::NotGit => return Check::skip("saved-blocks", "not a Git checkout"),
         CorpusLocation::Primary => return Check::pass("saved-blocks", "primary checkout"),
@@ -1600,8 +1759,16 @@ fn saved_blocks_check(runner: &mut dyn Runner, root: &Path, configured: bool) ->
         )
     };
     // Validate links before checking absence or config so a rejected link cannot become a skip.
-    let Ok(dir) = actions_dir(runner, root) else {
-        return unsupported();
+    let dir = match actions_dir(runner, root) {
+        Ok(dir) => dir,
+        Err(CorpusRefusal::TrackedLink(_)) => {
+            return Check::warn(
+                "saved-blocks",
+                "Git tracks this worktree's saved-block link, so QaReN does not use it",
+                "use a real .qaren/actions directory, or see Saved blocks in the QaReN CLI README",
+            );
+        }
+        Err(CorpusRefusal::Link(_)) => return unsupported(),
     };
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
@@ -2638,7 +2805,13 @@ mod tests {
                 runner.expect_run(command, CmdOutput::failed(1, "unavailable"));
             }
         } else {
-            for command in ["/proc/meminfo", "/proc/loadavg /proc/stat", "/proc/stat"] {
+            for command in [
+                "/proc/meminfo",
+                "/proc/loadavg /proc/stat",
+                "/proc/stat",
+                "java -version",
+                "lsof -v",
+            ] {
                 runner.expect_run(command, CmdOutput::failed(1, "unavailable"));
             }
         }
@@ -3111,6 +3284,41 @@ mod tests {
         }
     }
 
+    // A missing terminal must never read as a missing pnpm.
+    #[test]
+    fn a_host_without_a_free_terminal_still_reads_the_pnpm_version() {
+        let mut runner = MockRunner::new();
+        runner.no_terminal = Some("No space left on device".into());
+        runner.expect_run("pnpm --version", CmdOutput::success("11.27.1\n"));
+        let check = tool(&mut runner, "pnpm", "pnpm", Status::Fail, "unused");
+        assert_eq!(check.status, Status::Pass, "{check:?}");
+        assert_eq!(check.detail, "pnpm 11.27.1");
+    }
+
+    // Intent: doctor never passes an app a check refuses, and a check refuses an npm app on such a computer.
+    #[test]
+    fn a_host_without_a_free_terminal_warns_in_the_npm_row_beside_its_version() {
+        let s = Scratch::new("npm-terminal");
+        let mut runner = MockRunner::new();
+        runner.no_terminal = Some("cannot give the command a private terminal (No space left on device (os error 28)); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run".into());
+        runner.expect_run(
+            "npm config get dry-run package-lock-only",
+            CmdOutput::success("dry-run=false\npackage-lock-only=false\n"),
+        );
+        runner.expect_run("npm --version", CmdOutput::success("11.6.0\n"));
+        let check = manager_check(
+            &mut runner,
+            &Ok(crate::package_manager::Manager::Npm),
+            &s.0,
+            &[],
+        );
+        assert_eq!(check.status, Status::Warn, "{check:?}");
+        assert!(check.detail.starts_with("npm 11.6.0; PRIVATE_TERMINAL_UNAVAILABLE: "), "{check:?}");
+        assert!(check.detail.contains("No space left on device"), "{check:?}");
+        assert!(check.fix.as_deref().unwrap().contains("end unused terminal sessions"), "{check:?}");
+        assert!(!format!("{check:?}").contains("pnpm"), "{check:?}");
+    }
+
     #[test]
     fn the_suggested_pnpm_fix_ends_by_running_the_probe_once_online() {
         let s = Scratch::new("pnpm-fix");
@@ -3523,7 +3731,9 @@ mod tests {
                 "pass"
             }
         );
-        assert_eq!(parsed["checks"].as_array().unwrap().len(), 39);
+        // Linux adds the kvm, java and lsof rows.
+        let rows = if cfg!(target_os = "linux") { 42 } else { 39 };
+        assert_eq!(parsed["checks"].as_array().unwrap().len(), rows);
     }
 
     #[test]
@@ -4301,7 +4511,7 @@ mod tests {
     }
 
     // The one next step for every stated parse fault: no edit of its own, and where each key is read.
-    const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+    const KEY_FAULT_NEXT: &str = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
 
     #[test]
     fn the_config_row_names_the_key_and_its_place_and_never_a_value() {
@@ -4326,8 +4536,8 @@ mod tests {
             ),
             (
                 "packageManager: private-config-canary\n",
-                "`packageManager` is not pnpm, the only package manager this release supports",
-                rule("set `packageManager: pnpm` or remove the key"),
+                "`packageManager` is not pnpm or npm",
+                rule("set `packageManager` to pnpm or npm, or remove the key so QaReN reads the app's lockfile"),
             ),
             (
                 "metroPort: 1023\n",
@@ -4441,7 +4651,7 @@ mod tests {
             (
                 "devClientScheme: exp+example\n",
                 "ScenarioInvalid",
-                "fix the config file (video must be strict or non-strict; keys: video, appId, packageManager, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)",
+                "fix the config file (video must be strict or non-strict; installedApp.screenContent must be show, hide-text or hide-all; keys: video, appId, packageManager, metroPort, ios, android, installedApp (screenContent, interaction: navigation-only or full, navigationTargets: a list of testIDs), nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, registryAuthEnv, build (jobs: a positive number, priority: low or normal, arch: all), deadlines)",
             ),
         ] {
             s.file("other/config.yaml", other);
@@ -4683,8 +4893,7 @@ mod tests {
                 s.file(".qaren/actions/sign-in.yaml", &malformed);
                 assert!(crate::actions::login_candidate(&malformed).is_none());
                 assert!(crate::actions::login_hint(
-                    &mut MockRunner::new(),
-                    &s.0,
+                    &s.0.join(".qaren/actions"),
                     "sign-in",
                     platform,
                     &config,
@@ -4781,7 +4990,7 @@ mod tests {
         );
         assert_eq!(
             video.fix.as_deref(),
-            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode")
+            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode; strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it")
         );
         let git = runner
             .calls
@@ -4984,6 +5193,40 @@ mod tests {
             saved_blocks_check(&mut runner, &linked, true).status,
             Status::Pass
         );
+        let login: CheckConfig = serde_yaml::from_str(
+            "appId: com.example.app\ndevClientScheme: exp+example\nloginBlock: sign-in\nloginMarker:\n  id: login-email\n",
+        )
+        .unwrap();
+        for (args, tracked) in [
+            (vec!["add", ".qaren/actions"], true),
+            (vec!["rm", "-q", "--cached", ".qaren/actions"], false),
+        ] {
+            let output = runner.run(&CmdSpec::new("test-git", "git", &args, 10).cwd(&linked));
+            assert!(output.ok(), "{}", output.stderr);
+            let blocks = saved_blocks_check(&mut runner, &linked, true);
+            let login = &login_checks(&mut runner, &linked, Some(&login))[0];
+            assert_eq!(blocks.status == Status::Warn, tracked, "{blocks:?}");
+            assert_eq!(blocks.detail.contains("Git tracks"), tracked, "{blocks:?}");
+            assert_eq!(login.status, Status::Warn, "{login:?}");
+            assert_eq!(
+                login
+                    .detail
+                    .ends_with("this checkout's saved blocks are not used"),
+                tracked,
+                "{login:?}"
+            );
+            assert_eq!(
+                login.fix.as_ref().unwrap().contains("saved-blocks row"),
+                tracked,
+                "{login:?}"
+            );
+            for row in [&blocks, login] {
+                assert!(
+                    !format!("{row:?}").contains(primary.to_str().unwrap()),
+                    "{row:?}"
+                );
+            }
+        }
         let private_root = s.join("private-corpus-canary");
         std::fs::rename(primary.join(".qaren"), &private_root).unwrap();
         std::os::unix::fs::symlink(&private_root, primary.join(".qaren")).unwrap();
@@ -5220,6 +5463,7 @@ mod build_lock_row_tests {
             identity: Some(crate::runrecord::PidIdentity {
                 pid: 4242,
                 started_at: "Wed Aug 12 10:00:00 2026".into(),
+                started_utc: None,
                 command: crate::redact::OutputText::from_output("qaren check"),
             }),
             at: crate::timefmt::iso8601_utc(runner.now_epoch_ms() - 540_000),
@@ -5262,6 +5506,172 @@ mod build_lock_row_tests {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod native_cache_row_tests {
+    use super::*;
+    use crate::test_tmp::TestDir;
+
+    fn private(path: PathBuf) -> PathBuf {
+        std::fs::create_dir(&path).unwrap();
+        set_mode(&path, 0o700);
+        path
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    // Runs the command the row prints and returns the root the next doctor run would read.
+    fn run_printed_fix(row: &Check, root: &Path) -> PathBuf {
+        let fix = row.fix.as_deref().unwrap();
+        assert!(fix.ends_with(crate::buildplan::NATIVE_ROOT_FIX), "{fix}");
+        let command = fix.split('`').nth(1).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("{command} && printf %s \"$QAREN_NATIVE_CACHE_ROOT\""),
+            ])
+            .env("QAREN_NATIVE_CACHE_ROOT", root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{command}: {output:?}");
+        PathBuf::from(String::from_utf8(output.stdout).unwrap())
+    }
+
+    #[test]
+    fn a_folder_that_breaks_a_rule_fails_and_the_printed_command_repairs_it() {
+        for (case, reason) in [
+            ("mode", "it has mode 0755 and needs mode 0700"),
+            ("sticky", "it has mode 1700 and needs mode 0700"),
+            ("above", "a path above it has mode 0775 and needs mode 0755"),
+            (
+                "acl",
+                "it has access rules (an ACL) that let others in or cannot be read",
+            ),
+            ("link", "it is a symbolic link"),
+            ("link-above", "a path above it is a symbolic link"),
+        ] {
+            let dir = TestDir::new("qaren-doctor-native-cache");
+            let parent = private(dir.join("parent folder"));
+            let store = private(parent.join("it's a cache"));
+            let link = dir.join("link");
+            let (root, folder) = match case {
+                "mode" | "sticky" => {
+                    set_mode(&store, if case == "mode" { 0o755 } else { 0o1700 });
+                    (store.clone(), store.clone())
+                }
+                "above" => {
+                    set_mode(&parent, 0o775);
+                    (store.clone(), parent.clone())
+                }
+                "acl" => {
+                    let added = std::process::Command::new("/bin/chmod")
+                        .args(["+a", "everyone allow read"])
+                        .arg(&store)
+                        .status()
+                        .unwrap();
+                    assert!(added.success());
+                    (store.clone(), store.clone())
+                }
+                "link" => {
+                    std::os::unix::fs::symlink(&store, &link).unwrap();
+                    (link.clone(), link.clone())
+                }
+                _ => {
+                    std::os::unix::fs::symlink(&parent, &link).unwrap();
+                    (link.join("it's a cache"), link.clone())
+                }
+            };
+
+            let row = native_cache_row(Ok(root.clone()));
+
+            assert_eq!(row.status, Status::Fail, "{case}");
+            assert_eq!(
+                row.detail,
+                format!(
+                    "native cache root: {reason} ({}); iOS checks and prepares stop on it",
+                    folder.display()
+                ),
+                "{case}"
+            );
+            let repaired = run_printed_fix(&row, &root);
+            let row = native_cache_row(Ok(repaired));
+            assert_eq!(row.status, Status::Pass, "{case}: {}", row.detail);
+        }
+    }
+
+    #[test]
+    fn a_fault_no_command_repairs_names_only_the_rule() {
+        let dir = TestDir::new("qaren-doctor-native-cache");
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        let dangling = dir.join("dangling");
+        std::os::unix::fs::symlink(dir.join("absent"), &dangling).unwrap();
+        for root in [
+            file,
+            dangling,
+            // Root's own folder: a chmod for it would need an administrator.
+            PathBuf::from("/private/var/tmp"),
+        ] {
+            let row = native_cache_row(Ok(root.clone()));
+            assert_eq!(row.status, Status::Fail, "{}", root.display());
+            assert_eq!(
+                row.fix.as_deref(),
+                Some(crate::buildplan::NATIVE_ROOT_FIX),
+                "{}",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_folder_passes_and_a_missing_one_is_not_created() {
+        let dir = TestDir::new("qaren-doctor-native-cache");
+        let store = private(dir.join("store"));
+        assert_eq!(native_cache_row(Ok(store)).status, Status::Pass);
+        let missing = dir.join("a/b");
+        let row = native_cache_row(Ok(missing));
+        assert_eq!(row.status, Status::Pass);
+        assert!(row.detail.contains("does not exist yet"), "{}", row.detail);
+        assert!(!dir.join("a").exists());
+    }
+
+    #[test]
+    fn a_missing_folder_you_cannot_create_warns_and_names_the_folder_above_it() {
+        let dir = TestDir::new("qaren-doctor-native-cache");
+        let closed = private(dir.join("closed"));
+        set_mode(&closed, 0o500);
+        for (root, folder) in [
+            (closed.join("a/b"), closed.as_path()),
+            // A drive that is not connected: root owns the folder drives appear in.
+            (
+                PathBuf::from("/Volumes/qaren-absent-drive/cache"),
+                Path::new("/Volumes"),
+            ),
+        ] {
+            let row = native_cache_row(Ok(root));
+            assert_eq!(row.status, Status::Warn, "{}", row.detail);
+            let named = format!("you cannot write to {};", folder.display());
+            assert!(row.detail.contains(&named), "{}", row.detail);
+            assert!(row.fix.unwrap().contains("that you can write to"));
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_an_absolute_path_fails() {
+        let root = crate::buildplan::resolve_native_cache_root(Some("~/cache".as_ref()), 501);
+        let row = native_cache_row(root);
+        assert_eq!(row.status, Status::Fail);
+        assert!(
+            row.detail.contains("invalid absolute path"),
+            "{}",
+            row.detail
+        );
+        assert!(!row.detail.contains("~/cache"));
+        assert!(row.fix.unwrap().contains("unset it"));
+    }
+}
+
 #[cfg(test)]
 mod video_tests {
     use super::*;
@@ -5289,7 +5699,7 @@ mod video_tests {
         );
         assert_eq!(
             row.fix.as_deref(),
-            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode")
+            Some("add video: strict when this app can show real private data, or video: non-strict to keep dev mode; strict does not check ordinary on-screen text, such as a greeting with a name, so a person must watch the clip before sharing it")
         );
     }
 }

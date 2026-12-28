@@ -256,8 +256,19 @@ test('the target may carry the value-free Metro bundle-request signal', () => {
     failedAtLaunch: 0,
   };
   assert.deepEqual(parseRequest(line(outcomes)).target.metroBundleRequests, outcomes);
+  // The CLI's count of apps whose bundle has run.
+  const registered = {
+    ...outcomes,
+    registeredPath: '/tmp/qaren/runs/check-1/logs/metro.bundle-registrations',
+    registeredAtLaunch: 1,
+  };
+  assert.deepEqual(parseRequest(line(registered)).target.metroBundleRequests, registered);
   for (const bad of [
     null,
+    { ...registered, registeredPath: 'relative' },
+    { ...registered, registeredAtLaunch: -1 },
+    { ...registered, registeredAtLaunch: undefined },
+    { ...registered, registeredPath: undefined },
     { path: 'relative', atLaunch: 0 },
     { path: signal.path, atLaunch: -1 },
     { path: signal.path, atLaunch: 1.5 },
@@ -324,7 +335,62 @@ test('the request may name the installed app as its source, and only that source
     assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/);
 });
 
-test('a continued request names the kept iOS process by pid, and nothing else', () => {
+// Intent: check --pace takes whole seconds from 1 to 10; the walk gets exactly what was asked for or nothing starts.
+test('the request carries a pace from 1 to 10 s and refuses any other', () => {
+  const line = (paceMs: unknown) =>
+    JSON.stringify({
+      v: 1,
+      runId: 'check-1',
+      seq: 1,
+      type: 'request',
+      payload: { ...request, paceMs },
+    });
+  for (const good of [1_000, 4_000, 10_000])
+    assert.equal(parsePublicRequest(line(good)).paceMs, good);
+  assert.equal('paceMs' in parsePublicRequest(line(undefined)), false);
+  for (const bad of [0, 999, 10_001, 2_500.5, '4000', null, true])
+    assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/, String(bad));
+});
+
+// Intent: the navigation-only mode reaches the walk whole or the request is refused.
+test('the request carries the navigation-only mode for an installed app only', () => {
+  const line = (
+    interaction: unknown,
+    extra: Record<string, unknown> = { appSource: 'installed' },
+  ) =>
+    JSON.stringify({
+      v: 1,
+      runId: 'check-1',
+      seq: 1,
+      type: 'request',
+      payload: { ...request, interaction, ...extra },
+    });
+  const mode = { policy: 'navigation-only', targets: ['tab-home'] };
+  assert.deepEqual(parsePublicRequest(line(mode)).interaction, mode);
+  assert.deepEqual(parsePublicRequest(line({ ...mode, targets: [] })).interaction, {
+    policy: 'navigation-only',
+    targets: [],
+  });
+  assert.equal(parsePublicRequest(line(undefined)).interaction, undefined);
+  for (const bad of [
+    null,
+    'navigation-only',
+    { policy: 'full', targets: [] },
+    { policy: 'navigation-only' },
+    { policy: 'navigation-only', targets: 'tab-home' },
+    { policy: 'navigation-only', targets: [''] },
+    { policy: 'navigation-only', targets: [1] },
+    { ...mode, source: 'flag' },
+  ])
+    assert.throws(
+      () => parsePublicRequest(line(bad)),
+      /missing required fields/,
+      JSON.stringify(bad),
+    );
+  assert.throws(() => parsePublicRequest(line(mode, {})), /missing required fields/);
+});
+
+test('a continued request names the kept process by pid, and on Android where its Metro counts bundle requests', () => {
   const line = (continued: unknown, extra = {}) =>
     JSON.stringify({
       v: 1,
@@ -333,18 +399,41 @@ test('a continued request names the kept iOS process by pid, and nothing else', 
       type: 'request',
       payload: { ...request, continued, ...extra },
     });
-  assert.deepEqual(parsePublicRequest(line({ pid: 41 })).continued, { pid: 41 });
+  const android = { platform: 'android' };
+  const counted = '/runs/check-1/logs/metro.bundle-requests';
+  assert.deepEqual(parsePublicRequest(line({ pid: 41 })).continued, {
+    pid: 41,
+  });
   assert.equal(parsePublicRequest(line(undefined)).continued, undefined);
+  assert.deepEqual(
+    parsePublicRequest(line({ pid: 41, bundleRequests: counted }, android)).continued,
+    {
+      pid: 41,
+      bundleRequests: counted,
+    },
+  );
+  // The CLI's JSON writer orders keys alphabetically, so bundleRequests arrives before pid.
+  assert.deepEqual(
+    parsePublicRequest(line({ bundleRequests: counted, pid: 41 }, android)).continued,
+    { pid: 41, bundleRequests: counted },
+  );
+  assert.deepEqual(parsePublicRequest(line({ pid: 41 }, android)).continued, {
+    pid: 41,
+  });
   for (const bad of [41, { pid: 0 }, { pid: 1.5 }, { pid: 41, birth: 1 }, null])
     assert.throws(() => parsePublicRequest(line(bad)), /missing required fields/);
-  assert.throws(
-    () => parsePublicRequest(line({ pid: 41 }, { platform: 'android' })),
-    /missing required fields/,
-  );
-  assert.throws(
-    () => parsePublicRequest(line({ pid: 41 }, { appSource: 'installed' })),
-    /missing required fields/,
-  );
+  for (const [bad, extra] of [
+    [{ pid: 41, bundleRequests: counted }, {}],
+    [{ pid: 41, bundleRequests: 'logs/metro.bundle-requests' }, android],
+    [{ pid: 41, bundleRequests: 7 }, android],
+    [{ pid: 41 }, { appSource: 'installed' }],
+    [{ pid: 41 }, { ...android, appSource: 'installed' }],
+  ] as const)
+    assert.throws(
+      () => parsePublicRequest(line(bad, extra)),
+      /missing required fields/,
+      JSON.stringify([bad, extra]),
+    );
 });
 
 const iosPhysical = {
@@ -393,6 +482,8 @@ test('a physical iPhone target refuses any missing, extra or malformed field', (
     'physical',
     [],
     { ...iosPhysical, extra: true },
+    // The phone's tap list comes only from the request's interaction.
+    { ...iosPhysical, navigationTargets: ['buy-now'] },
     withoutPid,
     { ...iosPhysical, hardwareUdid: '00000000-0000-0000-0000-000000000000' },
     { ...iosPhysical, coredeviceId: 'not-a-uuid' },

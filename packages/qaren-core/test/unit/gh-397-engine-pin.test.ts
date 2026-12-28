@@ -1,4 +1,4 @@
-// GH #397 Phase 1 — engine pin manifest + pure classification truth table.
+// GH #397 Phase 1 — engine pin manifest and detection.
 import '../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,20 +16,14 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   MAESTRO_RUNNER_PIN,
-  classifyEnginePin,
   compareVersions,
   buildReplayEngineStatus,
   doctorPinnedRunner,
-  enginePinCaveat,
   getEngineStatus,
   meetsMaestroRunnerFloor,
   parseActionEnginePinVersion,
-  strictPinRefusal,
-  _resetEngineStatusForTest,
-  _setEngineStatusForTest,
 } from '../../dist/domain/engine-pin.js';
 import { actionEnginePinRefusal } from '../../dist/domain/action-engine-compat.js';
-import { chooseMaestroDispatch } from '../../dist/handlers/maestro-dispatch.js';
 
 const KEY = 'darwin-arm64';
 const PIN_HASH = MAESTRO_RUNNER_PIN.sha256[KEY] as string;
@@ -98,37 +92,6 @@ test('gh-397: a 1.1.27-pinned action is refused below the floor and migrate-acti
   assert.doesNotMatch(text, /1\.1\.27/);
 });
 
-test('gh-397: classification truth table', () => {
-  const d = (v: string | null, h: string | null, inst = true) => ({
-    installed: inst,
-    version: v,
-    sha256: h,
-  });
-  assert.equal(classifyEnginePin(d(null, null, false), KEY), 'not-installed');
-  assert.equal(classifyEnginePin(d(null, PIN_HASH), KEY), 'unknown-version');
-  assert.equal(classifyEnginePin(d('1.2.0', 'f'.repeat(64)), KEY), 'checksum-mismatch');
-  assert.equal(classifyEnginePin(d('1.2.0', PIN_HASH), KEY), 'pinned-ok');
-  assert.equal(classifyEnginePin(d('1.0.8', 'f'.repeat(64)), KEY), 'drift-older');
-  assert.equal(classifyEnginePin(d('1.1.28', 'f'.repeat(64)), KEY), 'checksum-mismatch');
-  assert.equal(classifyEnginePin(d('1.1.28', PIN_HASH), KEY), 'pinned-ok');
-  assert.equal(
-    classifyEnginePin(d('1.1.28', 'f'.repeat(64)), 'win32-x64'),
-    'unverified',
-    'no manifest hash for this platform — pinned-ok must mean version AND hash verified',
-  );
-  assert.equal(
-    classifyEnginePin(d('1.1.28', null), KEY),
-    'unverified',
-    'expected hash exists but hashing failed — must not claim pinned-ok',
-  );
-  assert.equal(
-    classifyEnginePin(d('1.0.x', PIN_HASH), KEY),
-    'unknown-version',
-    'malformed version must not compare equal via NaN',
-  );
-  assert.equal(classifyEnginePin(d('1.1.28-beta', PIN_HASH), KEY), 'unknown-version');
-});
-
 test('gh-397: buildReplayEngineStatus picks engine + carries quirk ids', () => {
   const ok = buildReplayEngineStatus('pinned-ok', '1.1.28', true);
   assert.equal(ok.engine, 'maestro-runner');
@@ -139,83 +102,27 @@ test('gh-397: buildReplayEngineStatus picks engine + carries quirk ids', () => {
   assert.equal(buildReplayEngineStatus('unverified', '1.2.0', false).engine, 'none');
 });
 
-test('gh-397: enginePinCaveat only fires on drift/checksum states', () => {
-  assert.equal(enginePinCaveat(buildReplayEngineStatus('pinned-ok', '1.1.28', true)), null);
-  assert.equal(enginePinCaveat(buildReplayEngineStatus('not-installed', null, true)), null);
-  assert.equal(enginePinCaveat(buildReplayEngineStatus('unknown-version', null, true)), null);
-  const drift = enginePinCaveat(buildReplayEngineStatus('drift-newer', '1.2.0', true));
-  assert.ok(drift !== null);
-  assert.match(drift, /1\.2\.0/);
-  assert.match(drift, /1\.1\.28/);
-  assert.match(drift, /untested/i);
-  const bad = enginePinCaveat(buildReplayEngineStatus('checksum-mismatch', '1.1.28', true));
-  assert.ok(bad !== null);
-  assert.match(bad, /checksum/i);
-});
-
-test('gh-397: detection derives the exact version without executing the live cache', async () => {
-  _resetEngineStatusForTest();
-  let execCalls = 0;
-  const resolvers = {
+test('gh-397: detection names the pinned version from the checksum alone', async () => {
+  const status = await getEngineStatus({
     binPath: () => '/fake/maestro-runner',
-    execVersion: async () => {
-      execCalls++;
-      return 'maestro-runner 9.9.9';
-    },
     hashFile: () => PIN_HASH,
-    cliPresent: () => false,
     platformKey: KEY,
-  };
-  const s1 = await getEngineStatus(resolvers);
-  assert.equal(s1.pin.status, 'pinned-ok');
-  assert.equal(s1.version, '1.1.28');
-  const s2 = await getEngineStatus(resolvers);
-  assert.equal(execCalls, 0);
-  assert.equal(s2.pin.status, 'pinned-ok');
-  assert.equal(s2.version, '1.1.28');
+  });
+  assert.equal(status.pin.status, 'pinned-ok');
+  assert.equal(status.version, '1.1.28');
 });
 
-test('gh-397: checksum mismatch is classified before executing the binary', async () => {
-  _resetEngineStatusForTest();
-  let execCalls = 0;
+test('gh-397: a binary with another checksum is a mismatch without a version', async () => {
   const s = await getEngineStatus({
     binPath: () => '/fake/maestro-runner',
-    execVersion: async () => {
-      execCalls += 1;
-      return 'maestro-runner 1.1.28';
-    },
     hashFile: () => 'f'.repeat(64),
     platformKey: KEY,
   });
   assert.equal(s.pin.status, 'checksum-mismatch');
   assert.equal(s.version, null);
-  assert.equal(execCalls, 0);
-  _resetEngineStatusForTest();
-});
-
-test('gh-397: fabricated version output cannot redefine checksum identity', async () => {
-  _resetEngineStatusForTest();
-  const older = await getEngineStatus({
-    binPath: () => '/fake/maestro-runner',
-    execVersion: async () => 'maestro-runner 1.0.9',
-    hashFile: () => PIN_HASH,
-    platformKey: KEY,
-  });
-  const newer = await getEngineStatus({
-    binPath: () => '/fake/maestro-runner',
-    execVersion: async () => 'maestro-runner 1.2.0',
-    hashFile: () => PIN_HASH,
-    platformKey: KEY,
-  });
-  assert.equal(older.pin.status, 'pinned-ok');
-  assert.equal(older.version, '1.1.28');
-  assert.equal(newer.pin.status, 'pinned-ok');
-  assert.equal(newer.version, '1.1.28');
-  _resetEngineStatusForTest();
 });
 
 test('gh-397: newer cache drift is reported without executing its binary', async () => {
-  _resetEngineStatusForTest();
   const previousCache = process.env.QAREN_RUNNER_CACHE;
   try {
     for (const [version, expected, expectedVersion] of [
@@ -252,27 +159,19 @@ test('gh-397: newer cache drift is reported without executing its binary', async
   } finally {
     if (previousCache === undefined) delete process.env.QAREN_RUNNER_CACHE;
     else process.env.QAREN_RUNNER_CACHE = previousCache;
-    _resetEngineStatusForTest();
   }
 });
 
 test('gh-397: a missing engine is refused without naming an install command', () => {
-  const missing = chooseMaestroDispatch({ platform: 'ios', maestroRunnerPath: () => null });
-  const texts = [
-    'error' in missing ? missing.error : '',
-    String(
-      doctorPinnedRunner(buildReplayEngineStatus('not-installed', null, false), KEY).correction,
-    ),
-  ];
-  for (const text of texts) {
-    assert.match(text, /not installed/);
-    assert.match(text, /No qaren command installs maestro-runner/);
-    assert.doesNotMatch(text, /qaren doctor|--install-runner/);
-  }
+  const text = String(
+    doctorPinnedRunner(buildReplayEngineStatus('not-installed', null, false), KEY).correction,
+  );
+  assert.match(text, /not installed/);
+  assert.match(text, /No qaren command installs maestro-runner/);
+  assert.doesNotMatch(text, /qaren doctor|--install-runner/);
 });
 
-test('gh-397: trusted historical checksum proves older drift without execution', async () => {
-  _resetEngineStatusForTest();
+test('gh-397: trusted historical checksum proves older drift', async () => {
   const previousCache = process.env.QAREN_RUNNER_CACHE;
   const cache = mkdtempSync(join(tmpdir(), 'rn-trusted-runner-cache-'));
   const bin = join(cache, 'maestro-runner', '1.0.9', 'bin', 'maestro-runner');
@@ -280,69 +179,28 @@ test('gh-397: trusted historical checksum proves older drift without execution',
   writeFileSync(bin, '#!/bin/sh\nexit 99\n');
   chmodSync(bin, 0o755);
   process.env.QAREN_RUNNER_CACHE = cache;
-  let executed = false;
   try {
     const status = await getEngineStatus({
       binPath: () => bin,
       hashFile: () => '7d3777a67f8cc3d5e3927f498ddda8a56c424a10158f7cd4fa494ecc3ed97923',
-      execVersion: async () => {
-        executed = true;
-        return 'maestro-runner 1.0.9';
-      },
       platformKey: KEY,
     });
     assert.equal(status.pin.status, 'drift-older');
     assert.equal(status.version, '1.0.9');
-    assert.equal(executed, false);
   } finally {
     if (previousCache === undefined) delete process.env.QAREN_RUNNER_CACHE;
     else process.env.QAREN_RUNNER_CACHE = previousCache;
-    _resetEngineStatusForTest();
   }
 });
 
-test('gh-397: getEngineStatus refuses execution when hashing fails', async () => {
-  _resetEngineStatusForTest();
-  let execCalls = 0;
+test('gh-397: getEngineStatus reports an unreadable binary as unverified', async () => {
   const s = await getEngineStatus({
     binPath: () => '/fake/maestro-runner',
-    execVersion: async () => {
-      execCalls += 1;
-      throw new Error('spawn failure');
-    },
     hashFile: () => {
       throw new Error('EACCES');
     },
-    cliPresent: () => true,
     platformKey: KEY,
   });
   assert.equal(s.pin.status, 'unverified');
   assert.equal(s.engine, 'none');
-  assert.equal(execCalls, 0);
-  _resetEngineStatusForTest();
-});
-
-test('gh-397: explicit test status overrides live detection', async () => {
-  _resetEngineStatusForTest();
-  const seeded = buildReplayEngineStatus('drift-newer', '1.1.0', false);
-  _setEngineStatusForTest(seeded);
-  assert.equal(await getEngineStatus(), seeded);
-  _resetEngineStatusForTest();
-});
-
-test('gh-397: strictPinRefusal refuses proven divergence only, and only when opted in', () => {
-  const st = (cls: Parameters<typeof buildReplayEngineStatus>[0]) =>
-    buildReplayEngineStatus(cls, '1.1.0', false);
-  assert.equal(strictPinRefusal(st('drift-newer'), undefined), null, 'no env, no refusal');
-  assert.equal(strictPinRefusal(st('drift-newer'), '0'), null);
-  assert.equal(strictPinRefusal(null, '1'), null, 'no status, no refusal');
-  for (const cls of ['drift-newer', 'drift-older', 'checksum-mismatch'] as const) {
-    const msg = strictPinRefusal(st(cls), '1');
-    assert.ok(msg !== null, `${cls} must refuse under strict`);
-    assert.match(msg, /RN_ENGINE_PIN_STRICT/);
-  }
-  for (const cls of ['pinned-ok', 'unverified', 'unknown-version', 'not-installed'] as const) {
-    assert.equal(strictPinRefusal(st(cls), '1'), null, `${cls} must NOT refuse (not proven drift)`);
-  }
-  assert.ok(strictPinRefusal(st('drift-older'), 'true') !== null, "'true' also opts in");
 });

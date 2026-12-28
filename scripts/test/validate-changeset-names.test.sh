@@ -136,4 +136,21 @@ REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
 check "fail-open when workspace undeterminable" 0 $?
 reset_changesets
 
+# 16. a valid name passes when a busy computer pauses the shell between two names
+# of the list. A reader that stops at the match closes the pipe during that pause,
+# and pipefail turns the next write into a refusal of the valid name. BASH_ENV gives
+# the guard this slow printf, because the real pause is too rare to wait for.
+cat > "$tmp/slow-printf.sh" <<'SLOW'
+printf() {
+  case "${2-}" in
+    *$'\n'*) while IFS= read -r l; do builtin printf '%s\n' "$l" || return; sleep 0.3; done <<<"$2" ;;
+    *) builtin printf "$@" ;;
+  esac
+}
+SLOW
+printf -- '---\n"qaren": patch\n---\nok\n' > "$tmp/.changeset/a.md"
+BASH_ENV="$tmp/slow-printf.sh" WORKSPACE_PACKAGES="$VALID" REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
+check "valid name passes when the list is written slowly" 0 $?
+reset_changesets
+
 if [ "$fail" = 0 ]; then echo "ALL PASS"; else echo "FAILURES"; exit 1; fi

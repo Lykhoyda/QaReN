@@ -122,7 +122,7 @@ test('H4: a literal check on a hidden text, or on a part of one, names it; a Tap
   const f = cards('p3-obs22-presence');
   const { reason } = await walk('✓ "Alpha plan"', f.deps);
   assert.equal(reason, `"Alpha plan" is not satisfied on screen${ALPHA_CLAUSE}`);
-  assert.deepEqual(f.modes, ['ordinary', 'presence']);
+  assert.deepEqual(f.modes, ['ordinary', 'presence', 'ordinary'], 'one read after recovery');
 
   const part = cards('p3-obs22-presence');
   const checked = await walk('✓ "Alpha"', part.deps);
@@ -130,7 +130,7 @@ test('H4: a literal check on a hidden text, or on a part of one, names it; a Tap
     checked.reason,
     '"Alpha" is not satisfied on screen; "Alpha" is inside a button that hides its children from accessibility and has no accessibilityLabel (the button at 14,161.7,374,90), so no element carries it. Give the button an accessibilityLabel',
   );
-  assert.deepEqual(part.modes, ['ordinary', 'presence']);
+  assert.deepEqual(part.modes, ['ordinary', 'presence', 'ordinary']);
 
   const tapped = cards('p3-obs22-presence');
   const tap = await walk('1. Tap "Alpha"', tapped.deps);

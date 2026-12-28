@@ -15,7 +15,7 @@ export type Group = { label: string; pages: Page[]; links?: { label: string; hre
 
 export const SITE_NAME = 'QaReN';
 export const SITE_DESCRIPTION =
-  'QaReN is a QA engineer for your coding agent. It tries your React Native change on an iOS simulator and reports PASS or FAIL with the evidence.';
+  'QaReN is a QA engineer for your coding agent. It tries your React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with the evidence. Guided setup prepares the iOS simulator.';
 export const GITHUB_URL = 'https://github.com/Lykhoyda/QaReN';
 export const X_URL = 'https://x.com/qaren_agent';
 
@@ -90,6 +90,14 @@ export const groups: Group[] = [
           "Walk a plan at a pull request's head with `qaren pr`, then post the result with `qaren publish`.",
       },
       {
+        slug: 'linux-ci',
+        file: 'linux-ci.mdx',
+        label: 'Run in Linux CI',
+        title: 'Run QaReN in Linux CI',
+        description:
+          'Check an Android plan on a hosted x86_64 Linux runner with a fresh emulator, and copy a working GitHub Actions workflow.',
+      },
+      {
         slug: 'plans',
         file: 'plans.mdx',
         label: 'Write a plan',
@@ -146,6 +154,14 @@ export const groups: Group[] = [
   {
     label: 'Project',
     pages: [
+      {
+        slug: 'privacy',
+        file: 'privacy.mdx',
+        label: 'Privacy',
+        title: 'Privacy',
+        description:
+          'How QaReN handles data on your Mac, when it contacts TypeSafe or GitHub, and what the installer downloads.',
+      },
       {
         slug: 'changelog',
         file: 'changelog.md',

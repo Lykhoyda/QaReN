@@ -16,6 +16,21 @@ import { JevError } from '../../../dist/qa/questions.js';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import { failResult, okResult } from '../../../dist/utils.js';
 import type { WireRequest } from '../../../dist/qa/wire.js';
+import { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
+import {
+  resetActiveSessionInMemoryForTest,
+  setActiveSessionInMemoryForTest,
+} from '../../../dist/agent-device-wrapper.js';
+import {
+  _setFastRunnerStateForTest,
+  _setFetchForTest,
+} from '../../../dist/runners/qaren-ios-runner-client.js';
+import {
+  REQUIRED_IOS_COMMANDS,
+  REQUIRED_IOS_FEATURES,
+  RUNNER_PROTOCOL_VERSION,
+  getPluginVersion,
+} from '../../../dist/runners/protocol.js';
 import type { createDeviceSnapshotHandler } from '../../../dist/handlers/device-session.js';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -209,7 +224,7 @@ test('a session carrying private history inherits it and refuses every Jev quest
     async () => ({ active: false, warning: null, fromCache: false, scanMs: 0 }),
     async () => 41,
   );
-  assert.equal(privacy.inheritedHistory, true);
+  assert.equal(privacy.screensWithheld, true);
   assert.equal(privacy.canScreenshot(), false);
   await assert.rejects(
     deps.judge.ask(
@@ -235,6 +250,7 @@ function start(
     checkDriver?: () => Promise<unknown>;
     platform?: 'ios' | 'android';
     appId?: string;
+    prepare?: () => void;
   } = {},
 ) {
   const plan = '1. Tap "Start"';
@@ -279,6 +295,11 @@ function start(
     async () => {
       await options.checkDriver?.();
       return undefined;
+    },
+    // QaReN's own runner build stands in as not built.
+    async () => {
+      options.prepare?.();
+      return { status: 'deferred', ms: 0 };
     },
   );
 }
@@ -409,7 +430,10 @@ for (const entry of bindingCases) {
       async (args) => {
         if (args.action !== 'snapshot') {
           calls.push(args.action);
-          if (args.action === 'open') assert.equal(args.attachOnly, false);
+          if (args.action === 'open') {
+            assert.equal(args.attachOnly, false);
+            assert.equal(args.attachFirst, true);
+          }
           return okResult({});
         }
         if (args.qaReadOnly) {
@@ -561,10 +585,15 @@ test("Android installed-app start refuses QaReN's own runner app before any devi
         calls.push('process-read');
         return 41;
       },
-      { platform: 'android', appId: 'dev.lykhoyda.qaren.androidrunner' },
+      {
+        platform: 'android',
+        appId: 'dev.lykhoyda.qaren.androidrunner',
+        prepare: () => calls.push('prepare'),
+      },
     ),
     refusal('CORE_REFUSED', /QaReN's own runner apps/),
   );
+  // B1c: the own-runner refusal comes before QaReN builds its runner.
   assert.deepEqual(calls, []);
 });
 
@@ -711,42 +740,46 @@ test('installed-app start logs each stage and its process proof', async (t) => {
   }
 });
 
-test('installed-app start logs while open is pending and stops after admission', async (t) => {
-  t.mock.method(performance, 'now', () => 20_000.2);
-  const lines = captureStartLog(t);
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  const pending = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<void>();
-  const starting = start(
-    async ({ action }) => {
-      if (action === 'open') {
-        entered.resolve();
-        await pending.promise;
-      }
-      return completeTree(41);
-    },
-    async () => 41,
-    { attachBudgetMs: 120_000, walkBudgetMs: 125_000 },
-  );
-  await entered.promise;
-  t.mock.timers.tick(10_000);
-  t.mock.timers.tick(10_000);
-  pending.resolve();
-  const session = await starting;
-  try {
+// The first-build hint is iOS's: Android's prepare normally builds the runner before this clock.
+for (const platform of ['ios', 'android'] as const)
+  test(`installed-app start logs while open is pending and stops after admission (${platform})`, async (t) => {
+    t.mock.method(performance, 'now', () => 20_000.2);
+    const lines = captureStartLog(t);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const pending = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const starting = start(
+      async ({ action }) => {
+        if (action === 'open') {
+          entered.resolve();
+          await pending.promise;
+        }
+        return completeTree(41);
+      },
+      async () => 41,
+      { attachBudgetMs: 120_000, walkBudgetMs: 125_000, platform },
+    );
+    await entered.promise;
     t.mock.timers.tick(10_000);
-    const progress = lines.filter((line) => line.includes(' running for '));
-    assert.equal(progress.length, 2);
-    for (const line of progress) {
-      assert.match(
-        line,
-        /^session-open running for \d+ s of 120 s; a first start on a device builds or downloads the runner$/,
-      );
+    t.mock.timers.tick(10_000);
+    pending.resolve();
+    const session = await starting;
+    try {
+      t.mock.timers.tick(10_000);
+      const progress = lines.filter((line) => line.includes(' running for '));
+      assert.equal(progress.length, 2);
+      for (const line of progress) {
+        assert.match(
+          line,
+          platform === 'ios'
+            ? /^session-open running for \d+ s of 120 s; a first start on a device builds or downloads the runner$/
+            : /^session-open running for \d+ s of 120 s$/,
+        );
+      }
+    } finally {
+      await session.close();
     }
-  } finally {
-    await session.close();
-  }
-});
+  });
 
 const iosPhysical = {
   hardwareUdid: '00008130-0000000000000001',
@@ -758,8 +791,12 @@ const iosPhysical = {
 };
 
 // A phone has no simctl: the driver check and the host process read fail the test if they run.
-// A phone's plan only reads; the walk entry refuses any other line before it opens a session.
-function startPhysical(handler: SnapshotHandler, appId = 'com.example.synthetic') {
+// A phone's plan only reads unless it lists navigation targets; the walk entry refuses any other line.
+function startPhysical(
+  handler: SnapshotHandler,
+  appId = 'com.example.synthetic',
+  interaction?: WireRequest['interaction'],
+) {
   const plan = '1. Wait for "Start"\n✓ "Start"';
   const request: WireRequest = {
     runId: 'synthetic-installed-physical',
@@ -782,6 +819,7 @@ function startPhysical(handler: SnapshotHandler, appId = 'com.example.synthetic'
       iosPhysical,
     },
     appSource: 'installed',
+    ...(interaction ? { interaction } : {}),
   };
   return openSession(
     request,
@@ -844,6 +882,113 @@ test('a physical iPhone opens attach-only on the proven process with no simulato
     }
     assert.deepEqual(calls, ['open', bindCall, 'proof-read'], 'nothing reached the runner');
   } finally {
+    await session.close();
+  }
+});
+
+// Intent: on a phone, listed testIDs open taps and scrolls; text, dialogs and Back gestures stay closed.
+test('a phone with listed testIDs hands them to the runner and opens only press and scroll', async () => {
+  const closed = (result: { error?: string; mutation?: string }) =>
+    (result.error ?? '').startsWith('IOS_PHYSICAL_READ_ONLY: ') && result.mutation === 'none';
+  for (const targets of [['tab-home'], []]) {
+    const opens: Record<string, unknown>[] = [];
+    const session = await startPhysical(
+      physicalHandler([], opens, iosPhysical.appPid),
+      'com.example.synthetic',
+      { policy: 'navigation-only', targets },
+    );
+    try {
+      assert.deepEqual(
+        opens[0].iosPhysical,
+        targets.length ? { ...iosPhysical, navigationTargets: targets } : iosPhysical,
+      );
+      const { deps } = session;
+      const reaches = async (send: () => Promise<{ error?: string; mutation?: string }>) => {
+        try {
+          return !closed(await send());
+        } catch {
+          return true;
+        }
+      };
+      assert.deepEqual(
+        {
+          press: await reaches(() => deps.press('e1', undefined as never)),
+          scroll: await reaches(() => deps.scroll('down', undefined as never)),
+          fill: await reaches(() => deps.fill('e1', 'text', undefined as never)),
+          back: await reaches(() => deps.back(undefined as never)),
+          dismiss: await reaches(() => deps.dialog('dismiss', undefined as never)),
+          accept: await reaches(() => deps.dialog('accept', undefined as never)),
+        },
+        {
+          press: targets.length > 0,
+          scroll: targets.length > 0,
+          fill: false,
+          back: false,
+          dismiss: false,
+          accept: false,
+        },
+      );
+    } finally {
+      await session.close();
+    }
+  }
+});
+
+// Intent: a system prompt on a phone stops the run; the next gesture must not be sent.
+test('a prompt that answers a phone gesture stops the walk with its own refusal', async () => {
+  const session = await startPhysical(
+    physicalHandler([], [], iosPhysical.appPid),
+    'com.example.synthetic',
+    { policy: 'navigation-only', targets: ['tab-home'] },
+  );
+  const sends: string[] = [];
+  setActiveSessionInMemoryForTest({
+    name: 'synthetic-installed-physical',
+    platform: 'ios',
+    deviceId: iosPhysical.hardwareUdid,
+    appId: 'com.example.synthetic',
+    openedAt: new Date().toISOString(),
+  });
+  _setFastRunnerStateForTest({
+    pid: process.pid,
+    port: 12345,
+    deviceId: iosPhysical.hardwareUdid,
+    bundleId: 'com.example.synthetic',
+    capability: 'test-capability',
+    protocolVersion: RUNNER_PROTOCOL_VERSION,
+  });
+  _setFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health'))
+      return Response.json({
+        ok: true,
+        protocolVersion: RUNNER_PROTOCOL_VERSION,
+        runnerVersion: getPluginVersion(),
+        commands: REQUIRED_IOS_COMMANDS,
+        capabilities: [...REQUIRED_IOS_FEATURES, 'QA_READ_ONLY_V1'],
+      });
+    sends.push(JSON.parse(String(init?.body)).command);
+    return Response.json({
+      ok: false,
+      error: {
+        code: 'IOS_OWNER_PROMPT_PRESENT',
+        message: 'IOS_OWNER_PROMPT_PRESENT: a system prompt is open on the device.',
+        mutation: 'none',
+      },
+    });
+  });
+  try {
+    const scroll = () => session.deps.scroll('down', new QaDispatchContext(10, () => 1));
+    await assert.rejects(scroll(), (error: { code?: string }) => {
+      assert.equal(error.code, 'IOS_OWNER_PROMPT_PRESENT');
+      return true;
+    });
+    assert.deepEqual(sends, ['drag']);
+    assert.equal((await scroll()).ok, false);
+    assert.deepEqual(sends, ['drag'], 'nothing was sent after the prompt');
+  } finally {
+    _setFastRunnerStateForTest(null);
+    _setFetchForTest(fetch);
+    resetActiveSessionInMemoryForTest();
     await session.close();
   }
 });

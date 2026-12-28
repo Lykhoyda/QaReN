@@ -1,9 +1,21 @@
+// Shadows the std macro for the whole crate: std::eprintln! panics when stderr is closed or its disk is full,
+// which would end a command before its work is done and its receipt printed. It must stay above the modules
+// to reach them.
+macro_rules! eprintln {
+    ($($args:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($args)*);
+    }};
+}
+
 pub mod actions;
 pub mod adapters;
+pub mod app_file;
 pub mod build_timings;
 pub mod buildplan;
 pub mod cancel;
 pub mod candidate;
+pub mod check_video;
 pub mod client;
 pub mod commands;
 pub mod config;
@@ -13,16 +25,20 @@ pub mod deps_cache;
 pub mod device_helpers;
 pub mod events;
 pub mod exec;
+pub mod expo_setup;
 pub mod expo_updates;
 pub mod failure;
 pub mod fingerprint;
 pub mod github;
 pub mod handoff;
 pub mod host_capacity;
+pub mod interaction;
 pub mod ios_target;
 pub mod ios_toolchain;
 pub mod lease;
 pub mod metro_listen_pin;
+pub mod mock_scenario;
+pub mod package_manager;
 pub(crate) mod native_build_slot;
 pub mod native_suite;
 pub mod pool;
@@ -35,11 +51,14 @@ pub mod recipes;
 pub mod record;
 pub mod redact;
 pub mod report;
+pub mod request_fixtures;
+pub mod required_app;
 pub mod run;
 pub mod runrecord;
 pub mod scenario;
 #[cfg(test)]
 pub(crate) mod test_tmp;
+pub mod tested_on;
 pub mod timefmt;
 pub mod watch;
 pub mod worktree;

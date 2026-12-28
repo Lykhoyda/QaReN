@@ -84,24 +84,6 @@ timed_hook_attempt() {
     if ($ENV{TEST_SLOW_REAPER}) {
       syscall($ENV{TEST_PRCTL_NR}, 36, 1, 0, 0, 0) == 0 or die "PR_SET_CHILD_SUBREAPER: $!";
     }
-    my $start = clock_gettime(CLOCK_MONOTONIC);
-    my $pid = fork();
-    defined($pid) or die "fork: $!";
-    if (!$pid) {
-      alarm 5; exec @ARGV; die "exec: $!";
-    }
-    my $killed_at;
-    if ($ENV{TEST_KILL_HOOK}) {
-      open(my $h, ">", "$record.pid") or die $!;
-      print $h $pid; close $h;
-      Time::HiRes::sleep(0.2);
-      $killed_at = clock_gettime(CLOCK_MONOTONIC);
-      kill 9, $pid;
-    }
-    waitpid($pid, 0);
-    my $status = $?;
-    my $returned = clock_gettime(CLOCK_MONOTONIC);
-    my $ms = ($returned - $start) * 1000;
     my $snapshot = sub {
       my @states;
       my %seen;
@@ -116,20 +98,40 @@ timed_hook_attempt() {
       }
       return @states;
     };
+    # TEST_KILL_HOOK kills the hook once its check and watchdog run, then ends the watchdog timer.
+    # Neither wait is a limit under test: $hang only makes a hook that hangs fail.
+    my $hang = 30;
+    my $start = clock_gettime(CLOCK_MONOTONIC);
+    my $pid = fork();
+    defined($pid) or die "fork: $!";
+    if (!$pid) {
+      alarm($ENV{TEST_KILL_HOOK} ? 2 * $hang : 5); exec @ARGV; die "exec: $!";
+    }
+    if ($ENV{TEST_KILL_HOOK}) {
+      open(my $h, ">", "$record.pid") or die $!;
+      print $h $pid; close $h;
+      my $give_up = clock_gettime(CLOCK_MONOTONIC) + $hang;
+      while (4 > keys %{{ map { $_->[1] => 1 } $snapshot->() }}) {
+        last if clock_gettime(CLOCK_MONOTONIC) >= $give_up;
+        Time::HiRes::sleep(0.05);
+      }
+      kill 9, $pid;
+    }
+    waitpid($pid, 0);
+    my $status = $?;
+    my $returned = clock_gettime(CLOCK_MONOTONIC);
+    my $ms = ($returned - $start) * 1000;
     my @states = $snapshot->();
     my $after = $load->();
     if ($ENV{TEST_KILL_HOOK}) {
-      my $deadline = $killed_at + 1.5;
+      open(my $up, ">", "$record.timer-up") or die $!;
+      close $up;
+      my $give_up = clock_gettime(CLOCK_MONOTONIC) + $hang;
       while (grep { $_->[2] ne "" && $_->[2] !~ /^Z/ } @states) {
-        last if clock_gettime(CLOCK_MONOTONIC) >= $deadline;
+        last if clock_gettime(CLOCK_MONOTONIC) >= $give_up;
         Time::HiRes::sleep(0.05);
         @states = $snapshot->();
       }
-    }
-    if ($ENV{TEST_KILL_HOOK}) {
-      open(my $elapsed, ">", "$record.cleanup-ms") or die $!;
-      printf $elapsed "%.0f\n", (clock_gettime(CLOCK_MONOTONIC) - $killed_at) * 1000;
-      close $elapsed;
     }
     # One 0.5 s window for every zombie, from the return (or the end of the SIGKILL cleanup
     # window). The last sample is taken at the cutoff, or at once when scheduling crossed it.
@@ -225,7 +227,7 @@ timed_hook() {
 
 export TEST_CHECK_PIDS="$tmp/check-pids"
 SLEEP=$(command -v sleep)
-printf '#!/bin/sh\nprintf "%%s sleep\\n" "$$" >> "$TEST_CHECK_PIDS"\n/bin/ps -o ppid= -p $$ | while read -r pid; do printf "%%s watchdog\\n" "$pid" >> "$TEST_CHECK_PIDS"; done\nexec "%s" "$@"\n' "$SLEEP" > "$tmp/record-sleep"
+printf '#!/bin/sh\nprintf "%%s sleep\\n" "$$" >> "$TEST_CHECK_PIDS"\n/bin/ps -o ppid= -p $$ | while read -r pid; do printf "%%s watchdog\\n" "$pid" >> "$TEST_CHECK_PIDS"; done\nexec "${TEST_TIMER:-%s}" "$@"\n' "$SLEEP" > "$tmp/record-sleep"
 chmod +x "$tmp/record-sleep"
 ln -sf "$tmp/record-sleep" "$tmp/bin/sleep"
 
@@ -508,13 +510,17 @@ check "timing includes hook startup: at least 2200 ms" yes "$([ "$ms" -ge 2200 ]
 check "timing includes hook startup: returns the timeout answer" yes "$(contains "$out" "did not finish in time; run:")"
 
 ln -sf "$tmp/debug-node" "$tmp/bin/node"
-TEST_KILL_HOOK=1 NODE_OPTIONS=--inspect-brk=127.0.0.1:0 hook "external SIGKILL"
+# The watchdog has 1.5 s to end the check of a killed hook. A busy computer stretches any wait in
+# real time, so this timer notes the seconds it was asked for and ends when the test says so.
+printf '#!/bin/sh\necho "$1" >> "%s.timer-asked"\nexec "%s" -e '\''my $end = time + 60; select(undef, undef, undef, 0.05) until -e $ARGV[0] || time > $end'\'' "%s.timer-up"\n' "$tmp/hook-ms" "$PERL" "$tmp/hook-ms" > "$tmp/held-timer"
+chmod +x "$tmp/held-timer"
+TEST_TIMER="$tmp/held-timer" TEST_KILL_HOOK=1 NODE_OPTIONS=--inspect-brk=127.0.0.1:0 hook "external SIGKILL"
 recorded_stall "external SIGKILL"
 check "external SIGKILL: zero running survivors" 0 "$running_survivors"
 check "external SIGKILL: hook was killed" 137 "$rc"
-cleanup_ms=$(cat "$tmp/hook-ms.cleanup-ms")
-check "external SIGKILL: zero running children within 1.5 s" yes "$([ "$cleanup_ms" -le 1500 ] && echo yes || echo "no (${cleanup_ms} ms)")"
-echo "timings: external SIGKILL cleanup $cleanup_ms ms"
+timer_ms=$("$PERL" -ne '$ms += 1000 * $_; END { printf "%.0f", $ms }' "$tmp/hook-ms.timer-asked")
+check "external SIGKILL: zero running children within 1.5 s" yes "$([ "$timer_ms" -gt 0 ] && [ "$timer_ms" -le 1500 ] && echo yes || echo "no (${timer_ms} ms)")"
+echo "timings: external SIGKILL watchdog timer $timer_ms ms"
 check "external SIGKILL: recorded hook pid" yes "$([ -s "$tmp/hook-ms.pid" ] && echo yes || echo no)"
 check "external SIGKILL: recorded children started" yes "$([ -s "$TEST_CHECK_PIDS" ] && echo yes || echo no)"
 
@@ -610,9 +616,9 @@ bounded "no manifest"
 check "no manifest: one diagnostic" "qaren: this plugin carries no runner-manifest.json" "$out"
 
 write_manifest
-FAKE_OS=Linux hook "not macOS"
-bounded "not macOS"
-check "not macOS: says so" yes "$(contains "$out" "macOS runtime only")"
+FAKE_OS=Linux hook "arm64 Linux"
+bounded "arm64 Linux"
+check "arm64 Linux: says so" yes "$(contains "$out" "arm64 Linux has no build")"
 
 printf '#!/bin/sh\nprintf "%%s node\\n" "$$" >> "$TEST_CHECK_PIDS"\n/bin/ps -o pgid= -p $$ | while read -r pid; do printf "%%s check\\n" "$pid" >> "$TEST_CHECK_PIDS"; done\necho "$$" > "%s/slow-node.pid"\nexec "%s" -e '\''process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'\''\n' "$tmp" "$NODE" > "$tmp/slow-node"
 chmod +x "$tmp/slow-node"

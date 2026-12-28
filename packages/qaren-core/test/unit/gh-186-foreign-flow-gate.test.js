@@ -58,20 +58,6 @@ test('GH#186 gate: detector error fails OPEN (active=false), error never escapes
   });
   const r = await gate.check('UDID-A');
   assert.equal(r.active, false);
-  assert.equal(gate.lastActive, false);
-});
-
-test('GH#186 gate: lastActive is a sync mirror of the latest check (for handler routing)', async () => {
-  let result = WARNING;
-  let t = 0;
-  const gate = new ForeignFlowGate({ detect: async () => result, ttlMs: 5000, now: () => t });
-  assert.equal(gate.lastActive, false, 'never checked → false');
-  await gate.check('UDID-A');
-  assert.equal(gate.lastActive, true);
-  result = null;
-  t += 6000;
-  await gate.check('UDID-A');
-  assert.equal(gate.lastActive, false);
 });
 
 test('GH#186 gate: scanMs is reported for fresh scans', async () => {

@@ -1,7 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, relative } from 'node:path';
 import yaml, { LineCounter, isMap, isSeq } from 'yaml';
-import { PARAM_PLACEHOLDER } from '../domain/cdp-flow-replay.js';
 import { isRegexShapedSelector } from '../domain/engine-pin.js';
 import {
   MaestroValidationError,
@@ -28,6 +27,8 @@ import {
   type Selector,
   type Step,
 } from './plan.js';
+
+const PARAM_PLACEHOLDER = /\$\{([A-Z_][A-Z0-9_]*)(?:\s*\?\?\s*(['"])(.*?)\2)?\}/g;
 
 export class FlowCompileError extends Error {
   constructor(

@@ -31,7 +31,7 @@ export interface ProcessBirth {
 export type ProcessBirthProbe =
   | { status: 'present'; birth: ProcessBirth }
   | { status: 'absent'; reason?: 'foreign' }
-  | { status: 'unknown' };
+  | { status: 'unknown'; failed: string };
 
 export type ProcessSignalPermission = 'permitted' | 'denied' | 'absent' | 'unknown';
 
@@ -65,6 +65,16 @@ export interface VerifiedDarwinProcessBirthHelper {
 export interface VerifiedNativePublicationHelper {
   path: string;
   sha256: string;
+}
+
+// The fault is in QaReN's own files, so a caller reports it as is instead of blaming the app's.
+export class WritableHelperError extends Error {
+  constructor(path: string, mode: number) {
+    const quoted = `'${path.replaceAll("'", `'\\''`)}'`;
+    super(
+      `QaReN's file helper is writable by group or others (mode ${(mode & 0o777).toString(8)}), so QaReN does not run it. Run chmod go-w ${quoted} and check again.`,
+    );
+  }
 }
 
 const DARWIN_HELPER_MANIFEST = {
@@ -104,9 +114,16 @@ function defaultRun(command: string, args: readonly string[]): string {
   }
 }
 
+const NO_KERNEL_IDENTITY = 'no identity';
+
 const VERIFIED_HELPER_SCRIPT = `
 set -euo pipefail
 helper_pid=
+# Node closes this pipe at its time limit, and it closes when QaReN is killed. Printing in this shell
+# would then end it with SIGPIPE before its cleanup, and leave the helper paused.
+step() {
+  ( print -u2 -r -- "$1" ) || true
+}
 cleanup() {
   if [[ -n "$helper_pid" ]]; then
     /bin/kill -CONT "$helper_pid" 2>/dev/null || true
@@ -115,9 +132,22 @@ cleanup() {
   fi
 }
 trap cleanup EXIT HUP INT TERM
+step 'starting the identity helper'
 coproc "$1" "$2" --hold
 helper_pid=$!
-IFS= read -r -p result
+if ! IFS= read -r -p result; then
+  helper_status=0
+  wait "$helper_pid" 2>/dev/null || helper_status=$?
+  helper_pid=
+  # The helper exits 3 only when the kernel gave no identity for the pid. An answer of its own
+  # carries that, because codesign below can exit 3 too.
+  [[ "$helper_status" == 3 ]]
+  step 'checking the signature of the identity helper file'
+  /usr/bin/codesign --verify --strict "-R=$3" "$1" >/dev/null 2>&1
+  print -r -- '${NO_KERNEL_IDENTITY}'
+  exit 0
+fi
+step 'pausing the identity helper'
 attempt=0
 state=
 while (( attempt < 100 )); do
@@ -128,16 +158,23 @@ while (( attempt < 100 )); do
   (( attempt += 1 ))
 done
 [[ "$state" == T* ]]
+step 'checking the signature of the identity helper file'
 /usr/bin/codesign --verify --strict "-R=$3" "$1" >/dev/null 2>&1
+step 'checking the signature of the running identity helper'
 /usr/bin/codesign --verify --strict "+$helper_pid" >/dev/null 2>&1
+step 'reading the code hash of the running identity helper'
+# codesign writes more lines after this one. An awk that stops here can end codesign with SIGPIPE,
+# and pipefail then fails the read.
 live_cdhash=$(
   /usr/bin/codesign --display --verbose=4 "+$helper_pid" 2>&1 |
-    /usr/bin/awk -F= '/^CDHash=/{print tolower($2); exit}'
+    /usr/bin/awk -F= '/^CDHash=/{print tolower($2)}'
 )
+step 'matching the code hash of the running identity helper'
 [[ "$live_cdhash" != *[^0-9a-f]* ]]
 [[ "\${#live_cdhash}" == 40 ]]
 expected_cdhash="H\\"\${live_cdhash}\\""
 [[ "$3" == *"$expected_cdhash"* ]]
+step 'ending the identity helper'
 /bin/kill -CONT "$helper_pid"
 attempt=0
 while (( attempt < 100 )); do
@@ -154,17 +191,32 @@ print -r -- "$result"
 `;
 
 function defaultRunVerifiedHelper(path: string, pid: number, requirement: string): string {
-  return execFileSync(
-    '/bin/zsh',
-    ['-f', '-c', VERIFIED_HELPER_SCRIPT, 'rn-process-birth', path, String(pid), requirement],
-    {
-      encoding: 'utf8',
-      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
-      maxBuffer: 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2_000,
-    },
-  );
+  try {
+    return execFileSync(
+      '/bin/zsh',
+      ['-f', '-c', VERIFIED_HELPER_SCRIPT, 'rn-process-birth', path, String(pid), requirement],
+      {
+        encoding: 'utf8',
+        env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+        maxBuffer: 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 2_000,
+      },
+    );
+  } catch (error) {
+    // Node's own message holds the whole script.
+    const { code, signal, status, stderr } = error as NodeJS.ErrnoException & {
+      signal: string | null;
+      status: number | null;
+      stderr: string | null;
+    };
+    const step = stderr?.trim().split('\n').at(-1) || 'starting zsh';
+    throw new Error(
+      code === 'ETIMEDOUT'
+        ? `the identity check took over 2 seconds while ${step}`
+        : `${step} failed with ${code ?? signal ?? `status ${status}`}`,
+    );
+  }
 }
 
 function token(parts: readonly string[]): string {
@@ -483,11 +535,11 @@ function verifiedLinuxPublicationHelper(architecture: 'x64' | 'arm64'): string {
     !before.isFile() ||
     before.isSymbolicLink() ||
     !new Set([0, ...(uid === undefined ? [] : [uid])]).has(before.uid) ||
-    (before.mode & 0o022) !== 0 ||
     (before.mode & 0o111) === 0
   ) {
     throw new Error('Linux conditional publication helper metadata is untrusted.');
   }
+  if ((before.mode & 0o022) !== 0) throw new WritableHelperError(helperPath, before.mode);
   const helperFd = openSync(helperPath, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const opened = fstatSync(helperFd);
@@ -586,11 +638,28 @@ export function probeProcessBirth(
   return permission === 'denied' ? { status: 'absent', reason: 'foreign' } : probe;
 }
 
+// Asked only when the kernel itself gave no identity, which it stops doing before an ending process is
+// a zombie. While the kernel still gives it, another thread may be finishing a write, so neither ps's
+// exit mark alone nor one beside any other failed read proves the end.
+function darwinProcessHasEnded(
+  pid: number,
+  run: NonNullable<ProcessBirthDependencies['run']>,
+): boolean {
+  const observed = run('/bin/ps', ['-p', String(pid), '-o', 'pid=,state=']).trim();
+  if (observed.length === 0) return true;
+  const fields = /^(\d+)\s+(\S+)$/.exec(observed);
+  // ps(1): the first character is the run state, Z for a zombie. An E in the characters after
+  // it, whatever the run state, marks a process "trying to exit".
+  return fields !== null && Number(fields[1]) === pid && /^(?:Z|.\S*E)/.test(fields[2]);
+}
+
 function probeRecordedProcessBirth(
   pid: number,
   dependencies: ProcessBirthDependencies,
 ): ProcessBirthProbe {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return { status: 'unknown' };
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    return { status: 'unknown', failed: `${pid} is not a process id` };
+  }
 
   const platform = dependencies.platform ?? process.platform;
   const read = dependencies.read ?? ((path: string) => readFileSync(path, 'utf8'));
@@ -602,7 +671,9 @@ function probeRecordedProcessBirth(
       const observed = run('/bin/ps', ['-p', String(pid), '-o', 'pid=,state=']).trim();
       if (observed.length === 0) return { status: 'absent' };
       const observedFields = /^(\d+)(?:\s+(\S+))?$/.exec(observed);
-      if (!observedFields || Number(observedFields[1]) !== pid) return { status: 'unknown' };
+      if (!observedFields || Number(observedFields[1]) !== pid) {
+        throw new Error('ps gave an unreadable answer');
+      }
       // A zombie has already terminated; it runs no code and its pid cannot be
       // reused until the parent reaps it. Reporting it as absent — rather than
       // as an unreadable identity — is what lets a caller prove a stop it just
@@ -610,11 +681,17 @@ function probeRecordedProcessBirth(
       if (observedFields[2]?.startsWith('Z')) return { status: 'absent' };
       const helper = verifyDarwinProcessBirthHelper(dependencies);
       const processInfo = runVerifiedHelper(helper.path, pid, helper.requirement).trim();
+      if (processInfo === NO_KERNEL_IDENTITY) {
+        if (darwinProcessHasEnded(pid, run)) return { status: 'absent' };
+        throw new Error('the kernel gave no identity');
+      }
       const processMatch = /^(\d+):(\d+):(\d+)$/.exec(processInfo);
-      if (!processMatch || Number(processMatch[1]) !== pid) return { status: 'unknown' };
+      if (!processMatch || Number(processMatch[1]) !== pid) {
+        throw new Error('the identity helper gave an unreadable answer');
+      }
       const bootSession = run('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']).trim();
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(bootSession)) {
-        return { status: 'unknown' };
+        throw new Error('sysctl gave no boot session');
       }
       return {
         status: 'present',
@@ -632,9 +709,8 @@ function probeRecordedProcessBirth(
       try {
         stat = read(`/proc/${pid}/stat`).trim();
       } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'ENOENT'
-          ? { status: 'absent' }
-          : { status: 'unknown' };
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'absent' };
+        throw error;
       }
       const commandEnd = stat.lastIndexOf(')');
       const fields =
@@ -646,7 +722,9 @@ function probeRecordedProcessBirth(
           : [];
       if (fields[0] === 'Z') return { status: 'absent' };
       const started = fields[19];
-      if (!boot || !started || !/^\d+$/.test(started)) return { status: 'unknown' };
+      if (!boot || !started || !/^\d+$/.test(started)) {
+        throw new Error('the process has no readable start time');
+      }
       return {
         status: 'present',
         birth: { pid, source: 'linux-proc', token: token([platform, boot, started]) },
@@ -659,23 +737,23 @@ function probeRecordedProcessBirth(
         platform,
         dependencies.executableDependencies,
       );
-      if (!powershell) return { status: 'unknown' };
+      if (!powershell) throw new Error('no trusted PowerShell');
       const script =
         `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; ` +
         `if ($null -eq $p) { 'ABSENT' } else { $p.StartTime.ToUniversalTime().Ticks }`;
       const started = run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script]).trim();
       if (started === 'ABSENT') return { status: 'absent' };
-      if (!/^\d+$/.test(started)) return { status: 'unknown' };
+      if (!/^\d+$/.test(started)) throw new Error('the process has no readable start time');
       return {
         status: 'present',
         birth: { pid, source: 'windows-powershell', token: token([platform, started]) },
       };
     }
-  } catch {
-    return { status: 'unknown' };
+  } catch (error) {
+    return { status: 'unknown', failed: (error as Error).message };
   }
 
-  return { status: 'unknown' };
+  return { status: 'unknown', failed: `no identity reader for ${platform}` };
 }
 
 export function processBirthMatches(

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Post-`changeset version` hook: mirror the packages/qaren-plugin/package.json
 // version into the three host manifests, the Claude Plugin Directory manifest,
-// the two marketplaces and the CLI crate.
+// the OpenAI desktop plugin manifest, the two marketplaces and the CLI crate.
 // Run via `yarn version-packages`.
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -26,6 +26,7 @@ for (const path of [
   join(PLUGIN_ROOT, '.cursor-plugin/plugin.json'),
   join(PLUGIN_ROOT, '.codex-plugin/plugin.json'),
   join(REPO_ROOT, 'plugins/qaren-directory/.claude-plugin/plugin.json'),
+  join(REPO_ROOT, 'plugins/qaren-codex/plugin.json'),
 ]) {
   const manifest = JSON.parse(readFileSync(path, 'utf-8'));
   oldVersion ??= manifest.version;
@@ -62,5 +63,5 @@ writeFileSync(
 );
 
 console.log(
-  `sync-plugin-manifest: ${oldVersion} → ${newVersion} (host manifests + directory manifest + marketplaces + qaren-cli crate)`,
+  `sync-plugin-manifest: ${oldVersion} → ${newVersion} (host manifests + directory manifest + codex manifest + marketplaces + qaren-cli crate)`,
 );

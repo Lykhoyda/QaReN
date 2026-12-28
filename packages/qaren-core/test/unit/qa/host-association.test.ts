@@ -435,6 +435,8 @@ const unproven: Array<[string, (f: ReturnType<typeof fixture>) => void]> = [
   ],
 ];
 
+// The read itself rejects presence evidence of another capture or app, so the walk never decides the Tap.
+const unreadable = ['invalid presence generation', 'different app'];
 for (const [name, weaken] of unproven) {
   test(`unproven host capabilities and safety facts are not transferred: ${name}`, async () => {
     const f = fixture();
@@ -458,7 +460,7 @@ for (const [name, weaken] of unproven) {
     const w = walker([screen], judge);
     assert.equal(
       (await runPlan(parsePlan('1. Tap the save control').blocks!, w.deps)).verdict,
-      'FAIL',
+      unreadable.includes(name) ? 'FAIL' : 'REFUSED',
     );
     assert.deepEqual(w.actions, []);
   });

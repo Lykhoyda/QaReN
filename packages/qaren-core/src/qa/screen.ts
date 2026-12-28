@@ -12,6 +12,7 @@ import {
   SCROLL_BAR_PERCENT,
   SYSTEM_SCROLL_BAR_LABEL,
 } from './privacy.js';
+import { drawnWords } from './absent-words.js';
 import { PRIVATE_INPUT_LIMITS } from './private-input-limits.js';
 import { INPUT_HOST_TYPES } from './input-host-types.js';
 import {
@@ -26,10 +27,16 @@ import {
   NATIVE_PRESENCE_UNKNOWN_REASONS,
 } from './native-presence.js';
 import type { NativePresence, NativePresenceNode } from './native-presence.js';
-import { associateHeadings, validateHostTypography } from './host-typography.js';
+import {
+  associateHeadings,
+  markZeroSize,
+  sizeless,
+  validateHostTypography,
+} from './host-typography.js';
 import type { HeadingEvidence, HostTypography } from './host-typography.js';
 import {
   associateHosts,
+  contains,
   hostPath,
   modalCover,
   nativeWindowIndex,
@@ -41,6 +48,7 @@ import {
   type FrameMatch,
   frameTiedButtons,
 } from './host-association.js';
+import { letsTouchesThrough } from './react-hit-test.js';
 
 export type Kind = 'button' | 'input' | 'switch' | 'link' | 'cell' | 'text' | 'image' | 'other';
 export type EvidenceStatus = 'supported' | 'unsupported' | 'unknown';
@@ -92,14 +100,21 @@ export interface DevErrorOverlay {
 export interface Screen {
   nativeGeneration?: number;
   pointScale?: number;
+  // Android only: the bottom edge of the status bar in front of the app, in physical pixels.
+  statusBarBottom?: number;
   renderError?: boolean;
   elements: Element[];
+  // Set on a copy without the elements a user cannot reach: a field it does not list is still in the app.
+  part?: true;
   visibleText: string[];
   paintedText?: string[];
   // Merged accessibility labels of visible label-only elements, and text on unresolved frames.
   labelText?: string[];
   unresolvedText?: string[];
   front: Front;
+  // Android only: the dialog in front is a window of Android's permission controller. It names the window's
+  // owner, not which app or action asked.
+  permissionControllerFront?: true;
   // Present whenever an error overlay is captured, even behind an alert; its text is never reported.
   devError?: DevErrorOverlay;
   semanticUnassociatedReact?: number;
@@ -117,9 +132,16 @@ export interface Screen {
   appProcessIdentifier?: number;
   keyboardVisible?: boolean;
   keyboardFrame?: NonNullable<NativeNode['rect']>;
+  // iOS draws the keyboard from higher up than keyboardFrame reports; absent when the capture does not show where.
+  keyboardDrawnTop?: number;
+  // What the keyboard hides: its frame, and down to the screen's bottom edge when it is docked at full width.
+  keyboardCover?: NonNullable<NativeNode['rect']>;
+  // `read`: the read listed every view. An ordinary iOS read leaves out a view with no label, testID or value, so it
+  // never shows that nothing lies over an element. `assumed` asks of an ordinary read what such a read could show.
+  everyView?: 'read' | 'assumed';
   // A captured keyboard without its keys (Android's synthetic node); its presence alone is the visible change.
   keylessKeyboard?: true;
-  // Literal text and merged labels not painted under the keyboard; present only when one is captured.
+  // Literal text and merged labels the keyboard does not hide; present only when one is captured.
   uncoveredText?: string[];
   uncoveredLabelText?: string[];
 }
@@ -128,6 +150,14 @@ const forwardedInputs = new WeakMap<Element, string>();
 
 export function forwardedInputOf(element: Element): string | undefined {
   return forwardedInputs.get(element);
+}
+
+// A presence read keeps a control's native kind as its evidence, while an ordinary read names a generic view by its
+// React role. One step can use both reads, so a presence read also keeps the kind an ordinary one gives.
+const ordinaryKinds = new WeakMap<Element, Kind>();
+
+export function ordinaryKindOf(element: Element): Kind {
+  return ordinaryKinds.get(element) ?? element.kind;
 }
 
 // The one fill-capable React host a React-only element is proven to be or to contain.
@@ -173,21 +203,27 @@ export function reactOnlyFactsOf(element: Element): ReactOnlyFacts | undefined {
 const labelAncestors = new WeakMap<Element, Element[]>();
 const soleLabelTexts = new WeakMap<Element, Element>();
 const nativeTypes = new WeakMap<Element, string>();
+// The value the phone listed. Element.value holds React's 'on' or 'off' instead where a switch has one.
+export const listedValues = new WeakMap<Element, string>();
 const elementFrames = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
+const elementWindowOrigins = new WeakMap<Element, { x: number; y: number }>();
 const nativeAncestors = new WeakMap<Element, Element[]>();
 const elementViewports = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const keyboardCoveredElements = new WeakSet<Element>();
+const keyboardStripElements = new WeakSet<Element>();
 const literalTextContributors = new WeakSet<Element>();
 // Native scroll containers (iOS names, Android class suffixes); only native-backed elements are ever members.
 const scrollContainers = new WeakMap<Element, string>();
 // Elements whose native node reported `scrollable: false`; an absent report is never a member.
 const notScrollable = new WeakSet<Element>();
+const textHandles = new WeakSet<Element>();
 const windows = new WeakSet<Element>();
 const alerts = new WeakSet<Element>();
 // The subset of alerts the runner sends as action sheets (XCUIElement type 5).
 const actionSheets = new WeakSet<Element>();
 const sheets = new WeakSet<Element>();
 const keyboards = new WeakSet<Element>();
+const keyboardParts = new WeakSet<Element>();
 const applications = new WeakSet<Element>();
 // Press/fill from the element's own React evidence, without the screen-wide capability gaps.
 const localCapabilities = new WeakMap<
@@ -197,6 +233,17 @@ const localCapabilities = new WeakMap<
 
 export function isKeyboardElement(element: Element): boolean {
   return keyboards.has(element);
+}
+
+// The keys, the globe and the microphone, and whatever else stands in iOS's container around its keyboard.
+export function isKeyboardPart(element: Element): boolean {
+  return keyboardParts.has(element);
+}
+
+// The keyboard, its keys, and whatever else stands in a window of its own. isKeyboardPart is wider: where the keyboard
+// has no such window, its container can also hold an app's bar, and a scroll view may take the touch from that one.
+export function onKeyboard(element: Element): boolean {
+  return keyboards.has(element) || ancestorsOf(element).some((a) => keyboards.has(a));
 }
 
 export function localPressCapability(element: Element): EvidenceStatus | undefined {
@@ -310,6 +357,15 @@ export function frameLocatedOf(element: Element): FrameMatch | undefined {
   return frameMatches.get(element);
 }
 
+// Who gets the first touch at an element while the keyboard is open. `free`: no scroll view takes it from a control,
+// which includes plain text no React control claims.
+export type FirstTouch = 'scroll-view' | 'free' | 'unknown';
+const firstTouches = new WeakMap<Element, FirstTouch>();
+
+export function firstTouchOf(element: Element): FirstTouch {
+  return firstTouches.get(element) ?? 'unknown';
+}
+
 const labelledFrameHosts = new WeakMap<Element, number>();
 
 // The React control a labelled native control without a test ID is proven to be.
@@ -317,8 +373,40 @@ export function labelledFrameHostOf(element: Element): number | undefined {
   return labelledFrameHosts.get(element);
 }
 
+// The part of the screen where this element would be under the keyboard. The globe and microphone buttons, which iOS
+// draws below the frame it reports, are parts of the keyboard and in plain view.
+export function keyboardAreaOver(element: Element, screen: Screen): Screen['keyboardFrame'] {
+  const frame = screen.keyboardFrame;
+  return keyboardParts.has(element) ? frame : (screen.keyboardCover ?? frame);
+}
+
+// The area an open keyboard takes, 'unplaced' when it is open somewhere the read does not say, nothing when it is off
+// the screen. In landscape iOS lists the keyboard in the phone's portrait coordinates: taller than the screen while it
+// is open, and beside that portrait screen while it is parked. iOS's typing tip takes the keyboard's place, and a read
+// then calls the keyboard visible without listing one.
+export function keyboardPlace(
+  screen: Screen,
+  platform: 'ios' | 'android' | undefined,
+): Screen['keyboardFrame'] | 'unplaced' {
+  if (screen.keyboardVisible === false) return undefined;
+  const frame = screen.keyboardFrame;
+  if (!frame)
+    return platform !== 'android' && screen.keyboardVisible === true ? 'unplaced' : undefined;
+  const root = applicationFrame(screen);
+  if (platform === 'android' || !root || frame.height <= root.height)
+    return screen.keyboardCover ?? frame;
+  const portraitWidth = root.height;
+  return frame.x < portraitWidth && frame.x + frame.width > 0 ? 'unplaced' : undefined;
+}
+
 export function keyboardCoversElement(element: Element): boolean {
   return keyboardCoveredElements.has(element);
+}
+
+// Whether the keyboard hides words centred on this element: under the frame iOS or Android reports for it, or in the
+// strip iOS draws it over above that frame. A press judges that strip by its drag margin instead.
+export function keyboardHidesWords(element: Element): boolean {
+  return keyboardCoversElement(element) || keyboardStripElements.has(element);
 }
 
 export function contributesLiteralText(element: Element): boolean {
@@ -358,6 +446,36 @@ export function ancestorsOf(element: Element): readonly Element[] {
   return nativeAncestors.get(element) ?? [];
 }
 
+// Android: the parts of Expo's dev-menu layer while it shows nothing.
+const emptyDevMenuLayers = new WeakSet<Element>();
+
+export function inEmptyDevMenuLayer(element: Element): boolean {
+  return emptyDevMenuLayers.has(element);
+}
+
+// Android: React Native's own debugging overlay beside that layer. It is drawn over the app and takes no touch.
+const debuggingOverlays = new WeakSet<Element>();
+const drawingOrders = new WeakMap<Element, number>();
+
+/**
+ * Whether Android's drawing order puts a view below `element`, or the view is React Native's debugging overlay. The
+ * order of the read says nothing: Android lists a childless full-screen view before a full-screen list, over it or
+ * under it. An unknown or equal order is never below. The order is no proof of what React Native paints: Android sorts
+ * siblings by elevation and React Native paints them in child order, and in React Native's old renderer a zIndex
+ * among three or more siblings can make the order wrong.
+ */
+export function drawnBelow(view: Element, element: Element): boolean {
+  if (debuggingOverlays.has(view)) return true;
+  const path = [element, ...ancestorsOf(element)];
+  const own = [view, ...ancestorsOf(view)];
+  const shared = own.findIndex((node) => path.includes(node));
+  const a = own[shared < 0 ? own.length - 1 : shared - 1];
+  const b = path[shared < 0 ? path.length - 1 : path.indexOf(own[shared]) - 1];
+  if (!a || !b) return false;
+  const [order, other] = [drawingOrders.get(a), drawingOrders.get(b)];
+  return order !== undefined && other !== undefined && order < other;
+}
+
 const nativeClicks = new WeakMap<Element, boolean>();
 
 export function nativeClickability(element: Element): boolean | undefined {
@@ -370,6 +488,11 @@ export function nativeTypeOf(element: Element): string | undefined {
 
 export function elementFrame(element: Element): NativeNode['rect'] {
   return elementFrames.get(element);
+}
+
+// The origin of the native window an element is in; React's window points plus it are native points.
+export function elementWindowOrigin(element: Element): { x: number; y: number } | undefined {
+  return elementWindowOrigins.get(element);
 }
 
 export function elementViewport(element: Element): NativeNode['rect'] {
@@ -411,6 +534,8 @@ export interface NativeNode {
   label?: string;
   identifier?: string;
   type?: string;
+  // Android only: the package that owns the node; on an Alert root, the owner of the dialog's window.
+  packageName?: string;
   hittable?: boolean;
   enabled?: boolean;
   selected?: boolean;
@@ -424,6 +549,10 @@ export interface NativeNode {
   focused?: boolean;
   // Android only: the node's own report of whether it can scroll.
   scrollable?: boolean;
+  // Android only: one of the platform's own text cursor or selection handles, by its full resource id.
+  textHandle?: boolean;
+  // Android only: the node's place in the drawing order of its siblings, from 1. Zero means the platform had none.
+  drawingOrder?: number;
   secure?: boolean;
   value?: string;
   rect?: { x: number; y: number; width: number; height: number };
@@ -452,6 +581,9 @@ export interface DigestEntry {
   hostIndex?: number;
   // Under a host view that hides its subtree from accessibility.
   hidden?: boolean;
+  // What takes the first touch here while the keyboard is open: a scroll view around it, or unreadable.
+  // Absent, the control does.
+  firstTouch?: 'scroll-view' | 'unknown';
 }
 
 export interface ReactHostObservation {
@@ -463,22 +595,43 @@ export interface ReactHostObservation {
   disabled?: true;
   readOnly?: true;
   hidden?: true;
+  // Compared in the app against ReactHostEvidence.wordsOf: the own words of a host that is hidden or has no size, or, for
+  // a shown text the app cannot report as plain, all text of the outermost control around it. Always 'unread' on a shown
+  // host that may take what stands behind it out of the phone's list, such as a view marked as modal.
+  words?: (typeof HIDDEN_WORDS)[number];
+  // A control's text, as the app reports it, against ReactHostEvidence.wordsOf. Set by markDrawnWords, never by the app.
+  drawsWords?: 'match' | 'unread';
   // Touch facts for the React hit test: absent pointerEvents is auto and absent zIndex is 0.
   pointerEvents?: (typeof POINTER_EVENTS)[number];
   zIndex?: number;
+  // React Native draws a static view under its siblings and ignores its zIndex.
+  positionStatic?: true;
+  // A View that keeps the zIndex of what it holds inside it, for a reason other than a zIndex or pointerEvents of its own.
+  ownLayer?: true;
+  // What it holds neither shows nor takes a touch outside its frame.
+  clips?: true;
   // Rank among the parent host's host children in fiber (paint) order; host indices are breadth-first.
   order?: number;
 }
 
 const POINTER_EVENTS = ['auto', 'none', 'box-none', 'box-only'] as const;
 
+// 'match' carries the asked words, 'clear' was read and lacks them, 'unread' may carry them.
+const HIDDEN_WORDS = ['match', 'clear', 'unread'] as const;
+
 export interface ReactHostEvidence {
+  // The quoted words behind every ReactHostObservation.words of this read; set by the capture, never by the app.
+  wordsOf?: string;
   hosts: ReactHostObservation[];
   complete: boolean;
   typography?: HostTypography;
 }
 
-export function validateReactHostEvidence(value: unknown): ReactHostEvidence | undefined {
+export function validateReactHostEvidence(
+  value: unknown,
+  wordsOf?: string,
+  android = false,
+): ReactHostEvidence | undefined {
   if (
     !isRecord(value) ||
     typeof value.complete !== 'boolean' ||
@@ -505,9 +658,11 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ['testID', 'nativeID'].some(
         (key) => host[key] !== undefined && typeof host[key] !== 'string',
       ) ||
-      ['disabled', 'readOnly', 'hidden'].some(
+      ['disabled', 'readOnly', 'hidden', 'positionStatic', 'ownLayer', 'clips'].some(
         (key) => host[key] !== undefined && host[key] !== true,
       ) ||
+      (host.words !== undefined &&
+        !HIDDEN_WORDS.includes(host.words as (typeof HIDDEN_WORDS)[number])) ||
       (host.pointerEvents !== undefined &&
         !POINTER_EVENTS.includes(host.pointerEvents as (typeof POINTER_EVENTS)[number])) ||
       (host.zIndex !== undefined &&
@@ -525,10 +680,14 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ...(host.disabled === true ? { disabled: true } : {}),
       ...(host.readOnly === true ? { readOnly: true } : {}),
       ...(host.hidden === true ? { hidden: true as const } : {}),
+      ...(host.words !== undefined ? { words: host.words as (typeof HIDDEN_WORDS)[number] } : {}),
       ...(host.pointerEvents !== undefined
         ? { pointerEvents: host.pointerEvents as (typeof POINTER_EVENTS)[number] }
         : {}),
       ...(host.zIndex !== undefined ? { zIndex: host.zIndex as number } : {}),
+      ...(host.positionStatic === true ? { positionStatic: true as const } : {}),
+      ...(host.ownLayer === true ? { ownLayer: true as const } : {}),
+      ...(host.clips === true ? { clips: true as const } : {}),
       ...(host.order !== undefined ? { order: host.order as number } : {}),
     });
   }
@@ -537,7 +696,44 @@ export function validateReactHostEvidence(value: unknown): ReactHostEvidence | u
       ? undefined
       : validateHostTypography(value.typography, hosts.length);
   if (value.typography !== undefined && !typography) return undefined;
-  return { hosts, complete: value.complete, ...(typography ? { typography } : {}) };
+  // Only an iOS read has a rule for what a view with a testID and no size may hide. On Android it cuts the read short.
+  if (
+    android &&
+    typography?.nodes.some(
+      (node, index) =>
+        node.hostType !== 'RCTText' && hosts[index].testID !== undefined && sizeless(node),
+    )
+  )
+    typography.complete = false;
+  return {
+    hosts,
+    complete: value.complete,
+    ...(typography
+      ? { typography: wordsOf === undefined ? typography : markZeroSize(typography) }
+      : {}),
+    ...(wordsOf === undefined ? {} : { wordsOf }),
+  };
+}
+
+export function markDrawnWords(
+  evidence: ReactHostEvidence | undefined,
+  digest: DigestEntry[],
+): ReactHostEvidence | undefined {
+  const words = evidence?.wordsOf;
+  if (!evidence || words === undefined) return evidence;
+  const marks = new Map<number, 'match' | 'unread'>();
+  for (const { hostIndex, text } of digest) {
+    const mark = drawnWords(text ?? '', words);
+    if (hostIndex !== undefined && mark && marks.get(hostIndex) !== 'match')
+      marks.set(hostIndex, mark);
+  }
+  return {
+    ...evidence,
+    hosts: evidence.hosts.map((host, index) => {
+      const drawsWords = marks.get(index);
+      return drawsWords ? { ...host, drawsWords } : host;
+    }),
+  };
 }
 
 const IOS_KINDS: Record<string, Kind> = {
@@ -832,6 +1028,22 @@ function androidDescendantLabels(
   return derived;
 }
 
+// The views around iOS's Keyboard element, innermost first, without the full-screen hosts around them, which say
+// nothing. The outermost holds the whole drawn keyboard: its keys and its row with the globe and the microphone.
+// Empty when the keyboard has no such container, as on Android.
+function keyboardContainers(nodes: NativeNode[], keyboard: number): number[] {
+  const around: number[] = [];
+  let child = keyboard;
+  let p = nodes[keyboard].parentIndex;
+  while (p !== undefined && p >= 0 && p < child && nodes[p].type !== 'Window') {
+    around.push(p);
+    child = p;
+    p = nodes[p].parentIndex;
+  }
+  const window = p !== undefined && p >= 0 && p < child ? nodes[p].rect : undefined;
+  return window ? around.filter((i) => (nodes[i].rect?.y ?? window.y) > window.y) : [];
+}
+
 export function join(
   nodes: NativeNode[],
   digest: DigestEntry[],
@@ -840,6 +1052,7 @@ export function join(
   reactHostEvidence?: ReactHostEvidence,
   nativePresence?: NativePresence | 'unknown',
   nativeAcquisition?: NonNullable<Screen['coverage']>['native'],
+  releaseApp = false,
 ): Screen {
   const presenceMode =
     nativePresence !== undefined || nodes.some((node) => Object.hasOwn(node, 'presence'));
@@ -861,6 +1074,12 @@ export function join(
     (n) => n.type === 'Keyboard' && !!n.rect && n.rect.width > 0 && n.rect.height > 0,
   );
   const keyboardFrame = keyboardIndex >= 0 ? nodes[keyboardIndex].rect : undefined;
+  const containers = keyboardIndex >= 0 ? keyboardContainers(nodes, keyboardIndex) : [];
+  const keyboardContainer = containers.at(-1);
+  const drawnTops = containers
+    .map((i) => nodes[i].rect!.y)
+    .filter((y) => keyboardFrame && y < keyboardFrame.y);
+  const keyboardDrawnTop = drawnTops.length ? Math.min(...drawnTops) : undefined;
   const keylessKeyboard = keyboardIndex >= 0 && !nodes.some((n) => n.parentIndex === keyboardIndex);
   const windowOf = (index: number): number | undefined => {
     for (
@@ -875,26 +1094,65 @@ export function join(
   const ownWindow =
     keyboardWindow !== undefined && nodes.findIndex((n) => n.type === 'Window') !== keyboardWindow;
   const screenRect = nodes[0]?.type === 'Application' ? nodes[0].rect : undefined;
+  const fullWidth = !!keyboardFrame && !!screenRect && keyboardFrame.width >= screenRect.width;
   // A docked full-width keyboard paints its chrome below the frame XCUI reports, to the screen bottom.
-  const keyboardBottom =
-    keyboardFrame && screenRect && keyboardFrame.width >= screenRect.width
-      ? Math.max(keyboardFrame.y + keyboardFrame.height, screenRect.y + screenRect.height)
-      : keyboardFrame && keyboardFrame.y + keyboardFrame.height;
+  const keyboardCover =
+    keyboardFrame && screenRect && fullWidth
+      ? {
+          ...keyboardFrame,
+          height: Math.max(
+            keyboardFrame.height,
+            screenRect.y + screenRect.height - keyboardFrame.y,
+          ),
+        }
+      : keyboardFrame;
+  // The strip above the reported frame starts at the layer iOS names `inputView`, where the keyboard itself does with or
+  // without an app's bar docked on it. An app can use that name too: a view from the top of the screen is not that
+  // layer, and of several the lowest is. keyboardDrawnTop only bounds the strip, since under such a bar it is the top of
+  // the bar, which is in plain view. An iPhone with a Home button gives no such bound in a short reading; there a
+  // keyboard as wide as the screen, so not a floating one, does without, if iOS's view around it is listed. Android
+  // lists no such view and never gives a bound, and only an app uses the name there.
+  const layerTops = nodes.flatMap((n) =>
+    n.identifier === 'inputView' &&
+    n.rect &&
+    keyboardFrame &&
+    contains(n.rect, keyboardFrame) &&
+    n.rect.y > (screenRect?.y ?? 0)
+      ? [n.rect.y]
+      : [],
+  );
+  const highestStart =
+    keyboardDrawnTop ?? (fullWidth && keyboardContainer !== undefined ? -Infinity : Infinity);
+  const stripTop = layerTops.length ? Math.max(highestStart, ...layerTops) : Infinity;
+  const keyboardStrip =
+    keyboardFrame && stripTop < keyboardFrame.y
+      ? { ...keyboardFrame, y: stripTop, height: keyboardFrame.y - stripTop }
+      : undefined;
+  const centredIn = (n: NativeNode, area: NonNullable<NativeNode['rect']>): boolean => {
+    if (!n.rect) return false;
+    const x = n.rect.x + n.rect.width / 2;
+    const y = n.rect.y + n.rect.height / 2;
+    return x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
+  };
+  const inKeyboardStrip = (n: NativeNode, i: number): boolean => {
+    if (!keyboardStrip || !centredIn(n, keyboardStrip)) return false;
+    if (ownWindow && windowOf(i) === keyboardWindow) return false;
+    // iOS's own bar of suggestions and passwords can stand beside the views around the keyboard, not inside them.
+    for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
+      if (p === keyboardContainer || nodes[p].identifier === 'SystemInputAssistantView')
+        return false;
+    return true;
+  };
   const underKeyboard = (n: NativeNode, i: number): boolean => {
-    if (!keyboardFrame || keyboardBottom === undefined || !n.rect) return false;
+    if (!keyboardCover || !n.rect) return false;
     if (ownWindow && windowOf(i) === keyboardWindow) return false;
     if (n.type === 'Keyboard') return false;
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
       if (nodes[p].type === 'Keyboard') return false;
-    const x = n.rect.x + n.rect.width / 2;
-    const y = n.rect.y + n.rect.height / 2;
-    return (
-      x >= keyboardFrame.x &&
-      x < keyboardFrame.x + keyboardFrame.width &&
-      y >= keyboardFrame.y &&
-      y < keyboardBottom
-    );
+    return centredIn(n, keyboardCover);
   };
+  const wordsHidden = (n: NativeNode, i: number): boolean =>
+    underKeyboard(n, i) || inKeyboardStrip(n, i);
   // Android reports a node the keyboard covers as not visible to the user; it is covered, not scrolled out.
   const keyboardHidden = (n: NativeNode, i: number): boolean =>
     n.visibleToUser === false &&
@@ -1205,7 +1463,8 @@ export function join(
       if (!presenceMode && match?.capabilities?.press === true) capabilities.press = 'supported';
       if (!presenceMode && match?.capabilities?.fill === true) capabilities.fill = 'supported';
     }
-    if (!presenceMode && kind === 'other' && match) kind = kindOfRole(match.role);
+    const ordinaryKind = kind === 'other' && match ? kindOfRole(match.role) : kind;
+    if (!presenceMode) kind = ordinaryKind;
     const element: Element = {
       ref: n.ref,
       kind,
@@ -1263,14 +1522,12 @@ export function join(
     if (uniqueMatch && match?.hostIndex !== undefined && match.inputHostIndices)
       reactEntryHosts.set(element, { host: match.hostIndex, inputs: match.inputHostIndices });
     if (host && testID !== undefined && host.testID === testID) {
-      const hosts = reactHostEvidence!.hosts;
       // Association requires complete typography, so the host's ancestry is always known here.
-      const path = hostPath(reactHostEvidence!.typography!, hosts.indexOf(host));
-      const transparent =
-        host.pointerEvents === 'none' ||
-        host.pointerEvents === 'box-none' ||
-        !!path?.some((i) => hosts[i]?.pointerEvents === 'none');
-      touchPolicies.set(element, transparent ? 'transparent' : 'opaque');
+      const through = letsTouchesThrough(
+        reactHostEvidence!,
+        reactHostEvidence!.hosts.indexOf(host),
+      );
+      touchPolicies.set(element, through ? 'transparent' : 'opaque');
     }
     // Only a host anchored by this node's own unique testID proves its handler either way; text-content associations do not.
     const ownPress =
@@ -1280,6 +1537,29 @@ export function join(
           ? match.capabilities.press
           : undefined;
     if (ownPress !== undefined) hostPresses.set(element, ownPress);
+    // A unique testID already proves which button this is: one outside such a scroll view stays free, whatever
+    // the scroll view holds under the same label. `match` can be that other button when React lists it first.
+    const own = uniqueIdentity ? reactCandidates.find((d) => d.testID === testID) : undefined;
+    const provenFree = own?.capabilities?.press === true && own.firstTouch === undefined;
+    const touches =
+      hints.fill || provenFree ? ['free'] : reactCandidates.map((d) => d.firstTouch ?? 'free');
+    // Text iOS exposes apart from the control holding it matches no candidate, yet its press is the control's.
+    const textOfControl =
+      nativeKind === 'text' &&
+      !!label &&
+      digest.some((d) => d.firstTouch !== undefined && norm(d.text).includes(norm(label)));
+    firstTouches.set(
+      element,
+      touches.includes('scroll-view')
+        ? 'scroll-view'
+        : coverage?.react !== 'complete' ||
+            !reactHostEvidence?.complete ||
+            touches.includes('unknown')
+          ? 'unknown'
+          : touches.length > 0 || (nativeKind === 'text' && !textOfControl)
+            ? 'free'
+            : 'unknown',
+    );
     const associatedIndex = associatedIndices.get(nodeIndex);
     if (associatedIndex !== undefined) associatedHostIndices.set(element, associatedIndex);
     const frameMatch = frameIndices.get(nodeIndex);
@@ -1327,6 +1607,7 @@ export function join(
     // Secure values stay in private boundary data, never in the public value property.
     const value = element.secure ? undefined : (digestValue(match?.value) ?? nodeValue);
     if (value !== undefined) element.value = value;
+    if (nodeValue && !element.secure) listedValues.set(element, nodeValue);
     const placeholder = nonEmpty(match?.placeholder);
     if (placeholder) element.placeholder = placeholder;
     if (nativeKind === 'input' && !testID && !label && (n.value === undefined || n.value === ''))
@@ -1360,6 +1641,7 @@ export function join(
     } catch {
       // Diagnostics cannot change host association.
     }
+    if (ordinaryKind !== kind) ordinaryKinds.set(element, ordinaryKind);
     localCapabilities.set(element, local);
     if (hints.press || hints.fill || reactCandidates.some((d) => !(d.handlerless && !d.testID)))
       reactInteractive.add(element);
@@ -1581,7 +1863,7 @@ export function join(
     if (merged) {
       literalTextContributors.add(e);
       labelText.push(line);
-      if (!underKeyboard(n, i)) uncoveredLabelText.push(line);
+      if (!wordsHidden(n, i)) uncoveredLabelText.push(line);
       continue;
     }
     const key = JSON.stringify([
@@ -1601,19 +1883,41 @@ export function join(
     if (!echo) {
       literalTextContributors.add(e);
       paintedText.push(line);
-      if (!underKeyboard(n, i)) uncoveredText.push(line);
+      if (!wordsHidden(n, i)) uncoveredText.push(line);
     }
     if (visibleText[visibleText.length - 1] !== line) visibleText.push(line);
   }
+  // An installed release build has no dev menu, so a view of the layer's shape there is the app's own.
+  if (!releaseApp)
+    for (const { layer, debugging } of androidEmptyDevMenuLayer(nodes)) {
+      for (const i of layer) emptyDevMenuLayers.add(elements[i]);
+      for (const i of debugging) debuggingOverlays.add(elements[i]);
+    }
   const textDescendants = new Map<number, number[]>();
+  // Ordinary iOS reads list a window as a childless sibling of the app's elements, off their parent path. With the
+  // keyboard open they list its windows and not the app's, so several windows tell the app's origin only when all of
+  // them start where the application does.
+  const windowRects = nodes.filter((n) => n.type === 'Window').map((n) => n.rect);
+  const [firstWindow] = windowRects;
+  const appWindow =
+    windowRects.length === 1 ||
+    [screenRect, ...windowRects].every((r) => r?.x === firstWindow?.x && r?.y === firstWindow?.y)
+      ? firstWindow
+      : undefined;
   nodes.forEach((n, i) => {
     if (n.type) nativeTypes.set(elements[i], n.type);
     if (typeof n.clickable === 'boolean') nativeClicks.set(elements[i], n.clickable);
     if (n.rect) elementFrames.set(elements[i], n.rect);
+    const ownWindowIndex = nativeWindowIndex(nodes, i);
+    const windowRect = ownWindowIndex !== undefined ? nodes[ownWindowIndex].rect : appWindow;
+    if (windowRect) elementWindowOrigins.set(elements[i], { x: windowRect.x, y: windowRect.y });
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
+    if (inKeyboardStrip(n, i)) keyboardStripElements.add(elements[i]);
     const ancestors: Element[] = [];
-    for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex)
+    for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex) {
       ancestors.push(elements[p]);
+      if (p === keyboardContainer) keyboardParts.add(elements[i]);
+    }
     if (ancestors.length) nativeAncestors.set(elements[i], ancestors);
     const bounds = clippingViewport(viewport, i);
     if (bounds) elementViewports.set(elements[i], bounds);
@@ -1621,14 +1925,16 @@ export function join(
       n.rect,
       screenRect,
       bounds,
-      keyboardFrame && keyboardBottom !== undefined && underKeyboard(n, i)
-        ? { ...keyboardFrame, height: keyboardBottom - keyboardFrame.y }
-        : undefined,
+      underKeyboard(n, i) ? keyboardCover : undefined,
     );
     // A frame its own on-screen descendant contradicts proves no reach either way.
     if (reach && !contradicted.has(i)) reaches.set(elements[i], reach);
     if (isScrollContainerType(n.type)) scrollContainers.set(elements[i], n.type!);
     if (n.scrollable === false) notScrollable.add(elements[i]);
+    if (n.textHandle === true) textHandles.add(elements[i]);
+    // The children of a node the runner had to drop hang from its parent, among siblings their order does not count.
+    if (n.drawingOrder && (nativeAcquisition ?? coverage?.native) === 'complete')
+      drawingOrders.set(elements[i], n.drawingOrder);
     if (n.type === 'Window') windows.add(elements[i]);
     if (n.type === 'Application') applications.add(elements[i]);
     if (isAppAlertType(n.type)) alerts.add(elements[i]);
@@ -1663,7 +1969,8 @@ export function join(
     ...(presence?.pointScale !== undefined ? { pointScale: presence.pointScale } : {}),
     elements: elements.filter((_, i) => !duplicates.has(i)),
     visibleText,
-    ...(keyboardFrame ? { keyboardFrame, uncoveredText, uncoveredLabelText } : {}),
+    ...(keyboardFrame ? { keyboardFrame, keyboardCover, uncoveredText, uncoveredLabelText } : {}),
+    ...(keyboardDrawnTop !== undefined ? { keyboardDrawnTop } : {}),
     ...(keylessKeyboard ? { keylessKeyboard: true as const } : {}),
     paintedText,
     ...(labelText.length ? { labelText } : {}),
@@ -2048,13 +2355,18 @@ export function behindAppAlert(element: Element, screen: Screen): boolean {
 }
 
 // Native content rows of a screen, and the rows that belong to its alerts, keyboard, roots and windows.
-function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string> } {
+export function behindAlertRows(
+  screen: Screen,
+  states = false,
+): { rows: string[]; overlay: Set<string> } {
   // Roots, windows and the containers holding an alert or the keyboard carry labels copied from them.
   const holders = new Set(
     screen.elements.filter((e) => alerts.has(e) || keyboards.has(e)).flatMap(ancestorsOf),
   );
   const labelled = screen.elements
     .filter((e) => !e.ref.startsWith('react:'))
+    // Android shows and removes these by itself. An overlay row would also hide an app row that reads the same.
+    .filter((e) => !textHandles.has(e))
     .filter((e) => e.label !== undefined || e.testID !== undefined || e.value !== undefined);
   const row = (e: Element) =>
     JSON.stringify([
@@ -2062,6 +2374,7 @@ function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string>
       e.secure && nativeLabelMayBeValue(e) ? null : (e.label ?? null),
       e.testID ?? null,
       e.secure ? null : (e.value ?? null),
+      ...(states ? [e.disabled, e.selected === true] : []),
     ]);
   const overlay = labelled.filter(
     (e) =>
@@ -2070,8 +2383,8 @@ function behindAlertRows(screen: Screen): { rows: string[]; overlay: Set<string>
       holders.has(e) ||
       alerts.has(e) ||
       insideAlert(e) ||
-      keyboards.has(e) ||
-      ancestorsOf(e).some((a) => keyboards.has(a)),
+      onKeyboard(e) ||
+      (states && isKeyboardPart(e)),
   );
   return { rows: labelled.map(row), overlay: new Set(overlay.map(row)) };
 }
@@ -2230,23 +2543,29 @@ const ANDROID_DECOR_LAYOUTS = new Set([ANDROID_FRAME, ANDROID_DEV_FAB_HOLDER]);
 // The button's visible nodes fit in at most this share of its host, each way.
 const ANDROID_DEV_FAB_MAX_SHARE = 0.35;
 
-// Expo's floating dev-menu button on Android. Expo's dev-menu fragment host is a FrameLayout with two
-// children of its own size: the React surface (a FrameLayout) and a LinearLayout holding one Compose
-// host. The button is on when that host's visible leaves fit in one small box. Value-free: classes,
+// Expo's dev-menu host on Android. Expo's dev-menu fragment host is a FrameLayout with two children of its own
+// size: the React surface (a FrameLayout) and a LinearLayout holding one Compose host. Either child may be listed
+// first: Android sorts siblings of equal bounds by their first inner view with other bounds, so the layer comes
+// last as soon as the first row of a full-screen list starts to leave through the top edge. Value-free: classes,
 // ancestry, rectangles and visibility only; nodes the device marks invisible do not count anywhere.
-function androidDevFab(nodes: NativeNode[]): boolean {
+interface DevMenuHost {
+  container: number;
+  surface: number;
+  holder: number;
+  host: number;
+  // The visible nodes below the host, through visible nodes only, and those of them holding no visible node.
+  inside: number[];
+  leaves: number[];
+}
+
+function androidDevMenuHosts(nodes: NativeNode[]): DevMenuHost[] {
+  if (!nodes.some((node) => node.type === ANDROID_DEV_FAB_HOST)) return [];
   const visible = (node: NativeNode | undefined): node is NativeNode =>
     !!node &&
     node.visibleToUser !== false &&
     !!node.rect &&
     node.rect.width > 0 &&
     node.rect.height > 0;
-  const same = (a: NativeNode, b: NativeNode | undefined) =>
-    visible(b) &&
-    a.rect!.x === b.rect!.x &&
-    a.rect!.y === b.rect!.y &&
-    a.rect!.width === b.rect!.width &&
-    a.rect!.height === b.rect!.height;
   const kids = new Map<number, number[]>();
   nodes.forEach((node, i) => {
     if (!visible(node) || node.parentIndex === undefined) return;
@@ -2262,17 +2581,22 @@ function androidDevFab(nodes: NativeNode[]): boolean {
     }
     return false;
   };
-  return nodes.some((host, at) => {
-    if (host.type !== ANDROID_DEV_FAB_HOST || !visible(host)) return false;
+  return nodes.flatMap((host, at) => {
+    if (host.type !== ANDROID_DEV_FAB_HOST || !visible(host)) return [];
     const holderAt = host.parentIndex;
     const holder = holderAt === undefined ? undefined : nodes[holderAt];
-    if (holder?.type !== ANDROID_DEV_FAB_HOLDER || kids.get(holderAt!)?.length !== 1) return false;
+    if (holder?.type !== ANDROID_DEV_FAB_HOLDER || kids.get(holderAt!)?.length !== 1) return [];
     const fragmentAt = holder.parentIndex;
     const fragmentHost = fragmentAt === undefined ? undefined : nodes[fragmentAt];
-    if (fragmentHost?.type !== ANDROID_FRAME) return false;
+    if (fragmentHost?.type !== ANDROID_FRAME) return [];
     const others = (kids.get(fragmentAt!) ?? []).filter((i) => i !== holderAt);
-    if (others.length !== 1 || nodes[others[0]].type !== ANDROID_FRAME) return false;
-    if (![holder, fragmentHost, nodes[others[0]]].every((node) => same(host, node))) return false;
+    if (others.length !== 1 || nodes[others[0]].type !== ANDROID_FRAME) return [];
+    if (
+      ![holder, fragmentHost, nodes[others[0]]].every(
+        (node) => visible(node) && equalRects(host.rect!, node.rect!),
+      )
+    )
+      return [];
     // Anchored to the window's own layout chain: an app view that repeats this nesting sits inside the React
     // surface, under ViewGroup nodes. At most 12 hops; the captured chain has five layouts below the Window.
     let chainAt = fragmentHost.parentIndex;
@@ -2280,25 +2604,93 @@ function androidDevFab(nodes: NativeNode[]): boolean {
     for (; chainAt !== undefined && nodes[chainAt]?.type !== 'Window'; hops++) {
       const link = nodes[chainAt];
       if (!link || !ANDROID_DECOR_LAYOUTS.has(link.type ?? '') || !visible(link) || hops >= 12)
-        return false;
+        return [];
       chainAt = link.parentIndex;
     }
-    if (chainAt === undefined) return false;
-    let box: { x0: number; y0: number; x1: number; y1: number } | undefined;
-    nodes.forEach((node, i) => {
-      if (!visible(node) || kids.has(i) || !under(i, at)) return;
-      const r = node.rect!;
-      box = {
-        x0: Math.min(box?.x0 ?? r.x, r.x),
-        y0: Math.min(box?.y0 ?? r.y, r.y),
-        x1: Math.max(box?.x1 ?? r.x + r.width, r.x + r.width),
-        y1: Math.max(box?.y1 ?? r.y + r.height, r.y + r.height),
-      };
-    });
+    if (chainAt === undefined) return [];
+    const inside = nodes.flatMap((node, i) => (visible(node) && under(i, at) ? [i] : []));
+    const leaves = inside.filter((i) => !kids.has(i));
+    return [
+      { container: fragmentAt!, surface: others[0], holder: holderAt!, host: at, inside, leaves },
+    ];
+  });
+}
+
+const equalRects = (
+  a: NonNullable<NativeNode['rect']>,
+  b: NonNullable<NativeNode['rect']>,
+): boolean => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+// Expo's floating dev-menu button on Android: on when the host's visible leaves fit in one small box.
+function androidDevFab(nodes: NativeNode[]): boolean {
+  return androidDevMenuHosts(nodes).some(({ host: at, leaves }) => {
+    const host = nodes[at].rect!;
+    if (!leaves.length) return false;
+    const rects = leaves.map((i) => nodes[i].rect!);
+    const width = Math.max(...rects.map((r) => r.x + r.width)) - Math.min(...rects.map((r) => r.x));
+    const height =
+      Math.max(...rects.map((r) => r.y + r.height)) - Math.min(...rects.map((r) => r.y));
     return (
-      !!box &&
-      box.x1 - box.x0 <= host.rect!.width * ANDROID_DEV_FAB_MAX_SHARE &&
-      box.y1 - box.y0 <= host.rect!.height * ANDROID_DEV_FAB_MAX_SHARE
+      width <= host.width * ANDROID_DEV_FAB_MAX_SHARE &&
+      height <= host.height * ANDROID_DEV_FAB_MAX_SHARE
     );
+  });
+}
+
+// The nodes of Expo's dev-menu layer while it shows nothing: the holder, the Compose host and the one bare view in
+// it, all of one size. It draws nothing and passes every touch to the app below. An app's own overlay can have this
+// exact shape, and a missed cover is worse than a needless refusal, so every doubt below counts it as a cover.
+function androidEmptyDevMenuLayer(nodes: NativeNode[]): { layer: number[]; debugging: number[] }[] {
+  // The frames that hold what Expo's container holds: a frame, and a LinearLayout with a Compose host. A Compose
+  // view elsewhere is no sign of a second container.
+  const containers = nodes.flatMap((node) => {
+    const holder = nodes[node.parentIndex ?? -1];
+    const at = holder?.parentIndex;
+    return node.type === ANDROID_DEV_FAB_HOST &&
+      holder?.type === ANDROID_DEV_FAB_HOLDER &&
+      at !== undefined &&
+      nodes[at]?.type === ANDROID_FRAME &&
+      nodes.some((other) => other.parentIndex === at && other.type === ANDROID_FRAME)
+      ? [at]
+      : [];
+  });
+  return androidDevMenuHosts(nodes).flatMap(({ container, surface, holder, host, inside }) => {
+    // Expo hands its container to Android as the activity's content, so an overlay added beside that container
+    // hangs one level higher, from the content view itself.
+    if (nodes[nodes[container].parentIndex!].identifier !== 'content') return [];
+    // The React surface holds React views. A frame in it is the surface of a root the app has wrapped.
+    if (nodes.some((node) => node.parentIndex === surface && node.type === ANDROID_FRAME))
+      return [];
+    // With a second container, one of the two is the app's, and nothing tells which. Its size and visibility say
+    // nothing either: a wrapped container can be smaller than the overlay. The content view itself is never one.
+    if (containers.some((at) => at !== container && nodes[at].identifier !== 'content')) return [];
+    const layer = [holder, host, ...inside];
+    const bare = (i: number) => {
+      const node = nodes[i];
+      return (
+        node.clickable !== true &&
+        !node.label &&
+        !node.identifier &&
+        !node.value &&
+        !!node.rect &&
+        equalRects(node.rect, nodes[host].rect!)
+      );
+    };
+    if (inside.length !== 1 || !layer.every(bare)) return [];
+    // React Native hangs its debugging overlay beside the app's root: a ViewGroup that holds one bare View. With two of
+    // that shape there, one is the app's, and nothing tells which.
+    const under = (parent: number) =>
+      nodes.flatMap((node, i) => (node.parentIndex === parent ? [i] : []));
+    const overlays = under(surface).flatMap((group) => {
+      const held = under(group);
+      return nodes[group].type === 'android.view.ViewGroup' &&
+        held.length === 1 &&
+        nodes[held[0]].type === 'android.view.View' &&
+        !under(held[0]).length &&
+        [group, held[0]].every(bare)
+        ? [[group, held[0]]]
+        : [];
+    });
+    return [{ layer, debugging: overlays.length === 1 ? overlays[0] : [] }];
   });
 }

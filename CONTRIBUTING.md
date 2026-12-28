@@ -32,8 +32,11 @@ the code.
 
 You need:
 
-- Node 24 or newer, with Corepack. The repository pins its Yarn version in
-  `package.json`; run Yarn through `corepack yarn` rather than a global install.
+- Node 24.22.0 or newer, with Corepack. Earlier Node 24 releases have a V8 bug
+  ([nodejs/node#62393](https://github.com/nodejs/node/issues/62393)) that ends a test
+  process at random with a segmentation fault, which `node --test` reports only as
+  `test failed`. The repository pins its Yarn version in `package.json`; run Yarn
+  through `corepack yarn` rather than a global install.
 - Rust and Cargo, for the `qaren` CLI.
 - An Apple silicon Mac with Xcode, only for work that runs on an iOS simulator.
 
@@ -77,7 +80,24 @@ returned owner bound until the test ends; in `packages/qaren-core` a test file t
 under `os.tmpdir()` imports `test/helpers/private-tmp.ts` first. `scripts/test-tmp-guard.mts`
 runs a command in an empty temp folder and fails a passing run that leaves an entry there
 (`TEST_TMP_LEFTOVER`; two tool caches are exempt); the core test scripts and CI's `cargo test`
-step run through it.
+step run through it. For `cargo test` only, the guard masks group and other writes so new
+fixtures meet the lock and cache permission checks. A umask of `002` becomes `022` for the
+test run; `077` stays `077`. The shell's umask is unchanged.
+
+A core test that writes a stand-in executable in JavaScript, such as a fake `adb` or `ps`, builds
+its text with `nodeStandIn` from `packages/qaren-core/test/helpers/node-stand-in.ts`. A first
+line of `#!` followed by the Node path fails when that path holds a space.
+
+A core test whose code runs `adb` with no stand-in imports `test/helpers/no-adb.ts`, which
+empties the test's `PATH`. Otherwise it can start a real `adb` server, or read an attached device.
+
+The core test commands give each test file its own QaReN home, so a test never reads or changes
+yours. When a core test starts the core with an environment of its own, pass `QAREN_HOME` on. To run
+one test file, load the same helper from `packages/qaren-core`, after `corepack yarn build:core`:
+
+```sh
+node --test --import=./test/helpers/private-home.ts test/unit/with-session.test.js
+```
 
 If your change affects what happens on a device, say in the
 pull request whether you tried it on a simulator, and how.

@@ -1,5 +1,6 @@
 import { promisify } from 'node:util';
 import { execFile, isAbort, withDeadline } from '../domain/cancellation.js';
+import { mockWorldLost } from '../domain/mock-world.js';
 import {
   enterPlayProtectWindow,
   getPlayProtectPhase,
@@ -19,6 +20,7 @@ import {
   classifyFront,
   confirmRestoredAndroidHome,
   frontNeedsHome,
+  frontReason,
   parseHomeActivity,
   type BackFront,
   type FrontWord,
@@ -132,6 +134,13 @@ async function nameFront(
   if (named.front === 'unknown' && frontNeedsHome(focus, appId))
     named = classifyFront(focus, appId, await homeActivity(serial, deps));
   if (named.front === 'app' || named.front === 'unknown') return undefined;
+  if (named.notResponding !== undefined) {
+    const message = `front: ${named.front}${frontReason(named)}`;
+    return {
+      clause: `; ${message}`,
+      refusal: { code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT', message },
+    };
+  }
   const prompt = isPlayProtectPrompt(focus);
   if (prompt) recordPromptRead(serial, focus.token);
   const owner = prompt ? ` (${PLAY_STORE_PACKAGE})` : '';
@@ -256,7 +265,7 @@ async function recoverAndroidFrontInternal(
   const reply =
     budget > 0
       ? await deps.decline(serial, appId, token, budget).catch((error: unknown) => {
-          record('unresolved', true, 'press_refused');
+          if (!mockWorldLost()) record('unresolved', true, 'press_refused');
           throw error;
         })
       : 'budget-exhausted';
@@ -304,7 +313,8 @@ export async function admitAndroidOpen(
   serial: string,
   appId: string,
   budgetMs: number,
-  launch: () => Promise<void>,
+  // Undefined when the caller may not launch the app: a prompt is still answered, nothing is started.
+  launch: (() => Promise<void>) | undefined,
   deps: AndroidRecoveryDeps = RECOVERY_DEPS,
 ): Promise<AndroidOpenAdmission> {
   const deadline = performance.now() + budgetMs;
@@ -316,7 +326,7 @@ export async function admitAndroidOpen(
   );
   if (recovery.kind === 'not-applicable') return recovery;
   if (recovery.kind === 'restored') return { kind: 'restored', launched: false };
-  if (recovery.reason !== 'app-not-restored' || !isPlayProtectAutoDeclineEnabled())
+  if (!launch || recovery.reason !== 'app-not-restored' || !isPlayProtectAutoDeclineEnabled())
     return { kind: 'held', reason: recovery.reason };
   const read = (command: string) =>
     deps.shell(serial, command).catch((error: unknown) => {

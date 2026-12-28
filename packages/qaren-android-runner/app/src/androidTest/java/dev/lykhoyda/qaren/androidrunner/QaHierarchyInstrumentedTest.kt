@@ -16,8 +16,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -56,16 +58,58 @@ class QaHierarchyInstrumentedTest {
                 10_000,
             ),
         )
-        // QA reads gate on the accessibility window list, which can trail the view found above.
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!fixtureWindowListed() && System.currentTimeMillis() < deadline) Thread.sleep(100)
-        assertTrue(fixtureWindowListed())
+        awaitFixtureWindow()
     }
 
     // A fill leaves the keyboard up; relaunching over it can leave the window list without the fixture.
     @After
     fun leaveFixture() {
         UiDevice.getInstance(instrumentation).pressHome()
+        awaitState("fixture and keyboard to leave the screen") { !fixtureWindowListed() && !keyboardWindowListed() }
+    }
+
+    private fun awaitState(description: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        do {
+            if (ready()) return
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        fail("Timed out waiting for $description")
+    }
+
+    // Android can report the final bounds before the launch slide even starts. Require
+    // a quiet interval and restart it on transitions between polls, not just visible drift.
+    private fun awaitFixtureWindow() {
+        var previous: Pair<Int, Long>? = null
+        var alignedSince = 0L
+        awaitState("the full-screen fixture to settle") {
+            val current = alignedWindow()
+            val now = SystemClock.uptimeMillis()
+            if (current != previous) {
+                previous = current
+                alignedSince = now
+            }
+            current != null && now - alignedSince >= 500
+        }
+    }
+
+    private fun alignedWindow(): Pair<Int, Long>? {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        val window = automation.windows.firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.isFocused
+        } ?: return null
+        val root = window.root ?: return null
+        try {
+            if (root.packageName?.toString() != testPackage) return null
+            if (Build.VERSION.SDK_INT < 34) return window.id to 0L
+            if (!root.refresh()) return null
+            val local = Rect().also(root::getBoundsInWindow)
+            if (Rect().also(window::getBoundsInScreen) != local || Rect().also(root::getBoundsInScreen) != local) return null
+            return window.id to window.transitionTimeMillis
+        } finally {
+            root.release()
+        }
     }
 
     private fun fixtureWindowListed(): Boolean = ForegroundGate.hasForegroundWindow(
@@ -85,11 +129,134 @@ class QaHierarchyInstrumentedTest {
         } catch (refusal: FocusTargetOccludedException) {
             assertTrue(refusal.message!!, refusal.message!!.startsWith("FOCUS_TARGET_OCCLUDED:"))
             assertEquals(MutationDisposition.NONE, refusal.mutation)
+            // The fixture's cover has no resource id, so only its frame names it.
+            val drawnAbove = node(qaSnapshot(), QaHierarchyFixtureActivity.COVER_IDENTIFIER).getJSONObject("rect")
+            assertEquals(drawnAbove.toString(), refusal.cover.toString())
         }
 
         val clear = node(qaSnapshot(), QaHierarchyFixtureActivity.CLEAR_IDENTIFIER)
         val tapped = dispatcher.dispatch(press(QaHierarchyFixtureActivity.CLEAR_IDENTIFIER, clear))
         assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
+    // The plain sheet takes no click and Android reports it below the raised tab it is painted over.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aTabUnderAPlainSheetPaintedOverItRefusesNamingTheSheet() {
+        launchPaintOrderFixture()
+        val covered = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER)
+        try {
+            dispatcher.dispatch(picturing(press(QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER, covered)))
+            fail("a tab a sheet is painted over must refuse")
+        } catch (refusal: FocusTargetOccludedException) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+            val sheet = node(qaSnapshot(), QaHierarchyFixtureActivity.PLAIN_SHEET_IDENTIFIER).getJSONObject("rect")
+            assertEquals(sheet.toString(), refusal.cover.toString())
+        }
+    }
+
+    // Draw order names the tab above the picture, but the sheet hides both.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aPictureUnderAHiddenTabAndItsSheetRefusesNamingTheSheet() {
+        launchPaintOrderFixture()
+        val picture = QaHierarchyFixtureActivity.SHEET_PICTURE_IDENTIFIER
+        val covered = node(qaSnapshot(), picture)
+        try {
+            dispatcher.dispatch(picturing(press(picture, covered, ImageView::class.java.name)))
+            fail("a picture a sheet is painted over must refuse")
+        } catch (refusal: FocusTargetOccludedException) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+            val sheet = node(qaSnapshot(), QaHierarchyFixtureActivity.PLAIN_SHEET_IDENTIFIER).getJSONObject("rect")
+            assertEquals(sheet.toString(), refusal.cover.toString())
+        }
+    }
+
+    @Test
+    fun aTabThatShowsThroughALayerTakesItsTap() {
+        launchPaintOrderFixture()
+        val open = node(qaSnapshot(), QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER)
+        val tapped = dispatcher.dispatch(picturing(press(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER, open)))
+        assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aSheetsOwnButtonOverAHiddenTabTakesItsTap() {
+        launchPaintOrderFixture()
+        val button = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER)
+        val tapped = dispatcher.dispatch(picturing(press(QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER, button)))
+        assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+    }
+
+    // What a run that withholds screenshots gives up: the hidden tab takes its Tap, and a sheet's own button
+    // over a raised tab is refused, because only a picture proves which of the two is on screen.
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aTapWithoutLeaveForAScreenshotTakesNoneAndMissesThePlainSheet() {
+        launchPaintOrderFixture()
+        val covered = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER)
+        val button = node(qaSnapshot(), QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER)
+        val hidden = press(QaHierarchyFixtureActivity.SHEET_TAB_IDENTIFIER, covered)
+        val pictures = countingPictures {
+            val tapped = dispatcher.dispatch(hidden)
+            assertTrue(tapped.toString(), tapped.getJSONObject("data").getBoolean("tapped"))
+            assertRefusedAsCovered(press(QaHierarchyFixtureActivity.SHEET_BUTTON_IDENTIFIER, button))
+        }
+        assertEquals(0, pictures)
+        assertTrue(countingPictures { assertRefusedAsCovered(picturing(hidden)) } > 0)
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    fun aFillWithoutLeaveForAScreenshotTakesNoneAndMissesThePlainSheet() {
+        launchPaintOrderFixture()
+        val field = QaHierarchyFixtureActivity.SHEET_INPUT_IDENTIFIER
+        val covered = node(qaSnapshot(), field)
+        val seen = countingPictures {
+            assertRefusedAsCovered(picturing(fill(field, covered, "after", "op-pictured-fill")))
+        }
+        assertTrue(seen > 0)
+        val pictures = countingPictures {
+            val typed = dispatcher.dispatch(fill(field, covered, "after", "op-unpictured-fill")).getJSONObject("data")
+            assertEquals(typed.toString(), "performed", typed.getString("focusTap"))
+        }
+        assertEquals(0, pictures)
+    }
+
+    private fun assertRefusedAsCovered(command: JSONObject) {
+        try {
+            dispatcher.dispatch(command)
+            fail("a covered control must refuse")
+        } catch (refusal: FocusTargetOccludedException) {
+            assertEquals(MutationDisposition.NONE, refusal.mutation)
+        }
+    }
+
+    private fun countingPictures(block: () -> Unit): Int {
+        val take = dispatcher.takeCoverScreenshot
+        var pictures = 0
+        dispatcher.takeCoverScreenshot = {
+            pictures += 1
+            take()
+        }
+        try {
+            block()
+        } finally {
+            dispatcher.takeCoverScreenshot = take
+        }
+        return pictures
+    }
+
+    private fun launchPaintOrderFixture() {
+        val intent = Intent()
+            .setClassName(testPackage, QaHierarchyFixtureActivity::class.java.name)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .putExtra(QaHierarchyFixtureActivity.PAINT_ORDER, true)
+        instrumentation.targetContext.startActivity(intent)
+        val shown = Until.hasObject(By.desc(QaHierarchyFixtureActivity.LAYER_TAB_IDENTIFIER))
+        assertTrue(UiDevice.getInstance(instrumentation).wait(shown, 10_000))
+        awaitFixtureWindow()
     }
 
     @Test
@@ -123,10 +290,18 @@ class QaHierarchyInstrumentedTest {
     // The keyboard a tap opens is that tap's visible effect: the read after the tap must see it.
     @Test
     fun anExactTapThatOpensTheKeyboardReturnsOnceTheKeyboardIsShown() {
-        assertFalse(qaSnapshot().getBoolean("keyboardVisible"))
-        val input = node(qaSnapshot(), QaHierarchyFixtureActivity.KEYBOARD_INPUT_IDENTIFIER)
+        // Cold IME startup can exceed the tap budget. Start it outside the measurement,
+        // then use a fresh, unfocused input so only the exact tap can reopen it.
+        val field = QaHierarchyFixtureActivity.KEYBOARD_INPUT_IDENTIFIER
+        startKeyboard(field)
+        leaveFixture()
+        launchFixture()
+        val before = qaSnapshot()
+        assertFalse(before.getBoolean("keyboardVisible"))
+        val input = node(before, field)
+        assertFalse(input.optBoolean("focused"))
         val tapped = dispatcher.dispatch(
-            press(QaHierarchyFixtureActivity.KEYBOARD_INPUT_IDENTIFIER, input, EditText::class.java.name)
+            press(field, input, EditText::class.java.name)
                 .put("keyboardWaitMs", CORE_SETTLE_BUDGET_MS),
         )
         val data = tapped.getJSONObject("data")
@@ -155,6 +330,23 @@ class QaHierarchyInstrumentedTest {
         ).getJSONObject("data")
         assertTrue(unbounded.toString(), unbounded.getBoolean("tapped"))
         assertFalse(unbounded.toString(), unbounded.has("keyboardShown"))
+    }
+
+    // A synthesized touch can be lost during cold startup without requesting the IME.
+    private fun startKeyboard(field: String) {
+        val root = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+        val matches = try {
+            root.findAccessibilityNodeInfosByText(field)
+        } finally {
+            root.release()
+        }
+        try {
+            val editor = matches.single { it.contentDescription == field }
+            assertTrue("fixture must accept the keyboard click", editor.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        } finally {
+            matches.forEach { it.release() }
+        }
+        awaitState("the soft keyboard to start", ::keyboardWindowListed)
     }
 
     private fun keyboardWindowListed(): Boolean = instrumentation.uiAutomation.windows.any {
@@ -311,6 +503,20 @@ class QaHierarchyInstrumentedTest {
                 assertEquals("available", provenanceOutcome(data))
                 assertEquals("direct", data.getJSONArray("labelProvenance").getJSONObject(0).getString("labelSource"))
             }
+        }
+    }
+
+    @Test
+    fun aQaSnapshotReadsAnIdentifierChangedWithoutAnAccessibilityEvent() {
+        fun rows(presence: Boolean) = snapshotNodes(qaSnapshot(presence))
+            .count { it.getString("identifier") == QaHierarchyFixtureActivity.COUNTER_ROW_ID }
+        for (presence in listOf(false, true)) {
+            val visit = CounterVisit()
+            assertEquals(0, rows(presence))
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_TOGGLE_ROW_ID, 0)
+            assertEquals("the added identifier, presence=$presence", 1, rows(presence))
+            visit.exchange(QaHierarchyFixtureActivity.COUNTER_TOGGLE_ROW_ID, 0)
+            assertEquals("the removed identifier, presence=$presence", 0, rows(presence))
         }
     }
 
@@ -498,9 +704,7 @@ class QaHierarchyInstrumentedTest {
                 ready.recycle()
             }
             assertTrue(UiDevice.getInstance(instrumentation).wait(Until.hasObject(By.res(counterResource)), 5_000))
-            val deadline = SystemClock.uptimeMillis() + 5_000
-            while (!fixtureWindowListed() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
-            assertTrue(fixtureWindowListed())
+            awaitFixtureWindow()
         }
 
         fun exchange(command: Int, expectedCount: Int) {
@@ -669,6 +873,9 @@ class QaHierarchyInstrumentedTest {
 
     private fun inputText(identifier: String): String? =
         UiDevice.getInstance(instrumentation).findObject(By.desc(identifier))?.text
+
+    // The core sends this only while the run withholds no screenshots.
+    private fun picturing(command: JSONObject): JSONObject = command.put("coverScreenshot", true)
 
     private fun press(identifier: String, node: JSONObject, type: String = Button::class.java.name): JSONObject {
         val rect = node.getJSONObject("rect")

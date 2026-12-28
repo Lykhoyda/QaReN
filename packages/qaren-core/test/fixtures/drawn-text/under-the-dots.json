@@ -1,0 +1,6 @@
+[
+ {"picture":"menu-icon.png","text":"Hepatitis F","drawnOn":"iPhone 17 Pro simulator","rect":[8.0,8.003,90,38.67],"lines":[{"box":[-4.50345382229652e-10,0.2073170730126468,0.9433962264150944,0.25609756097560976],"text":"Hepatitis ...","confidence":1}],"drawn":"whole"},
+ {"picture":"menu-icon-close.png","text":"Hepatitis\nF","drawnOn":"macOS, system font","rect":[8.0,8.0,82.33333333333333,36],"lines":[{"box":[-0.0008136651196478872,0.20821786517861662,0.9070327346389359,0.30151298718574726],"text":"Hepatitis...","confidence":1}],"drawn":"whole"},
+ {"picture":"cut-with-room.png","text":"Covers theft, fire and water damage at home","drawnOn":"macOS, system font","rect":[8.0,8.0,204,47.333333333333336],"lines":[{"box":[0.03939393932568931,0.17894736828354674,0.9030303030303031,0.3052631578947369],"text":"Covers theft, fire and wa...","confidence":1}],"drawn":"cut"},
+ {"picture":"cut-in-badge.png","text":"Covers theft, fire and water damage at home","drawnOn":"macOS, system font","rect":[8.0,8.0,164,52],"lines":[{"box":[0.11111111092779656,0.3039215685680332,0.7555555555555555,0.23529411764705888],"text":"Covers theft, fire and","confidence":1},{"box":[0.11111111097262476,0.5490196077578858,0.7777777777777778,0.196078431372549],"text":"water damage at ho...","confidence":1}],"drawn":"cut"}
+]

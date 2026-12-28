@@ -248,17 +248,21 @@ fn process_exited(_pid: i32) -> bool {
     false
 }
 
-// Only the kernel's own answer counts: no process holds the pid, or the one that does is a zombie, which has
-// already ended. A process another user owns, or any read that fails otherwise, is not proven ended.
+// <sys/proc_info.h>; the libc crate does not carry it.
+#[cfg(target_os = "macos")]
+const PROC_FLAG_INEXIT: u32 = 4;
+
+// Only the kernel's own answer counts: no process holds the pid, or the one that does has begun its exit. The kernel
+// stops a process's other threads before it sets that flag and never clears it, so the flag covers the time between
+// the live process list and the zombie, when the identity reads already fail, and the zombie too. A process another
+// user owns, or any read that fails otherwise, is not proven ended.
+// One read decides: with a second one, the process could be reaped in between and read as unknown.
 #[cfg(target_os = "macos")]
 fn process_exited(pid: i32) -> bool {
     use std::mem::{size_of, MaybeUninit};
-    if unsafe { libc::kill(pid, 0) } != 0 {
-        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    }
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = size_of::<libc::proc_bsdinfo>();
-    // A nonzero argument lets the BSD-info read return a zombie.
+    // A nonzero argument lets the BSD-info read return a process the kernel no longer lists as live.
     let read = unsafe {
         libc::proc_pidinfo(
             pid,
@@ -268,11 +272,14 @@ fn process_exited(pid: i32) -> bool {
             size as libc::c_int,
         )
     };
+    if read <= 0 {
+        return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
     if read != size as libc::c_int {
         return false;
     }
     let info = unsafe { info.assume_init() };
-    info.pbi_pid == pid as u32 && info.pbi_status == libc::SZOMB
+    info.pbi_pid == pid as u32 && info.pbi_flags & PROC_FLAG_INEXIT != 0
 }
 
 pub fn observe(pid: i32, with_argv: bool) -> Option<Observation> {

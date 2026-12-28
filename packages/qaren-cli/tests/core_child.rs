@@ -3,7 +3,7 @@ mod common;
 use qaren::core::{self, Budgets, CoreRequest, CoreTarget, Verdict};
 use qaren::exec::{CmdOutput, CmdSpec, HoldStdout, MockRunner, PipedChild, Runner, Spawned};
 use qaren::failure::FailureCode;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1533,14 +1533,19 @@ fn request() -> CoreRequest {
         platform: "ios".to_string(),
         app_id: "com.rndevagent.testapp".to_string(),
         app_root: PathBuf::from("/tmp/app"),
+        own_blocks_only: false,
         run_dir: PathBuf::from("/tmp/qaren-runs/check"),
         lease: format!("{RUN}:abcdef0123456789abcdef0123456789"),
         login_block: None,
         login_marker: None,
         app_source: None,
+        screen_content: None,
+        interaction: None,
+        mock_scenario: None,
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,
+        pace_ms: None,
         target: CoreTarget {
             device_id: "AAAA-1111".to_string(),
             device_name: "qaren-check".to_string(),
@@ -2207,6 +2212,46 @@ fn slot_failure_path_diagnostics_keep_only_ruled_fields() {
     });
 }
 
+// Intent: the time and outcome of the cover check's two reads can be counted from a run's own log, also
+// when the run has private inputs and keeps no raw output (approved plan for iOS Waits on covered
+// elements, rows R1.14 and D1.2).
+#[test]
+fn the_cover_checks_reads_reach_private_diagnostics() {
+    use qaren::redact::{with_input_scope, InputValues};
+    use std::ffi::OsString;
+    use std::sync::Arc;
+    let repo = common::temp_repo();
+    let inputs = Arc::new(InputValues::from_entries([(
+        OsString::from("QAREN_INPUT_PASSWORD"),
+        OsString::from("private-synthetic-value"),
+    )]));
+    let point = |stage: &str, outcome: &str, ms: u64| {
+        serde_json::json!({"kind":"metric","stage":stage,"edge":"point","outcome":outcome,"at":300,"line":7,"ms":ms})
+    };
+    let sent = [
+        point("cover-layout", "ok", 91),
+        point("cover-reading", "failed", 550),
+        point("cover-guess", "ok", 1),
+    ];
+    let mut stdout = String::new();
+    for (i, event) in sent.iter().enumerate() {
+        stdout.push_str(&envelope(i as u64 + 2, "diagnostic", &event.to_string()));
+        stdout.push('\n');
+    }
+    stdout.push_str(&envelope(5, "result", &pass_ledger(&[])));
+    stdout.push('\n');
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    let outcome = with_input_scope(inputs, || run_child(&mut mock, &repo.join("core.log")));
+    assert_eq!(outcome.verdict, Verdict::Pass);
+    let stored = std::fs::read_to_string(repo.join("core-diagnostics.jsonl")).unwrap();
+    let got: Vec<serde_json::Value> = stored
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(got, sent[..2]);
+}
+
 #[test]
 fn t6_dispatch_trace_reaches_private_diagnostics_with_closed_words() {
     use qaren::redact::{with_input_scope, InputValues};
@@ -2304,6 +2349,7 @@ fn a_real_slot_child_keeps_raw_logs_withheld_while_retaining_structured_diagnost
             &raw_log,
             &annotated,
             Some(&resolved),
+            None,
             None,
         )
         .unwrap();
@@ -2679,6 +2725,42 @@ fn a_typed_refusal_keeps_its_walk_speed_and_drops_a_malformed_one() {
     }
 }
 
+// Intent: a run that ends in a refusal still reports what its drawn-text checks saw (approved
+// drawn-text check plan, row G2.10).
+#[test]
+fn a_typed_refusal_keeps_its_drawn_text_counts_and_drops_malformed_ones() {
+    for (drawn, expected) in [
+        (
+            serde_json::json!({"whole": 2, "cut": 0, "unread": 1, "notRun": 3, "causes": {"budget": 1, "platform": 3}}),
+            Some((2, 0, 1, 3, 2)),
+        ),
+        (serde_json::json!({"whole": "two"}), None),
+    ] {
+        let repo = common::temp_repo();
+        let refusal = serde_json::json!({"verdict":"REFUSED","code":"METRO_ORIGIN_MISMATCH",
+            "message":"port","drawnText":drawn});
+        let mut mock = MockRunner::new();
+        mock.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &format!("{}\n", envelope(2, "result", &refusal.to_string())),
+            Some(4),
+        );
+        let outcome = run_child(&mut mock, &repo.join("core.log"));
+        assert!(matches!(outcome.verdict, Verdict::Refused { .. }));
+        assert_eq!(
+            outcome.ledger.drawn_text.map(|drawn| (
+                drawn.whole,
+                drawn.cut,
+                drawn.unread,
+                drawn.not_run,
+                drawn.causes.len()
+            )),
+            expected
+        );
+    }
+}
+
 #[test]
 fn jev_refusal_accounting_is_optional_but_strict_when_present() {
     for jev in [
@@ -2947,6 +3029,55 @@ fn wait_allows_the_full_retry_reask_and_scroll_schedules_before_the_absolute_cap
             failure.detail.contains("walk exceeded its 1200s budget"),
             "{}",
             failure.detail
+        );
+    }
+}
+
+// Intent: the --pace waits count toward the whole-walk limit, so a paced walk that runs out of it is told which limit to
+// raise. Raising that limit does not help a walk the per-step limit stopped.
+#[test]
+fn a_paced_walk_that_runs_out_names_the_walk_limit() {
+    for (pace_ms, walk_seconds, step_seconds, named) in [
+        (Some(4_000), 5, 1200, true),
+        (None, 5, 1200, false),
+        (Some(4_000), 1200, 5, false),
+    ] {
+        let repo = common::temp_repo();
+        let mut inner = MockRunner::new();
+        inner.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &format!(
+                "{}\n{}\n",
+                envelope(2, "admitted", "{}"),
+                envelope(3, "row", &row(1, 1, "pass"))
+            ),
+            None,
+        );
+        let mut runner = ScheduleRunner {
+            started_ms: inner.now_epoch_ms(),
+            inner,
+            intervals: scroll_schedule().into(),
+            after_schedule_ms: 5_001,
+        };
+        let request = CoreRequest {
+            pace_ms,
+            ..request()
+        };
+        let child = core::spawn(&mut runner, &spec(), &repo.join("core.log"), &request).unwrap();
+        let budgets = Budgets {
+            walk_seconds,
+            step_seconds,
+        };
+        let failure = core::wait(&mut runner, child, budgets, &mut |_, _| {})
+            .failure
+            .unwrap();
+        assert_eq!(failure.code, FailureCode::WalkDeadlineExceeded);
+        assert_eq!(
+            failure.next_action.contains("QAREN_WALK_SECONDS"),
+            named,
+            "{}",
+            failure.next_action
         );
     }
 }
@@ -3315,6 +3446,7 @@ fn the_request_names_the_app_root_and_replay_ledgers_are_typed() {
     let outcome = run_child(&mut mock, &repo.join("core.log"));
     let written: serde_json::Value = serde_json::from_str(mock.piped_stdin_text(0).trim()).unwrap();
     assert_eq!(written["payload"]["appRoot"], "/tmp/app");
+    assert!(written["payload"].get("ownBlocksOnly").is_none());
     assert_eq!(outcome.verdict, Verdict::Pass);
     assert_eq!(outcome.ledger.path, "replay→walk@10");
     assert_eq!(outcome.ledger.blocks[0].source, "patched");
@@ -3508,11 +3640,13 @@ fn core_log_redacts_test_pii_and_withholds_each_write_after_secure_promotion() {
             "node",
             &["--input-type=module", "-e", script, entry.to_str().unwrap()],
             5,
-        );
+        )
+        // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+        .env("QAREN_HOME", repo.join("home").to_str().unwrap());
         let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
         let log = repo.join("core.log");
         let child =
-            core::spawn_private(&mut runner, &spec, &log, &request(), Some(&resolved), None)
+            core::spawn_private(&mut runner, &spec, &log, &request(), Some(&resolved), None, None)
                 .unwrap();
         let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
         assert_eq!(outcome.verdict, Verdict::Pass);
@@ -3579,6 +3713,134 @@ fn the_first_step_start_is_retained_without_becoming_a_ledger_row() {
     assert_eq!(outcome.verdict, Verdict::Pass);
     assert_eq!(outcome.ledger.steps.len(), 1);
     assert_eq!(outcome.first_step_start_ms, Some(50));
+}
+
+// Intent: while a plan line waits for a person, the run tells them what to do, once, even with progress off,
+// and rings a terminal they may have stepped away from.
+#[test]
+fn a_person_step_is_announced_once_on_stderr_and_in_the_event_stream() {
+    const CUE: &str = "▸ line 3 · your turn: open the Orders tab for ••• (up to 90 s)";
+    for (progress, terminal, bell) in [
+        ("off", false, false),
+        ("plain", false, false),
+        ("off", true, true),
+        ("plain", true, true),
+        ("", true, true),
+    ] {
+        let dir = common::temp_dir("person-cue");
+        let mut worker = std::process::Command::new(std::env::current_exe().unwrap());
+        worker
+            .args(["--exact", "person_cue_worker", "--nocapture"])
+            .env("QAREN_PERSON_CUE_DIR", &dir)
+            .env("QAREN_PROGRESS", progress);
+        let shown = if terminal {
+            stderr_on_a_terminal(worker)
+        } else {
+            let output = worker.output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stderr).unwrap()
+        };
+        let case = format!("{progress:?} terminal={terminal}: {shown:?}");
+        assert_eq!(shown.matches("your turn").count(), 1, "{case}");
+        assert!(shown.contains(CUE), "{case}");
+        assert_eq!(shown.contains('\u{7}'), bell, "{case}");
+
+        let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        let cues: Vec<(u64, serde_json::Value)> = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["event"] == "step")
+            .map(|event| {
+                let payload = &event["payload"];
+                (payload["line"].as_u64().unwrap(), payload["cue"].clone())
+            })
+            .collect();
+        let asked = serde_json::json!({"words": "open the Orders tab for •••", "limitMs": 90_000});
+        assert_eq!(
+            cues,
+            [(3, asked.clone()), (3, asked), (4, serde_json::Value::Null)]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn stderr_on_a_terminal(mut worker: std::process::Command) -> String {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    let (mut master, mut slave) = (0, 0);
+    let (mut main, terminal) = unsafe {
+        assert_eq!(
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            0
+        );
+        (
+            std::fs::File::from_raw_fd(master),
+            std::fs::File::from_raw_fd(slave),
+        )
+    };
+    let mut child = worker
+        .stdout(std::process::Stdio::null())
+        .stderr(terminal)
+        .spawn()
+        .unwrap();
+    // The command keeps its own copy of the terminal; the read below ends only once every copy closes.
+    drop(worker);
+    let mut shown = Vec::new();
+    let mut chunk = [0; 4096];
+    // Linux answers EIO, not end of file, when the last writer closes.
+    while let Ok(read) = main.read(&mut chunk) {
+        if read == 0 {
+            break;
+        }
+        shown.extend_from_slice(&chunk[..read]);
+    }
+    assert!(child.wait().unwrap().success());
+    String::from_utf8(shown).unwrap()
+}
+
+#[test]
+fn person_cue_worker() {
+    let Some(dir) = std::env::var_os("QAREN_PERSON_CUE_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let mut request = request();
+    request.prepared = serde_json::json!({"hash": "test", "blocks": [{"items": [
+        {"kind": "wait", "line": 3, "timeoutMs": 90_000,
+         "person": "open the Orders tab\u{1b}\u{7} for •••"},
+        {"kind": "wait", "line": 4, "timeoutMs": 8_000},
+    ]}]});
+    let start = |seq, operation, line| {
+        envelope(
+            seq,
+            "start",
+            &format!(r#"{{"operationId":{operation},"line":{line},"kind":"step","t":50}}"#),
+        )
+    };
+    let rows = [row(3, 1, "pass")];
+    let stdout = format!(
+        "{}\n{}\n{}\n{}\n{}\n",
+        start(2, 1, 3),
+        start(3, 1, 3),
+        start(4, 2, 4),
+        envelope(5, "row", &rows[0]),
+        envelope(6, "result", &pass_ledger(&rows))
+    );
+    qaren::progress::enable();
+    qaren::events::init();
+    qaren::events::attach(&dir.join("events.jsonl"));
+    let mut mock = MockRunner::new();
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    let child = core::spawn(&mut mock, &spec(), &dir.join("core.log"), &request).unwrap();
+    let outcome = core::wait(&mut mock, child, budgets(), &mut |_, _| {});
+    qaren::progress::close();
+    qaren::events::finish();
+    assert_eq!(outcome.verdict, Verdict::Pass);
 }
 
 #[test]
@@ -3874,11 +4136,18 @@ fn screenshot_withholding_metrics_accept_only_closed_words_on_withheld_frames() 
     with_input_scope(inputs, || {
         let metric = json!({"kind":"metric","stage":"screenshot","edge":"point","outcome":"withheld","at":1,"withheld":"echo","source":"typed"});
         let qualified = json!({"kind":"other","stage":"screenshot","edge":"point","outcome":"withheld","at":1,"withheld":"generic-value"});
+        let unread = json!({"kind":"other","stage":"screenshot","edge":"point","outcome":"withheld","at":1,"withheld":"unread-secure"});
         let mut wrong_stage = qualified.clone();
         wrong_stage["stage"] = "capture".into();
         let mut wrong_kind = qualified.clone();
         wrong_kind["kind"] = "private-synthetic-value".into();
-        let mut payloads = vec![metric.clone(), qualified.clone(), wrong_stage, wrong_kind];
+        let mut payloads = vec![
+            metric.clone(),
+            qualified.clone(),
+            unread.clone(),
+            wrong_stage,
+            wrong_kind,
+        ];
         for (key, value) in [
             ("stage", "capture"),
             ("outcome", "ok"),
@@ -3911,7 +4180,7 @@ fn screenshot_withholding_metrics_accept_only_closed_words_on_withheld_frames() 
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(got, vec![metric, qualified]);
+        assert_eq!(got, vec![metric, qualified, unread]);
     });
 }
 
@@ -3960,10 +4229,11 @@ fn media_diagnostics_reach_the_private_sink_with_unused_or_absent_inputs() {
                     if unused { "unused" } else { "absent" },
                 ],
                 5,
-            );
+            )
+            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
             let log_path = repo.join("core.log");
             let child =
-                core::spawn_private(&mut runner, &fixture, &log_path, &request(), None, None)
+                core::spawn_private(&mut runner, &fixture, &log_path, &request(), None, None, None)
                     .unwrap();
             let result = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
             assert_eq!(result.verdict, Verdict::Pass);
@@ -4991,6 +5261,67 @@ fn play_protect_accounting_survives_a_result_received_during_cancellation() {
     );
 }
 
+fn named_mock() -> Option<core::CoreMockScenario> {
+    Some(core::CoreMockScenario {
+        v: 1,
+        name: "comments-roundtrip".into(),
+        nonce: "0123456789abcdef0123456789abcdef".into(),
+        login_steps: Vec::new(),
+    })
+}
+
+// The approved design of `check --mock-scenario`: a line with one byte that is not text ends the walk, and
+// a runner the core names after it is still recorded, so it can be stopped.
+#[test]
+fn a_mocked_walk_refuses_a_line_that_is_not_text_and_keeps_the_runner_it_started() {
+    use qaren::exec::RealRunner;
+    // Only the byte is wrong: an ordinary walk reads another in its place and goes on.
+    let note = envelope(2, "diagnostic", r#"{"kind":"?"}"#);
+    let driver = envelope(3, "resource", r#"{"kind":"runner_driver","pid":4242}"#);
+    for mocked in [false, true] {
+        let repo = common::temp_repo();
+        let mut said = format!("{note}\n{driver}\n").into_bytes();
+        let byte = said.iter().position(|byte| *byte == b'?').unwrap();
+        said[byte] = 0xff;
+        std::fs::write(repo.join("said"), said).unwrap();
+        let args = ["-c", "read -r _; cat said; exec sleep 5"];
+        let mut spec = CmdSpec::new("core fixture", "/bin/sh", &args, 20);
+        spec.cwd = Some(repo.to_path_buf());
+        let mut request = request();
+        request.mock_scenario = named_mock().filter(|_| mocked);
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let child = core::spawn(&mut runner, &spec, &repo.join("core.log"), &request).unwrap();
+        let mut drivers = Vec::new();
+        let brief = Budgets {
+            walk_seconds: 1,
+            step_seconds: 1,
+        };
+        let outcome = core::wait(&mut runner, child, brief, &mut |_, pid| drivers.push(pid));
+        assert_eq!(drivers, [4242]);
+        let refused = matches!(&outcome.verdict, Verdict::Refused { code, .. } if code == "MOCK_PROTOCOL_UNAVAILABLE");
+        assert_eq!(refused, mocked, "{:?}", outcome.verdict);
+    }
+}
+
+// The approved design of `check --mock-scenario`: what ended the run first stays its cause, even over a
+// line that its stopped child cut short.
+#[test]
+fn a_cancelled_mocked_walk_keeps_its_cause_over_a_broken_line() {
+    for (kind, payload) in [("row", "{}"), ("result", r#"{"verdict":"PASS"}"#)] {
+        let repo = common::temp_repo();
+        let mut request = request();
+        request.mock_scenario = named_mock();
+        let mut mock = MockRunner::new();
+        let line = envelope(2, kind, payload) + "\n";
+        mock.expect_spawn_piped("walk.js", 9000, &line, None);
+        let child = core::spawn(&mut mock, &spec(), &repo.join("core.log"), &request).unwrap();
+        mock.cancel_at_ms = Some((0, "received SIGTERM".into()));
+        let outcome = core::wait(&mut mock, child, budgets(), &mut |_, _| {});
+        let failure = outcome.failure.expect(kind);
+        assert_eq!(failure.code, FailureCode::RunCancelled, "{kind}");
+    }
+}
+
 fn request_fault_wire() -> serde_json::Value {
     serde_json::json!({
         "rules": [
@@ -5063,6 +5394,85 @@ fn request_fault_accounting_is_kept_on_each_result_and_rejects_inconsistent_inpu
         run_result(&empty, 0).failure.unwrap().code,
         FailureCode::CoreResultMissing
     );
+}
+
+// Intent: a bug report showed React Native's LogBox bar over an error view a forced failure opened. The report says in
+// words that QaReN kept the bar off, how many messages it held back, and when it could not.
+#[test]
+fn a_log_box_reading_is_kept_in_the_ledger_and_named_in_the_report() {
+    use qaren::report::{self, ReportInput};
+    let off = "; React Native's LogBox bar was kept off the screen";
+    let hidden = |logs: u32, rejections: u32| {
+        serde_json::json!({"bar": "hidden", "hiddenLogs": logs, "unhandledRejections": rejections})
+    };
+    for (cleanup, log_box, words) in [
+        ("cleared", hidden(0, 0), off.to_string()),
+        (
+            "cleared",
+            hidden(1, 0),
+            format!("{off}, with 1 development log message behind it"),
+        ),
+        (
+            "cleared",
+            hidden(2, 1),
+            format!("{off}, with 2 development log messages behind it, 1 of them an unhandled promise rejection"),
+        ),
+        (
+            "cleared",
+            hidden(2, 2),
+            format!("{off}, with 2 development log messages behind it, 2 of them unhandled promise rejections"),
+        ),
+        (
+            "reloaded",
+            hidden(1, 0),
+            format!("{off}, with 1 development log message behind it, until the app's JavaScript restarted"),
+        ),
+        (
+            "cleared",
+            serde_json::json!({"bar": "unavailable"}),
+            "; React Native's LogBox bar could not be turned off and may cover part of a screen".into(),
+        ),
+    ] {
+        let mut result = block_ledger("walk", "discovered");
+        result["requestFaults"] = request_fault_wire();
+        result["requestFaults"]["cleanup"] = cleanup.into();
+        result["requestFaults"]["logBox"] = log_box.clone();
+        let outcome = run_result(&result, 0);
+        assert!(outcome.failure.is_none(), "{log_box}: {:?}", outcome.failure);
+        assert_eq!(
+            serde_json::to_value(&outcome.ledger).unwrap()["requestFaults"]["logBox"],
+            log_box
+        );
+        let line = report::summarize(&outcome.ledger)
+            .request_faults
+            .unwrap()
+            .summary_line();
+        assert!(line.ends_with(&words), "{line}");
+        let report = report::render(&ReportInput {
+            installed_app: None,
+            run_id: RUN,
+            platform: "ios",
+            app_id: "com.example",
+            device: "test-device",
+            ledger: &outcome.ledger,
+            video: None,
+        });
+        assert!(report.contains(&words), "{report}");
+    }
+    for bad in [
+        serde_json::json!({"bar": "shown"}),
+        serde_json::json!({"bar": "hidden", "hiddenLogs": 1}),
+        serde_json::json!({"bar": "hidden", "hiddenLogs": 1, "unhandledRejections": 2}),
+        serde_json::json!({"bar": "hidden", "hiddenLogs": 1, "unhandledRejections": 0, "text": "private-wire-field"}),
+        serde_json::json!({"bar": "unavailable", "text": "private-wire-field"}),
+    ] {
+        let mut result = block_ledger("walk", "discovered");
+        result["requestFaults"] = request_fault_wire();
+        result["requestFaults"]["logBox"] = bad.clone();
+        let failure = run_result(&result, 0).failure.expect("an unknown reading");
+        assert_eq!(failure.code, FailureCode::CoreResultMissing, "{bad}");
+        assert!(!failure.detail.contains("private-wire-field"));
+    }
 }
 
 #[test]
@@ -5152,4 +5562,283 @@ fn request_fault_accounting_survives_a_result_received_during_cancellation() {
         serde_json::to_value(outcome.ledger).unwrap()["requestFaults"],
         summary
     );
+}
+
+// Intent of the two tests below: the receipt names a late failure exactly as its plan line, its arm row and the
+// final count agree on it, and a run whose late failure is unaccounted for is never a pass.
+const LATE_PLAN: &str =
+    "1. Fail the next POST request to \"/save\" with status 500 after 250 ms\n";
+
+fn late_request() -> CoreRequest {
+    prepared_request(LATE_PLAN)
+}
+
+fn prepared_request(plan: &str) -> CoreRequest {
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core/dist/qa/plan.js");
+    let script = "const {parsePlan, preparePlan} = await import('file://' + process.argv[1]); \
+         const plan = process.argv[2]; console.log(JSON.stringify(preparePlan(plan, parsePlan(plan).blocks)));";
+    let output = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .args([module.to_str().unwrap(), plan])
+        .output()
+        .unwrap();
+    CoreRequest {
+        plan: plan.into(),
+        prepared: serde_json::from_slice(&output.stdout).unwrap(),
+        ..request()
+    }
+}
+
+#[test]
+fn a_late_failure_crosses_the_real_core_pipe_and_ends_as_a_pass_only_once_the_app_got_it() {
+    use qaren::exec::RealRunner;
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+    // The app is a scripted JavaScript realm that saves right after the rule is armed; the entry, walker, session,
+    // in-app hook, writer and this pipe are real.
+    let script = r#"
+        const [core, wait] = process.argv.slice(1);
+        const load = (path) => import('file://' + core + path);
+        const vm = await import('node:vm');
+        const { mainRequest } = await load('/dist/qa/walk.js');
+        const { ObservedPrivacy } = await load('/dist/qa/privacy.js');
+        const { RequestFaultSession } = await load('/dist/qa/request-faults.js');
+        const { walker, screen, element, scriptedJudge } = await load('/test/unit/qa/judgment-fixtures.ts');
+        const app = vm.createContext({ setTimeout, clearTimeout });
+        vm.runInContext('function fetch() { throw 1; } fetch.polyfill = true; function Response() {}', app);
+        const reader = (await import('node:readline')).createInterface({ input: process.stdin });
+        reader.once('line', async (line) => {
+            const request = JSON.parse(line).payload;
+            process.env.QAREN_DEVICE_LEASE = request.lease;
+            const session = new RequestFaultSession(async (expression) => {
+                if (expression.includes('S.finish(')) await new Promise((r) => setTimeout(r, Number(wait)));
+                const value = JSON.parse(JSON.stringify(vm.runInContext(expression, app)));
+                if (expression.includes('S.add(')) vm.runInContext("fetch('/save', { method: 'POST' }).catch(() => {})", app);
+                return { value };
+            });
+            const privacy = new ObservedPrivacy();
+            const { deps } = walker([], scriptedJudge(() => ({})));
+            deps.captureScreen = async () => screen([element('@save', 'Save')]);
+            await mainRequest(request, privacy, process.ppid, undefined, async (_request, row) => {
+                Object.assign(deps, { privacy, row, requestFaults: session });
+                return { deps, requestFaults: session, admittedAtMs: request.t0, close: async () => {} };
+            });
+        });
+    "#;
+    for (wait, passes) in [("400", true), ("0", false)] {
+        let repo = common::temp_repo();
+        let args = ["--input-type=module", "-e", script, core.to_str().unwrap(), wait];
+        let spec = CmdSpec::new("core fixture", "node", &args, 20)
+            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let log = repo.join("core.log");
+        let child =
+            core::spawn_private(&mut runner, &spec, &log, &late_request(), None, None, None).unwrap();
+        let outcome = core::wait(&mut runner, child, budgets(), &mut |_, _| {});
+        match &outcome.verdict {
+            Verdict::Pass => assert!(passes),
+            Verdict::Refused { code, message } => {
+                assert!(!passes, "{message}");
+                assert_eq!(code, "REQUEST_FAULT_UNAVAILABLE");
+                assert!(message.contains("line 1 was still waiting"), "{message}");
+            }
+            Verdict::Fail => panic!("{:?}", outcome.failure),
+        }
+        let faults = qaren::report::summarize(&outcome.ledger).request_faults.unwrap();
+        assert_eq!(
+            faults.summary_line(),
+            "line 1: 1 of 1 POST request held to fail with 500 after 250 ms; rules cleared in the app"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+// Intent: the ask that a fixture's content reaches the app only through the private pipe and stays out of every log,
+// and that an answer the receipt cannot account for is never a pass.
+const ANSWER_PLAN: &str =
+    "1. Answer the next GET request to \"/items\" with fixture \"held.json\"\n";
+const ANSWER_TEXT: &str = "{\"title\":\"PRIVATE-MARKER-ALPHA\"}";
+
+#[test]
+fn a_fixture_crosses_the_real_core_pipe_and_the_app_gets_its_text() {
+    use qaren::exec::RealRunner;
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+    // The app is a scripted JavaScript realm that asks right after the rule is armed; the stdin entry, table, walker,
+    // session, in-app hook, writer and this pipe are real.
+    let script = r#"
+        const [core, change] = process.argv.slice(1);
+        const load = (path) => import('file://' + core + path);
+        const vm = await import('node:vm');
+        const { runWalkStdin, makeRequestFaultSession } = await load('/dist/qa/walk.js');
+        const { walker, screen, element, scriptedJudge } = await load('/test/unit/qa/judgment-fixtures.ts');
+        if (change) {
+            const write = process.stdout.write.bind(process.stdout);
+            const edit = { status: (r) => { r.status = 201; }, file: (r) => { r.fixtureFile = 'other.json'; },
+                type: (r) => { r.action = 'status'; }, body: (r) => { r.text = 'PRIVATE-MARKER-ALPHA'; },
+                summary: (_r, payload) => { delete payload.requestFaults; }, input: () => {} }[change];
+            process.stdout.write = (chunk, ...rest) => {
+                const lines = String(chunk).split('\n').map((line) => {
+                    if (!line.includes('"type":"result"')) return line;
+                    const message = JSON.parse(line);
+                    edit(message.payload.requestFaults.rules[0], message.payload);
+                    return JSON.stringify(message);
+                });
+                return write(lines.join('\n'), ...rest);
+            };
+        }
+        const app = vm.createContext({ setTimeout, clearTimeout, got: '' });
+        vm.runInContext(`
+            function fetch() { throw 1; } fetch.polyfill = true;
+            function Response(body, init) { this.body = body; this.status = init.status; }
+            Response.prototype.text = function () { return Promise.resolve(this.body); };
+        `, app);
+        await runWalkStdin(undefined, async (request, row, _start, _close, privacy) => {
+            const session = makeRequestFaultSession(request, async (expression) => {
+                const value = JSON.parse(JSON.stringify(vm.runInContext(expression, app)));
+                if (expression.includes('S.add(')) {
+                    await vm.runInContext("fetch('/items').then((r) => r.text()).then((t) => { got = t; }, (e) => { got = String(e); })", app);
+                    process.stderr.write('the app got ' + app.got + '\n');
+                    if (app.got !== '{"title":"PRIVATE-MARKER-ALPHA"}') throw new Error('wrong answer');
+                }
+                return { value };
+            });
+            const { deps } = walker([], scriptedJudge(() => ({})));
+            deps.captureScreen = async () => screen([element('@row', 'Row'), element('@code', 'code', { kind: 'input' })]);
+            Object.assign(deps, { privacy, row, requestFaults: session });
+            return { deps, requestFaults: session, admittedAtMs: request.t0, close: async () => {} };
+        });
+    "#;
+    let good = BTreeMap::from([("held.json".to_string(), ANSWER_TEXT.to_string())]);
+    let unnamed = BTreeMap::from([("other.json".to_string(), ANSWER_TEXT.to_string())]);
+    for (change, table) in [
+        ("", Some(&good)),
+        ("", None),
+        ("", Some(&unnamed)),
+        ("status", Some(&good)),
+        ("file", Some(&good)),
+        ("type", Some(&good)),
+        ("body", Some(&good)),
+        ("summary", Some(&good)),
+        ("input", Some(&good)),
+    ] {
+        let repo = common::temp_repo();
+        let args = [
+            "--input-type=module",
+            "-e",
+            script,
+            core.to_str().unwrap(),
+            change,
+        ];
+        let spec = CmdSpec::new("core fixture", "node", &args, 20)
+            .env("QAREN_DEVICE_LEASE", &request().lease)
+            .env("QAREN_HOME", repo.join("home").to_str().unwrap());
+        let mut runner = RealRunner::with_log_executable(env!("CARGO_BIN_EXE_qaren").into());
+        let log = repo.join("core.log");
+        let mut request = prepared_request(ANSWER_PLAN);
+        let mut entries = vec![];
+        let mut names = vec![];
+        let mut snapshot = None;
+        if change == "input" {
+            // With a filled input and a login snapshot on the same private line.
+            request = prepared_request(&format!(
+                "{ANSWER_PLAN}2. Fill \"code\" with input CODE (test-pii)\n"
+            ));
+            request.login_block = Some("sign-in".into());
+            request.login_marker =
+                serde_json::from_value(serde_json::json!({"id": "login-screen"})).unwrap();
+            entries.push(("QAREN_INPUT_CODE".into(), "synthetic-code-123456".into()));
+            names.push("CODE".to_string());
+            snapshot = Some(serde_json::json!({"slug": "sign-in", "content": null}));
+        }
+        let scope = std::sync::Arc::new(qaren::redact::InputValues::from_entries(entries));
+        let outcome = qaren::redact::with_input_scope(scope.clone(), || {
+            let resolved = scope.admit(&names).unwrap();
+            qaren::redact::withhold_for_request_fixtures();
+            let child = core::spawn_private(
+                &mut runner,
+                &spec,
+                &log,
+                &request,
+                Some(&resolved),
+                snapshot.as_ref(),
+                table,
+            )
+            .unwrap();
+            core::wait(&mut runner, child, budgets(), &mut |_, _| {})
+        });
+        let core_log = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(!core_log.contains("PRIVATE-MARKER"), "{core_log}");
+        assert!(
+            !format!("{outcome:?}").contains("PRIVATE-MARKER"),
+            "{change}"
+        );
+        match (&outcome.verdict, change, table) {
+            (Verdict::Pass, "" | "input", Some(files)) if files == &good => assert_eq!(
+                qaren::report::summarize(&outcome.ledger)
+                    .request_faults
+                    .unwrap()
+                    .summary_line(),
+                "line 1: 1 of 1 GET request matched fixture held.json (200); rules cleared in the app"
+            ),
+            (Verdict::Refused { code, message }, "", files) if files != Some(&good) => {
+                assert_eq!((code.as_str(), message.as_str()), ("CORE_REFUSED", "request fixtures are invalid"));
+            }
+            (Verdict::Fail, "status" | "file" | "type" | "body" | "summary", _) => assert_eq!(
+                outcome.failure.as_ref().unwrap().detail.as_str(),
+                "invalid request fault accounting",
+                "{change}"
+            ),
+            other => panic!("{other:?} {:?}", outcome.failure),
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+#[test]
+fn a_late_failure_whose_row_or_total_differs_in_one_field_is_never_accepted() {
+    let rule = serde_json::json!({"line": 1, "action": "status", "status": 500, "afterMs": 250, "method": "POST", "scope": "next", "count": 1});
+    let mut total = rule.clone();
+    total["matched"] = 1.into();
+    let request = late_request();
+    let armed = |rule: &serde_json::Value| {
+        let mut row: serde_json::Value = serde_json::from_str(&row(1, 1, "pass")).unwrap();
+        row["requestFault"] = rule.clone();
+        row.to_string()
+    };
+    let run = |streamed: &serde_json::Value, step: &serde_json::Value, total: Option<&serde_json::Value>| {
+        let mut result: serde_json::Value = serde_json::from_str(&pass_ledger(&[armed(step)])).unwrap();
+        if let Some(total) = total {
+            result["requestFaults"] = serde_json::json!({"rules": [total], "cleanup": "cleared"});
+        }
+        let lines = [envelope(2, "row", &armed(streamed)), envelope(3, "result", &result.to_string())];
+        let repo = common::temp_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_spawn_piped("walk.js", 9000, &format!("{}\n", lines.join("\n")), Some(0));
+        let child = core::spawn(&mut mock, &spec(), &repo.join("core.log"), &request).unwrap();
+        let outcome = core::wait(&mut mock, child, budgets(), &mut |_, _| {});
+        let mut rules = outcome.ledger.request_faults.iter().flat_map(|faults| &faults.rules);
+        assert_eq!(rules.any(|rule| rule.matched.is_some()), outcome.verdict == Verdict::Pass, "only a pass shows a count");
+        outcome.verdict
+    };
+    assert_eq!(run(&rule, &rule, Some(&total)), Verdict::Pass);
+    assert_eq!(run(&rule, &rule, None), Verdict::Fail);
+    for (field, value) in [
+        ("line", serde_json::json!(2)),
+        ("status", serde_json::json!(503)),
+        ("afterMs", serde_json::json!(251)),
+        ("afterMs", serde_json::Value::Null),
+        ("url", serde_json::json!("/save")),
+    ] {
+        let changed = |from: &serde_json::Value| {
+            let mut to = from.clone();
+            to[field] = value.clone();
+            to
+        };
+        let (other, other_total) = (changed(&rule), changed(&total));
+        // A streamed row drops a rule of a shape the CLI does not know, so nothing of it is kept.
+        let streamed = if field == "url" { Verdict::Pass } else { Verdict::Fail };
+        assert_eq!(run(&other, &rule, Some(&total)), streamed, "row {field}");
+        assert_eq!(run(&rule, &rule, Some(&other_total)), Verdict::Fail, "total {field}");
+        assert_eq!(run(&rule, &other, Some(&other_total)), Verdict::Fail, "both {field}");
+    }
+    assert_eq!(run(&total, &rule, Some(&total)), Verdict::Fail, "a count on the arm row");
 }

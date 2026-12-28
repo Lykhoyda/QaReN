@@ -137,7 +137,7 @@ fn script_host(mock: &mut MockRunner, repo: &Path) {
 
 fn script_preflight(mock: &mut MockRunner, repo: &Path, list: CmdOutput, app_running: bool) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(mock, repo);
+    script_installed_plan(mock, repo, serde_json::Value::Null);
     script_admission(mock, list, app_running);
     script_host(mock, repo);
     script_build(mock);
@@ -180,8 +180,11 @@ fn script_reread(mock: &mut MockRunner, output: CmdOutput) {
     mock.expect_run(&format!("--bundle-id {APP_ID}"), output);
 }
 
+// The core is proven gone; the log it removed itself on a normal stop is read back as absent.
 fn script_teardown_core(mock: &mut MockRunner) {
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("ps -ww -axo", host_clean());
+    mock.expect_run("--remove-results", build_line("absent"));
 }
 
 // Neither runner product is on the phone after the walk.
@@ -277,6 +280,7 @@ fn a_physical_iphone_walks_the_running_installed_app_and_leaves_it_in_place() {
     assert_eq!(receipt.outcomes["installed_app_build"], "272");
     assert_eq!(receipt.outcomes["candidate_drift"], "none");
     assert_eq!(receipt.cleanup["iphone_runner"], "absent");
+    assert_eq!(receipt.cleanup["iphone_runner_log"], "absent");
     assert_eq!(receipt.cleanup["device_lease"], "removed");
 
     // The core reaches the phone by both ids and the reused process; xcodebuild's destination is the hardware UDID.
@@ -327,6 +331,36 @@ fn a_physical_iphone_walks_the_running_installed_app_and_leaves_it_in_place() {
         "{report}"
     );
     assert_private(&report, HARDWARE);
+}
+
+// A killed check's XCTest log lies in the runner folder that check used, so its record keeps what
+// chose the folder: an override as the core resolved it, and none where the check had none.
+#[test]
+fn an_iphone_check_records_the_folders_that_lead_to_its_runner() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    for (name, value) in [
+        ("QAREN_NATIVE_RUNNER_ROOT", "my-runners"),
+        ("QAREN_ROOT", ""),
+    ] {
+        mock.environment.insert(name.into(), value.into());
+    }
+    script_full(&mut mock, &repo);
+
+    let mut req = physical_request(&repo, &app, HARDWARE);
+    req.runtime_dir = "my-runtime".into();
+    run(&mut mock, &req);
+
+    let phone = RunRecord::load(&repo.join("runs"), &run_id())
+        .unwrap()
+        .resources
+        .ios_physical
+        .unwrap();
+    assert_eq!(phone.runner_runtime, Some(app.join("my-runtime")));
+    assert_eq!(phone.native_runner_root, Some(app.join("my-runners")));
+    assert_eq!(phone.qaren_root, None);
+    let core = mock.calls.iter().find(|c| c.label == "core-walk").unwrap();
+    assert_eq!(core.cwd.as_deref(), Some(app.as_path()));
 }
 
 #[test]
@@ -453,6 +487,7 @@ fn refusals_before_any_phone_command_name_their_code() {
             Box::new(|req: &mut RunRequest, _: &Path| {
                 req.pr = Some(qaren::run::PrTarget {
                     target: "12".into(),
+                    commit: None,
                 })
             }) as Edit,
             FailureCode::InstalledAppUnsupported,
@@ -577,7 +612,7 @@ fn refused_at_admission(script: impl Fn(&mut MockRunner)) -> (qaren::receipt::Re
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(&mut mock, &repo);
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script(&mut mock);
     let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
     assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
@@ -588,6 +623,74 @@ fn refused_at_admission(script: impl Fn(&mut MockRunner)) -> (qaren::receipt::Re
         .join(qaren::lease::lock_name(Platform::Ios, HARDWARE))
         .exists());
     (receipt, mock)
+}
+
+// The phone is read once for the named build; a mismatch builds no runner and changes nothing on the phone.
+#[test]
+fn a_phone_with_another_build_than_the_plan_names_is_refused_at_the_app_read() {
+    for (required, named) in [
+        (
+            serde_json::json!({"version":"19.9.0","build":"273"}),
+            "version \"19.9.0\" build \"273\"",
+        ),
+        (serde_json::json!({"version":"19.9"}), "version \"19.9\""),
+        (serde_json::json!({"build":"27"}), "build \"27\""),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_installed_plan(&mut mock, &repo, required);
+        mock.expect_run("devicectl list devices", ready());
+        mock.expect_run("lockState", CmdOutput::success(LOCK));
+        mock.expect_run(&format!("--bundle-id {APP_ID}"), the_app());
+
+        let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{named}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(
+            failure.code,
+            FailureCode::InstalledAppVersionMismatch,
+            "{failure:?}"
+        );
+        assert_eq!(
+            failure.detail.as_str(),
+            format!("the plan requires {APP_ID} {named}; the installed app is version \"19.9.0\" build \"272\"; QaReN launched nothing")
+        );
+        assert_eq!(
+            failure.next_action.as_str(),
+            format!("install {APP_ID} {named} and re-run; or, if the installed build is the one to test, edit the plan's requires app line")
+        );
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        assert_no_build_or_simulator(&mock);
+        assert!(phone_changing(&mock).is_empty());
+        assert!(!repo
+            .join(".locks")
+            .join(qaren::lease::lock_name(Platform::Ios, HARDWARE))
+            .exists());
+    }
+}
+
+#[test]
+fn a_phone_with_the_build_the_plan_names_walks_and_says_it_matched() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_installed_plan(&mut mock, &repo, serde_json::json!({"build":"272"}));
+    script_admission(&mut mock, ready(), true);
+    script_host(&mut mock, &repo);
+    script_build(&mut mock);
+    script_reuse(&mut mock);
+    script_walk(&mut mock, &pass_stdout(), 0);
+    script_reread(&mut mock, the_app());
+    script_teardown_core(&mut mock);
+    script_retire_nothing(&mut mock);
+
+    let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    assert_eq!(receipt.outcomes["required_app"], "matched: build \"272\"");
 }
 
 #[test]
@@ -721,7 +824,7 @@ fn a_dead_holder_of_the_phone_lease_is_never_reclaimed() {
     record.save(&repo.join("runs")).unwrap();
     let mut mock = MockRunner::new();
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(&mut mock, &repo);
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script_admission(&mut mock, ready(), true);
     script_host(&mut mock, &repo);
     mock.expect_run("ps", CmdOutput::success(""));
@@ -890,6 +993,8 @@ fn an_uninstall_that_is_not_read_back_as_gone_keeps_the_lease_for_cleanup() {
         // qaren cleanup retires the runner once the phone answers, then releases the lease.
         let mut cleanup = MockRunner::new();
         cleanup.expect_run("ps -p", CmdOutput::success(""));
+        cleanup.expect_run("ps -ww -axo", host_clean());
+        cleanup.expect_run("--remove-results", build_line("absent"));
         cleanup.expect_run(&format!("--bundle-id {HOST_PRODUCT}"), absent());
         cleanup.expect_run(&format!("--bundle-id {XCTRUNNER}"), absent());
         let receipt =
@@ -1047,7 +1152,7 @@ fn the_runner_is_built_under_the_lease_before_the_launch_and_read_right_before_t
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(&mut mock, &repo);
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script_admission(&mut mock, ready(), false);
     script_host(&mut mock, &repo);
     mock.expect_run("ios-physical-build.js", build_line("reused"));
@@ -1120,7 +1225,7 @@ fn a_runner_build_signing_failure_refuses_before_the_launch_with_its_next_step()
     let (repo, app) = app_repo();
     let mut mock = MockRunner::new();
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-    script_plan(&mut mock, &repo);
+    script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
     script_admission(&mut mock, ready(), false);
     script_host(&mut mock, &repo);
     let next = "this iPhone is not registered with team ABCDE12345. Register the iPhone in team ABCDE12345's Apple Developer account (QaReN never registers devices), then rerun";
@@ -1173,7 +1278,7 @@ fn a_runner_build_past_its_deadline_or_without_a_result_is_a_build_failure() {
         let (repo, app) = app_repo();
         let mut mock = MockRunner::new();
         mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
-        script_plan(&mut mock, &repo);
+        script_installed_plan(&mut mock, &repo, serde_json::Value::Null);
         script_admission(&mut mock, ready(), false);
         script_host(&mut mock, &repo);
         mock.expect_run("ios-physical-build.js", output);
@@ -1199,7 +1304,7 @@ fn a_runner_build_past_its_deadline_or_without_a_result_is_a_build_failure() {
 
 #[test]
 fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read() {
-    let message = "plan line 2 would act on the app, and QaReN only reads a physical iPhone's screen; on a physical iPhone keep only quoted checks and waits in the plan";
+    let message = "plan line 2 would act on the app, and QaReN only reads a physical iPhone's screen; on a physical iPhone keep only quoted checks, waits and person steps in the plan";
     let (repo, app) = app_repo();
     let req = physical_request(&repo, &app, HARDWARE);
     let mut mock = MockRunner::new();
@@ -1218,7 +1323,7 @@ fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read
     assert_eq!(failure.detail, message);
     assert_eq!(
         failure.next_action,
-        "on a physical iPhone keep only quoted checks and waits in the plan, then re-run"
+        "on a physical iPhone keep only quoted checks, waits and person steps in the plan, or run it with --navigation-only once the app's owner lists its navigation testIDs in installedApp.navigationTargets, then re-run"
     );
     assert_eq!(mock.remaining(), 0);
     assert!(
@@ -1244,4 +1349,63 @@ fn a_phone_plan_that_acts_is_refused_by_the_plan_preflight_before_any_phone_read
     let failure = receipt.failure.as_ref().unwrap();
     assert_eq!(failure.code, FailureCode::JevUnreachable);
     assert!(!receipt.to_json().contains("Email"));
+}
+
+// Source: the report that a failed check of an installed production app put on-screen text in the terminal, the
+// receipt and the run folder. An older core ignores the setting, so it must not reach the phone.
+#[test]
+fn a_core_that_does_not_repeat_the_screen_setting_is_refused_before_any_phone_read() {
+    for repeated in [None, Some("show"), Some("hide-all")] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan_replies(
+            &mut mock,
+            &repo,
+            &[],
+            &[],
+            Some(serde_json::Value::Null),
+            repeated,
+        );
+
+        let receipt = run(&mut mock, &physical_request(&repo, &app, HARDWARE));
+
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{repeated:?}");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.phase, "preflight");
+        assert_eq!(failure.code, FailureCode::CoreRefused);
+        assert_eq!(
+            failure.detail.as_str(),
+            "the QaReN core this command runs is older than the command and cannot hide the app's screen text; nothing was sent to the device"
+        );
+        assert_eq!(
+            failure.next_action.as_str(),
+            "reinstall this QaReN release so the command and its core match, then re-run"
+        );
+        assert_eq!(mock.remaining(), 0);
+        assert_eq!(mock.calls.len(), 3, "{repeated:?}: {:?}", labels(&mock));
+    }
+}
+
+// Intent: a phone stays read-only unless its owner opted in, and then the plan check gets that owner's testIDs.
+#[test]
+fn a_phone_run_in_navigation_only_mode_hands_the_listed_test_ids_to_the_plan_check() {
+    let (repo, app) = app_repo();
+    let config = app.join(".qaren/config.yaml");
+    let mut yaml = std::fs::read_to_string(&config).unwrap();
+    yaml.push_str("installedApp:\n  interaction: navigation-only\n  navigationTargets: [tab-tasks]\n");
+    std::fs::write(&config, yaml).unwrap();
+    let req = physical_request(&repo, &app, HARDWARE);
+    let mut mock = MockRunner::new();
+    script_keyboard_preflight(
+        &mut mock,
+        &[],
+        keyboard_preflight_refusal("CORE_REFUSED", "stop after the request"),
+    );
+
+    run(&mut mock, &req);
+
+    let sent: serde_json::Value = serde_json::from_slice(&mock.private_inputs[1]).unwrap();
+    assert_eq!(sent["physicalIphone"], true);
+    assert_eq!(sent["navigationOnly"], serde_json::json!({ "targets": ["tab-tasks"] }));
 }

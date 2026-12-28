@@ -3,15 +3,26 @@ import { keyboardEnterRefusal, planHasKeyboardEnter } from './keyboard-enter.js'
 import {
   OwnerPromptStop,
   isOwnerPromptReply,
+  physicalNavigation,
   physicalPlanRefusal,
   physicalReadOnlyAct,
 } from './physical-read-only.js';
+import {
+  FULL_INTERACTION,
+  NAVIGATION_ONLY_ANDROID,
+  PLAN_NOT_NAVIGATION_ONLY,
+  PLAN_NOT_NAVIGATION_ONLY_MESSAGE,
+  navigationOnly,
+  navigationOnlyRefusals,
+  type InteractionPolicy,
+} from './interaction-policy.js';
 import {
   admitPlannedKeyboardHide,
   androidKeyboardHideAdapter,
   planHasKeyboardHide,
 } from './keyboard-hide-session.js';
-import type { Screen } from './screen.js';
+import { admitPlannedLinks, createLinkSession, planHasLinkStep } from './link-session.js';
+import { validateReactHostEvidence, type Screen } from './screen.js';
 import { routeWalkDiagnostic } from './diagnostics.js';
 import { androidStartGate } from './android-start-gate.js';
 import { androidStartSteps } from './android-start-steps.js';
@@ -27,14 +38,17 @@ import {
   setPlayProtectPhase,
   summarizePlayProtect,
 } from '../domain/play-protect-prompt.js';
+import { establishRunner, repairRunner, withMockWorld } from '../domain/mock-world.js';
 import { QaDispatchError } from '../domain/qa-dispatch.js';
-import type { ScrollDirection } from '../domain/scroll-gesture.js';
+import type { EndAtRest, ScrollDirection } from '../domain/scroll-gesture.js';
 import { ownedLogin, parseInputPreflight } from './input-preflight.js';
 import {
+  prepareAndroidRunnerBuild,
   readAndroidLabelProvenance,
   recoverDownAndroidRunner,
   withSingleNativeRead,
 } from '../runners/qaren-android-runner-client.js';
+import { ANDROID_RUNNER_BUILD_CEILING_MS } from '../domain/android-runner-build.js';
 import { ObservedPrivacy } from './privacy.js';
 import { InputPrivacyRefusal, withInputs, currentInputs, type RunInputs } from './inputs.js';
 import {
@@ -77,8 +91,11 @@ import { withFixture } from './fixture/keys.js';
 import { ledger as sendLedger } from './fixture/send-ledger.js';
 import { captureQaScreenshot } from './screenshot.js';
 import {
+  APP_PROCESSES_UNREAD,
   createDeviceSnapshotHandler,
   androidAppProcessId,
+  androidAppProcessIds,
+  androidProcessParents,
   androidFirstScreen,
   iosAppProcessId,
   isAppRunning,
@@ -92,6 +109,7 @@ import { relaunchIosDevClient } from '../handlers/app-lifecycle.js';
 import {
   createDeviceAcceptSystemDialogHandler,
   createDeviceDismissSystemDialogHandler,
+  createDeviceTapSystemDialogButtonHandler,
 } from '../handlers/device-system-dialog.js';
 import { foregroundSurfaceFromSnapshot } from '../handlers/expo-dev-menu.js';
 import { compileFlow, FlowCompileError } from '../flow/compile.js';
@@ -116,27 +134,33 @@ import {
 import type { ToolResult } from '../utils.js';
 import type { QaDispatchContext } from '../domain/qa-dispatch.js';
 import { resolveKeyboardGuard } from '../runners/keyboard-guard.js';
-import { cleanAdmissionFacts } from './admission-facts.js';
+import { cleanAdmissionFacts, type AttachRestart } from './admission-facts.js';
+import { createIosAppWatch } from './ios-app-watch.js';
+import { bundleHold, registersItsBundle } from './ios-bundle-hold.js';
 import { HandlerError, adapt, describeError, fillEvidence, unwrap } from './adapt.js';
 import {
   AppProcessGoneError,
   NativeCaptureError,
+  admitAndroidApp,
+  androidProcessGuard,
+  type AndroidAdmission,
+  type AndroidProcessReads,
   boundedCapture,
   captureScreen,
   nativeDevOverlayObservation,
   postAdmissionSnapshots,
   type NativeObservation,
 } from './capture.js';
-import { createQaReactCapture } from './react-capture.js';
+import { captureQaReact, createQaReactCapture } from './react-capture.js';
 import { createRunnerRecovery } from './runner-recovery.js';
 import type { LedgerRow, StepStart } from './ledger.js';
-import { parsePlanWithJev, planTitle, readPreparedPlan } from './plan.js';
+import { parsePlanWithJev, planRequiredApp, planTitle, readPreparedPlan } from './plan.js';
 import { createJev } from './jev.js';
 import { isRecord, withheldJudge } from './questions.js';
 import {
   createTimingObserver,
-  INPUT_FREE_DIAGNOSTIC_STAGES,
   formatTimingEvent,
+  keptWithoutInputs,
   observeDispatchPhases,
   observeTiming,
   type TimingContext,
@@ -156,26 +180,50 @@ import {
   launchBundleRequests,
   createBundleReload,
   devClientLaunchUrl,
+  keptAppReload,
+  type ContinuationReason,
   logAdmissionRefusal,
   metroDevicePin,
+  type AdmissionRefusalFacts,
 } from './admission.js';
-import { type ActResult, type WalkerDeps, WAIT_BUDGET_MS, loginBlock, runPlan } from './walker.js';
+import { type TapCover } from './resolve.js';
+import {
+  type ActResult,
+  type WalkerDeps,
+  WAIT_BUDGET_MS,
+  androidProcessFailure,
+  loginBlock,
+  runPlan,
+} from './walker.js';
 import type { AppAlertCounts } from './app-alert.js';
 import { loadBlock, readBlock } from './blocks.js';
+import type { CorpusScope } from '../domain/action-store.js';
 import {
   type ResultPayload,
   type WireRequest,
+  type Refusal,
   createWriter,
+  lostMockResult,
   missingResult,
   parsePrivateRequest,
+  RequestFixturesInvalid,
   parsePublicRequest,
   readPrivateLine,
   resultForWalk,
   startupRow,
 } from './wire.js';
 import {
+  MOCK_BUILD_MESSAGES,
+  MockRefused,
+  MockSession,
+  mockSession,
+  mockedProcessGuard,
+} from './mock-scenario.js';
+import { createTextReader } from './text-reader.js';
+import {
   RequestFaultSession,
   type RequestFaultSummary,
+  RequestFaultActionUnavailable,
   RequestFaultFetchUnknown,
   RequestFaultLapsed,
   refuseOnRequestFaultStop,
@@ -188,11 +236,18 @@ const log = (message: string): void => {
   );
 };
 
-export function guardCoreLog(inputs: RunInputs): void {
-  if (!inputs.hasInputs) return;
+export const makeRequestFaultSession = (
+  request: Pick<WireRequest, 'requestFixtures'>,
+  evaluate: ConstructorParameters<typeof RequestFaultSession>[0],
+): RequestFaultSession =>
+  new RequestFaultSession(evaluate, undefined, undefined, request.requestFixtures);
+
+// withholdAll: the app may hold a fixture's text, which no matcher knows, so nothing the run prints is kept.
+export function guardCoreLog(inputs: RunInputs, withholdAll = false): void {
+  if (!inputs.hasInputs && !withholdAll) return;
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: unknown, ...args: unknown[]) => {
-    if (inputs.hasStrictInputs) {
+    if (inputs.hasStrictInputs || withholdAll) {
       const callback = args.find((arg) => typeof arg === 'function') as (() => void) | undefined;
       return write('[private output withheld]\n', callback);
     }
@@ -226,7 +281,7 @@ export function scrollArgs(
   direction: Parameters<WalkerDeps['scroll']>[0],
   clearance?: number,
   within?: Parameters<WalkerDeps['scroll']>[3],
-  endAtRest?: boolean,
+  endAtRest?: EndAtRest,
 ) {
   return {
     direction: FINGER_DIRECTION[direction],
@@ -332,13 +387,17 @@ interface Session {
   deps: WalkerDeps;
   close(): Promise<void>;
   requestFaults?: RequestFaultSession;
-  // Epoch ms once the bundle is proven and dev overlays are cleared; earlier frames are never published.
+  // Epoch ms once the bundle is proven and dev overlays are cleared. The published clip starts no earlier; it shows an
+  // earlier frame only when the recording ended before the clip starts and the CLI holds its last frame.
   admittedAtMs: number;
 }
 
 type Handler<A> = (args: A) => Promise<ToolResult>;
 
-const stop = createStop();
+export const stop = createStop();
+
+// Kept outside the session, because a walk that is refused or cancelled while it opens never gets one.
+let attachRestart: AttachRestart | undefined;
 
 const QAREN_RUNNER_APP_IDS: readonly string[] = [
   ...LEGACY_BUNDLE_IDS,
@@ -347,12 +406,43 @@ const QAREN_RUNNER_APP_IDS: readonly string[] = [
   ...ANDROID_RUNNER_PACKAGES,
 ];
 
-type AppProcessRead = (bundleId: string, deviceId: string) => Promise<number | undefined>;
+type AppProcessRead = (
+  bundleId: string,
+  deviceId: string,
+  options?: { known?: number; until?: number },
+) => Promise<number | undefined>;
+
+// The closed reason a continued run's refusal carries beside its sentence, which strict inputs mask.
+function continuationOf(code: string, meta: unknown): { continuation?: ContinuationReason } {
+  const reason = (meta as { continuation?: unknown } | undefined)?.continuation;
+  return code === 'CONTINUATION_UNPROVEN' &&
+    (reason === 'app_not_running' ||
+      reason === 'app_process_changed' ||
+      reason === 'app_identity_unknown' ||
+      reason === 'app_reloaded' ||
+      reason === 'app_reload_unknown')
+    ? { continuation: reason }
+    : {};
+}
+
+// A continued Android run's admission refusal names the kept process, which QaReN never relaunches.
+function keptAppNote<T extends { refusalNote(facts?: AdmissionRefusalFacts): string }>(
+  steps: T,
+  continued: { pid: number } | undefined,
+  metroPort: number,
+): T {
+  if (!continued) return steps;
+  return {
+    ...steps,
+    refusalNote: (facts?: AdmissionRefusalFacts) =>
+      `${steps.refusalNote(facts)}; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it: its inspector did not reach Metro on port ${metroPort}`,
+  };
+}
 
 function platformAppProcessRead(platform: string): AppProcessRead {
   return platform === 'android'
-    ? (bundleId, deviceId) => androidAppProcessId(bundleId, deviceId)
-    : iosAppProcessId;
+    ? androidAppProcessId
+    : (bundleId, deviceId, { until } = {}) => iosAppProcessId(bundleId, deviceId, until);
 }
 
 type InstalledStartStage = 'driver-check' | 'process-read' | 'session-open' | 'bind' | 'proof-read';
@@ -365,6 +455,7 @@ async function openInstalled({
   appProcessId,
   snapshotCarriesProcess,
   physical,
+  prepare,
   open,
   close,
   snapshots,
@@ -378,13 +469,15 @@ async function openInstalled({
   snapshotCarriesProcess: boolean;
   // On a phone the CLI checked for foreign drivers and proved the app's process before the core started.
   physical?: IosPhysicalTarget;
+  // Work that must finish before the start clock below begins, such as building QaReN's own runner.
+  prepare?: () => Promise<void>;
   open: (deadline: number) => Promise<void>;
   close: () => Promise<void>;
   snapshots: {
     snapshot: Handler<{ action: 'snapshot'; qaReadOnly?: true; leakRecovery?: false }>;
     admit: () => void;
   };
-}): Promise<void> {
+}): Promise<number> {
   const ownRunners = physical
     ? [
         ...QAREN_RUNNER_APP_IDS,
@@ -397,6 +490,7 @@ async function openInstalled({
       'CORE_REFUSED',
       "installed-app mode cannot test one of QaReN's own runner apps",
     );
+  if (prepare) await prepare();
 
   const started = performance.now();
   const startDeadline = devOverlayDeadline(started, attachBudgetMs, walkDeadline);
@@ -417,8 +511,12 @@ async function openInstalled({
     const stageStarted = performance.now();
     const elapsed = () => performance.now() - stageStarted;
     const heartbeat = setInterval(() => {
+      // Android omits the first-build hint: prepare normally builds its runner before this clock,
+      // and a rebuild inside the open is the exception, not the first start.
       const note =
-        name === 'session-open' ? '; a first start on a device builds or downloads the runner' : '';
+        name === 'session-open' && !prepare
+          ? '; a first start on a device builds or downloads the runner'
+          : '';
       log(
         `installed app: ${name} running for ${Math.floor(elapsed() / 1000)} s of ${budgetSeconds} s${note}`,
       );
@@ -506,6 +604,7 @@ async function openInstalled({
   };
 
   log(`installed app: start (budget ${budgetSeconds} s)`);
+  let proven = 0;
   try {
     await withDeadline(startDeadline, startTimeout, async () => {
       if (!physical)
@@ -516,7 +615,7 @@ async function openInstalled({
       const launched = physical ? physical.appPid : await runStage('process-read', readProcess);
       await runStage('session-open', () => (opening = open(startDeadline)));
       await runStage('bind', () => proveProcess(launched, false));
-      await runStage('proof-read', () => proveProcess(launched, true));
+      proven = await runStage('proof-read', () => proveProcess(launched, true));
     });
     throwIfCancelled();
     checkDeadline();
@@ -545,6 +644,18 @@ async function openInstalled({
     throw error;
   }
   log(`installed app: start done in ${Math.round(performance.now() - started)} ms`);
+  return proven;
+}
+
+// A continued walk keeps its own guard, and an iOS snapshot names the process itself. An installed app is judged by the
+// id its opening proved; every other Android walk chooses its ids once, here.
+export async function admitWalkProcess(
+  walk: { platform: 'ios' | 'android'; continued: boolean; launched?: number },
+  reads: AndroidProcessReads,
+  pause?: (ms: number) => Promise<void>,
+): Promise<AndroidAdmission | undefined> {
+  if (walk.platform !== 'android' || walk.continued) return undefined;
+  return walk.launched === undefined ? admitAndroidApp(reads, pause) : [walk.launched];
 }
 
 function act(
@@ -655,6 +766,7 @@ function act(
             : {}),
           ...entryMismatchFrom(error),
           ...bindingLostFrom(error),
+          ...tapCoverFrom(error),
         };
       }
     },
@@ -687,16 +799,33 @@ function act(
           : {}),
         ...entryMismatchFrom(error),
         ...bindingLostFrom(error),
+        ...tapCoverFrom(error),
       };
     },
   );
 }
 
+function tapCoverFrom(error: unknown): Pick<ActResult, 'cover'> {
+  const cover = error instanceof HandlerError ? error.meta?.cover : undefined;
+  if (!isRecord(cover)) return {};
+  const { x, y, width, height, identifier } = cover;
+  if (![x, y, width, height].every((edge) => Number.isFinite(edge))) return {};
+  return {
+    cover: {
+      frame: { x, y, width, height } as TapCover['frame'],
+      ...(typeof identifier === 'string' && identifier ? { identifier } : {}),
+    },
+  };
+}
+
+const blockScope = (request: WireRequest): CorpusScope =>
+  request.ownBlocksOnly ? 'own-checkout' : 'main-copy-link';
+
 // A missing, unreadable or foreign login block is configured but cannot replay.
 function readLoginBlock(request: WireRequest): NonNullable<WalkerDeps['login']>['block'] {
   if (!request.loginBlock) return undefined;
   try {
-    const text = loadBlock(request.appRoot, request.loginBlock);
+    const text = loadBlock(request.appRoot, request.loginBlock, blockScope(request));
     const stored = text === null ? undefined : readBlock(text);
     if (!stored || 'invalid' in stored) return undefined;
     if (stored.header.appId !== request.appId || stored.header.platform !== request.platform)
@@ -825,7 +954,7 @@ function fillMethodOf(meta: Record<string, unknown> | undefined): ActResult['met
 // Attach over CDP, prove the bundle, open the device session, then hand the walker plain functions.
 export async function openSession(
   request: WireRequest,
-  emitRow: (row: LedgerRow) => void,
+  emitRow: WalkerDeps['row'],
   emitStart: (start: StepStart) => void,
   onClose: (close: () => Promise<void>) => void,
   privacy: ObservedPrivacy,
@@ -839,12 +968,24 @@ export async function openSession(
   appProcessId: AppProcessRead = platformAppProcessRead(request.platform),
   androidForeignDriver: (serial: string) => Promise<string | undefined> = (serial) =>
     androidForeignDriverMessage(serial),
+  prepareAndroidRunner: typeof prepareAndroidRunnerBuild = prepareAndroidRunnerBuild,
+  startTextReader: typeof createTextReader = createTextReader,
 ): Promise<Session> {
   const { target, platform, appId, continued } = request;
   const installed = request.appSource === 'installed';
+  const mock = mockSession();
   if (request.privateHistory) privacy.inheritHistory();
+  const screenContent = installed ? (request.screenContent ?? 'hide-text') : 'show';
+  if (screenContent !== 'show')
+    privacy.withholdScreens({ cause: 'run-policy', pictures: screenContent === 'hide-all' });
   // The wire admits a phone only for an installed iOS app; nothing below runs simctl for it.
-  const physical = installed && platform === 'ios' ? target.iosPhysical : undefined;
+  const interaction = interactionPolicy(request);
+  const phone = installed && platform === 'ios' ? target.iosPhysical : undefined;
+  // The runner holds its own copy of the list and refuses any other tap; without one it only reads.
+  const physical =
+    phone && interaction.mode === 'navigation-only' && physicalNavigation(interaction)
+      ? { ...phone, navigationTargets: [...interaction.targets] }
+      : phone;
   // Run-relative ms on a monotonic clock, anchored once to the CLI's t0.
   const runOffset = Date.now() - request.t0;
   const perfStart = performance.now();
@@ -858,38 +999,43 @@ export async function openSession(
       ['type-call', 'type-readback', 'relayout-retap', 'settle', 'keyboard'].includes(event.stage)
     )
       event = { ...event, line: currentLine };
-    if (
-      currentInputs()?.hasInputs ||
-      INPUT_FREE_DIAGNOSTIC_STAGES.some((stage) => stage === event.stage)
-    )
+    if (currentInputs()?.hasInputs || keptWithoutInputs(event.stage, mock !== undefined))
       diagnostic({ kind: 'metric', ...event });
     else process.stderr.write(redactApiKey(formatTimingEvent(event)));
   });
   const cdp = new CDPClient(target.metroPort);
   const getClient = (): CDPClient => cdp;
+  mock?.attach(cdp, (until) => appProcessId(appId, target.deviceId, { until }));
   const snapshot: Handler<{
     action: 'open' | 'close' | 'snapshot';
     appId?: string;
     deviceId?: string;
     platform?: string;
     attachOnly?: boolean;
+    attachFirst?: boolean;
+    iosAppLaunched?: (pid: number) => Promise<void>;
     openDeadline?: number;
     iosPhysical?: IosPhysicalTarget;
     sessionName?: string;
     platformPresence?: boolean;
     presenceBudgetMs?: number;
+    everyView?: boolean;
     qaReadOnly?: boolean;
     leakRecovery?: false;
     qaTiming?: TimingContext;
   }> = snapshotHandler();
   let deviceOpen = false;
+  // Started before the attach, so its warm-up overlaps the app's own start.
+  const textReader = platform === 'ios' && !installed ? startTextReader({ log }) : undefined;
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> =>
     (closing ??= withCancellation(undefined, async () => {
+      textReader?.stop();
       observeRunnerRelaunches(undefined);
       observeDispatchPhases(undefined);
       observeAppProcess(undefined);
       if (deviceOpen) await snapshot({ action: 'close' }).catch(() => undefined);
+      mock?.dispose();
       await cdp.disconnect().catch(() => undefined);
     }));
   onClose(close);
@@ -899,6 +1045,30 @@ export async function openSession(
   const bundleRequests =
     target.metroBundleRequests && launchBundleRequests(target.metroBundleRequests);
   const walkDeadline = performance.now() + remainingMs();
+  const hold =
+    platform === 'ios' &&
+    !installed &&
+    !continued &&
+    bundleRequests &&
+    target.metroBundleRequests?.registeredPath !== undefined &&
+    registersItsBundle(request.appRoot)
+      ? bundleHold({ counts: bundleRequests, budgetMs: request.attachBudgetMs, log, at: now })
+      : undefined;
+  // The next start owes nothing to what Metro counted before it.
+  const newIosStart = (): void => {
+    bundleRequests?.relaunching();
+    hold?.restart();
+  };
+  const appWatch =
+    platform === 'ios' && !installed
+      ? createIosAppWatch({
+          read: () => appProcessId(appId, target.deviceId),
+          onEnd: () => {
+            newIosStart();
+            log(`ios start: the app's process ended at ${now()} ms`);
+          },
+        })
+      : undefined;
   const gate =
     platform === 'android' && firstScreen
       ? androidStartGate({ read: () => firstScreen(appId, target.deviceId), log, at: now })
@@ -923,32 +1093,104 @@ export async function openSession(
       ? (foreign.warning?.message ?? 'another automation driver holds the device')
       : undefined;
   };
+  // A source runtime builds QaReN's own Android runner before the attach clock starts, under
+  // its own bound: the 600 s ceiling, or less so at least half the walk left (up to the attach budget)
+  // stays for attaching the app.
+  const prepareRunner = async (): Promise<void> => {
+    const start = performance.now();
+    const startedAt = now();
+    const reserveMs = Math.max(0, Math.min(request.attachBudgetMs, (walkDeadline - start) / 2));
+    const ceilingAt = start + ANDROID_RUNNER_BUILD_CEILING_MS;
+    const reserveAt = walkDeadline - reserveMs;
+    const prepared = await prepareAndroidRunner({
+      limitAt: Math.max(start, Math.min(ceilingAt, reserveAt)),
+      bound:
+        ceilingAt <= reserveAt
+          ? { kind: 'ceiling' }
+          : {
+              kind: 'walk-reserve',
+              reserveMs,
+              suggestedWalkSeconds:
+                Math.ceil(
+                  (startedAt + ANDROID_RUNNER_BUILD_CEILING_MS + request.attachBudgetMs) / 1000,
+                ) + 1,
+            },
+      // The raw probe: the walk's own driver check logs its marker once, inside admission.
+      beforeBuild: async () => {
+        const message = await interruptible(() => androidForeignDriver(target.deviceId));
+        if (message !== undefined) throw new HandlerError('BUSY_FOREIGN_FLOW', message);
+      },
+    });
+    log(
+      `android-runner-build status=${prepared.status} seconds=${(prepared.ms / 1000).toFixed(1)} ended_at_ms=${now()}`,
+    );
+  };
+  const keptAppUnread = (cause: string): HandlerError =>
+    new HandlerError(
+      'CONTINUATION_UNPROVEN',
+      `QaReN could not tell which process runs the kept app before the walk (app_identity_unknown): ${cause}`,
+      { continuation: 'app_identity_unknown' },
+    );
+  const keptAppLost = (pid: number, running?: number): HandlerError => {
+    const continuation = running === undefined ? 'app_not_running' : 'app_process_changed';
+    return new HandlerError(
+      'CONTINUATION_UNPROVEN',
+      `the app process is not the one the earlier run left running (${continuation}): expected pid ${pid}, found ${running ?? 'none'}`,
+      { continuation },
+    );
+  };
   // AI-523: the open's deadline; an iOS runner start is fitted inside it.
-  const open = async (deadline: number): Promise<void> => {
+  const openDevice = async (deadline: number): Promise<void> => {
     deviceOpen = true;
+    if (appWatch) log(`ios start: opening the session at ${now()} ms`);
     await adapt(snapshot)({
       action: 'open',
       appId,
       deviceId: target.deviceId,
       platform,
       // A continued run must not bring the runner's host app to the front: that would background the kept app.
-      attachOnly: continued !== undefined || physical !== undefined,
+      // A mocked app keeps the process the CLI launched into its scenario.
+      attachOnly: continued !== undefined || physical !== undefined || mock !== undefined,
+      attachFirst: true,
+      ...(appWatch ? { iosAppLaunched: appWatch.launched } : {}),
       openDeadline: deadline,
       ...(physical ? { iosPhysical: physical } : {}),
       sessionName: `qaren-${request.runId}`,
+    }).catch((error: unknown) => {
+      // An attach-only Android open answers NOT_CONNECTED only for what its process read found. The iOS probe
+      // also calls a failed read "not running", so its answer names no reason.
+      const lost = continued && platform === 'android' && error instanceof HandlerError;
+      if (!lost || error.code !== 'NOT_CONNECTED') throw error;
+      throw error.meta?.reason === 'app-processes-unread'
+        ? keptAppUnread(APP_PROCESSES_UNREAD)
+        : keptAppLost(continued.pid);
     });
   };
+  const open = !mock
+    ? openDevice
+    : async (deadline: number): Promise<void> => {
+        await mock.proveProcess();
+        try {
+          await establishRunner(() => openDevice(deadline));
+        } finally {
+          await mock.proveProcess();
+        }
+      };
   const admittedSnapshots = postAdmissionSnapshots(snapshot, appId, { releaseApp: installed });
   // The CLI proved the process before launch; the session open and admission must have kept it, and the
   // previous run's helper state must not leak into this walk.
   const admitContinued = async (pid: number): Promise<void> => {
-    const running = await interruptible(() => appProcessId(appId, target.deviceId));
+    let running: number | undefined;
+    try {
+      running = await interruptible(() => appProcessId(appId, target.deviceId, { known: pid }));
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      await close();
+      throw keptAppUnread(error instanceof Error ? error.message : String(error));
+    }
     if (running !== pid) {
       await close();
-      throw new HandlerError(
-        'CONTINUATION_UNPROVEN',
-        `the app process is not the one the earlier run left running (app_process_changed): expected pid ${pid}, found ${running ?? 'none'}`,
-      );
+      throw keptAppLost(pid, running);
     }
     const rebuilt = await cdp
       .resetHelpersForContinuedRun(Math.max(1, Math.min(5_000, remainingMs())))
@@ -965,8 +1207,9 @@ export async function openSession(
     }
     log(`continued on the kept app process ${pid}; QaReN's in-app helpers were rebuilt`);
   };
+  let launched: number | undefined;
   if (installed) {
-    await openInstalled({
+    launched = await openInstalled({
       appId,
       attachBudgetMs: request.attachBudgetMs,
       walkDeadline,
@@ -974,17 +1217,20 @@ export async function openSession(
       appProcessId: () => appProcessId(appId, target.deviceId),
       snapshotCarriesProcess: platform === 'ios',
       ...(physical ? { physical } : {}),
+      ...(platform === 'android' ? { prepare: prepareRunner } : {}),
       open,
       close,
       snapshots: admittedSnapshots,
     });
   }
+  if (!installed && platform === 'android') await prepareRunner();
   const proof = installed
     ? undefined
     : await cdp.withAttachDeadline(performance.now() + remainingMs(), () =>
         admit(
           {
             metroPort: target.metroPort,
+            ...(mock ? { mockScenario: true } : {}),
             readinessMs: REACT_READY_TIMEOUT_MS,
             attachBudgetMs: request.attachBudgetMs,
             ...(target.manifestWarm ? { launchWarm: target.manifestWarm } : {}),
@@ -1012,23 +1258,33 @@ export async function openSession(
                 },
               );
               if (gate) log(`android start: target listed at ${now()} ms`);
+              await hold?.wait();
             },
+            ...(hold ? { holdsForBundle: true } : {}),
             pages: () => pages,
             ...(platform === 'android'
-              ? androidStartSteps({
-                  appId,
-                  serial: target.deviceId,
-                  metroPort: target.metroPort,
-                  launchUrl: target.androidLaunchUrl,
-                  bundleRequests,
-                  gate,
-                  log,
-                  at: now,
-                })
+              ? keptAppNote(
+                  androidStartSteps({
+                    appId,
+                    serial: target.deviceId,
+                    metroPort: target.metroPort,
+                    // The launch URL loads a new bundle, which a continued run's kept app must never get.
+                    launchUrl: continued ? undefined : target.androidLaunchUrl,
+                    ...(mock
+                      ? { mockScenario: mock.scenario, relaunching: () => mock.relaunching() }
+                      : {}),
+                    bundleRequests,
+                    gate,
+                    log,
+                    at: now,
+                  }),
+                  continued,
+                  target.metroPort,
+                )
               : {}),
             attach: async (deadline) => {
               attachStage = 'connect_exact';
-              if (gate) log(`android start: debugger connect at ${now()} ms`);
+              if (gate || appWatch) log(`${platform} start: debugger connect at ${now()} ms`);
               await cdp.connectExact(
                 target.metroPort,
                 { platform, bundleId: appId, ...(devicePin ? { deviceName: devicePin } : {}) },
@@ -1061,8 +1317,8 @@ export async function openSession(
                   // A relaunch would end the kept app a continued run walks on, so its admission refuses instead.
                   ...(continued
                     ? {
-                        refusalNote: () =>
-                          `; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it: its inspector did not reach Metro on port ${target.metroPort}`,
+                        refusalNote: (facts?: AdmissionRefusalFacts) =>
+                          `; the app is the process an earlier run left running (pid ${continued.pid}), and QaReN does not relaunch it${facts?.inner === 'app_process_ended' ? '' : `: its inspector did not reach Metro on port ${target.metroPort}`}`,
                       }
                     : {
                         relaunch: async (deadline: number) => {
@@ -1070,16 +1326,25 @@ export async function openSession(
                             deadline,
                             new Error('Dev-client relaunch deadline exceeded'),
                             async () => {
-                              bundleRequests?.relaunching();
+                              newIosStart();
+                              mock?.relaunching();
                               await relaunchIosDevClient(
                                 appId,
                                 target.deviceId,
                                 devClientLaunchUrl(target),
+                                mock?.scenario,
                               );
                             },
                           );
                         },
                       }),
+                  appWatch,
+                  appStartedAgain: (restart) => {
+                    attachRestart = restart;
+                    log(
+                      `ios start: ${restart.by === 'relaunch' ? 'restart sent' : restart.by === 'session-open' ? 'started again by the session open' : 'started again by something other than QaReN'} at ${now()} ms`,
+                    );
+                  },
                   appAlive: async () => {
                     const alive = await isAppRunning('ios', appId, undefined, target.deviceId);
                     if (alive) log('app alive without a target');
@@ -1127,10 +1392,8 @@ export async function openSession(
   cancellationSignal();
   if (continued) await admitContinued(continued.pid);
   // A plan holding Hide the keyboard admits the feature here, before the walk's first QA read.
-  if (
-    platform === 'android' &&
-    planHasKeyboardHide(readPreparedPlan(request.plan, request.prepared) ?? [])
-  ) {
+  const planned = readPreparedPlan(request.plan, request.prepared) ?? [];
+  if (platform === 'android' && planHasKeyboardHide(planned)) {
     const refused = await stop.track(() =>
       admitPlannedKeyboardHide(appId, target.deviceId, Math.min(5_000, remainingMs())),
     );
@@ -1138,6 +1401,28 @@ export async function openSession(
       await close();
       throw new HandlerError(refused.code, refused.message);
     }
+  }
+  // A phone's plan holds no link line: the read-only and navigation-only plan checks refuse it.
+  let linkQuestion: string | undefined;
+  if (planHasLinkStep(planned)) {
+    const admitted = await stop.track(() =>
+      admitPlannedLinks(
+        {
+          platform,
+          appId,
+          deviceId: target.deviceId,
+          appRoot: request.appRoot,
+          installed,
+        },
+        planned,
+        Math.min(5_000, remainingMs()),
+      ),
+    );
+    if ('code' in admitted) {
+      await close();
+      throw new HandlerError(admitted.code, admitted.message);
+    }
+    linkQuestion = admitted.question;
   }
   log(
     proof
@@ -1161,13 +1446,17 @@ export async function openSession(
     platformPresence = false,
     presenceBudgetMs?: number,
     qaTiming?: TimingContext,
+    everyView = false,
+    unrecorded = false,
   ) => {
     try {
-      const result = await admittedSnapshots.snapshot({
+      const read = unrecorded ? admittedSnapshots.unrecorded : admittedSnapshots.snapshot;
+      const result = await read({
         action: 'snapshot',
         qaReadOnly: true,
         qaTiming,
         ...(platformPresence ? { platformPresence: true, presenceBudgetMs } : {}),
+        ...(everyView ? { everyView: true } : {}),
       });
       const { data, meta } = unwrap<
         NativeObservation & { presenceCapture?: unknown; snapshotGeneration?: unknown }
@@ -1175,6 +1464,7 @@ export async function openSession(
       return {
         appProcessIdentifier: data.appProcessIdentifier,
         pointScale: data.pointScale,
+        statusBarBottom: data.statusBarBottom,
         keyboardVisible: data.keyboardVisible,
         nodes: data.nodes,
         presenceCapture: data.presenceCapture,
@@ -1205,52 +1495,118 @@ export async function openSession(
           remainingMs,
         })
       : undefined;
+  let bundleReloaded = false;
   // A release build has no development surfaces to clear.
   const overlays = installed
     ? undefined
     : {
         platform,
         devSettings: createDevSettingsHandler(getClient, {
+          // An ordinary snapshot starts an app that is not in front, on Android through its launcher activity.
+          // A continued run's kept app must never get that, nor a mocked one: it would lose its scenario.
           probeForegroundSurface: async () =>
             foregroundSurfaceFromSnapshot(
-              await admittedSnapshots.snapshot({ action: 'snapshot' }),
+              await admittedSnapshots.snapshot(
+                mock || (platform === 'android' && continued)
+                  ? { action: 'snapshot', qaReadOnly: true }
+                  : { action: 'snapshot' },
+              ),
               appId,
             ),
         }),
         observeDevOverlay,
         log,
+        ...(platform === 'android' && continued ? { keptRuntime: true as const } : {}),
         ...(reload
           ? {
               fastRefreshReload: {
                 mark: reload.mark,
-                settled: async () => {
-                  await reload.settled();
+                settled: async (lostAfterMs?: number) => {
+                  if (!(await reload.settled(lostAfterMs))) return false;
+                  bundleReloaded = true;
                   log('Fast Refresh off: the reloaded bundle is proven');
+                  return true;
                 },
               },
             }
           : {}),
       };
   if (overlays) {
+    const deadline = devOverlayDeadline(performance.now(), request.attachBudgetMs, walkDeadline);
     try {
       unwrap(
         await clearDevOverlays({
           ...overlays,
           observeDevOverlay: async () => nativeDevOverlayObservation(await rawSnapshot(), platform),
-          deadline: devOverlayDeadline(performance.now(), request.attachBudgetMs, walkDeadline),
+          deadline,
         }),
       );
+      // The overlays may have reloaded the bundle, so only now is this the runtime the walk will use.
+      if (mock) {
+        diagnostic({
+          kind: 'mock-phase',
+          phase: 'overlay-settled',
+          reloaded: bundleReloaded,
+        });
+        await mock.confirm(deadline);
+        diagnostic({ kind: 'mock-phase', phase: 'marker-confirmed' });
+      }
     } catch (error) {
       await close();
       throw error;
     }
   }
+  // After the overlays, which are the last calls that could reload it: step 1 reads the kept JavaScript state or none.
+  if (platform === 'android' && continued) {
+    const reload = keptAppReload(continued.bundleRequests);
+    if (reload) {
+      await close();
+      throw new HandlerError('CONTINUATION_UNPROVEN', reload.message, {
+        continuation: reload.reason,
+      });
+    }
+  }
+  const processReads: AndroidProcessReads = {
+    ids: (timeoutMs) =>
+      stop.track(() => androidAppProcessIds(appId, target.deviceId, performance.now() + timeoutMs)),
+    parents: (ids, timeoutMs) =>
+      stop.track(() => androidProcessParents(ids, target.deviceId, performance.now() + timeoutMs)),
+  };
+  const processes = await admitWalkProcess(
+    { platform, continued: continued !== undefined, launched },
+    processReads,
+  );
   const admittedAtMs = Date.now();
   if (!installed) admittedSnapshots.admit();
+  if (processes) {
+    admittedSnapshots.trackAndroid(processes);
+    if (processes === 'unproven')
+      log("the app's process could not be read at admission; the walk stays unproven");
+  }
+  const processGuard = processes && androidProcessGuard(admittedSnapshots, processReads, now);
   cancellationSignal();
 
-  // A phone is read-only in this slice: whatever the walker asks to send, nothing leaves the host.
-  const send: typeof act = physical ? () => Promise.resolve(physicalReadOnlyAct()) : act;
+  // The app's process is read before every send; its runtime is checked again as the send leaves.
+  const proven = <A extends unknown[], R>(sender: (...args: A) => Promise<R>) =>
+    !mock
+      ? sender
+      : async (...args: A): Promise<R> => {
+          await mock.prove();
+          return sender(...args);
+        };
+  // Text, strokes, the runner's back gesture and prompt answers never reach a phone, in any mode.
+  const send: typeof act = physical ? () => Promise.resolve(physicalReadOnlyAct()) : proven(act);
+  // Taps and scrolls alone reach a phone, and only when the walk carries listed testIDs.
+  const navigate: typeof act = !physical
+    ? send
+    : physicalNavigation(interaction)
+      ? async (...args) => {
+          const result = await act(...args);
+          if (isOwnerPromptReply(new Error(result.error)))
+            throw ownerPromptStop(new Error(result.error));
+          return result;
+        }
+      : send;
   const press = createDevicePressHandler(getClient);
   const fill = createDeviceFillHandler(getClient);
   const scroll = createDeviceScrollHandler();
@@ -1258,6 +1614,7 @@ export async function openSession(
   const back = createDeviceBackHandler();
   const accept = createDeviceAcceptSystemDialogHandler();
   const dismiss = createDeviceDismissSystemDialogHandler();
+  const tapButton = createDeviceTapSystemDialogButtonHandler();
   // A login replay types and taps, so a phone never replays one.
   const login =
     request.loginMarker && !physical
@@ -1266,7 +1623,7 @@ export async function openSession(
   if (login && request.loginBlock && !login.block)
     log(`login block ${request.loginBlock} is missing or unreadable; a login wall fails the step`);
 
-  const captureReact = createQaReactCapture(cdp);
+  const captureReact = createQaReactCapture(cdp, platform);
   // Only a pre-send failure can start this recovery; a lost read cannot authorize replay.
   const runnerRecovery = createRunnerRecovery({
     // A rejected read is an unknown process: the host cannot read a phone's processes without simctl.
@@ -1276,12 +1633,16 @@ export async function openSession(
         : platform === 'ios'
           ? appProcessId(appId, target.deviceId)
           : androidAppProcessId(appId, target.deviceId),
-    runner: (relaunch) =>
-      platform === 'ios'
-        ? recoverDownFastRunner(target.deviceId, appId, relaunch, physical)
-        : recoverDownAndroidRunner(target.deviceId, appId, relaunch),
+    runner: async (relaunch) => {
+      const recover = () =>
+        platform === 'ios'
+          ? recoverDownFastRunner(target.deviceId, appId, relaunch, physical)
+          : recoverDownAndroidRunner(target.deviceId, appId, relaunch);
+      return relaunch ? ((await repairRunner(recover, true)) ?? 'down') : recover();
+    },
     relaunched: (fromPid, toPid) => admittedSnapshots.runnerRelaunched(fromPid, toPid),
     note: log,
+    ...(mock ? { limit: Infinity } : {}),
   });
   const comparisonScreenshot = async (): Promise<Uint8Array | undefined> => {
     const withheld = () =>
@@ -1308,12 +1669,22 @@ export async function openSession(
     }
   };
   const androidImeWorld = new WeakMap<Screen, number>();
-  // Rules reach the app through the debugger, which an installed release build does not offer.
-  const requestFaults = installed
-    ? undefined
-    : new RequestFaultSession((expression, timeoutMs) =>
-        cdp.evaluate(expression, false, timeoutMs, 'requestFault'),
-      );
+  const keyboardHide = androidKeyboardHideAdapter({
+    appId,
+    deviceId: target.deviceId,
+    helperWorld: cdp,
+    runtimeWorld: (screen) => androidImeWorld.get(screen),
+    appProcess: androidAppProcessId,
+    track: (operation) => stop.track(operation),
+  });
+  // Rules reach the app through the debugger, which an installed release build does not offer; a mocked
+  // app owns its own network.
+  const requestFaults =
+    installed || mock
+      ? undefined
+      : makeRequestFaultSession(request, (expression, timeoutMs) =>
+          cdp.evaluate(expression, false, timeoutMs, 'requestFault'),
+        );
   const deps: WalkerDeps = {
     ...(requestFaults ? { requestFaults } : {}),
     platform,
@@ -1325,15 +1696,26 @@ export async function openSession(
     mediaWithheld: diagnostic,
     pressRetry: diagnostic,
     walkDeadlineMs,
+    ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
+    interaction,
     videoPolicy: request.videoPolicy ?? 'undeclared',
     privacy,
     // An empty key refuses every question before any request; undefined would read the environment.
-    judge: request.privateHistory
-      ? withheldJudge
-      : createJev({ apiKey: installed ? '' : apiKey, now, timing }),
-    interruptionVeto: !installed && !request.privateHistory && !!apiKey,
+    judge:
+      request.privateHistory || request.requestFixtures
+        ? withheldJudge
+        : createJev({ apiKey: installed ? '' : apiKey, now, timing }),
+    interruptionVeto: !installed && !request.privateHistory && !request.requestFixtures && !!apiKey,
     ...(installed ? { releaseApp: true } : {}),
     presenceUnavailable: platform === 'android',
+    drawnText: !textReader
+      ? { off: platform === 'ios' ? 'installed-app' : 'platform' }
+      : textReader.state() === 'unavailable'
+        ? { off: 'reader-missing' }
+        : {
+            reader: textReader,
+            stepShot: (name) => readFile(join(request.runDir, name)).catch(() => undefined),
+          },
     timing,
     publicationInterrupted: admittedSnapshots.interrupted,
     continuityEvents: admittedSnapshots.events,
@@ -1360,7 +1742,9 @@ export async function openSession(
               releaseApp: installed,
               observation: options?.observation,
               platformPresence: options?.platformPresence,
+              everyView: options?.everyView,
               budgetMs: options?.budgetMs,
+              ...(options?.droppedReread ? { droppedReread: true } : {}),
               now,
               timing: options?.timing,
               ...(options?.pressGuardRead
@@ -1373,12 +1757,16 @@ export async function openSession(
                   options?.platformPresence,
                   presenceBudgetMs,
                   options?.timing ? { now, observe: options.timing } : undefined,
+                  options?.everyView,
                 ),
               react: installed
                 ? async () => ({})
                 : () =>
                     captureReact(
-                      options?.platformPresence === true || options?.typography === true,
+                      options?.platformPresence === true ||
+                        options?.typography === true ||
+                        options?.everyView === true,
+                      options?.absent,
                     ),
             });
           const screen = await (options?.hideGuardRead && platform === 'android'
@@ -1393,6 +1781,36 @@ export async function openSession(
           return screen;
         }),
       ),
+    // Side reads for a Wait that has passed, and of the layout for a Tap, Fill or Scroll about to be sent. They bypass
+    // captureReact, which reports a reconnect once, to whoever asks first, and the snapshot record, which can withhold
+    // the run's video.
+    ...(platform === 'ios' && !installed
+      ? {
+          coverReads: {
+            layout: (budgetMs: number) =>
+              stop.track(() =>
+                boundedCapture(budgetMs, async () =>
+                  validateReactHostEvidence((await captureQaReact(cdp, true)).hostEvidence),
+                ),
+              ),
+            everyView: (budgetMs?: number) =>
+              stop.track(() =>
+                boundedCapture(budgetMs, () =>
+                  captureScreen({
+                    appId,
+                    requirePrivateInputs: true,
+                    everyView: true,
+                    budgetMs,
+                    now,
+                    native: (presenceBudgetMs) =>
+                      rawSnapshot(false, presenceBudgetMs, undefined, true, true),
+                    react: () => captureQaReact(cdp, true),
+                  }),
+                ),
+              ),
+          },
+        }
+      : {}),
     ...(platform === 'ios'
       ? {
           hitProbe: (
@@ -1405,10 +1823,14 @@ export async function openSession(
         }
       : {}),
     press: (ref, qaContext, options) =>
-      send(() => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }), false, {
-        now,
-        observe: timing,
-      }),
+      navigate(
+        () => press({ ref, qaContext, ...options, qaTiming: { now, observe: timing } }),
+        false,
+        {
+          now,
+          observe: timing,
+        },
+      ),
     fill: (ref, text, qaContext, privateValue, onPrivateInput, alwaysRetype, options) =>
       send(
         () =>
@@ -1421,6 +1843,8 @@ export async function openSession(
             alwaysRetype,
             requireLiveHit: options?.requireLiveHit,
             placeholderIdentity: options?.placeholder,
+            withheldTap: options?.withheldTap,
+            openPoint: options?.openPoint,
             qaTiming: { now, observe: timing },
           }),
         true,
@@ -1430,7 +1854,7 @@ export async function openSession(
         },
       ),
     scroll: (direction, qaContext, clearance, within, endAtRest) =>
-      send(
+      navigate(
         () => scroll({ ...scrollArgs(direction, clearance, within, endAtRest), qaContext }),
         false,
       ),
@@ -1444,12 +1868,20 @@ export async function openSession(
     dialog: (action, qaContext) =>
       send(
         () =>
-          action === 'accept'
-            ? accept({ platform, qaContext, note: log })
-            : dismiss({ platform, qaContext, note: log }),
+          typeof action === 'object'
+            ? tapButton({ platform, qaContext, button: action.button })
+            : action === 'accept'
+              ? accept({ platform, qaContext, note: log })
+              : dismiss({ platform, qaContext, note: log }),
         false,
       ),
-    recoverRunner: () => stop.track(() => runnerRecovery.recover()),
+    recoverRunner: () =>
+      stop.track(async () => {
+        const outcome = await runnerRecovery.recover();
+        if (!mock || outcome !== 'app-changed') return outcome;
+        await mock.prove();
+        return 'down';
+      }),
     comparisonScreenshot: physical ? undefined : comparisonScreenshot,
     async screenshot(name) {
       if (stop.stopping || physical) return undefined;
@@ -1478,7 +1910,7 @@ export async function openSession(
           error: 'an installed-app run has no dev menu to hide',
         })
       : () =>
-          act(() => {
+          send(() => {
             const deadline = devOverlayDeadline(performance.now(), WAIT_BUDGET_MS, walkDeadline);
             return recoverDevOverlays({
               ...overlays,
@@ -1501,31 +1933,64 @@ export async function openSession(
     },
     ...(platform === 'android' && !installed
       ? {
-          keyboardHide: androidKeyboardHideAdapter({
-            appId,
-            deviceId: target.deviceId,
-            helperWorld: cdp,
-            runtimeWorld: (screen) => androidImeWorld.get(screen),
-            appProcess: androidAppProcessId,
-            track: (operation) => stop.track(operation),
-          }),
+          keyboardHide: {
+            ...keyboardHide,
+            blur: proven(keyboardHide.blur),
+            native: proven(keyboardHide.native),
+          },
         }
+      : {}),
+    ...(physical
+      ? {}
+      : {
+          linkSession: createLinkSession(
+            { platform, appId, deviceId: target.deviceId, question: linkQuestion },
+            {
+              track: (operation) => stop.track(operation),
+              ...(mock ? { prove: () => mock.prove() } : {}),
+              ...(platform === 'android'
+                ? {
+                    appProcess: () => stop.track(() => androidAppProcessId(appId, target.deviceId)),
+                  }
+                : {}),
+            },
+          ),
+        }),
+    // Android's capture carries no process: a continued walk reads it beside each capture, for this guard only.
+    ...(platform === 'android' && !installed && continued
+      ? {
+          appProcess: {
+            expected: continued.pid,
+            read: () =>
+              stop.track(() =>
+                androidAppProcessId(appId, target.deviceId, { known: continued.pid }),
+              ),
+          },
+        }
+      : {}),
+    appRestart: {
+      readyMs: request.attachBudgetMs,
+      ...(installed ? {} : { metroPort: target.metroPort }),
+    },
+    ...(processGuard
+      ? { processGuard: mock ? mockedProcessGuard(processGuard, mock) : processGuard }
       : {}),
     ...(platform === 'android' && !installed && resolveKeyboardGuard(process.env)
       ? {
-          dismissAndroidKeyboard: (context: QaDispatchContext, screen: Screen) =>
+          dismissAndroidKeyboard: proven((context: QaDispatchContext, screen: Screen) =>
             stop.track(() => {
               const generation = androidImeWorld.get(screen);
               return generation === undefined
                 ? Promise.resolve('none' as const)
                 : dismissAndroidKeyboardForQa(cdp, generation, context, now);
             }),
+          ),
         }
       : {}),
     ...(platform === 'ios' && installed
       ? {
           appProcess: {},
-          // Closing a keyboard is input too; a phone's walk has none to close.
+          // Closing a keyboard is input too, and a phone's walk never sends it.
           ...(resolveKeyboardGuard(process.env) && !physical
             ? {
                 dismissKeyboard: (qaContext: QaDispatchContext) =>
@@ -1550,13 +2015,15 @@ export async function openSession(
           // RN_KEYBOARD_GUARD=0 turns off every QaReN keyboard clearance, this one included.
           ...(resolveKeyboardGuard(process.env)
             ? {
-                blurFocusedInput: (qaContext: QaDispatchContext) =>
+                blurFocusedInput: proven((qaContext: QaDispatchContext) =>
                   stop.track(async () => {
                     const client = cdpClientOrNull(getClient);
                     return client ? dismissViaJs(client, qaContext) : false;
                   }),
-                dismissKeyboard: (qaContext: QaDispatchContext) =>
+                ),
+                dismissKeyboard: proven((qaContext: QaDispatchContext) =>
                   stop.track(() => dismissKeyboardForQa(getClient, qaContext)),
+                ),
               }
             : {}),
           typeFocused: (
@@ -1569,7 +2036,7 @@ export async function openSession(
             onPrivateInput,
             alwaysRetype,
           ) =>
-            act(
+            send(
               () =>
                 fill({
                   ref,
@@ -1590,7 +2057,7 @@ export async function openSession(
               { now, observe: timing },
             ),
           setByHandler: (testID, text, qaContext, privateValue, onPrivateInput) =>
-            act(
+            send(
               () =>
                 fill({
                   ref: testID,
@@ -1616,6 +2083,9 @@ export async function openSession(
   };
 }
 
+const interactionPolicy = (request: Pick<WireRequest, 'interaction'>): InteractionPolicy =>
+  request.interaction ? navigationOnly(request.interaction.targets) : FULL_INTERACTION;
+
 let privateRun = false;
 
 async function main(): Promise<void> {
@@ -1639,33 +2109,52 @@ async function main(): Promise<void> {
   if (process.argv[2] === '--compile') return compileOnly(process.argv.slice(3));
   if (process.argv[2] === '--parse' || process.argv[2] === '--preflight')
     return parseOnly(process.argv[3] ?? '', process.argv[2] === '--preflight', apiKey);
+  return runWalkStdin(apiKey);
+}
+
+export async function runWalkStdin(
+  apiKey: string | undefined,
+  open?: typeof openSession,
+): Promise<void> {
   const cliParent = process.ppid;
   const line = await readPrivateLine(process.stdin);
   let parsed: ReturnType<typeof parsePrivateRequest>;
   try {
     parsed = parsePrivateRequest(line);
-  } catch {
+  } catch (error) {
     const publicRequest = parsePublicRequest(line);
     const writer = createWriter((line) => process.stdout.write(line), publicRequest.runId);
     return exitAfterDrain(
       writer.result({
         verdict: 'REFUSED',
         code: 'CORE_REFUSED',
-        message: 'runtime inputs are invalid',
+        message:
+          error instanceof RequestFixturesInvalid ? error.message : 'runtime inputs are invalid',
         lease: publicRequest.lease,
         videoPublication: 'unknown',
       }),
     );
   }
-  privateRun = parsed.inputs.hasInputs;
-  guardCoreLog(parsed.inputs);
+  const answers = parsed.request.requestFixtures !== undefined;
+  privateRun = parsed.inputs.hasInputs || answers;
+  guardCoreLog(parsed.inputs, answers);
   parsed.inputs.onRefusal((reason) => stop.begin(reason));
   return withFixture(parsed.request, () =>
-    withInputs(parsed.inputs, () => mainRequest(parsed.request, parsed.privacy, cliParent, apiKey)),
+    withInputs(parsed.inputs, () =>
+      mainRequest(parsed.request, parsed.privacy, cliParent, apiKey, open),
+    ),
   );
 }
 
-export async function mainRequest(
+// A mocked walk runs whole inside its session, so every send and runner start below it is held to it.
+export function mainRequest(...args: Parameters<typeof walkRequest>): Promise<void> {
+  const { mockScenario } = args[0];
+  return mockScenario
+    ? withMockWorld(new MockSession(mockScenario), () => walkRequest(...args))
+    : walkRequest(...args);
+}
+
+async function walkRequest(
   request: WireRequest,
   privacy: ObservedPrivacy,
   cliParent: number,
@@ -1673,6 +2162,7 @@ export async function mainRequest(
   open: typeof openSession = openSession,
   readFailureFront = readAndroidFailureFront,
 ): Promise<void> {
+  const mock = mockSession();
   if (request.platform === 'android')
     configurePlayProtectRun({
       autoDecline: request.playProtectAutoDecline ?? true,
@@ -1685,6 +2175,7 @@ export async function mainRequest(
       request.appRoot,
       request.appId,
       request.platform,
+      blockScope(request),
     );
     if (actual.content !== request.loginSnapshot.content)
       throw new Error('CORE_REFUSED: login corpus changed during admission');
@@ -1706,13 +2197,17 @@ export async function mainRequest(
     stepMs: request.stepBudgetMs ?? null,
   });
   let lastProgressAt: number | undefined;
-  const emitRow = (row: LedgerRow): void => {
+  let failedPlanRow: { line: number; sent: boolean } | undefined;
+  const emitRow = (row: LedgerRow, sent?: boolean): void => {
     if (row.line > 0) {
       lastProgressAt = performance.now();
       history?.deadline('row', lastProgressAt, { line: row.line });
     }
-    rows.push(row);
-    writer.row(row);
+    if (sent !== undefined)
+      failedPlanRow = row.outcome === 'fail' ? { line: row.line, sent } : undefined;
+    // A mocked result repeats only what the walk did; the startup row is not a step.
+    if (!mock || row.line > 0) rows.push(row);
+    writer.row(row, sent);
   };
   // The one exit owner; once stopping, no verdict other than the cancellation is reported.
   let written: 0 | 1 | 4 | undefined;
@@ -1730,13 +2225,16 @@ export async function mainRequest(
     // unknown. The log names which read found it first.
     if (requestFaults?.stoppedBy)
       log(
-        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : "a next rule's count unknown"}`,
+        `request faults: ${requestFaults.stoppedBy === 'end' ? 'the final read' : 'a read during the walk'} found ${requestFaults.stopped instanceof RequestFaultLapsed ? 'that the rules had lapsed in the app' : requestFaults.stopped instanceof RequestFaultFetchUnknown ? (requestFaults.stopped.cause === 'options' ? "a request whose URL, method or signal React Native's fetch got as a field that is not plain data" : 'a request through a fetch it cannot identify') : requestFaults.stopped instanceof RequestFaultActionUnavailable ? `a late failure it could not carry out (${requestFaults.stopped.reason})` : "a next rule's count unknown"}`,
       );
     payload = refuseOnRequestFaultStop(payload, requestFaults?.stopped, request.lease);
-    if (currentInputs()?.hasInputs && close) {
+    if (mock) await stop.track(() => mock.settle()).catch(() => undefined);
+    let tornDown = false;
+    if ((currentInputs()?.hasInputs || request.requestFixtures) && close) {
       try {
         await close();
       } catch {
+        tornDown = true;
         payload = {
           verdict: 'REFUSED',
           code: 'CORE_REFUSED',
@@ -1745,10 +2243,17 @@ export async function mainRequest(
           lease: request.lease,
           jev: payload.jev,
           ...(faults ? { requestFaults: faults } : {}),
+          ...(mock ? { stop: 'teardown' as const } : {}),
         };
       }
       close = undefined;
     }
+    // A stop or a failed teardown keeps its own cause; the loss is told beside it.
+    const lost = mock?.lost ? { lost: true as const } : {};
+    if (mock?.lost)
+      payload = tornDown
+        ? ({ ...payload, ...lost } as Refusal)
+        : lostMockResult(payload, request.lease, failedPlanRow);
     const serial = request.target?.deviceId;
     const playProtect =
       request.platform === 'android' && serial !== undefined
@@ -1772,10 +2277,20 @@ export async function mainRequest(
               ? { pressEvidence: pressReadback }
               : {}),
             jev: payload.jev,
+            ...(attachRestart ? { attachRestart } : {}),
             ...(playProtect ? { playProtect } : {}),
             ...(faults ? { requestFaults: faults } : {}),
+            ...(mock
+              ? { stop: reason instanceof InputPrivacyRefusal ? 'privacy' : 'cancel', ...lost }
+              : {}),
           }
-        : { ...payload, ...(playProtect ? { playProtect } : {}) },
+        : {
+            ...payload,
+            ...(attachRestart ? { attachRestart } : {}),
+            ...(playProtect ? { playProtect } : {}),
+            ...(request.interaction ? { interaction: request.interaction.policy } : {}),
+            ...(request.paceMs !== undefined ? { paceMs: request.paceMs } : {}),
+          },
     ));
     history?.mark('result', { code });
     if (close) await close();
@@ -1786,19 +2301,34 @@ export async function mainRequest(
     message: string,
     close?: () => Promise<void>,
     admission?: unknown,
+    mocked: Pick<Refusal, 'unconfirmed' | 'remedy'> = {},
   ): Promise<never> =>
     finish(
       {
+        ...mocked,
         verdict: 'REFUSED',
         code,
         message,
         lease: request.lease,
         videoPublication: 'unknown',
         ...(admission === undefined ? {} : { admission: cleanAdmissionFacts(admission) }),
+        ...continuationOf(code, admission),
         jev: summarizeJev(request.preflightCalls ?? []),
       },
       close,
     );
+
+  const refuseCaught = (error: unknown, close?: () => Promise<void>): Promise<never> => {
+    const { code, message } = describeError(error);
+    const build = mock && MOCK_BUILD_MESSAGES.get(code);
+    return refuse(
+      code,
+      build ?? message,
+      close,
+      error instanceof HandlerError ? error.meta : undefined,
+      error instanceof MockRefused && error.unconfirmed ? { unconfirmed: error.unconfirmed } : {},
+    );
+  };
 
   let release: (() => Promise<void>) | undefined;
   // Stopping makes the next device operation fail, so the walk ends through `finish`.
@@ -1835,12 +2365,20 @@ export async function mainRequest(
     () => process.ppid,
     () => halt('the qaren CLI exited'),
   );
+  // The CLI's preflight judged the same plan; the walk does not rely on it.
+  if (request.interaction) {
+    if (request.platform === 'android') return refuse('CORE_REFUSED', NAVIGATION_ONLY_ANDROID);
+    if (navigationOnlyRefusals(blocks, interactionPolicy(request)).length > 0)
+      return refuse(PLAN_NOT_NAVIGATION_ONLY, PLAN_NOT_NAVIGATION_ONLY_MESSAGE);
+  }
   if (planHasKeyboardEnter(blocks)) {
     const { code, message } = keyboardEnterRefusal(request.platform);
     return refuse(code, message);
   }
   // Refused before the session opens, so the phone's runner is never started for a plan that acts.
-  const physicalRefusal = request.target?.iosPhysical ? physicalPlanRefusal(blocks) : undefined;
+  const physicalRefusal = request.target?.iosPhysical
+    ? physicalPlanRefusal(blocks, interactionPolicy(request))
+    : undefined;
   if (physicalRefusal) return refuse(physicalRefusal.code, physicalRefusal.message);
   const faultRefusal = requestFaultRefusal(blocks, request.platform, request.appSource);
   if (faultRefusal) return refuse(faultRefusal.code, faultRefusal.message);
@@ -1881,7 +2419,7 @@ export async function mainRequest(
         request,
         emitRow,
         (start) => {
-          inFlight = start.line;
+          if (start.mock?.origin !== 'support') inFlight = start.line;
           writer.start(start);
         },
         (close) => {
@@ -1894,7 +2432,6 @@ export async function mainRequest(
       ),
     );
   } catch (error) {
-    const { code, message } = describeError(error);
     if (error instanceof HandlerError && error.meta?.androidUiReadRefused === true) {
       const front = await failureFront();
       const hold = error.meta.androidFrontHold;
@@ -1905,9 +2442,11 @@ export async function mainRequest(
             ? `${front.refusal.message}; hold: ${hold}`
             : front.refusal.message,
           release,
+          undefined,
+          mock && hold === 'runner-stale' ? { remedy: 'stale-front' } : {},
         );
     }
-    return refuse(code, message, release, error instanceof HandlerError ? error.meta : undefined);
+    return refuseCaught(error, release);
   }
   if (stop.stopping)
     return refuse('RUN_CANCELLED', 'the run was cancelled before the walk started', () =>
@@ -1936,6 +2475,12 @@ export async function mainRequest(
       );
     if (refusal) {
       const front = refusedRead ? await failureFront() : undefined;
+      try {
+        // An app that changed explains the screen better than the lane does.
+        await mock?.prove();
+      } catch (error) {
+        return refuseCaught(error, () => opened.close());
+      }
       return front
         ? refuse(front.refusal.code, front.refusal.message, () => opened.close())
         : refuse('LANE_NOT_WARM', refusal, () => opened.close());
@@ -1950,19 +2495,31 @@ export async function mainRequest(
     pressReadback = evidence;
   };
   if (request.platform === 'android') setPlayProtectPhase('mid_walk');
-  writer.admitted();
+  if (!mock) writer.admitted();
+  else
+    try {
+      await stop.track(() => mock.admit(() => writer.admitted(true)));
+      writer.diagnostic({ kind: 'mock-phase', phase: 'admitted' });
+    } catch (error) {
+      return refuseCaught(error, () => opened.close());
+    }
   try {
     const ledger = await stop.track(() =>
       runPlan(
         blocks,
         opened.deps,
         request.preflightCalls,
-        {
-          appRoot: request.appRoot,
-          platform: request.platform,
-          appId: request.appId,
-        },
+        // A mocked walk neither replays nor saves blocks: they describe the real app.
+        mock
+          ? undefined
+          : {
+              appRoot: request.appRoot,
+              platform: request.platform,
+              appId: request.appId,
+              scope: blockScope(request),
+            },
         planTitle(request.plan),
+        planRequiredApp(request.plan),
       ),
     );
     return finish(
@@ -1986,6 +2543,19 @@ export async function mainRequest(
       ...(opened.deps.judge?.calls ?? []),
     ]);
     ledger.admittedAtMs = opened.admittedAtMs;
+    if (
+      !stop.stopping &&
+      code !== 'PRIVATE_INPUT_CAPTURE_UNKNOWN' &&
+      !(error instanceof InputPrivacyRefusal)
+    ) {
+      // Its reads reject once the run is stopping; the stopped walk still ends through finish.
+      const standing = await opened.deps.processGuard?.settle().catch((settling: unknown) => {
+        if (!isAbort(settling)) throw settling;
+        return undefined;
+      });
+      if (standing?.state === 'changed' && !standing.reported)
+        ledger.failure = androidProcessFailure(standing, ledger.failure?.step ?? 0);
+    }
     ledger.publicationInterrupted = opened.deps.publicationInterrupted?.() === true;
     ledger.continuityEvents = opened.deps.continuityEvents?.() ?? [];
     ledger.continuityEventsDropped = opened.deps.continuityEventsDropped?.() ?? 0;

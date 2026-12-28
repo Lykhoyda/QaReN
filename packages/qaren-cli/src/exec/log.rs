@@ -1,5 +1,6 @@
+use super::terminal::Terminal;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -13,13 +14,17 @@ pub const PAIRED_ARG: &str = "--stderr-fd3";
 const KEY_CONTROL_ARG: &str = "--redaction-key-control";
 const BUNDLE_REQUESTS_ARG: &str = "--bundle-requests";
 pub const LINE_COUNT_ARG: &str = "--line-count";
+// Two descriptor numbers: the private terminal this helper holds and reads for the command it logs.
+const TERMINAL_ARG: &str = "--terminal";
 const RECORDING_STARTED_ARG: &str = "--recording-started";
 // What `xcrun simctl io <udid> recordVideo` prints once frames are being captured.
 pub const RECORDING_STARTED: &str = "Recording started";
 const LINE_COUNT_INTERVAL: Duration = Duration::from_secs(1);
-// A command whose DEBUG names this namespace gets its bundle requests counted.
-pub const METRO_REQUEST_LOG: &str = "Metro:Server";
+// A command with this DEBUG gets its bundle requests, and the apps whose bundle has run, counted.
+pub const METRO_REQUEST_LOG: &str = "Metro:Server,Metro:HMR";
 const REQUEST_RECEIVED: &str = "Metro:Server Handling request: ";
+// Metro 0.83.2 and later print this when an app registers for updates. An iOS app does that once its bundle has run.
+const APP_REGISTERED: &str = "Metro:HMR Registering entry point: ";
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LINE: usize = 64 * 1024;
 
@@ -35,9 +40,10 @@ impl LogDrain {
         withhold: bool,
         core_log: bool,
         line_count: Option<&Path>,
+        terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream)> {
         let (drain, output, _) = Self::start(
-            executable, path, false, withhold, false, core_log, line_count, None,
+            executable, path, false, withhold, false, core_log, line_count, None, terminal,
         )?;
         Ok((drain, output))
     }
@@ -50,6 +56,7 @@ impl LogDrain {
         count_bundle_requests: bool,
         line_count: Option<&Path>,
         recording_started: Option<&Path>,
+        terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream, UnixStream)> {
         let (drain, output, error) = Self::start(
             executable,
@@ -60,6 +67,7 @@ impl LogDrain {
             false,
             line_count,
             recording_started,
+            terminal,
         )?;
         Ok((
             drain,
@@ -77,6 +85,7 @@ impl LogDrain {
         core_log: bool,
         line_count: Option<&Path>,
         recording_started: Option<&Path>,
+        terminal: Option<&Terminal>,
     ) -> io::Result<(Self, UnixStream, Option<UnixStream>)> {
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
@@ -107,7 +116,7 @@ impl LogDrain {
             || if core_log {
                 crate::redact::private_output_mode()
             } else {
-                crate::redact::input_namespace_present()
+                crate::redact::withholds_command_output()
             };
         let mut redaction_values = if core_log && !withheld {
             crate::redact::log_redaction_values()
@@ -142,6 +151,23 @@ impl LogDrain {
                         }
                     } else if libc::dup2(fd, 3) < 0 {
                         return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        if let Some(terminal) = terminal {
+            let ends = terminal.descriptors();
+            command
+                .arg(TERMINAL_ARG)
+                .args(ends.map(|fd| fd.to_string()));
+            // SAFETY: only async-signal-safe fcntl runs between fork and exec, on the child's own copies.
+            unsafe {
+                command.pre_exec(move || {
+                    for fd in ends {
+                        if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
                     }
                     Ok(())
                 });
@@ -232,6 +258,19 @@ pub fn read_bundle_requests(log: &Path) -> Option<u64> {
         .ok()
 }
 
+pub fn bundle_registrations_path(log: &Path) -> PathBuf {
+    log.with_extension("bundle-registrations")
+}
+
+// Written as zero when the drain starts, so no file means unknown.
+pub fn read_bundle_registrations(log: &Path) -> Option<u64> {
+    std::fs::read_to_string(bundle_registrations_path(log))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 pub fn line_count_path(log: &Path) -> PathBuf {
     log.with_extension("lines")
 }
@@ -294,6 +333,7 @@ struct BundleRequests {
     path: PathBuf,
     count: Option<u64>,
     outcomes: Option<[u64; 2]>,
+    registrations: u64,
 }
 
 impl BundleRequests {
@@ -308,8 +348,33 @@ impl BundleRequests {
         self.path.with_extension("bundle-outcomes")
     }
 
+    fn registrations_path(&self) -> PathBuf {
+        self.path.with_extension("bundle-registrations")
+    }
+
+    fn write_registrations(&self) -> io::Result<()> {
+        Self::write(
+            &self.registrations_path(),
+            format!("{}\n", self.registrations),
+        )
+    }
+
+    fn retire(&self) {
+        for path in [
+            &self.path,
+            &self.outcomes_path(),
+            &self.registrations_path(),
+        ] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     fn observe(&mut self, line: &[u8]) -> io::Result<()> {
         let line = String::from_utf8_lossy(line);
+        if line.contains(APP_REGISTERED) {
+            self.registrations += 1;
+            self.write_registrations()?;
+        }
         let request = line
             .split_once(REQUEST_RECEIVED)
             .map(|(_, request)| request);
@@ -418,8 +483,7 @@ impl Sink {
         if let Some(bundles) = &mut self.bundles {
             // A count that may lag reads as no request, so a failed write retires the signal instead.
             if bundles.observe(bytes).is_err() {
-                let _ = std::fs::remove_file(&bundles.path);
-                let _ = std::fs::remove_file(bundles.outcomes_path());
+                bundles.retire();
                 self.bundles = None;
             }
         }
@@ -485,6 +549,53 @@ impl Lines {
     }
 }
 
+/// A command log written in this process with the drain helper's policy: each line redacted, a
+/// line longer than 64 KiB dropped, and the command's whole output withheld from the first mention
+/// of private key material. For a caller that also reads the same output itself.
+pub(crate) struct CommandLog {
+    sink: Sink,
+    lines: Lines,
+}
+
+impl CommandLog {
+    /// Creates `path` for this log only: a new file this user alone can read, opened for append so
+    /// withholding, which truncates the file, leaves the marker at its start rather than after a
+    /// gap of zero bytes.
+    pub(crate) fn create(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        Ok(CommandLog {
+            sink: Sink {
+                start: 0,
+                file,
+                withheld: false,
+                bundles: None,
+                lines: None,
+                recording_started: None,
+            },
+            lines: Lines::default(),
+        })
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.lines.write(bytes, &mut self.sink)
+    }
+
+    pub(crate) fn finish(&mut self) -> io::Result<()> {
+        self.lines.end(&mut self.sink)?;
+        self.sink.file.flush()
+    }
+
+    /// The output named private key material, so nothing of it may be shown either.
+    pub(crate) fn withheld(&self) -> bool {
+        self.sink.withheld
+    }
+}
+
 fn read_framed(control: &mut UnixStream) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     control.read_exact(&mut length)?;
@@ -540,6 +651,14 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
             path: PathBuf::from(path),
             count: None,
             outcomes: None,
+            registrations: 0,
+        })
+        .filter(|bundles| {
+            let written = bundles.write_registrations().is_ok();
+            if !written {
+                bundles.retire();
+            }
+            written
         });
     let lines = args
         .iter()
@@ -555,6 +674,17 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
         .position(|arg| arg == RECORDING_STARTED_ARG)
         .and_then(|at| args.get(at + 1))
         .map(PathBuf::from);
+    let ends: Option<[RawFd; 2]> = args
+        .iter()
+        .position(|arg| arg == TERMINAL_ARG)
+        .and_then(|at| {
+            Some([
+                args.get(at + 1)?.parse().ok()?,
+                args.get(at + 2)?.parse().ok()?,
+            ])
+        });
+    // SAFETY: this process inherited both numbers for this one use. The terminal closes when the helper ends.
+    let mut terminal = ends.map(|ends| unsafe { Terminal::from_descriptors(ends) });
     let mut log = Sink {
         start: file.metadata()?.len(),
         file,
@@ -579,7 +709,7 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
                 Err(e) => return Err(e),
             }
         }
-        let mut progress = false;
+        let mut progress = Terminal::keep_empty(&mut terminal);
         for _ in 0..128 {
             let mut read_any = false;
             for (input, lines, eof) in streams.iter_mut().filter(|(_, _, eof)| !*eof) {
@@ -624,5 +754,36 @@ fn drain(paired: bool, mut control: UnixStream, key: Option<String>) -> io::Resu
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod command_log_tests {
+    use super::CommandLog;
+
+    // Truncation does not move a non-append write offset, so a log withheld after earlier
+    // lines would keep the marker behind a gap of zero bytes.
+    #[test]
+    fn a_withheld_log_holds_only_the_marker() {
+        let dir = crate::test_tmp::TestDir::new("command-log-withheld");
+        let path = dir.join("build.log");
+        let mut log = CommandLog::create(&path).unwrap();
+        log.write(b"yarn install\nbuilding qaren-core\n").unwrap();
+        log.write(b"-----BEGIN PRIVATE KEY-----\nbody\n").unwrap();
+        log.finish().unwrap();
+        assert!(log.withheld());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            format!("{}\n", crate::redact::PRIVATE_KEY_WITHHELD).into_bytes()
+        );
+    }
+
+    #[test]
+    fn a_log_never_reuses_an_existing_path() {
+        let dir = crate::test_tmp::TestDir::new("command-log-exists");
+        let path = dir.join("build.log");
+        std::fs::write(&path, "someone else's\n").unwrap();
+        assert!(CommandLog::create(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's\n");
     }
 }

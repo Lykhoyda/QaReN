@@ -52,7 +52,11 @@ export interface AndroidKeyboardHideSession {
   helperWorld: HelperWorld;
   // The helper world generation a complete React capture of this screen was read in.
   runtimeWorld(screen: Screen): number | undefined;
-  appProcess(appId: string, deviceId: string): Promise<number | undefined>;
+  appProcess(
+    appId: string,
+    deviceId: string,
+    options: { known?: number },
+  ): Promise<number | undefined>;
   track<T>(operation: () => Promise<T>): Promise<T>;
 }
 
@@ -71,7 +75,8 @@ export function androidKeyboardHideAdapter(
     );
   return {
     admit: (budgetMs) => bounded(budgetMs, () => admitAndroidKeyboard(appId, deviceId)),
-    appProcess: (budgetMs) => bounded(budgetMs, () => session.appProcess(appId, deviceId)),
+    appProcess: (budgetMs, known) =>
+      bounded(budgetMs, () => session.appProcess(appId, deviceId, { known })),
     state: (authority, budgetMs, windowId) =>
       track(() => androidKeyboardState(authority, budgetMs, windowId)),
     runtimeWorld: (screen) => session.runtimeWorld(screen),

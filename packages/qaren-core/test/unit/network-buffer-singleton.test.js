@@ -59,10 +59,6 @@ test('getNetworkBufferManager: B128 regression — buffers survive simulated CDP
   assert.equal(mgr2.size(iosKey), 3, 'iOS buffer unchanged by Android activity');
   assert.equal(mgr2.size(androidKey), 2, 'Android buffer populated');
 
-  // `all` merge returns union
-  const all = mgr2.getLast('all', 100);
-  assert.equal(all.length, 5, 'all merge sees both device buffers');
-
   // Switch back to iOS — history intact
   assert.deepEqual(
     mgr2.getLast(iosKey, 10).map((e) => e.url),

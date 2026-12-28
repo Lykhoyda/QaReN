@@ -472,7 +472,7 @@ test('association still incomplete after the scroll refresh keeps the existing r
     if (event.stage === 'refresh') refreshes++;
   };
   const result = await runPlan(parsePlan('1. Tap the save button').blocks!, f.deps);
-  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.verdict, 'REFUSED');
   assert.match(result.failure!.seen, /SCREEN_EVIDENCE_INCOMPLETE/);
   assert.equal(refreshes, 1);
   assert.equal(f.captures(), 5);
@@ -543,7 +543,7 @@ test('incomplete association without a scroll refuses without refreshing', async
     if (event.stage === 'refresh') refreshes++;
   };
   const result = await runPlan(parsePlan('1. Tap the save button').blocks!, f.deps);
-  assert.equal(result.verdict, 'FAIL');
+  assert.equal(result.verdict, 'REFUSED');
   assert.match(result.failure!.seen, /SCREEN_EVIDENCE_INCOMPLETE/);
   assert.equal(refreshes, 0);
   assert.equal(f.captures(), 1);

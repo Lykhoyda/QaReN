@@ -19,6 +19,7 @@ pub enum FailureCode {
     PrereqMissing,
     PnpmProcessGroupUnsupported,
     PnpmProbeTimedOut,
+    PrivateTerminalUnavailable,
     MetroPortOccupied,
     MetroBindIpv6Only,
     ManifestNotWarm,
@@ -66,6 +67,7 @@ pub enum FailureCode {
     AppResetFailed,
     PlanUnparseable,
     FixtureEnvOutsideTestApp,
+    MachineNameInvalid,
     PlanInputMissing,
     NodeUnsupported,
     DiskBudgetExceeded,
@@ -84,17 +86,22 @@ pub enum FailureCode {
     RequestFaultCountUnknown,
     RequestFaultLapsed,
     RequestFaultFetchUnknown,
+    RequestFixtureInvalid,
     JevUnreachable,
     JevAuthFailed,
     JevRequestInvalid,
     PrUnavailable,
     GithubAuthUnavailable,
+    PrHeadMoved,
     PrWorktreeFailed,
     PublishFailed,
     InstalledAppUnsupported,
     InstalledAppMissing,
     InstalledAppNotStandalone,
+    InstalledAppVersionMismatch,
     ContinuationUnproven,
+    NativeBuildRequired,
+    AppFileUnsuitable,
     ContinuationInputsMissing,
     ContinuationInputsChanged,
     IosDeviceNotFound,
@@ -106,7 +113,29 @@ pub enum FailureCode {
     IosRunnerSigningFailed,
     IosAppProcessUnproven,
     IosOwnerPromptPresent,
+    PlanNotNavigationOnly,
+    NavigationOnlyDialog,
+    InteractionPolicyViolation,
+    MockScenarioUnsupported,
+    MockProtocolUnavailable,
+    MockRequestFaultConflict,
+    MockScenarioProcessUnproven,
+    MockScenarioUnconfirmed,
+    MockScenarioLost,
+    PackageManagerUnsupported,
+    RegistryAuthNotListed,
+    RegistryAuthWithheld,
 }
+
+// The core's fixed words for an Open link line that sent nothing: the app drew no text in time.
+const LINK_NOT_SENT_REASON: &str = "so QaReN did not send the link";
+const LINK_NOT_SENT_NEXT: &str = "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing";
+// The core's fixed words for iOS's question about opening the plan's link in another app.
+const LINK_OTHER_APP_REASON: &str = "whether to open the link in an app with another name";
+const LINK_OTHER_APP_NEXT: &str = "Another app on the simulator takes the same link. Press Cancel on the question about it, because iOS keeps that question on screen even after the app is gone. Remove that app from the simulator, then re-run.";
+// The core's fixed words for iOS's question about a link that first showed after the link line had passed.
+const LINK_ASKED_LATE_REASON: &str = "had passed, and QaReN did not allow it";
+const LINK_ASKED_LATE_NEXT: &str = "If the question names an app other than the one under test, press Cancel on it and remove that app from the simulator. Re-run once, from the plan's starting state. If iOS asks late again, answer that question with a dialog step in the plan.";
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
@@ -123,11 +152,273 @@ pub const REQUEST_FAULT_OPTIONS_REASON: &str =
     "through a getter or another field that is not plain data";
 pub const REQUEST_FAULT_OPTIONS_NEXT: &str =
     "a request that a request fault rule matched, or may have matched, gave React Native's fetch its URL, method or abort signal as a field that is not plain data, such as a getter, went out without its fault and may have taken effect (a save may have been stored); check the app's data for such a change before you re-run, then give that request its URL, method and signal as plain values in the development build, send it with XMLHttpRequest, or remove the step; QaReN cannot read such a field without running the app's code and stops rather than shape the request by a guess";
+// The causes of a late failure or a fixture answer the app could not carry out: the part of the core's reason that names each
+// (request-faults.ts), and its advice. They share REQUEST_FAULT_UNAVAILABLE with a build that has no debugger.
+pub const REQUEST_FAULT_LATE_NEXT: [(&str, &str); 6] = [
+    (
+        "request hooks cannot hold the late failure",
+        "reload the development app, then run the plan again; request hooks from an earlier QaReN run, or a change the app made to its own, are still in place, and a reload clears them",
+    ),
+    (
+        "still waiting",
+        "add a step after the failure that waits for what the app then shows, such as Wait for \"Could not save\" to appear, so the walk does not end first; if the plan already waits, keep the app's debugger connection open until the walk ends, then re-run",
+    ),
+    (
+        "was held or still set, so QaReN cannot tell",
+        "keep the app from reloading until the app shows the failure, or until the walk ends when the line says every request: save no source file, start no other run on that simulator, and check the app's log for a crash; then re-run",
+    ),
+    (
+        "could not be given the late failure",
+        "the request was not sent, but the app got an error of QaReN's instead of the one in the plan; send that request with the app's standard fetch or XMLHttpRequest in the development build, or remove the step, then re-run",
+    ),
+    (
+        "request hooks cannot answer with the request fixture",
+        "reload the development app, then run the plan again; request hooks from an earlier QaReN run, or a change the app made to its own, are still in place, and a reload clears them",
+    ),
+    (
+        "could not be given the request fixture",
+        "the request was not sent, but the app got an error of QaReN's instead of the fixture; an Answer step fits a request other than HEAD, sent with the app's standard fetch or an XMLHttpRequest that reads text or JSON; name the method in the step, choose another request or remove the step, then re-run",
+    ),
+];
 // An iOS Double tap aimed at an app alert's button: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_APP_ALERT_REFUSAL: &str =
     "an app alert's buttons take a single press; nothing was sent.";
+// An iOS Double tap aimed at a system prompt's button: the core's fixed reply, matched exactly, and its advice.
+pub const DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL: &str =
+    "a system prompt's buttons take a single press; nothing was sent.";
+// Android's installed-app open-timeout advice: the iOS advice names a runner build or download, which
+// an Android open does not normally run, and the core's message may be withheld, so the run's platform
+// selects it.
+pub const INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT: &str =
+    "re-run once; if it repeats, report the code with the run id";
+const APP_NOT_RESPONDING_NEXT: &str =
+    "Android's own \"isn't responding\" dialog is in front, and it is about the app under test: the app stopped answering Android. QaReN never answers the dialog. Press Close app in the dialog on the device, then run again. If it comes back, look for what blocks the app's main thread at that point.";
+// The core's own words in both refusals around the reload that turning Fast Refresh off causes on Android.
+const FAST_REFRESH_RELOAD_REASONS: [&str; 2] = [
+    "the Fast Refresh reload was not proven finished",
+    "the running bundle could not be marked before Fast Refresh was turned off",
+];
+const FAST_REFRESH_RELOAD_NEXT: &str =
+    "No step ran: before step 1 QaReN turns Fast Refresh off, which reloads the app, and the app did not prove ready again. Re-run once. If it repeats, open the app on the device, check that it loads its bundle from Metro, and report the code with the run id.";
+const FAST_REFRESH_LOST_REASON: &str = "the app never took the Fast Refresh setting";
+const FAST_REFRESH_LOST_NEXT: &str =
+    "No step ran and the app did not reload: before step 1 QaReN asked the running app twice to turn Fast Refresh off, and it answered neither request. Re-run once. If it repeats, report the code with the run id.";
+// Only the child's text says which process is stuck, and a mocked run never reads it; the dialog names it.
+const MOCK_NOT_RESPONDING_NEXT: &str =
+    "Android's own \"isn't responding\" dialog is in front of the app, and QaReN never answers it. If it names the app under test, press Close app, look for what blocks the app's main thread, then run again. If it names anything else, press Wait in every such dialog until none comes back, then run again; on an emulator, stop other heavy work on the computer or restart the emulator first.";
+// The reasons for this code differ only in the child's text, so this must hold for each of them.
+const MOCK_NOT_CONNECTED_NEXT: &str =
+    "No step ran: QaReN opened the app, which it may also reload before step 1, and could not prove that the app was ready. Re-run once. If it repeats, open the app on the device, check that it loads its bundle from Metro, and report the code with the run id.";
 pub const DOUBLE_TAP_APP_ALERT_NEXT: &str =
     "Nothing was tapped. An app alert's button can close the alert on the first tap, so a second tap would land on whatever it uncovers. Write Tap with the button's label instead, then re-run.";
+pub const DOUBLE_TAP_SYSTEM_PROMPT_NEXT: &str =
+    "Nothing was tapped. A system prompt closes on the first tap, so a second tap would land on the app beneath it. Write Tap with the button's label instead, then re-run.";
+
+const RUNNER_STALE_NEXT: &str =
+    "QaReN's own Android runner on the device cannot check that the app is in front before it acts, so this step sent nothing; update QaReN so the device gets its matching runner, then run again";
+
+// Where a mocked walk stopped: before its app was admitted, or at a plan step.
+pub(crate) struct MockEnding<'a> {
+    pub(crate) android: bool,
+    // What that step does, and what the support step that failed for it does; None before admission.
+    pub(crate) acts: Option<Vec<&'a str>>,
+    // The plan, or the saved login that step ran, ends in a drawing nothing proved.
+    pub(crate) plan_undrawn: bool,
+    pub(crate) login_undrawn: bool,
+    // An Open link line passed before that step.
+    pub(crate) link_passed: bool,
+}
+
+impl MockEnding<'_> {
+    // Whether the core can refuse here with this code and remedy; None for a code QaReN does not know.
+    // A walk of an installed app, a phone, a continued run or request faults never happens on a mock.
+    pub(crate) fn reaches(&self, code: &str, remedy: Option<MockRemedy>) -> Option<bool> {
+        let opening = self.acts.is_none();
+        let on = |act: &str| self.acts.iter().flatten().any(|done| *done == act);
+        let (ios, android) = (!self.android, self.android);
+        let (draw, twice, hide) = (on("draw"), on("press-double"), on("keyboard-hide"));
+        // iOS reads a press back, also the one that closes a pop-up; a drawing reads every stroke's outcome.
+        let pressed = ios && (on("press") || twice || on("dismissal"));
+        let read_back = draw || pressed;
+        let reached = match code {
+            "BUNDLE_TARGET_NOT_FOUND"
+            | "BUSY_FOREIGN_FLOW"
+            | "CDP_NOT_CONNECTED"
+            | "DEV_MENU_HIDE_UNVERIFIED"
+            | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_FAILED"
+            | "DEV_MENU_HIDE_UNVERIFIED_EVALUATE_TIMEOUT"
+            | "DEV_MENU_HIDE_UNVERIFIED_NOT_HIDDEN"
+            | "DEV_MENU_HIDE_UNVERIFIED_NO_HIDE_METHOD"
+            | "DEV_MENU_HIDE_UNVERIFIED_READ_FAILED"
+            | "DEV_TARGET_MISSING"
+            | "HELPERS_NOT_INJECTED"
+            | "HELPERS_STALE"
+            | "LANE_NOT_WARM"
+            | "LEASE_MISMATCH"
+            | "LINK_SCHEME_NOT_REGISTERED"
+            | "LINK_SCHEME_UNREADABLE"
+            | "METRO_ORIGIN_MISMATCH"
+            | "PLAN_UNPARSEABLE" => opening,
+            "LINK_WARM_UNSUPPORTED" => ios && opening,
+            // iOS may ask about a passed link only at a later step, which then ends with the late remedy.
+            "LINK_NOT_DELIVERED" if remedy == Some(MockRemedy::LinkAskedLate) => {
+                ios && self.link_passed
+            }
+            "LINK_NOT_DELIVERED" if remedy == Some(MockRemedy::LinkOtherApp) => ios && on("link"),
+            "LINK_NOT_DELIVERED" => on("link"),
+            "ACCESSIBILITY_UNAVAILABLE"
+            | "ANDROID_RUNNER_BUILD_FAILED"
+            | "ANDROID_RUNNER_BUILD_TIMEOUT"
+            | "ANDROID_UI_NOT_READY"
+            | "KEYBOARD_ENTER_UNAVAILABLE" => opening && android,
+            // A drawing passes on whatever stopped its runner.
+            "RUNNER_LEAK"
+            | "RUNNER_OWNERSHIP_MISMATCH"
+            | "RUNNER_PROTOCOL_MISMATCH"
+            | "RUNNER_TIMEOUT"
+            | "RUNNER_VERSION_MISMATCH" => opening || draw,
+            "ANDROID_DEVICE_LOW_MEMORY"
+            | "ANDROID_PLAY_PROTECT_PROMPT"
+            | "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE"
+            | "RUNNER_INSTALL_BLOCKED" => android && (opening || draw),
+            "RN_FAST_RUNNER_START_TIMEOUT" => ios && (opening || draw),
+            "RN_FAST_RUNNER_STALE" => ios && (opening || draw || twice),
+            "RUNNER_COMMANDS_STALE" => opening || draw || android,
+            "ANDROID_WALK_LAUNCHER_IN_FRONT"
+            | "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"
+            | "ANDROID_WALK_OTHER_APP_IN_FRONT"
+            | "ANDROID_WALK_PLAY_PROTECT_IN_FRONT"
+            | "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => android,
+            "NATIVE_CAPTURE_UNAVAILABLE"
+            | "NATIVE_SNAPSHOT_INCOMPLETE"
+            | "PRIVATE_INPUT_CAPTURE_UNKNOWN" => true,
+            "APP_PROCESS_UNKNOWN"
+            | "DEV_REDBOX_ACTION_UNCERTAIN"
+            | "DEV_REDBOX_CLEARANCE_UNPROVEN"
+            | "DEV_REDBOX_DISMISS_FAILED"
+            | "DEV_REDBOX_NO_SAFE_DISMISS"
+            | "DEV_REDBOX_REPEATED"
+            | "INTERRUPTION_AMBIGUOUS"
+            | "INTERRUPTION_CHANGED"
+            | "INTERRUPTION_NOT_DISPATCHED"
+            | "INTERRUPTION_VETOED"
+            | "JEV_AUTH_FAILED"
+            | "JEV_REQUEST_INVALID"
+            | "JEV_WITHHELD"
+            | "REACT_COVERAGE_LOST" => !opening,
+            "ACTION_OUTCOME_UNCERTAIN"
+            | "EVIDENCE_EXPIRED"
+            | "ITEM_DEADLINE_EXCEEDED"
+            | "TARGET_MOVED_BEFORE_DISPATCH" => read_back,
+            // A Tap in words needs every control's press capability, on either platform.
+            "SCREEN_EVIDENCE_INCOMPLETE" => read_back || on("press"),
+            // The same Tap, where React items share a testID.
+            "AMBIGUOUS_REFS" => on("press") || twice,
+            "ACTION_CONTEXT_CHANGED" => read_back || (android && (opening || hide)),
+            "SYSTEM_DIALOG_INTERRUPTED" => read_back || (android && opening),
+            "PRESS_NOT_REGISTERED" => pressed,
+            // A wait scrolls once, to a target only React sees; just iOS reads where that is.
+            "SCROLL_NAVIGATED" => on("scroll") || (ios && on("wait")),
+            "BLOCK_START_MISSING" => on("wait"),
+            "KEYBOARD_HIDE_UNAVAILABLE" | "KEYBOARD_RUNNER_PAIR_REQUIRED" => {
+                android && (opening || hide)
+            }
+            "KEYBOARD_PLATFORM_UNSUPPORTED" => ios && (opening || hide),
+            "DOUBLE_TAP_UNCONFIRMED" => ios && twice,
+            "DOUBLE_TAP_UNSUPPORTED" => twice,
+            // Only a step that touches the screen can be stopped by a prompt that opens before the touch.
+            "SYSTEM_ALERT_UNREADABLE" => {
+                ios && (pressed
+                    || draw
+                    || ["fill", "scroll", "wait", "back", "dialog"].into_iter().any(on))
+            }
+            "DRAW_AREA_TOO_SMALL"
+            | "DRAW_NOT_REGISTERED"
+            | "DRAW_PROOF_UNAVAILABLE"
+            | "DRAW_SURFACE_CHANGED"
+            | "DRAW_UNSUPPORTED" => draw,
+            "DRAW_NOT_PROVEN" if remedy.is_some() => self.login_undrawn,
+            "DRAW_NOT_PROVEN" => self.plan_undrawn,
+            "RN_ANDROID_RUNNER_DOWN" => android && (opening || draw || remedy.is_some()),
+            "RN_FAST_RUNNER_DOWN" => ios && (opening || draw || remedy.is_some()),
+            // Only another kind of run ends this way, or a step that reports a failed row instead.
+            "APP_EXITED_AT_LAUNCH"
+            | "APP_HAS_REDBOX"
+            | "BUNDLE_HANDSHAKE_UNAVAILABLE"
+            | "BUNDLE_IDENTITY_MISMATCH"
+            | "BUNDLE_LOAD_FAILED"
+            | "DEVICE_BUSY"
+            | "DEVICE_UNAVAILABLE"
+            | "DEV_REDBOX"
+            | "FOREIGN_DRIVER"
+            | "FRESH_INSTALL_ADMISSION_UNKNOWN"
+            | "INPUT_PRIVACY_REFUSED"
+            | "JEV_UNREACHABLE"
+            | "OWNERSHIP_UNPROVEN"
+            | "RUN_CANCELLED"
+            | "TARGET_AMBIGUOUS"
+            | "TARGET_NOT_FOUND"
+            | "TARGET_UNSUPPORTED"
+            | "TARGET_UNSURE"
+            | "WALK_DEADLINE_EXCEEDED" => false,
+            _ => return None,
+        };
+        Some(
+            reached
+                && match remedy {
+                    None => true,
+                    Some(MockRemedy::LoginDraw) => code == "DRAW_NOT_PROVEN",
+                    Some(MockRemedy::DoubleAlert | MockRemedy::DoublePrompt) => {
+                        ios && code == "DOUBLE_TAP_UNSUPPORTED"
+                    }
+                    Some(MockRemedy::StaleFront) => code.starts_with("ANDROID_WALK_"),
+                    Some(
+                        MockRemedy::LinkNotSent
+                        | MockRemedy::LinkOtherApp
+                        | MockRemedy::LinkAskedLate,
+                    ) => code == "LINK_NOT_DELIVERED",
+                    Some(MockRemedy::WalkRunnerDown) => {
+                        !opening && matches!(code, "RN_ANDROID_RUNNER_DOWN" | "RN_FAST_RUNNER_DOWN")
+                    }
+                },
+        )
+    }
+}
+
+// Which of a code's several causes a mocked walk hit, decided by the child before its text is masked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MockRemedy {
+    LoginDraw,
+    DoubleAlert,
+    DoublePrompt,
+    StaleFront,
+    WalkRunnerDown,
+    LinkNotSent,
+    LinkOtherApp,
+    LinkAskedLate,
+}
+
+// QaReN's own Android runner build, which ends before a mocked app is attached: what the CLI says of it
+// and advises. The core's words name paths, times and build steps, so none of them are shown.
+pub(crate) fn mock_build_refusal(code: &str) -> Option<(&'static str, &'static str)> {
+    match code {
+        "ANDROID_RUNNER_BUILD_FAILED" => Some((
+            "QaReN could not build its own Android runner before attaching to the app.",
+            "Check JDK 17 (JAVA_HOME or PATH) and Android SDK (ANDROID_HOME), then rerun. Neither app nor plan caused this.",
+        )),
+        "ANDROID_RUNNER_BUILD_TIMEOUT" => Some((
+            "QaReN stopped its Android runner build at the time limit before attaching to the app.",
+            "Retry once to reuse cached work. For a repeated 600 s ceiling report code and run ID; for a walk reserve increase QAREN_WALK_SECONDS or reduce deadlines.attach_seconds. Neither app nor plan caused this.",
+        )),
+        _ => None,
+    }
+}
+
+// A core refusal about the step's target on screen: the app showed something other than the plan expects.
+pub fn target_class_refusal(core_code: &str) -> bool {
+    core_code.starts_with("TARGET_") || core_code == "PRESS_NOT_REGISTERED"
+}
 
 impl FailureCode {
     // Refusals exit 4 rather than claiming an app failure.
@@ -142,6 +433,7 @@ impl FailureCode {
                 | FailureCode::WatchmanVolumeStalled
                 | FailureCode::PnpmProcessGroupUnsupported
                 | FailureCode::PnpmProbeTimedOut
+                | FailureCode::PrivateTerminalUnavailable
                 | FailureCode::DeviceClaimContended
                 | FailureCode::DeviceUnavailable
                 | FailureCode::DeviceNotBooted
@@ -161,6 +453,7 @@ impl FailureCode {
                 | FailureCode::AppPresenceUnknown
                 | FailureCode::PlanInputMissing
                 | FailureCode::FixtureEnvOutsideTestApp
+                | FailureCode::MachineNameInvalid
                 | FailureCode::PlanUnparseable
                 | FailureCode::NodeUnsupported
                 | FailureCode::DiskBudgetExceeded
@@ -175,14 +468,19 @@ impl FailureCode {
                 | FailureCode::RequestFaultCountUnknown
                 | FailureCode::RequestFaultLapsed
                 | FailureCode::RequestFaultFetchUnknown
+                | FailureCode::RequestFixtureInvalid
                 | FailureCode::JevUnreachable
                 | FailureCode::JevAuthFailed
                 | FailureCode::JevRequestInvalid
                 | FailureCode::GithubAuthUnavailable
+                | FailureCode::PrHeadMoved
                 | FailureCode::InstalledAppUnsupported
                 | FailureCode::InstalledAppMissing
                 | FailureCode::InstalledAppNotStandalone
+                | FailureCode::InstalledAppVersionMismatch
                 | FailureCode::ContinuationUnproven
+                | FailureCode::NativeBuildRequired
+                | FailureCode::AppFileUnsuitable
                 | FailureCode::ContinuationInputsMissing
                 | FailureCode::ContinuationInputsChanged
                 | FailureCode::IosDeviceNotFound
@@ -194,6 +492,18 @@ impl FailureCode {
                 | FailureCode::IosRunnerSigningFailed
                 | FailureCode::IosAppProcessUnproven
                 | FailureCode::IosOwnerPromptPresent
+                | FailureCode::PlanNotNavigationOnly
+                | FailureCode::NavigationOnlyDialog
+                | FailureCode::InteractionPolicyViolation
+                | FailureCode::MockScenarioUnsupported
+                | FailureCode::MockProtocolUnavailable
+                | FailureCode::MockRequestFaultConflict
+                | FailureCode::MockScenarioProcessUnproven
+                | FailureCode::MockScenarioUnconfirmed
+                | FailureCode::MockScenarioLost
+                | FailureCode::PackageManagerUnsupported
+                | FailureCode::RegistryAuthNotListed
+                | FailureCode::RegistryAuthWithheld
         )
     }
 }
@@ -361,6 +671,10 @@ pub struct LimitFacts {
     // The limit was raised from this machine's earlier builds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub learned: bool,
+    // An npm app's manager, so the remedy names its own Expo CLI; absent for pnpm, whose facts keep their earlier
+    // shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<crate::package_manager::Manager>,
 }
 
 impl LimitFacts {
@@ -370,7 +684,10 @@ impl LimitFacts {
             (LimitEnd::Window, Some(next)) => {
                 format!("set deadlines.build_seconds to {next}, then run again")
             }
-            (LimitEnd::Window, None) if self.phase == "expo_run_android" => "the window was already 7200 s and a higher deadlines.build_seconds cannot extend it: readiness was not confirmed within two hours on this machine; after cleanup, read the last lines of the build log for the step it stood on (when the log is withheld, run `pnpm exec expo run:android` in the project yourself), fix that, then run again".into(),
+            (LimitEnd::Window, None) if self.phase == "expo_run_android" => format!("the window was already 7200 s and a higher deadlines.build_seconds cannot extend it: readiness was not confirmed within two hours on this machine; after cleanup, read the last lines of the build log for the step it stood on (when the log is withheld, run `{}` in the project yourself), fix that, then run again", match self.manager {
+                None | Some(crate::package_manager::Manager::Pnpm) => "pnpm exec expo run:android",
+                Some(crate::package_manager::Manager::Npm) => "node node_modules/expo/bin/cli run:android",
+            }),
             (LimitEnd::Window, None) => "the build window was already 7200 s, so no setting helps: build the app with the project's own tools and hand QaReN the built app".into(),
             _ => "run again".into(),
         }
@@ -517,6 +834,7 @@ pub(crate) fn uncertain_words(subreason: &str) -> Option<&'static str> {
         "press-retry-screen-changed" => "The screen changed without proving the planned transition",
         "press-retry-target-changed" => "The original target changed without proving the planned transition",
         "press-retry-no-effect" => "No effect was observed within the window",
+        "press-retry-keyboard-closed" => "Only the keyboard closed, because the scroll view around the control takes the first touch while it is open",
         "press-retry-evidence-unavailable" => "The observation window did not provide enough evidence",
         "unknown" => "QaReN recorded no classified reason for the uncertain outcome",
         _ => return None,
@@ -533,6 +851,7 @@ pub(crate) fn uncertain_words_for(
             "keyboard-visible" => "Hide the keyboard may have acted, and the keyboard was still shown afterwards",
             "deadline-expired" => "Hide the keyboard may have acted, and the time allowed ran out before the keyboard was proven hidden",
             "context-unverified" => "Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards",
+            "app-process-changed" => "Hide the keyboard may have acted, and the original app process changed or stopped",
             _ => return uncertain_words(subreason),
         });
     }
@@ -986,6 +1305,11 @@ impl Failure {
             // The packaged runner pair is the only one an installed runtime may install.
             "ANDROID_RUNNER_ARTIFACT_UNAVAILABLE" =>
                 "this QaReN runtime's packaged Android runner apps are missing or changed, and QaReN does not rebuild them; reinstall this QaReN release, or extract the verified tarball again into a new directory, then re-run. Do not edit or replace the APK files or their recorded hashes",
+            // A source build or checkout builds QaReN's own runner before the attach clock; the app is not involved.
+            "ANDROID_RUNNER_BUILD_FAILED" =>
+                "QaReN could not build its own Android runner from source; Gradle's reason is in the detail. Check that a JDK 17 is installed (JAVA_HOME or PATH) and that the Android SDK is found (ANDROID_HOME), then re-run. The app and plan are not the cause",
+            "ANDROID_RUNNER_BUILD_TIMEOUT" =>
+                "QaReN's own Android runner build stopped at its bound before the app was attached; the detail names the bound, the time spent and the last Gradle step. Re-run once: Gradle keeps what it downloaded and compiled, so the next build is shorter. If it stops again at the 600 s ceiling, report the code with the run id. If it stopped at the walk reserve, give the run the walk budget the detail suggests (QAREN_WALK_SECONDS), or lower deadlines.attach_seconds in .qaren/config.yaml. The app and plan are not the cause",
             // The device's own memory, never the host's: the emulator's size is the user's to change.
             "ANDROID_DEVICE_LOW_MEMORY" =>
                 "give the Android device more memory, then re-run: start the emulator with -memory 8192, or set hw.ramSize=8192 in its AVD's config.ini and cold boot it (a large development build can need 8 GB); on a phone, close other apps first. More memory on the machine running QaReN does not help",
@@ -994,6 +1318,9 @@ impl Failure {
                 "QaReN answers the Google Play Protect prompt that holds its runner install with \"Don't send\" only, and the detail says why it did not this time; re-run once; if it refuses again, report the code with the run id. QaReN never sends the app, presses no other control and changes no Play Protect setting",
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" =>
                 "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id.",
+            // Android's own dialog about a stuck process; core_refusal_next_action_for tells the app's own apart.
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT" =>
+                "Android's own \"isn't responding\" dialog is in front of the app, and QaReN never answers it. Press Wait on the device, in every such dialog, and check that none comes back; then run again. If one comes back on an emulator, stop other heavy work on the computer or restart the emulator first.",
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" =>
                 "Resolve the system dialog on the device. Run again when the app is in front.",
             "ANDROID_WALK_OTHER_APP_IN_FRONT" =>
@@ -1013,6 +1340,14 @@ impl Failure {
                 "check that Xcode is signed in to an account in the team passed with --team or ios.device.team, and that the team may provision this iPhone, then re-run",
             "IOS_OWNER_PROMPT_PRESENT" =>
                 "a system prompt is open on the iPhone and QaReN never answers one; answer it on the phone yourself, then re-run",
+            "PLAN_NOT_NAVIGATION_ONLY" =>
+                "remove the plan lines navigation-only mode does not run, then re-run",
+            "NAVIGATION_ONLY_DIALOG" =>
+                "answer the dialog on the device by hand, then re-run",
+            "SYSTEM_ALERT_UNREADABLE" =>
+                "the touch the prompt stopped was not sent, but earlier touches may have changed the app; look at the prompt on the simulator, answer it there, then re-run; if it repeats, report the code with the run id",
+            "INTERACTION_POLICY_VIOLATION" =>
+                "report the code and run ID; this is a QaReN defect",
             "NATIVE_SNAPSHOT_INCOMPLETE" =>
                 "QaReN could not prove it read the whole screen. Report the run id with the available snapshot detail.",
             // Authored Hide the keyboard: each refusal is decided before anything was sent.
@@ -1024,6 +1359,15 @@ impl Failure {
                 "Nothing was tapped. Double tap needs an app control QaReN can locate on screen by its testID or label; a keyboard key or a text-only target cannot be double-tapped. Point the line at the app's own control, then re-run.",
             "DOUBLE_TAP_UNCONFIRMED" =>
                 "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
+            // An Open link line. The not-sent, other-app and asked-late cases are chosen by their fixed messages in core_refusal_next_action_for.
+            "LINK_SCHEME_NOT_REGISTERED" =>
+                "Nothing was sent. Check the link's scheme in the plan line; if it is right, build and install a version of the app that registers this scheme, then re-run.",
+            "LINK_SCHEME_UNREADABLE" =>
+                "Nothing was sent. Check that the simulator or device is still running with the app installed, then re-run once; if it repeats, report the code with the run id.",
+            "LINK_WARM_UNSUPPORTED" =>
+                "Nothing was sent. Use an iOS development build on Expo SDK 56 or newer with its packages installed, or test an installed release build with --installed-app.",
+            "LINK_NOT_DELIVERED" =>
+                "Close anything in front of the app, bring the app back to the plan's starting state, then re-run. If it repeats, open the link by hand on the same device to see what comes in front.",
             "KEYBOARD_HIDE_UNAVAILABLE" =>
                 "Nothing was sent. Make sure the app under test is in front with its keyboard open and nothing above it, then re-run. If it repeats, tap a control in the app that closes the keyboard.",
             // A Sign or Draw on line: strokes already sent are never sent again.
@@ -1059,6 +1403,9 @@ impl Failure {
             ("DRAW_AREA_TOO_SMALL", "keyboard") => Some(
                 "Nothing was sent: the keyboard covers too much of the drawing area. Add a step that hides the keyboard before the line, then re-run.",
             ),
+            ("DRAW_AREA_TOO_SMALL", "keyboard-unplaced") => Some(
+                "Nothing was sent: the keyboard is open, and QaReN cannot tell which part of the screen it covers. Add a step that hides the keyboard before the line, then re-run.",
+            ),
             _ => None,
         }
     }
@@ -1068,11 +1415,16 @@ impl Failure {
     pub fn keyboard_hide_refusal_next_action(code: &str, message: &str) -> &'static str {
         match code {
             "KEYBOARD_PLATFORM_UNSUPPORTED" =>
-                "Hide the keyboard runs on Android only. On iOS, tap a control in the app that closes the keyboard.",
+                "Hide the keyboard runs on Android only. On iOS, tap plain text on the screen, such as a heading, or a control that closes the keyboard.",
             "ACTION_CONTEXT_CHANGED" =>
                 "Nothing was sent. Bring the app under test to the front on the same device, then re-run.",
             _ => Self::core_refusal_next_action_for(code, message),
         }
+    }
+
+    pub fn android_installed_open_next_action(code: &str, android: bool) -> Option<&'static str> {
+        (android && code == "INSTALLED_APP_OPEN_TIMEOUT")
+            .then_some(INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT)
     }
 
     pub fn play_protect_opt_out_next_action(code: &str) -> Option<&'static str> {
@@ -1090,14 +1442,47 @@ impl Failure {
         if code == "DRAW_NOT_PROVEN" && message.starts_with("in the saved login block, line ") {
             return LOGIN_DRAW_NOT_PROVEN_NEXT;
         }
+        if code == "LINK_NOT_DELIVERED" && message.contains(LINK_NOT_SENT_REASON) {
+            return LINK_NOT_SENT_NEXT;
+        }
+        if code == "LINK_NOT_DELIVERED" && message.contains(LINK_OTHER_APP_REASON) {
+            return LINK_OTHER_APP_NEXT;
+        }
+        if code == "LINK_NOT_DELIVERED" && message.contains(LINK_ASKED_LATE_REASON) {
+            return LINK_ASKED_LATE_NEXT;
+        }
         if code == "REQUEST_FAULT_FETCH_UNKNOWN" && message.contains(REQUEST_FAULT_OPTIONS_REASON) {
             return REQUEST_FAULT_OPTIONS_NEXT;
+        }
+        if code == "REQUEST_FAULT_UNAVAILABLE" {
+            let late = |(reason, _): &&(&str, &str)| message.contains(reason);
+            if let Some((_, next)) = REQUEST_FAULT_LATE_NEXT.iter().find(late) {
+                return next;
+            }
+        }
+        if code == "CDP_NOT_CONNECTED"
+            && FAST_REFRESH_RELOAD_REASONS
+                .iter()
+                .any(|reason| message.starts_with(reason))
+        {
+            return FAST_REFRESH_RELOAD_NEXT;
+        }
+        if code == "CDP_NOT_CONNECTED" && message.starts_with(FAST_REFRESH_LOST_REASON) {
+            return FAST_REFRESH_LOST_NEXT;
         }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_ANDROID_REFUSAL {
             return DOUBLE_TAP_ANDROID_NEXT;
         }
         if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_APP_ALERT_REFUSAL {
             return DOUBLE_TAP_APP_ALERT_NEXT;
+        }
+        if code == "DOUBLE_TAP_UNSUPPORTED" && message == DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL {
+            return DOUBLE_TAP_SYSTEM_PROMPT_NEXT;
+        }
+        if code == "ANDROID_WALK_NOT_RESPONDING_IN_FRONT"
+            && message.contains("process: app-under-test")
+        {
+            return APP_NOT_RESPONDING_NEXT;
         }
         if let Some(next) = message
             .contains("auto-decline: disabled")
@@ -1113,21 +1498,72 @@ impl Failure {
             ))
             || message.ends_with("; hold: runner-stale")
         {
-            return "QaReN's own Android runner on the device cannot check that the app is in front before it acts, so this step sent nothing; update QaReN so the device gets its matching runner, then run again";
+            return RUNNER_STALE_NEXT;
         }
         if message.starts_with(
             "QaReN's own device runner stopped answering before this step sent anything",
         ) {
-            match code {
-                "RN_FAST_RUNNER_DOWN" =>
-                    "QaReN's own iOS runner was not answering when the run needed it and QaReN could not bring it back within this run; the app and the plan are not the cause. Next rungs, in order: re-run once (a new run starts a fresh runner and keeps the app); if it repeats on this simulator, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a runner that stops answering; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
-                "RN_ANDROID_RUNNER_DOWN" =>
-                    "QaReN's own Android runner was not answering when the run needed it and QaReN could not bring it back within this run; the app and the plan are not the cause. Next rungs, in order: re-run once (a new run starts a fresh runner and keeps the app); if it repeats on this emulator or device, restart it (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a runner that stops answering; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
-                _ => Self::core_refusal_next_action(code),
-            }
+            Self::runner_down_next_action(code)
         } else {
             Self::core_refusal_next_action(code)
         }
+    }
+
+    fn runner_down_next_action(code: &str) -> &'static str {
+        match code {
+            "RN_FAST_RUNNER_DOWN" =>
+                "QaReN's own iOS runner was not answering when the run needed it and QaReN could not bring it back within this run; the app and the plan are not the cause. Next rungs, in order: re-run once (a new run starts a fresh runner and keeps the app); if it repeats on this simulator, restart the simulator (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a runner that stops answering; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
+            "RN_ANDROID_RUNNER_DOWN" =>
+                "QaReN's own Android runner was not answering when the run needed it and QaReN could not bring it back within this run; the app and the plan are not the cause. Next rungs, in order: re-run once (a new run starts a fresh runner and keeps the app); if it repeats on this emulator or device, restart it (this ends the app's session and any unsaved app state, so ask the user first); rebuilding the app does not help a runner that stops answering; then run qaren cleanup with this run's id and a fresh qaren prepare (this also restarts the app; ask the user first)",
+            _ => Self::core_refusal_next_action(code),
+        }
+    }
+
+    // A mocked walk's advice, from typed facts alone: the child's text is never matched.
+    pub(crate) fn mock_refusal_next_action(
+        code: &str,
+        remedy: Option<MockRemedy>,
+        android: bool,
+        play_protect_auto_decline: Option<bool>,
+        seen: Option<&crate::core::LedgerFailure>,
+    ) -> &'static str {
+        if let Some((_, _, next)) = crate::mock_scenario::refusal(code) {
+            return next;
+        }
+        if let Some((_, next)) = mock_build_refusal(code) {
+            return next;
+        }
+        match remedy {
+            Some(MockRemedy::LoginDraw) => return LOGIN_DRAW_NOT_PROVEN_NEXT,
+            Some(MockRemedy::DoubleAlert) => return DOUBLE_TAP_APP_ALERT_NEXT,
+            Some(MockRemedy::DoublePrompt) => return DOUBLE_TAP_SYSTEM_PROMPT_NEXT,
+            Some(MockRemedy::StaleFront) => return RUNNER_STALE_NEXT,
+            Some(MockRemedy::WalkRunnerDown) => return Self::runner_down_next_action(code),
+            Some(MockRemedy::LinkNotSent) => return LINK_NOT_SENT_NEXT,
+            Some(MockRemedy::LinkOtherApp) => return LINK_OTHER_APP_NEXT,
+            Some(MockRemedy::LinkAskedLate) => return LINK_ASKED_LATE_NEXT,
+            None => {}
+        }
+        match code {
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT" => return MOCK_NOT_RESPONDING_NEXT,
+            "CDP_NOT_CONNECTED" => return MOCK_NOT_CONNECTED_NEXT,
+            "RUNNER_COMMANDS_STALE" if android => return RUNNER_STALE_NEXT,
+            "DOUBLE_TAP_UNSUPPORTED" if android => return DOUBLE_TAP_ANDROID_NEXT,
+            _ => {}
+        }
+        if seen.and_then(|seen| seen.cause) == Some(crate::core::StepCause::KeyboardHide) {
+            return Self::keyboard_hide_refusal_next_action(code, "");
+        }
+        (play_protect_auto_decline == Some(false))
+            .then(|| Self::play_protect_opt_out_next_action(code))
+            .flatten()
+            .or_else(|| {
+                Self::draw_refusal_next_action(
+                    code,
+                    seen.and_then(|seen| seen.subreason.as_deref()),
+                )
+            })
+            .unwrap_or_else(|| Self::core_refusal_next_action(code))
     }
 
     // The subreason of a runner the device's low-memory killer stopped; host load does not explain it.
@@ -1141,6 +1577,7 @@ impl Failure {
             "ANDROID_PLAY_PROTECT_PROMPT" => Some("play-protect-prompt".to_string()),
             "ANDROID_DEVICE_LOW_MEMORY" => Some(Self::DEVICE_LOW_MEMORY.to_string()),
             "ANDROID_WALK_PLAY_PROTECT_IN_FRONT" => Some("play-protect-prompt".to_string()),
+            "ANDROID_WALK_NOT_RESPONDING_IN_FRONT" => Some("not-responding-dialog".to_string()),
             "ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT" => Some("system-dialog".to_string()),
             "ANDROID_WALK_OTHER_APP_IN_FRONT" => Some("other-app".to_string()),
             "ANDROID_WALK_LAUNCHER_IN_FRONT" => Some("launcher".to_string()),
@@ -1352,6 +1789,30 @@ mod keyboard_hide_next_action_tests {
     }
 
     #[test]
+    fn an_unproven_fast_refresh_reload_gets_its_own_next_action() {
+        for message in [
+            "the Fast Refresh reload was not proven finished within 119998 ms; the app did not answer the setting that starts it",
+            "the running bundle could not be marked before Fast Refresh was turned off (no answer)",
+        ] {
+            assert_eq!(
+                Failure::core_refusal_next_action_for("CDP_NOT_CONNECTED", message),
+                FAST_REFRESH_RELOAD_NEXT
+            );
+        }
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "CDP_NOT_CONNECTED",
+                "the app never took the Fast Refresh setting: it did not answer 2 requests and kept running without reloading",
+            ),
+            FAST_REFRESH_LOST_NEXT
+        );
+        assert_eq!(
+            Failure::core_refusal_next_action_for("CDP_NOT_CONNECTED", "no dev target answered"),
+            Failure::core_refusal_next_action("CDP_NOT_CONNECTED")
+        );
+    }
+
+    #[test]
     fn draw_refusals_name_their_own_next_action() {
         let generic = Failure::core_refusal_next_action("UNLISTED_CODE");
         for code in [
@@ -1388,6 +1849,11 @@ mod keyboard_hide_next_action_tests {
                 "without controls",
             ),
             ("DRAW_AREA_TOO_SMALL", "keyboard", "hides the keyboard"),
+            (
+                "DRAW_AREA_TOO_SMALL",
+                "keyboard-unplaced",
+                "hides the keyboard",
+            ),
             (
                 "DRAW_PROOF_UNAVAILABLE",
                 "contents-moved",
@@ -1468,6 +1934,11 @@ mod double_tap_next_action_tests {
             DOUBLE_TAP_APP_ALERT_REFUSAL,
         );
         assert_eq!(alert, DOUBLE_TAP_APP_ALERT_NEXT);
+        let prompt = Failure::core_refusal_next_action_for(
+            "DOUBLE_TAP_UNSUPPORTED",
+            DOUBLE_TAP_SYSTEM_PROMPT_REFUSAL,
+        );
+        assert_eq!(prompt, DOUBLE_TAP_SYSTEM_PROMPT_NEXT);
         let unconfirmed = Failure::core_refusal_next_action_for(
             "DOUBLE_TAP_UNCONFIRMED",
             DOUBLE_TAP_ANDROID_REFUSAL,
@@ -1475,6 +1946,20 @@ mod double_tap_next_action_tests {
         assert!(
             unconfirmed.contains("may have received one tap"),
             "{unconfirmed}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod system_prompt_next_action_tests {
+    use super::*;
+
+    // Intent: a prompt QaReN cannot answer names the prompt and the person's step, not the general advice.
+    #[test]
+    fn an_unreadable_prompt_claims_only_the_stopped_touch_and_says_to_answer_it_on_the_simulator() {
+        assert_eq!(
+            Failure::core_refusal_next_action("SYSTEM_ALERT_UNREADABLE"),
+            "the touch the prompt stopped was not sent, but earlier touches may have changed the app; look at the prompt on the simulator, answer it there, then re-run; if it repeats, report the code with the run id"
         );
     }
 }
@@ -1633,6 +2118,83 @@ mod runner_rung_tests {
 }
 
 #[cfg(test)]
+mod link_next_action_tests {
+    use super::*;
+
+    // Intent of the Open link step: each refusal of an Open link line says what to change.
+    #[test]
+    fn each_open_link_refusal_names_its_own_next_action() {
+        let next = |code: &str| Failure::core_refusal_next_action_for(code, "any detail");
+        assert!(next("LINK_SCHEME_NOT_REGISTERED").contains("registers this scheme"));
+        assert!(next("LINK_SCHEME_UNREADABLE").contains("app installed"));
+        assert!(next("LINK_WARM_UNSUPPORTED").contains("Expo SDK 56 or newer"));
+        assert!(next("LINK_NOT_DELIVERED").contains("in front of the app"));
+    }
+
+    // The message is the core's own, from packages/qaren-core/src/qa/open-link.ts.
+    #[test]
+    fn a_link_that_was_never_sent_asks_for_a_wait_before_the_line() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/src/qa/open-link.ts"
+        ))
+        .unwrap();
+        let message = source
+            .split("LINK_NOT_SENT =")
+            .nth(1)
+            .and_then(|rest| rest.split('\'').nth(1))
+            .unwrap();
+        assert_eq!(
+            Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message),
+            "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing"
+        );
+    }
+
+    // Intent: the next step works. iOS keeps the question that QaReN left alone on screen, also after
+    // that app is removed, and the next run then stops at its start.
+    #[test]
+    fn a_question_about_another_app_asks_to_cancel_it_and_remove_that_app() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/src/qa/open-link.ts"
+        ))
+        .unwrap();
+        let message = source
+            .split("LINK_PROMPT_OTHER_APP =")
+            .nth(1)
+            .and_then(|rest| rest.split('`').nth(1))
+            .unwrap();
+        let next = Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message);
+        assert!(next.contains("Press Cancel on the question"), "{next}");
+        assert!(next.contains("Remove that app from the simulator"), "{next}");
+    }
+
+    // Intent: a question QaReN already closed is never answered with "close what is in front".
+    #[test]
+    fn a_question_that_came_after_the_link_line_asks_for_a_dialog_step() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/src/qa/open-link.ts"
+        ))
+        .unwrap();
+        let message = source
+            .split("linkAskedLate =")
+            .nth(1)
+            .and_then(|rest| rest.split('`').nth(1))
+            .unwrap();
+        let next = Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message);
+        assert!(next.contains("Re-run once"), "{next}");
+        assert!(
+            next.contains("answer that question with a dialog step"),
+            "{next}"
+        );
+        // One that names another app is still open here too.
+        assert!(next.contains("press Cancel on it and remove that app"), "{next}");
+        assert!(!next.contains("Close anything"), "{next}");
+    }
+}
+
+#[cfg(test)]
 mod request_fault_next_action_tests {
     use super::*;
 
@@ -1666,6 +2228,24 @@ mod request_fault_next_action_tests {
         assert!(next.contains("wrapper"));
     }
 
+    // Intent: a refused late failure says what to change, not that the build lacks a debugger.
+    #[test]
+    fn a_late_failure_the_app_could_not_carry_out_names_its_own_next_action() {
+        let code = "REQUEST_FAULT_UNAVAILABLE";
+        for (reason, advice) in [
+            ("the app's current request hooks cannot hold the late failure from line 3; reload the development app before a new run", "reload the development app"),
+            ("the walk ended while the late failure from line 3 was still waiting, so the app never got it", "Wait for"),
+            ("the app's JavaScript restarted, or another run took the app over, while the late failure from line 3 was held or still set, so QaReN cannot tell whether the app got it", "until the walk ends"),
+            ("a request could not be given the late failure from line 3: its answer could not be made", "standard fetch"),
+            ("the app's current request hooks cannot answer with the request fixture from line 3; reload the development app before a new run", "reload the development app"),
+            ("a request could not be given the request fixture from line 3: it was a HEAD request, whose answer has no body; the request ended in the app, unsent", "other than HEAD"),
+            ("the app did not accept the rule", "--installed-app"),
+        ] {
+            let next = Failure::core_refusal_next_action_for(code, reason);
+            assert!(next.contains(advice), "{reason}: {next}");
+        }
+    }
+
     #[test]
     fn a_request_with_options_that_are_not_plain_data_names_its_own_next_action() {
         let code = "REQUEST_FAULT_FETCH_UNKNOWN";
@@ -1683,6 +2263,37 @@ mod request_fault_next_action_tests {
                 "went through a fetch function QaReN cannot identify"
             ),
             wrapper
+        );
+    }
+}
+
+#[cfg(test)]
+mod installed_open_timeout_next_action_tests {
+    use super::*;
+
+    const IOS_OPEN_TIMEOUT_NEXT: &str = "re-run once: a first start on a device builds or downloads QaReN's runner, and a later start is faster; if it repeats, report the code with the run id";
+
+    #[test]
+    fn only_an_android_installed_open_timeout_gets_the_android_advice() {
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_OPEN_TIMEOUT", true),
+            Some(INSTALLED_APP_ANDROID_OPEN_TIMEOUT_NEXT)
+        );
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_OPEN_TIMEOUT", false),
+            None
+        );
+        assert_eq!(
+            Failure::android_installed_open_next_action("INSTALLED_APP_BIND_FAILED", true),
+            None
+        );
+        // An iOS run keeps the advice its receipt has always given.
+        assert_eq!(
+            Failure::core_refusal_next_action_for(
+                "INSTALLED_APP_OPEN_TIMEOUT",
+                "the installed-app start did not finish within 120 s; it stopped in stage session-open",
+            ),
+            IOS_OPEN_TIMEOUT_NEXT
         );
     }
 }

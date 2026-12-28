@@ -77,24 +77,3 @@ export function assertWithinDir(child: string, baseDir: string): void {
     );
   }
 }
-
-export function isWithinDir(child: string, baseDir: string): boolean {
-  try {
-    assertWithinDir(child, baseDir);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// ── Screenshot/output path safety ───────────────────────────────────
-// Less strict than action IDs — users legitimately pass absolute paths
-// like `/Users/me/Desktop/foo.jpg`. But we still reject `..` traversal
-// segments anywhere in the path. Cheap defense against an LLM passing a
-// crafted relative path that escapes the project dir.
-
-export function pathHasTraversal(p: unknown): boolean {
-  if (typeof p !== 'string') return false;
-  // POSIX `..` segment, Windows `..` segment, URL-encoded `..`.
-  return /(^|[\\/])\.\.([\\/]|$)/.test(p) || /%2e%2e/i.test(p);
-}

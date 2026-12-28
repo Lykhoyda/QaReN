@@ -8,6 +8,7 @@ export const content: Record<string, Loader> = {
   'plugin.mdx': () => import('./content/docs/plugin.mdx'),
   'profile.mdx': () => import('./content/docs/profile.mdx'),
   'pull-requests.mdx': () => import('./content/docs/pull-requests.mdx'),
+  'linux-ci.mdx': () => import('./content/docs/linux-ci.mdx'),
   'plans.mdx': () => import('./content/docs/plans.mdx'),
   'jev.mdx': () => import('./content/docs/jev.mdx'),
   'saved-blocks.mdx': () => import('./content/docs/saved-blocks.mdx'),
@@ -17,5 +18,6 @@ export const content: Record<string, Loader> = {
   'watch.mdx': () => import('./content/docs/watch.mdx'),
   'troubleshooting.mdx': () => import('./content/docs/troubleshooting.mdx'),
   'actions/rn-flow-1.md': () => import('./content/docs/actions/rn-flow-1.md'),
+  'privacy.mdx': () => import('./content/docs/privacy.mdx'),
   'changelog.md': () => import('./content/docs/changelog.md'),
 };

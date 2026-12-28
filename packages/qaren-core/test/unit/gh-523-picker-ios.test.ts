@@ -1,13 +1,10 @@
 // GH #523 sub-3: iOS support for the dev-client picker auto-dismiss.
-// The iOS short-circuit dated from the legacy agent-device daemon (D1219);
-// every primitive the picker needs (snapshot -i, press @ref) now routes
-// through qaren-ios-runner on iOS, so the guard costs a manual session-open +
-// snapshot + row tap on every relaunch (3× in one #523 session). Also covers
-// the stale-server "Error loading app" dialog and entry-preference rules.
+// Every primitive the picker needs (snapshot -i, press @ref) routes through
+// qaren-ios-runner on iOS. Also covers the stale-server "Error loading app" dialog and entry-preference rules.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  clearDevClientPickerIfPresent,
+  handleDevClientPicker,
   parseFirstServerEntry,
   _setRunAgentDeviceForTest,
   _setHasSessionForTest,
@@ -55,17 +52,6 @@ test('parser: preferred Metro port refuses multiple distinct endpoints', () => {
   assert.equal(out, null);
 });
 
-test('authority helper refuses to select a picker row without an exact Metro port', async () => {
-  _setHasSessionForTest(true);
-  try {
-    const out = await clearDevClientPickerIfPresent('ios');
-    assert.equal(out?.dismissed, false);
-    assert.match(out?.reason ?? '', /Exact authority-bound Metro port/);
-  } finally {
-    _resetHasSessionForTest();
-  }
-});
-
 test('parser: link-local is still used when it is the only entry', () => {
   const out = parseFirstServerEntry('Development servers\n169.254.12.34:8081');
   assert.equal(out, '169.254.12.34:8081');
@@ -73,7 +59,7 @@ test('parser: link-local is still used when it is the only entry', () => {
 
 // ── iOS flow ───────────────────────────────────────────────────────────
 
-test('iOS: picker is detected and dismissed (short-circuit removed)', async () => {
+test('iOS: picker is detected and dismissed', async () => {
   _setHasSessionForTest(true);
   let tapped = false;
   const findQueries = [];
@@ -93,11 +79,9 @@ test('iOS: picker is detected and dismissed (short-circuit removed)', async () =
   });
   _setRunAgentDeviceForTest(async () => envelope(PICKER_NODES));
 
-  const out = await clearDevClientPickerIfPresent('ios', 8081);
+  const out = await handleDevClientPicker(8081);
 
   assert.equal(out.dismissed, true);
-  assert.equal(out.platform, 'ios');
-  assert.ok(!out.skipped, 'iOS must no longer be skipped');
   assert.ok(findQueries.includes('192.168.1.7:8081'), 'server row resolved from snapshot labels');
 });
 
@@ -120,7 +104,7 @@ test('iOS: JSON-envelope snapshots resolve node labels, not raw-JSON fragments',
   });
   _setRunAgentDeviceForTest(async () => envelope(PICKER_NODES));
 
-  const out = await clearDevClientPickerIfPresent('ios', 8081);
+  const out = await handleDevClientPicker(8081);
 
   assert.equal(out.dismissed, true);
   assert.deepEqual(pressed, ['192.168.1.7:8081'], 'must tap the label, not a JSON fragment');
@@ -128,7 +112,7 @@ test('iOS: JSON-envelope snapshots resolve node labels, not raw-JSON fragments',
 
 test('iOS: no active session returns null (NO_SESSION), not a skip', async () => {
   _setHasSessionForTest(false);
-  const out = await clearDevClientPickerIfPresent('ios', 8081);
+  const out = await handleDevClientPicker(8081);
   assert.equal(out, null);
 });
 
@@ -141,10 +125,9 @@ test('iOS: nothing on screen — clean not-detected result without snapshots', a
   });
   _setFetchCandidatesForTest(async () => ({ ok: true, candidates: [] }));
 
-  const out = await clearDevClientPickerIfPresent('ios', 8081);
+  const out = await handleDevClientPicker(8081);
 
   assert.equal(out.dismissed, false);
-  assert.equal(out.platform, 'ios');
   assert.match(out.reason, /not detected/i);
   assert.equal(snapshots.length, 0, 'no snapshot when no picker/dialog is present');
 });
@@ -184,7 +167,7 @@ test('iOS: stale-server error dialog is dismissed, then the picker row is tapped
   });
   _setRunAgentDeviceForTest(async () => envelope(PICKER_NODES));
 
-  const out = await clearDevClientPickerIfPresent('ios', 8081);
+  const out = await handleDevClientPicker(8081);
 
   assert.equal(out.dismissed, true);
   assert.match(out.reason, /error dialog/i);
@@ -211,7 +194,7 @@ test('iOS: error dialog with no picker afterwards still reports success', async 
     return { content: [{ type: 'text', text: '{}' }] };
   });
 
-  const out = await clearDevClientPickerIfPresent('ios', 8081);
+  const out = await handleDevClientPicker(8081);
 
   assert.equal(out.dismissed, true);
   assert.match(out.reason, /error dialog/i);

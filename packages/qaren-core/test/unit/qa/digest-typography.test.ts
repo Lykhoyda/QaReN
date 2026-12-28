@@ -804,7 +804,8 @@ test('only an initialized canonical renderer export may create a lazy public ins
   }
 });
 
-test('finite zero-area facts are retained but required text and named-host measurements still need positive area', async () => {
+// Intent: a view with a testID and no height or width, such as a pull-to-refresh control at rest, no longer cuts the whole read short. A text without a size still does.
+test('finite zero-area facts are retained, and of the required measurements only a text still needs a positive area', async () => {
   for (const [width, height] of [
     [0, 0],
     [0, 40],
@@ -818,7 +819,7 @@ test('finite zero-area facts are retained but required text and named-host measu
           : host('RCTView', kind === 'named' ? { testID: 'panel' } : {}, [], measure);
       const result = await digest(fixture(node).sandbox);
       const evidence = result.hostEvidence.typography;
-      assert.equal(evidence.complete, kind === 'anonymous', kind);
+      assert.equal(evidence.complete, kind !== 'text', kind);
       assert.deepEqual(evidence.nodes[0].rect, { x: -10, y: -20, width, height });
       assert.ok(validateReactHostEvidence(result.hostEvidence), kind);
     }
@@ -1008,7 +1009,9 @@ test('post-await revalidation rejects even an equivalent alternate root', async 
   assert.equal(evidence.nodes[0].rect, undefined);
 });
 
-test('style work is bounded across blocks, not just within each flattened array', async () => {
+test('style work is bounded across blocks, not just within each flattened array', async (t) => {
+  // On a busy computer the capture's own deadline would cut the walk before the style bound does.
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const style = Array.from({ length: 126 }, () => ({ fontSize: 18 }));
   const evidence = await typography(
     composite(Array.from({ length: 100 }, () => text('a', { style }))),

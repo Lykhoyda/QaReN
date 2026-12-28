@@ -1,6 +1,6 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { test } from 'node:test';
@@ -8,9 +8,10 @@ import { crc32, deflateSync } from 'node:zlib';
 import { runDrawLine, type DrawLinePort, type DrawPixels } from '../../../dist/qa/draw.js';
 import { DRAW_REPAIR, parseDrawStep, parsePlan } from '../../../dist/qa/plan.js';
 import { readBlock, serializeBlock, storedFits, writeBlock } from '../../../dist/qa/blocks.js';
+import { NativeCaptureError } from '../../../dist/qa/capture.js';
 import { bindSurface } from '../../../dist/qa/resolve.js';
 import { elementFrame, join } from '../../../dist/qa/screen.js';
-import type { NativeNode, Screen } from '../../../dist/qa/screen.js';
+import type { DigestEntry, NativeNode, Screen } from '../../../dist/qa/screen.js';
 import { segmentCrosses, type Segment } from '../../../dist/domain/stroke-path.js';
 import { blankCrop, drawPixelChange, type PixelCrop } from '../../../dist/qa/tap-pixels.js';
 import { DRAW_DRAG_MS, drawCliArgs } from '../../../dist/handlers/device-interact.js';
@@ -19,6 +20,7 @@ import type { BlockStore, WalkerDeps } from '../../../dist/qa/walker.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { RunInputs, withInputs } from '../../../dist/qa/inputs.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { inMock } from './judgment-fixtures.ts';
 
 type Rect = { x: number; y: number; width: number; height: number };
 type ProjectedNode = Omit<NativeNode, 'ref' | 'index'>;
@@ -27,7 +29,11 @@ const full: Rect = { x: 0, y: 0, width: 402, height: 874 };
 const PAD: Rect = { x: 21, y: 335, width: 360, height: 198 };
 const PROMPT: Rect = { x: 37, y: 500, width: 328, height: 21 };
 
-function capture(children: ProjectedNode[], extra: Partial<Screen> = {}): Screen {
+function capture(
+  children: ProjectedNode[],
+  extra: Partial<Screen> = {},
+  digest: DigestEntry[] = [],
+): Screen {
   const nodes: ProjectedNode[] = [
     { type: 'Application', rect: full, depth: 0 },
     { type: 'Window', rect: full, depth: 1, parentIndex: 0 },
@@ -35,7 +41,7 @@ function capture(children: ProjectedNode[], extra: Partial<Screen> = {}): Screen
   ];
   const screen = join(
     nodes.map((node, index) => ({ hittable: true, ...node, index, ref: `@${index}` })),
-    [],
+    digest,
   );
   screen.coverage = { native: 'complete', react: 'complete' };
   screen.keyboardVisible = false;
@@ -60,6 +66,41 @@ const continueButton = node(
 );
 const signatureScreen = (extra: ProjectedNode[] = [], screen: Partial<Screen> = {}) =>
   capture([pad(), prompt(), continueButton, ...extra], screen);
+
+// What iOS lists for the short read of a line while its keyboard is open, recorded on an iPhone 17 simulator, down to
+// the app's root view: the keyboard is reported from y 583 to 816, with the globe and the microphone drawn below it.
+type RecordedRow = [
+  number | null,
+  string,
+  string | null,
+  string | null,
+  [number, number, number, number],
+  boolean,
+];
+const recordedRead = (file: string, read: string): ProjectedNode[] =>
+  JSON.parse(
+    readFileSync(new URL(`../../fixtures/keyboard-cover/${file}`, import.meta.url), 'utf8'),
+  )[read].map(
+    ([parent, type, identifier, label, [x, y, width, height], hittable]: RecordedRow) => ({
+      ...(parent === null ? {} : { parentIndex: parent }),
+      type,
+      ...(identifier ? { identifier } : {}),
+      ...(label ? { label } : {}),
+      rect: { x, y, width, height },
+      hittable,
+    }),
+  );
+const KEYBOARD_READ = recordedRead('ios-profile.json', 'wait').slice(0, 46);
+const keyboardOver = (rect: Rect): Screen =>
+  Object.assign(
+    join(
+      [...KEYBOARD_READ, { ...pad(rect), parentIndex: KEYBOARD_READ.length - 1 }].map(
+        (node, index) => ({ hittable: true, ...node, index, ref: `@${index}` }),
+      ),
+      [],
+    ),
+    { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
+  );
 
 const target = (text = 'Sign "Sign here"') => {
   const step = parseDrawStep(text);
@@ -723,6 +764,133 @@ test('a pad that keeps changing before the first stroke refuses DRAW_PROOF_UNAVA
   assert.equal(f.sent.length, 0);
 });
 
+// The inline pad of check-20261218T200822Z and check-20261218T192144Z, as iOS 26.5 reported it: a
+// bordered container, a wrapper one point inside its border, a corner Expand button, and the prompt's
+// view with its text. iOS reports every one of them as Other, except the prompt's own text.
+const INLINE: Rect = { x: 21, y: 421, width: 360, height: 134 };
+const WRAPPER: Rect = { x: 22, y: 422, width: 358, height: 132 };
+const EXPAND: Rect = { x: 30, y: 430, width: 32, height: 32 };
+const INLINE_PROMPT: Rect = { x: 170.33, y: 526, width: 61.33, height: 20 };
+const inlinePad = (wrapper: Partial<ProjectedNode> = {}, over: ProjectedNode[] = []) => [
+  node(INLINE, { identifier: 'pad', label: 'Sign here' }),
+  node(WRAPPER, { label: 'Sign here', depth: 3, parentIndex: 2, ...wrapper }),
+  node(EXPAND, { identifier: 'expand', label: 'Expand', depth: 3, parentIndex: 2 }),
+  node(INLINE_PROMPT, { label: 'Sign here', depth: 3, parentIndex: 2 }),
+  node(INLINE_PROMPT, { type: 'StaticText', label: 'Sign here', depth: 4, parentIndex: 5 }),
+  ...over,
+];
+const press = (testID: string, label: string): DigestEntry => ({
+  role: 'button',
+  testID,
+  label,
+  capabilities: { press: true, fill: false },
+});
+// A View with the button role and no testID: React reports each of its layers by label alone.
+const roleLayers: DigestEntry[] = Array.from({ length: 3 }, () => ({
+  role: 'button',
+  label: 'Sign here',
+  handlerless: true,
+  capabilities: { press: false, fill: false },
+}));
+const padded = (r: Rect): Rect => ({
+  x: r.x - 8,
+  y: r.y - 8,
+  width: r.width + 16,
+  height: r.height + 16,
+});
+
+// Intent: Sign refused an inline signature pad whose wrapper fills it and is a control.
+test('a pressable child that fills the pad takes the strokes, which still avoid Expand', async () => {
+  const screen = capture(inlinePad({ identifier: 'wrapper' }), {}, [
+    press('wrapper', 'Sign here'),
+    press('expand', 'Expand'),
+  ]);
+  // Named by its testID, the pad has no same-label prompt over it: the prompt is a plain child.
+  for (const [text, avoided] of [
+    ['Sign "pad"', [EXPAND]],
+    ['Sign "Sign here"', [EXPAND, INLINE_PROMPT]],
+  ] as const) {
+    const f = fake([screen], { pixels: ink(), text });
+    const result = await runDrawLine(f.port);
+    assert.equal(result.kind, 'pass', `${text}: ${JSON.stringify(result.kind)}`);
+    assert.equal(f.sent.length, 8, text);
+    for (const s of f.sent)
+      for (const r of avoided)
+        assert.equal(segmentCrosses(s, padded(r)), false, `${text}: ${JSON.stringify(s)}`);
+  }
+});
+
+test('a control that leaves part of the pad free is still avoided, however large', async () => {
+  const half: Rect = { ...WRAPPER, height: 70 };
+  const f = fake(
+    [
+      capture(inlinePad({ identifier: 'half', label: 'Use a photo', rect: half }), {}, [
+        press('half', 'Use a photo'),
+      ]),
+    ],
+    { pixels: ink(), text: 'Sign "pad"' },
+  );
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass');
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent) assert.equal(segmentCrosses(s, half), false, JSON.stringify(s));
+});
+
+// Intent: Sign by label refused TARGET_AMBIGUOUS on that pad, as the plain prompt took the wrapper's
+// button role from a React entry that names its element only by label.
+test('a prompt that is a button only by a shared label is drawn around, not ambiguous', async () => {
+  const f = fake([capture(inlinePad(), {}, [...roleLayers, press('expand', 'Expand')])], {
+    pixels: ink(),
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind, 'pass', JSON.stringify(result.kind === 'target' && result.reason));
+  assert.equal(f.sent.length, 8);
+  for (const s of f.sent)
+    for (const r of [EXPAND, INLINE_PROMPT])
+      assert.equal(segmentCrosses(s, padded(r)), false, JSON.stringify(s));
+
+  // A press handler tied to the prompt by its own testID proves it a control.
+  const own = inlinePad();
+  own[3] = { ...own[3]!, identifier: 'start' };
+  const pressable = bindSurface(
+    capture(own, {}, [press('start', 'Sign here'), ...roleLayers]),
+    target().target,
+  );
+  assert.equal('code' in pressable && pressable.code, 'TARGET_AMBIGUOUS');
+});
+
+// Intent: the refusal did not say which element blocked the pad.
+test('DRAW_AREA_TOO_SMALL names the element that leaves no room, its kind, frame and reason', async () => {
+  const refusal = async (screen: Screen) => {
+    const f = fake([screen], { text: 'Sign "pad"' });
+    const result = await runDrawLine(f.port);
+    assert.equal(f.sent.length, 0);
+    assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
+    return result.kind === 'refuse' ? result.message : '';
+  };
+  const over = await refusal(
+    capture(inlinePad({}, [node(full, { identifier: 'toast-host', label: 'Saved as draft' })])),
+  );
+  assert.match(
+    over,
+    /; blocked by other id=toast-host frame=0,0,402,874 native \(drawn after the area and over it\)$/,
+  );
+  // Two controls that only together leave no room are both named, the larger first.
+  const left = node(
+    { x: 22, y: 422, width: 190, height: 132 },
+    { type: 'Button', depth: 3, parentIndex: 2 },
+  );
+  const right = node(
+    { x: 212, y: 422, width: 168, height: 132 },
+    { type: 'Button', depth: 3, parentIndex: 2 },
+  );
+  const both = await refusal(capture([node(INLINE, { identifier: 'pad' }), left, right]));
+  assert.match(
+    both,
+    /; blocked by button no-id frame=22,422,190,132 native \(a control inside the area\); button no-id frame=212,422,168,132 native \(a control inside the area\)$/,
+  );
+});
+
 test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard subreason', async () => {
   const f = fake([
     signatureScreen([], {
@@ -734,6 +902,100 @@ test('the keyboard over the pad refuses DRAW_AREA_TOO_SMALL with the keyboard su
   assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL');
   assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard');
   assert.equal(f.sent.length, 0);
+});
+
+// Intent (a bug this fixes): iOS draws the globe and the microphone below the keyboard frame it reports, and strokes
+// went onto that row of the keyboard.
+test("no stroke goes to an iOS keyboard's bottom row, and the refusal names the keyboard", async () => {
+  const underKeysAndRow = { x: 20, y: 624, width: 362, height: 250 };
+  const behindMicrophone = { x: 316, y: 780, width: 80, height: 94 };
+  for (const text of ['Sign "Sign here"', 'Draw on "Sign here"'])
+    for (const rect of [underKeysAndRow, behindMicrophone]) {
+      const f = fake([keyboardOver(rect)], { pixels: ink(), text });
+      const result = await runDrawLine(f.port);
+      const which = `${text} at y ${rect.y}: ${JSON.stringify(f.sent)}`;
+      assert.deepEqual(f.sent, [], which);
+      assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
+      assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard', which);
+    }
+});
+
+// Intent (a bug this fixes): in landscape iOS lists its keyboard in the phone's portrait coordinates, and its typing tip,
+// which stands in the keyboard's place, as no keyboard at all; strokes went onto both. Recorded on iPhone 17 simulators:
+// the pad has room above the keyboard, and the parked keyboard belongs to a hardware keyboard and is off the screen.
+const landscape = (
+  read: 'open-right' | 'open-left' | 'tip' | 'parked-right' | 'parked-left',
+  pad?: Rect,
+): Screen =>
+  Object.assign(
+    join(
+      recordedRead('ios-landscape.json', read).map((node, index) => ({
+        ...node,
+        ...(pad && node.identifier === 'lab-pad' ? { rect: pad } : {}),
+        index,
+        ref: `@${index}`,
+      })),
+      [],
+    ),
+    { coverage: { native: 'complete', react: 'complete' }, keyboardVisible: true },
+  );
+
+test('an open iOS keyboard in landscape refuses before the first stroke and is named', async () => {
+  for (const read of ['open-right', 'open-left', 'tip'] as const)
+    for (const text of ['Sign "Lab pad"', 'Draw on "Lab pad"']) {
+      const f = fake([landscape(read)], { pixels: ink(), text });
+      const result = await runDrawLine(f.port);
+      const which = `${text}, ${read}: ${JSON.stringify(result.kind === 'refuse' && result.message)}`;
+      assert.deepEqual(f.sent, [], which);
+      assert.equal(result.kind === 'refuse' && result.code, 'DRAW_AREA_TOO_SMALL', which);
+      assert.equal(result.kind === 'refuse' && result.subreason, 'keyboard-unplaced', which);
+      // A pull request comment finds this refusal by these words (PUBLISHED in packages/qaren-cli/src/report.rs).
+      assert.match(
+        result.kind === 'refuse' ? result.message : '',
+        /^the keyboard is open, but QaReN cannot tell/,
+        which,
+      );
+    }
+});
+
+test('an iOS keyboard that opens in landscape stops the remaining strokes', async () => {
+  const f = fake((read) => landscape(read < 4 ? 'parked-right' : 'open-right'), {
+    text: 'Sign "Lab pad"',
+  });
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 3);
+});
+
+test('a parked iOS keyboard in landscape leaves the pad free', async () => {
+  // In landscape left iOS lists the parked keyboard from x 402 on, which leaves too little of this pad.
+  const beside = { x: 368, y: 246, width: 90, height: 62 };
+  for (const screen of [
+    landscape('parked-right'),
+    landscape('parked-left'),
+    landscape('parked-left', beside),
+  ]) {
+    const f = fake([screen], { pixels: ink(), text: 'Draw on "Lab pad"' });
+    assert.equal((await runDrawLine(f.port)).kind, 'pass');
+    assert.equal(f.sent.length, 4);
+  }
+});
+
+test('an iOS keyboard whose bottom row rises over the remaining strokes stops with blocker-on-path', async () => {
+  // Clear of the frame iOS reports for the keyboard, which ends at y 816.
+  const low = { x: 20, y: 812, width: 362, height: 62 };
+  const f = fake((read) => (read < 4 ? capture([pad(low)]) : keyboardOver(low)));
+  const result = await runDrawLine(f.port);
+  assert.equal(result.kind === 'refuse' && result.subreason, 'blocker-on-path');
+  assert.equal(f.sent.length, 3);
+});
+
+test('a pad with room above an open iOS keyboard is signed there', async () => {
+  const f = fake([keyboardOver({ x: 20, y: 314, width: 362, height: 560 })], { pixels: ink() });
+  assert.equal((await runDrawLine(f.port)).kind, 'pass');
+  assert.equal(f.sent.length, 8);
+  // The recorded keyboard is drawn from y 566.
+  for (const s of f.sent) assert.ok(Math.max(s.y1, s.y2) < 566, JSON.stringify(s));
 });
 
 test('a pad too small to hold the glyph refuses before sending', async () => {
@@ -1161,6 +1423,17 @@ test('walker: with screenshots withheld, Sign followed by nothing that proves it
   assert.equal(w.actions.length, 0);
 });
 
+// Intent: a person step reports what a person did, so it never vouches for strokes QaReN could not verify.
+test('walker: with screenshots withheld, Sign followed by a person step refuses before drawing', async () => {
+  const w = walker();
+  const plan = parsePlan(
+    '1. Sign "Sign here"\n2. Ask the person to "press Continue" and wait for "Done"\n',
+  );
+  const outcome = await withPrivateInput(w.deps, () => walkBlock(plan.blocks![0]!, w.deps));
+  assert.equal(outcome.refusal?.code, 'DRAW_NOT_PROVEN');
+  assert.equal(w.actions.length, 0);
+});
+
 test('walker: a step that fails after an unverified draw names the draw', async () => {
   const w = walker({ press: { ok: true, proven: false } });
   const plan = parsePlan(SIGN_THEN_CONTINUE);
@@ -1283,8 +1556,13 @@ test('walker: a saved login block whose draw nothing in it proves refuses DRAW_N
     fill: { ok: true, proven: false, evidence: 'masked' },
     login: { block: LOGIN_SIGN_THEN_TYPE, wall: ({ filled }) => filled === 0 },
   });
-  const report = await withPrivateInput(again.deps, () => runPlan(plan.blocks!, again.deps));
+  const report = await withPrivateInput(again.deps, () =>
+    inMock(() => runPlan(plan.blocks!, again.deps)),
+  );
   assert.equal(report.verdict, 'REFUSED', JSON.stringify(report.failure));
+  // A mocked run's advice is picked from this word, never from the message.
+  assert.equal('remedy' in report && report.remedy, 'login-draw');
+  assert.equal(outcome.refusal && 'remedy' in outcome.refusal, false);
   assert.equal(report.failure?.step, 1);
   assert.equal(again.actions.filter((a) => a.startsWith('draw')).length, 8);
   assert.equal((report as { refusedLineSent?: true }).refusedLineSent, undefined);
@@ -1451,6 +1729,33 @@ test('a saved Sign whose stored testID names nothing re-walks from its words and
   }
 });
 
+test('a Sign whose screen cannot be read names the window Android has in front only before its first stroke', async () => {
+  const refusal = {
+    code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+    message: 'front: system-dialog; reason: not-responding; process: system-ui',
+  };
+  for (const strokesFirst of [false, true]) {
+    const w = walker();
+    const read = w.deps.captureScreen;
+    let asked = 0;
+    w.deps.platform = 'android';
+    w.deps.captureScreen = async (input) => {
+      if (!strokesFirst || w.actions.length > 0) throw new NativeCaptureError();
+      return read(input);
+    };
+    w.deps.failureFront = async () => {
+      asked++;
+      return { refusal, clause: `; ${refusal.message}` };
+    };
+    const result = await runPlan(parsePlan(SIGN_THEN_CONTINUE).blocks!, w.deps);
+    assert.equal(result.verdict, 'REFUSED');
+    assert.equal(result.code, strokesFirst ? 'NATIVE_CAPTURE_UNAVAILABLE' : refusal.code);
+    assert.equal(w.actions.length > 0, strokesFirst);
+    assert.equal(asked, strokesFirst ? 0 : 1);
+    if (!strokesFirst) assert.equal(result.message, refusal.message);
+  }
+});
+
 test('a replayed Sign whose stored selector matches more than one pad stays terminal', async () => {
   const block = parsePlan(SIGN_THEN_CONTINUE).blocks![0]!;
   const twoPads = capture([
@@ -1483,6 +1788,33 @@ test('ink threshold: 0.2% of the crop and at least 48 pixels, on a stable crop',
   assert.equal(blankCrop(crop(0, 0)), true);
   assert.equal(blankCrop(crop(0, 9)), false);
 });
+
+// Intent: on Android, strokes stay off the status bar, which the runner's touch guard
+// refuses to cross. A 150 dp pad at the top edge of a 1080x2340 screen. The bar is 200 px because the
+// 48 dp every Android draw keeps clear (132 px) already lifts these strokes past a 136 px one.
+for (const [text, strokes] of [
+  ['Sign "Sign here"', 8],
+  ['Draw on "Sign here"', 4],
+] as const)
+  test(`Android: ${text} stays below a status bar over the top of the pad`, async () => {
+    const root: Rect = { x: 0, y: 0, width: 1080, height: 2340 };
+    const nodes: ProjectedNode[] = [
+      { type: 'Application', rect: root, depth: 0 },
+      { type: 'Window', rect: root, depth: 1, parentIndex: 0 },
+      pad({ x: 0, y: 0, width: 1080, height: 413 }),
+    ];
+    const screen = join(
+      nodes.map((n, index) => ({ hittable: true, ...n, index, ref: `@${index}` })),
+      [],
+    );
+    screen.coverage = { native: 'complete', react: 'complete' };
+    Object.assign(screen, { keyboardVisible: false, pointScale: 2.75, statusBarBottom: 200 });
+    const f = fake([screen], { pixels: ink(), text });
+    f.port.platform = 'android';
+    assert.equal((await runDrawLine(f.port)).kind, 'pass');
+    assert.equal(f.sent.length, strokes);
+    for (const { y1, y2 } of f.sent) assert.ok(Math.min(y1, y2) >= 200, `${y1} -> ${y2}`);
+  });
 
 test('Android draws each stroke as one runner drag between rounded pixel points', () => {
   assert.deepEqual(drawCliArgs({ x1: 10.4, y1: 20.6, x2: 300, y2: 40.5 }), [

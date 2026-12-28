@@ -173,6 +173,68 @@ class QaHierarchyTest {
         assertTrue(out.eligible)
     }
 
+    // Intent: on a device whose launcher draws the navigation bar, the app is read as in front, while a
+    // real dialog over it is still recognised. The windows are readings from emulators with Android's
+    // plain system image.
+    private val launcher3 = "com.android.launcher3"
+    private val phoneBar = Bounds(0, 2274, 1080, 2400)
+
+    private fun listed(vararg windows: RawWindow, on: Bounds = display, launcher: String? = launcher3) =
+        windows.map { it.copy(launcherBar = QaHierarchy.isLauncherBar(it, launcher, on)) }
+
+    private fun launcherWindow(bounds: Bounds, kind: WindowKind = WindowKind.SYSTEM, focused: Boolean = false, owner: String? = launcher3) =
+        RawWindow(8, kind, 12, owner, bounds, node("Launcher window"), focused)
+
+    @Test fun theNavigationBarDrawnByTheLauncherIsNotAnAlert() {
+        val tablet = Bounds(0, 0, 2560, 1600)
+        val turnedTablet = Bounds(0, 0, 1600, 2560)
+        val turnedPhone = Bounds(0, 0, 2400, 1080)
+        val readings = listOf(
+            Triple("phone", display, phoneBar),
+            Triple("turned phone", turnedPhone, Bounds(2274, 0, 2400, 1080)),
+            Triple("tablet", tablet, Bounds(0, 1488, 2560, 1600)),
+            Triple("turned tablet", turnedTablet, Bounds(0, 2448, 1600, 2560)),
+            Triple("tablet whose bar takes touches on its buttons alone", turnedTablet, Bounds(1090, 2376, 1450, 2464)),
+        )
+        for ((device, on, bar) in readings) {
+            val windows = listed(launcherWindow(bar), appWindow(node("A"), bounds = on), on = on)
+            val out = QaHierarchy.assemble(windows, app, on)
+
+            assertEquals(device, listOf("Application", "Window", "A"), out.nodes.map { it.type })
+            assertTrue(device, out.eligible)
+        }
+    }
+
+    // The bar is listed above a system dialog, so the dialog is not the top window.
+    @Test fun aDialogBelowTheLaunchersNavigationBarIsTheAlert() {
+        val notResponding = RawWindow(
+            5, WindowKind.SYSTEM, 11, "android", Bounds(28, 911, 1052, 1425), node("Dialog", packageName = "android"), focused = true,
+        )
+        val prompt = permissionDialog(button("Allow"), button("Don\u2019t allow")).copy(layer = 11)
+        for (dialog in listOf(notResponding, prompt)) {
+            val front = QaHierarchy.front(listed(launcherWindow(phoneBar), dialog, appWindow(node("A"))), app)
+            assertEquals(dialog.packageName, dialog, (front as QaHierarchy.Front.Alert).window)
+        }
+    }
+
+    // The tablet's app list and the menu of an app icon in its bar both cover the display and take focus.
+    @Test fun onlyTheLaunchersBarIsExcused() {
+        fun front(window: RawWindow, launcher: String? = launcher3) =
+            QaHierarchy.front(listed(window, appWindow(node("A")), launcher = launcher), app)
+
+        assertTrue(front(launcherWindow(phoneBar)) is QaHierarchy.Front.App)
+        val covers = mapOf(
+            "covers the display" to front(launcherWindow(full)),
+            "takes focus" to front(launcherWindow(phoneBar, focused = true)),
+            "the launcher's own screen" to front(launcherWindow(phoneBar, kind = WindowKind.APPLICATION)),
+            "another package at the bar's place" to front(launcherWindow(phoneBar, owner = "com.example.overlay")),
+            "an unreadable package at the bar's place" to front(launcherWindow(phoneBar, owner = null)),
+            "an unreadable package on a device that names no launcher" to
+                front(launcherWindow(phoneBar, owner = null), launcher = null),
+        )
+        for ((case, front) in covers) assertTrue(case, front is QaHierarchy.Front.Alert)
+    }
+
     @Test fun aForeignWindowWithAnUnreadablePackageFailsClosedAsAnAlert() {
         val unknown = RawWindow(5, WindowKind.APPLICATION, 12, null, Bounds(0, 0, 500, 500), null)
         val out = QaHierarchy.assemble(listOf(appWindow(node("A")), unknown), app, display)
@@ -184,6 +246,38 @@ class QaHierarchyTest {
     @Test fun noAppWindowIsNoSnapshot() {
         val other = RawWindow(3, WindowKind.APPLICATION, 1, "com.example.launcher", full, node("Launcher"))
         assertNull(QaHierarchy.front(listOf(other), app))
+    }
+
+    // Keeps a press that closes a full-screen sheet confirmed. The first list is an API 37 emulator's
+    // reading right after such a press: the sheet's window is still focused, but its root is gone. The
+    // app's own window was listed again 254 ms later.
+    private val closingSheet get() = listOf(statusBar, RawWindow(58, WindowKind.APPLICATION, 0, null, full, focused = true))
+    private val launcher = RawWindow(3, WindowKind.APPLICATION, 1, "com.example.launcher", full, node("Launcher"))
+
+    private fun awaited(returnsAtMs: Long, then: List<RawWindow>): Pair<QaHierarchy.Front?, Long> {
+        var clock = 0L
+        val front = QaHierarchy.awaitFront(app, 2_000, { clock }, { clock += it }) {
+            if (clock < returnsAtMs) closingSheet else then
+        }
+        return front to clock
+    }
+
+    @Test fun aClosingSheetsWindowWithoutARootIsWaitedOutUntilTheAppIsListedAgain() {
+        val (front, waited) = awaited(254, listOf(statusBar, appWindow(node("Home"), id = 51)))
+
+        assertEquals(listOf(51), (front as QaHierarchy.Front.App).windows.map { it.id })
+        assertTrue("waited $waited ms", waited in 254L..354L)
+    }
+
+    @Test fun anAppWindowThatNeverReturnsEndsTheWaitWithNoFront() {
+        assertEquals(null to 2_000L, awaited(Long.MAX_VALUE, emptyList()))
+    }
+
+    @Test fun anotherAppTakingTheFrontEndsTheWaitAtOnce() {
+        assertEquals(null to 0L, awaited(0, listOf(statusBar, launcher)))
+        val (front, waited) = awaited(200, listOf(statusBar, launcher))
+        assertNull(front)
+        assertTrue("waited $waited ms", waited in 200L..300L)
     }
 
     @Test fun moreThanSixHundredNodesIsTruncated() {
@@ -284,6 +378,17 @@ class QaHierarchyTest {
         assertFalse(wrapper.scrollable)
         assertTrue(list.scrollable)
         assertFalse(out.nodes[0].scrollable)
+    }
+
+    // The core ignores a marked node, so an app's own view must never carry the mark.
+    @Test fun onlyAndroidsOwnTextHandlesAreMarked() {
+        val handles = listOf("insertion_handle", "selection_start_handle", "selection_end_handle")
+        val ids = handles.map { "android:id/$it" } + handles.map { "$app:id/$it" } + handles + null
+        val tree = node("android.widget.FrameLayout", children = ids.map { node("android.view.View", viewId = it) })
+        val out = QaHierarchy.assemble(listOf(appWindow(tree)), app, display)
+
+        assertEquals(handles + handles + handles + "", out.nodes.drop(3).map { it.identifier })
+        assertEquals(List(3) { true } + List(7) { false }, out.nodes.drop(3).map { it.textHandle })
     }
 
     private fun appAlert(
@@ -447,6 +552,35 @@ class QaHierarchyTest {
     }
 
     private val statusBar = RawWindow(2, WindowKind.SYSTEM, 30, QaHierarchy.SYSTEM_UI_PACKAGE, Bounds(0, 0, 1080, 142), node("StatusBar"))
+
+    @Test fun theStatusBarInFrontOfTheAppIsMeasured() {
+        val shown = listOf(statusBar, appWindow(node("A")))
+
+        assertEquals(142, QaHierarchy.statusBarBottom(shown, app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(appWindow(node("A"))), app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(statusBar), app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(statusBar, appWindow(node("A"), layer = 40)), app, display))
+    }
+
+    @Test fun otherSystemWindowsAreNotTheStatusBar() {
+        fun measured(bounds: Bounds, kind: WindowKind = WindowKind.SYSTEM) =
+            QaHierarchy.statusBarBottom(listOf(statusBar.copy(kind = kind, bounds = bounds), appWindow(node("A"))), app, display)
+
+        assertNull("open notification shade", measured(full))
+        assertNull("navigation bar", measured(Bounds(0, 2274, 1080, 2400)))
+        assertNull("bubble in the corner", measured(Bounds(0, 0, 160, 300)))
+        assertNull("empty bar", measured(Bounds(0, 0, 1080, 0)))
+        assertNull("SystemUI activity", measured(Bounds(0, 0, 1080, 142), WindowKind.APPLICATION))
+    }
+
+    // Intent: only SystemUI's window counts as the status bar. An app's own overlay, such
+    // as a full-width banner, takes the app's touches, so it must not push a swipe down.
+    @Test fun theAppsOwnBannerAtTheTopIsNotTheStatusBar() {
+        val banner = RawWindow(6, WindowKind.SYSTEM, 35, app, Bounds(0, 0, 1080, 300), node("Banner"))
+
+        assertEquals(142, QaHierarchy.statusBarBottom(listOf(banner, statusBar, appWindow(node("A"))), app, display))
+        assertNull(QaHierarchy.statusBarBottom(listOf(banner, appWindow(node("A"))), app, display))
+    }
 
     @Test fun aSystemDialogStandingInForTheAppWindowIsTheAlert() {
         val windows = listOf(statusBar, permissionDialog(button("Allow"), button("Don’t allow")))

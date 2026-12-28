@@ -79,7 +79,6 @@ test('execution-context observation is installed before Runtime.enable', async (
     capacityPerDevice: 2,
     maxDevices: 1,
     indexKey: (entry) => entry.id,
-    timestampOf: () => 0,
   });
   const result = await performSetup({
     send: async (method) => {

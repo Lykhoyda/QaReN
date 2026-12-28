@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import vm from 'node:vm';
-import { parsePlan } from '../../../dist/qa/plan.js';
-import { serializeBlock } from '../../../dist/qa/blocks.js';
+import { parsePlan, planDiagnostics } from '../../../dist/qa/plan.js';
+import { recipeMarkdown, serializeBlock } from '../../../dist/qa/blocks.js';
 import { runPlan } from '../../../dist/qa/walker.js';
+import { parsePrivateRequest, parsePublicRequest } from '../../../dist/qa/wire.js';
 import {
   parseRequestFault,
   REQUEST_FAULT_COUNT,
@@ -15,6 +16,11 @@ import {
   REQUEST_FAULT_METHOD,
   REQUEST_FAULT_STATUS,
   REQUEST_FAULT_TEXT,
+  REQUEST_FIXTURE_FORM,
+  REQUEST_FIXTURE_HEAD,
+  REQUEST_FIXTURE_NAME,
+  REQUEST_FIXTURE_STATUS,
+  RequestFaultActionUnavailable,
   RequestFaultCountUnknown,
   RequestFaultFetchUnknown,
   RequestFaultLapsed,
@@ -61,6 +67,19 @@ test('a fault line parses into one rule: scope, count, method, URL text and acti
     match: '/cards',
     action: { kind: 'delay', ms: 250 },
   });
+  // An ending with after holds the failure that long, with Delay's units and rounding.
+  for (const [ending, action] of [
+    ['status 500 after 10 seconds', { kind: 'status', status: 500, afterMs: 10_000 }],
+    ['an HTTP status code 404 After 1.5 s', { kind: 'status', status: 404, afterMs: 1500 }],
+    ['a network error after 250 ms', { kind: 'network-error', afterMs: 250 }],
+    ['a network error after 1 millisecond', { kind: 'network-error', afterMs: 1 }],
+    ['status 503 after 60 secs', { kind: 'status', status: 503, afterMs: 60_000 }],
+  ] as const)
+    assert.deepEqual(
+      parseRequestFault(`Fail every PATCH request to “/insurer” with ${ending}`),
+      { scope: 'every', method: 'PATCH', match: '/insurer', action },
+      ending,
+    );
   assert.equal(parseRequestFault('Tap "Fail the next request"'), null);
   assert.equal(parseRequestFault('Delay the move'), null);
 });
@@ -79,8 +98,25 @@ test('a fault line out of bounds refuses with the exact repair', () => {
     ['Fail the next request to "/a"', REQUEST_FAULT_FORM],
     ['Delay the next request to "/a" with status 500', REQUEST_FAULT_FORM],
     ['Fail requests somewhere', REQUEST_FAULT_FORM],
+    ['Fail the next request to "/a" with status 500 after 0 seconds', REQUEST_FAULT_DELAY],
+    ['Fail the next request to "/a" with a network error after 60001 ms', REQUEST_FAULT_DELAY],
+    ['Fail the next request to "/a" with status 200 after 1 second', REQUEST_FAULT_STATUS],
+    ['Fail the next request to "/a" with status 500 after', REQUEST_FAULT_FORM],
+    ['Fail the next request to "/a" after 5 seconds', REQUEST_FAULT_FORM],
+    ['Fail the next request to "/a" with status 500 after 5 seconds now', REQUEST_FAULT_FORM],
+    ['Fail the next request to "/a" with status 500 after 1 s after 2 s', REQUEST_FAULT_FORM],
+    ['Delay the next request to "/a" by 3 seconds after 2 seconds', REQUEST_FAULT_FORM],
   ];
   for (const [line, refuse] of cases) assert.deepEqual(parseRequestFault(line), { refuse }, line);
+});
+
+// Intent: a review finding that a plan line with a very long run of spaces kept the parser busy for minutes.
+// Processor time, so that a busy machine does not count: several seconds of it before the fix, a few milliseconds after.
+test('a fault line with a very long run of spaces is refused at once', () => {
+  const line = `Fail the next request to "/a" with a network error a${' '.repeat(100_000)}a`;
+  const before = process.cpuUsage();
+  assert.deepEqual(parseRequestFault(line), { refuse: REQUEST_FAULT_FORM });
+  assert.ok(process.cpuUsage(before).user < 1_000_000);
 });
 
 test('a plan carries a fault step, and a refused fault line refuses the plan at its line', () => {
@@ -135,7 +171,7 @@ test('the stock plan preflight refuses a fault plan on Android or an installed a
     const child = spawnSync(process.execPath, [walk, '--preflight-stdin'], {
       input: `${JSON.stringify({ v: 1, phase: 'plan-preflight', plan, platform, appId: 'com.example', inputProtocol: 1, inputs: {}, ...extra })}\n`,
       encoding: 'utf8',
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, QAREN_HOME: process.env.QAREN_HOME },
     });
     const value = JSON.parse(child.stdout);
     if (code) {
@@ -168,7 +204,106 @@ interface AppXhr {
   readyState: number;
 }
 
-function appRuntime() {
+// An app's clock stands still once its test ends, so a timer that waits for the app's lease would set itself
+// again for ever and keep this file's process open.
+const appTimers = new Set<ReturnType<typeof setTimeout>>();
+afterEach(() => {
+  appTimers.forEach((timer) => clearTimeout(timer));
+  appTimers.clear();
+});
+
+// Timers that wait for the test to move the app's clock, so a lease ends without real waiting.
+function heldTimers(clock: { now: number }) {
+  const waiting = new Map<number, { at: number; run: () => void }>();
+  let last = 0;
+  return {
+    waiting,
+    set(run: () => void, ms = 0) {
+      waiting.set((last += 1), { at: clock.now + ms, run });
+      return last;
+    },
+    clear: (id: number) => void waiting.delete(id),
+    pass(ms: number) {
+      const end = clock.now + ms;
+      for (;;) {
+        const [next] = [...waiting]
+          .filter(([, one]) => one.at <= end)
+          .sort((a, b) => a[1].at - b[1].at);
+        if (!next) break;
+        waiting.delete(next[0]);
+        clock.now = Math.max(clock.now, next[1].at);
+        next[1].run();
+      }
+      clock.now = end;
+    },
+  };
+}
+
+interface LogBoxApp {
+  // Whether the app was built for development; true unless given.
+  dev?: boolean;
+  // Whether the app itself turned the bar off before the run.
+  off?: boolean;
+  // A runtime whose LogBox QaReN cannot turn off, by what is wrong with it.
+  fault?: 'no-module' | 'two-modules' | 'set-throws' | 'set-does-nothing' | 'logs-unreadable';
+}
+
+// React Native's LogBox store as Metro's development registry holds it, after React Native 0.85.3's
+// Libraries/LogBox/Data/LogBoxData.js: a message equal to the last one raises its count, and turning the bar off
+// changes only the flag. Its exports that clear, dismiss or open anything throw.
+const LOG_BOX = `(function (setup) {
+  var logs = new Set(); var disabled = !!setup.off; var observers = new Set();
+  function refuse(name) { return function () { throw new Error('LogBoxData.' + name + ' must not be called'); }; }
+  function state() { return { logs: setup.fault === 'logs-unreadable' ? [null] : logs, isDisabled: disabled, selectedLogIndex: -1 }; }
+  var LogBoxData = {
+    isDisabled: function () { return disabled; },
+    setDisabled: function (value) {
+      if (setup.fault === 'set-throws' && value) throw new Error('setDisabled failed');
+      if (setup.fault !== 'set-does-nothing') disabled = value;
+    },
+    observe: function (observer) {
+      var subscription = { observer: observer };
+      observers.add(subscription);
+      observer(state());
+      return { unsubscribe: function () { observers.delete(subscription); } };
+    },
+  };
+  ['clear', 'clearErrors', 'clearWarnings', 'dismiss', 'setSelectedLog', 'addLog', 'addException'].forEach(function (name) {
+    LogBoxData[name] = refuse(name);
+  });
+  function record(path, exports) { return { isInitialized: true, verboseName: 'node_modules/react-native/Libraries/' + path, publicModule: { exports: exports } }; }
+  var modules = new Map([[1, record('LogBox/LogBox.js', {})], [2, record('Components/TextInput/TextInputState.js', {})]]);
+  if (setup.fault !== 'no-module') modules.set(3, record('LogBox/Data/LogBoxData.js', LogBoxData));
+  if (setup.fault === 'two-modules') modules.set(4, record('LogBox/Data/LogBoxData.js', LogBoxData));
+  var reads = 0;
+  globalThis.__DEV__ = setup.dev !== false;
+  globalThis.__r = { getModules: function () { reads++; return modules; } };
+  return {
+    isOff: function () { return disabled; },
+    appSets: function (value) { disabled = value; },
+    store: function (level, content) {
+      var last = Array.from(logs).pop();
+      if (last && last.category === content) { last.count++; return; }
+      logs.add({ level: level, message: { content: content, substitutions: [] }, category: content, count: 1 });
+    },
+    appClears: function () { logs = new Set(); },
+    stored: function () { return Array.from(logs).map(function (log) { return log.message.content + ' x' + log.count; }); },
+    observers: function () { return observers.size; },
+    registryReads: function () { return reads; },
+  };
+})`;
+
+interface LogBoxStandIn {
+  isOff(): boolean;
+  appSets(off: boolean): void;
+  store(level: 'warn' | 'error' | 'fatal', content: string): void;
+  appClears(): void;
+  stored(): string[];
+  observers(): number;
+  registryReads(): number;
+}
+
+function appRuntime(setup: { logBox?: LogBoxApp } = {}) {
   const sent: Sent[] = [];
   const bodies: unknown[] = [];
   const headers: unknown[] = [];
@@ -178,9 +313,16 @@ function appRuntime() {
   const clock = { now: 1_000, wall: 0 };
   // How long the network takes to answer; a send whose own timeout is shorter times out instead.
   const network = { latency: 0 };
+  const held = heldTimers(clock);
   const context = vm.createContext({
-    setTimeout,
-    clearTimeout,
+    setTimeout: setup.logBox
+      ? held.set
+      : (run: () => void, ms?: number) => {
+          const timer = setTimeout(run, ms);
+          appTimers.add(timer);
+          return timer;
+        },
+    clearTimeout: setup.logBox ? held.clear : clearTimeout,
     AbortController,
     Promise,
     TypeError,
@@ -407,6 +549,10 @@ function appRuntime() {
     context,
   );
   const run = (expression: string): unknown => vm.runInContext(expression, context);
+  const logBox = run(
+    `${LOG_BOX}(${JSON.stringify(setup.logBox ?? { dev: false })})`,
+  ) as LogBoxStandIn;
+  if (!setup.logBox) run('delete globalThis.__DEV__; delete globalThis.__r;');
   // Values made in the app's realm compared as plain data.
   const read = (expression: string): unknown =>
     JSON.parse(JSON.stringify(run(expression)) ?? 'null');
@@ -418,6 +564,10 @@ function appRuntime() {
     timeouts,
     clock,
     network,
+    logBox,
+    // Moves the app's clock and runs the timers due by then; only with a logBox setup.
+    pass: held.pass,
+    timersWaiting: () => held.waiting.size,
     run,
     read,
     evaluate: async (expression: string) => ({ value: read(expression) }),
@@ -4760,7 +4910,7 @@ test('a restart while the session sets rules again stops the walk when a next ru
   const { ticks, timers } = manualTimers();
   const session = new RequestFaultSession(
     async (e) => {
-      if (restartOnInstall && e.startsWith('(function (owner)')) {
+      if (restartOnInstall && e.startsWith('(function (owner')) {
         restartOnInstall = false;
         app = appRuntime();
       }
@@ -5576,6 +5726,462 @@ test('an app without Response cannot fail a fetch, but can still delay one', asy
   assert.equal((await session.settle())?.cleanup, 'cleared');
 });
 
+// ---------------------------------------------------------------- late failures
+// Intent for this section: `Fail the next POST request to "/save" with status 500 after 10 seconds` holds the
+// request, never sends it, and fails it once when it is due, so a pending save can fail after Back.
+
+const SAVE = 'https://api.example/save';
+const LATE_500 = { kind: 'status', status: 500, afterMs: 10_000 } as const;
+const LATE_OFFLINE = { kind: 'network-error', afterMs: 10_000 } as const;
+const lateRule = (action: RequestFault['action'], key = 'a:1') =>
+  rule(key, { scope: 'next', method: 'POST', match: '/save', action });
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+// The app's timers run on its own clock, so a test stands exactly before, at or after a deadline.
+function clocked(prepare = '') {
+  const app = appRuntime();
+  let timers: { id: number; at: number; run: () => void }[] = [];
+  let ids = 0;
+  Object.assign(app.context, {
+    setTimeout(run: () => void, ms = 0) {
+      timers.push({ id: ++ids, at: app.clock.now + ms, run });
+      return ids;
+    },
+    clearTimeout(id: number) {
+      timers = timers.filter((timer) => timer.id !== id);
+    },
+  });
+  app.run(prepare);
+  // blocked: the time is gone before any timer runs, as in a JavaScript loop that hung.
+  async function pass(ms: number, blocked = false) {
+    const until = app.clock.now + ms;
+    if (blocked) app.clock.now = until;
+    for (;;) {
+      const next = timers.sort((a, b) => a.at - b.at)[0];
+      if (!next || next.at > until) break;
+      timers.shift();
+      app.clock.now = Math.max(app.clock.now, next.at);
+      next.run();
+      await turn();
+    }
+    app.clock.now = until;
+    await turn();
+  }
+  return {
+    ...app,
+    pass,
+    waiting: () => timers.length,
+    // Passes the time while the session renews the lease as it does during a walk.
+    async renewing(ms: number) {
+      for (let left = ms; left > 0; left -= 2_000) {
+        await pass(Math.min(left, 2_000));
+        renewed(app);
+      }
+    },
+  };
+}
+type Clocked = ReturnType<typeof clocked>;
+
+const FETCH_SAVE = `__stop = new AbortController();
+  return fetch('${SAVE}', { method: 'POST', body: 'x', signal: __stop.signal });`;
+const TRANSPORTS: { name: string; prepare?: string; save: string; aborted: string[] }[] = [
+  { name: 'React Native fetch', save: FETCH_SAVE, aborted: ['AbortError: Aborted'] },
+  {
+    name: 'Expo fetch',
+    prepare: 'globalThis.fetch = __expoFetch;',
+    save: FETCH_SAVE,
+    aborted: ['Error: fetch failed: The operation was aborted.'],
+  },
+  {
+    name: 'XMLHttpRequest',
+    save: `var xhr = __stop = new XMLHttpRequest();
+      xhr.onload = function () { __seen.push(String(xhr.status)); };
+      xhr.onerror = function () { __seen.push('TypeError: Network request failed'); };
+      xhr.onabort = function () { __seen.push('abort'); };
+      xhr.ontimeout = function () { __seen.push('timeout'); };
+      xhr.onloadend = function () { __seen.push('loadend'); };
+      xhr.timeout = globalThis.__limit || 0;
+      xhr.open('POST', '${SAVE}');
+      xhr.send('x');`,
+    aborted: ['abort', 'loadend'],
+  },
+];
+const XHR = TRANSPORTS[2];
+
+// Starts the save and records every outcome the app sees, in order.
+function save(app: Clocked, transport: (typeof TRANSPORTS)[number]) {
+  app.run(`globalThis.__seen = globalThis.__seen || [];
+    (function () {
+      var answer = (function () { ${transport.save} })();
+      if (answer) answer.then(function (r) { __seen.push(String(r.status)); }, function (e) { __seen.push(String(e)); });
+    })();`);
+}
+const seen = (app: Clocked) => app.read('__seen');
+function held(transport: (typeof TRANSPORTS)[number], afterMs = 10_000) {
+  const app = clocked(transport.prepare);
+  arm(app, lateRule({ ...LATE_500, afterMs }));
+  save(app, transport);
+  return app;
+}
+
+for (const transport of TRANSPORTS) {
+  test(`a late failure on ${transport.name} ends the save once, when due, past several leases, and never sends it`, async () => {
+    for (const [action, outcome] of [
+      [LATE_500, '500'],
+      [LATE_OFFLINE, 'TypeError: Network request failed'],
+    ] as const) {
+      const app = clocked(transport.prepare);
+      arm(app, lateRule(action));
+      // The wait starts at the send, not when the rule is armed.
+      await app.renewing(4_000);
+      save(app, transport);
+      await app.renewing(9_998);
+      await app.pass(1);
+      assert.deepEqual(seen(app), []);
+      assert.deepEqual(counts(app), [{ key: 'a:1', matched: 1, remaining: 0 }]);
+      await app.pass(1);
+      assert.deepEqual(seen(app), [outcome]);
+      assert.deepEqual(app.read(finishExpression('run-1')), {
+        state: 'ok',
+        counts: [{ key: 'a:1', matched: 1, remaining: 0 }],
+      });
+      await app.pass(60_000);
+      assert.deepEqual(seen(app), [outcome]);
+      assert.deepEqual(app.read('__sent'), []);
+      assert.equal(app.waiting(), 0);
+    }
+  });
+
+  for (const [end, act, owner, unavailable] of [
+    ['the app aborts it', '__stop.abort()', 'run-1'],
+    ['the walk ends', '', 'run-1', { key: 'a:1', reason: 'pending-at-finish' }],
+    ['another run takes the app over', installExpression('run-2', ['lateFailure']), 'run-2'],
+  ] as const) {
+    test(`a late failure held on ${transport.name} when ${end} ends as an abort, unsent, and is reported only if the walk cut it short`, async () => {
+      const app = held(transport);
+      await app.pass(3_000);
+      app.run(act);
+      await app.pass(0);
+      assert.deepEqual(seen(app), act ? transport.aborted : []);
+      const reply = app.read(finishExpression(owner));
+      assert.deepEqual(reply, {
+        state: 'ok',
+        counts: owner === 'run-1' ? [{ key: 'a:1', matched: 1, remaining: 0 }] : [],
+        ...(unavailable ? { unavailable } : {}),
+      });
+      assert.deepEqual(app.read(finishExpression(owner)), reply);
+      await app.pass(60_000);
+      assert.deepEqual(seen(app), transport.aborted);
+      assert.deepEqual(app.read('__sent'), []);
+      assert.equal(app.waiting(), 0);
+    });
+  }
+
+  test(`a late failure on ${transport.name} whose lease ran out is cancelled, not sent or failed, and reported as a lapse`, async () => {
+    for (const first of ['timer', 'blocked timer', 'renewal']) {
+      const app = held(transport);
+      if (first === 'renewal') app.clock.now += REQUEST_FAULT_LEASE_MS;
+      else await app.pass(first === 'timer' ? REQUEST_FAULT_LEASE_MS : 11_000, first !== 'timer');
+      assert.deepEqual(seen(app), first === 'renewal' ? [] : transport.aborted, first);
+      const reply = renewed(app);
+      assert.deepEqual(
+        [reply.lapsed, reply.counts],
+        [true, [{ key: 'a:1', matched: 1, remaining: 0 }]],
+      );
+      await app.pass(20_000);
+      assert.deepEqual(seen(app), transport.aborted, first);
+      assert.deepEqual(app.read('__sent'), []);
+    }
+  });
+}
+
+test('an XMLHttpRequest’s own timeout wins over a late failure at the same moment or after a blocked loop', async () => {
+  for (const [limit, blocked, outcome] of [
+    [5_000, false, 'timeout'],
+    [7_000, false, 'timeout'],
+    [7_001, false, '500'],
+    [7_500, true, 'timeout'],
+  ] as const) {
+    const app = clocked(`globalThis.__limit = ${limit};`);
+    arm(app, lateRule({ ...LATE_500, afterMs: 7_000 }));
+    save(app, XHR);
+    await app.pass(7_600, blocked);
+    assert.deepEqual(seen(app), [outcome], `timeout ${limit}`);
+    assert.deepEqual(app.read('__sent'), []);
+  }
+});
+
+test('an XMLHttpRequest reused after an abort keeps its new request untouched by the old late failure', async () => {
+  const app = held(XHR);
+  await app.pass(3_000);
+  app.network.latency = 7_200;
+  app.run(`__stop.abort(); __stop.open('POST', '${SAVE}?again'); __stop.send('y');`);
+  await app.renewing(7_500);
+  assert.deepEqual(seen(app), ['abort', 'loadend', '200']);
+  assert.deepEqual(app.read('__sent'), [{ method: 'POST', url: `${SAVE}?again` }]);
+});
+
+test('an app that reopens its XMLHttpRequest while a late status arrives gets no more of that status', async () => {
+  const app = held(XHR, 1_000);
+  app.run(`(function (receive) {
+    __stop.__didReceiveResponse = function () {
+      receive.apply(this, arguments);
+      this.abort(); this.open('POST', '${SAVE}?again');
+    };
+  })(__stop.__didReceiveResponse);
+  __stop.__didReceiveData = function () { __seen.push('stale data'); };
+  __stop.__didCompleteResponse = function () { __seen.push('stale end'); };`);
+  await app.pass(1_000);
+  assert.deepEqual(seen(app), ['abort', 'loadend']);
+  assert.equal(app.run('__stop.readyState'), 1);
+});
+
+// An earlier QaReN's hook left in the app fails a request at once, whatever the rule says.
+for (const hook of ['fetch', 'send'] as const) {
+  test(`a ${hook} hook left by an earlier QaReN refuses a late failure before it changes anything, and still takes an ordinary one`, async () => {
+    const app = clocked();
+    app.run(installExpression('old-run'));
+    app.read(addExpression('old-run', lateRule({ kind: 'delay', ms: 5_000 }), 8_000));
+    save(app, XHR);
+    app.run(`delete __QAREN_REQUEST_FAULTS__.caps.${hook};`);
+    assert.deepEqual(app.read(installExpression('run-1', ['lateFailure'])), {
+      state: 'unsupported',
+    });
+    const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers);
+    await assert.rejects(
+      session.arm('qa:3', 3, { ...failNext, action: LATE_500 }),
+      (error: Error) =>
+        error instanceof RequestFaultActionUnavailable &&
+        error.code === 'REQUEST_FAULT_UNAVAILABLE' &&
+        error.reason === 'unsupported-wrapper',
+    );
+    assert.deepEqual(app.read('__sent'), []);
+    // The earlier run still owns its hooks and its held request.
+    assert.deepEqual(app.read(finishExpression('old-run')), {
+      state: 'ok',
+      counts: [{ key: 'a:1', matched: 1, remaining: 0 }],
+    });
+    assert.equal((app.read('__sent') as unknown[]).length, 1);
+    arm(app, lateRule({ kind: 'status', status: 503 }));
+  });
+}
+
+test('a hook replaced between the check and the rule refuses the late failure by its own rule, unarmed', async () => {
+  for (const replace of [
+    'globalThis.fetch = __originalFetch;',
+    'XMLHttpRequest.prototype.send = __originalSend;',
+  ]) {
+    const app = clocked();
+    const session = new RequestFaultSession(
+      async (expression) => {
+        if (expression.includes('S.add(')) app.run(replace);
+        return app.evaluate(expression);
+      },
+      'run-1',
+      manualTimers().timers,
+    );
+    await assert.rejects(
+      session.arm('qa:3', 3, { ...failNext, action: LATE_500 }),
+      /reload the development app/i,
+    );
+    assert.deepEqual(app.read('__QAREN_REQUEST_FAULTS__.rules'), []);
+    assert.equal(await session.settle(), undefined);
+  }
+});
+
+test('a late failure the app cannot be given ends the save locally and is named in every later answer', async () => {
+  const cases = [
+    // The hooks were never there: the rule is not spent.
+    ['abort', 'missing-hook', 0, `XMLHttpRequest.prototype.__didCompleteResponse = null;`, ''],
+    ['error', 'missing-hook', 0, `XMLHttpRequest.prototype.__didReceiveData = null;`, ''],
+    // They went away while the save waited: it stays spent.
+    ['abort', 'missing-hook', 1, '', `__stop.__didCompleteResponse = null;`],
+    ['error', 'missing-hook', 1, '', `__stop.__didReceiveData = null;`],
+    ['abort', 'response-failed', 1, '', `__stop.__didReceiveResponse = function () { throw 1; };`],
+  ] as const;
+  for (const [end, reason, matched, before, during] of cases) {
+    const app = clocked();
+    arm(app, lateRule({ ...LATE_500, afterMs: 1_000 }));
+    app.run(before);
+    save(app, XHR);
+    app.run(during);
+    await app.pass(1_000);
+    const label = `${reason} ${before}${during}`;
+    assert.deepEqual(
+      seen(app),
+      end === 'abort' ? ['abort', 'loadend'] : ['TypeError: Network request failed'],
+      label,
+    );
+    const expected = {
+      state: 'ok',
+      counts: [{ key: 'a:1', matched, remaining: 1 - matched }],
+      unavailable: { key: 'a:1', reason },
+    };
+    assert.deepEqual(renewed(app), expected, label);
+    // Nothing is shaped once the run must stop, and a lease that then ends is no lapse of its own.
+    await app.pass(20_000);
+    assert.deepEqual(app.read(finishExpression('run-1')), expected, label);
+    assert.deepEqual(app.read('__sent'), []);
+  }
+  const app = held(TRANSPORTS[0], 1_000);
+  app.run(`globalThis.Response = function () { throw new TypeError('no Response'); };`);
+  await app.pass(1_000);
+  assert.deepEqual(seen(app), ['TypeError: no Response']);
+  assert.deepEqual(renewed(app).unavailable, { key: 'a:1', reason: 'response-failed' });
+});
+
+const lateSession = (evaluate: ConstructorParameters<typeof RequestFaultSession>[0]) =>
+  new RequestFaultSession(evaluate, 'run-1', manualTimers().timers);
+const passed = { verdict: 'PASS', steps: [] } as never;
+const failed = { verdict: 'FAIL', steps: [], failure: { step: 4, seen: 'no banner' } } as never;
+
+test('a walk that ends before its late failure is due refuses an apparent pass, but not a failed step', async () => {
+  const app = clocked();
+  const session = lateSession(app.evaluate);
+  await session.arm('qa:3', 3, { ...failNext, action: LATE_500 });
+  save(app, XHR);
+  assert.deepEqual(await session.settle(), {
+    rules: [
+      {
+        line: 3,
+        action: 'status',
+        status: 500,
+        afterMs: 10_000,
+        method: 'POST',
+        scope: 'next',
+        count: 1,
+        matched: 1,
+      },
+    ],
+    cleanup: 'cleared',
+  });
+  assert.equal(session.stoppedBy, 'end');
+  const refused = refuseOnRequestFaultStop(passed, session.stopped, 'lease-1') as unknown as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual([refused.verdict, refused.code], ['REFUSED', 'REQUEST_FAULT_UNAVAILABLE']);
+  assert.match(String(refused.message), /failure from line 3 was still waiting/);
+  assert.equal(refuseOnRequestFaultStop(failed, session.stopped, 'lease-1'), failed);
+});
+
+test('a late failure lost with the app while held stops the walk, and a next one the app got first still passes', async () => {
+  for (const scope of ['next', 'every'] as const)
+    for (const loss of ['restart', 'takeover'])
+      for (const read of ['renewal', 'arm', 'final read'])
+        for (const got of [false, true]) {
+          // An every rule may hold a request the renewals never saw, so it stops whatever they saw.
+          const code = got && scope === 'next' ? undefined : 'REQUEST_FAULT_UNAVAILABLE';
+          let app = clocked();
+          const { ticks, timers } = manualTimers();
+          const session = new RequestFaultSession((sent) => app.evaluate(sent), 'run-1', timers);
+          await session.arm('qa:3', 3, { ...failNext, scope, action: LATE_500 });
+          save(app, XHR);
+          for (const ms of got ? [7_000, 3_000] : [7_000]) {
+            await app.pass(ms);
+            ticks[0]();
+            await turn();
+          }
+          if (loss === 'restart') app = clocked();
+          else app.run(installExpression('run-2'));
+          if (read === 'renewal') ticks[0]();
+          await turn();
+          if (read === 'arm') await session.arm('qa:5', 5, failNext).catch(() => {});
+          await session.settle();
+          assert.equal(session.stopped?.code, code, `${scope} ${loss} ${read} ${got}`);
+          if (code) assert.match(session.stopped!.message, /line 3 was held/);
+          for (const end of code ? [passed, failed] : [])
+            assert.equal(refuseOnRequestFaultStop(end, session.stopped, 'l').verdict, 'REFUSED');
+        }
+});
+
+// Intent: the review finding that a reload before the next renewal lost a held failure and the run still passed.
+test('an every late failure is never set again after the app restarts, whether or not a request was held', async () => {
+  for (const loss of ['restart', 'takeover'])
+    for (const read of ['renewal', 'final read'])
+      for (const used of [true, false]) {
+        let app = clocked();
+        const { ticks, timers } = manualTimers();
+        const session = new RequestFaultSession((sent) => app.evaluate(sent), 'run-1', timers);
+        await session.arm('qa:3', 3, { ...failNext, scope: 'every', action: LATE_500 });
+        ticks[0]();
+        await turn();
+        if (used) save(app, XHR);
+        if (loss === 'restart') app = clocked();
+        else app.run(installExpression('run-2'));
+        if (read === 'renewal') ticks[0]();
+        await turn();
+        const summary = await session.settle();
+        const refused = refuseOnRequestFaultStop(passed, session.stopped, 'l') as { code?: string };
+        const which = `${loss} ${read} ${used}`;
+        assert.equal(summary?.rearmed, undefined, which);
+        assert.equal(refused.code, 'REQUEST_FAULT_UNAVAILABLE', which);
+        assert.equal(summary?.rules[0].matched, undefined, which);
+      }
+});
+
+test('a late failure whose end the app never confirmed in words QaReN knows is not claimed as a pass', async () => {
+  for (const extra of [
+    undefined,
+    { unavailable: { key: 'other:9', reason: 'missing-hook' } },
+    { unavailable: { key: 'qa:3', reason: 'private-text' } },
+    { unavailable: { key: 'qa:3', reason: 'missing-hook', body: 'private-text' } },
+    { waiting: 'private-text' },
+  ]) {
+    const app = clocked();
+    const end = extra
+      ? { value: { state: 'ok', counts: [{ key: 'qa:3', matched: 1, remaining: 0 }], ...extra } }
+      : { error: 'socket closed' };
+    const session = lateSession(async (expression) => {
+      if (expression.includes('S.finish(')) return end;
+      return app.evaluate(expression);
+    });
+    await session.arm('qa:3', 3, { ...failNext, scope: 'every', action: LATE_500 });
+    assert.equal((await session.settle())?.cleanup, 'lapsed');
+    const refused = refuseOnRequestFaultStop(passed, session.stopped, 'l') as { code?: string };
+    assert.equal(refused.code, 'REQUEST_FAULT_UNAVAILABLE');
+    assert.equal(JSON.stringify(refused).includes('private-text'), false);
+    assert.equal(refuseOnRequestFaultStop(failed, session.stopped, 'l'), failed);
+  }
+});
+
+test('a late failure the app could not be given stops the walk, and an earlier known stop outranks it', async () => {
+  const unavailable = { key: 'qa:3', reason: 'missing-hook' };
+  const counted = [{ key: 'qa:3', matched: 1, remaining: 0 }];
+  for (const [extra, code] of [
+    [{}, 'REQUEST_FAULT_UNAVAILABLE'],
+    [{ lapsed: true }, 'REQUEST_FAULT_LAPSED'],
+    [{ unknownFetch: ['qa:3'] }, 'REQUEST_FAULT_FETCH_UNKNOWN'],
+  ] as const) {
+    const app = clocked();
+    let renewal: unknown;
+    const { ticks, timers } = manualTimers();
+    const session = new RequestFaultSession(
+      async (expression) =>
+        expression.includes('S.renew(') || (renewal && expression.includes('S.finish('))
+          ? {
+              value: expression.includes('S.finish(')
+                ? { ...(renewal as object), ...extra }
+                : renewal,
+            }
+          : app.evaluate(expression),
+      'run-1',
+      timers,
+    );
+    await session.arm('qa:3', 3, { ...failNext, action: LATE_500 });
+    renewal = { state: 'ok', counts: counted, unavailable };
+    ticks[0]();
+    await turn();
+    assert.ok(session.stopped instanceof RequestFaultActionUnavailable);
+    assert.throws(() => session.check(), RequestFaultActionUnavailable);
+    assert.equal(ticks.length, 0);
+    await session.settle();
+    assert.equal(session.stopped?.code, code);
+    const refused = refuseOnRequestFaultStop(failed, session.stopped, 'l') as { code?: string };
+    assert.equal(refused.code, code);
+  }
+});
+
 // ---------------------------------------------------------------- walker
 
 test('the walker arms a fault step, records it value-free, and walks on', async () => {
@@ -5674,4 +6280,648 @@ test('a fault step without a reachable app refuses the walk with REQUEST_FAULT_U
     ['REFUSED', 'REQUEST_FAULT_UNAVAILABLE', 'the app did not accept the rule'],
   );
   assert.deepEqual(f.actions, []);
+});
+
+// ---------------------------------------------------------------- request fixtures
+
+// Intent for this section: the ask that a plan line answers matching requests with a JSON file of the app's
+// .qaren/fixtures, leaves every other request real, and never lets the file's content out of the run.
+
+const FIXTURE_TEXT = '{"items":[{"title":"PRIVATE-MARKER-ALPHA"}]}';
+const answered = (status = 200) =>
+  ({ kind: 'fixture', status, text: FIXTURE_TEXT }) as unknown as RequestFault['action'];
+
+test('an Answer line parses into a rule that names its fixture file and status', () => {
+  assert.deepEqual(
+    parseRequestFault('Answer the next GET request to "/policies" with fixture "held-three.json"'),
+    {
+      scope: 'next',
+      count: 1,
+      method: 'GET',
+      match: '/policies',
+      action: { kind: 'fixture', fixtureFile: 'held-three.json', status: 200 },
+    },
+  );
+  assert.deepEqual(
+    parseRequestFault(
+      'answer every request matching “/cards” with fixture “a_1.json” with an HTTP status 422',
+    ),
+    {
+      scope: 'every',
+      match: '/cards',
+      action: { kind: 'fixture', fixtureFile: 'a_1.json', status: 422 },
+    },
+  );
+});
+
+test('an Answer line out of bounds refuses with the exact repair and never repeats its words', () => {
+  const line = (file: string, tail = '') =>
+    `Answer the next request to "/a" with fixture "${file}"${tail}`;
+  const cases: [string, string][] = [
+    [line('../a.json'), REQUEST_FIXTURE_NAME],
+    [line('.a.json'), REQUEST_FIXTURE_NAME],
+    [line('a b.json'), REQUEST_FIXTURE_NAME],
+    [line('a.JSON'), REQUEST_FIXTURE_NAME],
+    [line(`${'a'.repeat(92)}.json`), REQUEST_FIXTURE_NAME],
+    [line('a.json', ' with status 199'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 204'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 205'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 304'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' with status 600'), REQUEST_FIXTURE_STATUS],
+    [line('a.json', ' after 2 seconds'), REQUEST_FIXTURE_FORM],
+    [line('a.json', ' now'), REQUEST_FIXTURE_FORM],
+    ['Answer the next HEAD request to "/a" with fixture "a.json"', REQUEST_FIXTURE_HEAD],
+    ['Answer the next 21 requests to "/a" with fixture "a.json"', REQUEST_FAULT_COUNT],
+    ['Answer the next FETCH request to "/a" with fixture "a.json"', REQUEST_FAULT_METHOD],
+    ['Answer with fixture "a.json"', REQUEST_FIXTURE_FORM],
+    ['Answer GET requests to "/a" with status 200', REQUEST_FIXTURE_FORM],
+    ['Answer requests to "/a"', REQUEST_FIXTURE_FORM],
+  ];
+  for (const [text, refuse] of cases) {
+    assert.deepEqual(parseRequestFault(text), { refuse }, text);
+    const { refused } = parsePlan(`1. ${text}`);
+    const [diagnostic] = planDiagnostics(refused!);
+    assert.equal(diagnostic.reason, refuse, text);
+    assert.notEqual(diagnostic.nextAction, '');
+  }
+});
+
+test('a prompt that only sounds like an Answer line stays a phrase', () => {
+  for (const text of [
+    'Answer the friend request from Bob',
+    'Answer the next friend request from Bob',
+    'Answer the question about a fixture',
+    'Tap "Answer the next request"',
+  ])
+    assert.equal(parseRequestFault(text), null, text);
+});
+
+test('a plan with an Answer line refuses each line that needs the model before the model is asked', () => {
+  const walk = fileURLToPath(new URL('../../../dist/qa/walk.js', import.meta.url));
+  const answer = '1. Answer the next request to "/a" with fixture "a.json"';
+  for (const [plan, lines] of [
+    [`${answer}\n2. Tap the blue button\n✓ the list looks right`, [2, 3]],
+    [`${answer}\n2. Tap "Save"\n✓ "Saved"`, undefined],
+  ] as const) {
+    const child = spawnSync(process.execPath, [walk, '--preflight-stdin'], {
+      input: `${JSON.stringify({ v: 1, phase: 'plan-preflight', plan, platform: 'ios', appId: 'com.example', inputProtocol: 1, inputs: {} })}\n`,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
+    const value = JSON.parse(child.stdout);
+    if (!lines) {
+      assert.equal(value.ok, true, child.stdout);
+      continue;
+    }
+    assert.equal(value.code, 'PLAN_UNPARSEABLE');
+    assert.deepEqual(
+      value.refused.map((entry: { line: number }) => entry.line),
+      lines,
+    );
+    assert.match(value.refused[0].reason, /a plan with an Answer step runs quoted lines only/);
+  }
+});
+
+// Intent: the plan's words that ordinary and late rules keep their defaults, so only a plan that needs a fixture file
+// gives no recipe, while a protected value keeps its own, stricter refusal.
+test('a passed plan gives no recipe when a step answers from a fixture, and still gives one for a failed or delayed request', () => {
+  const recipe = (step: string, values: Parameters<typeof recipeMarkdown>[2]['values'] = []) =>
+    recipeMarkdown('Plan', parsePlan(`### One\n1. Tap "Save"\n### Two\n1. ${step}`).blocks!, {
+      values,
+    });
+  for (const step of [
+    'Fail the next request to "/a" with status 500',
+    'Fail the next request to "/a" with a network error after 2 seconds',
+    'Delay the next request to "/a" by 1 second',
+  ])
+    assert.deepEqual(recipe(step), {
+      slug: 'plan',
+      markdown: `# Plan\n\n## QA\n\n### One\n1. Tap "Save"\n\n### Two\n1. ${step}\n`,
+    });
+  const answer = 'Answer the next request to "/a" with fixture "a.json"';
+  assert.deepEqual(recipe(answer), { unsavable: 'contains an Answer step' });
+  assert.deepEqual(recipe(answer, [{ text: 'Plan', provenance: 'input' }]), {
+    unsavable: 'contains a protected plan-typed value',
+  });
+});
+
+test('a matching fetch and XMLHttpRequest get the fixture and its status, and every other request stays real', async () => {
+  const app = appRuntime();
+  arm(
+    app,
+    rule('a:1', { scope: 'next', count: 3, method: 'GET', match: '/items', action: answered(203) }),
+  );
+  const fetched = await app.fetch('https://api.example/items');
+  assert.deepEqual([fetched.status, fetched.body], [203, FIXTURE_TEXT]);
+  const loaded = await app.xhr('GET', 'https://api.example/items');
+  assert.deepEqual([loaded.event, loaded.status, loaded.text], ['load', 203, FIXTURE_TEXT]);
+  assert.equal((await app.xhr('GET', 'https://api.example/items', 'json')).text, FIXTURE_TEXT);
+  assert.deepEqual(app.sent, []);
+  await app.fetch('https://api.example/other');
+  await app.xhr('POST', 'https://api.example/items');
+  assert.equal((await app.fetch('https://api.example/items')).body, '{"ok":true}');
+  assert.equal(app.sent.length, 3);
+  assert.deepEqual(counts(app), [{ key: 'a:1', matched: 3, remaining: 0 }]);
+});
+
+test('a request a fixture cannot answer fails locally, unsent and unspent, and names why', async () => {
+  for (const [reason, send] of [
+    [
+      'head',
+      (app) => app.fetch('https://api.example/items', { method: 'HEAD' }).catch(() => 'failed'),
+    ],
+    ['head', async (app) => (await app.xhr('HEAD', 'https://api.example/items')).event],
+    [
+      'response-type',
+      async (app) => (await app.xhr('GET', 'https://api.example/items', 'blob')).event,
+    ],
+  ] as [string, (app: ReturnType<typeof appRuntime>) => Promise<unknown>][]) {
+    const app = appRuntime();
+    arm(app, rule('a:1', { scope: 'next', match: '/items', action: answered() }));
+    assert.match(String(await send(app)), /^(failed|error)$/, reason);
+    assert.deepEqual(app.sent, []);
+    const reply = app.read(renewExpression('run-1', REQUEST_FAULT_LEASE_MS)) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(reply.unavailable, { key: 'a:1', reason });
+    assert.deepEqual(reply.counts, [{ key: 'a:1', matched: 0, remaining: 1 }]);
+  }
+});
+
+const holdsText = (app: ReturnType<typeof appRuntime>) =>
+  JSON.stringify(app.read('__QAREN_REQUEST_FAULTS__.rules')).includes('PRIVATE-MARKER');
+
+test('a fixture’s text leaves the app with its last request, at the end, and when the lease runs out', async () => {
+  const spent = appRuntime();
+  arm(spent, rule('a:1', { scope: 'next', match: '/items', action: answered() }));
+  assert.equal(holdsText(spent), true);
+  const pending = spent.fetch('https://api.example/items');
+  assert.equal(holdsText(spent), false);
+  assert.equal((await pending).body, FIXTURE_TEXT);
+
+  const ended = appRuntime();
+  arm(ended, rule('a:1', { scope: 'every', match: '/items', action: answered() }));
+  ended.read(finishExpression('run-1'));
+  assert.equal(
+    JSON.stringify(ended.read('globalThis.__QAREN_REQUEST_FAULTS__')).includes('MARKER'),
+    false,
+  );
+
+  // The run never reaches the app again: the app's own timer drops the text, after a renewal only once that ends.
+  const lost = appRuntime();
+  lost.read(installExpression('run-1'));
+  lost.read(
+    addExpression(
+      'run-1',
+      rule('a:1', { scope: 'every', match: '/items', action: answered() }),
+      20,
+    ),
+  );
+  lost.read(renewExpression('run-1', 60));
+  lost.clock.now += 30;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(holdsText(lost), true);
+  lost.clock.now += 40;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(holdsText(lost), false);
+});
+
+const answerItems: RequestFault = {
+  scope: 'every',
+  match: '/items',
+  action: { kind: 'fixture', fixtureFile: 'a.json', status: 200 },
+};
+const table = new Map([['a.json', FIXTURE_TEXT]]);
+
+test('a session answers from its fixture, sets it again after a restart, and names only the file', async () => {
+  let app = appRuntime();
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers, table);
+  await session.arm('qa:3', 3, answerItems);
+  assert.equal((await app.fetch('https://api.example/items')).body, FIXTURE_TEXT);
+  app = appRuntime();
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await app.fetch('https://api.example/items')).body, FIXTURE_TEXT);
+  assert.deepEqual(await session.settle(), {
+    rules: [{ line: 3, action: 'fixture', status: 200, fixtureFile: 'a.json', scope: 'every' }],
+    cleanup: 'cleared',
+    rearmed: 1,
+  });
+});
+
+test('no error of a run with fixtures repeats what the app or the debugger said, returned or thrown', async () => {
+  const good = appRuntime();
+  for (const broken of ['S.add(', 'function (owner, needs)'])
+    for (const thrown of [true, false]) {
+      const session = new RequestFaultSession(
+        async (expression) => {
+          if (
+            !expression.includes(broken) ||
+            (broken !== 'S.add(' && expression.includes('S.add('))
+          )
+            return good.evaluate(expression);
+          if (thrown) throw new Error(`failed at ${expression} ${FIXTURE_TEXT}`);
+          return { error: `failed at ${expression} ${FIXTURE_TEXT}` };
+        },
+        'run-1',
+        manualTimers().timers,
+        table,
+      );
+      await assert.rejects(session.arm('qa:3', 3, answerItems), (error: Error) => {
+        assert.ok(error instanceof RequestFaultUnavailable);
+        assert.match(error.message, /details withheld: request fixtures/);
+        assert.equal(error.message.includes('MARKER'), false);
+        return true;
+      });
+    }
+});
+
+test('a request a fixture cannot answer stops the walk and names the line and the fixture, not a late failure', async () => {
+  const app = appRuntime();
+  const session = new RequestFaultSession(app.evaluate, 'run-1', manualTimers().timers, table);
+  await session.arm('qa:3', 3, answerItems);
+  await app.fetch('https://api.example/items', { method: 'HEAD' }).catch(() => undefined);
+  await session.settle();
+  assert.ok(session.stopped instanceof RequestFaultActionUnavailable);
+  assert.equal(
+    session.stopped.message,
+    'a request could not be given the request fixture from line 3: it was a HEAD request, whose answer has no body; the request ended in the app, unsent',
+  );
+});
+
+function requestLine(plan: string, extra: Record<string, unknown>) {
+  const payload = {
+    runId: 'r',
+    t0: 1,
+    walkBudgetMs: 1000,
+    attachBudgetMs: 1000,
+    plan,
+    platform: 'ios',
+    appId: 'com.example',
+    appRoot: '/synthetic',
+    runDir: '/synthetic',
+    lease: 'l',
+    target: {
+      deviceId: 'd',
+      deviceName: 'Phone',
+      metroPort: 8081,
+      metroUrlForDevice: 'http://127.0.0.1:8081',
+      worktree: '/synthetic',
+    },
+    ...extra,
+  };
+  return JSON.stringify({ v: 1, runId: 'r', seq: 1, type: 'request', payload });
+}
+
+test('the private request takes exactly the fixtures its plan names, withholds every screen, and the public one never has them', () => {
+  const answer = (n: number, file: string) =>
+    `${n}. Answer the next request to "/a" with fixture "${file}"`;
+  const plan = answer(1, 'a.json');
+  const good = requestLine(plan, { requestFixtures: { 'a.json': FIXTURE_TEXT } });
+  const { request, privacy } = parsePrivateRequest(good);
+  assert.deepEqual([...request.requestFixtures!], [['a.json', FIXTURE_TEXT]]);
+  assert.equal(privacy.canScreenshot(), false);
+  assert.deepEqual(privacy.screenText(screen([element('@row', 'PRIVATE-MARKER-ALPHA')])), [
+    '[screen text withheld: request fixtures]',
+  ]);
+  assert.equal(privacy.learnedPrivate, true);
+  assert.equal(JSON.stringify(parsePublicRequest(good)).includes('MARKER'), false);
+  // A continued run's inherited history keeps its own, wider cause.
+  privacy.inheritHistory();
+  assert.equal(privacy.screenshotLatch()?.reason, 'continued-private');
+
+  const big = JSON.stringify('x'.repeat(64 * 1024 - 2));
+  const five = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}.json`);
+  const all = (names: string[], text: string) =>
+    Object.fromEntries(names.map((name) => [name, text]));
+  const four = five.slice(0, 4);
+  assert.ok(
+    parsePrivateRequest(
+      requestLine(four.map((file, i) => answer(i + 1, file)).join('\n'), {
+        requestFixtures: all(four, big),
+      }),
+    ).request.requestFixtures,
+  );
+  const refusedTables: [string, unknown][] = [
+    [plan, undefined],
+    [plan, { 'b.json': '{}' }],
+    [plan, { 'a.json': '{}', 'b.json': '{}' }],
+    [plan, { 'a.json': '{"secret":"PRIVATE-MARKER-ALPHA"' }],
+    [plan, { 'a.json': `\uFEFF{}` }],
+    [plan, { 'a.json': {} }],
+    [plan, { 'a.json': JSON.stringify('x'.repeat(64 * 1024 - 1)) }],
+    [plan, []],
+    ['1. Tap "Save"', { 'a.json': '{}' }],
+    [five.map((file, i) => answer(i + 1, file)).join('\n'), all(five, big)],
+    // Repeats count toward the total and the number of references.
+    [five.map((_, i) => answer(i + 1, 'a.json')).join('\n'), { 'a.json': big }],
+    [Array.from({ length: 17 }, (_, i) => answer(i + 1, 'a.json')).join('\n'), { 'a.json': '{}' }],
+  ];
+  for (const [source, requestFixtures] of refusedTables)
+    assert.throws(
+      () => parsePrivateRequest(requestLine(source, { requestFixtures })),
+      { message: 'request fixtures are invalid' },
+      source,
+    );
+});
+
+test('a walk with an Answer line saves no block and no recipe, though its other blocks passed', async () => {
+  const f = walker(
+    [screen([element('@save', 'Save')])],
+    scriptedJudge(() => ({})),
+  );
+  f.deps.requestFaults = { async arm() {}, check() {} };
+  const { blocks } = parsePlan(
+    '### Set up\n1. Answer the next request to "/a" with fixture "a.json"\n### Save\n1. Tap "Save"',
+  );
+  const result = await runPlan(blocks!, f.deps, [], {
+    appRoot: '/nonexistent-qaren-test-root',
+    platform: 'ios',
+    appId: 'com.example',
+  });
+  assert.equal(result.verdict, 'PASS');
+  assert.equal(result.blocksWritten, undefined);
+  assert.deepEqual(result.recipe, { unsavable: 'contains an Answer step' });
+});
+
+// ---------------------------------------------------------------- React Native's LogBox bar
+
+// Intent of this section: a bug report said that a forced failure left React Native's LogBox bar over the app's own
+// error view. A run with request rules keeps the bar off, puts the app's own setting back on every ending, and
+// reports how many messages it held back, never their text.
+
+const REJECTION = 'Uncaught (in promise, id: 0): "Error: LOGBOX_CANARY"';
+const failEvery = rule('a:1', {
+  scope: 'every',
+  match: '/save',
+  action: { kind: 'status', status: 503 },
+});
+const usedUp = {
+  ...rule('a:1', { scope: 'next', match: '/save', action: { kind: 'status', status: 503 } }),
+  matched: 1,
+  remaining: 0,
+};
+type LogBoxAppRuntime = ReturnType<typeof appRuntime>;
+const add = (app: LogBoxAppRuntime, one: unknown, owner = 'run-1') =>
+  app.read(addExpression(owner, one, REQUEST_FAULT_LEASE_MS)) as { state: string; bar?: unknown };
+const renew = (app: LogBoxAppRuntime, owner = 'run-1') =>
+  app.read(renewExpression(owner, REQUEST_FAULT_LEASE_MS)) as { lapsed?: true; bar?: unknown };
+// A shaped request answers from a timer of the app's, which these apps run only when the test lets time pass.
+async function saveStatus(app: LogBoxAppRuntime, init?: Record<string, unknown>, after = 0) {
+  const response = app.fetch('https://api.example/save', init);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  app.pass(after);
+  return (await response).status;
+}
+const finish = (app: LogBoxAppRuntime, owner = 'run-1') =>
+  app.read(finishExpression(owner)) as { state: string; bar?: unknown };
+
+for (const [line, action, status] of [
+  ['Fail', failEvery.action, 503],
+  ['Delay', { kind: 'delay', ms: 250 }, 200],
+  ['Answer', { ...answered(), status: 500 }, 500],
+] as const)
+  test(`under ${line}, the LogBox bar goes off before a request can fail, and the end puts it back`, async () => {
+    const app = appRuntime({ logBox: {} });
+    app.logBox.store('error', 'before the rule');
+    app.read(installExpression('run-1'));
+    assert.equal(app.logBox.isOff(), false);
+    assert.equal(add(app, { ...failEvery, action }).state, 'ok');
+    assert.equal(app.logBox.isOff(), true);
+    assert.equal(await saveStatus(app, undefined, 250), status);
+    app.logBox.store('error', 'save failed');
+    assert.equal(finish(app).state, 'ok');
+    assert.equal(app.logBox.isOff(), false);
+    assert.deepEqual([...app.logBox.stored()], ['before the rule x1', 'save failed x1']);
+    assert.equal(app.logBox.observers(), 0);
+    assert.equal(app.timersWaiting(), 0);
+  });
+
+test('a LogBox bar the app turns on again during the walk is off after the next renewal', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.logBox.appSets(false);
+  renew(app);
+  assert.equal(app.logBox.isOff(), true);
+});
+
+test('when the run dies, the app itself puts the LogBox bar back once the last renewed lease ends', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.pass(2_000);
+  renew(app);
+  app.pass(REQUEST_FAULT_LEASE_MS - 1);
+  assert.equal(app.logBox.isOff(), true);
+  app.pass(1);
+  assert.equal(app.logBox.isOff(), false);
+  assert.equal(app.timersWaiting(), 0);
+});
+
+test('a renewal after a lease that ended with only spent rules hides the LogBox bar again, keeps the count, and still puts it back', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, usedUp);
+  app.logBox.store('error', 'one');
+  app.pass(REQUEST_FAULT_LEASE_MS + 1_000);
+  assert.equal(app.logBox.isOff(), false);
+  assert.equal(renew(app).lapsed, undefined);
+  assert.equal(app.logBox.isOff(), true);
+  app.logBox.store('error', 'two');
+  app.pass(REQUEST_FAULT_LEASE_MS);
+  assert.equal(app.logBox.isOff(), false);
+  assert.deepEqual(finish(app).bar, { state: 'hidden', logs: 2, rejections: 0 });
+});
+
+test('a LogBox bar the app turns on only after the rule was set goes off at the next renewal and comes back when the lease ends', () => {
+  const app = appRuntime({ logBox: { off: true } });
+  app.read(installExpression('run-1'));
+  add(app, usedUp);
+  app.logBox.appSets(false);
+  renew(app);
+  assert.equal(app.logBox.isOff(), true);
+  app.pass(REQUEST_FAULT_LEASE_MS);
+  assert.equal(app.logBox.isOff(), false);
+});
+
+test('a run that takes the app over starts its own LogBox count and leaves the bar on at its end', () => {
+  const app = appRuntime({ logBox: {} });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.logBox.store('error', 'for run 1');
+  app.read(installExpression('run-2'));
+  assert.equal(app.logBox.isOff(), false);
+  add(app, failEvery, 'run-2');
+  assert.equal(app.logBox.isOff(), true);
+  assert.deepEqual(finish(app, 'run-2').bar, { state: 'hidden', logs: 0, rejections: 0 });
+  assert.equal(app.logBox.isOff(), false);
+});
+
+test('the app counts the messages held behind the LogBox bar, unhandled rejections apart, and never returns their text', () => {
+  const app = appRuntime({ logBox: {} });
+  app.logBox.store('error', 'LOGBOX_CANARY earlier');
+  app.logBox.store('error', REJECTION);
+  app.read(installExpression('run-1'));
+  const replies: unknown[] = [add(app, failEvery)];
+  app.logBox.store('error', 'LOGBOX_CANARY one');
+  app.logBox.store('error', 'LOGBOX_CANARY two');
+  app.logBox.store('error', 'LOGBOX_CANARY two');
+  app.logBox.store('error', REJECTION);
+  app.logBox.store('fatal', 'LOGBOX_CANARY crash');
+  replies.push(renew(app));
+  // An app that clears its own messages does not lower the count.
+  app.logBox.appClears();
+  const last = finish(app);
+  assert.deepEqual(last.bar, { state: 'hidden', logs: 4, rejections: 1 });
+  assert.deepEqual(finish(app), last);
+  assert.equal(JSON.stringify([...replies, last]).includes('LOGBOX_CANARY'), false);
+});
+
+// A pull request review found it: the count came from how many messages were stored before the first rule, so an app
+// that cleared them left a later unhandled rejection out of the report.
+test('messages held behind the LogBox bar after the app cleared its earlier ones are still counted', () => {
+  const app = appRuntime({ logBox: {} });
+  app.logBox.store('warn', 'before the rule');
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  app.logBox.appClears();
+  app.logBox.store('error', REJECTION);
+  assert.deepEqual(renew(app).bar, { state: 'hidden', logs: 1, rejections: 1 });
+  app.logBox.store('error', 'one');
+  assert.deepEqual(renew(app).bar, { state: 'hidden', logs: 2, rejections: 1 });
+  app.logBox.appClears();
+  app.logBox.store('error', 'one');
+  assert.deepEqual(finish(app).bar, { state: 'hidden', logs: 3, rejections: 1 });
+});
+
+test('an app that keeps its LogBox bar off itself is left alone, and nothing is reported about the bar', () => {
+  const app = appRuntime({ logBox: { off: true } });
+  app.read(installExpression('run-1'));
+  add(app, failEvery);
+  renew(app);
+  assert.equal('bar' in finish(app), false);
+  assert.equal(app.logBox.isOff(), true);
+});
+
+for (const fault of [
+  'no-module',
+  'two-modules',
+  'set-throws',
+  'set-does-nothing',
+  'logs-unreadable',
+] as const)
+  test(`a LogBox bar that cannot be turned off (${fault}) is reported, and the rule still works`, async () => {
+    const app = appRuntime({ logBox: { fault } });
+    app.read(installExpression('run-1'));
+    assert.deepEqual(add(app, failEvery).bar, { state: 'unavailable' });
+    assert.equal(await saveStatus(app), 503);
+    renew(app);
+    assert.deepEqual(finish(app).bar, { state: 'unavailable' });
+    assert.equal(app.logBox.isOff(), false);
+    assert.equal(app.logBox.observers(), 0);
+  });
+
+test('an app without development mode has no LogBox, so its modules are not searched and nothing is reported', () => {
+  const app = appRuntime({ logBox: { dev: false } });
+  app.read(installExpression('run-1'));
+  assert.equal(add(app, failEvery).state, 'ok');
+  assert.equal('bar' in finish(app), false);
+  assert.equal(app.logBox.registryReads(), 0);
+  assert.equal(app.logBox.isOff(), false);
+});
+
+const logBoxOf = (summary: unknown) => (summary as { logBox?: unknown }).logBox;
+const tick = async (ticks: (() => void)[]) => {
+  ticks[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+test('a session hides the LogBox bar again after a restart and adds up what both runtimes held back', async () => {
+  let app = appRuntime({ logBox: {} });
+  const replies: string[] = [];
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession(
+    async (e) => {
+      const reply = await app.evaluate(e);
+      replies.push(JSON.stringify(reply));
+      return reply;
+    },
+    'run-1',
+    timers,
+  );
+  await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+  app.logBox.store('error', 'LOGBOX_CANARY one');
+  await tick(ticks);
+  app = appRuntime({ logBox: {} });
+  await tick(ticks);
+  assert.equal(app.logBox.isOff(), true);
+  app.logBox.store('error', 'LOGBOX_CANARY two');
+  app.logBox.store('error', REJECTION);
+  const summary = await session.settle();
+  assert.deepEqual(logBoxOf(summary), { bar: 'hidden', hiddenLogs: 3, unhandledRejections: 1 });
+  assert.equal([...replies, JSON.stringify(summary)].join().includes('LOGBOX_CANARY'), false);
+});
+
+test('a session that could not turn the LogBox bar off in one runtime never reports it as kept off', async () => {
+  let app = appRuntime({ logBox: {} });
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+  app = appRuntime({ logBox: { fault: 'no-module' } });
+  await tick(ticks);
+  app = appRuntime({ logBox: {} });
+  await tick(ticks);
+  assert.deepEqual(logBoxOf(await session.settle()), { bar: 'unavailable' });
+});
+
+test('after a restart that left no rule to set again, a session keeps the last LogBox reading beside the restart', async () => {
+  let app = appRuntime({ logBox: {} });
+  const { ticks, timers } = manualTimers();
+  const session = new RequestFaultSession((e) => app.evaluate(e), 'run-1', timers);
+  await session.arm('qa:3', 3, failNext);
+  assert.equal(await saveStatus(app, { method: 'POST' }), 503);
+  app.logBox.store('error', 'save failed');
+  await tick(ticks);
+  app = appRuntime({ logBox: {} });
+  await tick(ticks);
+  const summary = await session.settle();
+  assert.equal(summary?.cleanup, 'reloaded');
+  assert.deepEqual(logBoxOf(summary), { bar: 'hidden', hiddenLogs: 1, unhandledRejections: 0 });
+});
+
+test('a LogBox reading QaReN does not know is dropped without losing the rules’ counts, and a flood is capped', async () => {
+  const settled = async (bar: unknown) => {
+    const app = appRuntime({ logBox: {} });
+    const session = new RequestFaultSession(
+      async (e) => {
+        const { value } = await app.evaluate(e);
+        const reply = value as { bar?: unknown };
+        return { value: reply.bar === undefined ? reply : { ...reply, bar } };
+      },
+      'run-1',
+      manualTimers().timers,
+    );
+    await session.arm('qa:3', 3, { ...failNext, scope: 'every', count: undefined });
+    const summary = await session.settle();
+    assert.equal(summary?.cleanup, 'cleared');
+    assert.equal(summary?.rules[0].matched, 0);
+    return logBoxOf(summary);
+  };
+  for (const bar of [
+    'hidden',
+    { state: 'shown' },
+    { state: 'hidden', logs: 1 },
+    { state: 'hidden', logs: -1, rejections: 0 },
+    { state: 'hidden', logs: 1.5, rejections: 0 },
+    { state: 'hidden', logs: 1, rejections: 2 },
+  ])
+    assert.equal(await settled(bar), undefined, JSON.stringify(bar));
+  assert.deepEqual(await settled({ state: 'hidden', logs: 20_000, rejections: 10_000 }), {
+    bar: 'hidden',
+    hiddenLogs: 9_999,
+    unhandledRejections: 9_999,
+  });
 });

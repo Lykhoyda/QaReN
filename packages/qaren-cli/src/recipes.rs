@@ -107,7 +107,7 @@ pub fn in_book(app_root: &Path, plan_file: &Path) -> bool {
             .is_some_and(|parent| parent == dir)
 }
 
-fn read_regular(path: &Path) -> Option<String> {
+pub(crate) fn read_regular(path: &Path) -> Option<String> {
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -178,6 +178,14 @@ fn visible_lines(text: &str) -> Vec<String> {
 fn heading<'a>(line: &'a str, hashes: &str) -> Option<&'a str> {
     let rest = line.strip_prefix(hashes)?;
     rest.starts_with(char::is_whitespace).then(|| rest.trim())
+}
+
+// The plan's first `# ` heading, the one the plan parser calls its title.
+pub(crate) fn title(plan: &str) -> Option<String> {
+    visible_lines(plan)
+        .iter()
+        .find_map(|line| heading(line, "#"))
+        .map(str::to_string)
 }
 
 // A numbered step or a check: the lines that open the parser's unnamed block before any `###`.
@@ -281,7 +289,7 @@ pub fn render(plans: &[PlanEntry]) -> String {
         .collect()
 }
 
-fn temp_path(dir: &Path, stem: &str) -> PathBuf {
+pub(crate) fn temp_path(dir: &Path, stem: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     dir.join(format!(
         ".{stem}.{}.{}.tmp",
@@ -290,7 +298,7 @@ fn temp_path(dir: &Path, stem: &str) -> PathBuf {
     ))
 }
 
-fn write_new(path: &Path, bytes: &str) -> std::io::Result<()> {
+pub(crate) fn write_new(path: &Path, bytes: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -453,6 +461,7 @@ pub enum Walk {
 
 pub struct RunFacts<'a> {
     pub pr: bool,
+    pub mocked: bool,
     pub save_plans: bool,
     pub in_book: bool,
     pub walk: Walk,
@@ -472,7 +481,7 @@ pub fn decide<'a>(
     facts: &RunFacts<'a>,
     base: impl FnOnce() -> Result<(), &'static str>,
 ) -> Decision<'a> {
-    if facts.walk == Walk::Other {
+    if facts.walk == Walk::Other || facts.mocked {
         return Decision::Nothing;
     }
     if facts.pr {
@@ -534,6 +543,17 @@ mod tests {
         let path = app.join(".qaren/plans").join(name);
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn the_title_is_the_first_visible_top_heading() {
+        for (plan, expected) in [
+            (PLAN, Some("Add a task")),
+            ("<!-- # Hidden\n# Hidden too -->\n## QA\n#  Shown  \n# Second\n", Some("Shown")),
+            ("## QA\n\n### Add one\n#nospace\n", None),
+        ] {
+            assert_eq!(title(plan).as_deref(), expected, "{plan}");
+        }
     }
 
     #[test]
@@ -854,10 +874,12 @@ mod tests {
         Candidate {
             repo_root: PathBuf::from("/repo"),
             project_root: PathBuf::from("/repo"),
+            app_root: None,
             app_id: "com.example".into(),
             git_sha: "abc123".into(),
             git_dirty: dirty,
             lockfile_sha256: None,
+            package_manager: None,
             worktree_fingerprint: None,
         }
     }
@@ -895,6 +917,7 @@ mod tests {
         };
         let facts = |pr, save_plans, in_book, walk, recipe, has_input_values| RunFacts {
             pr,
+            mocked: false,
             save_plans,
             in_book,
             walk,

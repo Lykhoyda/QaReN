@@ -37,6 +37,7 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
         'TARGET_FRAME_GUARD_V1',
         'SNAPSHOT_FIDELITY_V1',
         'SYSTEM_ALERT_TAP_V1',
+        'SYSTEM_ALERT_TITLE_V1',
       ],
     ],
     [
@@ -49,6 +50,8 @@ test('a runner without FILL_EVIDENCE_V1 is incompatible on both platforms', () =
         'A11Y_PRESENCE_V2',
         'FOCUSED_HIDDEN_INPUT_V1',
         'SCROLLABLE_FACT_V1',
+        'COVER_SCREENSHOT_OPT_IN_V1',
+        'DRAWING_ORDER_V1',
       ],
     ],
   ] as const) {

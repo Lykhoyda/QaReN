@@ -9,7 +9,7 @@ import { CaptureDeadline, NativeCaptureError } from '../../../dist/qa/capture.js
 import { createRunnerRecovery } from '../../../dist/qa/runner-recovery.js';
 import type { QaDispatchContext } from '../../../dist/domain/qa-dispatch.js';
 import { WAIT_BUDGET_MS, runPlan, type WalkerDeps } from '../../../dist/qa/walker.js';
-import { element, scriptedJudge } from './judgment-fixtures.ts';
+import { element, inMock, scriptedJudge } from './judgment-fixtures.ts';
 
 // What the walker's ports report when QaReN's own runner is gone (capture.ts and both runner gates):
 // a read ends NATIVE_CAPTURE_UNAVAILABLE; a send is refused before authorization and invalidates its context.
@@ -293,15 +293,21 @@ test('W3 a send refused because the runner is gone sends nothing, restarts it an
 for (const platform of ['ios', 'android'] as const) {
   const code = platform === 'ios' ? 'RN_FAST_RUNNER_DOWN' : 'RN_ANDROID_RUNNER_DOWN';
   test(`W4 ${platform}: a runner that stays down refuses with ${code} and names QaReN's runner`, async () => {
-    const d = device({
-      render: tapScreens,
-      dies: ({ capture }) => capture === 2,
-      recover: ['down'],
-      platform,
-    });
+    const dead = () =>
+      device({
+        render: tapScreens,
+        dies: ({ capture }) => capture === 2,
+        recover: ['down'],
+        platform,
+      });
+    const d = dead();
     const ledger = await ledgerOf(TAP, d.deps);
     assert.equal(ledger.verdict, 'REFUSED', text(ledger));
     assert.equal((ledger as { code?: string }).code, code);
+    assert.ok(!('remedy' in ledger));
+    // A mocked run's advice is picked from this word, never from the message.
+    const mocked = await inMock(() => ledgerOf(TAP, dead().deps));
+    assert.equal('remedy' in mocked && mocked.remedy, 'walk-runner-down');
     assert.match(String((ledger as { message?: string }).message), /QaReN's own device runner/);
     assert.doesNotMatch(text(ledger), /TARGET_MOVED_BEFORE_DISPATCH|NATIVE_CAPTURE_UNAVAILABLE/);
     assert.deepEqual(d.sent, []);

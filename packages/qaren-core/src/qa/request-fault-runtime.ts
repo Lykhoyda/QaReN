@@ -10,14 +10,16 @@
 // its own once the lease runs out.
 export const REQUEST_FAULT_GLOBAL = '__QAREN_REQUEST_FAULTS__';
 
-const INSTALL = `function (owner) {
+const INSTALL = `function (owner, needs) {
   var G = globalThis;
   var S = G.${REQUEST_FAULT_GLOBAL};
   // True when this runtime held none of this owner's rules: a first install, a restarted runtime or a
   // takeover. The session then sets its unspent rules again, or stops the walk when one was a "next" rule.
   var fresh = false;
+  // Decided before anything changes, so a refused install leaves an earlier run its hooks and held requests.
+  if (S && S.v === 1 && !needs.every(function (need) { return able(need, false); })) return { state: 'unsupported' };
   if (!S || S.v !== 1) {
-    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, unknownWhy: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
+    S = { v: 1, owner: null, rules: [], leaseUntil: 0, lapsed: false, unknownFetch: null, unknownWhy: null, unavailable: null, pending: [], depth: 0, seq: 0, orig: {}, wrap: {} };
     G.${REQUEST_FAULT_GLOBAL} = S;
     fresh = true;
   }
@@ -28,7 +30,55 @@ const INSTALL = `function (owner) {
       try { pending[i].release(); } catch (e) {}
     }
   }
+  S.caps = S.caps || {};
+  // Whether the hooks now in place can do what a rule needs. A hook an earlier QaReN left in the app stays there
+  // and would fail a late request at once, so only the hook itself, marked where it was made, counts. all: a
+  // transport without a hook of ours fails too; before an install it does not, as the install then hooks it.
+  function able(need, all) {
+    var X = G.XMLHttpRequest;
+    var hooks = { fetch: G.fetch, send: X && X.prototype && X.prototype.send };
+    for (var name in hooks) {
+      var hook = hooks[name];
+      if (typeof hook !== 'function' || (!all && hook !== S.wrap[name])) continue;
+      var cap = S.caps && S.caps[name];
+      if (!cap || cap.hook !== hook || cap[need] !== true) return false;
+    }
+    return true;
+  }
+  // Records the first rule the app could not carry out, until finish; the run stops on it.
+  function unavailable(key, reason) {
+    if (!S.unavailable) S.unavailable = { key: key, reason: reason };
+  }
+  // Holds a late failure until ms after since, then delivers it. It never sends the request: a finish, a takeover
+  // or a lease that ran out ends it as an abort instead. The timer wakes no later than the lease can end.
+  function hold(key, since, ms, current, deliver, cancel) {
+    var owner = S.owner;
+    var entry = { key: key, current: current, release: function () { drop(entry); cancel(); } };
+    function wait() {
+      var left = Math.min(ms - (elapsedNow() - since), S.leaseUntil - Date.now());
+      entry.timer = setTimeout(wake, Math.max(0, Math.ceil(left)));
+    }
+    function wake() {
+      if (S.owner !== owner || !current()) return entry.release();
+      if (!(Date.now() < S.leaseUntil)) {
+        lapsed();
+        return entry.release();
+      }
+      if (elapsedNow() - since < ms) return wait();
+      drop(entry);
+      deliver();
+    }
+    S.pending.push(entry);
+    wait();
+    return entry;
+  }
+  // The first late failure still waiting for a request the app has not ended itself.
+  function waiting() {
+    for (var i = 0; i < S.pending.length; i++) if (S.pending[i].current && S.pending[i].current()) return S.pending[i];
+    return null;
+  }
   function drop(entry) {
+    clearTimeout(entry.timer);
     for (var i = 0; i < S.pending.length; i++) {
       if (S.pending[i] === entry) { S.pending.splice(i, 1); return; }
     }
@@ -40,6 +90,7 @@ const INSTALL = `function (owner) {
   // request went through a fetch that cannot be identified, nothing more is shaped or spent, as the run stops;
   // a rule a later request matches is recorded beside it, since that request too went out without its fault.
   function pick(method, url) {
+    if (S.unavailable) return null;
     if (!S.unknownFetch) return candidate(method, url);
     var missed = candidate(method, url);
     if (missed) unknownFetch([missed]);
@@ -124,6 +175,109 @@ const INSTALL = `function (owner) {
   function spend(rule) {
     rule.matched++;
     if (rule.remaining !== null) rule.remaining--;
+    if (rule.remaining === 0) forget(rule);
+  }
+  // A fixture's text leaves with the last request that needs it: a request already taken keeps its own reference
+  // to the action. The rule stays for its count.
+  function forget(rule) {
+    if (rule.action.kind === 'fixture') rule.action = { kind: 'fixture', status: rule.action.status };
+  }
+  // React Native's LogBox bar lies over the bottom of the app, so a failure this run forces would hide the app's own
+  // error view. The bar stays off while this run's rules are set. Full-screen errors do not read this setting.
+  // S.bar: the module and what was counted behind the bar, only while this run holds the bar off.
+  // S.held: what every answer reports until finish or a new owner, also once the bar is back.
+  function logBoxData() {
+    var modules = G.__r && typeof G.__r.getModules === 'function' ? G.__r.getModules() : null;
+    if (!modules || typeof modules.values !== 'function') return null;
+    var entries = modules.values();
+    var match = null;
+    for (var i = 0; i <= 20000; i++) {
+      var entry = entries.next();
+      if (entry.done) {
+        var data = match && match.publicModule && match.publicModule.exports;
+        return data && typeof data.setDisabled === 'function' && typeof data.isDisabled === 'function' &&
+          typeof data.observe === 'function' ? data : null;
+      }
+      var mod = entry.value;
+      if (mod && mod.isInitialized === true && typeof mod.verboseName === 'string' &&
+          mod.verboseName.endsWith('/react-native/Libraries/LogBox/Data/LogBoxData.js')) {
+        if (match !== null) return null;
+        match = mod;
+      }
+    }
+    return null;
+  }
+  // Numbers only: a message may hold the app's private text, so nothing but React Native's own fixed first words
+  // is compared, and no message is kept or returned.
+  // Counts into bar what the store gained since the last reading. Each message is counted against its own earlier
+  // count, never against the store's total, so an app that clears its messages changes nothing already counted and
+  // hides nothing that comes after.
+  function countNew(bar) {
+    // Counted only after the unsubscribe: observe subscribes before it calls back, so an observer that throws
+    // would stay in the app and throw there at every later message.
+    var seen = null;
+    bar.data.observe(function (now) { seen = now; }).unsubscribe();
+    seen.logs.forEach(function (log) {
+      if (log.level !== 'error' && log.level !== 'warn') return;
+      var text = log.message && log.message.content;
+      var gained = log.count - (bar.counted.get(log) || 0);
+      bar.counted.set(log, log.count);
+      bar.logs += gained;
+      if (typeof text === 'string' && text.indexOf('Uncaught (in promise') === 0) bar.rejections += gained;
+    });
+  }
+  function readBar() {
+    if (!S.bar) return;
+    try { countNew(S.bar); } catch (e) {}
+  }
+  function hideBar() {
+    if (typeof __DEV__ === 'undefined' || !__DEV__) return;
+    if (S.held && S.held.state === 'unavailable') return;
+    try {
+      var data = S.logBox || (S.logBox = logBoxData());
+      if (!data) throw new Error('no LogBox');
+      if (!S.bar) {
+        // The app's own choice, which must outlive the run. The next renewal asks again.
+        if (data.isDisabled() === true) return;
+        // Weak, so a message the app drops can leave its memory. What is stored already was not held back.
+        var bar = { data: data, counted: new WeakMap(), logs: 0, rejections: 0 };
+        countNew(bar);
+        bar.logs = bar.rejections = 0;
+        S.bar = bar;
+        if (!S.held) S.held = { state: 'hidden', logs: 0, rejections: 0 };
+      }
+      if (data.isDisabled() !== true) data.setDisabled(true);
+      if (data.isDisabled() !== true) throw new Error('still on');
+    } catch (e) {
+      showBar();
+      S.held = { state: 'unavailable' };
+    }
+  }
+  function showBar() {
+    if (!S.bar) return;
+    readBar();
+    var bar = S.bar;
+    S.bar = null;
+    if (S.held && S.held.state === 'hidden') {
+      S.held.logs += bar.logs;
+      S.held.rejections += bar.rejections;
+    }
+    try { bar.data.setDisabled(false); } catch (e) {}
+  }
+  // Drops every fixture's text and puts the LogBox bar back once the lease ends, in case the run never reaches the
+  // app again. The timer checks the owner, so one left by an earlier run cannot touch a later run's rules.
+  function cleanUpAtExpiry() {
+    var owner = S.owner;
+    clearTimeout(S.expiry);
+    S.expiry = null;
+    if (!S.bar && !S.rules.some(function (rule) { return rule.action.text !== undefined; })) return;
+    S.expiry = setTimeout(function () {
+      if (S.owner !== owner) return;
+      if (Date.now() < S.leaseUntil) return cleanUpAtExpiry();
+      lapsed();
+      S.rules.forEach(forget);
+      showBar();
+    }, Math.max(0, S.leaseUntil - Date.now()));
   }
   function through(self, fn, args) {
     S.depth++;
@@ -507,6 +661,7 @@ const INSTALL = `function (owner) {
       var key = String(method).toUpperCase();
       var rule = pick(key, url);
       if (!rule) return passOn(self, unshaped);
+      var since = elapsedNow();
       // An aborted call ends with the fetch's own error, and sends nothing: React Native's rejects it with an
       // AbortError, and Expo's, given only a signal that has aborted, with its own error.
       function endAborted() {
@@ -563,8 +718,13 @@ const INSTALL = `function (owner) {
         if (now === rule) break;
         rule = now;
       }
-      spend(rule);
       var action = rule.action;
+      // An answer to HEAD has no body to give; the request ends here, unspent, rather than be sent.
+      if (action.kind === 'fixture' && key === 'HEAD') {
+        unavailable(rule.key, 'head');
+        return new Promise(function (resolve, reject) { reject(new TypeError('Network request failed')); });
+      }
+      spend(rule);
       return new Promise(function (resolve, reject) {
         var timer;
         var gone = false;
@@ -580,17 +740,21 @@ const INSTALL = `function (owner) {
         // The caller may since have replaced the signal on a reused init object, so an abort ends here and
         // never reaches the app's fetch, which could send the request under the new signal.
         function aborted() { settle(function () { resolve(endAborted()); }); }
+        function fail() {
+          settle(function () {
+            if (action.kind === 'network-error') return reject(new TypeError('Network request failed'));
+            try { resolve(new G.Response(action.kind === 'fixture' ? action.text : '{}', { status: action.status, headers: { 'Content-Type': 'application/json' } })); }
+            catch (e) {
+              if (action.afterMs || action.kind === 'fixture') unavailable(rule.key, 'response-failed');
+              throw e;
+            }
+          });
+        }
         var entry = { release: pass };
-        if (action.kind === 'status') {
-          timer = setTimeout(function () {
-            settle(function () {
-              resolve(new G.Response('{}', { status: action.status, headers: { 'Content-Type': 'application/json' } }));
-            });
-          }, 0);
-        } else if (action.kind === 'network-error') {
-          timer = setTimeout(function () {
-            settle(function () { reject(new TypeError('Network request failed')); });
-          }, 0);
+        if (action.afterMs) {
+          entry = hold(rule.key, since, action.afterMs, function () { return !(signal && signal.aborted); }, fail, aborted);
+        } else if (action.kind !== 'delay') {
+          timer = setTimeout(fail, 0);
         } else {
           S.pending.push(entry);
           timer = setTimeout(pass, action.ms);
@@ -601,6 +765,7 @@ const INSTALL = `function (owner) {
     S.orig.fetch = inner;
     S.wrap.fetch = wrapper;
     G.fetch = wrapper;
+    S.caps.fetch = { hook: wrapper, lateFailure: true, requestFixture: true };
   }
   function wrapXhr() {
     var X = G.XMLHttpRequest;
@@ -675,6 +840,29 @@ const INSTALL = `function (owner) {
       var held = null;
       var ends = null;
       var responds = null;
+      var textual = null;
+      // The hooks run app code, which may abort or reopen the request between two of them.
+      var ours = function () { return xhr.__qarenFaultOpened === opened && !xhr._aborted; };
+      var complete = function (error, timedOut) {
+        var id = 'qaren-request-fault-' + (++S.seq);
+        xhr.__didCreateRequest(id);
+        if (!error) {
+          if (ours()) xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, target);
+          if (ours() && readsText() && ours()) xhr.__didReceiveData(id, action.kind === 'fixture' ? action.text : '{}');
+        }
+        if (ours()) xhr.__didCompleteResponse(id, error, timedOut);
+      };
+      function readsText() {
+        var type = xhr.responseType;
+        return !type || type === 'text' || type === 'json';
+      }
+      var timeOut = function () { complete('The request timed out.', true); };
+      // Ends a request its rule cannot be applied to, as an abort when it lacks the completion hooks.
+      var endUnfit = function (canEnd) {
+        if (!current()) return;
+        if (canEnd) complete('Network request failed', false);
+        else xhr.abort();
+      };
       // As for fetch: the hooks a shaped request needs and the body copy a hold makes can run app code, which
       // may abort or reopen this request, or send another that spends this rule. A request no longer current
       // is left alone, as the app's new request; otherwise the rule is picked again and only the rule picked
@@ -685,13 +873,14 @@ const INSTALL = `function (owner) {
         if (rule.action.kind !== 'delay' || limit) {
           if (ends === null) ends = hasHooks(xhr, END_HOOKS);
           ready = ends;
-          if (ready && rule.action.kind === 'status') {
+          if (ready && rule.action.kind !== 'network-error' && rule.action.kind !== 'delay') {
             if (responds === null) responds = current() && hasHooks(xhr, RESPONSE_HOOKS);
             ready = responds;
           }
         } else {
           ready = true;
         }
+        if (rule.action.kind === 'fixture' && textual === null) textual = current() && readsText();
         // Only this request's own completion hooks can end it at its deadline without sending it; a request
         // with a timeout and without them is not held.
         if (rule.action.kind === 'delay' && ready && !held && current()) {
@@ -705,6 +894,15 @@ const INSTALL = `function (owner) {
         }
         if (!current()) return;
         var now = pick(key, address);
+        // A late failure or a fixture answer this request cannot take ends it here, unspent, rather than be sent.
+        var fixture = rule.action.kind === 'fixture';
+        var unfitting = fixture && key === 'HEAD' ? 'head' : fixture && !textual ? 'response-type' :
+          !ready && (fixture || rule.action.afterMs) ? 'missing-hook' : null;
+        if (now === rule && unfitting) {
+          unavailable(rule.key, unfitting);
+          setTimeout(function () { endUnfit(ends); }, 0);
+          return;
+        }
         if (!now || (now === rule && !ready)) {
           xhr._sent = false;
           return through(xhr, send, held || args);
@@ -712,8 +910,8 @@ const INSTALL = `function (owner) {
         if (now === rule) break;
         rule = now;
       }
-      spend(rule);
       var action = rule.action;
+      spend(rule);
       if (action.kind === 'delay') {
         var timer;
         var gone = false;
@@ -724,11 +922,6 @@ const INSTALL = `function (owner) {
           drop(entry);
           // An abort or a new open during the delay leaves nothing to send.
           return current();
-        };
-        var timeOut = function () {
-          var id = 'qaren-request-fault-' + (++S.seq);
-          xhr.__didCreateRequest(id);
-          xhr.__didCompleteResponse(id, 'The request timed out.', true);
         };
         // A late delay timer, or a release at walk end before the deadline timer runs, can come after the
         // deadline: the request then times out here and is never sent.
@@ -754,19 +947,30 @@ const INSTALL = `function (owner) {
         timer = limit && limit <= action.ms ? setTimeout(expire, Math.max(0, limit - spent)) : setTimeout(go, Math.max(0, action.ms - spent));
         return;
       }
-      var id = 'qaren-request-fault-' + (++S.seq);
-      setTimeout(function () {
-        if (!current()) return;
-        xhr.__didCreateRequest(id);
-        if (action.kind === 'status') {
-          xhr.__didReceiveResponse(id, action.status, { 'Content-Type': 'application/json' }, target);
-          var type = xhr.responseType;
-          if (!type || type === 'text' || type === 'json') xhr.__didReceiveData(id, '{}');
-          xhr.__didCompleteResponse(id, '', false);
-        } else {
-          xhr.__didCompleteResponse(id, 'Network request failed', false);
+      var fail = function () { complete(action.kind === 'network-error' ? 'Network request failed' : '', false); };
+      var deliver = function () {
+        try { fail(); }
+        catch (e) {
+          unavailable(rule.key, 'response-failed');
+          if (ours()) xhr.abort();
         }
-      }, 0);
+      };
+      if (!action.afterMs) {
+        setTimeout(function () { if (current()) (action.kind === 'fixture' ? deliver : fail)(); }, 0);
+        return;
+      }
+      hold(rule.key, since, limit ? Math.min(limit, action.afterMs) : action.afterMs, current, function () {
+        // The request's own timeout wins a tie and a late timer, as it would on the wire.
+        var expired = limit && elapsedNow() - since >= limit;
+        var canEnd = hasHooks(xhr, END_HOOKS);
+        if (!canEnd || (!expired && action.kind === 'status' && !hasHooks(xhr, RESPONSE_HOOKS))) {
+          unavailable(rule.key, 'missing-hook');
+          return endUnfit(canEnd);
+        }
+        if (!current()) return;
+        if (expired) fail = timeOut;
+        deliver();
+      }, function () { if (current()) xhr.abort(); });
     };
     S.orig.open = open;
     S.orig.send = send;
@@ -774,12 +978,16 @@ const INSTALL = `function (owner) {
     S.wrap.send = sendWrapper;
     P.open = openWrapper;
     P.send = sendWrapper;
+    S.caps.send = { hook: sendWrapper, lateFailure: true, requestFixture: true };
   }
   if (S.owner !== owner) {
+    showBar();
+    S.held = null;
     S.rules = [];
     S.lapsed = false;
     S.unknownFetch = null;
     S.unknownWhy = null;
+    S.unavailable = null;
     S.done = null;
     releaseAll();
     S.owner = owner;
@@ -791,8 +999,11 @@ const INSTALL = `function (owner) {
   // without its fault. Every owner call checks first; once lapsed, the rules stay as they were and the lease
   // stays out, so nothing is shaped or recounted after the run must stop, and the mark stays until finish, so
   // an answer the session never got cannot hide it from the next one.
+  // A late failure still waiting then is lost too. After a rule could not be carried out, the session stops
+  // renewing and nothing more is shaped, so the lease that ends then is no lapse.
   function lapsed() {
-    if (!(Date.now() < S.leaseUntil)) {
+    if (!S.unavailable && !(Date.now() < S.leaseUntil)) {
+      if (waiting()) S.lapsed = true;
       for (var i = 0; i < S.rules.length; i++) {
         if (S.rules[i].remaining !== 0) S.lapsed = true;
       }
@@ -809,15 +1020,33 @@ const INSTALL = `function (owner) {
   function answer(out) {
     if (S.unknownFetch) out.unknownFetch = S.unknownFetch.slice();
     if (S.unknownFetch && S.unknownWhy === 'options') out.unknownWhy = 'options';
+    if (S.unavailable) out.unavailable = S.unavailable;
+    else if (waiting()) out.waiting = waiting().key;
+    readBar();
+    if (S.held) out.bar = S.held.state === 'hidden'
+      ? { state: 'hidden', logs: S.held.logs + (S.bar ? S.bar.logs : 0), rejections: S.held.rejections + (S.bar ? S.bar.rejections : 0) }
+      : { state: 'unavailable' };
     return out;
   }
   function appRule(rule) {
     return { key: rule.key, scope: rule.scope, method: rule.method || null, match: rule.match,
       action: rule.action, matched: rule.matched, remaining: rule.remaining };
   }
+  // True, with the rule named in every later answer, when a given late failure or fixture answer has a hook that
+  // cannot carry it out: the app may have replaced one since the install checked them.
+  function unfit(rules) {
+    for (var i = 0; i < rules.length; i++) {
+      var need = rules[i].action.afterMs ? 'lateFailure' : rules[i].action.kind === 'fixture' ? 'requestFixture' : null;
+      if (!need || able(need, true)) continue;
+      unavailable(rules[i].key, 'unsupported-wrapper');
+      return true;
+    }
+    return false;
+  }
   S.add = function (who, rule, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     if (lapsed()) return lapse();
+    if (unfit([rule])) return answer({ state: 'ok', counts: counts() });
     var kept = [];
     for (var i = 0; i < S.rules.length; i++) {
       if (S.rules[i].key !== rule.key) kept.push(S.rules[i]);
@@ -825,6 +1054,8 @@ const INSTALL = `function (owner) {
     kept.push(appRule(rule));
     S.rules = kept;
     S.leaseUntil = Date.now() + leaseMs;
+    hideBar();
+    cleanUpAtExpiry();
     return answer({ state: 'ok', counts: counts() });
   };
   // Sets the given rules in the given order in one step, so no request sees them half restored. A rule the
@@ -834,6 +1065,7 @@ const INSTALL = `function (owner) {
   S.restore = function (who, rules, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     if (lapsed()) return lapse();
+    if (unfit(rules)) return answer({ state: 'ok', counts: counts() });
     var held = {};
     for (var i = 0; i < S.rules.length; i++) held[S.rules[i].key] = S.rules[i];
     for (var m = 0; m < rules.length; m++) {
@@ -852,12 +1084,16 @@ const INSTALL = `function (owner) {
     }
     S.rules = next;
     S.leaseUntil = Date.now() + leaseMs;
+    hideBar();
+    cleanUpAtExpiry();
     return answer({ state: 'ok', added: added, counts: counts() });
   };
   S.renew = function (who, leaseMs) {
     if (who !== S.owner) return { state: 'foreign' };
     if (lapsed()) return lapse();
     S.leaseUntil = Date.now() + leaseMs;
+    hideBar();
+    cleanUpAtExpiry();
     return answer({ state: 'ok', counts: counts() });
   };
   // Ends shaping once and keeps its answer, which finishExpression returns to a read again without cleaning
@@ -865,12 +1101,20 @@ const INSTALL = `function (owner) {
   // restored, only that answer stays behind under the global, as an inert record a later install replaces.
   S.finish = function (who) {
     if (who !== S.owner) return { state: 'foreign' };
-    var out = lapsed() ? lapse() : answer({ state: 'ok', counts: counts() });
+    var expired = lapsed();
+    var unfinished = waiting();
+    if (unfinished) unavailable(unfinished.key, 'pending-at-finish');
+    showBar();
+    var out = expired ? lapse() : answer({ state: 'ok', counts: counts() });
     S.rules = [];
     S.lapsed = false;
     S.unknownFetch = null;
     S.unknownWhy = null;
+    S.unavailable = null;
     S.leaseUntil = 0;
+    S.held = null;
+    S.logBox = null;
+    clearTimeout(S.expiry);
     releaseAll();
     if (S.wrap.fetch && G.fetch === S.wrap.fetch) G.fetch = S.orig.fetch;
     var P = G.XMLHttpRequest && G.XMLHttpRequest.prototype;
@@ -895,8 +1139,9 @@ const literal = (value: unknown): string =>
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
 
-export function installExpression(owner: string): string {
-  return `(${INSTALL})(${literal(owner)})`;
+// needs: what the run's rules require of the app's hooks: lateFailure or requestFixture.
+export function installExpression(owner: string, needs: readonly string[] = []): string {
+  return `(${INSTALL})(${literal(owner)}, ${literal(needs)})`;
 }
 
 export function addExpression(owner: string, rule: unknown, leaseMs: number): string {

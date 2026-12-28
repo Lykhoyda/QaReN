@@ -4,15 +4,25 @@ use crate::redact::redact_secrets;
 use crate::runrecord::{PlayProtectOutcome, PlayProtectStatus, PlayProtectSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+mod app_end;
+mod device_admission;
 mod diagnostics;
+mod foreign_driver;
 mod metro_exit;
 mod recovery;
+pub use app_end::{AttachRestart, CrashWindow, CrashedProcess, StartedBy};
+use device_admission::AdmissionProbeReason;
+pub use device_admission::{fresh_install_admission, AdmissionSummary};
+pub use foreign_driver::{driver_check_notes, driver_refusal, DRIVER_WAIT_ADVICE};
+pub use foreign_driver::{foreign_driver_preflight, observe_foreign_driver};
+pub use foreign_driver::{DriverBirth, DriverCheck, DriverObservation, DriverVerdict};
+pub use foreign_driver::{ForeignDriver, ForeignDriverClass, HostSession};
 pub use metro_exit::{name_metro_exit, MetroLook, RecordedMetro};
 
 pub const WIRE_VERSION: u64 = 1;
@@ -39,6 +49,9 @@ pub struct CoreRequest {
     pub platform: String,
     pub app_id: String,
     pub app_root: PathBuf,
+    // A pull request run: the core reads and saves blocks only in this worktree's own folder, never through a link.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_blocks_only: bool,
     pub run_dir: PathBuf,
     pub lease: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,20 +61,60 @@ pub struct CoreRequest {
     pub login_marker: Option<crate::config::LoginMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_source: Option<&'static str>,
+    // The named scenario the app was launched into; only with app_source "mock".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mock_scenario: Option<CoreMockScenario>,
+    // What an installed app's run keeps of its screen; the core hides the text when this is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_content: Option<crate::config::ScreenContent>,
+    // Absent for full interaction; only an installed-app walk may carry it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<CoreInteraction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub play_protect_auto_decline: Option<bool>,
-    // check --continue-from: the kept iOS process the walk must start and stay on.
+    // check --continue-from: the kept app process the walk must start and stay on; on Android also where this run's
+    // Metro counts the bundles the app asks for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continued: Option<ContinuedApp>,
     // The source run saw private text the core cannot mask: no screen leaves for Jev, media or reports.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub private_history: bool,
+    // check --pace; the core must echo it, or the run is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u64>,
     pub target: CoreTarget,
 }
 
+#[derive(Clone, Serialize)]
+pub struct CoreMockScenario {
+    pub v: u8,
+    pub name: String,
+    pub nonce: String,
+    // The kinds of the saved login's steps, which the CLI checks the walk against and never sends.
+    #[serde(skip)]
+    pub login_steps: Vec<crate::mock_scenario::LoginStep>,
+}
+
+// The nonce never reaches a log, so a request printed for debugging leaves it out.
+impl std::fmt::Debug for CoreMockScenario {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CoreMockScenario({})", self.name)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
+pub struct CoreInteraction {
+    pub policy: &'static str,
+    pub targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ContinuedApp {
     pub pid: i32,
+    // Android: this run's Metro bundle-request count, which must stay 0 while the walk runs on the kept app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_requests: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -112,6 +165,16 @@ pub struct MetroBundleRequests {
     pub outcomes_path: PathBuf,
     pub completed_at_launch: u64,
     pub failed_at_launch: u64,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub registered: Option<BundleRegistrations>,
+}
+
+// Apps on this Metro whose bundle has run: where they are counted, and the count when the app launched.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleRegistrations {
+    pub registered_path: PathBuf,
+    pub registered_at_launch: u64,
 }
 
 // The borrowed emulator the core's adb calls are pinned to.
@@ -132,7 +195,10 @@ pub enum WithholdCause {
     CodeRow,
     Echo,
     ContinuedPrivate,
+    UnreadSecure,
+    RunPolicy,
     PhysicalDevice,
+    RequestFixture,
 }
 
 impl WithholdCause {
@@ -146,7 +212,10 @@ impl WithholdCause {
             Self::CodeRow => "code-row",
             Self::Echo => "echo",
             Self::ContinuedPrivate => "continued-private",
+            Self::UnreadSecure => "unread-secure",
+            Self::RunPolicy => "run-policy",
             Self::PhysicalDevice => "physical-device",
+            Self::RequestFixture => "request-fixture",
         }
     }
 
@@ -160,7 +229,10 @@ impl WithholdCause {
             Self::CodeRow => "one-character boxes showed a typed value",
             Self::Echo => "a value already treated as private reappeared as text",
             Self::ContinuedPrivate => "the check this run continues saw private text",
+            Self::UnreadSecure => "a secure field held a value this run did not type",
+            Self::RunPolicy => "this run's setting keeps no pictures of the app",
             Self::PhysicalDevice => "this build takes no screenshots on a physical iPhone",
+            Self::RequestFixture => "the run answers app requests from fixture files",
         }
     }
 }
@@ -263,6 +335,12 @@ pub struct Ledger {
         deserialize_with = "AdmissionFacts::deserialize_optional"
     )]
     pub admission: Option<AdmissionFacts>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub attach_restart: Option<AttachRestart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_evidence: Option<PressEvidence>,
     #[serde(
@@ -271,9 +349,20 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub refused_plan_line: Option<u64>,
+    // Set by the CLI, never by the child: the app-owned mock scenario this run was launched in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock: Option<crate::mock_scenario::MockSummary>,
     // A refusal whose plan line had already sent an action to the app: its state may have changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refused_line_sent: bool,
+    // CONTINUATION_UNPROVEN only: why the walk was not on the kept app, read apart from the message, which strict
+    // inputs mask.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub continuation: Option<crate::continuation::Reason>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -316,10 +405,10 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub media_withheld: Option<MediaWithheld>,
-    // Epoch ms at which the walk proved the app's bundle and cleared its dev overlays; earlier recorded frames are never published.
+    // Epoch ms at which the walk proved the app's bundle and cleared its dev overlays; the published copy starts no earlier, and shows an earlier frame only when record::hold_last_frame holds the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_at_ms: Option<u64>,
-    // Epoch ms after a pre-plan login replay; the uploaded copy starts here instead of admission.
+    // Epoch ms after a pre-plan login replay; the uploaded copy shows only frames recorded from here on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish_from_ms: Option<u64>,
     #[serde(default)]
@@ -336,6 +425,14 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub continuity_events_dropped: Option<u32>,
+    // The core's echo of the pace as read from its result line; run.rs compares it, then stores the pace the run
+    // was asked for, so a saved ledger does not prove the walk kept it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub pace_ms: Option<u64>,
     pub path: String,
     pub blocks: Vec<BlockResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -357,6 +454,12 @@ pub struct Ledger {
         deserialize_with = "passive"
     )]
     pub speed: Option<LedgerSpeed>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub drawn_text: Option<DrawnTextSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<LedgerFailure>,
     #[serde(
@@ -385,10 +488,31 @@ pub struct RequestFaultSummary {
     // Times the rules were set again after the app's JavaScript restarted during the walk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rearmed: Option<u32>,
-    // The app's lease ran out while a rule could still shape a request, so a total of 0 does not show that the
+    // The app's lease ran out with a rule unspent or a late failure held, so a total of 0 does not show that the
     // rule's URL text matched nothing: a matching request may have gone out unshaped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lease_expired: bool,
+    // Absent when the run never touched the bar, as in an app that keeps it off itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_box: Option<LogBoxBar>,
+}
+
+// What became of React Native's LogBox bar while the rules were set: numbers, never message text. The empty
+// braces keep serde refusing unknown fields, which it ignores on a unit variant of a tagged enum.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(
+    tag = "bar",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum LogBoxBar {
+    // unhandled_rejections is the part of hidden_logs that are unhandled promise rejections.
+    Hidden {
+        hidden_logs: u32,
+        unhandled_rejections: u32,
+    },
+    Unavailable {},
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -400,6 +524,12 @@ pub struct RequestFaultRule {
     pub status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u32>,
+    // How long the app's request was held before it failed; absent when it failed at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<u32>,
+    // The file in .qaren/fixtures whose text answered the request, by name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixture_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<RequestFaultMethod>,
     pub scope: RequestFaultScope,
@@ -417,6 +547,7 @@ pub enum RequestFaultAction {
     Status,
     NetworkError,
     Delay,
+    Fixture,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -478,9 +609,25 @@ impl RequestFaultRule {
                 self.delay_ms
                     .is_some_and(|ms| (1..=REQUEST_FAULT_MAX_DELAY_MS).contains(&ms))
                     && self.status.is_none()
+                    && self.after_ms.is_none()
             }
             RequestFaultAction::NetworkError => self.status.is_none() && self.delay_ms.is_none(),
-        };
+            RequestFaultAction::Fixture => {
+                self.status.is_some_and(|status| {
+                    (200..=599).contains(&status) && ![204, 205, 304].contains(&status)
+                }) && self.delay_ms.is_none()
+                    && self.after_ms.is_none()
+                    && self.method != Some(RequestFaultMethod::Head)
+            }
+        } && match &self.fixture_file {
+            Some(name) => {
+                self.action == RequestFaultAction::Fixture
+                    && crate::request_fixtures::valid_name(name)
+            }
+            None => self.action != RequestFaultAction::Fixture,
+        } && self
+            .after_ms
+            .is_none_or(|ms| (1..=REQUEST_FAULT_MAX_DELAY_MS).contains(&ms));
         let scope = match self.scope {
             RequestFaultScope::Next => self
                 .count
@@ -488,6 +635,24 @@ impl RequestFaultRule {
             RequestFaultScope::Every => self.count.is_none(),
         };
         self.line >= 1 && action && scope
+    }
+
+    fn uncounted(&self) -> Self {
+        Self {
+            matched: None,
+            ..self.clone()
+        }
+    }
+
+    // Whether this is the rule the plan arms at its line. Only a late failure or a fixture must be planned there.
+    fn agrees(&self, planned: &BTreeMap<u64, Self>) -> bool {
+        planned
+            .get(&self.line)
+            .map_or(!self.must_be_planned(), |rule| self.uncounted() == *rule)
+    }
+
+    fn must_be_planned(&self) -> bool {
+        self.after_ms.is_some() || self.fixture_file.is_some()
     }
 }
 
@@ -500,10 +665,7 @@ impl RequestFaultSummary {
                 continue;
             };
             if !rules.iter().any(|known| known.line == rule.line) {
-                rules.push(RequestFaultRule {
-                    matched: None,
-                    ..rule.clone()
-                });
+                rules.push(rule.uncounted());
             }
         }
         rules.sort_by_key(|rule| rule.line);
@@ -512,6 +674,7 @@ impl RequestFaultSummary {
             cleanup: RequestFaultCleanup::Lapsed,
             rearmed: None,
             lease_expired: false,
+            log_box: None,
         })
     }
 }
@@ -539,7 +702,41 @@ impl RequestFaultSummary {
         } else {
             ""
         };
-        format!("{}; {cleanup}{rearmed}{expired}", rules.join("; "))
+        format!(
+            "{}; {cleanup}{rearmed}{expired}{}",
+            rules.join("; "),
+            self.log_box_words()
+        )
+    }
+
+    fn log_box_words(&self) -> String {
+        let (logs, rejections) = match self.log_box {
+            None => return String::new(),
+            Some(LogBoxBar::Unavailable {}) => {
+                return "; React Native's LogBox bar could not be turned off and may cover part of a screen"
+                    .to_string()
+            }
+            Some(LogBoxBar::Hidden {
+                hidden_logs,
+                unhandled_rejections,
+            }) => (hidden_logs, unhandled_rejections),
+        };
+        let behind = match logs {
+            0 => String::new(),
+            1 => ", with 1 development log message behind it".to_string(),
+            _ => format!(", with {logs} development log messages behind it"),
+        };
+        let unhandled = match rejections {
+            0 => String::new(),
+            1 => ", 1 of them an unhandled promise rejection".to_string(),
+            _ => format!(", {rejections} of them unhandled promise rejections"),
+        };
+        let until = if self.cleanup == RequestFaultCleanup::Reloaded {
+            ", until the app's JavaScript restarted"
+        } else {
+            ""
+        };
+        format!("; React Native's LogBox bar was kept off the screen{behind}{unhandled}{until}")
     }
 
     pub fn unmatched_lines(&self) -> Vec<u64> {
@@ -556,11 +753,20 @@ impl RequestFaultRule {
         let method = self
             .method
             .map_or(String::new(), |method| format!("{} ", method.as_str()));
-        let effect = match self.action {
+        let mut effect = match self.action {
             RequestFaultAction::Status => format!("failed with {}", self.status.unwrap_or(0)),
             RequestFaultAction::NetworkError => "failed with a network error".to_string(),
             RequestFaultAction::Delay => format!("delayed by {} ms", self.delay_ms.unwrap_or(0)),
+            RequestFaultAction::Fixture => format!(
+                "matched fixture {} ({})",
+                self.fixture_file.as_deref().unwrap_or_default(),
+                self.status.unwrap_or(0)
+            ),
         };
+        // Counted when the hold starts, so the line does not say the app got the failure.
+        if let Some(ms) = self.after_ms {
+            effect = format!("{} after {ms} ms", effect.replacen("failed", "held to fail", 1));
+        }
         let (counted, plural) = match (self.matched, self.scope) {
             (Some(matched), RequestFaultScope::Next) => {
                 let count = self.count.unwrap_or(1);
@@ -581,8 +787,57 @@ pub(crate) fn parse_request_faults(value: &Value) -> Option<RequestFaultSummary>
     let summary = RequestFaultSummary::deserialize(value).ok()?;
     (!summary.rules.is_empty()
         && summary.rules.len() <= MAX_ROWS
-        && summary.rules.iter().all(RequestFaultRule::valid))
+        && summary.rules.iter().all(RequestFaultRule::valid)
+        && !matches!(
+            summary.log_box,
+            Some(LogBoxBar::Hidden { hidden_logs, unhandled_rejections }) if unhandled_rejections > hidden_logs
+        ))
     .then_some(summary)
+}
+
+// The rule each request fault line of the prepared plan arms.
+fn planned_faults(prepared: &Value) -> BTreeMap<u64, RequestFaultRule> {
+    prepared["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["items"].as_array())
+        .flatten()
+        .filter_map(|item| {
+            let (fault, action) = (&item["fault"], &item["fault"]["action"]);
+            let rule = serde_json::json!({
+                "line": item["line"], "action": action["kind"], "status": action["status"],
+                "delayMs": action["ms"], "afterMs": action["afterMs"], "fixtureFile": action["fixtureFile"],
+                "method": fault["method"], "scope": fault["scope"], "count": fault["count"],
+            });
+            serde_json::from_value::<RequestFaultRule>(rule).ok()
+        })
+        .map(|rule| (rule.line, rule))
+        .collect()
+}
+
+// Whether each rule the result's steps and totals name is the one its plan line arms, and a pass counts exactly
+// the late failures and fixtures it armed, so none is passed over in silence. The plan is the reference: a streamed row may
+// leave its rule out until the walk's privacy policy is settled.
+fn request_faults_agree(result: &Value, planned: &BTreeMap<u64, RequestFaultRule>) -> bool {
+    let total = match result.get("requestFaults").map(parse_request_faults) {
+        Some(Some(summary)) => summary.rules,
+        Some(None) => return false,
+        None => Vec::new(),
+    };
+    let steps = result["steps"].as_array().into_iter().flatten();
+    let armed: Result<Vec<_>, _> = steps
+        .filter_map(|step| step.get("requestFault"))
+        .map(RequestFaultRule::deserialize)
+        .collect();
+    let Ok(armed) = armed else { return false };
+    let planned_lines = |rules: &[RequestFaultRule]| -> BTreeSet<u64> {
+        let kept = rules.iter().filter(|rule| rule.must_be_planned());
+        kept.map(|rule| rule.line).collect()
+    };
+    armed.iter().all(|rule| rule.matched.is_none())
+        && armed.iter().chain(&total).all(|rule| rule.agrees(planned))
+        && (result["verdict"] != "PASS" || planned_lines(&armed) == planned_lines(&total))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -693,6 +948,27 @@ pub enum RowOrigin {
     Support,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkReceipt {
+    pub start: LinkStart,
+    pub prompt: LinkPrompt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkStart {
+    Open,
+}
+
+// other: an alert that was not the link's own question was in front, and QaReN tapped nothing on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkPrompt {
+    Answered,
+    None,
+    Other,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
@@ -719,6 +995,24 @@ pub struct Row {
         deserialize_with = "passive"
     )]
     pub screenshot_withheld: Option<WithholdCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub drawn_text: Option<DrawnText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub drawn_cause: Option<DrawnCause>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub cover_unproven: Option<CoverUnproven>,
     pub t: u64,
     pub outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -777,6 +1071,13 @@ pub struct Row {
         deserialize_with = "passive"
     )]
     pub request_fault: Option<RequestFaultRule>,
+    // A passed Open link line: what QaReN did, never what the app did with the link.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "passive"
+    )]
+    pub link: Option<LinkReceipt>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -856,6 +1157,9 @@ pub struct Row {
         deserialize_with = "double_tap_count"
     )]
     pub taps: Option<u8>,
+    // QaReN closed the keyboard before this Tap, because the scroll view would have used the first touch to close it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_touch_taken: bool,
 }
 
 // Why an iOS tap was sent although its live check gave no answer; `unreported` when the runner named no listed word.
@@ -1300,7 +1604,7 @@ fn overlay_checks<'de, D: serde::Deserializer<'de>>(
         }))
 }
 
-// A plain scroll that passed although every dispatched attempt left the screen unchanged; never an end-of-content proof.
+// A plain scroll that passed although no dispatched attempt is seen to move the list; never an end-of-content proof.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ScrollDetail {
@@ -1313,6 +1617,7 @@ pub struct ScrollDetail {
 pub enum ScrollStatus {
     NoVisibleChange,
     NoVisibleChangeContentRemains,
+    ListDidNotMove,
 }
 
 impl ScrollStatus {
@@ -1320,6 +1625,7 @@ impl ScrollStatus {
         match self {
             Self::NoVisibleChange => None,
             Self::NoVisibleChangeContentRemains => Some("two scrolls were dispatched inside the scroll view and nothing moved although content extends beyond it"),
+            Self::ListDidNotMove => Some("the screen changed but nothing inside the scroll view moved; it may be at its end, or a view over it may have taken the touch"),
         }
     }
 }
@@ -1480,6 +1786,30 @@ impl EntryMismatch {
 }
 
 impl Row {
+    // Fixed words, so the report line and live progress say the same and masking has nothing to hide.
+    pub fn first_touch_note(&self) -> &'static str {
+        if self.first_touch_taken {
+            "; the first touch would only have closed the keyboard, so QaReN closed it first"
+        } else {
+            ""
+        }
+    }
+
+    // How long --pace waited before this row's step, in words the masking has nothing to hide in.
+    pub fn pace_note(&self) -> String {
+        self.timing
+            .as_ref()
+            .and_then(|timing| timing.pace_ms)
+            .map(|ms| {
+                format!(
+                    "; --pace waited {}.{} s before this step",
+                    ms / 1000,
+                    ms % 1000 / 100
+                )
+            })
+            .unwrap_or_default()
+    }
+
     // The value-free count line for an unverified fill, rendered from numbers the masking never saw.
     pub fn fill_detail(&self) -> Option<String> {
         self.kept
@@ -1518,7 +1848,9 @@ impl KeptCounts {
     }
 }
 
-// The system dialog button the runner proved it tapped; labels are system UI text, never input values.
+// The system dialog button the runner proved it tapped. A dialog line's label is one of QaReN's own constants; a
+// Tap's was read from the prompt, and the core sends `•••` where the run keeps no screen text and the plan does not
+// quote it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DialogTap {
     pub label: String,
@@ -1577,6 +1909,14 @@ pub struct ContinuityEvent {
 }
 
 impl ContinuityEvent {
+    pub fn planned(&self) -> bool {
+        self.signal == ContinuitySignal::AppProcessChanged
+            && self
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail["planned"] == Value::Bool(true))
+    }
+
     pub fn owner(&self) -> &'static str {
         match self.signal {
             ContinuitySignal::AppNotRunning | ContinuitySignal::AppProcessChanged | ContinuitySignal::AppProcessGone => "app",
@@ -1676,11 +2016,30 @@ impl Ledger {
         })
     }
 
+    /// The event that explains a withheld video. A restart the plan asked for yields to an app event it did not
+    /// ask for, but explains whatever follows it, such as the dev launcher the restarted app stopped at.
     pub fn first_counted(&self) -> Option<&ContinuityEvent> {
+        let planned = self
+            .continuity_events
+            .iter()
+            .filter(|event| event.counted && event.planned())
+            .min_by_key(|event| event.at_ms);
+        let Some(planned) = planned else {
+            return self.first_unplanned(u64::MAX);
+        };
+        self.continuity_events
+            .iter()
+            .filter(|event| event.counted && !event.planned() && event.owner() == "app")
+            .min_by_key(|event| event.at_ms)
+            .or_else(|| self.first_unplanned(planned.at_ms))
+            .or(Some(planned))
+    }
+
+    fn first_unplanned(&self, before_ms: u64) -> Option<&ContinuityEvent> {
         let first = self
             .continuity_events
             .iter()
-            .filter(|event| event.counted)
+            .filter(|event| event.counted && !event.planned() && event.at_ms < before_ms)
             .min_by_key(|event| event.at_ms)?;
         if matches!(
             first.signal,
@@ -1694,7 +2053,9 @@ impl Ledger {
                 .iter()
                 .filter(|event| {
                     event.counted
+                        && !event.planned()
                         && event.at_ms >= first.at_ms
+                        && event.at_ms < before_ms
                         && matches!(
                             event.signal,
                             ContinuitySignal::AppNotRunning
@@ -1763,6 +2124,9 @@ pub enum SettleMethod {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RowTiming {
+    // The --pace wait before the step; part of total.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u64>,
     pub capture_ms: u64,
     pub native_ms: u64,
     pub react_ms: u64,
@@ -1815,6 +2179,93 @@ pub struct LedgerSpeed {
     pub passed: u64,
     #[serde(default)]
     pub failed: u64,
+}
+
+// What a passed literal check's screenshot showed of its text; the text read there never leaves the core.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrawnText {
+    Whole,
+    Cut,
+    Unread,
+    NotRun,
+}
+
+// A passed iOS Wait whose element another view may hide, or for which that could not be checked.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CoverUnproven {
+    Suspect,
+    Unchecked,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrawnCause {
+    Platform,
+    InstalledApp,
+    ReaderMissing,
+    ReaderNotReady,
+    ReaderUnavailable,
+    ScreenshotWithheld,
+    NoScale,
+    NoCarrier,
+    PrivateElement,
+    PrivateLiteral,
+    NotRead,
+    TooManyCarriers,
+    NoTextFacts,
+    PartlyOffScreen,
+    Covered,
+    ScreenChanged,
+    Budget,
+    ReaderTimeout,
+    ReaderFailed,
+    NotACut,
+}
+
+impl DrawnCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Platform => "platform",
+            Self::InstalledApp => "installed-app",
+            Self::ReaderMissing => "reader-missing",
+            Self::ReaderNotReady => "reader-not-ready",
+            Self::ReaderUnavailable => "reader-unavailable",
+            Self::ScreenshotWithheld => "screenshot-withheld",
+            Self::NoScale => "no-scale",
+            Self::NoCarrier => "no-carrier",
+            Self::PrivateElement => "private-element",
+            Self::PrivateLiteral => "private-literal",
+            Self::NotRead => "not-read",
+            Self::TooManyCarriers => "too-many-carriers",
+            Self::NoTextFacts => "no-text-facts",
+            Self::PartlyOffScreen => "partly-off-screen",
+            Self::Covered => "covered",
+            Self::ScreenChanged => "screen-changed",
+            Self::Budget => "budget",
+            Self::ReaderTimeout => "reader-timeout",
+            Self::ReaderFailed => "reader-failed",
+            Self::NotACut => "not-a-cut",
+        }
+    }
+
+    // The reader never ran, as opposed to a read that settled nothing. Reads the declaration order:
+    // every cause up to PrivateLiteral is a not-run one.
+    pub fn not_run(self) -> bool {
+        self <= Self::PrivateLiteral
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DrawnTextSummary {
+    pub whole: u64,
+    pub cut: u64,
+    pub unread: u64,
+    pub not_run: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub causes: BTreeMap<DrawnCause, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1906,6 +2357,10 @@ pub struct CoreOutcome {
     // The CLI read a result line and no wire contract violation, so it received every runner driver announcement
     // the core wrote before its result.
     pub announcements_complete: bool,
+    // The interaction policy the child's result line says it enforced; None when it named none.
+    pub interaction: Option<String>,
+    // A mocked walk's facts beyond its ledger.
+    pub(crate) mock: Option<crate::mock_scenario::walk::WalkFacts>,
 }
 
 pub fn spawn_spec(
@@ -1958,10 +2413,7 @@ pub fn iphone_runner_build_spec(
         "iphone-runner-build",
         &node.to_string_lossy(),
         &[
-            &runtime_dir
-                .join("runners")
-                .join("ios-physical-build.js")
-                .to_string_lossy(),
+            &iphone_runner_entry(runtime_dir).to_string_lossy(),
             "--team",
             team,
             "--runner-bundle-id",
@@ -1969,6 +2421,53 @@ pub fn iphone_runner_build_spec(
         ],
         timeout_seconds,
     )
+}
+
+fn iphone_runner_entry(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("runners").join("ios-physical-build.js")
+}
+
+// The overrides the core resolves its native runner folder from (runtime-paths.ts).
+pub const NATIVE_RUNNER_ROOT_ENV: &str = "QAREN_NATIVE_RUNNER_ROOT";
+pub const QAREN_ROOT_ENV: &str = "QAREN_ROOT";
+
+// XCTest's leftover log on this Mac, removed by the entry that knows the team's runner folder.
+pub fn iphone_runner_log_spec(
+    node: &Path,
+    phone: &crate::runrecord::IosPhysicalResource,
+    runtime_dir: &Path,
+) -> CmdSpec {
+    // An uninstalled runtime took its runner folder and the log with it.
+    let entry = phone
+        .runner_runtime
+        .as_deref()
+        .map(iphone_runner_entry)
+        .filter(|entry| entry.is_file())
+        .unwrap_or_else(|| iphone_runner_entry(runtime_dir));
+    let spec = CmdSpec::new(
+        "iphone-runner-log",
+        &node.to_string_lossy(),
+        &[
+            &entry.to_string_lossy(),
+            "--remove-results",
+            "--team",
+            &phone.team,
+        ],
+        60,
+    );
+    // A record from before these were kept says nothing about the run's overrides.
+    if phone.runner_runtime.is_none() {
+        return spec;
+    }
+    [
+        (NATIVE_RUNNER_ROOT_ENV, &phone.native_runner_root),
+        (QAREN_ROOT_ENV, &phone.qaren_root),
+    ]
+    .into_iter()
+    .fold(spec, |spec, (name, root)| match root {
+        Some(root) => spec.env(name, &root.to_string_lossy()),
+        None => spec.env_remove(name),
+    })
 }
 
 pub fn preflight_spec(node: &Path, runtime_dir: &Path, plan_file: &Path) -> CmdSpec {
@@ -1984,904 +2483,15 @@ pub fn preflight_spec(node: &Path, runtime_dir: &Path, plan_file: &Path) -> CmdS
     )
 }
 
-#[derive(PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum AdmissionProbeReason {
-    InvalidDevice,
-    ScanFailed,
-    ScanTimeout,
-    ScanOutputOversize,
-    ScanUnavailable,
-    ScanIncomplete,
-    ScanStderr,
-    ScanOversize,
-    ScanCorrupt,
-    ScanRowInvalid,
-    ScanPidInvalid,
-    CandidateBudgetExceeded,
-    DeadlineExceeded,
-    DriverOnSelectedDevice,
-    ObserverUnavailable,
-    ObserverFailed,
-    ObserverTimeout,
-    ObserverStderr,
-    ObserverOutputOversize,
-    ObserverInvalidJson,
-    DriverIdentityUnproven,
-    ExecutableIdentityUnproven,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct AdmissionProbeEvidence {
-    reason: AdmissionProbeReason,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    candidates: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AdmissionSummary {
-    probe: String,
-    initial_reason: String,
-    terminal_reason: String,
-    attempts: u8,
-    elapsed_ms: u64,
-    deadline_exceeded: bool,
-}
-
-impl AdmissionSummary {
-    pub fn note(&self) -> String {
-        serde_json::to_string(self).expect("admission summary is serializable")
-    }
-
-    pub(crate) fn from_note(note: &str) -> Option<Self> {
-        let summary: Self = serde_json::from_str(note).ok()?;
-        let closed_reason = |reason: &str| {
-            [
-                "not_started",
-                "clear",
-                "cancelled",
-                "unavailable",
-                "invalid_evidence",
-                "envelope_mismatch",
-                "invalid_response",
-                "invalid_status",
-                "clear_exit_mismatch",
-            ]
-            .contains(&reason)
-                || serde_json::from_value::<AdmissionProbeReason>(json!(reason)).is_ok()
-        };
-        (summary.probe == "fresh-install-admission"
-            && summary.attempts <= ADMISSION_MAX_ATTEMPTS
-            && closed_reason(&summary.initial_reason)
-            && closed_reason(&summary.terminal_reason))
-        .then_some(summary)
-    }
-
-    fn refusal(&self, mut failure: Failure) -> Failure {
-        failure
-            .evidence
-            .push(crate::redact::OutputText::from_admission(self));
-        failure
-    }
-}
-
-// One strict admission has this long; no answer is accepted at or after its end.
-const ADMISSION_ALLOWANCE_MS: u64 = 30_000;
-// The process-scan wait of the scans in one admission: after a read that was stopped for time the next scan gets
-// the next wait, and the last wait is kept from then on.
-const ADMISSION_SCAN_WAITS_MS: [u64; 4] = [2_000, 4_000, 8_000, 16_000];
-const ADMISSION_RETRY_PAUSE_MS: u64 = 500;
-// Kept back from the scan command's time for the scan process's own start and exit.
-const ADMISSION_SCAN_RESERVE_MS: u64 = 2_000;
-// A scan after a timed-out read is dispatched only while its command still has the shortest wait after the reserve,
-// and every such scan follows a pause: that bounds the scans of one allowance. The one identity re-probe may come
-// on top.
-const ADMISSION_MAX_ATTEMPTS: u8 = ((ADMISSION_ALLOWANCE_MS
-    - ADMISSION_SCAN_RESERVE_MS
-    - ADMISSION_SCAN_WAITS_MS[0])
-    / ADMISSION_RETRY_PAUSE_MS
-    + 2) as u8;
-
-// None admits an iOS simulator; Some scans the borrowed emulator through the run's adb server.
-pub fn fresh_install_admission(
-    runner: &mut dyn Runner,
-    node: &Path,
-    runtime_dir: &Path,
-    worktree: &Path,
-    device_id: &str,
-    android: Option<&AndroidEnv>,
-    caller_deadline_ms: Option<u64>,
-) -> Result<AdmissionSummary, Failure> {
-    let started = runner.monotonic_ms();
-    let deadline_ms = caller_deadline_ms
-        .unwrap_or(u64::MAX)
-        .min(started.saturating_add(ADMISSION_ALLOWANCE_MS));
-    let mut summary = AdmissionSummary {
-        probe: "fresh-install-admission".into(),
-        initial_reason: "not_started".into(),
-        terminal_reason: "not_started".into(),
-        attempts: 0,
-        elapsed_ms: 0,
-        deadline_exceeded: false,
-    };
-    let script = runtime_dir
-        .join("qa/fresh-install-preflight.js")
-        .to_string_lossy()
-        .into_owned();
-    let platform = if android.is_some() { "android" } else { "ios" };
-    // Android's scan is adb's process table; only the iOS scan needs the native observer.
-    let observer = match android {
-        Some(_) => None,
-        None => Some(
-            std::env::current_exe()
-                .ok()
-                .filter(|path| path.is_absolute())
-                .and_then(|path| path.into_os_string().into_string().ok())
-                .ok_or_else(|| {
-                    summary.terminal_reason = "observer_unavailable".into();
-                    summary.refusal(
-                        Failure::new(
-                            "fresh_install",
-                            FailureCode::FreshInstallAdmissionUnknown,
-                            "native process observer is unavailable",
-                            "ensure the qaren executable is available and re-run",
-                        )
-                        .with_recovery(crate::failure::RecoveryReason::IdentityUnavailable),
-                    )
-                })?,
-        ),
-    };
-    let mut args = vec![
-        script.as_str(),
-        "--platform",
-        platform,
-        "--device",
-        device_id,
-    ];
-    if let Some(observer) = &observer {
-        args.extend(["--process-observer", observer.as_str()]);
-    }
-    // A scan with the scanner's own 2-second wait is the same command as before; only a longer wait is told.
-    let spec_for = |wait_ms: u64| {
-        let wait = wait_ms.to_string();
-        let mut args = args.clone();
-        if wait_ms != ADMISSION_SCAN_WAITS_MS[0] {
-            args.extend(["--scan-timeout-ms", wait.as_str()]);
-        }
-        let spec = CmdSpec::new(
-            "fresh-install-admission",
-            &node.to_string_lossy(),
-            &args,
-            30,
-        )
-        .cwd(worktree);
-        match android {
-            Some(android) => with_android_env(spec, android),
-            None => spec,
-        }
-    };
-    // The process-scan wait of each scan dispatched; the step of ADMISSION_SCAN_WAITS_MS in force; whether the one
-    // identity re-probe is used; whether the coming scan follows a read that was stopped for time.
-    let mut waits: Vec<u64> = Vec::new();
-    let mut step = 0;
-    let mut identity_reprobed = false;
-    let mut after_timeout = false;
-    // The last answer. It stands when no further scan is dispatched.
-    let mut last: Option<CmdOutput> = None;
-    loop {
-        let now = runner.monotonic_ms();
-        summary.elapsed_ms = now.saturating_sub(started);
-        summary.deadline_exceeded = now >= deadline_ms;
-        if let Some(reason) = runner.cancellation() {
-            summary.terminal_reason = "cancelled".into();
-            return Err(summary.refusal(
-                Failure::cancelled("fresh_install", &reason)
-                    .with_recovery(crate::failure::RecoveryReason::RunCancelled),
-            ));
-        }
-        // This one clock reading decides the command's time and the wait it is told: the whole seconds the
-        // deadline leaves, at most the command's own 30, and for the wait the reserve less.
-        let command_seconds = (deadline_ms.saturating_sub(now) / 1000).min(30);
-        let room = (command_seconds * 1000).saturating_sub(ADMISSION_SCAN_RESERVE_MS);
-        // A scan after a timed-out read needs room for the shortest wait. The first scan and the identity re-probe
-        // are dispatched whenever the deadline has not passed, as before.
-        let dispatched = !summary.deadline_exceeded
-            && (!after_timeout || room >= ADMISSION_SCAN_WAITS_MS[0]);
-        let output = if dispatched {
-            let wait = if waits.is_empty() {
-                ADMISSION_SCAN_WAITS_MS[0]
-            } else {
-                ADMISSION_SCAN_WAITS_MS[step]
-                    .min(room)
-                    .max(ADMISSION_SCAN_WAITS_MS[0])
-            };
-            let mut spec = spec_for(wait);
-            spec.timeout_seconds = command_seconds;
-            waits.push(wait);
-            summary.attempts += 1;
-            let output = runner.run(&spec);
-            last = Some(output.clone());
-            output
-        } else {
-            // No further scan: the last answer stands, with the clock as it is now.
-            last.clone().unwrap_or_default()
-        };
-        let observed = last.is_some();
-        let now = runner.monotonic_ms();
-        summary.elapsed_ms = now.saturating_sub(started);
-        summary.deadline_exceeded = now >= deadline_ms;
-        if let Some(reason) = runner.cancellation() {
-            summary.terminal_reason = "cancelled".into();
-            return Err(summary.refusal(
-                Failure::cancelled("fresh_install", &reason)
-                    .with_recovery(crate::failure::RecoveryReason::RunCancelled),
-            ));
-        }
-        let value = serde_json::from_str::<Value>(&output.stdout).ok();
-        let matched = value.as_ref().filter(|v| {
-            v.get("v").and_then(Value::as_u64) == Some(1)
-                && v.get("platform").and_then(Value::as_str) == Some(platform)
-                && v.get("deviceId").and_then(Value::as_str) == Some(device_id)
-        });
-        let status = matched
-            .and_then(|v| v.get("status"))
-            .and_then(Value::as_str);
-        let validated = matched
-            .and_then(|v| v.get("evidence"))
-            .and_then(|v| serde_json::from_value::<AdmissionProbeEvidence>(v.clone()).ok())
-            .filter(|e| e.pid != Some(0) && e.candidates.is_none_or(|n| n <= 1_048_576));
-        let evidence = match matched.and_then(|v| v.get("evidence")) {
-            _ if !observed => "not_run".into(),
-            Some(_) => validated
-                .as_ref()
-                .and_then(|e| serde_json::to_string(e).ok())
-                .unwrap_or_else(|| "invalid_evidence".into()),
-            None if matched.is_some() => "unavailable".into(),
-            None if value.is_some() => "envelope_mismatch".into(),
-            None => "invalid_response".into(),
-        };
-        let clear = output.ok() && status == Some("clear") && !summary.deadline_exceeded;
-        summary.terminal_reason = if summary.deadline_exceeded {
-            "deadline_exceeded".into()
-        } else if clear {
-            "clear".into()
-        } else if output.timed_out {
-            "scan_timeout".into()
-        } else if matched.is_some() && !matches!(status, Some("clear" | "unknown" | "busy")) {
-            "invalid_status".into()
-        } else if status == Some("clear") {
-            "clear_exit_mismatch".into()
-        } else {
-            validated
-                .as_ref()
-                .map(|e| {
-                    serde_json::to_value(&e.reason)
-                        .unwrap()
-                        .as_str()
-                        .unwrap()
-                        .to_string()
-                })
-                .unwrap_or_else(|| evidence.clone())
-        };
-        if summary.initial_reason == "not_started" && summary.attempts > 0 {
-            summary.initial_reason = summary.terminal_reason.clone();
-        }
-        if clear {
-            return Ok(summary);
-        }
-        let typed_unknown = !summary.deadline_exceeded
-            && !output.timed_out
-            && output.exit_code == Some(4)
-            && status == Some("unknown");
-        // Time ran out inside the scan, in exactly the shape the platform's scanner reports it. The members are read
-        // from the answer itself: a null or an extra member is not that shape. A busy answer is never one of these.
-        let sent = matched
-            .and_then(|v| v.get("evidence"))
-            .and_then(Value::as_object)
-            // The scanner writes an object whose reason is a string; other forms the decoder accepts are not it.
-            .filter(|evidence| evidence.get("reason").is_some_and(Value::is_string));
-        let only = |allowed: &[&str]| {
-            sent.is_some_and(|evidence| evidence.keys().all(|member| allowed.contains(&member.as_str())))
-        };
-        let timed_out_read = validated.as_ref().filter(|_| typed_unknown).and_then(|e| {
-            match e.reason {
-                AdmissionProbeReason::ScanTimeout if only(&["reason"]) => {
-                    Some("the process-table read timed out before admission could prove the device clear")
-                }
-                AdmissionProbeReason::ObserverTimeout
-                    if android.is_none() && e.pid.is_some() && only(&["reason", "pid"]) =>
-                {
-                    Some("the time available to establish process identity ran out before admission could prove the device clear")
-                }
-                AdmissionProbeReason::DeadlineExceeded
-                    if android.is_none()
-                        && only(&["reason", "pid"])
-                        && (e.pid.is_some() || only(&["reason"])) =>
-                {
-                    Some("the scan exhausted its 20-second time budget before admission could prove the device clear")
-                }
-                _ => None,
-            }
-        });
-        let identity_retry = dispatched
-            && android.is_none()
-            && !identity_reprobed
-            && typed_unknown
-            && validated.as_ref().is_some_and(|e| {
-                e.reason == AdmissionProbeReason::ExecutableIdentityUnproven && e.pid.is_some()
-            });
-        // Only an answer of the scan just dispatched is acted on; an answer that stands is refused below.
-        if identity_retry || (dispatched && timed_out_read.is_some()) {
-            if let Some(reason) = runner.cancellation() {
-                summary.terminal_reason = "cancelled".into();
-                return Err(summary.refusal(
-                    Failure::cancelled("fresh_install", &reason)
-                        .with_recovery(crate::failure::RecoveryReason::RunCancelled),
-                ));
-            }
-            if identity_retry {
-                identity_reprobed = true;
-                after_timeout = false;
-            } else {
-                // The next scan waits longer; whether one still fits is decided at its dispatch, after the pause.
-                step = (step + 1).min(ADMISSION_SCAN_WAITS_MS.len() - 1);
-                after_timeout = true;
-            }
-            let remaining = deadline_ms.saturating_sub(runner.monotonic_ms());
-            runner.sleep(Duration::from_millis(
-                ADMISSION_RETRY_PAUSE_MS.min(remaining),
-            ));
-            continue;
-        }
-        let busy = !summary.deadline_exceeded
-            && !output.timed_out
-            && output.exit_code == Some(4)
-            && status == Some("busy");
-        let probe_status = match status {
-            _ if !observed => "not_run",
-            Some("clear") => "clear",
-            Some("busy") => "busy",
-            Some("unknown") => "unknown",
-            _ => "invalid",
-        };
-        // Out of time, not a finding: the allowance, the scan command or one of its reads ran out.
-        let timed = if summary.deadline_exceeded {
-            Some("admission allowance expired")
-        } else if busy {
-            None
-        } else if output.timed_out {
-            Some("the admission scan command did not answer within its time")
-        } else {
-            timed_out_read
-        };
-        let measured = if timed.is_some() {
-            let waits = match waits.len() {
-                0 => "none".to_string(),
-                _ => waits.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
-            };
-            // The load is a measurement beside the timeout, in the words other refusals use; it names no cause.
-            let load = match host_load_1m() {
-                Some(load) => format!("host 1-minute load {load:.1}"),
-                None => "host load unavailable".to_string(),
-            };
-            format!("; attempts={}; scan_timeouts_ms={waits}; {load}", summary.attempts)
-        } else {
-            String::new()
-        };
-        let detail = format!(
-            "{}; probe_status={probe_status}; probe_evidence={evidence}; exit_code={:?}; timed_out={}; deadline_exceeded={}{measured}",
-            if busy { "a foreign automation flow is active on the selected device" }
-            else { timed.unwrap_or("strict foreign-flow admission did not prove the selected device clear") },
-            output.exit_code, output.timed_out, summary.deadline_exceeded,
-        );
-        let foreign = (android.is_some() && busy)
-            || (!summary.deadline_exceeded
-                && !output.timed_out
-                && output.exit_code == Some(4)
-                && validated.as_ref().is_some_and(|e| {
-                    e.pid.is_some()
-                        && matches!(
-                            (status, &e.reason),
-                            (Some("busy"), AdmissionProbeReason::DriverOnSelectedDevice)
-                                | (
-                                    Some("unknown"),
-                                    AdmissionProbeReason::DriverIdentityUnproven
-                                        | AdmissionProbeReason::ExecutableIdentityUnproven
-                                )
-                        )
-                }));
-        let (recovery, next_action) = if foreign {
-            (
-                crate::failure::RecoveryReason::ForeignAdmissionUnresolved,
-                "wait for the foreign process owner to finish, then re-run the check; do not signal or adopt the process",
-            )
-        } else {
-            (
-                crate::failure::RecoveryReason::IdentityUnavailable,
-                "run qaren doctor; restore process observation and the qaren runtime, resolve the reported probe or deadline failure, then re-run the check; do not signal or adopt unproven processes",
-            )
-        };
-        return Err(summary.refusal(
-            Failure::new(
-                "fresh_install",
-                if busy {
-                    FailureCode::DeviceBusy
-                } else {
-                    FailureCode::FreshInstallAdmissionUnknown
-                },
-                detail,
-                next_action,
-            )
-            .with_recovery(recovery),
-        ));
-    }
-}
-
-// The tool classes the driver check may name: fixed words, never a process name, path or argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ForeignDriverClass {
-    MaestroIosRunner,
-    Webdriveragent,
-    XctestRunner,
-    XcodebuildTest,
-    MaestroCli,
-    XcodebuildBuild,
-    MaestroAndroid,
-    Uiautomator,
-}
-
-impl ForeignDriverClass {
-    fn words(self) -> &'static str {
-        match self {
-            Self::MaestroIosRunner => "a Maestro iOS UI-test runner",
-            Self::Webdriveragent => "a WebDriverAgent runner",
-            Self::XctestRunner => "an XCTest UI-test runner",
-            Self::XcodebuildTest => "an xcodebuild test session",
-            Self::MaestroCli => "a Maestro command-line session",
-            Self::XcodebuildBuild => "an xcodebuild build",
-            Self::MaestroAndroid => "a Maestro driver app",
-            Self::Uiautomator => "a UIAutomator process",
-        }
-    }
-
-    pub fn word(self) -> String {
-        serde_json::to_value(self)
-            .ok()
-            .and_then(|word| word.as_str().map(str::to_string))
-            .unwrap_or_default()
-    }
-
-    fn android(self) -> bool {
-        matches!(self, Self::MaestroAndroid | Self::Uiautomator)
-    }
-
-    // An app inside the simulator: the only kind of driver QaReN may stop (AI-468).
-    pub fn runner_app(self) -> bool {
-        matches!(self, Self::MaestroIosRunner | Self::Webdriveragent | Self::XctestRunner)
-    }
-
-    // A host process whose kernel arguments target the simulator; QaReN never stops one.
-    fn host_session(self) -> bool {
-        matches!(self, Self::XcodebuildTest | Self::MaestroCli)
-    }
-}
-
-// The kernel start time of a host process, as the observer reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DriverBirth {
-    pub seconds: u64,
-    pub micros: u32,
-}
-
-// A host session (a test or Maestro command) whose kernel arguments target the selected simulator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HostSession {
-    pub class: ForeignDriverClass,
-    pub pid: u32,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HostSessionWire {
-    pid: u32,
-    driver: ForeignDriverClass,
-}
-
-// A UI driver the check before dependencies proved on the selected device. `pid` is its host process id; an
-// Android driver is a process of the device and has none. A runner app inside the simulator also carries its
-// kernel birth and the first host session that targets the same simulator, when the scan proved one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ForeignDriver {
-    pub class: ForeignDriverClass,
-    pub pid: Option<u32>,
-    pub birth: Option<DriverBirth>,
-    pub host: Option<HostSession>,
-}
-
-// What one scan of the check before dependencies established.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DriverObservation {
-    // The scan was complete and found no UI driver.
-    Clear,
-    // The scan was complete and found only a build that names the simulator.
-    BuildOnly,
-    Driver(ForeignDriver),
-    // Nothing was established; the word says why.
-    Unproven(String),
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DriverCheckEvidence {
-    reason: AdmissionProbeReason,
-    pid: Option<u32>,
-    candidates: Option<u32>,
-    driver: Option<ForeignDriverClass>,
-    birth: Option<DriverBirth>,
-    host: Option<HostSessionWire>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct DriverCheckAnswer {
-    v: u8,
-    platform: String,
-    device_id: String,
-    check: String,
-    status: String,
-    evidence: Option<Value>,
-}
-
-impl DriverObservation {
-    // Only an answer of this check, for this device, whose members agree with each other is read; anything else
-    // establishes nothing.
-    fn read(output: &CmdOutput, android: bool, device_id: &str) -> Self {
-        let unproven = |word: &str| Self::Unproven(word.to_string());
-        if output.timed_out {
-            return unproven("scan_timeout");
-        }
-        // The scanner writes no null member, in the envelope or in its evidence.
-        let Some(answer) = serde_json::from_str::<Value>(&output.stdout)
-            .ok()
-            .filter(|sent| sent.as_object().is_some_and(|o| o.values().all(|v| !v.is_null())))
-            .and_then(|sent| serde_json::from_value::<DriverCheckAnswer>(sent).ok())
-        else {
-            return unproven("invalid_response");
-        };
-        if answer.v != 1
-            || answer.platform != if android { "android" } else { "ios" }
-            || answer.device_id != device_id
-            || answer.check != "driver"
-        {
-            return unproven("envelope_mismatch");
-        }
-        let evidence = match &answer.evidence {
-            None => None,
-            Some(sent) if sent.as_object().is_some_and(|o| o.values().all(|v| !v.is_null())) => {
-                match serde_json::from_value::<DriverCheckEvidence>(sent.clone()) {
-                    Ok(evidence) => Some(evidence),
-                    Err(_) => return unproven("invalid_evidence"),
-                }
-            }
-            Some(_) => return unproven("invalid_evidence"),
-        };
-        match (output.exit_code, answer.status.as_str(), evidence) {
-            (Some(0), "clear", None) => Self::Clear,
-            (Some(4), "busy", Some(e)) => match (e.reason, e.driver, e.pid, e.candidates) {
-                (AdmissionProbeReason::DriverOnSelectedDevice, Some(class), None, None)
-                    if android && class.android() && e.birth.is_none() && e.host.is_none() =>
-                {
-                    Self::Driver(ForeignDriver { class, pid: None, birth: None, host: None })
-                }
-                (AdmissionProbeReason::DriverOnSelectedDevice, Some(class), Some(pid), None)
-                    if !android && !class.android() && pid != 0 =>
-                {
-                    // Only a runner app inside the simulator carries a birth and a host session; the session
-                    // is another process than the runner.
-                    let birth_ok = e.birth.is_none_or(|b| {
-                        class.runner_app() && b.seconds > 0 && b.micros < 1_000_000
-                    });
-                    let host = match &e.host {
-                        None => None,
-                        Some(h)
-                            if class.runner_app()
-                                && h.driver.host_session()
-                                && h.pid != 0
-                                && h.pid != pid =>
-                        {
-                            Some(HostSession { class: h.driver, pid: h.pid })
-                        }
-                        Some(_) => return unproven("invalid_evidence"),
-                    };
-                    if !birth_ok {
-                        unproven("invalid_evidence")
-                    } else if class == ForeignDriverClass::XcodebuildBuild {
-                        Self::BuildOnly
-                    } else {
-                        Self::Driver(ForeignDriver { class, pid: Some(pid), birth: e.birth, host })
-                    }
-                }
-                _ => unproven("invalid_evidence"),
-            },
-            (Some(4), "unknown", None) => unproven("unavailable"),
-            (Some(4), "unknown", Some(e))
-                if e.driver.is_none()
-                    && e.birth.is_none()
-                    && e.host.is_none()
-                    && e.reason != AdmissionProbeReason::DriverOnSelectedDevice =>
-            {
-                Self::Unproven(
-                    serde_json::to_value(&e.reason)
-                        .ok()
-                        .and_then(|word| word.as_str().map(str::to_string))
-                        .unwrap_or_default(),
-                )
-            }
-            _ => unproven("invalid_response"),
-        }
-    }
-
-    fn word(&self) -> &str {
-        match self {
-            Self::Clear => "clear",
-            Self::BuildOnly => "build_only",
-            Self::Driver(_) => "driver",
-            Self::Unproven(word) => word,
-        }
-    }
-}
-
-// No answer of the check before dependencies is read after this long; stopping a scan that does not answer can
-// take a few seconds more. From the first scan that finds a driver, at most DRIVER_PREFLIGHT_ANSWERS answers are
-// read, DRIVER_PREFLIGHT_PAUSE_MS apart.
-const DRIVER_PREFLIGHT_ALLOWANCE_MS: u64 = 12_000;
-const DRIVER_PREFLIGHT_ANSWERS: u8 = 3;
-const DRIVER_PREFLIGHT_PAUSE_MS: u64 = 2_000;
-
-// What one driver check established: how many scans it made, how long it took, the last scan's word, and
-// whether a UI driver stayed on the device.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DriverCheck {
-    pub scans: u8,
-    pub elapsed_ms: u64,
-    pub last_answer: String,
-    pub verdict: DriverVerdict,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DriverVerdict {
-    // The run may go on: clear, clear_after_recheck, build_only or unproven.
-    Continue(&'static str),
-    // A UI driver was proven and no later complete scan proved it gone; the latest one found.
-    Persisting {
-        driver: ForeignDriver,
-        driver_scans: u8,
-    },
-}
-
-// The two receipt notes of a driver check that let the run go on, under `key` and `<key>_detail`.
-pub fn driver_check_notes(
-    key: &str,
-    result: &str,
-    scans: impl std::fmt::Display,
-    elapsed_ms: u64,
-    last_answer: &str,
-) -> Vec<(String, String)> {
-    vec![
-        (key.to_string(), result.to_string()),
-        (
-            format!("{key}_detail"),
-            format!("scans={scans}; elapsed_ms={elapsed_ms}; last_answer={last_answer}"),
-        ),
-    ]
-}
-
-// The refusal for a UI driver that stayed on the device. `when` says at which point of the run it was found;
-// `suffix` adds the reclaim's own fields, and `next_action` replaces the default advice once QaReN has acted.
-#[allow(clippy::too_many_arguments)]
-pub fn driver_refusal(
-    phase: &str,
-    when: &str,
-    driver: &ForeignDriver,
-    scans: impl std::fmt::Display,
-    driver_scans: impl std::fmt::Display,
-    last_answer: &str,
-    observed_ms: u64,
-    suffix: &str,
-    next_action: Option<&str>,
-) -> Failure {
-    let host = driver
-        .pid
-        .map(|pid| format!(" (host process {pid})"))
-        .unwrap_or_default();
-    let pid = driver
-        .pid
-        .map(|pid| format!("; driver_pid={pid}"))
-        .unwrap_or_default();
-    let mut failure = Failure::new(
-        phase,
-        FailureCode::DeviceBusy,
-        format!(
-            "{}{host} was found on the selected device {when} and no later scan proved it gone; driver={}{pid}; scans={scans}; driver_scans={driver_scans}; last_answer={last_answer}; observed_ms={observed_ms}{suffix}",
-            driver.class.words(),
-            driver.class.word(),
-        ),
-        next_action.unwrap_or(DRIVER_WAIT_ADVICE),
-    )
-    .with_recovery(crate::failure::RecoveryReason::ForeignAdmissionUnresolved);
-    failure.subreason = Some("foreign-driver".to_string());
-    failure
-}
-
-pub const DRIVER_WAIT_ADVICE: &str = "wait for the other automation session on this device to finish, then run the same command again; QaReN did not stop it and did not restart the device";
-
-// The check before dependencies, for a run that holds the device lease and makes no strict admission of its own.
-// A UI driver proven on the device, and not proven gone by a later complete scan, refuses; every other outcome
-// lets the run go on, and the walk's own check at attach still applies. Returns the receipt notes.
-pub fn foreign_driver_preflight(
-    runner: &mut dyn Runner,
-    node: &Path,
-    runtime_dir: &Path,
-    worktree: &Path,
-    device_id: &str,
-    android: Option<&AndroidEnv>,
-) -> Result<Vec<(String, String)>, Failure> {
-    let check = observe_foreign_driver(
-        runner,
-        "driver-preflight",
-        "preflight",
-        node,
-        runtime_dir,
-        worktree,
-        device_id,
-        android,
-    )?;
-    match check.verdict {
-        DriverVerdict::Continue(result) => Ok(driver_check_notes(
-            "driver_preflight",
-            result,
-            check.scans,
-            check.elapsed_ms,
-            &check.last_answer,
-        )),
-        DriverVerdict::Persisting {
-            driver,
-            driver_scans,
-        } => Err(driver_refusal(
-            "preflight",
-            "before dependencies",
-            &driver,
-            check.scans,
-            driver_scans,
-            &check.last_answer,
-            check.elapsed_ms,
-            "",
-            None,
-        )),
-    }
-}
-
-// One driver check: scans labelled `label` until a complete scan finds no UI driver, an answer proves nothing
-// before a driver is found, or a found driver stays for DRIVER_PREFLIGHT_ANSWERS answers. A signal ends it as a
-// cancelled `phase`.
-#[allow(clippy::too_many_arguments)]
-pub fn observe_foreign_driver(
-    runner: &mut dyn Runner,
-    label: &str,
-    phase: &str,
-    node: &Path,
-    runtime_dir: &Path,
-    worktree: &Path,
-    device_id: &str,
-    android: Option<&AndroidEnv>,
-) -> Result<DriverCheck, Failure> {
-    let started = runner.monotonic_ms();
-    let deadline_ms = started.saturating_add(DRIVER_PREFLIGHT_ALLOWANCE_MS);
-    let script = runtime_dir
-        .join("qa/fresh-install-preflight.js")
-        .to_string_lossy()
-        .into_owned();
-    // Only the iOS scan needs the native observer; without one it can prove no driver.
-    let observer = match android {
-        Some(_) => None,
-        None => std::env::current_exe()
-            .ok()
-            .filter(|path| path.is_absolute())
-            .and_then(|path| path.into_os_string().into_string().ok()),
-    };
-    let mut args = vec![
-        script.as_str(),
-        "--platform",
-        if android.is_some() { "android" } else { "ios" },
-        "--device",
-        device_id,
-        "--check",
-        "driver",
-    ];
-    if let Some(observer) = &observer {
-        args.extend(["--process-observer", observer.as_str()]);
-    }
-    let mut scans = 0u8;
-    // The driver last found, how many scans found one, and the answers read from the first of them on.
-    let mut seen: Option<ForeignDriver> = None;
-    let mut driver_scans = 0u8;
-    let mut answers = 0u8;
-    loop {
-        if let Some(reason) = runner.cancellation() {
-            return Err(Failure::cancelled(phase, &reason));
-        }
-        let now = runner.monotonic_ms();
-        let command_seconds = deadline_ms.saturating_sub(now) / 1000;
-        let observation = if command_seconds == 0 {
-            DriverObservation::Unproven("deadline_exceeded".into())
-        } else {
-            let spec = CmdSpec::new(label, &node.to_string_lossy(), &args, command_seconds.min(10))
-                .cwd(worktree);
-            let spec = match android {
-                Some(android) => with_android_env(spec, android),
-                None => spec,
-            };
-            scans += 1;
-            let output = runner.run(&spec);
-            if runner.monotonic_ms() >= deadline_ms {
-                DriverObservation::Unproven("deadline_exceeded".into())
-            } else {
-                DriverObservation::read(&output, android.is_some(), device_id)
-            }
-        };
-        if let Some(reason) = runner.cancellation() {
-            return Err(Failure::cancelled(phase, &reason));
-        }
-        let now = runner.monotonic_ms();
-        let done = |verdict: DriverVerdict| DriverCheck {
-            scans,
-            elapsed_ms: now.saturating_sub(started),
-            last_answer: observation.word().to_string(),
-            verdict,
-        };
-        match &observation {
-            // A complete scan without a UI driver also proves an earlier one gone.
-            DriverObservation::Clear | DriverObservation::BuildOnly => {
-                return Ok(done(DriverVerdict::Continue(match (&seen, &observation) {
-                    (Some(_), _) => "clear_after_recheck",
-                    (None, DriverObservation::BuildOnly) => "build_only",
-                    (None, _) => "clear",
-                })));
-            }
-            DriverObservation::Driver(driver) => {
-                seen = Some(*driver);
-                driver_scans += 1;
-            }
-            DriverObservation::Unproven(_) if seen.is_none() => {
-                return Ok(done(DriverVerdict::Continue("unproven")))
-            }
-            DriverObservation::Unproven(_) => {}
-        }
-        answers += 1;
-        // After the pause a scan needs at least a second of its own; with less left there is no next scan.
-        if answers >= DRIVER_PREFLIGHT_ANSWERS
-            || now.saturating_add(DRIVER_PREFLIGHT_PAUSE_MS + 1_000) > deadline_ms
-        {
-            return Ok(done(DriverVerdict::Persisting {
-                driver: seen.expect("a scan found a driver"),
-                driver_scans,
-            }));
-        }
-        runner.sleep(Duration::from_millis(DRIVER_PREFLIGHT_PAUSE_MS));
-    }
-}
-
 enum Msg {
     Line(String),
     Oversize,
+    // A mocked walk's line that is not whole UTF-8 text.
+    Garbled,
     Eof,
 }
+
+const PACED_DEADLINE_NEXT_ACTION: &str = "the --pace waits count toward the whole-walk limit: raise QAREN_WALK_SECONDS (1200 by default), lower --pace or split the plan, then re-run";
 
 pub struct CoreChild {
     pub pid: i32,
@@ -2889,8 +2499,12 @@ pub struct CoreChild {
     child: crate::exec::PipedChild,
     rx: mpsc::Receiver<Msg>,
     diagnostics: diagnostics::Sink,
+    cues: BTreeMap<u64, PersonCue>,
+    faults: BTreeMap<u64, RequestFaultRule>,
     build_completion: Option<crate::native_build_slot::GradleCompletion>,
     watchdog: Option<recovery::Watchdog>,
+    mock: Option<crate::mock_scenario::walk::Walk>,
+    paced: bool,
 }
 
 impl CoreChild {
@@ -2904,6 +2518,35 @@ pub fn abort(mut core: CoreChild) {
     core.child.handle.kill_group();
 }
 
+// What a person is asked to do while a plan line waits for them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonCue {
+    pub words: String,
+    pub limit_ms: u64,
+}
+
+// Read from the prepared plan, so the cue's words never cross the child's wire. The child's parser already
+// masked the values the plan types.
+fn person_cues(prepared: &Value) -> BTreeMap<u64, PersonCue> {
+    prepared["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["items"].as_array())
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                item["line"].as_u64()?,
+                PersonCue {
+                    words: crate::report::term_safe(&redact_secrets(item["person"].as_str()?)),
+                    limit_ms: item["timeoutMs"].as_u64()?,
+                },
+            ))
+        })
+        .collect()
+}
+
 // Spawns the child and writes the request; the caller persists the pid, then waits.
 pub fn spawn(
     runner: &mut dyn Runner,
@@ -2911,7 +2554,7 @@ pub fn spawn(
     stderr_log: &Path,
     request: &CoreRequest,
 ) -> Result<CoreChild, Failure> {
-    spawn_private(runner, spec, stderr_log, request, None, None)
+    spawn_private(runner, spec, stderr_log, request, None, None, None)
 }
 
 pub fn spawn_private(
@@ -2921,10 +2564,12 @@ pub fn spawn_private(
     request: &CoreRequest,
     inputs: Option<&crate::redact::ResolvedInputs<'_>>,
     login_snapshot: Option<&Value>,
+    request_fixtures: Option<&crate::request_fixtures::Fixtures>,
 ) -> Result<CoreChild, Failure> {
     crate::cancel::ensure_running(runner, "core")?;
     let mut core_spec = spec.clone();
     core_spec.core_log = true;
+    core_spec.withhold_log |= request.mock_scenario.is_some();
     let watchdog = recovery::Watchdog::prepare(runner, &mut core_spec, &request.run_dir);
     let mut child = runner.spawn_piped(&core_spec, stderr_log).map_err(|e| {
         Failure::new(
@@ -2944,6 +2589,9 @@ pub fn spawn_private(
                 .map_err(|_| std::io::Error::other("private request failed"))?;
             if let Some(snapshot) = login_snapshot {
                 public["loginSnapshot"] = snapshot.clone();
+            }
+            if let Some(fixtures) = request_fixtures {
+                public["requestFixtures"] = serde_json::json!(fixtures);
             }
             inputs.write_private(&mut child.stdin, &public, Some(&request.run_id))?;
         } else {
@@ -2965,6 +2613,7 @@ pub fn spawn_private(
     let (tx, rx) = mpsc::sync_channel::<Msg>(INBOX_DEPTH);
     let mut stdout = std::mem::replace(&mut child.stdout, Box::new(std::io::empty()));
     let input_scope = crate::redact::capture_input_scope();
+    let strict = request.mock_scenario.is_some();
     std::thread::spawn(move || {
         let mut read = || {
             let mut line = Vec::new();
@@ -2976,6 +2625,8 @@ pub fn spawn_private(
                     Ok(_) => {
                         let msg = if line.len() > MAX_LINE_BYTES {
                             Msg::Oversize
+                        } else if strict && !whole_text(&line) {
+                            Msg::Garbled
                         } else {
                             Msg::Line(String::from_utf8_lossy(&line).trim_end().to_string())
                         };
@@ -3001,9 +2652,19 @@ pub fn spawn_private(
         run_id: request.run_id.clone(),
         child,
         rx,
-        diagnostics: diagnostics::Sink::new(stderr_log),
+        diagnostics: diagnostics::Sink::new_for_run(stderr_log, request.mock_scenario.is_some()),
+        cues: person_cues(&request.prepared),
+        faults: planned_faults(&request.prepared),
+        mock: crate::mock_scenario::walk::Walk::new(request),
+        paced: request.pace_ms.is_some(),
     })
 }
+
+fn whole_text(line: &[u8]) -> bool {
+    line.ends_with(b"\n") && std::str::from_utf8(line).is_ok()
+}
+
+const MOCK_WIRE_BROKEN: &str = "a mocked walk broke its wire's rules";
 
 struct Inbox {
     run_id: String,
@@ -3017,6 +2678,10 @@ struct Inbox {
     result: Option<Value>,
     violation: Option<String>,
     diagnostics: diagnostics::Sink,
+    cues: BTreeMap<u64, PersonCue>,
+    faults: BTreeMap<u64, RequestFaultRule>,
+    cued: BTreeSet<u64>,
+    mock: Option<crate::mock_scenario::walk::Walk>,
 }
 
 const MAX_RUNNER_DRIVERS: usize = 8;
@@ -3027,14 +2692,15 @@ impl Inbox {
             self.violation = Some(format!("output after the result line: {}", excerpt(line)));
             return false;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+        let Ok(mut value) = serde_json::from_str::<Value>(line) else {
             self.violation = Some(format!("non-JSON line on the wire: {}", excerpt(line)));
             return false;
         };
         let v = value.get("v").and_then(Value::as_u64);
         let run_id = value.get("runId").and_then(Value::as_str);
         let seq = value.get("seq").and_then(Value::as_u64);
-        let kind = value.get("type").and_then(Value::as_str);
+        let kind = value.get("type").and_then(Value::as_str).map(String::from);
+        let kind = kind.as_deref();
         if v != Some(WIRE_VERSION) || run_id != Some(self.run_id.as_str()) {
             self.violation = Some(format!(
                 "envelope for another run or wire version: {}",
@@ -3046,6 +2712,16 @@ impl Inbox {
             Some(seq) if seq > self.last_seq => self.last_seq = seq,
             _ => {
                 self.violation = Some(format!("envelope seq is not increasing: {}", excerpt(line)));
+                return false;
+            }
+        }
+        if let Some(mock) = &mut self.mock {
+            // After one broken rule nothing more is believed, but a runner it started must still be stopped.
+            if self.violation.is_some() && kind != Some("resource") {
+                return false;
+            }
+            if !mock.accepts(kind.unwrap_or(""), &mut value) {
+                self.violation = Some(MOCK_WIRE_BROKEN.to_string());
                 return false;
             }
         }
@@ -3102,7 +2778,13 @@ impl Inbox {
                     {
                         self.starts += 1;
                         self.first_step_start_ms.get_or_insert(start.t);
-                        crate::events::step(&start);
+                        let cue = self.cues.get(&start.line);
+                        crate::events::step(&start, cue);
+                        // A step that starts again after a recovery keeps its operation: the person
+                        // was already asked, and the limit they were told still runs.
+                        if let Some(cue) = cue.filter(|_| self.cued.insert(start.operation_id)) {
+                            crate::progress::cue(start.line, cue);
+                        }
                         false
                     }
                     _ => {
@@ -3120,6 +2802,20 @@ impl Inbox {
                     return false;
                 }
                 match serde_json::from_value::<Row>(payload.clone()) {
+                    Ok(row)
+                        if row.request_fault.as_ref().is_some_and(|rule| {
+                            !rule.valid()
+                                || rule.matched.is_some()
+                                || rule.line != row.line
+                                || !rule.agrees(&self.faults)
+                        }) =>
+                    {
+                        self.violation = Some(format!(
+                            "the request fault row at line {} does not match its plan line",
+                            row.line
+                        ));
+                        false
+                    }
                     Ok(mut row) => {
                         row.redact_evidence();
                         crate::progress::row(&row);
@@ -3153,19 +2849,38 @@ impl Inbox {
 }
 
 fn excerpt(line: &str) -> String {
-    if crate::redact::input_namespace_present() {
+    if crate::redact::withholds_command_output() {
         return "[private output withheld]".into();
     }
     redact_secrets(line).chars().take(120).collect()
 }
 
-// A missing result or deadline kill becomes a FAIL attributed to the last row.
-// `on_driver` records each announced runner driver before the walk goes on.
+// What the caller records the moment the child announces it.
+pub enum Announced {
+    Driver(i32),
+    Admitted,
+}
+
 pub fn wait(
     runner: &mut dyn Runner,
     core: CoreChild,
     budgets: Budgets,
     on_driver: &mut dyn FnMut(&mut dyn Runner, i32),
+) -> CoreOutcome {
+    wait_recording(runner, core, budgets, &mut |runner, announced| {
+        if let Announced::Driver(pid) = announced {
+            on_driver(runner, pid);
+        }
+    })
+}
+
+// A missing result or deadline kill becomes a FAIL attributed to the last row.
+// `record` saves each announced runner driver, and the admission, before the walk goes on.
+pub fn wait_recording(
+    runner: &mut dyn Runner,
+    core: CoreChild,
+    budgets: Budgets,
+    record: &mut dyn FnMut(&mut dyn Runner, Announced),
 ) -> CoreOutcome {
     let CoreChild {
         pid,
@@ -3173,8 +2888,12 @@ pub fn wait(
         mut child,
         rx,
         diagnostics,
+        cues,
+        faults,
         mut build_completion,
         mut watchdog,
+        mock,
+        paced,
     } = core;
     let started = runner.monotonic_ms();
     let mut stamp = |kind, at| {
@@ -3197,6 +2916,10 @@ pub fn wait(
         result: None,
         violation: None,
         diagnostics,
+        cues,
+        faults,
+        cued: BTreeSet::new(),
+        mock,
     };
     let mut exit: Option<i32> = None;
     let mut eof = false;
@@ -3242,11 +2965,19 @@ pub fn wait(
                     );
                 }
                 for pid in std::mem::take(&mut inbox.drivers) {
-                    on_driver(runner, pid);
+                    record(runner, Announced::Driver(pid));
+                }
+                if !admitted && inbox.admitted {
+                    record(runner, Announced::Admitted);
                 }
             }
             Ok(Msg::Oversize) => {
                 inbox.violation = Some(format!("a wire line exceeded {MAX_LINE_BYTES} bytes"));
+            }
+            Ok(Msg::Garbled) => {
+                inbox
+                    .violation
+                    .get_or_insert_with(|| MOCK_WIRE_BROKEN.to_string());
             }
             Ok(Msg::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 eof = true;
@@ -3291,11 +3022,13 @@ pub fn wait(
         }
         // Setup uses only the walk budget; a held result uses only the exit grace.
         let walking = inbox.rows.iter().any(|r| r.line > 0);
+        let walk_spent =
+            now.saturating_sub(started) > budgets.walk_seconds.saturating_mul(1000);
         let reason = if inbox.violation.is_some() {
             inbox.violation.clone()
         } else if result_at.is_some() {
             None
-        } else if now.saturating_sub(started) > budgets.walk_seconds.saturating_mul(1000) {
+        } else if walk_spent {
             Some(format!(
                 "the walk exceeded its {}s budget after {} row(s)",
                 budgets.walk_seconds,
@@ -3337,7 +3070,11 @@ pub fn wait(
                 },
                 code,
                 reason,
-                "inspect the core log for the stuck or misbehaving step, then re-run",
+                if code == FailureCode::WalkDeadlineExceeded && walk_spent && paced {
+                    PACED_DEADLINE_NEXT_ACTION
+                } else {
+                    "inspect the core log for the stuck or misbehaving step, then re-run"
+                },
             );
             if code == FailureCode::CoreRefused {
                 failure = failure.with_admission_recovery(AdmissionCause::AdmissionBudget, None);
@@ -3366,7 +3103,20 @@ pub fn wait(
     let admitted = inbox.admitted;
     let first_step_start_ms = inbox.first_step_start_ms;
     let announcements_complete = inbox.violation.is_none() && inbox.result.is_some();
-    let (ledger, verdict, failure) = interpret(inbox, exit, deadline_failure, killed_after_result);
+    let interaction = inbox
+        .result
+        .as_ref()
+        .and_then(|result| result.get("interaction"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    let (ledger, verdict, failure, mock) = match inbox.mock.take() {
+        Some(mock) => interpret_mocked(mock, inbox, exit, deadline_failure, killed_after_result),
+        None => {
+            let (ledger, verdict, failure) =
+                interpret(inbox, exit, deadline_failure, killed_after_result);
+            (ledger, verdict, failure, None)
+        }
+    };
     if let Some(record) = watchdog {
         // A missing or unreadable clock record invalidates fixture evidence, not the app verdict.
         let _ = record.save(budgets, &verdict, exit);
@@ -3381,7 +3131,62 @@ pub fn wait(
         admitted,
         first_step_start_ms,
         announcements_complete,
+        interaction,
+        mock,
     }
+}
+
+// A mocked result is believed whole or not at all, so nothing of a refused one reaches the receipt. A
+// cancellation or a deadline that ended the walk first keeps its own cause.
+fn interpret_mocked(
+    mock: crate::mock_scenario::walk::Walk,
+    mut inbox: Inbox,
+    exit: Option<i32>,
+    deadline_failure: Option<Failure>,
+    killed_after_result: bool,
+) -> (
+    Ledger,
+    Verdict,
+    Option<Failure>,
+    Option<crate::mock_scenario::walk::WalkFacts>,
+) {
+    use crate::mock_scenario::{refusal, PROTOCOL};
+    // `wait` gives a broken wire this code; every other early end came from outside the child, and a
+    // result it cut short or outran is not read at all.
+    let stopped = deadline_failure
+        .as_ref()
+        .is_some_and(|failure| failure.code != FailureCode::CoreResultMissing);
+    let garbled = inbox.violation.take().is_some();
+    let told = inbox.result.take().filter(|_| !stopped);
+    let mut broken = garbled && !stopped;
+    let mut believed = None;
+    if let Some(mut result) = told {
+        believed = mock.result(&mut result).and_then(|facts| {
+            let jev = serde_json::from_value(result["jev"].clone()).ok()?;
+            Some((facts, jev))
+        });
+        broken |= believed.is_none();
+        inbox.result = believed.is_some().then_some(result);
+    }
+    let rows = inbox.rows.clone();
+    let (mut ledger, mut verdict, mut failure) =
+        interpret(inbox, exit, deadline_failure, killed_after_result);
+    // With its result in hand, a walk that still has no usable one was refused by the ordinary checks.
+    broken |= believed.is_some() && failure.is_some();
+    if broken {
+        let message = refusal(PROTOCOL).map_or("", |(_, detail, _)| detail);
+        ledger = synthesized_ledger(&rows, "REFUSED", message);
+        verdict = Verdict::Refused {
+            code: PROTOCOL.to_string(),
+            message: message.to_string(),
+        };
+        failure = None;
+    }
+    let (facts, jev) = believed
+        .filter(|_| !broken)
+        .unwrap_or_else(|| (mock.unexplained(garbled), mock.preflight_calls()));
+    ledger.jev = jev;
+    (ledger, verdict, failure, Some(facts))
 }
 
 fn describe_last(rows: &[Row]) -> String {
@@ -3426,8 +3231,14 @@ fn interpret(
         let request_faults = inbox
             .result
             .as_ref()
+            .filter(|result| request_faults_agree(result, &inbox.faults))
             .and_then(|result| result.get("requestFaults"))
             .and_then(parse_request_faults);
+        let attach_restart = inbox
+            .result
+            .as_ref()
+            .and_then(|result| result.get("attachRestart"))
+            .and_then(|restart| serde_json::from_value(restart.clone()).ok());
         let seen = failure.detail.to_string();
         if matches!(
             failure.code,
@@ -3435,6 +3246,7 @@ fn interpret(
         ) {
             let mut ledger = synthesized_ledger(&inbox.rows, "REFUSED", &seen);
             ledger.play_protect = play_protect;
+            ledger.attach_restart = attach_restart;
             if request_faults.is_some() {
                 ledger.request_faults = request_faults;
             }
@@ -3461,6 +3273,7 @@ fn interpret(
         }
         let mut ledger = synthesized_ledger(&inbox.rows, "FAIL", &seen);
         ledger.play_protect = play_protect;
+        ledger.attach_restart = attach_restart;
         if request_faults.is_some() {
             ledger.request_faults = request_faults;
         }
@@ -3522,10 +3335,7 @@ fn interpret(
             FailureCode::CoreResultMissing,
         );
     }
-    if result
-        .get("requestFaults")
-        .is_some_and(|raw| parse_request_faults(raw).is_none())
-    {
+    if !request_faults_agree(&result, &inbox.faults) {
         return missing(
             &inbox.rows,
             "invalid request fault accounting".into(),
@@ -3689,6 +3499,7 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         "playProtect",
         "requestFaults",
         "admission",
+        "continuation",
     ] {
         if let Some(value) = result.get(field) {
             if value.is_null() {
@@ -3700,9 +3511,11 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
     if let Some(line) = result.get("refusedPlanLine") {
         normalized["refusedPlanLine"] = line.clone();
     }
-    // Speed is passive: copied as-is, and a malformed or null value is dropped on decode.
-    if let Some(speed) = result.get("speed") {
-        normalized["speed"] = speed.clone();
+    // Passive: copied as-is, and a malformed or null value is dropped on decode.
+    for key in ["speed", "drawnText", "attachRestart"] {
+        if let Some(value) = result.get(key) {
+            normalized[key] = value.clone();
+        }
     }
     if let Some(eligibility) = result.get("videoPublication") {
         normalized["videoPublication"] = eligibility.clone();
@@ -3718,6 +3531,9 @@ fn refusal_ledger(result: &Value, rows: &[Row], seen: &str) -> Result<Ledger, St
         if let Some(value) = result.get(key) {
             normalized[key] = value.clone();
         }
+    }
+    if let Some(interrupted) = result.get("publicationInterrupted").and_then(Value::as_bool) {
+        normalized["publicationInterrupted"] = interrupted.into();
     }
     if let Some(media) = result.get("mediaWithheld") {
         normalized["mediaWithheld"] = media.clone();
@@ -3783,10 +3599,13 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
     let steps: Vec<Row> = rows.to_vec();
     Ledger {
         admission: None,
+        attach_restart: None,
         press_evidence: None,
         refused_plan_line: None,
         refused_line_sent: false,
+        continuation: None,
         play_protect: None,
+        mock: None,
         request_faults: RequestFaultSummary::from_rows(&steps),
         verdict: verdict.to_string(),
         video_publication: None,
@@ -3801,6 +3620,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         publication_interrupted: false,
         continuity_events: Vec::new(),
         continuity_events_dropped: None,
+        pace_ms: None,
         path: "walk".to_string(),
         blocks: Vec::new(),
         blocks_written: None,
@@ -3812,6 +3632,7 @@ pub fn synthesized_ledger(rows: &[Row], verdict: &str, seen: &str) -> Ledger {
         recoveries: 0,
         declined_opt_ins: Vec::new(),
         speed: None,
+        drawn_text: None,
         recipe: None,
     }
 }

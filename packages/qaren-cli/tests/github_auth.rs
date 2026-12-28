@@ -150,7 +150,7 @@ fn github_auth_fixture_worker() {
     assert_clean(&body);
     std::fs::write(&body_file, &body).unwrap();
     assert_eq!(
-        comment_create(&mut runner, &pr, &body_file, &[], dir).unwrap(),
+        comment_create(&mut runner, &pr, &body_file, &[], dir, None).unwrap(),
         "https://github.com/o/r/pull/12#issuecomment-9"
     );
     assert!(remove_label(&mut runner, &pr, NEEDS_QA, dir).unwrap());

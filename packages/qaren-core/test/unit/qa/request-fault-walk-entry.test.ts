@@ -1,10 +1,11 @@
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 
 // The app's debugger connection is scripted; the real entry, walker, request fault session and wire execute.
 const walk = new URL('../../../dist/qa/walk.js', import.meta.url).href;
@@ -137,3 +138,81 @@ for (const [end, exit, cleanup] of [
     assert.deepEqual(result.requestFaults, { rules: [rule], cleanup });
   });
 }
+
+// Intent: the ask that a fixture's content never leaves a run that answers from it, in either privacy mode. The real
+// stdin reader, fixture table, walker, privacy and wire run; only the app's debugger and screen are scripted.
+for (const videoPolicy of ['strict', 'non-strict'] as const)
+  test(`a ${videoPolicy} run answers from the fixture on its private pipe and lets none of it out`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'qaren-request-fixture-entry-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const marker = 'PRIVATE-MARKER-ALPHA';
+    const plan =
+      '1. Answer the next request to "/items" with fixture "a.json"\n2. Tap "Save"\n✓ "Never shown"';
+    const script = `
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { runWalkStdin, makeRequestFaultSession } from ${JSON.stringify(walk)};
+      import { element, screen, walker, scriptedJudge } from ${JSON.stringify(fixtures)};
+      await runWalkStdin(undefined, async (request, row, _start, _close, privacy) => {
+        let text;
+        const session = makeRequestFaultSession(request, async (expression) => {
+          if (expression.includes('S.add(')) {
+            text = JSON.parse(expression.match(/"text":("(?:[^"\\\\]|\\\\.)*")/)[1]);
+            process.stderr.write('app says ' + text + '\\n');
+            return { value: { state: 'ok', counts: [] } };
+          }
+          return { value: { state: 'ok', counts: [], fresh: true, fetch: true, fetchCanFail: true, xhr: true, xhrCanFail: true } };
+        });
+        const f = walker([], scriptedJudge(() => { throw new Error('unexpected model call'); }));
+        f.deps.row = row;
+        f.deps.privacy = privacy;
+        f.deps.videoPolicy = request.videoPolicy;
+        f.deps.requestFaults = session;
+        f.deps.screenshot = async (name) => { writeFileSync(request.runDir + '/' + name, 'pixels'); return name; };
+        f.deps.captureScreen = async () => screen([element('@save', 'Save'), ...(text ? [element('@row', JSON.parse(text).title)] : [])]);
+        return { deps: f.deps, requestFaults: session, admittedAtMs: request.t0, close: async () => { throw new Error('close ' + text); } };
+      });
+    `;
+    const lease = 'synthetic-lease';
+    const payload = {
+      runId: 'synthetic-fixture',
+      t0: Date.now(),
+      walkBudgetMs: 10000,
+      attachBudgetMs: 10000,
+      plan,
+      prepared: preparePlan(plan, parsePlan(plan).blocks!),
+      platform: 'ios',
+      appId: 'com.example.synthetic',
+      appRoot: root,
+      runDir: root,
+      lease,
+      videoPolicy,
+      target: {
+        deviceId: 'synthetic',
+        deviceName: 'Synthetic',
+        metroPort: 8081,
+        metroUrlForDevice: 'http://127.0.0.1:8081',
+        worktree: root,
+      },
+      requestFixtures: { 'a.json': JSON.stringify({ title: marker }) },
+    };
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      input: `${JSON.stringify({ v: 1, runId: payload.runId, seq: 1, type: 'request', payload })}\n`,
+      encoding: 'utf8',
+      timeout: 20000,
+      env: { ...process.env, TYPESAFE_API_KEY: '', QAREN_DEVICE_LEASE: lease },
+    });
+    const lines = child.stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    // The step after the rule passed on the filled screen, so the marker did reach the walk.
+    const rows = lines.filter((line) => line.type === 'row').map((line) => line.payload);
+    assert.equal(rows.find((row) => row.line === 2)?.outcome, 'pass', child.stderr + child.stdout);
+    assert.match(child.stderr, /private output withheld/);
+    assert.equal((child.stdout + child.stderr).includes(marker), false, child.stdout);
+    assert.deepEqual(readdirSync(root), []);
+    const result = lines.at(-1).payload;
+    // The scripted close failed with the fixture's text in its error; only the fixed refusal leaves.
+    assert.equal(result.message, 'private run teardown refused');
+    assert.deepEqual(result.requestFaults.rules[0].fixtureFile, 'a.json');
+  });

@@ -6,10 +6,13 @@ import {
   computeScrollFromDirection,
   placingDragEndHold,
   scrollAxis,
+  androidVerticalInsets,
   HORIZONTAL_EDGE_INSET,
+  type EndAtRest,
   type ScrollBand as Band,
 } from '../domain/scroll-gesture.js';
 import { randomUUID } from 'node:crypto';
+import { currentInputs } from '../qa/inputs.js';
 import { measureDispatchPhase, measureTiming, type TimingContext } from '../qa/timing.js';
 import type { EntryMismatch } from '../qa/ledger.js';
 import { QaDispatchContext, QaDispatchError, type BindingLost } from '../domain/qa-dispatch.js';
@@ -70,6 +73,7 @@ import {
   getCachedSignature,
   getKeyboardTop,
   getScreenPointScale,
+  getStatusBarBottom,
   isRefMapFresh,
   refreshRef,
   lookupRef,
@@ -741,6 +745,9 @@ function rectsMatch(
   );
 }
 
+const rectHolds = (rect: SnapshotNode['rect'], { x, y }: { x: number; y: number }): boolean =>
+  !!rect && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+
 // Every node carrying the testID counts, whatever its type; proven XCUI echoes collapse in the shared identity model.
 function nodesWithTestID(nodes: SnapshotNode[], id: string): SnapshotNode[] {
   return exactIdentities(
@@ -859,7 +866,9 @@ export function bindExactFillTarget(
         return {
           ok: false,
           ambiguous: true,
-          detail: `wrapper "${id}" maps to ${named.length} elements with testID "${base}" — ambiguous`,
+          detail: currentInputs()?.withholdsScreenText
+            ? `a wrapper maps to ${named.length} elements with the same testID — ambiguous`
+            : `wrapper "${id}" maps to ${named.length} elements with testID "${base}" — ambiguous`,
         };
       const inputs = named.filter((n) => isRecognizedInputType(n.type));
       if (inputs.length === 1) {
@@ -878,7 +887,9 @@ export function bindExactFillTarget(
       return {
         ok: false,
         unobservable: true,
-        detail: `wrapper "${id}" has no recognized input with testID "${base}" in the current snapshot`,
+        detail: currentInputs()?.withholdsScreenText
+          ? 'a wrapper has no recognized input with its testID in the current snapshot'
+          : `wrapper "${id}" has no recognized input with testID "${base}" in the current snapshot`,
       };
     }
   }
@@ -1131,6 +1142,13 @@ export interface FillArgs {
   /** Explicit native testID; it must equal the exact bound input's current identifier. */
   testID?: string;
   placeholderIdentity?: string;
+  /**
+   * Why no tap may go to the field: a field that holds the text already passes, an empty one is typed into after a tap
+   * at [openPoint], any other is refused with this.
+   */
+  withheldTap?: string;
+  /** The one point of a field with a withheld tap that may be tapped. */
+  openPoint?: { x: number; y: number };
   /** Type into the field that already has keyboard focus instead of binding an input. */
   focused?: boolean;
   /** With focused: refuse before typing when the React read of the intended input reports it unfocused. */
@@ -1270,6 +1288,7 @@ async function runNativeVerifyInput(
   text: string,
   operationToken?: string,
   qaContext?: QaDispatchContext,
+  placeholderIsEmpty = false,
 ): Promise<{ verdict: NativeVerifyVerdict; stable: boolean }> {
   const result = await runNative(['verify-input', binding.inputRef, text], {
     qaContext,
@@ -1278,6 +1297,7 @@ async function runNativeVerifyInput(
       inputRef: binding.inputRef,
       secure: binding.secure,
       ...(operationToken ? { operationToken } : {}),
+      ...(placeholderIsEmpty ? { placeholderIsEmpty } : {}),
     },
   });
   if (result.isError) return { verdict: 'unavailable', stable: false };
@@ -1352,6 +1372,8 @@ function fillFailure(
   code:
     | 'NO_TEXT_INPUT_TARGET'
     | 'FOCUS_TARGET_OCCLUDED'
+    | 'SYSTEM_ALERT_INTERRUPTION'
+    | 'SYSTEM_ALERT_UNREADABLE'
     | 'TEXT_ENTRY_UNVERIFIED'
     | 'TARGET_AMBIGUOUS'
     | 'LIVE_HIT_UNPROVEN'
@@ -1526,7 +1548,7 @@ async function exactFill(
     else if (!bind.unobservable) args.qaContext?.invalidate();
     const focusedHint =
       getActiveSession()?.platform !== 'android' &&
-      (bind.detail.startsWith('wrapper "') ||
+      (/^(?:a )?wrapper /.test(bind.detail) ||
         bind.detail.includes('is not a recognized text input'))
         ? ' If you already tapped this field and the software keyboard is up, retry with focused: true.'
         : '';
@@ -1577,7 +1599,30 @@ async function exactFill(
       return alreadySetFillResult(args, args.privateValue ? 'react-tree' : 'native');
     }
   }
-  const focusCenter = isRefMapFresh() ? refCenter(binding.focusRef) : null;
+  // The iOS runner clears a field by a tap at its right end, also one that has the focus or is empty. So no clear is
+  // asked of it here, and only a field that reads as empty is typed into. An empty field may read as its placeholder, so
+  // one that holds its placeholder's own text counts as empty too.
+  let openPoint: FillArgs['openPoint'];
+  if (args.withheldTap !== undefined) {
+    // The point comes from an older reading than the binding, and the runner taps a point beside the field unchecked.
+    if (args.text && args.openPoint && rectHolds(binding.inputSignature.rect, args.openPoint)) {
+      const { verdict, stable } = await runNativeVerifyInput(
+        binding,
+        '',
+        undefined,
+        args.qaContext,
+        true,
+      );
+      args.qaContext?.check();
+      if (stable && (verdict === 'exact' || verdict === 'ambiguous')) openPoint = args.openPoint;
+    }
+    if (!openPoint || tiers.abortSignal?.aborted)
+      return fillFailure('FOCUS_TARGET_OCCLUDED', args.withheldTap, {
+        mutation: 'none',
+        pathsTried,
+      });
+  }
+  const focusCenter = openPoint ?? (isRefMapFresh() ? refCenter(binding.focusRef) : null);
   const exactTarget = {
     inputRef: binding.inputRef,
     ...(focusCenter ? { focusX: focusCenter.x, focusY: focusCenter.y } : {}),
@@ -1599,13 +1644,14 @@ async function exactFill(
     });
   const primary = timings.observe(
     await runNative(
-      // A fill replaces the field's content; verification expects exactly args.text.
+      // A fill replaces the field's content; verification expects exactly args.text. With a live hit required the
+      // runner would tap a point of its own choice.
       [
         'fill',
         binding.inputRef,
         args.text,
-        '--clear-first',
-        ...(args.requireLiveHit ? [REQUIRE_LIVE_HIT_FLAG] : []),
+        ...(openPoint ? [] : ['--clear-first']),
+        ...(args.requireLiveHit && !openPoint ? [REQUIRE_LIVE_HIT_FLAG] : []),
       ],
       {
         ...settleOpts(args),
@@ -1676,7 +1722,9 @@ async function exactFill(
         code === 'FOCUS_TARGET_OCCLUDED' ||
           code === 'TARGET_AMBIGUOUS' ||
           code === 'LIVE_HIT_UNPROVEN' ||
-          code === 'RN_FAST_RUNNER_STALE'
+          code === 'RN_FAST_RUNNER_STALE' ||
+          code === 'SYSTEM_ALERT_INTERRUPTION' ||
+          code === 'SYSTEM_ALERT_UNREADABLE'
           ? code
           : 'NO_TEXT_INPUT_TARGET',
         `The fill's native attempt was refused before mutation: ${extractErrorText(primary)}`,
@@ -2277,7 +2325,10 @@ async function focusedFill(
     if (mutation === 'none') {
       const code = extractErrorCode(native);
       return fillFailure(
-        code === 'TARGET_AMBIGUOUS' || code === 'TEXT_ENTRY_UNVERIFIED'
+        code === 'TARGET_AMBIGUOUS' ||
+          code === 'TEXT_ENTRY_UNVERIFIED' ||
+          code === 'SYSTEM_ALERT_INTERRUPTION' ||
+          code === 'SYSTEM_ALERT_UNREADABLE'
           ? code
           : 'NO_TEXT_INPUT_TARGET',
         extractErrorText(native),
@@ -2398,177 +2449,6 @@ async function focusedFill(
   return unverified();
 }
 
-export async function performReactTreeInput(
-  testID: string,
-  text: string,
-  client: CDPClient | null,
-  signal?: AbortSignal,
-  options: { designationToken?: string } = {},
-): Promise<ToolResult> {
-  const pathsTried = ['react-tree'];
-  if (!client) {
-    return fillFailure(
-      'TEXT_ENTRY_UNVERIFIED',
-      `React-tree input "${testID}" cannot be verified because the authoritative bundle is unavailable.`,
-      { mutation: 'none', pathsTried },
-    );
-  }
-  if (signal?.aborted) {
-    return fillFailure('TEXT_ENTRY_UNVERIFIED', 'React-tree input was cancelled before mutation.', {
-      mutation: 'none',
-      pathsTried,
-    });
-  }
-  const readInput = (): Promise<{ value: string | null; controlled: boolean } | null> =>
-    readReactInputValue(client, testID);
-  const designated = typeof options.designationToken === 'string';
-  let requestedText = text;
-  if (!designated) {
-    const before = await readInput();
-    if (signal?.aborted) {
-      return fillFailure(
-        'TEXT_ENTRY_UNVERIFIED',
-        'React-tree input was cancelled before mutation.',
-        {
-          mutation: 'none',
-          pathsTried,
-        },
-      );
-    }
-    if (!before?.controlled) {
-      return fillFailure(
-        'TEXT_ENTRY_UNVERIFIED',
-        `React-tree input "${testID}" is uncontrolled or unreadable. Run this native text-entry check on a WDA-healthy runtime; secure masked native values are not plaintext proof.`,
-        { mutation: 'none', pathsTried },
-      );
-    }
-    requestedText = `${before.value ?? ''}${text}`;
-  }
-  let dispatch:
-    | { handler: string; resultingText: string }
-    | {
-        error: string;
-        mutation: 'none' | 'possible';
-        code?: 'AMBIGUOUS_TESTID' | 'ASSERTION_FAILED' | 'INTERACTION_NOT_ACTUATED';
-        focusOnly?: true;
-      };
-  try {
-    const result = await client.evaluate(
-      '__QAREN.interact(' +
-        JSON.stringify({
-          action: 'typeText',
-          testID,
-          text: requestedText,
-          verify: true,
-          ...(designated
-            ? {
-                requireLiveInputDesignation: true,
-                designationToken: options.designationToken,
-              }
-            : {}),
-        }) +
-        ')',
-    );
-    if (result.error || typeof result.value !== 'string') {
-      dispatch = { error: 'dispatch result is unavailable', mutation: 'possible' };
-    } else {
-      const parsed: {
-        error?: string;
-        code?: unknown;
-        focusOnly?: boolean;
-        handlerCalled?: string | false;
-        controlled?: boolean;
-        text?: string;
-      } = JSON.parse(result.value);
-      if (parsed.error) {
-        const designationCode =
-          parsed.code === 'AMBIGUOUS_TESTID' ||
-          parsed.code === 'ASSERTION_FAILED' ||
-          parsed.code === 'INTERACTION_NOT_ACTUATED'
-            ? parsed.code
-            : undefined;
-        dispatch = {
-          error: parsed.error,
-          mutation: 'none',
-          ...(designationCode ? { code: designationCode } : {}),
-          ...(parsed.focusOnly === true ? { focusOnly: true } : {}),
-        };
-      } else if (
-        typeof parsed.handlerCalled === 'string' &&
-        parsed.controlled !== undefined &&
-        typeof parsed.text === 'string'
-      ) {
-        dispatch = { handler: parsed.handlerCalled, resultingText: parsed.text };
-      } else {
-        dispatch = { error: 'dispatch result is inconclusive', mutation: 'possible' };
-      }
-    }
-  } catch {
-    dispatch = { error: 'dispatch result is unavailable', mutation: 'possible' };
-  }
-  if ('error' in dispatch) {
-    if (dispatch.focusOnly) {
-      return failResult(
-        `React-tree input "${testID}" refused: ${dispatch.error}`,
-        dispatch.code ?? 'TEXT_ENTRY_UNVERIFIED',
-        {
-          mutation: dispatch.mutation,
-          pathsTried,
-          focusOnly: true,
-          hint: 'No text was entered. Refresh the snapshot (device_snapshot action=snapshot) and rebind the input before retrying.',
-        },
-      );
-    }
-    if (dispatch.code) {
-      return failResult(`React-tree input "${testID}" refused: ${dispatch.error}`, dispatch.code, {
-        mutation: dispatch.mutation,
-        pathsTried,
-      });
-    }
-    return fillFailure(
-      'TEXT_ENTRY_UNVERIFIED',
-      dispatch.mutation === 'possible'
-        ? `React-tree input "${testID}" may have mutated but its onChangeText result is unknown.`
-        : `React-tree input "${testID}" has no verifiable controlled onChangeText path.`,
-      { mutation: dispatch.mutation, pathsTried },
-    );
-  }
-  if (signal?.aborted) {
-    return fillFailure('TEXT_ENTRY_UNVERIFIED', 'React-tree input was cancelled after mutation.', {
-      mutation: 'possible',
-      pathsTried,
-    });
-  }
-  const expected = dispatch.resultingText;
-  const verification = await awaitReactInputValue(readInput, expected, signal);
-  if (verification.verdict !== 'exact') {
-    return fillFailure(
-      'TEXT_ENTRY_UNVERIFIED',
-      `React-tree input "${testID}" dispatched onChangeText but exact fiber read-back was ${verification.verdict}.`,
-      { mutation: 'possible', pathsTried },
-    );
-  }
-  if (signal?.aborted) {
-    return fillFailure('TEXT_ENTRY_UNVERIFIED', 'React-tree input was cancelled after mutation.', {
-      mutation: 'possible',
-      pathsTried,
-    });
-  }
-  return okResult(
-    { filled: true, method: 'js-onChangeText', length: text.length },
-    {
-      meta: {
-        textEntryPath: 'react-tree',
-        verifiedOracle: 'fiber',
-        handler: dispatch.handler,
-        appendedLength: text.length,
-        resultingLength: expected.length,
-        verify: 'exact',
-      },
-    },
-  );
-}
-
 export function createDeviceFillHandler(
   getClient: () => CDPClient,
 ): (args: FillArgs) => Promise<ToolResult> {
@@ -2656,7 +2536,9 @@ function dragBand(within: Band | undefined, direction: 'up' | 'down' | 'left' | 
     within,
     getCachedScreenRect() ?? DEFAULT_SCREEN,
     getKeyboardTop(),
-    getActiveSession()?.platform === 'android' ? 48 * getScreenPointScale() : undefined,
+    getActiveSession()?.platform === 'android'
+      ? androidVerticalInsets(getScreenPointScale(), getStatusBarBottom())
+      : undefined,
     within && scrollAxis(direction) === 'horizontal'
       ? HORIZONTAL_EDGE_INSET * getScreenPointScale()
       : undefined,
@@ -2850,7 +2732,7 @@ interface ScrollArgs {
   // The visible part of the scrolled view; the drag starts inside it.
   within?: Band;
   // A scroll that places a target at a distance ends without momentum when its drag covers it.
-  endAtRest?: boolean;
+  endAtRest?: EndAtRest;
 }
 
 export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolResult> {
@@ -2908,6 +2790,20 @@ export function createDeviceScrollHandler(): (args: ScrollArgs) => Promise<ToolR
             { probes: () => buildIosProbes(bundleId, args.qaContext) },
           );
         }
+        // A phone's runner names the prompt itself; the walk stops on that name.
+        const refused = resp.error as
+          | { code?: unknown; message?: unknown; mutation?: unknown }
+          | string
+          | undefined;
+        if (typeof refused === 'object' && refused.code === 'IOS_OWNER_PROMPT_PRESENT')
+          return failResult(String(refused.message), refused.code);
+        if (
+          typeof refused === 'object' &&
+          (refused.code === 'SYSTEM_ALERT_INTERRUPTION' ||
+            refused.code === 'SYSTEM_ALERT_UNREADABLE') &&
+          refused.mutation === 'none'
+        )
+          return failResult(String(refused.message), refused.code, { mutation: 'none' });
         args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
       } catch {
         args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');

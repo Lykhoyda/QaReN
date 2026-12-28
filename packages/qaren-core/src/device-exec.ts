@@ -15,6 +15,7 @@ function deviceVerb(bin: string, args: string[]): string | undefined {
       return 'launchctl-list';
     if (first === 'io' && third === 'screenshot') return 'screenshot';
     return [
+      'appinfo',
       'get_app_container',
       'list',
       'listapps',
@@ -49,6 +50,7 @@ const reads = new Set([
   'version',
   'launchctl-list',
   'screenshot',
+  'appinfo',
   'get_app_container',
   'list',
   'listapps',

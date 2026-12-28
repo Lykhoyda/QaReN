@@ -86,6 +86,81 @@ pub fn temp_dir(prefix: &str) -> TempRepo {
     TempRepo(dir)
 }
 
+// Each case is a whole run with child processes of its own, so only a few go at a time.
+pub fn each<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while let Some(case) = cases.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    check(case);
+                }
+            });
+        }
+    });
+}
+
+// What the model was asked, if anything: how often, for how many tokens and in what median time, then
+// each time's question ids.
+pub fn asked(jev: &serde_json::Value) -> Option<String> {
+    let calls = jev["callDetails"].as_array().into_iter().flatten();
+    let ids = |call: &serde_json::Value| {
+        let ids = call["questionIds"].as_array().unwrap().iter();
+        ids.map(|id| id.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    let calls: Vec<String> = calls.map(ids).collect();
+    let any = jev["calls"].as_u64().is_some_and(|count| count > 0) || !calls.is_empty();
+    let [count, tokens, ms] = ["calls", "inputTokens", "medianMs"].map(|key| &jev[key]);
+    any.then(|| format!("asked {count} for {tokens} in {ms}: {}", calls.join(" ")))
+}
+
+// A terminal of this size: the side that shows what was written to it, then the side to write to.
+pub fn terminal(width: u16, height: u16) -> (std::fs::File, std::fs::File) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let (mut shows, mut takes) = (-1, -1);
+    let mut size = libc::winsize {
+        ws_row: height,
+        ws_col: width,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let none = std::ptr::null_mut();
+    let opened = unsafe { libc::openpty(&mut shows, &mut takes, none, none.cast(), &mut size) };
+    assert_eq!(opened, 0);
+    let [shows, takes] = [shows, takes].map(|fd| unsafe { std::fs::File::from_raw_fd(fd) });
+    let nonblocking = unsafe { libc::fcntl(shows.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+    assert_ne!(nonblocking, -1);
+    (shows, takes)
+}
+
+// All that a viewer writes to its terminal until it ends by itself, as it must within five seconds.
+pub fn shown(mut viewer: std::process::Command, width: u16, height: u16) -> String {
+    use std::io::Read;
+    let (mut terminal, output) = terminal(width, height);
+    let input = std::process::Stdio::null();
+    // `viewer` keeps its side of the terminal open, so what the program wrote last is still there to read.
+    let mut child = viewer.stdin(input).stdout(output).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut bytes = Vec::new();
+    loop {
+        let ended = child.try_wait().unwrap();
+        // It has read all there is once it ends in an error; a program that is gone writes no more.
+        let _ = terminal.read_to_end(&mut bytes);
+        if let Some(status) = ended {
+            assert!(status.success());
+            return String::from_utf8(bytes).unwrap();
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the viewer did not exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 // Renames `from` to `to` now and back again when the returned value drops, so a panic while the
 // path is away leaves no stray sibling of an owned folder.
 pub struct RenamedAway {
@@ -212,6 +287,24 @@ pub fn seed_store(
 
 pub const XCODE_VERSION: &str = "Xcode 27.0\nBuild version 27A266a\n";
 
+// The Metro mapping's removal, between its guard going up and coming down.
+pub fn script_reverse_removal(mock: &mut MockRunner, removal: CmdOutput) {
+    mock.expect_run(
+        "reverse localabstract:qaren-reverse-guard-8791 tcp:8791",
+        CmdOutput::success(""),
+    );
+    mock.expect_run("reverse --remove tcp:8791", removal);
+    mock.expect_run(
+        "reverse --remove localabstract:qaren-reverse-guard-8791",
+        CmdOutput::success(""),
+    );
+}
+
+pub fn script_reverse_removed(mock: &mut MockRunner) {
+    script_reverse_removal(mock, CmdOutput::success(""));
+    mock.expect_run("reverse --list", CmdOutput::success(""));
+}
+
 pub fn script_xcode(mock: &mut MockRunner) {
     mock.expect_run("xcodebuild -version", CmdOutput::success(XCODE_VERSION));
     script_swift(mock);
@@ -249,8 +342,51 @@ pub fn identity(pid: i32, started_at: &str) -> PidIdentity {
     PidIdentity {
         pid,
         started_at: started_at.to_string(),
+        started_utc: None,
         command: qaren::redact::OutputText::from_output("node metro"),
     }
+}
+
+// Every live process of the session or group numbered `leader`: a counter that stands still also fits a stopped
+// process, this does not.
+pub fn live(leader: i32) -> Vec<i32> {
+    let listed = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=,pgid=,stat="])
+        .output()
+        .unwrap();
+    String::from_utf8(listed.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let row: Vec<&str> = line.split_whitespace().collect();
+            let (pid, group): (i32, i32) = (row[0].parse().unwrap(), row[1].parse().unwrap());
+            // SAFETY: getsid only reads.
+            let member = group == leader || unsafe { libc::getsid(pid) } == leader;
+            (member && !row[2].starts_with('Z')).then_some(pid)
+        })
+        .collect()
+}
+
+pub fn none_live(leader: i32) -> bool {
+    within_3s(|| live(leader).is_empty())
+}
+
+pub fn within_3s(mut done: impl FnMut() -> bool) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !done() {
+        if std::time::Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
+// What run.json named when the held command `pid` was let run.
+pub fn resources_at_start(mock: &MockRunner, pid: i32) -> qaren::runrecord::Resources {
+    let start = mock.started_held.iter().find(|(held, _)| *held == pid);
+    let (_, saved) = start.expect("the command must be held, then let run");
+    serde_json::from_str::<RunRecord>(saved).unwrap().resources
 }
 
 pub fn base_record(
@@ -264,6 +400,7 @@ pub fn base_record(
         schema: RUN_SCHEMA.to_string(),
         run_id: run_id.to_string(),
         created_at: "2026-08-12T16:00:00Z".to_string(),
+        machine: None,
         scenario,
         scenario_path: repo_root.join("scenario.yaml"),
         scenario_sha256: "0".repeat(64),
@@ -272,11 +409,13 @@ pub fn base_record(
         candidate: Candidate {
             repo_root: repo_root.to_path_buf(),
             project_root: repo_root.join("test-app"),
+            app_root: None,
             app_id: "com.rndevagent.testapp".to_string(),
             git_sha: "b".repeat(40),
             git_dirty: false,
             lockfile_sha256: Some("c".repeat(64)),
             worktree_fingerprint: Some(qaren::candidate::worktree_fingerprint(repo_root, "").unwrap()),
+            package_manager: None,
         },
         phase,
         substage: None,
@@ -292,6 +431,9 @@ pub fn base_record(
                 evidence: Vec::new(),
                 artifact: None,
                 regenerate_native_dir: false,
+                source: None,
+                supplied_path: None,
+                native_source_proof: None,
             }
         }),
         handoff: None,
@@ -306,13 +448,21 @@ pub fn base_record(
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
+        pace_ms: None,
     }
 }
 
+pub const APP_CLIP_ID: &str = "com.rndevagent.testapp.Clip";
+
 pub fn ios_app_info() -> String {
+    ios_app_info_of("com.rndevagent.testapp")
+}
+
+pub fn ios_app_info_of(bundle_id: &str) -> String {
     serde_json::json!({
-        "CFBundleIdentifier": "com.rndevagent.testapp",
+        "CFBundleIdentifier": bundle_id,
         "CFBundlePackageType": "APPL",
         "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
         "CFBundleExecutable": "binary",
@@ -322,9 +472,13 @@ pub fn ios_app_info() -> String {
 }
 
 pub fn write_ios_app(path: &std::path::Path) {
+    write_ios_app_of(path, "com.rndevagent.testapp");
+}
+
+pub fn write_ios_app_of(path: &std::path::Path, bundle_id: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path).unwrap();
-    std::fs::write(path.join("Info.plist"), ios_app_info()).unwrap();
+    std::fs::write(path.join("Info.plist"), ios_app_info_of(bundle_id)).unwrap();
     std::fs::write(path.join("binary"), b"mock simulator executable").unwrap();
     std::fs::set_permissions(path.join("binary"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -524,6 +678,50 @@ pub fn packager_running() -> CmdOutput {
     CmdOutput::success("packager-status:running\n200")
 }
 
+// A child spawned by another test can keep a dropped listener alive until exec.
+// Bind the client explicitly so Linux cannot reuse its port for a self-connect.
+// Connect it so macOS refuses a new connection instead of silently dropping it.
+pub fn with_refused_port<T>(probe: impl FnOnce(u16) -> T) -> T {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
+    let raw = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+    assert!(raw >= 0, "socket: {}", std::io::Error::last_os_error());
+    // A successful socket call returns a fresh descriptor with no other owner.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) },
+        0,
+        "fcntl: {}",
+        std::io::Error::last_os_error()
+    );
+    let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    let mut addr = libc::sockaddr_in {
+        #[cfg(target_os = "macos")]
+        sin_len: len as u8,
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: libc::INADDR_LOOPBACK.to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    // The address and length describe the same live IPv4 structure.
+    let result = unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&addr).cast(), len) };
+    assert_eq!(result, 0, "bind: {}", std::io::Error::last_os_error());
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    addr.sin_port = listener.local_addr().unwrap().port().to_be();
+    let result = unsafe { libc::connect(fd.as_raw_fd(), std::ptr::from_ref(&addr).cast(), len) };
+    assert_eq!(result, 0, "connect: {}", std::io::Error::last_os_error());
+    let socket = std::net::TcpStream::from(fd);
+    probe(socket.local_addr().unwrap().port())
+}
+
 pub fn connection_refused() -> CmdOutput {
     CmdOutput {
         stdout: "\n000".into(),
@@ -604,8 +802,9 @@ pub struct IosBuildRunner {
     pub timeouts: std::collections::VecDeque<(String, u64)>,
     pub omit_app: bool,
     pub cache_publication_fault: Option<PathBuf>,
-    pub apk_replacement_after_install: Option<Vec<u8>>,
     pub ambiguous_app: bool,
+    // Xcode also leaves the project's App Clip in the products directory.
+    pub app_clip: bool,
     pub workspace_mutation: Option<WorkspaceMutation>,
     pub build_log: Option<String>,
     // Written to the Metro log when the run starts Metro.
@@ -618,8 +817,21 @@ pub struct IosBuildRunner {
     pub container_is_installed_app: bool,
     // Called before each run command, e.g. to inspect the durable record at the moment of an effect.
     pub observe: Option<Box<dyn FnMut(&qaren::exec::CmdSpec) + Send>>,
-    // How the owned simulator answers lane reads; writes always succeed.
+    // The child with this label really starts, through the production runner and its log helper.
+    pub real_piped: Option<(String, qaren::exec::RealRunner)>,
+    // (label, stand-in argv): a gated command with this label really starts the stand-in through the production
+    // start gate; once it has started, every ps read runs for real so cleanup sees the real group.
+    pub real_gated: Option<(String, Vec<String>)>,
+    // The process group the gated stand-in ran in.
+    pub gated_group: Option<i32>,
+    // After the gated stand-in started, the process-group inventory cannot be read.
+    pub gated_inventory_fails: bool,
+    // A private command with this label runs for real, such as npm reading its own configuration.
+    pub real_private: Option<String>,
+    // How the owned simulator answers lane reads; an answered write always succeeds.
     pub lane: Lane,
+    // The lane settings a write reached, as indexes into lane_defaults(); a write that hit its limit reached none.
+    lane_written: std::collections::BTreeSet<usize>,
     // Simulator.app's host keyboard is connected to the lane.
     pub hardware_keyboard: bool,
     pub hardware_keyboard_stuck: bool,
@@ -627,15 +839,197 @@ pub struct IosBuildRunner {
     pub hardware_keyboard_read: Option<CmdOutput>,
     // The run is cancelled once this file exists, such as the final report.
     pub cancel_once_exists: Option<PathBuf>,
+    // The built core answers the preflights and runs the walk, on an app its walk fixture plays.
+    pub built_core: Option<BuiltCore>,
+    pub no_random_source: bool,
     // The build lock the last native build ran under, checked again when Metro starts.
     build_lock_dir: Option<PathBuf>,
+    // The disposable home every real manager child of this runner reads its settings from.
+    manager_home: Option<TempRepo>,
+    // The names the run keeps from its children, passed on to the real runner of a real_private command.
+    pub kept: Vec<String>,
+}
+
+impl IosBuildRunner {
+    fn isolated(&mut self, spec: &qaren::exec::CmdSpec) -> qaren::exec::CmdSpec {
+        let home = self.manager_home.get_or_insert_with(|| temp_dir("qaren-manager-home"));
+        isolated_manager(spec, home)
+    }
+}
+
+// A real npm or Corepack child in a test reads no setting of the person running the tests and reaches no
+// network: every inherited npm and Corepack variable is removed, its home, user and global settings and cache
+// are inside `home`, which starts empty, and npm works offline without audit or funding requests while Corepack may
+// neither download nor pin a release. Test apps install only local packages. A control the spec sets itself keeps
+// its value, and the app's own settings files still count, as they do for a user.
+pub fn isolated_manager(spec: &qaren::exec::CmdSpec, home: &Path) -> qaren::exec::CmdSpec {
+    let path = |name: &str| home.join(name).to_string_lossy().into_owned();
+    let mut spec = spec
+        .clone()
+        .env("HOME", &home.to_string_lossy())
+        .env("XDG_CONFIG_HOME", &path(".config"))
+        .env("npm_config_userconfig", &path(".npmrc"))
+        .env("npm_config_globalconfig", &path("global-npmrc"))
+        .env("npm_config_cache", &path("npm-cache"));
+    for (name, value) in [
+        ("npm_config_update_notifier", "false"),
+        ("npm_config_offline", "true"),
+        ("npm_config_audit", "false"),
+        ("npm_config_fund", "false"),
+        ("COREPACK_ENABLE_NETWORK", "0"),
+        ("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0"),
+        ("COREPACK_ENABLE_AUTO_PIN", "0"),
+    ] {
+        if !spec.env.iter().any(|(key, _)| key == name) {
+            spec = spec.env(name, value);
+        }
+    }
+    // A removal applies after every value the spec sets, so only inherited names the spec does not set are removed.
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy().into_owned();
+        if tester_setting(&name) && !spec.env.iter().any(|(key, _)| *key == name) {
+            spec = spec.env_remove(&name);
+        }
+    }
+    spec
+}
+
+// A variable of the person running the tests that a manager child or Node would read: npm and Corepack
+// settings, and the proxy and Node settings through which Node 24 would send a loopback request to another server,
+// in any case.
+pub fn tester_setting(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["npm_config_", "corepack_"].iter().any(|prefix| lower.starts_with(prefix))
+        || ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "node_use_env_proxy", "node_options"].contains(&lower.as_str())
+}
+
+// The platform of the Node.js on PATH, as npm's own process reads it, with none of the tester's settings.
+pub fn node_platform() -> String {
+    let home = temp_dir("qaren-node-platform-home");
+    let probe = qaren::package_manager::npm_platform_spec(&home);
+    let output = qaren::exec::Runner::run(&mut qaren::exec::RealRunner::new(), &isolated_manager(&probe, &home));
+    assert!(output.ok(), "{}", output.summary());
+    output.stdout
+}
+
+// Runs one test of the current test binary again in a process that inherits the settings a tester's machine could hold
+// for npm and Corepack: a home and user settings that turn npm's install modes and scripts around and name an
+// unreachable registry and another cache, the same as variables in two spellings, Corepack's network turned on, a proxy
+// Node is told to use, and a file Node is told to load first. A test whose results stay the same, which never touches
+// that cache, sends nothing to that proxy and never loads that file, reads none of them. The test must run, not skip.
+pub fn rerun_with_inherited_manager_settings(test: &str) {
+    let home = temp_dir("qaren-inherited-manager-home");
+    let cache = home.join("inherited-npm-cache");
+    let rc = "registry=http://127.0.0.1:9/\noffline=false\nignore-scripts=true\ndry-run=true\npackage-lock-only=true\n";
+    std::fs::write(home.join(".npmrc"), rc).unwrap();
+    std::fs::write(home.join("inherited-npmrc"), rc).unwrap();
+    std::fs::write(home.join("inherited-global-npmrc"), rc).unwrap();
+    // A proxy that would receive any request a child sends through the tester's proxy settings. No loopback address
+    // is excluded from it, and Node is told to use it.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let proxy_address = format!("http://{}", proxy.local_addr().unwrap());
+    let preload = home.join("inherited-preload.cjs");
+    let preloaded = home.join("inherited-preload-ran");
+    std::fs::write(&preload, format!("require('fs').appendFileSync({preloaded:?}, process.argv.join(' ') + '\\n');\n")).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("HOME", &*home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("npm_config_userconfig", home.join("inherited-npmrc"))
+        .env("npm_config_globalconfig", home.join("inherited-global-npmrc"))
+        .env("npm_config_cache", &cache)
+        .env("npm_config_registry", "http://127.0.0.1:9/")
+        .env("npm_config_offline", "false")
+        .env("npm_config_ignore_scripts", "true")
+        .env("NPM_CONFIG_DRY_RUN", "true")
+        .env("npm_config_package_lock_only", "true")
+        .env("COREPACK_ENABLE_NETWORK", "1")
+        .env("COREPACK_ENABLE_AUTO_PIN", "1")
+        .env("HTTP_PROXY", &proxy_address)
+        .env("https_proxy", &proxy_address)
+        .env("ALL_PROXY", &proxy_address)
+        .env("NO_PROXY", "")
+        .env("NODE_USE_ENV_PROXY", "1")
+        .env("NODE_OPTIONS", format!("--require={preload:?}"))
+        .output()
+        .unwrap();
+    let mut proxied = 0;
+    loop {
+        match proxy.accept() {
+            Ok(_) => proxied += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("the stand-in proxy failed to accept: {error}"),
+        }
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    // A test that skips because its npm did not answer proves nothing about the settings that npm read.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("skipping:"), "{test} skipped: {stderr}");
+    assert!(!cache.exists(), "a manager child used the inherited cache");
+    assert_eq!(proxied, 0, "{test} sent a request through the inherited proxy");
+    let loaded = std::fs::read_to_string(&preloaded).unwrap_or_default();
+    assert!(loaded.is_empty(), "{test} started a Node that loaded the inherited file: {loaded}");
+}
+
+// The saved block of `✓ "Email"` and `Tap "Log in"`, as QaReN writes it.
+pub const MOCK_LOGIN: &str = r#"appId: com.rndevagent.testapp
+---
+# id: login
+# intent: login
+# status: active
+# appId: com.rndevagent.testapp
+# plan: login
+# planHash: 72a2c7e01487dd600c7dd5fe312b50d5bdc251ca2599e618fede9b319ff514dd
+# platform: ios
+
+# ✓ "Email"
+- assertVisible: { text: "Email" }
+# 1. Tap "Log in"
+- tapOn: { id: "login-screen" }
+"#;
+
+pub struct BuiltCore {
+    runner: qaren::exec::RealRunner,
+    // What the played app does: a `Script` of qaren-core's mock-walk-fixture.ts, or null for a walk
+    // the test scripts itself.
+    script: serde_json::Value,
+}
+
+const WALK_FIXTURE: &str = "test/unit/qa/mock-walk-fixture.ts";
+
+impl BuiltCore {
+    pub fn playing(script: serde_json::Value) -> Self {
+        Self {
+            runner: qaren::exec::RealRunner::with_log_executable(PathBuf::from(env!(
+                "CARGO_BIN_EXE_qaren"
+            ))),
+            script,
+        }
+    }
+
+    fn spec(&self, asked: &qaren::exec::CmdSpec, entry: &str) -> qaren::exec::CmdSpec {
+        let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core");
+        let mut spec = asked.clone();
+        spec.program = "node".into();
+        for arg in &mut spec.args {
+            if arg.ends_with("/qa/walk.js") {
+                *arg = core.join(entry).to_string_lossy().into_owned();
+            }
+        }
+        spec.env
+            .push(("QAREN_MOCK_FIXTURE".into(), self.script.to_string()));
+        spec
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Lane {
     #[default]
     Pinned,
-    // A fresh simulator: unpinned until the first write.
+    // A fresh simulator: each setting is unpinned until its own write.
     Fresh,
     // Keeps reading unpinned whatever is written.
     Stuck,
@@ -643,11 +1037,16 @@ pub enum Lane {
 
 // A `defaults export` plist for one lane domain, with every pinned value or none.
 pub fn lane_export(domain: &str, pinned: bool) -> String {
+    lane_export_of(domain, |_| pinned)
+}
+
+fn lane_export_of(domain: &str, pinned: impl Fn(usize) -> bool) -> String {
     let index = usize::from(domain != "-g");
     let body: String = qaren::adapters::ios::lane_defaults()
         .into_iter()
-        .filter(|entry| pinned && entry.0 == index)
-        .map(|(_, key, _, exported)| format!("\t<key>{key}</key>\n\t{exported}\n"))
+        .enumerate()
+        .filter(|(entry, (domain, ..))| *domain == index && pinned(*entry))
+        .map(|(_, (_, key, _, exported))| format!("\t<key>{key}</key>\n\t{exported}\n"))
         .collect();
     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n{body}</dict>\n</plist>\n")
 }
@@ -709,6 +1108,7 @@ struct BuildStart {
     output: Option<PathBuf>,
     xcode: bool,
     ambiguous_app: bool,
+    app_clip: bool,
     workspace_mutation: Option<WorkspaceMutation>,
 }
 
@@ -781,6 +1181,9 @@ impl std::io::Write for BuildStart {
             if self.ambiguous_app {
                 write_ios_app(&output.join("other.app"));
             }
+            if self.app_clip {
+                write_ios_app_of(&output.join("testappClip.app"), APP_CLIP_ID);
+            }
         }
         if self.xcode {
             let derived = self
@@ -811,8 +1214,30 @@ impl std::io::Write for BuildStart {
 }
 
 impl qaren::exec::Runner for IosBuildRunner {
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.kept = names.to_vec();
+    }
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
+    fn left_running(&mut self) -> Option<String> {
+        self.inner.left_running()
+    }
+    fn random_source(&self) -> &Path {
+        Path::new(if self.no_random_source {
+            "/nonexistent"
+        } else {
+            "/dev/urandom"
+        })
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
+    }
+    fn env_var_os(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.inner.env_var_os(name)
+    }
+    fn env_names(&self) -> Vec<String> {
+        self.inner.env_names()
     }
     fn adb_server_absent(&self, port: u16) -> bool {
         self.inner.adb_server_absent(port)
@@ -835,6 +1260,17 @@ impl qaren::exec::Runner for IosBuildRunner {
     fn execute(&mut self, spec: &qaren::exec::CmdSpec, interruptible: bool) -> CmdOutput {
         if let Some(observe) = self.observe.as_mut() {
             observe(spec);
+        }
+        // The production runner drains its log helpers with every command, so a log is whole after the next one.
+        if let Some((_, real)) = self.real_piped.as_mut() {
+            real.flush_logs().unwrap();
+        }
+        if self.gated_group.is_some() && spec.program == "ps" {
+            self.inner.calls.push(spec.clone());
+            if self.gated_inventory_fails && spec.label == "ps-groups" {
+                return CmdOutput::failed(1, "ps: operation not permitted");
+            }
+            return qaren::exec::RealRunner::new().execute(spec, interruptible);
         }
         if self
             .timeouts
@@ -881,27 +1317,23 @@ impl qaren::exec::Runner for IosBuildRunner {
                 "0\n"
             });
         }
-        if matches!(
-            spec.label.as_str(),
-            "simctl-lane-read" | "simctl-lane-defaults"
-        ) {
-            let written = self
-                .inner
-                .calls
-                .iter()
-                .filter(|call| call.label == "simctl-lane-defaults")
-                .count();
+        if spec.label == "simctl-lane-defaults" {
             self.inner.calls.push(spec.clone());
-            let pinned = match self.lane {
+            let entry = (0..qaren::adapters::ios::lane_defaults().len())
+                .find(|&entry| {
+                    qaren::adapters::ios::lane_write_spec(&spec.args[2], entry).args == spec.args
+                })
+                .expect("a lane write sets one pinned value");
+            self.lane_written.insert(entry);
+            return CmdOutput::success("");
+        }
+        if spec.label == "simctl-lane-read" {
+            self.inner.calls.push(spec.clone());
+            return CmdOutput::success(&lane_export_of(&spec.args[5], |entry| match self.lane {
                 Lane::Pinned => true,
-                Lane::Fresh => written >= qaren::adapters::ios::lane_defaults().len(),
+                Lane::Fresh => self.lane_written.contains(&entry),
                 Lane::Stuck => false,
-            };
-            return CmdOutput::success(&if spec.label == "simctl-lane-read" {
-                lane_export(&spec.args[5], pinned)
-            } else {
-                String::new()
-            });
+            }));
         }
         if self.container_is_installed_app && spec.label == "simctl-app-container" {
             self.container_is_installed_app = false;
@@ -916,13 +1348,7 @@ impl qaren::exec::Runner for IosBuildRunner {
             self.inner.calls.push(spec.clone());
             return CmdOutput::success(&format!("{installed}\n"));
         }
-        let output = self.inner.execute(spec, interruptible);
-        if spec.label == "adb-install" && output.ok() {
-            if let Some(bytes) = self.apk_replacement_after_install.take() {
-                std::fs::write(spec.args.last().unwrap(), bytes).unwrap();
-            }
-        }
-        output
+        self.inner.execute(spec, interruptible)
     }
     fn execute_private(
         &mut self,
@@ -930,6 +1356,21 @@ impl qaren::exec::Runner for IosBuildRunner {
         input: &[u8],
         interruptible: bool,
     ) -> qaren::exec::PrivateOutput {
+        if self.real_private.as_deref() == Some(spec.label.as_str()) {
+            self.inner.calls.push(spec.clone());
+            let isolated = self.isolated(spec);
+            let mut real = qaren::exec::RealRunner::new();
+            real.keep_from_children(&self.kept);
+            return real.execute_private(&isolated, input, interruptible);
+        }
+        // Answered from the bundle the build wrote, so a check that reads the wrong one picks the wrong one.
+        if spec.label == "ios-built-app-info" {
+            let info = std::fs::read_to_string(spec.args.last().unwrap()).unwrap();
+            self.inner.calls.push(spec.clone());
+            let mut plutil = MockRunner::new();
+            plutil.expect_run("plutil", CmdOutput::success(&info));
+            return plutil.execute_private(spec, input, interruptible);
+        }
         if spec.label == "ios-app-info" {
             if let Some(root) = self.symlink_build_root.take() {
                 let app = PathBuf::from(spec.args.last().unwrap());
@@ -939,6 +1380,24 @@ impl qaren::exec::Runner for IosBuildRunner {
                 std::fs::rename(&source, &outside).unwrap();
                 std::os::unix::fs::symlink(&outside, &source).unwrap();
             }
+        }
+        if let Some(core) = self
+            .built_core
+            .as_mut()
+            .filter(|_| spec.label == "plan-preflight")
+        {
+            self.inner.calls.push(spec.clone());
+            // Only the fixture has a model to answer a plan's phrases.
+            let judged = core.script.get("screens").is_some();
+            let spec = core.spec(
+                spec,
+                if judged {
+                    WALK_FIXTURE
+                } else {
+                    "dist/qa/walk.js"
+                },
+            );
+            return core.runner.execute_private(&spec, input, interruptible);
         }
         self.inner.execute_private(spec, input, interruptible)
     }
@@ -978,6 +1437,44 @@ impl qaren::exec::Runner for IosBuildRunner {
         }
         self.inner.spawn_group_unchecked(spec, log)
     }
+    fn run_gated(
+        &mut self,
+        spec: &qaren::exec::CmdSpec,
+        opened: &mut dyn FnMut(i32, Option<qaren::runrecord::PidIdentity>) -> bool,
+    ) -> (CmdOutput, Option<i32>) {
+        let Some((label, argv)) = self.real_gated.clone().filter(|(label, _)| *label == spec.label) else {
+            return (self.run(spec), None);
+        };
+        if let Some(observe) = self.observe.as_mut() {
+            observe(spec);
+        }
+        self.inner.calls.push(spec.clone());
+        let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+        let mut standin = qaren::exec::CmdSpec::new(&label, &argv[0], &args, spec.timeout_seconds);
+        standin.cwd = spec.cwd.clone();
+        let gated = &mut self.gated_group;
+        qaren::exec::RealRunner::new().run_gated(&standin, &mut |pid, identity| {
+            *gated = Some(pid);
+            opened(pid, identity)
+        })
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)?;
+        let named = resources_at_start(&self.inner, pid);
+        let groups = [
+            named.metro.map(|r| (r.spawned.pgid, r.identity)),
+            named.tunnel.map(|r| (r.spawned.pgid, r.identity)),
+            named.adb_server.map(|r| (r.spawned.pgid, r.identity)),
+            named.recorder.map(|r| (r.pid.unwrap(), r.birth)),
+        ];
+        assert!(
+            groups.into_iter().flatten().any(|(pgid, identity)| {
+                pgid == pid && identity.is_some_and(|identity| identity.pid == pid)
+            }),
+            "{pid} must be recorded before opening its gate"
+        );
+        Ok(())
+    }
     fn spawn_piped_unchecked(
         &mut self,
         spec: &qaren::exec::CmdSpec,
@@ -985,6 +1482,30 @@ impl qaren::exec::Runner for IosBuildRunner {
     ) -> std::io::Result<qaren::exec::PipedChild> {
         if let Some(observe) = self.observe.as_mut() {
             observe(spec);
+        }
+        let played = |core: &&mut BuiltCore| spec.label == "core-walk" && !core.script.is_null();
+        if let Some(core) = self.built_core.as_mut().filter(played) {
+            // The scripted child holds the walk's place among the run's commands, and its process number: a real
+            // one can be the number the script gave another process.
+            let pid = self.inner.spawn_piped_unchecked(spec, log)?.pid;
+            // The app proves itself with what its own launch command gave it, not with the walk's request.
+            let launched = self.inner.calls.iter().find_map(|call| {
+                let flag =
+                    |arg: &String| arg.ends_with("mock-nonce") || arg.ends_with("mock.nonce");
+                call.args.iter().skip_while(|arg| !flag(arg)).nth(1)
+            });
+            core.script["nonce"] = launched
+                .expect("the launch carries a nonce")
+                .as_str()
+                .into();
+            let spec = core.spec(spec, WALK_FIXTURE);
+            let child = core.runner.spawn_piped_unchecked(&spec, log)?;
+            return Ok(qaren::exec::PipedChild { pid, ..child });
+        }
+        if self.real_piped.as_ref().is_some_and(|(label, _)| *label == spec.label) {
+            self.inner.calls.push(spec.clone());
+            let isolated = self.isolated(spec);
+            return self.real_piped.as_mut().unwrap().1.spawn_piped_unchecked(&isolated, log);
         }
         if let Some(fault) = self
             .build_spawn_fault
@@ -1054,6 +1575,7 @@ impl qaren::exec::Runner for IosBuildRunner {
                 output,
                 xcode: spec.label == "xcodebuild-ios",
                 ambiguous_app: self.ambiguous_app,
+                app_clip: self.app_clip,
                 workspace_mutation: (spec.label == "expo-prebuild")
                     .then(|| self.workspace_mutation.clone())
                     .flatten(),
@@ -1062,6 +1584,10 @@ impl qaren::exec::Runner for IosBuildRunner {
         Ok(child)
     }
     fn sleep(&mut self, duration: std::time::Duration) {
+        // The scripted clock moves at once; a real child needs real time to reach its exit between polls.
+        if self.real_piped.is_some() {
+            std::thread::sleep(duration.min(std::time::Duration::from_millis(20)));
+        }
         self.inner.sleep(duration);
     }
     fn log_lines(&mut self, log: &std::path::Path) -> Option<u64> {
@@ -1074,7 +1600,11 @@ impl qaren::exec::Runner for IosBuildRunner {
         self.inner.commands_executed()
     }
     fn cancellation(&self) -> Option<String> {
-        if self.cancel_once_exists.as_ref().is_some_and(|path| path.exists()) {
+        if self
+            .cancel_once_exists
+            .as_ref()
+            .is_some_and(|path| path.exists())
+        {
             return Some("received SIGTERM".into());
         }
         self.inner.cancellation()
@@ -1147,6 +1677,30 @@ const THUMB_BYTES: usize = 60 * 130;
 const FRAME_S: f64 = 1.0 / 30.0;
 const EDGE_S: f64 = 0.001;
 
+// Makes `fd` a pipe whose only reader is closed, so every write to it fails. The pipe is made inside the
+// target child after fork, so no other process, such as a child another test spawns meanwhile, can inherit a
+// reader and keep it open.
+pub fn readerless(
+    command: &mut std::process::Command,
+    fd: libc::c_int,
+) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(move || {
+            let mut fds = [0; 2];
+            if libc::pipe(fds.as_mut_ptr()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fds[0]);
+            if libc::dup2(fds[1], fd) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::close(fds[1]);
+            Ok(())
+        })
+    }
+}
+
 pub fn checked_stdout(command: &mut std::process::Command, path: &Path) -> Vec<u8> {
     let output = command
         .output()
@@ -1187,6 +1741,28 @@ fn frame_times(path: &Path) -> Vec<f64> {
         .collect();
     times.sort_by(f64::total_cmp);
     times
+}
+
+/// The average colour of each decoded frame.
+pub fn frame_colours(video: &Path) -> Vec<[u8; 3]> {
+    checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(video)
+            .args([
+                "-vf",
+                "scale=1:1:flags=area",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "-",
+            ]),
+        video,
+    )
+    .chunks_exact(3)
+    .map(|p| [p[0], p[1], p[2]])
+    .collect()
 }
 
 fn frame_thumbs(path: &Path, count: usize) -> Vec<Vec<u8>> {
@@ -1386,6 +1962,19 @@ pub fn seed_cached_apk_for(repo: &Path, app: &Path, abi: Option<&str>) -> std::p
     )
     .unwrap();
     apk
+}
+
+// A stored iOS build whose native fingerprint matches the test app, so an iOS check installs it.
+pub fn seed_cached_app(repo: &Path, app: &Path) {
+    let built = repo.join("cached/testapp.app");
+    write_ios_app(&built);
+    let mut inputs = MockRunner::new();
+    inputs.expect_run("ls-files", CmdOutput::success(""));
+    script_xcode(&mut inputs);
+    let inputs = qaren::fingerprint::compute(&mut inputs, repo, app, "ios").unwrap();
+    let kind = qaren::buildplan::ArtifactKind::AppBundle;
+    let store = repo.join(".native-store");
+    seed_store(&store, "ios", &inputs.value, &built, kind);
 }
 
 pub fn seed_generated_native_state(repo: &Path, platform: &str, fingerprint: &str) -> PathBuf {

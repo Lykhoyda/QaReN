@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ import {
 } from '../../../dist/qa/blocks.js';
 import { HideEvidence, HideTransitionError } from '../../../dist/domain/keyboard-hide.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
+import { androidAppProcessId } from '../../../dist/handlers/device-session.js';
 import {
   admitPlannedKeyboardHide,
   androidKeyboardHideAdapter,
@@ -78,6 +80,8 @@ interface Device {
   focusMoves?: 'first-read' | 'after-blur';
   pids: number[];
   afterBlurPid?: () => number | undefined;
+  // What `pidof` and `ps` print to QaReN's own reader, in place of the ids above; its pause is run time.
+  adb?: (args: string[]) => string;
   blur: Blur;
   hide: HideReply;
   world: boolean;
@@ -98,6 +102,9 @@ interface Device {
   emptyFirstSampleAt?: number;
   // This capture runs past the line's whole budget and then fails (1-based).
   captureOverrunAt?: number;
+  // The screen cannot be read from this capture on (1-based), and what Android then names in front.
+  unreadableFrom?: number;
+  front?: { code: string; message: string };
   // QaReN's own runner stops answering at the first screen read after the blur, and what asking
   // the runner recovery port then answers; without it the walker has no recovery port.
   runnerDiesAfterBlur?: boolean;
@@ -324,6 +331,7 @@ function raw(keyboard: boolean, title: string, overlay?: 'fab' | 'alert', done?:
 }
 
 interface Run {
+  ledger: Awaited<ReturnType<typeof runPlan>>;
   changedLines: (number | undefined)[];
   verdict: string;
   code?: string;
@@ -402,6 +410,8 @@ async function run(
     captures++;
     if (d.runnerDiesAfterBlur && d.log.includes('blur') && !d.log.includes('recover'))
       throw new NativeCaptureError();
+    if (d.unreadableFrom !== undefined && captures >= d.unreadableFrom)
+      throw new NativeCaptureError();
     if (d.captureOverrunAt === captures) {
       d.shift = (d.shift ?? 0) + 20_000;
       throw new Error('the capture ran out of time');
@@ -456,6 +466,13 @@ async function run(
       d.focusedWindow = 5;
     return screen;
   };
+  if (d.front) {
+    const refusal = d.front;
+    fixture.deps.failureFront = async () => {
+      d.log.push('front');
+      return { refusal, clause: `; ${refusal.message}` };
+    };
+  }
   if (d.recover) {
     const answer = d.recover;
     fixture.deps.recoverRunner = async () => {
@@ -495,10 +512,20 @@ async function run(
       deviceId: DEVICE,
       helperWorld,
       runtimeWorld: (screen: Screen) => worlds.get(screen),
-      appProcess: async (appId: string, deviceId: string) => {
+      appProcess: async (appId: string, deviceId: string, options: { known?: number }) => {
         assert.equal(appId, APP);
         assert.equal(deviceId, DEVICE);
         d.log.push('pid');
+        const { adb } = d;
+        if (adb)
+          return androidAppProcessId(appId, deviceId, {
+            ...options,
+            run: async (args) => ({ code: 0, stdout: adb(args), stderr: '' }),
+            pause: async (ms) => {
+              d.log.push('pause');
+              d.shift = (d.shift ?? 0) + ms;
+            },
+          });
         if (d.afterBlurPid && d.log.includes('blur')) return d.afterBlurPid();
         return d.pids.length > 1 ? d.pids.shift() : (d.pids[0] ?? 4242);
       },
@@ -519,6 +546,7 @@ async function run(
   sends = d.log.filter((entry) => entry === 'blur' || entry === 'hide').length;
   const row = result.steps.at(-1);
   return {
+    ledger: result,
     changedLines: (result.continuityEvents ?? [])
       .filter((e) => e.signal === 'app-process-changed')
       .map((e) => e.line),
@@ -876,6 +904,33 @@ test('a lost native reply is read once from the journal and never resent', async
   assert.equal(outcome.log.filter((entry) => entry === 'status').length, 1);
 });
 
+// The CLI consumes this same ledger. Timestamps and capture metadata vary between walks.
+const changedHide: Run['ledger'] = JSON.parse(
+  readFileSync(new URL('../../fixtures/hide-process-changed.json', import.meta.url), 'utf8'),
+);
+function hideReport({ verdict, steps, failure, continuityEvents }: Run['ledger']) {
+  assert.ok(failure);
+  const { step, seen, cause, subreason } = failure;
+  return {
+    verdict,
+    steps: steps.map(({ origin, line, text, attempt, kind, outcome, reason }) => ({
+      origin,
+      line,
+      text,
+      attempt,
+      kind,
+      outcome,
+      reason,
+    })),
+    failure: { step, seen, cause, subreason },
+    continuityEvents: continuityEvents?.map(({ signal, line, counted }) => ({
+      signal,
+      line,
+      counted,
+    })),
+  };
+}
+
 for (const videoPolicy of ['non-strict', 'strict'] as const) {
   test(`${videoPolicy} reader loss after blur stops before a second PID or restart`, async () => {
     const outcome = await run(device({ runnerDiesAfterBlur: true, recover: 'relaunched' }), {
@@ -892,39 +947,47 @@ for (const videoPolicy of ['non-strict', 'strict'] as const) {
     assert.deepEqual(outcome.changedLines, []);
     assert.doesNotMatch(outcome.seen ?? '', /APP_PROCESS_CHANGED/);
   });
-  test(`${videoPolicy} only timely process proof adds a cause to an uncertain Hide`, async () => {
+  test(`${videoPolicy} only timely process proof adds a cause to an uncertain Hide`, async (t) => {
     for (const sample of ['replacement', 'absent', 'invalid', 'fault', 'late', 'cancel'] as const) {
-      const d: DeviceWithCancel = device({ recover: 'relaunched' });
-      d.afterBlurPid = () => {
-        if (sample === 'absent') return undefined;
-        if (sample === 'fault') throw new Error('PRIVATE-PID');
-        if (sample === 'invalid') return 0;
-        if (sample === 'late') d.shift = 6000;
-        if (sample === 'cancel') d.cancelled = true;
-        return 9999;
-      };
-      if (sample === 'cancel') {
-        await assert.rejects(
-          run(d, { videoPolicy }),
-          (error: unknown) => error instanceof QaDispatchError && error.code === 'RUN_CANCELLED',
-        );
-        continue;
-      }
-      const outcome = await run(d, { videoPolicy });
-      assert.equal(outcome.verdict, 'FAIL', sample);
-      assert.equal(outcome.cause, 'keyboard_hide');
-      assert.equal(
-        outcome.subreason,
-        sample === 'late' ? 'deadline-expired' : 'context-unverified',
-      );
-      assert.equal(outcome.sends, 1);
-      assert.ok(!outcome.log.includes('recover'));
-      assert.match(outcome.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN:/);
-      assert.doesNotMatch(outcome.seen ?? '', /9999|PRIVATE-PID/);
-      const changed = sample === 'replacement' || sample === 'absent';
-      assert.equal(outcome.seen?.includes('APP_PROCESS_CHANGED'), changed, sample);
-      assert.equal(outcome.reason, outcome.seen);
-      assert.deepEqual(outcome.changedLines, changed ? [1] : []);
+      await t.test(sample, async () => {
+        const d: DeviceWithCancel = device({ recover: 'relaunched' });
+        d.afterBlurPid = () => {
+          if (sample === 'absent') return undefined;
+          if (sample === 'fault') throw new Error('PRIVATE-PID');
+          if (sample === 'invalid') return 0;
+          if (sample === 'late') d.shift = 6000;
+          if (sample === 'cancel') d.cancelled = true;
+          return 9999;
+        };
+        if (sample === 'cancel') {
+          await assert.rejects(
+            run(d, { videoPolicy }),
+            (error: unknown) => error instanceof QaDispatchError && error.code === 'RUN_CANCELLED',
+          );
+          return;
+        }
+        const outcome = await run(d, { videoPolicy });
+        assert.equal(outcome.verdict, 'FAIL', sample);
+        assert.equal(outcome.cause, 'keyboard_hide');
+        const changed = sample === 'replacement' || sample === 'absent';
+        if (changed) {
+          assert.deepEqual(hideReport(outcome.ledger), hideReport(changedHide));
+          assert.equal(outcome.ledger.continuityEventsDropped, 0);
+          assert.deepEqual(outcome.log.slice(outcome.log.indexOf('blur') + 1), ['health', 'pid']);
+        } else {
+          assert.equal(
+            outcome.subreason,
+            sample === 'late' ? 'deadline-expired' : 'context-unverified',
+          );
+        }
+        assert.equal(outcome.sends, 1);
+        assert.ok(!outcome.log.includes('recover'));
+        assert.match(outcome.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN:/);
+        assert.doesNotMatch(outcome.seen ?? '', /9999|PRIVATE-PID/);
+        assert.equal(outcome.seen?.includes('APP_PROCESS_CHANGED'), changed, sample);
+        assert.equal(outcome.reason, outcome.seen);
+        assert.deepEqual(outcome.changedLines, changed ? [1] : []);
+      });
     }
   });
 }
@@ -985,12 +1048,42 @@ test('an app process change before any send refuses; after a send it is uncertai
   assert.equal(before.verdict, 'REFUSED', JSON.stringify(before));
   assert.equal(before.code, 'ACTION_CONTEXT_CHANGED');
   assert.equal(before.sends, 0);
-  const pids = Array.from({ length: 4 }, () => 4242);
-  const after = await run(device({ pids: [...pids, 4242, 9999], blur: 'ignored' }));
-  assert.equal(after.verdict, 'FAIL', JSON.stringify(after));
-  assert.equal(after.subreason, 'context-unverified');
-  assert.match(after.seen ?? '', /APP_PROCESS_CHANGED/);
-  assert.equal(after.sends, 1);
+  // The Hide-only diagnosis is not a reason a generic dispatch may supply.
+  const error = new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'app-process-changed');
+  assert.equal(error.uncertainReason, 'unknown');
+  for (const videoPolicy of ['non-strict', 'strict'] as const) {
+    const d = device({ pids: [4242, 4242, 4242, 4242, 4242, 9999], blur: 'ignored' });
+    const after = await run(d, { videoPolicy });
+    assert.deepEqual(hideReport(after.ledger), hideReport(changedHide));
+    assert.equal(after.sends, 1);
+    assert.deepEqual(after.log.slice(after.log.indexOf('blur') + 1), [
+      'health',
+      'pid',
+      'capture',
+      'health',
+      'state',
+      'pid',
+    ]);
+  }
+});
+
+// Source: the report that Hide the keyboard refused a healthy Android app because a process it had just forked was
+// listed beside it. Ids and parents recorded on an API 34 emulator.
+test('a process the app has just forked does not stop Hide, and a restarted app still does', async () => {
+  const forked = (args: string[]) =>
+    args.includes('ps') ? '  PID  PPID\n 8195   349\n 8321  8195\n' : '8195 8321\n';
+  const healthy = await run(device({ adb: forked }));
+  assert.equal(healthy.verdict, 'PASS', JSON.stringify(healthy));
+  assert.equal(healthy.sends, 1);
+  // Only the first reading chooses the app: a second look beside every screen read would age it.
+  assert.equal(healthy.log.filter((entry) => entry === 'pause').length, 1);
+
+  const d = device();
+  d.adb = (args) => (d.log.includes('capture') ? '4813 4902\n' : forked(args));
+  const restarted = await run(d);
+  assert.equal(restarted.verdict, 'REFUSED', JSON.stringify(restarted));
+  assert.equal(restarted.code, 'ACTION_CONTEXT_CHANGED');
+  assert.equal(restarted.sends, 0);
 });
 
 test('a capture that contradicts the focused keyboard state refuses with nothing sent', async () => {
@@ -1250,6 +1343,33 @@ test('a Hide read keeps its first empty native sample terminal, never retried in
   );
 });
 
+test('an unreadable screen before Hide sends anything is refused with the window Android has in front', async () => {
+  const front = {
+    code: 'ANDROID_WALK_NOT_RESPONDING_IN_FRONT',
+    message: 'front: system-dialog; reason: not-responding; process: system-ui',
+  };
+  // The first read, the read that confirms a hidden keyboard, and the read just before the send.
+  for (const [keyboard, unreadableFrom] of [
+    [true, 1],
+    [false, 2],
+    [true, 2],
+  ] as const) {
+    const at = `keyboard=${keyboard} read=${unreadableFrom}`;
+    const named = await run(device({ keyboard, unreadableFrom, front }));
+    assert.equal(named.verdict, 'REFUSED', at);
+    assert.equal(named.code, front.code, at);
+    assert.equal(named.seen, front.message, at);
+    assert.equal(named.sends, 0, at);
+    assert.equal(named.log.filter((entry) => entry === 'front').length, 1, at);
+    const unnamed = await run(device({ keyboard, unreadableFrom }));
+    assert.equal(unnamed.code, 'NATIVE_CAPTURE_UNAVAILABLE', at);
+  }
+  const sent = await run(device({ runnerDiesAfterBlur: true, front }));
+  assert.equal(sent.verdict, 'FAIL');
+  assert.match(sent.seen ?? '', /^ACTION_OUTCOME_UNCERTAIN: /);
+  assert.equal(sent.log.includes('front'), false);
+});
+
 test('a status shell must say ok: true before its journal entry can attest a keyboard state', async () => {
   for (const ok of ['true', 1, undefined]) {
     const d = device({ keyboard: false });
@@ -1417,6 +1537,19 @@ test('a saved Hide block replays once, and a later selector miss patches from th
       [2, 3],
     ],
   );
+  for (const videoPolicy of ['non-strict', 'strict'] as const) {
+    const changed = device({ doneButton: 'qa-done', afterBlurPid: () => 9999 });
+    const stopped = await run(changed, { plan, store, videoPolicy });
+    assert.equal(stopped.path, 'replay');
+    assert.equal(stopped.verdict, 'FAIL');
+    assert.deepEqual(hideReport(stopped.ledger).failure, { ...changedHide.failure, step: 2 });
+    assert.deepEqual(stopped.changedLines, [2]);
+    assert.deepEqual(stopped.ledger.blocksWritten, []);
+    assert.deepEqual(changed.starts, [2]);
+    assert.equal(stopped.sends, 1);
+    assert.equal(presses(stopped), 0);
+    assert.equal(readFileSync(file, 'utf8'), saved);
+  }
   const renamed = device({ doneButton: 'qa-finish' });
   const patched = await run(renamed, { plan, store });
   assert.equal(patched.verdict, 'PASS', JSON.stringify(patched));

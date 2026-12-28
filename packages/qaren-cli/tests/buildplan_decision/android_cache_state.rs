@@ -1,7 +1,8 @@
 use super::*;
 use qaren::buildplan::{
-    android_artifact_bucket, cache_dir, ensure_cache_ignored, reconstruct_android_state, save_json,
-    Reconstruction, ARTIFACT_STATE_RECORD, CACHE_IGNORE_BODY, CACHE_IGNORE_FILE,
+    android_artifact_bucket, cache_dir, ensure_cache_ignored, load_state,
+    reconstruct_android_state, save_json, state_path, withdraw_android_apk, Reconstruction,
+    ARTIFACT_STATE_RECORD, CACHE_IGNORE_BODY, CACHE_IGNORE_FILE,
 };
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -215,6 +216,49 @@ fn reconstruction_never_reads_another_fingerprints_bucket() {
         Reconstruction::NotApplied("no-retained-artifact")
     ));
     assert!(!android_artifact_bucket(&repo, APP_ID, other).exists());
+}
+
+#[test]
+fn a_withdrawn_apk_leaves_no_copy_to_rebuild_the_state_from() {
+    let repo = temp_dir();
+    let (older, record) = cache_generation(&repo, "check-20261207T100000Z", OLDER);
+    save_json(&older, &record).unwrap();
+    let (newer, record) = cache_generation(&repo, "check-20261207T110000Z", NEWER);
+    save_json(&newer, &record).unwrap();
+    let state = state_path(&repo, "android", APP_ID);
+    save_json(&state, &record).unwrap();
+    let sha256 = &record.artifact.as_ref().unwrap().sha256;
+
+    assert!(withdraw_android_apk(&repo, APP_ID, FINGERPRINT, sha256).unwrap());
+
+    assert!(matches!(
+        load_state(&repo, "android", APP_ID),
+        StateStatus::Missing
+    ));
+    assert_not_applied(&repo, "no-retained-artifact", "withdrawn");
+    // Nothing is left to remove, as when the cache folder was cleared during the install.
+    assert!(withdraw_android_apk(&repo, APP_ID, FINGERPRINT, sha256).unwrap());
+}
+
+// The reuse route holds no build lock, so another run can store a build during the install.
+#[test]
+fn a_withdrawal_spares_a_build_that_another_run_stored_since() {
+    let repo = temp_dir();
+    let state = state_path(&repo, "android", APP_ID);
+    let (path, record) = cache_generation(&repo, "check-20261207T110000Z", NEWER);
+    save_json(&path, &record).unwrap();
+    save_json(&state, &record).unwrap();
+
+    assert!(!withdraw_android_apk(&repo, APP_ID, FINGERPRINT, &"0".repeat(64)).unwrap());
+    assert!(path.is_file() && state.is_file());
+
+    // A state for other inputs stays; only the rejected fingerprint's copies go.
+    let other = "rnfp1:fedcba9876543210fedcba9876543210";
+    let rejected = android_artifact_bucket(&repo, APP_ID, other);
+    fs::create_dir_all(rejected.join("check-20261207T100000Z")).unwrap();
+    assert!(withdraw_android_apk(&repo, APP_ID, other, &"0".repeat(64)).unwrap());
+    assert!(!rejected.exists());
+    assert!(path.is_file() && state.is_file());
 }
 
 // An APK mismatch never authorizes reuse; committed Android inputs can still be compiled.

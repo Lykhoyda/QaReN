@@ -225,6 +225,7 @@ export interface EvaluateResult {
 }
 
 export type ToolErrorCode =
+  | 'MOCK_SCENARIO_LOST'
   | 'SESSION_AUTHORITY_REQUIRED'
   | 'SESSION_NOT_INITIALIZED'
   | 'SESSION_OWNER_LOST'
@@ -422,10 +423,14 @@ export type ToolErrorCode =
   | 'DOUBLE_TAP_UNSUPPORTED'
   // A SpringBoard alert tap the runner refused before tapping, or one it could not prove.
   | 'SYSTEM_ALERT_NOT_FOUND'
+  | 'SYSTEM_ALERT_TITLE_MISMATCH'
   | 'SYSTEM_ALERT_BUTTON_NOT_FOUND'
   | 'SYSTEM_ALERT_BUTTON_AMBIGUOUS'
   | 'SYSTEM_ALERT_CHANGED'
   | 'SYSTEM_ALERT_TAP_FAILED'
+  // A system prompt opened just before a gesture; the runner pressed none of its buttons.
+  | 'SYSTEM_ALERT_INTERRUPTION'
+  | 'SYSTEM_ALERT_UNREADABLE'
   // Android: no system dialog window is in front of the app, so nothing was tapped.
   | 'NO_SYSTEM_DIALOG'
   | 'DIALOG_TAP_UNPROVEN'
@@ -443,7 +448,8 @@ export type ToolErrorCode =
   | 'NO_E2E_TESTS'
   | 'E2E_RUN_ACTIVE'
   | 'E2E_RUN_CRASHED'
-  | 'SCROLL_BAND_TOO_SMALL';
+  | 'SCROLL_BAND_TOO_SMALL'
+  | 'MOCK_SCENARIO_PROCESS_UNPROVEN';
 
 export interface ResultEnvelope<T = unknown> {
   ok: boolean;

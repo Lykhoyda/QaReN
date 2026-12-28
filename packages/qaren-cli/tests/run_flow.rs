@@ -1,7 +1,23 @@
 #[path = "run_flow/android_cache_state.rs"]
 mod android_cache_state;
+#[path = "run_flow/android_continue.rs"]
+mod android_continue;
 #[path = "run_flow/android_dynamic_config.rs"]
 mod android_dynamic_config;
+#[path = "run_flow/android_kept_build.rs"]
+mod android_kept_build;
+#[path = "run_flow/android_lock_service.rs"]
+mod android_lock_service;
+#[path = "run_flow/android_metro_port.rs"]
+mod android_metro_port;
+#[path = "run_flow/android_native_cap.rs"]
+mod android_native_cap;
+#[path = "run_flow/app_end.rs"]
+mod app_end;
+#[path = "run_flow/app_file.rs"]
+mod app_file;
+#[path = "run_flow/check_video.rs"]
+mod check_video;
 mod common;
 #[path = "run_flow/host_memory_wait.rs"]
 mod host_memory_wait;
@@ -11,6 +27,12 @@ mod host_numbers;
 mod installed_app;
 #[path = "run_flow/installed_app_physical.rs"]
 mod installed_app_physical;
+#[path = "run_flow/login_clip.rs"]
+mod login_clip;
+#[path = "run_flow/no_build.rs"]
+mod no_build;
+#[path = "run_flow/mock_scenario.rs"]
+mod mock_scenario;
 #[path = "run_flow/non_development_notice.rs"]
 mod non_development_notice;
 #[path = "run_flow/own_runner_host.rs"]
@@ -99,11 +121,53 @@ fn script_plan_requiring(
     required: &[&str],
     non_secret: &[&str],
 ) {
+    script_plan_replies(mock, repo, required, non_secret, None, None);
+}
+
+// What the core prepares for the plan's Answer lines, whose grammar only the core reads.
+fn answer_blocks(plan: &[u8]) -> serde_json::Value {
+    let text = String::from_utf8_lossy(plan);
+    let items: Vec<serde_json::Value> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let file = line.split("with fixture \"").nth(1)?.split('"').next()?;
+            Some(
+                serde_json::json!({"line": i + 1, "kind": "request-fault", "fault": {
+                "action": {"kind": "fixture", "fixtureFile": file, "status": 200},
+                "method": "GET", "text": "/items", "scope": "next", "count": 1}}),
+            )
+        })
+        .collect();
+    if items.is_empty() {
+        return serde_json::json!([]);
+    }
+    serde_json::json!([{ "items": items }])
+}
+
+// The plan replies of an installed-app run under the default settings: only such a run asks for the plan's requires
+// app line and has a core repeat what it keeps of the screen.
+fn script_installed_plan(mock: &mut MockRunner, repo: &Path, required_app: serde_json::Value) {
+    script_plan_replies(mock, repo, &[], &[], Some(required_app), Some("hide-text"));
+}
+
+fn script_plan_replies(
+    mock: &mut MockRunner,
+    repo: &Path,
+    required: &[&str],
+    non_secret: &[&str],
+    required_app: Option<serde_json::Value>,
+    // What the core repeats of the run's screen setting; an older core repeats nothing.
+    screen_content: Option<&str>,
+) {
+    if mock.built_core.is_some() {
+        return;
+    }
     mock.environment
         .insert("TYPESAFE_API_KEY".into(), TEST_KEY.into());
     let plan = std::fs::read(repo.join("test-app/plan.md")).unwrap();
     let output = serde_json::json!({"ok":true,"prepared":{
-        "hash":qaren::candidate::sha256_hex(&plan),"blocks":[]
+        "hash":qaren::candidate::sha256_hex(&plan),"blocks":answer_blocks(&plan)
     },"jev":probe_json()});
     let config = std::fs::read_to_string(repo.join("test-app/.qaren/config.yaml")).unwrap();
     let login = config
@@ -120,7 +184,13 @@ fn script_plan_requiring(
     let inventory = inventory.to_string();
     mock.expect_run("walk.js --preflight-stdin", CmdOutput::success(&inventory));
     let mut output = private_preflight(output);
+    if let Some(policy) = screen_content {
+        output["screenContent"] = policy.into();
+    }
     output["requiredInputs"] = serde_json::json!(required);
+    if let Some(required_app) = required_app {
+        output["requiredApp"] = required_app;
+    }
     if !non_secret.is_empty() {
         output["nonSecretInputs"] = serde_json::json!(non_secret);
     }
@@ -227,6 +297,8 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
         shutdown_device_on_exit: false,
         fresh_install: false,
         installed_app: false,
+        navigation_only: false,
+        mock_scenario: None,
         runtime_dir: PathBuf::from("/runtime"),
         node: Some(PathBuf::from("/usr/local/bin/node")),
         lock_root: repo.join(".locks"),
@@ -238,10 +310,15 @@ fn request(repo: &Path, app: &Path, step_seconds: u64) -> RunRequest {
             step_seconds,
         },
         pr: None,
+        pace_ms: None,
         hold: None,
         record: false,
         continuation: None,
         team: None,
+        dry_run: false,
+        host_os: "macos",
+        no_build: false,
+        app_file: None,
     }
 }
 
@@ -353,6 +430,71 @@ fn workspace_check_uses_a_gated_finite_build_and_persists_the_verified_artifact(
         .unwrap(),
         qaren::buildplan::CACHE_IGNORE_BODY
     );
+}
+
+// Paths as `pod install` wrote them: the first with React Native 0.85 and 0.89, the second with 0.89.
+// The Pods project compiles the first, and libraries with Fabric components import the second.
+// The build can write files back later, so both are read when the build command starts.
+#[test]
+fn a_clean_build_of_a_committed_ios_dir_keeps_what_pod_install_prepared() {
+    const PREPARED: [&str; 2] = [
+        "ios/build/generated/ios/ReactCodegen/safeareacontext/safeareacontext-generated.mm",
+        "ios/build/rncore-facades/React-RCTFabric/RCTFabricComponentsPlugins.h",
+    ];
+    for command in ["xcodebuild", "expo run:ios"] {
+        let (repo, app) = app_repo();
+        common::write_ios_workspace(&app, "ios/Native.xcworkspace");
+        if command == "xcodebuild" {
+            configure_workspace(&app, "ios/Native.xcworkspace", "Native");
+        }
+        for file in PREPARED {
+            let path = app.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file).unwrap();
+        }
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        if command == "xcodebuild" {
+            mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+        } else {
+            common::script_ios_deps(&mut mock);
+        }
+        script_provision_build(&mut mock, command, common::IOS_NATIVE_FILES);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+        let missing_at_build = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = missing_at_build.clone();
+        let project = app.clone();
+        mock.observe = Some(Box::new(move |spec| {
+            if matches!(spec.label.as_str(), "xcodebuild-ios" | "expo-run-ios") {
+                let missing: Vec<&str> = PREPARED
+                    .into_iter()
+                    .filter(|file| !project.join(file).is_file())
+                    .collect();
+                *seen.lock().unwrap() = Some(missing);
+            }
+        }));
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+        assert_eq!(
+            *missing_at_build.lock().unwrap(),
+            Some(Vec::new()),
+            "{command}"
+        );
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        let plan = receipt.build.unwrap();
+        assert_eq!(plan.decision, qaren::buildplan::BuildDecision::Clean);
+        assert!(!plan.regenerate_native_dir);
+        assert!(
+            receipt.outcomes["clean_preparation"].starts_with("kept ios/"),
+            "{}",
+            receipt.outcomes["clean_preparation"]
+        );
+    }
 }
 
 #[test]
@@ -681,9 +823,33 @@ fn continued_walk(
     exit: i32,
     cancel_after_report: bool,
 ) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
+    continued_walk_from(stdout, exit, cancel_after_report, |_, _| {})
+}
+
+// The same walk, once `arrange` has changed the source run's record or the mock.
+fn continued_walk_from(
+    stdout: &str,
+    exit: i32,
+    cancel_after_report: bool,
+    arrange: impl FnOnce(&mut qaren::continuation::AppProcessRecord, &mut MockRunner),
+) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
+    continued_walk_until(stdout, exit, cancel_after_report, arrange, script_teardown)
+}
+
+// The same walk, whose teardown `after_walk` scripts.
+fn continued_walk_until(
+    stdout: &str,
+    exit: i32,
+    cancel_after_report: bool,
+    arrange: impl FnOnce(&mut qaren::continuation::AppProcessRecord, &mut MockRunner),
+    after_walk: impl FnOnce(&mut MockRunner),
+) -> (common::TempRepo, RunRequest, MockRunner, qaren::receipt::Receipt) {
     let (repo, _app, mut req, artifact) = seeded_continue_check(false);
     req.hold = Some(false);
     let mut mock = MockRunner::new();
+    let mut source = RunRecord::load(&req.runs_root, "check-source").unwrap();
+    arrange(source.app_process.as_mut().unwrap(), &mut mock);
+    source.save(&req.runs_root).unwrap();
     if cancel_after_report {
         mock.cancel_once_exists =
             Some(RunRecord::run_dir(&req.runs_root, &run_id()).join("report.md"));
@@ -727,7 +893,7 @@ fn continued_walk(
     script_host_probe(&mut mock, UDID, hosts_absent());
     mock.expect_spawn_piped("walk.js", 9000, stdout, Some(exit));
     script_core_identity(&mut mock);
-    script_teardown(&mut mock);
+    after_walk(&mut mock);
 
     let receipt = run(&mut mock, &req);
     (repo, req, mock, receipt)
@@ -755,6 +921,44 @@ fn a_continued_check_walks_on_the_kept_app_without_installing_or_relaunching() {
     );
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
     assert_eq!(record.continuation.as_ref(), Some(continuation));
+}
+
+// Intent: the ask that a fixture's content never reaches a log. The kept app may still hold and print it, so the next
+// check withholds from its first install on and says so to the one after. Private text alone keeps the logs readable.
+#[test]
+fn a_check_continued_from_answered_requests_withholds_its_logs_and_passes_that_on() {
+    for answered in [true, false] {
+        let modes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = modes.clone();
+        let scope = std::sync::Arc::new(qaren::redact::InputValues::from_entries([]));
+        let (_repo, req, mock, receipt) = qaren::redact::with_input_scope(scope, || {
+            continued_walk_from(&pass_stdout(), 0, false, |source, mock| {
+                source.private_history = true;
+                source.answered_requests = answered;
+                mock.observe = Some(Box::new(move |spec| {
+                    seen.lock().unwrap().push((
+                        spec.label.clone(),
+                        qaren::redact::private_output_mode(),
+                        qaren::redact::withholds_command_output(),
+                    ));
+                }));
+            })
+        });
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0);
+        let modes = modes.lock().unwrap();
+        let from_install = modes
+            .iter()
+            .skip_while(|(label, ..)| label != "pnpm-install")
+            .collect::<Vec<_>>();
+        assert!(from_install.len() > 1, "{modes:?}");
+        for (label, core_log, command_output) in from_install {
+            assert_eq!((*core_log, *command_output), (answered, answered), "{label}");
+        }
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        let kept = record.app_process.unwrap();
+        assert_eq!((kept.answered_requests, kept.private_history), (answered, true));
+    }
 }
 
 // The walk reports a process change at a field or press step as an ordinary failure, and a later refusal can
@@ -1002,6 +1206,7 @@ fn a_continued_check_whose_kept_app_is_replaced_during_readiness_records_it_lost
         "simctl spawn",
         CmdOutput::success("513\t0\tUIKitApplication:com.rndevagent.testapp[abc]"),
     );
+    script_kept_app(&mut mock, 513);
     common::script_ios_metro_cleanup(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -1243,7 +1448,8 @@ fn a_relaunch_from_a_source_without_an_app_record_counts_as_private_history() {
         serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
     assert_eq!(sent["payload"]["privateHistory"], serde_json::json!(true));
     let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
-    assert!(record.app_process.as_ref().unwrap().private_history);
+    let kept = record.app_process.as_ref().unwrap();
+    assert!(kept.private_history && kept.answered_requests);
 }
 
 // A recording cannot mask private text the source run learned, so a check inheriting it records nothing and says so
@@ -1320,6 +1526,11 @@ fn a_check_inheriting_private_history_records_no_video() {
             "{case}"
         );
         let run_dir = req.runs_root.join(run_id());
+        assert_eq!(
+            check_video::video_lines(&run_dir),
+            ["- Video unavailable: inherited private history withholds recording. Next step: A check continuing from a run that typed or saw private text records no video. Record the journey in one check, without --continue-from."],
+            "{case}"
+        );
         assert!(!run_dir.join("media").exists(), "{case}");
         assert!(
             RunRecord::load(&req.runs_root, &run_id())
@@ -1328,6 +1539,188 @@ fn a_check_inheriting_private_history_records_no_video() {
                 .unwrap()
                 .private_history
         );
+    }
+}
+
+const ANSWER_PLAN: &str =
+    "1. Answer the next GET request to \"/items\" with fixture \"held.json\"\n2. Tap \"Tasks\"\n✓ \"Tasks\"\n";
+const FIXTURE_TEXT: &str = "{ \"title\": \"PRIVATE-MARKER-ALPHA\" }\n";
+
+fn assert_no_file_holds(dir: &Path, marker: &str) {
+    for entry in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+        if entry.path().is_dir() {
+            assert_no_file_holds(&entry.path(), marker);
+        } else {
+            let text = String::from_utf8_lossy(&std::fs::read(entry.path()).unwrap()).into_owned();
+            assert!(!text.contains(marker), "{}", entry.path().display());
+        }
+    }
+}
+
+// Intent: the product choice that a run with fixture answers keeps no screenshot and no video, and the ask that a
+// fixture's content reaches the core only through its private pipe.
+#[test]
+fn a_run_with_a_request_fixture_sends_it_privately_and_records_nothing() {
+    for record in [true, false] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join("plan.md"), ANSWER_PLAN).unwrap();
+        std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
+        std::fs::write(app.join(".qaren/fixtures/held.json"), FIXTURE_TEXT).unwrap();
+        let mut req = request(&repo, &app, 30);
+        req.record = record;
+        let rule = serde_json::json!({"line": 1, "action": "fixture", "status": 200, "fixtureFile": "held.json",
+            "method": "GET", "scope": "next", "count": 1});
+        let mut total = rule.clone();
+        total["matched"] = 1.into();
+        let result = serde_json::json!({"verdict": "PASS", "path": "walk", "blocks": [],
+            "steps": [{"block": "b", "line": 1, "attempt": 1, "kind": "step", "resolvedBy": "exact", "t": 0,
+                "outcome": "pass", "requestFault": rule}],
+            "jev": {"calls": 0, "medianMs": 0}, "llmTurns": 0, "escapes": 0, "recoveries": 0,
+            "requestFaults": {"rules": [total], "cleanup": "cleared"}});
+        let mut mock = MockRunner::new();
+        script_admitted_result(&mut mock, &repo, &result.to_string(), 0);
+        script_teardown(&mut mock);
+        let scope = std::sync::Arc::new(qaren::redact::InputValues::from_entries([]));
+        let ((receipt, events), withheld) = qaren::redact::with_input_scope(scope, || {
+            assert!(!qaren::redact::private_output_mode());
+            let ran = run_with_events(&mut mock, &req);
+            (
+                ran,
+                qaren::redact::private_output_mode() && qaren::redact::withholds_command_output(),
+            )
+        });
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+        assert!(withheld, "command and core logs stay withheld");
+        let record = RunRecord::load(&req.runs_root, &run_id()).unwrap();
+        assert!(record.app_process.unwrap().answered_requests);
+        let sent = core_request_payload(&mock);
+        assert_eq!(
+            sent["requestFixtures"],
+            serde_json::json!({"held.json": FIXTURE_TEXT})
+        );
+        assert_eq!(recording_stages(&events), ["skipped"]);
+        assert_eq!(
+            receipt.outcomes["video"],
+            "unavailable(request fixtures withhold recording)"
+        );
+        assert_eq!(receipt.outcomes["videoReason"], "request-fixture-withheld");
+        assert_eq!(
+            receipt.outcomes["video_next_step"],
+            "Use a separate run without request fixtures for visual evidence."
+        );
+        let receipt = serde_json::to_string(&receipt).unwrap();
+        assert!(
+            receipt.contains("held.json") && !receipt.contains("PRIVATE-MARKER"),
+            "{receipt}"
+        );
+        let run_dir = req.runs_root.join(run_id());
+        assert!(!run_dir.join("media").exists());
+        assert_no_file_holds(&run_dir, "PRIVATE-MARKER");
+        assert_eq!(
+            check_video::video_lines(&run_dir),
+            ["- Video unavailable: request fixtures withhold recording. Next step: Use a separate run without request fixtures for visual evidence."]
+        );
+        let report = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
+        assert!(
+            report.contains("line 1: 1 of 1 GET request matched fixture held.json (200); rules cleared in the app"),
+            "{report}"
+        );
+    }
+}
+
+// Intent: the ask that a missing or invalid fixture refuses with a typed code before the walk; nothing was borrowed yet.
+#[test]
+fn a_missing_request_fixture_refuses_before_any_device_is_read() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join("plan.md"), ANSWER_PLAN).unwrap();
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    script_plan(&mut mock, &repo);
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(mock.remaining(), 0, "{:?}", labels(&mock));
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::RequestFixtureInvalid);
+    assert_eq!(
+        failure.detail.as_str(),
+        "line 1: the request fixture \"held.json\" cannot be used: it is not in .qaren/fixtures"
+    );
+    assert!(!repo.join(".locks").exists());
+    assert!(!repo.join("runs").exists());
+}
+
+// Intent: a pull request run uses the pull request's own file, never the one in the owner's checkout, and takes it from
+// beside the selected config, as the README says, also when the run starts at the workspace root.
+#[test]
+fn a_pull_request_reads_its_fixture_at_the_head_and_refuses_a_checkout_that_differs() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join("plan.md"), ANSWER_PLAN).unwrap();
+    std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
+    std::fs::write(app.join(".qaren/fixtures/held.json"), FIXTURE_TEXT).unwrap();
+    let mut req = pr_request(&repo, &app);
+    let blob = "c".repeat(40);
+    let missing = "it is not in .qaren/fixtures";
+    let differs = "the checked-out file differs from the pull request's commit";
+    for (from_root, committed, staged, reason) in [
+        (false, false, false, missing),
+        (false, true, false, missing),
+        (true, false, false, missing),
+        (true, true, true, differs),
+    ] {
+        req.project_root = if from_root {
+            repo.to_path_buf()
+        } else {
+            app.clone()
+        };
+        if staged {
+            std::fs::write(app.join("staged-fixture.json"), "{}").unwrap();
+        }
+        let mut runner = PrRunner {
+            inner: MockRunner::new(),
+            app: app.clone(),
+            recorder_persisted_before_spawn: None,
+            fail_core_spawn: false,
+            planted_worktree_config: None,
+            worktree_config_planted: false,
+            fail_host_checkpoint: false,
+        };
+        let mock = &mut runner.inner;
+        script_pr_fetch_head(mock, &repo);
+        script_plan(mock, &repo);
+        for path in ["test-app", "test-app/.qaren", "test-app/.qaren/fixtures"] {
+            mock.expect_run(
+                &format!("--literal-pathspecs ls-tree -z -l {PR_HEAD} -- {path}"),
+                CmdOutput::success(&format!("040000 tree {PR_HEAD}       -\t{path}\0")),
+            );
+        }
+        let file = "test-app/.qaren/fixtures/held.json";
+        let entry = format!("100644 blob {blob}       2\t{file}\0");
+        mock.expect_run(
+            file,
+            CmdOutput::success(if committed { &entry } else { "" }),
+        );
+        if committed {
+            mock.expect_run(&format!("cat-file blob {blob}"), CmdOutput::success("[]"));
+            mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+            // Without a staged file the checkout holds no fixture at all, as a sparse checkout could leave it.
+            mock.expect_run("worktree add --detach", CmdOutput::success(""));
+            script_pr_head_inputs_from(mock, &repo, from_root);
+            mock.expect_run("du -sk", CmdOutput::success("4\n"));
+            mock.expect_run("worktree remove --force", CmdOutput::success(""));
+        }
+        let receipt = run(&mut runner, &req);
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Refused,
+            "{:?}",
+            receipt.failure
+        );
+        assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, FailureCode::RequestFixtureInvalid);
+        assert!(failure.detail.ends_with(reason), "{}", failure.detail);
+        assert!(!repo.join(".locks").exists());
     }
 }
 
@@ -1498,7 +1891,7 @@ fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_t
         req.platform = platform;
         req.device = Some(device.into());
         if pr {
-            req.pr = Some(qaren::run::PrTarget { target: "1".into() });
+            req.pr = Some(qaren::run::PrTarget { target: "1".into(), commit: None });
         }
         if !plan {
             req.plan_file = app.join("no-such-plan.md");
@@ -1509,7 +1902,7 @@ fn a_misplaced_attach_limit_fails_before_the_node_check_and_the_receipt_states_t
         assert_eq!(receipt.result, ReceiptResult::Failed);
         assert_eq!(receipt.phase, "config");
         assert_eq!(receipt.run_id, "none");
-        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
+        let fix = "in the config file, correct what the detail identifies; this qaren reads, at the top level: appId, video, packageManager, registryAuthEnv, metroPort, ios, android, installedApp, nodePath, devClientScheme, loginBlock, loginMarker, savePlans, proofInDescription, keepBlocksLocal, depsCache, build, deadlines; under `ios:`: deviceType, runtime, build, device; under `ios:` then `build:`: workspace, scheme; under `ios:` then `device:`: team; under `android:`: avd, playProtectAutoDecline; under `installedApp:`: screenContent, interaction, navigationTargets; under `loginMarker:`: id, text; under `build:`: jobs, priority, arch; under `deadlines:`: install_deps_seconds, build_seconds, device_boot_seconds, manifest_warmup_seconds, attach_seconds; then run the same command again";
         assert_eq!(receipt.next_action, fix);
         let failure = receipt.failure.clone().unwrap();
         assert_eq!(failure.code, FailureCode::ScenarioInvalid);
@@ -1654,6 +2047,7 @@ fn an_ios_check_refuses_contention_when_its_slot_wait_expires() {
         identity: Some(qaren::runrecord::PidIdentity {
             pid: 4242,
             started_at: LSTART.into(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("qaren check"),
         }),
         at: qaren::timefmt::iso8601_utc(1_770_000_000_000),
@@ -2264,15 +2658,25 @@ fn finite_build_failures_never_install_or_walk_and_unproven_groups_retain_both_l
             mock.expect_run("plutil", CmdOutput::success(&common::ios_app_info()));
             mock.expect_run("vtool", CmdOutput::success("platform IOSSIMULATOR\n"));
             mock.expect_run("otool -L", CmdOutput::success("test.app/binary:\n"));
-            mock.expect_run("nm", CmdOutput::success("_main\n"));
+            mock.expect_run("nm", CmdOutput::success(""));
         }
         let receipt = run(&mut mock, &req);
         assert_eq!(receipt.result, ReceiptResult::Failed, "{mode}");
-        assert_eq!(
-            receipt.failure.unwrap().code,
-            FailureCode::BuildFailed,
-            "{mode}"
-        );
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, FailureCode::BuildFailed, "{mode}");
+        if mode == "unsupported_launcher" {
+            assert!(
+                failure.detail.contains("--initialUrl: binary has no Expo dev launcher code"),
+                "{failure:?}"
+            );
+        }
+        // Xcode succeeded here, so its log holds no cause: the settings that choose the app do.
+        if workspace && matches!(mode, "missing" | "ambiguous") {
+            assert!(
+                failure.next_action.contains("appId and the iOS build scheme"),
+                "{mode}: {failure:?}"
+            );
+        }
         assert_eq!(mock.remaining(), 0, "{mode}");
         assert!(!mock.calls.iter().any(|c| matches!(
             c.label.as_str(),
@@ -2538,6 +2942,31 @@ fn incompatible_pnpm_refuses_before_claim_install_or_metro_launch() {
     }
 }
 
+#[test]
+fn a_missing_private_terminal_refuses_with_its_own_code_and_no_pnpm_advice() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.no_terminal = Some("cannot give the command a private terminal (No space left on device)".into());
+    script_preflight_to_pnpm(
+        &mut mock,
+        &repo,
+        "simctl list devices -j",
+        &booted_json(),
+        UNTRACKED_PLAN,
+        CmdOutput::failed(1, ""),
+    );
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(serde_json::to_value(failure.code).unwrap(), "PRIVATE_TERMINAL_UNAVAILABLE");
+    assert!(failure.code.is_refusal());
+    assert!(failure.detail.contains("No space left on device"), "{}", failure.detail);
+    assert!(failure.next_action.contains("terminal sessions"));
+    assert!(!failure.next_action.contains("pnpm version"));
+    assert!(mock.spawned_logs.is_empty());
+    assert!(!repo.join(".locks").exists());
+}
+
 fn probe_timed_out() -> CmdOutput {
     CmdOutput {
         timed_out: true,
@@ -2626,6 +3055,45 @@ fn probe_timeout_once_then_proved_continues_and_records_the_retry() {
         "process group proved; timeout_seconds=60"
     );
     assert_eq!(receipt.timings_ms["pnpm-group-probe_attempt_1"], 30_000);
+}
+
+#[test]
+fn what_a_command_left_running_is_told_in_the_receipt_and_owes_no_cleanup() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    script_preflight_to_pnpm(
+        &mut mock,
+        &repo,
+        "simctl list devices -j",
+        &booted_json(),
+        UNTRACKED_PLAN,
+        CmdOutput::success(qaren::adapters::pnpm::GROUP_OK),
+    );
+    let left = "unresolved: 1 still running outside the process group QaReN stops, not signalled: 4242 (from metro)";
+    mock.left = Some(left.into());
+    mock.expect_run("df", df_ok());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n")); // self lstart
+    mock.expect_run("ps", CmdOutput::success("qaren check\n")); // self command
+    mock.expect_run("lsof", free_port());
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Pass,
+        "failure: {:?}",
+        receipt.failure
+    );
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["left_running"], left);
+    assert!(!receipt.cleanup.contains_key("left_running"));
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
 }
 
 #[test]
@@ -2799,6 +3267,11 @@ fn script_candidate_until_metro_owned(mock: &mut MockRunner, head: &str, status:
 }
 
 fn script_check_install_and_launch(mock: &mut qaren::exec::MockRunner) {
+    script_check_until_launch(mock);
+    common::script_ios_launch(mock);
+}
+
+fn script_check_until_launch(mock: &mut qaren::exec::MockRunner) {
     script_check_install_until_metro_owned(mock);
     common::script_metro_bind_ready(mock);
     mock.expect_run("qaren-request-probe", CmdOutput::success(""));
@@ -2806,7 +3279,6 @@ fn script_check_install_and_launch(mock: &mut qaren::exec::MockRunner) {
     mock.expect_run("expo-platform", CmdOutput::success(""));
     script_check_inventory(mock);
     common::script_devmenu_defaults(mock, CmdOutput::success(""));
-    common::script_ios_launch(mock);
 }
 
 fn script_check_build_with(
@@ -2879,8 +3351,14 @@ fn script_provision_candidate_after_probe(
 }
 
 fn script_candidate_recheck(mock: &mut qaren::exec::MockRunner) {
+    script_changed_candidate_recheck(mock, "");
+}
+
+// `changed` is the status of the files that changed since the checkout was recorded.
+fn script_changed_candidate_recheck(mock: &mut qaren::exec::MockRunner, changed: &str) {
     mock.expect_run("rev-parse HEAD", CmdOutput::success(&"b".repeat(40)));
-    mock.expect_run("--porcelain", CmdOutput::success(UNTRACKED_PLAN));
+    let status = format!("{UNTRACKED_PLAN}{changed}");
+    mock.expect_run("--porcelain", CmdOutput::success(&status));
 }
 
 fn script_fingerprint_recheck(mock: &mut qaren::exec::MockRunner, native_files: &str) {
@@ -4329,6 +4807,146 @@ fn a_cancel_during_the_build_stops_it_with_proof_and_releases_both_locks() {
     assert!(!req.lock_root.join("native-build-ios").exists());
 }
 
+const EXPO_SETUP_BEFORE: &str = include_str!("fixtures/expo-setup/default-59-before.json");
+const EXPO_SETUP_AFTER: &str = include_str!("fixtures/expo-setup/default-59-after.json");
+const EXPO_SETUP_PUT_BACK: &str = r#"Expo's native setup changed the "android" and "ios" scripts in package.json; QaReN put the file back as it was"#;
+
+// Writes Expo's edit of package.json while the command `label` runs.
+fn expo_setup_at(mock: &mut MockRunner, label: &'static str, package: &Path) {
+    let package = package.to_path_buf();
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == label {
+            std::fs::write(&package, EXPO_SETUP_AFTER).unwrap();
+        }
+    }));
+}
+
+// pnpm 11+ installs again before `exec` once package.json is newer than its last install, unless verifyDepsBeforeRun is false.
+fn assert_no_pnpm_exec_installs(mock: &MockRunner, reached: &[&str]) {
+    let off = ("pnpm_config_verify_deps_before_run", "false");
+    let execs: Vec<_> = mock
+        .calls
+        .iter()
+        .filter(|spec| {
+            let words = spec.rendered();
+            words.contains("pnpm ") && words.contains(" exec ")
+        })
+        .map(|spec| {
+            let mut env = spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+            (spec.label.as_str(), env.any(|pair| pair == off))
+        })
+        .collect();
+    for label in reached {
+        assert!(execs.iter().any(|(l, _)| l == label), "{label}: {execs:?}");
+    }
+    assert!(execs.iter().all(|(_, kept)| *kept), "{execs:?}");
+}
+
+fn script_expo_app_fingerprint(mock: &mut qaren::exec::MockRunner) {
+    common::script_expo_fingerprint(mock, "abcdef0123456789", common::XCODE_VERSION);
+}
+
+// Dependencies and the build plan of an app that declares Expo, up to its first iOS build.
+fn script_expo_app_until_build(mock: &mut MockRunner) {
+    common::script_ios_deps(mock);
+    script_non_dev_probe(mock);
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_expo_app_fingerprint(mock);
+    for package in ["expo-modules-core", "expo-modules-jsi"] {
+        mock.expect_run(package, CmdOutput::success("null"));
+    }
+    mock.expect_run("df", df_ok());
+}
+
+// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json,
+// nor on pnpm writing pnpm-lock.yaml again because that file was put back.
+#[test]
+fn expo_setup_on_ios_is_put_back_and_named_in_a_passing_receipt() {
+    let (repo, app) = app_repo();
+    let package = app.join("package.json");
+    std::fs::write(&package, EXPO_SETUP_BEFORE).unwrap();
+    let mut mock = MockRunner::new();
+    expo_setup_at(&mut mock, "expo-run-ios", &package);
+    script_preflight(&mut mock, &repo);
+    script_expo_app_until_build(&mut mock);
+    script_check_build_with(&mut mock, "expo run:ios", |m| {
+        script_candidate_recheck(m);
+        m.expect_run("ls-files", CmdOutput::success(""));
+        script_expo_app_fingerprint(m);
+    });
+    script_ready_recheck_with(&mut mock, "", script_expo_app_fingerprint);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(receipt.outcomes["expo_setup"], EXPO_SETUP_PUT_BACK);
+    assert_no_pnpm_exec_installs(&mock, &["expo-run-ios", "expo-fingerprint", "expo-start"]);
+    assert_eq!(
+        std::fs::read_to_string(&package).unwrap(),
+        EXPO_SETUP_BEFORE
+    );
+}
+
+// Source: a failed first build must not leave Expo's edit behind either, and keeps its own failure.
+#[test]
+fn expo_setup_is_put_back_after_a_build_that_fails_times_out_or_is_cancelled() {
+    for (mode, code) in [
+        ("nonzero", FailureCode::BuildFailed),
+        ("timeout", FailureCode::BuildFailed),
+        ("cancel", FailureCode::RunCancelled),
+    ] {
+        let (repo, app) = app_repo();
+        let package = app.join("package.json");
+        std::fs::write(&package, EXPO_SETUP_BEFORE).unwrap();
+        let mut mock = MockRunner::new();
+        expo_setup_at(&mut mock, "expo-run-ios", &package);
+        script_preflight(&mut mock, &repo);
+        script_expo_app_until_build(&mut mock);
+        let exit = (mode == "nonzero").then_some(65);
+        mock.expect_spawn_piped("expo run:ios", 5000, "", exit);
+        mock.expect_run("ps", CmdOutput::success(LSTART));
+        mock.expect_run("ps", CmdOutput::success("qaren-build"));
+        if exit.is_none() {
+            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n5000 5000 S\n"));
+            mock.expect_run("ps -p 5000 -o lstart=", CmdOutput::success(LSTART));
+            mock.expect_run("ps -p 5000 -o stat=", CmdOutput::success("S"));
+            for signal in ["TERM", "KILL"] {
+                mock.expect_run("lstart=", CmdOutput::success(LSTART));
+                mock.expect_run("stat=", CmdOutput::success("S"));
+                mock.expect_run(
+                    &format!("/bin/kill -{signal} -- -5000"),
+                    CmdOutput::success(""),
+                );
+            }
+        }
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        if mode == "cancel" {
+            mock.cancel_after = Some(("-p 5000".into(), "received SIGINT".into()));
+        }
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+        assert_eq!(receipt.failure.as_ref().unwrap().code, code, "{mode}");
+        assert_eq!(mock.remaining(), 0, "{mode}");
+        assert_eq!(
+            receipt.outcomes.get("expo_setup").map(String::as_str),
+            Some(EXPO_SETUP_PUT_BACK),
+            "{mode}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&package).unwrap(),
+            EXPO_SETUP_BEFORE,
+            "{mode}"
+        );
+    }
+}
+
 #[test]
 fn a_cancel_between_phases_stops_before_the_next_phase_and_releases_the_lease() {
     let (repo, app) = app_repo();
@@ -4459,7 +5077,7 @@ fn script_unknown_admission(mock: &mut MockRunner) {
 
 #[test]
 fn a_dead_holders_run_is_cleaned_up_and_its_lease_reclaimed_without_a_manual_step() {
-    for holder_ps in ["", "Thu Aug 13 09:00:00 2026\n"] {
+    for holder_ps in ["", "Thu Aug 13 09:00:07 2026\n"] {
         let (repo, app) = app_repo();
         let held = plant_holder(&repo, |_| {});
         let mut mock = MockRunner::new();
@@ -4810,6 +5428,58 @@ fn an_unproven_packaged_runner_pair_is_a_device_refusal_that_asks_for_a_fresh_in
 }
 
 #[test]
+fn android_runner_build_failed_refuses_with_its_own_next_step() {
+    // QaReN's own runner build refuses before the attach clock with its own next step.
+    let (req, mut mock, _repo) = android_reuse_check();
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_RUNNER_BUILD_FAILED",
+        "message": "qaren-android-runner source build failed (gradlew assembleDebug assembleDebugAndroidTest in /checkout/packages/qaren-android-runner). Ensure the Android SDK + a JDK are installed and on PATH. Command failed: ./gradlew"
+    });
+    script_android_launch_refused(&mut mock, &refusal);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert!(failure.detail.starts_with("ANDROID_RUNNER_BUILD_FAILED: "), "{}", failure.detail);
+    assert!(
+        failure.next_action.starts_with("QaReN could not build its own Android runner from source; Gradle's reason is in the detail. Check that a JDK 17 is installed"),
+        "{}",
+        failure.next_action
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
+fn android_runner_build_timeout_refuses_with_its_own_next_step() {
+    // QaReN's own runner build refuses before the attach clock with its own next step.
+    let (req, mut mock, _repo) = android_reuse_check();
+    let refusal = serde_json::json!({
+        "verdict": "REFUSED",
+        "code": "ANDROID_RUNNER_BUILD_TIMEOUT",
+        "message": "QaReN's own Android runner build stopped in gradle build after 600.0 s at the 600 s build ceiling; last Gradle step seen: > Task :app:compileDebugKotlin; the app was not attached yet"
+    });
+    script_android_launch_refused(&mut mock, &refusal);
+
+    let receipt = run(&mut mock, &req);
+
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!(failure.code, FailureCode::CoreRefused);
+    assert!(failure.detail.starts_with("ANDROID_RUNNER_BUILD_TIMEOUT: "), "{}", failure.detail);
+    assert!(
+        failure.next_action.starts_with("QaReN's own Android runner build stopped at its bound before the app was attached; the detail names the bound, the time spent and the last Gradle step. Re-run once"),
+        "{}",
+        failure.next_action
+    );
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
+#[test]
 fn a_play_protect_prompt_refusal_is_a_device_refusal_named_by_its_code_and_next_step() {
     // The runner install is held inside session-open, so no `admitted` line precedes the result and
     // no admission facts travel: the refusal keeps its own code, cause and next step.
@@ -5151,6 +5821,60 @@ fn a_child_refusal_is_a_typed_refusal_with_the_child_code() {
         assert!(failure.detail.contains("8081"));
         assert_eq!(mock.remaining(), 0);
         assert_eq!(receipt.cleanup["device_lease"], "removed");
+    }
+}
+
+// Intent: a run asked for a pace either walked at that pace or is refused, and its record, receipt and report name it.
+#[test]
+fn a_pace_is_sent_confirmed_and_named_or_the_run_is_refused() {
+    for (echo, confirmed) in [
+        (r#","paceMs":4000"#, true),
+        (r#","paceMs":3000"#, false),
+        ("", false),
+    ] {
+        let (repo, app) = app_repo();
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let walked = pass_stdout().replace(
+            r#""recoveries":0}"#,
+            &format!(r#""recoveries":0{echo}}}"#),
+        );
+        mock.expect_spawn_piped("walk.js", 9000, &walked, Some(0));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+        let mut req = request(&repo, &app, 30);
+        req.pace_ms = Some(4_000);
+        req.hold = Some(false);
+
+        let receipt = run(&mut mock, &req);
+
+        let sent: serde_json::Value =
+            serde_json::from_str(mock.piped_stdin_text(mock.piped_stdin.len() - 1).trim()).unwrap();
+        assert_eq!(sent["payload"]["paceMs"], 4_000);
+        if confirmed {
+            assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        } else {
+            assert_eq!(receipt.result, ReceiptResult::Refused, "{echo}");
+            let failure = receipt.failure.as_ref().unwrap();
+            assert_eq!(failure.code, FailureCode::CoreRefused);
+            assert!(failure.detail.contains("did not confirm the --pace"));
+            assert!(failure.next_action.contains("run qaren update"));
+        }
+        assert_eq!(receipt.pace_ms, Some(4_000));
+        let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
+        assert_eq!(record.pace_ms, Some(4_000));
+        let report = std::fs::read_to_string(
+            RunRecord::run_dir(&req.runs_root, &receipt.run_id).join("report.md"),
+        )
+        .unwrap();
+        // The walk may not have kept it, so the report says only what was asked.
+        assert!(
+            report.contains("Asked for with --pace: before each tap, scroll, swipe, Back, Open link or dialog step of the plan, wait until 4 s have passed"),
+            "{report}"
+        );
     }
 }
 
@@ -6104,7 +6828,7 @@ fn a_double_tap_preflight_reply_counts_only_on_android_with_its_fixed_copy() {
 const KEYBOARD_HIDE_IOS_MESSAGE: &str =
     "Hide the keyboard is not available on iOS; nothing was sent.";
 const KEYBOARD_HIDE_IOS_NEXT: &str =
-    "Hide the keyboard runs on Android only. On iOS, tap a control in the app that closes the keyboard.";
+    "Hide the keyboard runs on Android only. On iOS, tap plain text on the screen, such as a heading, or a control that closes the keyboard.";
 
 #[test]
 fn an_ios_hide_plan_refuses_at_preflight_with_hide_advice_before_any_device_preparation() {
@@ -6586,6 +7310,8 @@ const ADB_CLIENT_41: &str = "Android Debug Bridge version 1.0.41\nVersion 36.0.0
 const EMULATOR: &str = "emulator-5554";
 const ANDROID_TOOLS: &[&str] = &["git", "pnpm", "node", "lsof", "curl", "ps", "java"];
 const ONE_EMULATOR: &str = "List of devices attached\nemulator-5554\tdevice\n\n";
+const EMULATOR_OFFLINE: &str = "List of devices attached\nemulator-5554\toffline\n\n";
+const NO_DEVICES: &str = "List of devices attached\n\n";
 
 // A real platform-tools/adb file: the borrow and the prereq check both require it on disk.
 fn android_request(repo: &Path, app: &Path) -> RunRequest {
@@ -6613,6 +7339,11 @@ fn script_borrow_api(mock: &mut MockRunner, devices: &str, serial: &str, api: u1
 }
 
 fn script_borrow_abi(mock: &mut MockRunner, devices: &str, serial: &str, api: u16, abi: &str) {
+    script_borrow_until_lock_read(mock, devices, serial, api, abi);
+    script_lock_read(mock, POWER, WINDOW_POLICY);
+}
+
+fn script_borrow_until_lock_read(mock: &mut MockRunner, devices: &str, serial: &str, api: u16, abi: &str) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run("adb devices", CmdOutput::success(devices));
     mock.expect_run(
@@ -6631,7 +7362,6 @@ fn script_borrow_abi(mock: &mut MockRunner, devices: &str, serial: &str, api: u1
         &format!("-s {serial} emu avd name"),
         CmdOutput::success("Pixel_9_API_37\r\nOK\r\n"),
     );
-    script_lock_read(mock, POWER, WINDOW_POLICY);
 }
 
 // `dumpsys power` and `dumpsys window policy` in the Android 11 layout, awake with the keyguard hidden.
@@ -6642,6 +7372,13 @@ const WINDOW_POLICY: &str = include_str!("fixtures/android-window-policy.txt");
 fn script_lock_read(mock: &mut MockRunner, power: &str, window: &str) {
     mock.expect_run("shell dumpsys power", CmdOutput::success(power));
     mock.expect_run("shell dumpsys window policy", CmdOutput::success(window));
+}
+
+// A lock state that refuses is believed once it has read that way for 10 s: at once, then every 2 s.
+fn script_refusing_lock_reads(mock: &mut MockRunner, power: &str, window: &str) {
+    for _ in 0..6 {
+        script_lock_read(mock, power, window);
+    }
 }
 
 // Node, plan preflight, the borrow, candidate, prereqs, disk and self identity, then the Metro port after the lease.
@@ -6829,6 +7566,7 @@ struct AndroidMetro {
     // Reads that place a listener beyond loopback in a process group, by command hint.
     wider_owner: Vec<(&'static str, CmdOutput)>,
     dev_button: fn(&mut MockRunner),
+    launch: CmdOutput,
 }
 
 impl Default for AndroidMetro {
@@ -6842,6 +7580,7 @@ impl Default for AndroidMetro {
             listeners: vec![common::listening(&[(6001, "127.0.0.1:8791")])],
             wider_owner: Vec::new(),
             dev_button: script_android_dev_button_hidden,
+            launch: CmdOutput::success("Starting: Intent"),
         }
     }
 }
@@ -6881,6 +7620,21 @@ fn script_android_after_install_metro(
     dev_button: impl FnOnce(&mut MockRunner),
     metro: AndroidMetro,
 ) {
+    let launch = metro.launch.clone();
+    script_android_reverse_and_metro(mock, probe, metro);
+    dev_button(mock);
+    mock.expect_run("am start", launch);
+    for _ in 0..no_pid_ticks {
+        script_android_app_tick(mock, CmdOutput::failed(1, ""));
+    }
+}
+
+// The Metro reverse, Metro's start and readiness, through the manifest warm-up.
+fn script_android_reverse_and_metro(
+    mock: &mut MockRunner,
+    probe: Option<CmdOutput>,
+    metro: AndroidMetro,
+) {
     mock.expect_run(
         "reverse --no-rebind tcp:8791 tcp:8791",
         CmdOutput::success("8791\n"),
@@ -6911,11 +7665,6 @@ fn script_android_after_install_metro(
         mock.expect_run("qaren-request-probe", probe);
     }
     mock.expect_run("expo-platform", CmdOutput::success(""));
-    dev_button(mock);
-    mock.expect_run("am start", CmdOutput::success("Starting: Intent"));
-    for _ in 0..no_pid_ticks {
-        script_android_app_tick(mock, CmdOutput::failed(1, ""));
-    }
 }
 
 fn script_android_app_tick(mock: &mut MockRunner, pidof: CmdOutput) {
@@ -6956,8 +7705,66 @@ fn script_android_walk_exit(mock: &mut MockRunner, stdout: &str, exit: Option<i3
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
+    // No later check may continue from a mocked run, so nothing reads which app process it left.
+    if mock.built_core.is_none() {
+        script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    }
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
     script_metro_teardown(mock, EMULATOR, None);
+}
+
+// Read from an API 30 emulator running the Test App, with the pid put in its place.
+const BOOT_ID: &str = "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0";
+const INSTALLED_APK: &str = "/data/app/~~x/com.rndevagent.testapp/base.apk";
+
+fn app_stat(pid: i32, start_ticks: u64) -> String {
+    format!("{pid} (evagent.testapp) S 300 300 0 0 -1 1077936448 894290 285 119845 1 11072 1285 0 0 10 -10 38 0 {start_ticks} 20204216320 204354 18446744073709551615 1 1 0 0 0 0 4612 1 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// The six reads that name the app's Android process: boot id, pid, start ticks, base APK, its hash, pid again.
+fn script_android_app_identity(mock: &mut MockRunner, pid: i32, apk_sha256: &str) {
+    script_android_app_identity_on(mock, pid, 56366, BOOT_ID, apk_sha256);
+}
+
+fn script_android_app_identity_on(
+    mock: &mut MockRunner,
+    pid: i32,
+    start_ticks: u64,
+    boot_id: &str,
+    apk_sha256: &str,
+) {
+    mock.expect_run(
+        "random/boot_id",
+        CmdOutput::success(&format!("{boot_id}\n")),
+    );
+    mock.expect_run(
+        "pidof com.rndevagent.testapp",
+        CmdOutput::success(&format!("{pid}\n")),
+    );
+    mock.expect_run(
+        &format!("/proc/{pid}/stat"),
+        CmdOutput::success(&app_stat(pid, start_ticks)),
+    );
+    mock.expect_run(
+        "pm path com.rndevagent.testapp",
+        CmdOutput::success(&format!("package:{INSTALLED_APK}\n")),
+    );
+    mock.expect_run(
+        "sha256sum",
+        CmdOutput::success(&format!("{apk_sha256}  {INSTALLED_APK}\n")),
+    );
+    mock.expect_run(
+        "pidof com.rndevagent.testapp",
+        CmdOutput::success(&format!("{pid}\n")),
+    );
 }
 
 // `dumpsys activity processes <runner>` on an API 37 emulator, runner instrumenting and stopped.
@@ -6967,8 +7774,7 @@ const NO_RUNNER_PROCESS: &str = include_str!("fixtures/android-runner-processes-
 // Teardown's borrowed-emulator release: the Metro reverse, then the core's runner.
 fn script_borrowed_release(mock: &mut MockRunner, runner_running: bool) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(mock);
     if runner_running {
         // Real adb bytes: a trailing blank line when non-empty, a lone newline when empty.
         mock.expect_run(
@@ -6990,6 +7796,12 @@ fn script_android_finite_build(mock: &mut MockRunner, command: &str, pid: i32, e
     mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
     mock.expect_run("ps", CmdOutput::success("qaren-build"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+}
+
+// A passing Gradle build, then the read that proves the native inputs unchanged before the APK is stored.
+fn script_android_gradle_build(mock: &mut MockRunner, command: &str) {
+    script_android_finite_build(mock, command, 5001, 0);
+    mock.expect_run("ls-files", CmdOutput::success(""));
 }
 
 const PREBUILD: &str = "expo prebuild --platform android --clean";
@@ -7029,6 +7841,7 @@ fn android_finite_build_host_peak_samples_each_command_in_process() {
     mock.expect_run("ps", CmdOutput::success(LSTART));
     mock.expect_run("ps", CmdOutput::success("qaren-build"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("ls-files", CmdOutput::success(""));
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7086,17 +7899,23 @@ fn ios_finite_build_host_peak_reaches_the_receipt_through_the_deadline() {
 }
 
 #[test]
-fn android_check_does_not_cache_an_apk_replaced_after_install() {
+fn android_check_installs_and_keeps_the_verified_apk_when_the_build_output_is_replaced() {
     let (repo, app) = app_repo();
     let req = android_request(&repo, &app);
     let mut mock = android_mock();
-    mock.apk_replacement_after_install = Some(b"replacement apk".to_vec());
+    let build_output = app.join("android/app/build/outputs/apk/debug/app-debug.apk");
+    let replaced = build_output.clone();
+    mock.observe = Some(Box::new(move |spec| {
+        if spec.label == "adb-install" {
+            std::fs::write(&replaced, b"replacement apk").unwrap();
+        }
+    }));
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7107,7 +7926,7 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
         .keys()
         .any(|key| key.starts_with("build_host_peak:")));
     assert_eq!(mock.host_read_times.len(), 4);
-    assert!(mock.apk_replacement_after_install.is_none());
+    assert_eq!(std::fs::read(&build_output).unwrap(), b"replacement apk");
     // CLI README, Android cache hits: a fresh build installs without reading the installed APK.
     assert_eq!(
         receipt.outcomes.get("install_reuse").map(String::as_str),
@@ -7121,8 +7940,17 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
     let record = RunRecord::load(&req.runs_root, &receipt.run_id).unwrap();
     let installed = record.resources.app_install.unwrap().artifact;
     assert_eq!(installed.sha256, qaren::candidate::sha256_hex(b"built apk"));
-    assert_eq!(std::fs::read(&installed.path).unwrap(), b"replacement apk");
-    assert!(receipt.outcomes["artifact_cache"].contains("differs from the verified build"));
+    assert_eq!(std::fs::read(&installed.path).unwrap(), b"built apk");
+    assert!(adb_calls(&mock).contains(&format!(
+        "-s {EMULATOR} install -r -d {}",
+        installed.path.display()
+    )));
+    let state = common::native_cache_state(&qaren::buildplan::state_path(
+        &repo,
+        "android",
+        "com.rndevagent.testapp",
+    ));
+    assert_eq!(state.artifact.as_ref(), Some(&installed));
     // An emulator run's record keeps today's shape: no phone key, and no lock note on an awake emulator.
     let raw = std::fs::read_to_string(
         RunRecord::run_dir(&req.runs_root, &receipt.run_id).join("run.json"),
@@ -7130,14 +7958,6 @@ fn android_check_does_not_cache_an_apk_replaced_after_install() {
     .unwrap();
     assert!(raw.contains("android_emulator") && !raw.contains("android_device"));
     assert!(!receipt.outcomes.contains_key("device_lock"));
-    assert!(!qaren::buildplan::state_path(&repo, "android", "com.rndevagent.testapp").exists());
-    let artifacts = qaren::buildplan::cache_dir(&repo).join("artifacts/android");
-    for bucket in std::fs::read_dir(artifacts).unwrap() {
-        assert_eq!(
-            std::fs::read_dir(bucket.unwrap().path()).unwrap().count(),
-            0
-        );
-    }
 }
 
 #[test]
@@ -7164,7 +7984,7 @@ fn android_check_prebuilds_an_absent_android_dir_before_gradle() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let (receipt, events) = run_with_events(&mut mock, &req);
@@ -7216,9 +8036,20 @@ fn android_check_prebuilds_an_absent_android_dir_before_gradle() {
         "GRADLE_OPTS".to_string(),
         "-Xmx2g -Dorg.gradle.workers.max=32 -Dorg.gradle.workers.max=3".to_string()
     )));
+    // R1: the run's own cap script and marker; the scripted Gradle writes no marker, so nothing is claimed.
+    let cap = RunRecord::run_dir(&req.runs_root, &receipt.run_id)
+        .join(qaren::adapters::android::NATIVE_CAP_DIR);
+    let script = cap.join("qaren-native-cap.gradle");
+    let marker = format!("-Dqaren.nativeCap.marker={}", cap.join("marker").display());
+    assert_eq!(
+        gradle.args[gradle.args.len() - 3..],
+        ["--init-script", script.to_str().unwrap(), marker.as_str()]
+    );
+    // G2: removed after the build.
+    assert!(!cap.exists());
     assert_eq!(
         receipt.outcomes["build_policy:gradle-assemble"],
-        "priority nice 10; jobs 3 (build.jobs), set as org.gradle.workers.max over any value in the user's GRADLE_OPTS"
+        "priority nice 10; jobs 3 (build.jobs), set as org.gradle.workers.max over any value in the user's GRADLE_OPTS; native compile uncapped (the Gradle cap script did not run)"
     );
     assert!(!mock
         .calls
@@ -7265,7 +8096,7 @@ fn only_ios_runs_with_runtime_inputs_disclose_the_simulator_log() {
         mock.expect_run("ls-files", CmdOutput::success(""));
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
         script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-        script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+        script_android_gradle_build(&mut mock, GRADLE);
         script_android_launch_walk_teardown(&mut mock);
         let inputs = std::sync::Arc::new(qaren::redact::InputValues::from_entries([(
             "QAREN_INPUT_PASSWORD".into(),
@@ -7398,7 +8229,7 @@ fn android_check_present_android_dir_skips_prebuild() {
     script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     mock.expect_run("ls-files", CmdOutput::success(""));
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7422,7 +8253,7 @@ fn android_check_records_generated_android_dir_then_reuses() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let first = run(&mut mock, &req);
     assert_eq!(first.result, ReceiptResult::Pass, "{:?}", first.failure);
@@ -7507,7 +8338,7 @@ fn android_never_reads_or_writes_the_machine_store() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7537,7 +8368,7 @@ fn android_check_does_not_require_the_shared_configs_ios_workspace() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
 
     let receipt = run(&mut mock, &req);
@@ -7764,7 +8595,7 @@ fn android_check_borrows_the_named_emulator_among_two() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
@@ -8049,7 +8880,7 @@ fn phone_check_until_walk(repo: &Path, app: &Path) -> MockRunner {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE_ARM64, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE_ARM64);
     script_android_launch(&mut mock, 0);
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     mock
@@ -8290,7 +9121,7 @@ fn android_check_phone_refusals_name_the_cause_and_take_no_lease() {
                     CmdOutput::success("Test Phone 5\n"),
                 );
                 let showing = secure_hidden().replace("      showing=false", "      showing=true");
-                script_lock_read(mock, POWER, &showing);
+                script_refusing_lock_reads(mock, POWER, &showing);
             },
             Some("device-locked"),
             "unlock the device",
@@ -8814,7 +9645,11 @@ fn android_check_wakes_and_dismisses_a_swipe_keyguard_once_and_decides_on_the_re
             if window.contains("      showing=true") {
                 mock.expect_run("wm dismiss-keyguard", CmdOutput::success(""));
             }
-            script_lock_read(&mut mock, read_power, read_window);
+            if passes {
+                script_lock_read(&mut mock, read_power, read_window);
+            } else {
+                script_refusing_lock_reads(&mut mock, read_power, read_window);
+            }
         }
         if passes {
             script_android_app_not_installed(&mut mock);
@@ -8889,7 +9724,7 @@ const APP_PACKAGE_LISTED: &str = "package:com.rndevagent.testapp\n";
 
 fn android_package_list(mock: &mut MockRunner, stdout: &str) {
     mock.expect_run(
-        "shell pm list packages com.rndevagent.testapp",
+        "shell pm list packages -u com.rndevagent.testapp",
         CmdOutput::success(stdout),
     );
 }
@@ -9442,6 +10277,9 @@ impl Runner for ClaimObservedRunner {
     ) -> qaren::exec::PrivateOutput {
         self.mock.execute_private(spec, input, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.mock.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.mock.spawn_group_unchecked(spec, log)
     }
@@ -9510,14 +10348,14 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
     let cases: [(&str, Vec<(&str, CmdOutput)>, FailureCode); 4] = [
         (
             "unreadable inventory",
-            vec![("shell pm list packages", failed_list.clone())],
+            vec![("shell pm list packages -u", failed_list.clone())],
             FailureCode::AppPresenceUnknown,
         ),
         (
             "uninstall failed",
             vec![
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
                 (
@@ -9531,7 +10369,7 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
             "still installed",
             vec![
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
                 (
@@ -9539,7 +10377,7 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
                     CmdOutput::success("Success\n"),
                 ),
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
             ],
@@ -9549,14 +10387,14 @@ fn android_fresh_install_failures_use_the_ios_reset_codes() {
             "absence unreadable",
             vec![
                 (
-                    "shell pm list packages",
+                    "shell pm list packages -u",
                     CmdOutput::success(APP_PACKAGE_LISTED),
                 ),
                 (
                     "uninstall com.rndevagent.testapp",
                     CmdOutput::success("Success\n"),
                 ),
-                ("shell pm list packages", failed_list.clone()),
+                ("shell pm list packages -u", failed_list.clone()),
             ],
             FailureCode::AppPresenceUnknown,
         ),
@@ -9908,6 +10746,9 @@ impl Runner for LeaseObservedRunner {
             .join("installed-apps.plist")
             .exists());
         self.mock.execute_private(spec, input, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.mock.start_held(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.observe(spec);
@@ -11942,6 +12783,9 @@ fn shutdown_device_on_exit_keeps_simulator_when_cancelled_before_arm_and_stops_i
         ) -> qaren::exec::PrivateOutput {
             self.0.execute_private(spec, input, interruptible)
         }
+        fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+            self.0.start_held(pid)
+        }
         fn spawn_group_unchecked(
             &mut self,
             spec: &CmdSpec,
@@ -12184,10 +13028,14 @@ const PR_HEAD: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
 const PR_MOVED: &str = "d00dfeedd00dfeedd00dfeedd00dfeedd00dfeed";
 
 fn pr_view_json(head: &str) -> CmdOutput {
+    pr_view_json_from(head, false)
+}
+
+fn pr_view_json_from(head: &str, fork: bool) -> CmdOutput {
     CmdOutput::success(
         &serde_json::json!({
             "number": 12, "url": "https://github.com/o/r/pull/12", "headRefOid": head,
-            "headRefName": "feat/tasks", "isCrossRepository": false,
+            "headRefName": "feat/tasks", "isCrossRepository": fork,
             "labels": [{"name": "needs-qa"}]
         })
         .to_string(),
@@ -12215,6 +13063,21 @@ impl PrRunner {
         for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
             std::fs::copy(self.app.join(file), app.join(file)).unwrap();
         }
+        // The head switched the app to npm while the invoking checkout still uses pnpm.
+        if self.app.join(HEAD_NPM_FIXTURE).is_file() {
+            std::fs::remove_file(app.join("pnpm-lock.yaml")).unwrap();
+            std::fs::write(app.join("package-lock.json"), HEAD_NPM_LOCK).unwrap();
+            std::fs::write(app.join("package.json"), HEAD_NPM_PACKAGE).unwrap();
+            if self.app.join(HEAD_NPMRC_FIXTURE).is_file() {
+                std::fs::copy(self.app.join(HEAD_NPMRC_FIXTURE), app.join(".npmrc")).unwrap();
+            }
+        }
+        if self.app.parent().unwrap().join("package.json").is_file() {
+            std::fs::create_dir_all(wt.join("node_modules/.bin")).unwrap();
+            for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
+                std::fs::copy(self.app.parent().unwrap().join(file), wt.join(file)).unwrap();
+            }
+        }
         if self.app.join("cache-fixture").is_file() {
             std::fs::write(wt.join("package.json"), "{}").unwrap();
             std::fs::remove_dir_all(app.join("node_modules")).unwrap();
@@ -12222,10 +13085,19 @@ impl PrRunner {
         if self.app.join("App.tsx").is_file() {
             std::fs::copy(self.app.join("App.tsx"), app.join("App.tsx")).unwrap();
         }
+        // A sparse or partial checkout: the head commits this file, but the worktree does not hold it.
+        if let Ok(left_out) = std::fs::read_to_string(self.app.join(SPARSE_FIXTURE)) {
+            std::fs::remove_file(app.join(left_out.trim())).unwrap();
+        }
         let committed_block = self.app.join(PR_TASKS_BLOCK_PATH);
         if committed_block.is_file() {
             std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
             std::fs::copy(committed_block, app.join(PR_TASKS_BLOCK_PATH)).unwrap();
+        }
+        let staged = self.app.join("staged-fixture.json");
+        if staged.is_file() {
+            std::fs::create_dir_all(app.join(".qaren/fixtures")).unwrap();
+            std::fs::copy(staged, app.join(".qaren/fixtures/held.json")).unwrap();
         }
         if let Some(yaml) = &self.planted_worktree_config {
             let config = app.join(".qaren");
@@ -12233,10 +13105,29 @@ impl PrRunner {
             std::fs::write(config.join("config.yaml"), yaml).unwrap();
             self.worktree_config_planted = true;
         }
+        // The worktree's lockfile has CRLF line ends that its text attribute normalizes to the committed LF bytes,
+        // so a clean status and a filtered hash both see the head's file.
+        if self.app.join(CRLF_LOCK_FIXTURE).is_file() {
+            std::fs::write(app.join("package-lock.json"), HEAD_NPM_LOCK.replace('\n', "\r\n")).unwrap();
+            std::fs::write(wt.join(".gitattributes"), "* text\n").unwrap();
+            let init = std::process::Command::new("git").args(["init", "-q"]).current_dir(wt).status().unwrap();
+            assert!(init.success());
+        }
+        // The head commits the app's path as a link to another app folder.
+        if self.app.join(LINKED_APP_FIXTURE).is_file() {
+            std::fs::rename(&app, wt.join("other-app")).unwrap();
+            std::os::unix::fs::symlink("other-app", &app).unwrap();
+        }
     }
 }
 
 impl Runner for PrRunner {
+    fn keep_from_children(&mut self, names: &[String]) {
+        self.inner.keep_from_children(names);
+    }
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
     fn adb_server_absent(&self, port: u16) -> bool {
         self.inner.adb_server_absent(port)
     }
@@ -12249,7 +13140,18 @@ impl Runner for PrRunner {
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
+    fn env_var_os(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.inner.env_var_os(name)
+    }
+    fn env_names(&self) -> Vec<String> {
+        self.inner.env_names()
+    }
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        // Git itself hashes the materialized worktree files, so the comparison sees their real content.
+        if spec.label == "git-head-input-ids" {
+            self.inner.calls.push(spec.clone());
+            return qaren::exec::RealRunner::new().run(spec);
+        }
         if self.app.join("cache-fixture").is_file() && spec.label == "deps-cache-clone" {
             self.inner.calls.push(spec.clone());
             let src = Path::new(&spec.args[spec.args.len() - 2]);
@@ -12300,17 +13202,16 @@ impl Runner for PrRunner {
     ) -> qaren::exec::PrivateOutput {
         self.inner.execute_private(spec, input, interruptible)
     }
-    fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
-        if matches!(
-            spec.label.as_str(),
-            "simctl-record-video" | "adb-screenrecord"
-        ) {
-            let run_dir = log.parent().unwrap().parent().unwrap();
-            let record: RunRecord =
-                serde_json::from_slice(&std::fs::read(run_dir.join("run.json")).unwrap()).unwrap();
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)?;
+        // Only the recorder's own gate opens after the record names a recorder.
+        if let Some(recorder) = common::resources_at_start(&self.inner, pid).recorder {
             self.recorder_persisted_before_spawn =
-                Some(record.resources.recorder.is_some_and(|r| r.pid.is_none()));
+                Some(recorder.pid == Some(pid) && recorder.birth.is_some());
         }
+        Ok(())
+    }
+    fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.inner.spawn_group_unchecked(spec, log)
     }
     fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
@@ -12325,11 +13226,19 @@ impl Runner for PrRunner {
             return Err(std::io::Error::other("node vanished"));
         }
         if spec.label == "core-walk" {
-            let app = spec.cwd.as_ref().unwrap();
+            // The walk saves in the app's folder, which lies below its start folder when the run starts at the root.
+            let start = spec.cwd.as_ref().unwrap();
+            let nested = start.join("test-app");
+            let app = if nested.is_dir() { &nested } else { start };
             let block = app.join(PR_TASKS_BLOCK_PATH);
             if !block.is_file() {
                 std::fs::create_dir_all(app.join(".qaren/actions")).unwrap();
                 std::fs::write(block, PR_TASKS_BLOCK).unwrap();
+            }
+            let outside = self.app.join(LINKED_ACTIONS_FIXTURE);
+            if outside.is_dir() {
+                std::fs::remove_dir_all(app.join(".qaren/actions")).unwrap();
+                std::os::unix::fs::symlink(outside, app.join(".qaren/actions")).unwrap();
             }
         }
         self.inner.spawn_piped_unchecked(spec, log)
@@ -12367,13 +13276,43 @@ fn script_pr_preflight_requiring(
     script_plan_requiring(mock, repo, required, non_secret);
     mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    script_pr_head_inputs(mock, &repo.join("test-app"));
     script_pr_admit(mock, wt);
 }
 
+// The pnpm head's package files as the head commits them, listed right after the worktree is made; the worktree
+// the runner materializes holds the same bytes.
+fn script_pr_head_inputs(mock: &mut MockRunner, app: &Path) {
+    script_pr_head_inputs_under(mock, app, "test-app/");
+}
+
+// The run compares the package files of the folder it starts in, not those of the app its config names.
+fn script_pr_head_inputs_from(mock: &mut MockRunner, repo: &Path, from_root: bool) {
+    if from_root {
+        script_pr_head_inputs_under(mock, repo, "");
+    } else {
+        script_pr_head_inputs(mock, &repo.join("test-app"));
+    }
+}
+
+fn script_pr_head_inputs_under(mock: &mut MockRunner, folder: &Path, prefix: &str) {
+    let mut tree = String::new();
+    for name in ["package.json", "pnpm-lock.yaml"] {
+        if let Ok(bytes) = std::fs::read_to_string(folder.join(name)) {
+            tree.push_str(&format!("100644 blob {}\t{prefix}{name}\0", blob_id(&bytes)));
+        }
+    }
+    mock.expect_run("ls-tree", CmdOutput::success(&tree));
+}
+
 fn script_pr_fetch_head(mock: &mut MockRunner, repo: &Path) {
+    script_pr_fetch_head_from(mock, repo, false);
+}
+
+fn script_pr_fetch_head_from(mock: &mut MockRunner, repo: &Path, fork: bool) {
     mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display()))); // invoking checkout
-    mock.expect_run("gh pr view", pr_view_json(PR_HEAD));
+    mock.expect_run("gh pr view", pr_view_json_from(PR_HEAD, fork));
     mock.expect_run("fetch origin pull/12/head", CmdOutput::success(""));
     mock.expect_run(
         "rev-parse refs/qaren/pr/",
@@ -12421,6 +13360,25 @@ fn script_recorder_start(mock: &mut MockRunner) {
     );
     mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
     mock.expect_run("ps", CmdOutput::success("xcrun simctl io\n"));
+}
+
+// A first recorder that never reports recording: interrupted at its start deadline, then proven gone.
+fn script_silent_recorder_attempt(mock: &mut MockRunner) {
+    mock.expect_spawn_with_log(
+        "recordVideo",
+        Spawned {
+            pid: 7099,
+            pgid: 7099,
+        },
+        "booting\n",
+    );
+    mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps", CmdOutput::success("xcrun simctl io\n"));
+    mock.expect_run("ps -p 7099", CmdOutput::success(&format!("{LSTART}\n")));
+    mock.expect_run("ps -p 7099", CmdOutput::success("S\n"));
+    mock.expect_run("/bin/kill -INT 7099", CmdOutput::success(""));
+    mock.expect_run("ps -p 7099", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
 }
 
 fn script_recorder_stop(mock: &mut MockRunner) {
@@ -12472,13 +13430,14 @@ fn pr_request(repo: &Path, app: &Path) -> RunRequest {
     }
     req.pr = Some(qaren::run::PrTarget {
         target: "12".into(),
+        commit: None,
     });
     req
 }
 
 #[test]
 fn pr_login_hint_withholds_yaml_for_a_configured_block_saved_only_in_the_run() {
-    let receipt = pr_configured_login_hint(false);
+    let receipt = pr_configured_login_hint(LoginBlock::SavedByRun, false);
     let [hint] = receipt.hints.as_slice() else {
         panic!("expected one login hint: {:?}", receipt.hints);
     };
@@ -12494,7 +13453,7 @@ fn pr_login_hint_withholds_yaml_for_a_configured_block_saved_only_in_the_run() {
 
 #[test]
 fn pr_login_hint_keeps_marker_yaml_for_a_configured_block_replayed_from_the_head() {
-    let receipt = pr_configured_login_hint(true);
+    let receipt = pr_configured_login_hint(LoginBlock::AtHead, false);
     let [hint] = receipt.hints.as_slice() else {
         panic!("expected one login hint: {:?}", receipt.hints);
     };
@@ -12505,9 +13464,92 @@ fn pr_login_hint_keeps_marker_yaml_for_a_configured_block_replayed_from_the_head
         .ends_with("loginMarker:\n      id: \"login-password\""));
 }
 
-fn pr_configured_login_hint(committed: bool) -> qaren::receipt::Receipt {
+// Intent: `qaren pr` started at a workspace root with --config naming a nested app uses that app's saved blocks, as
+// `qaren check` does: the login block it replays, the blocks it saves and the folder they are published to.
+#[test]
+fn a_pull_request_run_from_the_workspace_root_uses_the_selected_apps_saved_blocks() {
+    for login in [LoginBlock::AtHead, LoginBlock::SavedByRun] {
+        pr_configured_login_hint(login, true);
+    }
+}
+
+// Intent: the run-only hint is true, and a pull request run keeps no block from outside its worktree, also when the
+// link appears while the run works.
+#[test]
+fn a_pull_request_run_keeps_and_hints_no_block_behind_a_link_made_during_the_walk() {
+    let receipt = pr_configured_login_hint(LoginBlock::LinkedByRun, false);
+    assert!(receipt.hints.is_empty(), "{:?}", receipt.hints);
+    assert_eq!(
+        receipt.outcomes["blocks_not_saved"],
+        "could not preserve tasks"
+    );
+}
+
+// Intent: a pull request run saves its blocks only in its own worktree. With a login block configured, the folders the
+// commit lists decide, before there is a worktree.
+#[test]
+fn a_pull_request_run_refuses_a_committed_link_on_the_way_to_the_login_block() {
+    let folders = ["test-app", "test-app/.qaren", "test-app/.qaren/actions"];
+    for (at, linked) in folders.into_iter().enumerate() {
+        let (repo, app) = app_repo();
+        let req = pr_request(&repo, &app);
+        let config = std::fs::read_to_string(&req.config_path).unwrap();
+        std::fs::write(
+            &req.config_path,
+            config + "loginBlock: tasks\nloginMarker: { id: login-screen }\n",
+        )
+        .unwrap();
+        let mut mock = MockRunner::new();
+        script_pr_fetch_head(&mut mock, &repo);
+        for folder in &folders[..=at] {
+            let kind = if *folder == linked {
+                "120000 blob"
+            } else {
+                "040000 tree"
+            };
+            mock.expect_run(
+                &format!("ls-tree -z {PR_HEAD} -- {folder}"),
+                CmdOutput::success(&format!("{kind} {PR_HEAD}\t{folder}\0")),
+            );
+        }
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{linked}");
+        let failure = receipt.failure.unwrap();
+        assert_eq!(failure.code, FailureCode::CoreRefused, "{linked}");
+        assert_eq!(
+            failure.detail,
+            "the saved blocks folder test-app/.qaren/actions of the pull request is not a plain folder, or lies below a link",
+            "{linked}"
+        );
+        assert_eq!(mock.remaining(), 0, "{linked}");
+        assert!(!mock
+            .calls
+            .iter()
+            .any(|call| call.args.contains(&"worktree".into())));
+        assert!(!req.runs_root.exists(), "{linked}");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LoginBlock {
+    AtHead,
+    SavedByRun,
+    LinkedByRun,
+}
+
+const LINKED_ACTIONS_FIXTURE: &str = "linked-during-walk";
+
+fn pr_configured_login_hint(login: LoginBlock, from_root: bool) -> qaren::receipt::Receipt {
+    let committed = login == LoginBlock::AtHead;
     let (repo, app) = app_repo();
-    let req = pr_request(&repo, &app);
+    let mut req = pr_request(&repo, &app);
+    if from_root {
+        req.project_root = repo.to_path_buf();
+        std::fs::create_dir_all(repo.join("node_modules/.bin")).unwrap();
+        for file in ["package.json", "pnpm-lock.yaml", "node_modules/.bin/expo"] {
+            std::fs::copy(app.join(file), repo.join(file)).unwrap();
+        }
+    }
     let config = std::fs::read_to_string(&req.config_path).unwrap();
     std::fs::write(
         &req.config_path,
@@ -12520,6 +13562,11 @@ fn pr_configured_login_hint(committed: bool) -> qaren::receipt::Receipt {
     if committed {
         std::fs::create_dir_all(block.parent().unwrap()).unwrap();
         std::fs::write(&block, PR_TASKS_BLOCK).unwrap();
+    }
+    let outside = app.join(LINKED_ACTIONS_FIXTURE);
+    if login == LoginBlock::LinkedByRun {
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("tasks.yaml"), PR_TASKS_BLOCK).unwrap();
     }
     let wt = repo.join("runs").join(run_id()).join("wt");
     let mut runner = PrRunner {
@@ -12569,6 +13616,7 @@ fn pr_configured_login_hint(committed: bool) -> qaren::receipt::Receipt {
     );
     mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    script_pr_head_inputs_from(mock, &repo, from_root);
     mock.expect_run("walk.js --preflight-stdin", inventory_reply());
     script_pr_admit(mock, &wt);
     script_pr_provision(mock);
@@ -12615,8 +13663,30 @@ fn pr_configured_login_hint(committed: bool) -> qaren::receipt::Receipt {
     assert_eq!(runner.inner.remaining(), 0);
     assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert!(!wt.exists());
+    let nested = wt.join("test-app");
+    // The last login read is the one of the worktree, before anything is built.
+    let read_from = runner.inner.private_inputs.iter().rev().find_map(|sent| {
+        let request: serde_json::Value = serde_json::from_slice(sent).ok()?;
+        request["login"].get("source").cloned()
+    });
+    assert_eq!(
+        read_from,
+        Some(serde_json::json!({"kind": "owned", "appRoot": nested}))
+    );
+    let mock = &runner.inner;
+    let sent = mock.piped_stdin_text(mock.piped_stdin.len() - 1);
+    let walk: serde_json::Value = serde_json::from_str(sent.trim()).unwrap();
+    assert_eq!(walk["payload"]["appRoot"], serde_json::json!(nested));
+    assert_eq!(walk["payload"]["ownBlocksOnly"], true);
+    let pr: qaren::publish::PrRunRecord = serde_json::from_slice(
+        &std::fs::read(req.runs_root.join(run_id()).join("pr.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pr.app_rel, "test-app");
     let evidence_block = req.runs_root.join(run_id()).join("blocks/tasks.yaml");
-    if committed {
+    if login == LoginBlock::LinkedByRun {
+        assert!(!evidence_block.exists());
+    } else if committed {
         assert_eq!(std::fs::read_to_string(block).unwrap(), PR_TASKS_BLOCK);
         assert!(!evidence_block.exists());
     } else {
@@ -12653,6 +13723,29 @@ fn pr_without_github_auth_refuses_before_device_or_worktree_admission() {
     );
     assert_eq!(mock.remaining(), 0);
     assert_eq!(mock.calls.len(), 4);
+    assert!(!repo.join("runs").exists());
+}
+
+// Intent: a caller that was asked to test one commit never runs the code of another one. The QA
+// station passes the commit that the label was put on.
+#[test]
+fn pr_refuses_a_head_other_than_the_named_commit_before_it_fetches_it() {
+    let (repo, app) = app_repo();
+    let mut mock = MockRunner::new();
+    mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", repo.display())));
+    mock.expect_run("gh pr view", pr_view_json(PR_HEAD));
+    let mut req = pr_request(&repo, &app);
+    let asked = "a".repeat(40);
+    req.pr.as_mut().unwrap().commit = Some(asked.clone());
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(receipt.run_id, "none");
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::PrHeadMoved);
+    assert!(failure.detail.to_string().contains(&asked));
+    assert_eq!(mock.remaining(), 0);
+    assert_eq!(mock.calls.len(), 3);
     assert!(!repo.join("runs").exists());
 }
 
@@ -12831,7 +13924,9 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         req.config_path = external;
         if let Some(policy) = policy {
             let yaml = std::fs::read_to_string(&req.config_path).unwrap();
-            std::fs::write(&req.config_path, format!("{yaml}video: {policy}\n")).unwrap();
+            std::fs::write(&req.config_path, format!("{yaml}video: {policy}\nkeepBlocksLocal: true\n")).unwrap();
+            let plan = std::fs::read_to_string(&req.plan_file).unwrap();
+            std::fs::write(&req.plan_file, format!("# Default plan: tasks\n\n{plan}")).unwrap();
         }
         req.runs_root = repo.join(".qaren/runs");
         let wt = req.runs_root.join(run_id()).join("wt");
@@ -12874,6 +13969,11 @@ fn a_pr_record_keeps_divergent_ordinary_value_verdicts_and_no_config_path() {
         let pr: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert!(pr.get("videoPolicySource").is_none(), "{pr}");
         assert_eq!(pr["videoPolicy"], policy.unwrap_or("default-non-strict"));
+        assert_eq!(pr["keepBlocksLocal"], policy.is_some());
+        assert_eq!(
+            pr.get("planTitle").and_then(|title| title.as_str()),
+            policy.map(|_| "Default plan: tasks"),
+        );
         assert_eq!(pr["videoPublication"], "withheld-privacy");
         assert_eq!(pr["nonStrictPublication"], "eligible");
         assert_eq!(
@@ -12983,7 +14083,7 @@ fn recording_start_failures_remain_failed_through_cleanup_and_the_viewer() {
         assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
         assert!(receipt.outcomes["video"].starts_with("unavailable("));
         assert_eq!(runner.inner.remaining(), 0);
-        assert_eq!(runner.recorder_persisted_before_spawn, Some(true));
+        assert_eq!(runner.recorder_persisted_before_spawn, retained.then_some(true));
         if retained {
             assert_eq!(receipt.cleanup["recorder"], "removed");
         }
@@ -12998,6 +14098,8 @@ fn recording_start_failures_remain_failed_through_cleanup_and_the_viewer() {
         for format in ["--plain", "--json"] {
             let output = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"))
                 .env("HOME", &repo)
+                // An exported QAREN_HOME outranks HOME, so the viewer would look there and find no run.
+                .env_remove("QAREN_HOME")
                 .args(["watch", &receipt.run_id, format])
                 .output()
                 .unwrap();
@@ -13233,6 +14335,11 @@ fn pr_walk_result(candidate_drift: bool, collision: bool) {
         fail_host_checkpoint: false,
     };
     let mock = &mut runner.inner;
+    let machine = (!collision).then_some("mac-1");
+    if let Some(name) = machine {
+        mock.environment
+            .insert("QAREN_MACHINE_NAME".into(), name.into());
+    }
     script_pr_preflight(mock, &repo, &wt);
     script_pr_provision(mock);
     script_pr_provenance_recheck(mock);
@@ -13372,6 +14479,20 @@ fn pr_walk_result(candidate_drift: bool, collision: bool) {
     assert_eq!(record.phase, Phase::Cleaned);
     assert!(record.resources.recorder.is_none());
     assert!(record.resources.pr_worktree.is_none());
+    // Intent: the run keeps what the report says about its device and machine.
+    assert_eq!(
+        pr.tested_device,
+        qaren::tested_on::TestedDevice {
+            device_type: Some("com.apple.CoreSimulator.SimDeviceType.iPhone-17".into()),
+            runtime: Some("com.apple.CoreSimulator.SimRuntime.iOS-26-5".into()),
+            ..Default::default()
+        }
+    );
+    for kept in [&pr.machine, &record.machine, &receipt.machine] {
+        assert_eq!(kept.as_deref(), machine);
+    }
+    let report = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
+    assert_eq!(report.contains(", machine mac-1\n"), !collision, "{report}");
     if collision {
         assert_eq!(
             std::fs::read_to_string(repo.join("runs").join(run_id()).join("canary")).unwrap(),
@@ -13734,6 +14855,38 @@ fn cancelled_pr_startup_never_dispatches_the_core_and_cleans_up() {
     }
 }
 
+// An Xcode project with an App Clip builds two apps into one products directory.
+#[test]
+fn workspace_check_installs_the_configured_app_when_xcode_also_builds_its_app_clip() {
+    let (repo, app) = app_repo();
+    common::write_ios_workspace(&app, "ios/Native App.xcworkspace");
+    configure_workspace(&app, "ios/Native App.xcworkspace", "Native Debug");
+    let mut mock = MockRunner::new();
+    mock.app_clip = true;
+    script_preflight(&mut mock, &repo);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    script_provision_build(&mut mock, "xcodebuild", common::IOS_NATIVE_FILES);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    mock.expect_spawn_piped("walk.js", 9000, &pass_stdout(), Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+
+    let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    assert_eq!(mock.remaining(), 0);
+    let installed: Vec<_> = mock
+        .calls
+        .iter()
+        .filter(|call| call.label == "simctl-install")
+        .map(|call| std::fs::read_to_string(Path::new(&call.args[3]).join("Info.plist")).unwrap())
+        .collect();
+    assert_eq!(installed, [common::ios_app_info()]);
+    let run_dir = repo.join("runs").join(run_id());
+    assert!(!run_dir.join("ios-derived-data").exists());
+}
+
 #[test]
 fn login_keys_reach_the_core() {
     let (repo, app) = app_repo();
@@ -13983,6 +15136,9 @@ impl Runner for Encoding {
         }
         self.0.execute(spec, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.0.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         if spec.label == "simctl-record-video" {
             self.1 = Some(self.now_epoch_ms());
@@ -14026,12 +15182,50 @@ impl Runner for Encoding {
     }
 }
 
+/// The public comment of a pull request run that ended with this run directory's pr.json and ledger.json.
+fn pr_run_comment(run_dir: &Path) -> String {
+    let read = |file: &str| std::fs::read(run_dir.join(file)).unwrap();
+    let pr: qaren::publish::PrRunRecord = serde_json::from_slice(&read("pr.json")).unwrap();
+    let ledger: qaren::core::Ledger = serde_json::from_slice(&read("ledger.json")).unwrap();
+    qaren::report::render_pr_comment(
+        &qaren::report::ReportInput {
+            installed_app: None,
+            video: Some(qaren::report::RunVideo::PullRequest(&pr.video)),
+            run_id: &run_id(),
+            platform: &pr.platform,
+            app_id: &pr.app_id,
+            device: &pr.device,
+            ledger: &ledger,
+        },
+        None,
+        &qaren::report::PrRun {
+            tested_sha: &pr.head_ref_oid,
+            tested_on: None,
+            tested_older_commit: false,
+            video: &pr.video,
+            video_continuity: &[],
+            screenshot: None,
+            plan_sha256: &pr.plan_sha256,
+            plan_title: None,
+            video_publication: &pr.video_publication,
+        },
+        &qaren::redact::MachineIdentity::default(),
+    )
+}
+
 // R8: only this run's own raw capture is reclaimed, and only once a playable encode replaces it.
 #[test]
 fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
     for (encodes, first_start, login_offset, expected_offset, recorder_delay, diagnostic) in [
         (true, None, None, 2_850, 559, "off"),
         (true, None, None, 2_850, 559, "trim-failed"),
+        // The recorder wrote its last frame before the login ended and no line kept a picture.
+        (true, None, Some(20_000), 7_850, 559, "no-frame-after-login"),
+        // The last line ended 335 ms after the login, less than the recorder took to start.
+        (true, None, Some(30_900), 7_850, 559, "quick-line-after-login"),
+        // A device run wrote its first frame after the login 27 ms before the last line.
+        (true, None, Some(20_000), 33_499, 559, "short-login"),
+        (true, None, Some(20_000), 33_499, 559, "short-login-trim-failed"),
         (true, None, None, 2_850, 559, "stall"),
         (false, None, None, 2_850, 559, "off"),
         (true, Some(0), None, 2_850, 559, "off"),
@@ -14039,6 +15233,8 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         (true, Some(12_000), Some(20_000), 22_850, 559, "off"),
         (true, Some(12_000), Some(5_000), 12_000, 559, "off"),
         (true, None, Some(20_000), 22_850, 559, "off"),
+        // The recorder wrote its first frame after the login 2,150 ms late.
+        (true, None, Some(20_000), 25_000, 559, "off"),
         (true, Some(33_000), None, 33_000, 559, "off"),
         (true, Some(10_000), None, 10_000, 8_000, "off"),
         (true, None, None, 2_850, 559, "no-freeze"),
@@ -14050,8 +15246,22 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         (true, None, None, 2_850, 559, "malformed"),
         (true, None, None, 2_850, 559, "missing"),
         (true, None, None, 2_850, 559, "late-failed"),
+        // PR #1613 review: after a silent first recorder start, the copy still starts at admission.
+        (true, None, None, 2_850, 559, "retried-recorder"),
     ] {
-        let stall = !matches!(diagnostic, "off" | "trim-failed");
+        let unavailable = match diagnostic {
+            "trim-failed" | "short-login-trim-failed" => Some((
+                qaren::record::VideoReason::TrimFailed,
+                "Video not published: the admitted part of the recording could not be prepared; check ffmpeg and re-run qaren pr",
+            )),
+            "no-frame-after-login" | "quick-line-after-login" => Some((
+                qaren::record::VideoReason::NoFrameAfterLogin,
+                "Video not published: no frame was found between the login and the last line; the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then re-run qaren pr",
+            )),
+            _ => None,
+        };
+        let stall = unavailable.is_none()
+            && !matches!(diagnostic, "off" | "short-login" | "retried-recorder");
 
         let (repo, app) = app_repo();
         // The cases without a stall pinned strict rules through the absent key, which is now dev mode.
@@ -14075,12 +15285,19 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             stall,
         );
         let mock = &mut runner.0.inner;
-        let admitted = mock.now_epoch_ms() + 4_100;
+        // A silent first recorder holds the start for its spawn delay plus the 10 s start wait, so the kept
+        // recorder spawns that much later and admission keeps its distance from that spawn.
+        let retried = diagnostic == "retried-recorder";
+        let first_recorder_span = if retried { recorder_delay + 10_000 } else { 0 };
+        let admitted = mock.now_epoch_ms() + 4_100 + first_recorder_span;
         let login = login_offset.map(|offset| admitted + offset);
         script_pr_preflight(mock, &repo, &wt);
         script_pr_provision(mock);
         script_pr_provenance_recheck(mock);
         script_drift_status(mock);
+        if retried {
+            script_silent_recorder_attempt(mock);
+        }
         script_recorder_start(mock);
         script_host_probe(mock, UDID, hosts_absent());
         let stdout = pr_pass_stdout()
@@ -14093,7 +15310,7 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        if diagnostic == "trim-failed" {
+        if unavailable.is_some() {
             messages.last_mut().unwrap()["payload"]["videoPublication"] = "eligible".into();
         }
         if stall {
@@ -14177,9 +15394,22 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
         if encodes {
             mock.expect_run("ffmpeg", CmdOutput::success(""));
             mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
+            if login.is_some() && diagnostic != "quick-line-after-login" {
+                mock.expect_run(
+                    "packet=pts_time",
+                    CmdOutput::success(&format!(
+                        "packet,7.850000,K__\npacket,{}.{:03}000,___\nformat,0.000000\n",
+                        expected_offset / 1000,
+                        expected_offset % 1000
+                    )),
+                );
+            }
             if diagnostic == "trim-failed" {
                 mock.expect_run("ffmpeg", CmdOutput::failed(1, "trim failed"));
-            } else {
+                mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
+            } else if diagnostic == "short-login-trim-failed" {
+                mock.expect_run("ffmpeg", CmdOutput::failed(1, "trim failed"));
+            } else if !matches!(diagnostic, "no-frame-after-login" | "quick-line-after-login") {
                 mock.expect_run("ffmpeg", CmdOutput::success(""));
                 mock.expect_run("ffprobe", CmdOutput::success("0.1\n"));
             }
@@ -14227,6 +15457,10 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                                     "filter_complex",
                                     CmdOutput::failed(1, "later pixels failed"),
                                 );
+                                mock.expect_run(
+                                    "signalstats",
+                                    CmdOutput::success("lavfi.signalstats.YMAX=5\n"),
+                                );
                             }
                         }
                     }
@@ -14245,6 +15479,14 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
 
         assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
         assert_eq!(runner.0.inner.remaining(), 0);
+        let recorder_spawns = runner
+            .0
+            .inner
+            .calls
+            .iter()
+            .filter(|c| c.label == "simctl-record-video")
+            .count();
+        assert_eq!(recorder_spawns, if retried { 2 } else { 1 });
         let pr: qaren::publish::PrRunRecord = serde_json::from_slice(
             &std::fs::read(repo.join("runs").join(run_id()).join("pr.json")).unwrap(),
         )
@@ -14296,43 +15538,26 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
             "encodes={encodes}"
         );
         assert!(other.exists(), "another run's capture is never touched");
-        if diagnostic == "trim-failed" {
+        if let Some((reason, summary)) = unavailable {
             assert!(media.join("video.mp4").is_file());
             assert!(!media.join("video-published.mp4").exists());
-            assert_eq!(
-                pr.video_reason,
-                Some(qaren::record::VideoReason::TrimFailed)
-            );
-            assert_eq!(receipt.outcomes["videoReason"], "trim-failed");
+            assert_eq!(pr.video_reason, Some(reason));
+            assert_eq!(receipt.outcomes["videoReason"], reason.as_str());
             assert_eq!(receipt.outcomes["video"], pr.video.to_string());
+            assert_eq!(receipt.outcomes["video_summary"], summary);
+            if diagnostic == "quick-line-after-login" {
+                assert_eq!(
+                    receipt.outcomes["video_frame_not_held"],
+                    "QaReN found no frame recorded between 33750 ms, when the login replay ended, and the last line, which ended 335 ms later: the recorder took 559 ms to start, so a later frame can come from after that line; it shows no earlier frame, because it can still show the login screen"
+                );
+            }
+            // These lines describe a clip, and there is none.
+            for clip in ["video_late_start", "video_held_frame", "video_window"] {
+                assert!(!receipt.outcomes.contains_key(clip), "{diagnostic}: {clip}");
+            }
             let run_dir = repo.join("runs").join(run_id());
             let local = std::fs::read_to_string(run_dir.join("report.md")).unwrap();
-            let ledger: qaren::core::Ledger =
-                serde_json::from_slice(&std::fs::read(run_dir.join("ledger.json")).unwrap())
-                    .unwrap();
-            let comment = qaren::report::render_pr_comment(
-                &qaren::report::ReportInput {
-                    installed_app: None,
-                    video: Some(&pr.video),
-                    run_id: &run_id(),
-                    platform: &pr.platform,
-                    app_id: &pr.app_id,
-                    device: &pr.device,
-                    ledger: &ledger,
-                },
-                None,
-                &qaren::report::PrRun {
-                    tested_sha: &pr.head_ref_oid,
-                    tested_older_commit: false,
-                    video: &pr.video,
-                    video_continuity: &[],
-                    screenshot: None,
-                    plan_sha256: &pr.plan_sha256,
-                    video_publication: &pr.video_publication,
-                },
-                &qaren::redact::MachineIdentity::default(),
-            );
-            for output in [local, comment] {
+            for output in [local, pr_run_comment(&run_dir)] {
                 assert!(
                     output.contains(&receipt.outcomes["video_summary"]),
                     "{output}"
@@ -14356,19 +15581,27 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                 let at = args.iter().position(|a| a == flag).unwrap();
                 (args[at + 1].parse::<f64>().unwrap() * 1000.0).round() as u64
             };
-            // Keep the ledger end conservative; the short walk must retain 526 ms.
-            assert_eq!(ms("-ss") + ms("-t"), 33_526);
+            let filter = &args[args.iter().position(|a| a == "-vf").unwrap() + 1];
+            let short = diagnostic == "short-login";
+            if short {
+                assert_eq!(ms("-t"), 1_000);
+                assert!(filter.contains("trim=start=33.500:end=33.533,"), "{filter}");
+            } else {
+                // Keep the ledger end conservative; the short walk must retain 526 ms.
+                assert_eq!(ms("-ss") + ms("-t"), 33_526);
+                assert_eq!(ms("-ss"), expected_offset);
+                assert!(ms("-ss") >= admitted - runner.1.unwrap());
+                assert!(login.is_none_or(|login| ms("-ss") >= login - runner.1.unwrap()));
+            }
+            assert_eq!(
+                receipt.outcomes.get("video_held_frame").map(String::as_str),
+                short.then_some("the last line came 27 ms after the clip's start at 33499 ms; the clip holds its last frame until it is 1 s long")
+            );
             let request: serde_json::Value =
                 serde_json::from_str(runner.0.inner.piped_stdin_text(1).trim()).unwrap();
             let t0 = request["payload"]["t0"].as_u64().unwrap();
             let recording_from = runner.1.unwrap();
             assert_eq!(t0 - recording_from, recorder_delay);
-            assert_eq!(ms("-ss"), expected_offset);
-            assert_eq!(ms("-t"), 33_526 - expected_offset);
-            assert!(ms("-ss") >= admitted - recording_from);
-            if let Some(login) = login {
-                assert!(ms("-ss") >= login - recording_from);
-            }
             assert_eq!(
                 receipt.outcomes["video_window"],
                 format!(
@@ -14376,6 +15609,14 @@ fn a_playable_encode_reclaims_the_runs_raw_capture_and_reports_the_bytes() {
                     recording_from + expected_offset - admitted,
                     recording_from + 33_526 - admitted
                 )
+            );
+            assert_eq!(
+                receipt.outcomes.get("video_late_start").map(String::as_str),
+                match expected_offset {
+                    25_000 => Some("the recorder wrote no frame between 22850 ms, when the login replay ended, and 25000 ms; the clip starts there, because an earlier frame can still show the login screen"),
+                    33_499 => Some("the recorder wrote no frame between 22850 ms, when the login replay ended, and 33499 ms; the clip starts there, because an earlier frame can still show the login screen"),
+                    _ => None,
+                }
             );
             assert_eq!(receipt.outcomes["reclaimed"], "media/raw.mov: 4096 bytes");
         } else {
@@ -14401,6 +15642,9 @@ impl<T: Runner, F: Fn(&RunRecord) -> bool> Runner for CancelAfterRunSave<T, F> {
         interruptible: bool,
     ) -> qaren::exec::PrivateOutput {
         self.0.execute_private(spec, input, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.0.start_held(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.0.spawn_group_unchecked(spec, log)
@@ -15514,12 +16758,11 @@ fn android_phone_failed_readiness_repeat_cleanup_is_clean_and_silent() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE_ARM64, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE_ARM64);
     script_android_launch(&mut mock, 13);
     script_metro_teardown(&mut mock, PHONE, None);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
 
     let receipt = run(&mut mock, &req);
 
@@ -15587,11 +16830,11 @@ fn android_phone_pr_cleanup_keeps_device_proof_when_worktree_removal_fails() {
         mock.expect_run("ls-files", CmdOutput::success(""));
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
         script_android_finite_build(mock, PREBUILD, 5000, 0);
-        script_android_finite_build(mock, GRADLE_ARM64, 5001, 0);
+        script_android_gradle_build(mock, GRADLE_ARM64);
         script_android_launch(mock, 13);
         script_metro_teardown(mock, PHONE, None);
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-        mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
+        common::script_reverse_removal(mock, CmdOutput::success(""));
         mock.expect_run(
             "reverse --list",
             CmdOutput::success(if external_release {
@@ -15634,12 +16877,7 @@ fn android_phone_pr_cleanup_keeps_device_proof_when_worktree_removal_fails() {
             runner
                 .inner
                 .expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-            runner
-                .inner
-                .expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-            runner
-                .inner
-                .expect_run("reverse --list", CmdOutput::success(""));
+            common::script_reverse_removed(&mut runner.inner);
             runner.inner.expect_run("du -sk", CmdOutput::success("4\n"));
             runner
                 .inner
@@ -15701,8 +16939,7 @@ fn android_check_fails_when_the_launched_app_never_shows_a_process() {
     script_android_reuse_launch(&mut mock, 13);
     script_metro_teardown(&mut mock, EMULATOR, None);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
 
     let receipt = run(&mut mock, &req);
 
@@ -15764,8 +17001,7 @@ fn android_teardown_retries_a_slow_runner_read_and_releases_the_lease() {
     script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
     script_android_walk(&mut mock);
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run(
         "activity processes",
@@ -16107,7 +17343,7 @@ fn android_install_recovery_reads_the_lock_again_before_the_retry() {
             script_lock_read(&mut mock, &asleep, &showing);
             mock.expect_run("input keyevent KEYCODE_WAKEUP", CmdOutput::success(""));
             mock.expect_run("wm dismiss-keyguard", CmdOutput::success(""));
-            script_lock_read(&mut mock, POWER, &showing);
+            script_refusing_lock_reads(&mut mock, POWER, &showing);
         } else {
             script_lock_read(&mut mock, &asleep, WINDOW_POLICY);
             mock.expect_run("input keyevent KEYCODE_WAKEUP", CmdOutput::success(""));
@@ -16188,6 +17424,10 @@ fn android_install_recovery_i4_cuts_a_blocked_probe_at_the_wait_deadline() {
     mock.timeouts = [30_000, 30_000, 30_000, 30_000, 30_000, 5_000]
         .map(|ms| ("adb-pm-path".into(), ms))
         .into();
+    // A rebooting device can be listed offline for minutes: only one that is not listed is gone.
+    for _ in 0..5 {
+        mock.expect_run("adb devices", CmdOutput::success(EMULATOR_OFFLINE));
+    }
     let before = mock.now_epoch_ms();
     let receipt = run(&mut mock, &req);
     assert_eq!(mock.now_epoch_ms() - before, 180_000);
@@ -16228,6 +17468,7 @@ fn android_install_recovery_i5_second_failure_names_both_attempts() {
                 ..CmdOutput::failed(1, "second sentinel")
             },
         );
+        mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
         let receipt = run(&mut mock, &req);
         let failure = receipt.failure.unwrap();
         assert_eq!(failure.code, FailureCode::ArtifactInstallFailed);
@@ -16282,7 +17523,11 @@ fn android_install_recovery_requires_three_consecutive_successful_package_lines(
         CmdOutput::success("package:/system/framework/framework-res.apk\n"),
         CmdOutput::success("no package line\n"),
     ] {
+        let answered = output.ok() && output.stdout.starts_with("package:");
         mock.expect_run("shell pm path android", output);
+        if !answered {
+            mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
+        }
     }
     script_package_manager_recovery(&mut mock);
     script_lock_read(&mut mock, POWER, WINDOW_POLICY);
@@ -16312,6 +17557,7 @@ fn android_install_recovery_caps_or_skips_the_retry_at_the_entry_window() {
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
         if first_ms == 16_000 {
             mock.expect_run("install -r -d", CmdOutput::failed(1, "second failure"));
+            mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
         }
         let receipt = run(&mut mock, &req);
         assert_eq!(
@@ -16418,6 +17664,7 @@ fn android_check_install_failure_and_timeout_keep_verified_apk_and_release_only_
         script_package_manager_recovery(&mut mock);
         script_lock_read(&mut mock, POWER, WINDOW_POLICY);
         mock.expect_run("install -r -d", installed);
+        mock.expect_run("adb devices", CmdOutput::success(ONE_EMULATOR));
 
         let receipt = run(&mut mock, &req);
 
@@ -16430,7 +17677,9 @@ fn android_check_install_failure_and_timeout_keep_verified_apk_and_release_only_
             failure.detail
         );
         assert!(
-            failure.next_action.contains("keep the cached artifact"),
+            failure
+                .next_action
+                .contains("the build is stored and the next run reuses it"),
             "{label}: {}",
             failure.next_action
         );
@@ -16597,6 +17846,7 @@ fn script_android_pr_preflight(
         script_borrow_api(mock, ONE_EMULATOR, EMULATOR, api);
     }
     mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    script_pr_head_inputs(mock, &repo.join("test-app"));
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // toplevel of the worktree
     mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display()))); // explicit worktree
     mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
@@ -16705,7 +17955,7 @@ fn android_pr_video_flow(api: u16, encodes: bool) {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(mock, PREBUILD, 5000, 0);
-    script_android_finite_build(mock, GRADLE, 5001, 0);
+    script_android_gradle_build(mock, GRADLE);
     script_android_pr_ready(mock);
     if api >= 34 {
         mock.expect_run("shell rm -f", CmdOutput::success(""));
@@ -16816,6 +18066,8 @@ fn android_pr_video_flow(api: u16, encodes: bool) {
         )
         .unwrap();
         assert_eq!(pr.video, qaren::record::VideoStatus::Available);
+        assert_eq!(pr.tested_device.api_level, Some(u32::from(api)));
+        assert!(pr.tested_device.emulator);
         assert!(req
             .runs_root
             .join(run_id())
@@ -17173,7 +18425,7 @@ fn android_check_uses_configured_deadlines_for_dependency_install_and_build() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
@@ -17189,31 +18441,80 @@ fn android_check_uses_configured_deadlines_for_dependency_install_and_build() {
     );
 }
 
+const CACHE_ROOT_MODE: &str = "native cache root: it has mode 0755 and needs mode 0700";
+
+fn cache_root_with_mode(root: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
 #[test]
-fn unsafe_native_root_fails_check_and_releases_the_existing_device_lease() {
-    use std::os::unix::fs::DirBuilderExt;
+fn an_ios_check_refuses_an_open_native_root_before_it_takes_a_device_or_installs_packages() {
+    use std::os::unix::fs::PermissionsExt;
+    for boot in [false, true] {
+        let (repo, app) = app_repo();
+        let mut req = request(&repo, &app, 30);
+        if boot {
+            req.device = Some(UDID.to_string());
+            req.boot_device = true;
+        }
+        cache_root_with_mode(&req.native_cache_root, 0o755);
+        let mut mock = MockRunner::new();
+        mock.expect_run("node --version", CmdOutput::success("v26.8.1\n"));
+        script_plan(&mut mock, &repo);
+
+        let receipt = run(&mut mock, &req);
+
+        assert_eq!(receipt.result, ReceiptResult::Failed);
+        assert_eq!(mock.remaining(), 0);
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::PrereqMissing);
+        assert_eq!(failure.phase, "prereqs");
+        assert_eq!(failure.detail.to_string(), CACHE_ROOT_MODE);
+        assert_eq!(
+            receipt.next_action,
+            "set QAREN_NATIVE_CACHE_ROOT to a supported private absolute directory with mode 0700; `qaren doctor` names the folder and its fix"
+        );
+        assert!(!receipt.to_json().contains(".native-store"));
+        assert!(!req.runs_root.exists());
+        assert!(!req.lock_root.exists());
+        let mode = std::fs::metadata(&req.native_cache_root)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o755);
+    }
+}
+
+#[test]
+fn a_native_root_that_turns_unsafe_during_a_check_fails_it_and_releases_the_lease() {
     let (repo, app) = app_repo();
     common::write_ios_workspace(&app, "ios/Native.xcworkspace");
     configure_workspace(&app, "ios/Native.xcworkspace", "Native");
     let req = request(&repo, &app, 30);
-    std::fs::DirBuilder::new()
-        .mode(0o755)
-        .create(&req.native_cache_root)
-        .unwrap();
+    let root = req.native_cache_root.clone();
     let mut mock = MockRunner::new();
     script_preflight(&mut mock, &repo);
     mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     script_non_dev_probe(&mut mock);
     mock.expect_run("ls-files", CmdOutput::success(common::IOS_NATIVE_FILES));
     common::script_xcode(&mut mock);
-    let receipt = run(&mut mock, &req);
+    let mut runner = CancelAfterRunSave(mock, req.runs_root.clone(), |_: &RunRecord| {
+        cache_root_with_mode(&root, 0o755);
+        false
+    });
+    let receipt = run(&mut runner, &req);
+    let mock = runner.0;
     assert_eq!(
         receipt.result,
         ReceiptResult::Failed,
         "{:?}",
         receipt.failure
     );
-    assert_eq!(receipt.failure.unwrap().code, FailureCode::PrereqMissing);
+    let failure = receipt.failure.unwrap();
+    assert_eq!(failure.code, FailureCode::PrereqMissing);
+    assert_eq!(failure.detail.to_string(), CACHE_ROOT_MODE);
     assert_eq!(receipt.cleanup["device_lease"], "removed");
     assert!(receipt.build.is_none());
     assert_eq!(mock.remaining(), 0);
@@ -17357,6 +18658,136 @@ fn saved_login_hints_use_names_and_the_first_screen_without_publishing_them() {
     }
 }
 
+// Intent: the hint is never false. Git is asked about the link again after the walk, and that answer can fail although
+// the run did use its saved blocks.
+#[test]
+fn a_run_says_its_saved_blocks_were_not_used_only_when_it_used_none() {
+    for case in [
+        "not used",
+        "replayed",
+        "patched",
+        "signed in",
+        "saved",
+        "no result",
+        "tracked, no result",
+        "cancelled",
+    ] {
+        let (repo, app) = app_repo();
+        let config = app.join(".qaren/config.yaml");
+        let login = "loginBlock: sign-in\nloginMarker:\n  id: login-email\n";
+        std::fs::write(&config, std::fs::read_to_string(&config).unwrap() + login).unwrap();
+        let main_actions = repo.join("main-copy/.qaren/actions");
+        std::fs::create_dir_all(&main_actions).unwrap();
+        std::os::unix::fs::symlink(&main_actions, app.join(".qaren/actions")).unwrap();
+
+        let source = match case {
+            "replayed" | "patched" => case,
+            _ => "discovered",
+        };
+        let blocks = serde_json::json!([{"key":"plan","outcome":"fail","source":source}]);
+        let mut ledger = serde_json::json!({
+            "verdict":"FAIL","path":"walk","blocks":blocks,
+            "steps":[
+                {"origin":"plan","block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":100,"outcome":"pass","text":"Tap Tasks"},
+                {"origin":"plan","block":"plan","line":2,"attempt":1,"kind":"check","resolvedBy":"exact","t":200,"outcome":"fail","text":"Tasks"}
+            ],
+            "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+            "failure":{"step":2,"seen":"no Tasks","kind":"step"}
+        });
+        match case {
+            // The login block has no entry of its own in `blocks`.
+            "signed in" => ledger["steps"].as_array_mut().unwrap().insert(
+                0,
+                serde_json::json!({"origin":"support","block":"sign-in","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":50,"outcome":"pass","text":"Fill email"}),
+            ),
+            "saved" => ledger["blocksWritten"] = serde_json::json!(["plan"]),
+            "no result" | "tracked, no result" => {
+                ledger = serde_json::json!({"verdict":"REFUSED","code":"CDP_NOT_CONNECTED","message":"no app answered"});
+            }
+            _ => {}
+        }
+
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let exit = if case.ends_with("no result") { 4 } else { 1 };
+        mock.expect_spawn_piped(
+            "walk.js",
+            9000,
+            &format!("{}\n", envelope(2, "result", &ledger.to_string())),
+            Some(exit),
+        );
+        script_core_identity(&mut mock);
+        script_drift_status(&mut mock);
+        script_final_verification(&mut mock);
+        if case == "tracked, no result" {
+            let main = repo.join("main-copy");
+            let path = |path: &Path| CmdOutput::success(&format!("{}\n", path.display()));
+            mock.expect_run("--show-toplevel", path(&app));
+            mock.expect_run("--git-common-dir", path(&repo));
+            mock.expect_run(
+                "worktree list",
+                CmdOutput::success(&format!("worktree {}\0\0", main.display())),
+            );
+            mock.expect_run("--show-toplevel", path(&main));
+            mock.expect_run("--git-common-dir", path(&repo));
+            mock.expect_run(
+                "ls-files",
+                CmdOutput::success("120000 abc 0\t.qaren/actions\0"),
+            );
+        } else {
+            mock.expect_run("--show-toplevel", CmdOutput::failed(128, "timed out"));
+        }
+        if case == "saved" {
+            mock.expect_run(
+                "--git-common-dir",
+                CmdOutput::success("/repo/.git\n/repo/.git\n"),
+            );
+        }
+        let inventory = CmdOutput::success("1 1 S\n6000 6000 S\n");
+        let hosts = Some(hosts_absent());
+        if case == "cancelled" {
+            // Only the link's query after the walk has these arguments, so the walk itself ends normally.
+            let query = "--path-format=absolute --show-toplevel";
+            mock.cancel_after = Some((query.into(), "received SIGTERM".into()));
+            script_teardown_resources_unrecorded(&mut mock, inventory, false, UDID, hosts);
+        } else {
+            script_teardown_resources(&mut mock, inventory, false, UDID, hosts);
+        }
+
+        let receipt = run(&mut mock, &request(&repo, &app, 30));
+
+        assert_eq!(mock.remaining(), 0, "{case}");
+        let hints: Vec<_> = receipt
+            .hints
+            .iter()
+            .map(|hint| hint.code.as_str())
+            .collect();
+        if case == "not used" {
+            assert_eq!(receipt.result, ReceiptResult::Fail);
+            assert_eq!(hints, ["SAVED_BLOCKS_NOT_USED"]);
+            let text = &receipt.hints[0].text;
+            assert!(
+                text.starts_with("▸ saved blocks: this run replayed none and saved none; refusing"),
+                "{text}"
+            );
+        } else if case == "tracked, no result" {
+            assert_eq!(receipt.result, ReceiptResult::Refused);
+            assert_eq!(hints, ["SAVED_BLOCKS_NOT_USED"]);
+            let text = &receipt.hints[0].text;
+            assert!(text.contains("Git tracks this link"), "{text}");
+        } else {
+            assert!(hints.is_empty(), "{case}: {hints:?}");
+            let cancelled = receipt
+                .failure
+                .is_some_and(|failure| failure.code == FailureCode::RunCancelled);
+            assert_eq!(cancelled, case == "cancelled", "{case}");
+        }
+    }
+}
+
 #[test]
 fn video_declaration_reaches_the_child_and_durable_run_outputs() {
     for policy in [None, Some("strict"), Some("non-strict")] {
@@ -17436,11 +18867,13 @@ fn video_declaration_reaches_the_child_and_durable_run_outputs() {
                 None,
                 &qaren::report::PrRun {
                     tested_sha: PR_HEAD,
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &qaren::record::VideoStatus::Available,
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "0",
+                    plan_title: None,
                     video_publication: &qaren::record::VideoPublication::WithheldPrivacy,
                 },
                 &qaren::redact::MachineIdentity::default(),
@@ -17587,6 +19020,79 @@ fn set_walk_privacy(app: &Path, strict: bool) {
 
 #[test]
 fn changed_process_after_hide_keeps_the_outcome_uncertain() {
+    let ledger: serde_json::Value = serde_json::from_str(include_str!(
+        "../../qaren-core/test/fixtures/hide-process-changed.json"
+    ))
+    .unwrap();
+    for strict in [false, true] {
+        let (repo, app) = app_repo();
+        // Preflight must attest the same plan bytes that the walk will read.
+        std::fs::write(app.join("plan.md"), "1. Hide the keyboard\n").unwrap();
+        seed_cached_apk(&repo, &app);
+        let req = android_request(&repo, &app);
+        let mut mock = android_mock();
+        script_android_preflight(&mut mock, &repo, ONE_EMULATOR, EMULATOR);
+        mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+        mock.expect_run("ls-files", CmdOutput::success(""));
+        set_walk_privacy(&app, strict);
+        script_android_reuse_launch(&mut mock, 0);
+        script_android_app_tick(&mut mock, CmdOutput::success("4242\n"));
+        let stdout = format!("{}\n{}\n", envelope(2, "admitted", "{}"), envelope(3, "result", &ledger.to_string()));
+        script_android_walk_result(&mut mock, &stdout, 1);
+        script_borrowed_release(&mut mock, false);
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Fail, "{:?}", receipt.failure);
+        assert_eq!(mock.remaining(), 0);
+        let printed: serde_json::Value = serde_json::from_str(&receipt.to_json()).unwrap();
+        assert_eq!(printed["result"], "fail");
+        assert_eq!(printed["ledger"]["steps"], 1);
+        assert_eq!(printed["ledger"]["failed_step"], 1);
+        let failure = &printed["failure"];
+        assert_eq!(failure["code"], "PLAN_STEP_FAILED");
+        assert_eq!(failure["step"], 1);
+        assert_eq!(failure["step_cause"], "keyboard_hide");
+        assert_eq!(failure["subreason"], "app-process-changed");
+        assert_eq!(failure["detail"], format!("line 1: {}", ledger["failure"]["seen"].as_str().unwrap()));
+        assert!(failure.get("repeat").is_none());
+        assert_eq!(printed["next_action"], failure["next_action"]);
+        let advice = printed["next_action"].as_str().unwrap();
+        assert!(advice.starts_with("Hide the keyboard may have acted, and the original app process changed or stopped; "), "{advice}");
+        assert!(advice.contains("review any available evidence without repeating the action"));
+        assert!(advice.ends_with("leave the outcome unresolved and stop."));
+        assert!(!advice.contains("re-run"));
+        assert_eq!(printed["recovery"], failure["recovery"]);
+        assert_eq!(printed["recovery"]["reason"], "action_outcome_uncertain");
+        assert_eq!(printed["recovery"]["action"], "check_action_effect");
+        assert_eq!(printed["recovery"]["automatic"], false);
+
+        let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
+        let saved = serde_json::to_value(record.failure.unwrap()).unwrap();
+        for field in ["code", "step", "step_cause", "subreason", "detail"] {
+            assert_eq!(saved[field], failure[field], "{field}");
+        }
+        let durable: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&receipt.artifacts["ledger"]).unwrap(),
+        ).unwrap();
+        assert_eq!(durable["verdict"], ledger["verdict"]);
+        assert_eq!(durable["failure"], ledger["failure"]);
+        for (key, fields) in [
+            ("steps", &["origin", "line", "text", "attempt", "kind", "outcome", "reason"][..]),
+            ("continuityEvents", &["signal", "line", "counted"][..]),
+        ] {
+            assert_eq!(ledger[key].as_array().unwrap().len(), 1);
+            assert_eq!(durable[key].as_array().unwrap().len(), 1);
+            for &field in fields {
+                assert_eq!(durable[key][0][field], ledger[key][0][field], "{key}.{field}");
+            }
+        }
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        assert!(report.contains(r"ACTION\_OUTCOME\_UNCERTAIN: Hide the keyboard may have acted"), "{report}");
+        assert!(report.contains(r"APP\_PROCESS\_CHANGED"), "{report}");
+    }
+}
+
+#[test]
+fn legacy_hide_uncertainty_is_not_reclassified_from_its_text_or_event() {
     let seen = "ACTION_OUTCOME_UNCERTAIN: Hide the keyboard may have acted, and the keyboard was not proven hidden afterwards; APP_PROCESS_CHANGED";
     for strict in [false, true] {
         let (req, mut mock, repo) = android_reuse_check();
@@ -17610,7 +19116,7 @@ fn changed_process_after_hide_keeps_the_outcome_uncertain() {
         assert_eq!(failure.subreason.as_deref(), Some("context-unverified"));
         assert!(failure.detail.as_str().contains(seen));
         assert_eq!(receipt.next_action, failure.next_action.as_str());
-        assert!(receipt.next_action.contains("Hide the keyboard may have acted"));
+        assert!(receipt.next_action.starts_with("Hide the keyboard may have acted, and QaReN could no longer prove the same app in front afterwards; "));
         assert!(receipt.next_action.contains("without repeating the action"));
         assert!(!receipt.next_action.contains("re-run"));
         let saved = RunRecord::load(&repo.join("runs"), &run_id()).unwrap().failure.unwrap();
@@ -18210,8 +19716,28 @@ fn android_check_never_selects_or_addresses_a_listed_wireless_connection() {
 }
 
 // A recorded check's tools: the recorder writes its raw capture and each successful encode writes its output.
-// With the flag set, the run is cancelled at the first host probe after the recorder spawned.
-struct RecordedCheck(MockRunner, bool);
+// With the first flag set, the run is cancelled at the first host probe after the recorder spawned; with the
+// second, the walk kept the pictures of lines 1 and 2. With a recording, the recorder leaves a copy of that file
+// and the real ffmpeg and ffprobe read it.
+struct RecordedCheck(MockRunner, bool, bool, Option<PathBuf>);
+
+impl RecordedCheck {
+    // The walk's own pictures lie beside the given recording when a test made them.
+    fn keep_pictures(&self, encode: &CmdSpec) {
+        let written = Path::new(encode.args.last().unwrap());
+        let Some(from) = self.3.as_deref().filter(|_| written.ends_with("media/video.mp4")) else {
+            return;
+        };
+        let pictures = written.parent().unwrap().with_file_name("screenshots");
+        std::fs::create_dir_all(&pictures).unwrap();
+        for picture in ["01.png", "02.png"] {
+            let made = from.with_file_name(picture);
+            if made.is_file() {
+                std::fs::copy(made, pictures.join(picture)).unwrap();
+            }
+        }
+    }
+}
 
 impl Runner for RecordedCheck {
     fn adb_server_version(&self, port: u16) -> Result<u32, String> {
@@ -18221,9 +19747,25 @@ impl Runner for RecordedCheck {
         self.0.env_var(name)
     }
     fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        if self.3.is_some() && matches!(spec.program.as_str(), "which" | "ffmpeg" | "ffprobe") {
+            self.keep_pictures(spec);
+            return qaren::exec::RealRunner::new().execute(spec, interruptible);
+        }
         let output = self.0.execute(spec, interruptible);
         if output.ok() && matches!(spec.label.as_str(), "ffmpeg-encode" | "adb-pull") {
-            std::fs::write(spec.args.last().unwrap(), vec![0u8; 64]).unwrap();
+            let written = Path::new(spec.args.last().unwrap());
+            if let Some(recording) = &self.3 {
+                std::fs::copy(recording, written).unwrap();
+                return output;
+            }
+            std::fs::write(written, vec![0u8; 64]).unwrap();
+            if self.2 {
+                let pictures = written.parent().unwrap().with_file_name("screenshots");
+                std::fs::create_dir_all(&pictures).unwrap();
+                for line in ["01", "02"] {
+                    std::fs::write(pictures.join(format!("{line}.png")), "picture").unwrap();
+                }
+            }
         }
         output
     }
@@ -18235,9 +19777,16 @@ impl Runner for RecordedCheck {
     ) -> qaren::exec::PrivateOutput {
         self.0.execute_private(spec, input, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.0.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         if spec.label == "simctl-record-video" {
-            std::fs::write(spec.args.last().unwrap(), vec![0u8; 4096]).unwrap();
+            let raw = spec.args.last().unwrap();
+            match &self.3 {
+                Some(recording) => drop(std::fs::copy(recording, raw).unwrap()),
+                None => std::fs::write(raw, vec![0u8; 4096]).unwrap(),
+            }
         }
         self.0.spawn_group_unchecked(spec, log)
     }
@@ -18340,6 +19889,9 @@ fn script_encode(mock: &mut MockRunner, trim: CmdOutput) {
     mock.expect_run("ffmpeg", trim);
     if trimmed {
         mock.expect_run("ffprobe", CmdOutput::success("0.1\n"));
+    } else {
+        // The recording reaches the cut, so this failure has another cause.
+        mock.expect_run("ffprobe", CmdOutput::success("3.5\n"));
     }
 }
 
@@ -18366,7 +19918,9 @@ fn a_check_without_record_records_nothing_and_says_so() {
     for key in ["video_file", "video_policy_verdict", "video_next_step"] {
         assert!(!receipt.outcomes.contains_key(key), "{key}");
     }
-    assert!(!repo.join("runs").join(run_id()).join("media").exists());
+    let run_dir = repo.join("runs").join(run_id());
+    assert_eq!(check_video::video_lines(&run_dir), [format!("- Video {NOT_RECORDED}")]);
+    assert!(!run_dir.join("media").exists());
 }
 
 fn recorded_ios_check(
@@ -18378,7 +19932,7 @@ fn recorded_ios_check(
     common::TempRepo,
 ) {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), false);
+    let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
     let mock = &mut runner.0;
     let admitted = mock.now_epoch_ms() + 4_100;
     script_preflight(mock, &repo);
@@ -18396,6 +19950,50 @@ fn recorded_ios_check(
     }
     let (receipt, events) = run_with_events(&mut runner, &record_request(&repo, &app));
     (receipt, events, runner, repo)
+}
+
+// Source: the published iOS video of a passing walk ends on the final screen, or on the final step's own picture.
+// 109 and 5 are the readings of a kept run that lost its last change and of a complete one.
+#[test]
+fn a_recorded_ios_check_closes_the_clip_with_the_last_picture_only_when_the_recording_lost_it() {
+    for (reading, note) in [
+        (109, Some("the last recorded frame was not proven to show line 2's screen; the clip closes with 1 s of that line's picture")),
+        (5, None),
+    ] {
+        let (repo, app) = app_repo();
+        let mut runner = RecordedCheck(MockRunner::new(), false, true, None);
+        let mock = &mut runner.0;
+        let admitted = mock.now_epoch_ms() + 4_100;
+        script_preflight(mock, &repo);
+        script_provision(mock);
+        script_drift_status(mock);
+        script_recorder_start(mock);
+        script_host_probe(mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
+        script_core_identity(mock);
+        script_recorded_check_teardown(mock);
+        script_encode(mock, CmdOutput::success(""));
+        mock.expect_run("ffprobe", CmdOutput::failed(1, "no duration"));
+        mock.expect_run(
+            "screenshots/02.png",
+            CmdOutput::success(&format!("frame:0 pts:0 pts_time:0\nlavfi.signalstats.YMAX={reading}\n")),
+        );
+        if note.is_some() {
+            mock.expect_run("ffprobe", CmdOutput::success("1206x2622\n"));
+            mock.expect_run("screenshots/02.png", CmdOutput::success(""));
+            mock.expect_run("ffprobe", CmdOutput::success("1.1\n"));
+        }
+
+        let receipt = run(&mut runner, &record_request(&repo, &app));
+
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+        assert_eq!(runner.0.remaining(), 0, "{reading}");
+        assert_eq!(receipt.outcomes["video"], "available");
+        assert_eq!(receipt.outcomes.get("video_end_picture").map(String::as_str), note, "{reading}");
+        let media = repo.join("runs").join(run_id()).join("media");
+        assert!(media.join("video-published.mp4").is_file());
+        assert!(!media.join("video-closed.mp4").exists());
+    }
 }
 
 // R2
@@ -18444,7 +20042,7 @@ fn a_recorded_check_whose_trim_fails_names_no_file_and_no_verdict() {
     assert!(!receipt.outcomes.contains_key("video_policy_verdict"));
     assert_eq!(
         receipt.outcomes["video_next_step"],
-        "rerun with --record; the run's verdict is not affected"
+        "run the check again; the run's verdict is not affected"
     );
     assert!(repo
         .join("runs")
@@ -18453,11 +20051,175 @@ fn a_recorded_check_whose_trim_fails_names_no_file_and_no_verdict() {
         .is_file());
 }
 
+// Source: device QA of pull request 1708. The first screen stayed still after it loaded, so the recorder
+// wrote its last frame at 8.233 s, before line 1 started at 16.459 s, and the clip was lost.
+#[test]
+fn a_recorded_check_on_a_still_first_screen_holds_the_last_recorded_frame() {
+    let failed = serde_json::json!({
+        "verdict":"FAIL","path":"walk",
+        "blocks":[{"key":"plan","outcome":"fail","source":"discovered"}],
+        "steps":[
+            {"origin":"plan","block":"plan","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":100,"outcome":"pass","text":"Wait"},
+            {"origin":"plan","block":"plan","line":2,"attempt":1,"kind":"check","resolvedBy":"exact","t":200,"outcome":"fail","text":"Tasks"}
+        ],
+        "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0,
+        "failure":{"step":2,"seen":"no Tasks","kind":"step"}
+    });
+    let failing = envelope(2, "admitted", "{}") + "\n" + &envelope(3, "result", &failed.to_string()) + "\n";
+    let change_the_screen = "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then run the check again";
+    for (name, stdout, exit, result, last_row, login, private) in [
+        ("failing check", failing, 1, ReceiptResult::Fail, 32_230, false, None),
+        ("passing check", pass_stdout(), 0, ReceiptResult::Pass, 17_100, false, None),
+        // No frame was recorded after the login replay, so the last one can be the filled login screen: no cut is tried,
+        // and no line proves that it took its picture after the replay.
+        ("login replay", pass_stdout(), 0, ReceiptResult::Pass, 17_100, true, None),
+        // Source: device QA of pull request 1759. In both runs the receipt advised a step whose video stays local.
+        (
+            "login replay, then a protected field",
+            pass_stdout(),
+            0,
+            ReceiptResult::Pass,
+            17_100,
+            true,
+            Some(("non-strict", "withheld-secret", "secure-field", "a protected field or value was on screen in the published window (secure-field).")),
+        ),
+        (
+            "login replay, then the typed code still on screen under strict rules",
+            pass_stdout(),
+            0,
+            ReceiptResult::Pass,
+            17_100,
+            true,
+            Some(("strict", "eligible", "input-value", "screenshot privacy disallowed capture during the walk (input-value).")),
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        if let Some((policy, ..)) = private {
+            let config = app.join(".qaren/config.yaml");
+            let contents = std::fs::read_to_string(&config).unwrap();
+            std::fs::write(config, format!("{contents}video: {policy}\n")).unwrap();
+        }
+        let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
+        let mock = &mut runner.0;
+        let admitted = mock.now_epoch_ms() + 4_100;
+        let mut messages: Vec<serde_json::Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let ledger = &mut messages.last_mut().unwrap()["payload"];
+        ledger["admittedAtMs"] = admitted.into();
+        ledger["videoPublication"] = "eligible".into();
+        ledger["nonStrictPublication"] = "eligible".into();
+        ledger["steps"][1]["t"] = last_row.into();
+        if login {
+            ledger["publishFromMs"] = (admitted + 1_000).into();
+        }
+        if let Some((_, non_strict, cause, _)) = private {
+            ledger["videoPublication"] = "withheld-privacy".into();
+            ledger["nonStrictPublication"] = non_strict.into();
+            ledger["mediaWithheld"] = serde_json::json!({ "video": { "reason": cause, "line": 1 } });
+        }
+        for message in &mut messages {
+            if message["type"] == "row" && message["payload"]["line"] == 2 {
+                message["payload"]["t"] = last_row.into();
+            }
+        }
+        messages.insert(
+            0,
+            serde_json::json!({
+                "v": 1, "runId": run_id(), "type": "start",
+                "payload": { "operationId": 1, "line": 1, "kind": "step", "t": 16_459 }
+            }),
+        );
+        let stdout: String = messages
+            .iter_mut()
+            .enumerate()
+            .map(|(i, message)| {
+                message["seq"] = (i + 2).into();
+                format!("{message}\n")
+            })
+            .collect();
+        script_preflight(mock, &repo);
+        script_provision(mock);
+        script_drift_status(mock);
+        script_recorder_start(mock);
+        script_host_probe(mock, UDID, hosts_absent());
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
+        script_core_identity(mock);
+        if result == ReceiptResult::Fail {
+            // A failed check keeps the device and Metro for inspection.
+            script_recorded_check_stop(mock);
+            script_app_process_record(mock, UDID);
+            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+            script_host_probe(mock, UDID, hosts_absent());
+        } else {
+            script_recorded_check_teardown(mock);
+        }
+        mock.expect_run("which ffmpeg", CmdOutput::success("/opt/ffmpeg\n"));
+        mock.expect_run("ffmpeg", CmdOutput::success(""));
+        mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
+        if login {
+            mock.expect_run(
+                "packet=pts_time",
+                CmdOutput::success("packet,0.000000,K__\npacket,3.800000,___\nformat,0.000000\n"),
+            );
+        } else {
+            // ffmpeg exits 0 for a cut past the end and writes a file without a duration.
+            mock.expect_run("ffmpeg", CmdOutput::success(""));
+            mock.expect_run("ffprobe", CmdOutput::success("N/A\n"));
+            mock.expect_run("ffprobe", CmdOutput::success("8.233333\n"));
+            mock.expect_run("tpad=stop_mode=clone", CmdOutput::success(""));
+            mock.expect_run("ffprobe", CmdOutput::success("0.641\n"));
+            if exit == 0 {
+                // The stall check reads the copy when two rows kept a screenshot.
+                mock.expect_run("ffprobe", CmdOutput::failed(1, "no duration"));
+            }
+        }
+
+        let receipt = run(&mut runner, &record_request(&repo, &app));
+
+        assert_eq!(receipt.result, result, "{name}: {:?}", receipt.failure);
+        assert_eq!(runner.0.remaining(), 0, "{name}");
+        let clip = repo.join("runs").join(run_id()).join("media/video-published.mp4");
+        if login {
+            assert_eq!(receipt.outcomes["videoReason"], "no-frame-after-login", "{name}");
+            let next_step = match private {
+                Some((.., why)) => format!("first resolve what keeps a video of this run local: {why} Then: {change_the_screen}"),
+                None => change_the_screen.to_string(),
+            };
+            assert_eq!(receipt.outcomes["video_next_step"], next_step, "{name}");
+            assert_eq!(
+                check_video::video_lines(&repo.join("runs").join(run_id())),
+                [format!("- Video unavailable: no frame was found between the login and the last line. Next step: {next_step}")],
+                "{name}"
+            );
+            assert!(!receipt.outcomes.contains_key("video_held_frame"), "{name}");
+            assert_eq!(
+                receipt.outcomes["video_frame_not_held"],
+                "QaReN found no frame recorded between 3850 ms, when the login replay ended, and 17100 ms, the last line; it shows no earlier frame, because it can still show the login screen"
+            );
+            assert!(!clip.exists(), "{name}");
+            continue;
+        }
+        assert_eq!(receipt.outcomes["video"], "available", "{name}");
+        assert!(clip.is_file(), "{name}");
+        assert_eq!(
+            receipt.outcomes["video_held_frame"],
+            "the recorder wrote no frame after 8233 ms and the clip starts at 16459 ms; the whole clip shows the last recorded frame",
+            "{name}"
+        );
+        let held = &runner.0.calls.iter().filter(|c| c.label == "ffmpeg-encode").nth(2).unwrap().args;
+        let after = |flag: &str| held[held.iter().position(|a| a == flag).unwrap() + 1].clone();
+        assert_eq!(after("-ss"), "16.459", "{name}");
+        assert_eq!(after("-t"), if exit == 1 { "15.771" } else { "0.641" }, "{name}");
+    }
+}
+
 // R9: a run cancelled after the recorder started keeps the provisional note and stops the recorder.
 #[test]
 fn a_recorded_check_cancelled_after_the_recorder_started_says_the_video_was_not_finalized() {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), true);
+    let mut runner = RecordedCheck(MockRunner::new(), true, false, None);
     let mock = &mut runner.0;
     script_preflight(mock, &repo);
     script_provision(mock);
@@ -18492,7 +20254,7 @@ fn a_recorded_check_cancelled_after_the_recorder_started_says_the_video_was_not_
 #[test]
 fn a_recorded_check_cancelled_after_the_walk_keeps_the_provisional_video_note() {
     let (repo, app) = app_repo();
-    let mut runner = RecordedCheck(MockRunner::new(), false);
+    let mut runner = RecordedCheck(MockRunner::new(), false, false, None);
     let mock = &mut runner.0;
     let admitted = mock.now_epoch_ms() + 4_100;
     script_preflight(mock, &repo);
@@ -18527,11 +20289,12 @@ fn a_recorded_check_cancelled_after_the_walk_keeps_the_provisional_video_note() 
         "unavailable(recording started; the run ended before it was finalized; the raw capture is kept in media/)"
     );
     assert!(!receipt.outcomes.contains_key("video_next_step"));
-    assert!(repo
-        .join("runs")
-        .join(run_id())
-        .join("media/raw.mov")
-        .is_file());
+    let run_dir = repo.join("runs").join(run_id());
+    assert_eq!(
+        check_video::video_lines(&run_dir),
+        ["- Video unavailable: recording started; the run ended before it was finalized; the raw capture is kept in media/"]
+    );
+    assert!(run_dir.join("media/raw.mov").is_file());
 }
 
 // R5
@@ -18559,7 +20322,7 @@ fn a_recorded_check_whose_recorder_cannot_start_keeps_its_verdict() {
     );
     assert_eq!(
         receipt.outcomes["video_next_step"],
-        "rerun with --record; the run's verdict is not affected"
+        "run the check again; the run's verdict is not affected"
     );
     assert!(!receipt.outcomes.contains_key("video_file"));
 }
@@ -18616,7 +20379,7 @@ fn a_failed_recorded_ios_check_stops_the_recorder_before_holding() {
     assert_eq!(receipt.outcomes["video"], "unavailable(ffmpeg)");
     assert_eq!(
         receipt.outcomes["video_next_step"],
-        "install ffmpeg and ffprobe, then rerun with --record; the raw capture is kept in media/"
+        "install ffmpeg and ffprobe, then run the check again; the raw capture is kept in media/"
     );
     let record = RunRecord::load(&repo.join("runs"), &run_id()).unwrap();
     assert!(record.resources.recorder.is_none());
@@ -18732,6 +20495,95 @@ fn a_strict_generic_value_withholding_names_its_cause_and_the_next_step() {
     }
 }
 
+// A check keeps its pass when the iOS text reader did not work, so the run itself must say that a cut text could pass.
+#[test]
+fn a_run_whose_text_reader_did_not_work_says_how_many_texts_were_not_checked() {
+    let says = |which: &str, why: &str| {
+        Some(format!("{which} checked for being drawn cut off, because QaReN's text reader {why}. A text drawn cut off could have passed. Look at the step screenshots, or run the check again. If this happens on every run, reinstall QaReN."))
+    };
+    let (late, broke) = ("did not start in time", "failed or ran out of time");
+    for (drawn, notice) in [
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":1,"causes":{"reader-not-ready":1}}"#, says("No text was", late)),
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":2,"causes":{"reader-missing":2}}"#, says("No text was", late)),
+        (r#"{"whole":2,"cut":0,"unread":0,"notRun":1,"causes":{"reader-not-ready":1}}"#, says("1 of 3 texts were not", late)),
+        (r#"{"whole":0,"cut":0,"unread":2,"notRun":3,"causes":{"reader-timeout":2,"reader-unavailable":3}}"#, says("No text was", broke)),
+        (r#"{"whole":1,"cut":0,"unread":3,"notRun":1,"causes":{"reader-timeout":1,"reader-failed":1,"not-read":1,"reader-not-ready":1}}"#, says("3 of 5 texts were not", broke)),
+        (r#"{"whole":0,"cut":0,"unread":1,"notRun":0,"causes":{"budget":1}}"#, says("No text was", broke)),
+        (r#"{"whole":1,"cut":0,"unread":1,"notRun":0,"causes":{"not-read":1}}"#, None),
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":2,"causes":{"screenshot-withheld":1,"private-literal":1}}"#, None),
+        (r#"{"whole":0,"cut":0,"unread":0,"notRun":1,"causes":{"platform":1}}"#, None),
+    ] {
+        let (repo, app) = app_repo();
+        let req = request(&repo, &app, 30);
+        let mut mock = MockRunner::new();
+        script_preflight(&mut mock, &repo);
+        script_provision(&mut mock);
+        script_drift_status(&mut mock);
+        script_host_probe(&mut mock, UDID, hosts_absent());
+        let stdout = pass_stdout().replacen(
+            r#""recoveries":0}"#,
+            &format!(r#""recoveries":0,"drawnText":{drawn}}}"#),
+            1,
+        );
+        mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+        script_core_identity(&mut mock);
+        script_teardown(&mut mock);
+        let receipt = run(&mut mock, &req);
+        assert_eq!(receipt.result, ReceiptResult::Pass, "{drawn} {:?}", receipt.failure);
+        // main.rs prints each hint's text to stderr as it is.
+        let hints: Vec<_> = receipt
+            .hints
+            .iter()
+            .filter(|hint| hint.code == "DRAWN_TEXT_NOT_CHECKED")
+            .map(|hint| hint.text.clone())
+            .collect();
+        let expected: Vec<_> = notice.iter().map(|text| format!("▸ drawn text: {text}")).collect();
+        assert_eq!(hints, expected, "{drawn}");
+        let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+        let (top, _) = report.split_once("## What was walked").unwrap();
+        assert_eq!(notice.as_ref().is_some_and(|text| top.contains(text)), notice.is_some(), "{report}");
+        assert_eq!(report.contains("checked for being drawn"), notice.is_some(), "{report}");
+        assert_eq!(mock.remaining(), 0, "{drawn}");
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+}
+
+// Intent: a Wait that passed under a possible cover is named to whoever reads the run, in the receipt
+// and at the top of the report (approved plan for iOS Waits on covered elements, row R1.14).
+#[test]
+fn a_run_with_a_wait_that_may_be_covered_names_its_line() {
+    let (repo, app) = app_repo();
+    let req = request(&repo, &app, 30);
+    let mut mock = MockRunner::new();
+    script_preflight(&mut mock, &repo);
+    script_provision(&mut mock);
+    script_drift_status(&mut mock);
+    script_host_probe(&mut mock, UDID, hosts_absent());
+    let stdout = pass_stdout().replace(
+        r#""line":1,"#,
+        r#""line":1,"coverUnproven":"suspect","#,
+    );
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(0));
+    script_core_identity(&mut mock);
+    script_teardown(&mut mock);
+    let receipt = run(&mut mock, &req);
+    assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
+    let notice = "Line 1 passed. Just after it, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshot, taken at the pass.";
+    // main.rs prints each hint's text to stderr as it is.
+    let hints: Vec<_> = receipt
+        .hints
+        .iter()
+        .filter(|hint| hint.code == "COVER_NOT_PROVEN")
+        .map(|hint| hint.text.as_str())
+        .collect();
+    assert_eq!(hints, [format!("▸ covers: {notice}")]);
+    let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
+    let (top, _) = report.split_once("## What was walked").unwrap();
+    assert!(top.contains(notice), "{report}");
+    assert_eq!(mock.remaining(), 0);
+    std::fs::remove_dir_all(repo).unwrap();
+}
+
 // R4
 #[test]
 fn a_recorded_check_with_a_test_pii_input_follows_the_declared_video_policy() {
@@ -18824,6 +20676,71 @@ fn record_leaves_the_core_request_unchanged() {
     assert_eq!(with, without);
 }
 
+// Everything a recorded Android check runs until its walk is over; `walk` gets the admission time and gives the core's lines.
+fn script_recorded_android_walk(
+    mock: &mut MockRunner,
+    repo: &Path,
+    api: u16,
+    exit: i32,
+    walk: impl FnOnce(u64) -> String,
+) {
+    script_android_preflight_api(mock, repo, ONE_EMULATOR, EMULATOR, &[], &[], api);
+    mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
+    script_android_finite_build(mock, PREBUILD, 5000, 0);
+    script_android_gradle_build(mock, GRADLE);
+    script_android_launch(mock, 0);
+    script_android_app_tick(mock, CmdOutput::success("4242\n"));
+    mock.expect_run("ls-files", CmdOutput::success(""));
+    script_drift_status(mock);
+    if api >= 34 {
+        mock.expect_run("shell rm -f", CmdOutput::success(""));
+        mock.expect_spawn(
+            "shell screenrecord --time-limit 0 --bit-rate 4000000",
+            Spawned {
+                pid: 7100,
+                pgid: 7100,
+            },
+        );
+        mock.expect_run("ps", CmdOutput::success(LSTART));
+        mock.expect_run("ps", CmdOutput::success("adb shell screenrecord"));
+        mock.expect_run("shell pgrep -f", CmdOutput::success("42\n"));
+    }
+    let stdout = walk(mock.now_epoch_ms() + 4_100);
+    mock.expect_spawn_piped("walk.js", 9000, &stdout, Some(exit));
+    script_core_identity(mock);
+    script_drift_status(mock);
+    mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
+    mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
+}
+
+// The same until its encode, with a clean stop and pull of the recording.
+fn script_recorded_android_check(
+    mock: &mut MockRunner,
+    repo: &Path,
+    api: u16,
+    exit: i32,
+    walk: impl FnOnce(u64) -> String,
+) {
+    script_recorded_android_walk(mock, repo, api, exit, walk);
+    if api >= 34 {
+        mock.expect_run(
+            "adb version",
+            CmdOutput::success("Android Debug Bridge version 1.0.41"),
+        );
+        mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
+        mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        mock.expect_run("pull", CmdOutput::success(""));
+        mock.expect_run("shell rm -f", CmdOutput::success(""));
+    }
+    script_android_app_identity(mock, 4242, &hex_sha256(b"built apk"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
+    script_metro_teardown(mock, EMULATOR, None);
+    script_borrowed_release(mock, false);
+}
+
 // R3
 #[test]
 fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
@@ -18831,51 +20748,9 @@ fn a_recorded_android_check_records_on_api_34_and_says_why_not_below() {
         let (repo, app) = app_repo();
         let mut req = android_request(&repo, &app);
         req.record = true;
-        let mut runner = RecordedCheck(android_mock(), false);
+        let mut runner = RecordedCheck(android_mock(), false, false, None);
         let mock = &mut runner.0;
-        script_android_preflight_api(mock, &repo, ONE_EMULATOR, EMULATOR, &[], &[], api);
-        mock.expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
-        mock.expect_run("ls-files", CmdOutput::success(""));
-        mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
-        script_android_finite_build(mock, PREBUILD, 5000, 0);
-        script_android_finite_build(mock, GRADLE, 5001, 0);
-        script_android_launch(mock, 0);
-        script_android_app_tick(mock, CmdOutput::success("4242\n"));
-        mock.expect_run("ls-files", CmdOutput::success(""));
-        script_drift_status(mock);
-        if api >= 34 {
-            mock.expect_run("shell rm -f", CmdOutput::success(""));
-            mock.expect_spawn(
-                "shell screenrecord --time-limit 0 --bit-rate 4000000",
-                Spawned {
-                    pid: 7100,
-                    pgid: 7100,
-                },
-            );
-            mock.expect_run("ps", CmdOutput::success(LSTART));
-            mock.expect_run("ps", CmdOutput::success("adb shell screenrecord"));
-            mock.expect_run("shell pgrep -f", CmdOutput::success("42\n"));
-        }
-        let admitted = mock.now_epoch_ms() + 4_100;
-        mock.expect_spawn_piped("walk.js", 9000, &recorded_check_stdout(admitted), Some(0));
-        script_core_identity(mock);
-        script_drift_status(mock);
-        mock.expect_run("git", CmdOutput::success(&format!("{}\n", "b".repeat(40))));
-        mock.expect_run("git", CmdOutput::success(UNTRACKED_PLAN));
-        if api >= 34 {
-            mock.expect_run(
-                "adb version",
-                CmdOutput::success("Android Debug Bridge version 1.0.41"),
-            );
-            mock.expect_run("shell pkill -INT -f", CmdOutput::success(""));
-            mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
-            mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
-            mock.expect_run("pull", CmdOutput::success(""));
-            mock.expect_run("shell rm -f", CmdOutput::success(""));
-        }
-        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n6000 6000 S\n"));
-        script_metro_teardown(mock, EMULATOR, None);
-        script_borrowed_release(mock, false);
+        script_recorded_android_check(mock, &repo, api, 0, recorded_check_stdout);
         if api >= 34 {
             script_encode(mock, CmdOutput::success(""));
         }
@@ -18962,7 +20837,10 @@ fn publish_runner_refusal(
         platform: "ios".into(),
         app_id: "com.rndevagent.testapp".into(),
         device: "qaren-check".into(),
+        tested_device: Default::default(),
+        machine: None,
         plan_sha256: "e".repeat(64),
+        plan_title: None,
         video: qaren::record::VideoStatus::Available,
         video_reason: None,
         video_interruption: None,
@@ -18973,6 +20851,7 @@ fn publish_runner_refusal(
         blocks: Vec::new(),
         identity_values: Vec::new(),
         proof_in_description: false,
+        keep_blocks_local: false,
     };
     std::fs::write(dir.join("pr.json"), serde_json::to_vec(&pr).unwrap()).unwrap();
     let mut publisher = qaren::exec::MockRunner::new();
@@ -19530,6 +21409,12 @@ fn midwalk_front_name_keeps_refusal_and_uncertain_guidance_separate() {
         ("ANDROID_WALK_PLAY_PROTECT_IN_FRONT", "play-protect-prompt",
          "front: system-dialog (com.android.vending); reason: play-protect-prompt",
          "Run qaren check again once the app can stay in front and repeating earlier steps is safe. If it recurs, report the code and run id."),
+        ("ANDROID_WALK_NOT_RESPONDING_IN_FRONT", "not-responding-dialog",
+         "front: system-dialog; reason: not-responding; process: system-ui",
+         "Android's own \"isn't responding\" dialog is in front of the app, and QaReN never answers it. Press Wait on the device, in every such dialog, and check that none comes back; then run again. If one comes back on an emulator, stop other heavy work on the computer or restart the emulator first."),
+        ("ANDROID_WALK_NOT_RESPONDING_IN_FRONT", "not-responding-dialog",
+         "front: system-dialog; reason: not-responding; process: app-under-test",
+         "Android's own \"isn't responding\" dialog is in front, and it is about the app under test: the app stopped answering Android. QaReN never answers the dialog. Press Close app in the dialog on the device, then run again. If it comes back, look for what blocks the app's main thread at that point."),
         ("ANDROID_WALK_OTHER_APP_IN_FRONT", "other-app", "front: other-app",
          "Bring the app under test to the front, then run again."),
         ("ANDROID_WALK_SYSTEM_DIALOG_IN_FRONT", "system-dialog", "front: system-dialog",
@@ -19706,6 +21591,7 @@ fn android_refused_target_list_with_metro_gone_keeps_the_metro_exit_cause() {
         "git",
         CmdOutput::success("?? test-app/.qaren/config.yaml\0?? test-app/plan.md\0"),
     );
+    script_android_app_identity(&mut mock, 4242, &hex_sha256(b"built apk"));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     // The launcher exited but is not collected yet: its row is a zombie with the recorded birth.
     mock.expect_run("ps -p 6000 -o lstart=", CmdOutput::success(LSTART));
@@ -20460,6 +22346,9 @@ impl Runner for Dispatches {
         self.see(spec);
         self.mock.execute_private(spec, input, interruptible)
     }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.mock.start_held(pid)
+    }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.see(spec);
         self.mock.spawn_group_unchecked(spec, log)
@@ -20543,7 +22432,7 @@ fn an_android_check_makes_no_driver_check_before_the_walk() {
     mock.expect_run("ls-files", CmdOutput::success(""));
     mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     script_android_finite_build(&mut mock, PREBUILD, 5000, 0);
-    script_android_finite_build(&mut mock, GRADLE, 5001, 0);
+    script_android_gradle_build(&mut mock, GRADLE);
     script_android_launch_walk_teardown(&mut mock);
     let mut runner = Dispatches {
         mock,
@@ -21087,5 +22976,554 @@ fn an_unknown_request_fault_count_refuses_the_run_with_its_advice_and_no_unmatch
         assert!(faults
             .summary_line()
             .starts_with("line 2: an unknown number of POST requests failed with 503; "));
+    }
+}
+
+// ---- npm apps ----
+
+const HEAD_NPM_FIXTURE: &str = "head-npm-fixture";
+// Holds the .npmrc that the npm head commits.
+const HEAD_NPMRC_FIXTURE: &str = "head-npmrc-fixture";
+const HEAD_NPM_LOCK: &str =
+    "{\n  \"name\": \"rn-dev-agent-test\",\n  \"lockfileVersion\": 3,\n  \"requires\": true,\n  \"packages\": {\n    \"\": { \"name\": \"rn-dev-agent-test\" }\n  }\n}\n";
+const HEAD_NPM_PACKAGE: &str = "{\n  \"name\": \"rn-dev-agent-test\",\n  \"packageManager\": \"npm@11.6.0\"\n}\n";
+// Git's object id of the given bytes, as `git ls-tree` names a committed file.
+fn blob_id(bytes: &str) -> String {
+    use std::io::Write;
+    let mut git = std::process::Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    git.stdin.take().unwrap().write_all(bytes.as_bytes()).unwrap();
+    String::from_utf8(git.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
+}
+
+// The head's tree entries for the npm app's package files, with the given lockfile content committed.
+fn head_npm_tree(lock: &str) -> String {
+    format!(
+        "100644 blob {}\ttest-app/package.json\0100644 blob {}\ttest-app/package-lock.json\0",
+        blob_id(HEAD_NPM_PACKAGE),
+        blob_id(lock)
+    )
+}
+const NPM_IOS_TOOLS: &[&str] = &["git", "npm", "node", "lsof", "curl", "ps", "xcrun"];
+const CRLF_LOCK_FIXTURE: &str = "crlf-lock-fixture";
+const LINKED_APP_FIXTURE: &str = "linked-app-fixture";
+
+// A pull request run whose head is an npm app, scripted through the worktree's head check, before its status. The
+// head's package files are listed right after the worktree is made; only a worktree that holds exactly those files
+// is admitted.
+fn head_npm_runner(repo: &Path, app: &Path, wt: &Path, head_config: Option<&str>, tree: &str, admitted: bool) -> PrRunner {
+    head_npm_runner_from(repo, app, wt, head_config, tree, admitted, false)
+}
+
+fn head_npm_runner_from(
+    repo: &Path,
+    app: &Path,
+    wt: &Path,
+    head_config: Option<&str>,
+    tree: &str,
+    admitted: bool,
+    fork: bool,
+) -> PrRunner {
+    let mut runner = PrRunner {
+        inner: MockRunner::new(),
+        app: app.to_path_buf(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: head_config.map(str::to_string),
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    script_pr_fetch_head_from(mock, repo, fork);
+    script_plan_requiring(mock, repo, &[], &[]);
+    mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+    mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    mock.expect_run("ls-tree", CmdOutput::success(tree));
+    if admitted {
+        mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display())));
+        mock.expect_run("git", CmdOutput::success(&format!("{}\n", wt.display())));
+        mock.expect_run("git", CmdOutput::success(&format!("{PR_HEAD}\n")));
+    }
+    runner
+}
+
+fn script_failing_head_npm_install(mock: &mut MockRunner) {
+    script_failing_head_npm_install_asking(mock, None, 1);
+}
+
+fn script_clean_head(mock: &mut MockRunner, origin: Option<&str>) {
+    mock.expect_run("git", CmdOutput::success(""));
+    if let Some(origin) = origin {
+        mock.expect_run("remote get-url origin", CmdOutput::success(&format!("{origin}\n")));
+    }
+}
+
+// From a clean worktree to an `npm ci` that fails, and the worktree's removal. `origin` is the address git answers with
+// when the run asks for it.
+fn script_failing_head_npm_install_asking(mock: &mut MockRunner, origin: Option<&str>, exit: i32) {
+    script_clean_head(mock, origin);
+    mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
+    for tool in NPM_IOS_TOOLS {
+        mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
+    }
+    mock.expect_run("df", df_ok());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren pr\n"));
+    mock.expect_run("lsof", free_port());
+    mock.expect_run(
+        "npm config get ignore-scripts os cpu libc",
+        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"),
+    );
+    mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
+    mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", exit);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+}
+
+// The invoking checkout is a pnpm app; the pull request's head is an npm app. With no `packageManager` in the
+// caller's config, the head's lockfile decides: npm installs frozen in the head's worktree, the pnpm dependency
+// cache is never touched, and the worktree is removed when the run ends.
+#[test]
+fn a_pr_whose_head_uses_npm_installs_with_npm_ci_in_its_worktree_and_skips_the_pnpm_cache() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, config.replace("depsCache: false\n", "")).unwrap();
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+    script_failing_head_npm_install(&mut runner.inner);
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("deps", FailureCode::DepsInstallFailed));
+    let install = runner
+        .inner
+        .calls
+        .iter()
+        .find(|c| c.label == "npm-install")
+        .unwrap();
+    assert_eq!(install.args[4..], ["qaren", "npm", "ci"]);
+    assert_eq!(install.cwd.as_deref(), Some(wt.join("test-app").as_path()));
+    assert!(!labels(&runner.inner).iter().any(|l| l.starts_with("deps-cache") || l.starts_with("pnpm")));
+    assert_eq!(
+        receipt.outcomes.get("deps_cache").map(String::as_str),
+        Some("package-manager"),
+        "{:?}",
+        receipt.outcomes
+    );
+    assert_eq!(receipt.outcomes.get("deps_cache_manager").map(String::as_str), Some("npm"));
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+}
+
+// Intent: the README's promise that a failed `npm ci` names its cause in the next step. A run that borrows a simulator
+// showed only its cleanup command there. Exit -1 is how a command that a signal ended reads.
+#[test]
+fn a_pull_request_run_whose_npm_install_fails_names_the_cause_and_its_cleanup_command_once() {
+    for (exit, next) in [
+        (1, "qaren cleanup check-20260202T024000Z --json; then read npm's own error in npm-install.log"),
+        (-1, "the installer did not finish cleanly; run qaren cleanup check-20260202T024000Z --json, then run the same command again"),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+        let mut req = pr_request(&repo, &app);
+        req.runs_root = repo.join(".qaren/runs");
+        let wt = req.runs_root.join(run_id()).join("wt");
+        let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+        script_failing_head_npm_install_asking(&mut runner.inner, None, exit);
+
+        let failure = run(&mut runner, &req).failure.unwrap();
+
+        assert_eq!(runner.inner.remaining(), 0, "{exit}: {:?}", labels(&runner.inner));
+        assert!(failure.next_action.starts_with(next), "{exit}: {}", failure.next_action);
+        assert_eq!(failure.next_action.matches("qaren cleanup").count(), 1, "{exit}: {}", failure.next_action);
+    }
+}
+
+// An npm head whose caller lists REGISTRY_AUTH and asks for `target`. gh always answers with pull request 12 of
+// github.com/o/r.
+fn npm_pr_listing_registry_auth(repo: &Path, app: &Path, target: &str, fork: bool) -> (PrRunner, RunRequest) {
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(repo, app);
+    req.pr.as_mut().unwrap().target = target.into();
+    let config = std::fs::read_to_string(&req.config_path).unwrap();
+    std::fs::write(&req.config_path, config + "registryAuthEnv: [REGISTRY_AUTH]\n").unwrap();
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let runner = head_npm_runner_from(repo, app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true, fork);
+    (runner, req)
+}
+
+const PR_ADDRESS: &str = "https://github.com/o/r/pull/12";
+const PR_ADDRESS_ELSEWHERE: &str = "https://github.example.net/o/r/pull/12";
+
+// Intent: the automated security review's finding that `npm ci` for a pull request gave the listed registry variables
+// to files the pull request wrote, whose .npmrc picks the server they go to. Only the repository's own pull request
+// installs with them, also where origin uses an SSH host alias. A fork's install gets none, nor does that of another
+// repository's pull request, or of an address on another server, whose answer can claim to be the repository. None
+// reaches such an install by inheritance either, and when it fails, its next step names what was withheld and why.
+#[test]
+fn a_listed_registry_variable_reaches_npm_for_the_repositorys_own_pull_request_and_never_for_a_fork() {
+    const ORIGIN: Option<&str> = Some("https://github.com/o/r.git");
+    for (target, fork, origin, withheld) in [
+        ("12", false, Some("git@work-alias:O/r.git"), None),
+        (PR_ADDRESS, false, ORIGIN, None),
+        ("12", false, Some("https://github.com/someone/r.git"), Some("belongs to github.com/o/r")),
+        (PR_ADDRESS_ELSEWHERE, false, ORIGIN, Some("the address you gave is on github.example.net")),
+        ("12", true, None, Some("comes from a fork")),
+    ] {
+        let (repo, app) = app_repo();
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, target, fork);
+        script_failing_head_npm_install_asking(&mut runner.inner, origin, 1);
+
+        let receipt = run(&mut runner, &req);
+
+        let case = format!("target: {target}, fork: {fork}, origin: {origin:?}");
+        assert_eq!(runner.inner.remaining(), 0, "{case}: {:?}", labels(&runner.inner));
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!(failure.code, FailureCode::DepsInstallFailed, "{case}");
+        let grants: Vec<_> = runner
+            .inner
+            .calls
+            .iter()
+            .filter(|c| c.args.iter().any(|arg| arg == "ci") || c.args.iter().any(|arg| arg == "ignore-scripts"))
+            .map(|c| c.registry_auth_env.clone())
+            .collect();
+        let granted = if withheld.is_some() { vec![] } else { vec!["REGISTRY_AUTH".to_string()] };
+        assert_eq!(grants, [granted.clone(), granted], "{case}");
+        assert_eq!(runner.inner.kept, ["REGISTRY_AUTH"], "{case}");
+        let told = failure.next_action.split_once("none of the variables registryAuthEnv lists");
+        assert_eq!(told.is_some(), withheld.is_some(), "{case}: {}", failure.next_action);
+        let noted = receipt.outcomes.get("registry_auth");
+        assert_eq!(noted.is_some(), withheld.is_some(), "{case}: {noted:?}");
+        if let (Some((_, told)), Some(noted), Some(why)) = (told, noted, withheld) {
+            assert!(told.contains(why), "{case}: {told}");
+            assert!(noted.contains(why), "{case}: {noted}");
+        }
+    }
+}
+
+// Intent: the same finding, and the project's rule to refuse with the real cause and a next step: a pull request that
+// gets no registry variable but needs one is refused before npm runs. A fork is told to become a branch; a pull request
+// that may be the repository's own is told first what makes the same command work.
+#[test]
+fn a_pull_request_from_outside_that_needs_a_registry_variable_is_refused_with_its_cause_and_a_way_out() {
+    const BRANCH: &str = "review the pull request's changes, push its commit to a branch of origin's repository";
+    for (target, fork, origin, why, first) in [
+        ("12", true, None, "this pull request comes from a fork", BRANCH),
+        (
+            "12",
+            false,
+            Some("https://github.com/o/old-name.git"),
+            "this pull request belongs to github.com/o/r, and origin names github.com/o/old-name",
+            "if github.com/o/r is your own repository, for example after a rename, set origin to its address",
+        ),
+        (
+            "12",
+            false,
+            Some("work-alias:o/r.git"),
+            "QaReN cannot read an owner and a repository in origin's address",
+            "if this pull request is your own repository's, set origin to that repository's address, such as git@github.com:owner/app.git",
+        ),
+        (
+            PR_ADDRESS,
+            false,
+            Some("git@work-alias:o/r.git"),
+            "the address you gave is on github.com, and origin is on work-alias",
+            "if this pull request is your own repository's, run qaren pr 12 instead",
+        ),
+    ] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(HEAD_NPMRC_FIXTURE), "//registry.example.test/:_authToken=${REGISTRY_AUTH}\n").unwrap();
+        let (mut runner, req) = npm_pr_listing_registry_auth(&repo, &app, target, fork);
+        let mock = &mut runner.inner;
+        script_clean_head(mock, origin);
+        mock.expect_run("du -sk", CmdOutput::success("4\n"));
+        mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("validate", FailureCode::RegistryAuthWithheld));
+        assert!(failure.detail.contains("${REGISTRY_AUTH}"), "{}", failure.detail);
+        assert!(failure.detail.contains(why), "{}", failure.detail);
+        assert!(failure.next_action.starts_with(first), "{}", failure.next_action);
+        assert!(failure.next_action.contains(BRANCH), "{}", failure.next_action);
+        assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+        assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+    }
+}
+
+// Intent: a computer that cannot give npm a private terminal refuses a pull request run for that before npm starts
+// or a device is claimed, without a word about pnpm, and the worktree is removed.
+#[test]
+fn a_pr_of_an_npm_app_on_a_computer_without_a_private_terminal_refuses_before_its_install() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+    let mock = &mut runner.inner;
+    mock.no_terminal = Some("cannot give the command a private terminal (No space left on device (os error 28)); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run".into());
+    mock.expect_run("git", CmdOutput::success(""));
+    mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
+    for tool in NPM_IOS_TOOLS {
+        mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
+    }
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("prereqs", FailureCode::PrivateTerminalUnavailable));
+    assert!(failure.detail.contains("No space left on device"), "{}", failure.detail);
+    assert!(!format!("{failure:?}").contains("pnpm"), "{failure:?}");
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+}
+
+// The pull request's checkout is compared with its pinned head before QaReN reads its package files or asks its
+// package manager anything; a changed file refuses and the worktree is removed.
+#[test]
+fn a_pr_worktree_that_differs_from_its_head_refuses_before_any_package_manager_probe() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), true);
+    let mock = &mut runner.inner;
+    mock.expect_run("git", CmdOutput::success(" M test-app/package-lock.json\0"));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::PrWorktreeFailed));
+    assert!(failure.detail.contains("dirty=true"), "{}", failure.detail);
+    assert!(!labels(&runner.inner)
+        .iter()
+        .any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// A clean status does not show ignored files, so a lockfile in the worktree that the head never committed refuses
+// before the package manager is chosen from it, and the worktree is removed.
+#[test]
+fn a_pr_worktree_lockfile_the_head_never_committed_refuses_as_unavailable_and_the_worktree_is_removed() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let tree = format!("100644 blob {}\ttest-app/package.json\0", blob_id(HEAD_NPM_PACKAGE));
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &tree, false);
+    let mock = &mut runner.inner;
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable));
+    assert!(failure.detail.contains("package-lock.json is in the pull request worktree but the head does not commit it"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// A worktree lockfile the head does commit, but with other bytes (an ignored local edit, say), also refuses.
+#[test]
+fn a_pr_worktree_lockfile_whose_bytes_differ_from_the_head_refuses_as_unavailable() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let committed = HEAD_NPM_LOCK.replace("\"lockfileVersion\": 3", "\"lockfileVersion\": 2");
+    assert_ne!(committed, HEAD_NPM_LOCK);
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(&committed), false);
+    let mock = &mut runner.inner;
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable));
+    assert!(failure.detail.contains("package-lock.json in the pull request worktree differs"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// Git's line-ending conversion would hash these CRLF bytes as the committed LF file, so only the raw bytes count.
+#[test]
+fn a_pr_worktree_lockfile_that_matches_the_head_only_after_line_ending_conversion_refuses() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    std::fs::write(app.join(CRLF_LOCK_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let mut runner = head_npm_runner(&repo, &app, &wt, None, &head_npm_tree(HEAD_NPM_LOCK), false);
+    let mock = &mut runner.inner;
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable), "{failure:?}");
+    assert!(failure.detail.contains("package-lock.json in the pull request worktree differs"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("npm")));
+}
+
+// A head that commits the app's path as a link to another app would have that app's files compared with
+// themselves; the run refuses right after the worktree is made, before reading any package file, even when the
+// linked app uses pnpm and would need no comparison at all.
+#[test]
+fn a_pr_whose_head_links_the_app_path_to_another_folder_refuses_before_reading_its_files() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(LINKED_APP_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let mut runner = PrRunner {
+        inner: MockRunner::new(),
+        app: app.to_path_buf(),
+        recorder_persisted_before_spawn: None,
+        fail_core_spawn: false,
+        planted_worktree_config: None,
+        worktree_config_planted: false,
+        fail_host_checkpoint: false,
+    };
+    let mock = &mut runner.inner;
+    script_pr_fetch_head(mock, &repo);
+    script_plan_requiring(mock, &repo, &[], &[]);
+    mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+    mock.expect_run("worktree add --detach", CmdOutput::success(""));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    assert_eq!(receipt.result, ReceiptResult::Refused, "a refusal exits 4");
+    let failure = receipt.failure.as_ref().unwrap();
+    assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable), "{failure:?}");
+    assert!(failure.detail.contains("test-app in the pull request worktree is not a folder"), "{}", failure.detail);
+    assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{:?}", receipt.cleanup);
+    assert!(!labels(&runner.inner).iter().any(|l| l.starts_with("git-head") || l == "which"));
+}
+
+// The head's own .qaren/config.yaml is never read: the caller's config keeps its manager choice and its registry
+// grants, so a head config that declares pnpm and a registry variable still installs with npm and grants nothing.
+#[test]
+fn a_pr_head_config_cannot_change_the_callers_package_manager_or_registry_grants() {
+    let (repo, app) = app_repo();
+    std::fs::write(app.join(HEAD_NPM_FIXTURE), "").unwrap();
+    let mut req = pr_request(&repo, &app);
+    req.runs_root = repo.join(".qaren/runs");
+    let wt = req.runs_root.join(run_id()).join("wt");
+    let head_config = "appId: com.rndevagent.testapp\ndevClientScheme: rndatest\npackageManager: pnpm\nregistryAuthEnv: [QAREN_HEAD_REGISTRY_TOKEN]\n";
+    let mut runner = head_npm_runner(&repo, &app, &wt, Some(head_config), &head_npm_tree(HEAD_NPM_LOCK), true);
+    let mock = &mut runner.inner;
+    mock.expect_run("git", CmdOutput::success(""));
+    mock.expect_run("npm config get dry-run package-lock-only", CmdOutput::success("dry-run=false\npackage-lock-only=false\n"));
+    for tool in NPM_IOS_TOOLS {
+        mock.expect_run("which", CmdOutput::success(&format!("/usr/bin/{tool}\n")));
+    }
+    mock.expect_run("df", df_ok());
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 15:59:00 2026\n"));
+    mock.expect_run("ps", CmdOutput::success("qaren pr\n"));
+    mock.expect_run("lsof", free_port());
+    mock.expect_run(
+        "npm config get ignore-scripts os cpu libc",
+        CmdOutput::success("ignore-scripts=false\nos=null\ncpu=null\nlibc=null\ndry-run=false\npackage-lock-only=false\n"),
+    );
+    mock.expect_run("process.platform", CmdOutput::success("darwin arm64\n"));
+    mock.expect_spawn_piped_logging("npm ci", 5000, "npm error Missing: left-pad@1.3.0 from lock file\n", 1);
+    mock.expect_run("ps", CmdOutput::success("Wed Aug 12 16:00:00 2026"));
+    mock.expect_run("ps", CmdOutput::success("qaren-build"));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run("du -sk", CmdOutput::success("4\n"));
+    mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+    let receipt = run(&mut runner, &req);
+
+    assert!(runner.worktree_config_planted);
+    assert_eq!(runner.inner.remaining(), 0, "{:?}", labels(&runner.inner));
+    let install = runner.inner.calls.iter().find(|c| c.label == "npm-install").unwrap();
+    assert_eq!(install.args[4..], ["qaren", "npm", "ci"]);
+    assert!(install.registry_auth_env.is_empty(), "{:?}", install.registry_auth_env);
+    let modes = runner.inner.calls.iter().find(|c| c.rendered().contains("npm config get dry-run package-lock-only")).unwrap();
+    assert!(modes.registry_auth_env.is_empty(), "{:?}", modes.registry_auth_env);
+    assert_eq!(receipt.failure.as_ref().unwrap().code, FailureCode::DepsInstallFailed);
+}
+
+const SPARSE_FIXTURE: &str = "sparse-fixture";
+
+// Every pull request, a pnpm one included, is compared with the package files its
+// head commits right after the worktree is made. A worktree that lacks the head's lockfile or package.json, as a
+// sparse checkout can, refuses as unavailable with exit 4 before any workspace check or package manager runs, and
+// the worktree is removed.
+#[test]
+fn a_pnpm_pr_worktree_missing_a_package_file_its_head_commits_refuses_as_unavailable() {
+    for left_out in ["pnpm-lock.yaml", "package.json"] {
+        let (repo, app) = app_repo();
+        std::fs::write(app.join(SPARSE_FIXTURE), left_out).unwrap();
+        let mut req = pr_request(&repo, &app);
+        req.runs_root = repo.join(".qaren/runs");
+        let mut runner = PrRunner {
+            inner: MockRunner::new(),
+            app: app.to_path_buf(),
+            recorder_persisted_before_spawn: None,
+            fail_core_spawn: false,
+            planted_worktree_config: None,
+            worktree_config_planted: false,
+            fail_host_checkpoint: false,
+        };
+        let mock = &mut runner.inner;
+        script_pr_fetch_head(mock, &repo);
+        script_plan_requiring(mock, &repo, &[], &[]);
+        mock.expect_run("simctl list devices -j", CmdOutput::success(&booted_json()));
+        mock.expect_run("worktree add --detach", CmdOutput::success(""));
+        script_pr_head_inputs(mock, &app);
+        mock.expect_run("du -sk", CmdOutput::success("4\n"));
+        mock.expect_run("worktree remove --force", CmdOutput::success(""));
+
+        let receipt = run(&mut runner, &req);
+
+        assert_eq!(runner.inner.remaining(), 0, "{left_out}: {:?}", labels(&runner.inner));
+        assert_eq!(receipt.result, ReceiptResult::Refused, "{left_out}: a refusal exits 4");
+        let failure = receipt.failure.as_ref().unwrap();
+        assert_eq!((failure.phase.as_str(), failure.code), ("pr", FailureCode::CandidateUnavailable), "{left_out}");
+        assert!(
+            failure.detail.contains(&format!("the pull request head commits {left_out} but the worktree does not hold it")),
+            "{left_out}: {}",
+            failure.detail
+        );
+        assert!(receipt.cleanup["pr_worktree"].starts_with("removed"), "{left_out}: {:?}", receipt.cleanup);
+        assert!(!labels(&runner.inner).iter().any(|l| l == "which" || l.starts_with("pnpm")), "{left_out}");
     }
 }

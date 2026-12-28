@@ -14,7 +14,7 @@
 import { spawn } from 'node:child_process';
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 // Directories that Node and package managers keep in the temp folder under one fixed name, so
 // they cannot pile up: Node's module compile cache and the v8-compile-cache package's folder
@@ -128,6 +128,12 @@ async function main(): Promise<number> {
   let inspected: ReturnType<typeof inspect> = { left: [] };
   let notRemoved: string | null = null;
   try {
+    if (basename(command[0]!) === 'cargo' && command[1] === 'test') {
+      // Lock and cache fixtures must not allow group or other writes. Read the inherited
+      // mask with the setter: the deprecated getter briefly clears all restrictions.
+      const inherited = process.umask(0o777);
+      process.umask(inherited | 0o022);
+    }
     const child = spawn(command[0]!, command.slice(1), {
       stdio: 'inherit',
       env: { ...process.env, TMPDIR: root },

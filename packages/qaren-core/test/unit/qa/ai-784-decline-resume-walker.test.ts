@@ -4,7 +4,7 @@ import { runPlan, walkBlock } from '../../../dist/qa/walker.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { NativeCaptureError } from '../../../dist/qa/capture.js';
 import { QaDispatchError } from '../../../dist/domain/qa-dispatch.js';
-import { element, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { element, inMock, screen, scriptedJudge, walker } from './judgment-fixtures.ts';
 
 // Red-first: the module is absent on the base.
 const operations: Record<string, any> =
@@ -300,13 +300,17 @@ test('W6: a possibly sent Back with no authored successor keeps its uncertainty 
 
 for (const reason of ['runner-stale', 'not-closed', 'unproven']) {
   test(`W8: a held recovery (${reason}) names the front with its fixed reason and sends nothing more`, async () => {
-    const { f, notes } = android([draft()], [{ kind: 'held', reason, front: PROMPT_FRONT }]);
     const sends: string[] = [];
-    f.deps.press = async (ref, context) => {
-      sends.push(ref);
-      stopAtEdge(context);
-      return { ok: true, proven: true };
+    const held = () => {
+      const { f, notes } = android([draft()], [{ kind: 'held', reason, front: PROMPT_FRONT }]);
+      f.deps.press = async (ref, context) => {
+        sends.push(ref);
+        stopAtEdge(context);
+        return { ok: true, proven: true };
+      };
+      return { f, notes };
     };
+    const { f, notes } = held();
     const result = await run(f, '1. Tap "Save"');
     assert.equal(result.verdict, 'REFUSED', JSON.stringify(result));
     assert.equal(result.code, 'ANDROID_WALK_PLAY_PROTECT_IN_FRONT');
@@ -316,6 +320,10 @@ for (const reason of ['runner-stale', 'not-closed', 'unproven']) {
     );
     assert.equal(sends.length, 1);
     assert.ok(notes.some((line) => line.includes('result=held')));
+    assert.ok(!('remedy' in result));
+    // A mocked run's advice is picked from this word, never from the message.
+    const mocked = await inMock(() => run(held().f, '1. Tap "Save"'));
+    assert.equal(mocked.remedy, reason === 'runner-stale' ? 'stale-front' : undefined);
   });
 }
 

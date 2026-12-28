@@ -13,7 +13,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fork } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { parsePlan, planTitle, slugify } from '../../../dist/qa/plan.js';
+import {
+  absenceAnchorOf,
+  parsePlan,
+  planRequiredApp,
+  planTitle,
+  slugify,
+} from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
 import type { LedgerRow, Selector } from '../../../dist/qa/ledger.js';
 import {
@@ -572,6 +578,37 @@ test('a Double tap saves as doubleTapOn, replays as a double press, and never sw
   assert.ok(!storedMatches(single, read));
 });
 
+test('a login saved before link refusals still enforces its double tap and shortened wait', () => {
+  const yaml = `appId: com.example.app
+---
+# id: login
+# intent: Login
+# status: active
+# appId: com.example.app
+# plan: login
+# planHash: ce1adb631756d1dc7cae77f43fc63678bc591d5fbf0b50363927cb56bbb1fa09
+# platform: ios
+
+# 1. Double tap "https://example.com"
+- doubleTapOn: { id: "terms" }
+# 2. Wait for "https://example.com" within 8s
+- extendedWaitUntil: { visible: { id: "terms-header" }, timeout: 8000 }
+`;
+  const stored = readBlock(yaml);
+  assert.ok(!('invalid' in stored), JSON.stringify(stored));
+  const [tap, wait] = loginBlock('login', stored).items;
+  assert.ok(tap.kind === 'press' && tap.double);
+  assert.equal(tap.target.quoted, 'terms');
+  assert.ok(wait.kind === 'wait');
+  assert.equal(wait.target.quoted, 'terms-header');
+  assert.equal(wait.timeoutMs, 8_000);
+  // The original Wait words still decide eligibility, not the selector used to find the screen.
+  assert.equal(absenceAnchorOf([wait], 'terms'), wait);
+  assert.equal(absenceAnchorOf([wait], 'example.com'), undefined);
+  assert.ok('invalid' in readBlock(yaml.replace('doubleTapOn', 'tapOn')));
+  assert.ok('invalid' in readBlock(yaml.replace('8000', '15000')));
+});
+
 test('a stored block whose lines differ from the plan does not match it', () => {
   const block = blockOf(literal);
   const read = readBlock(serialized(block, passRows(block, literalSelectors)));
@@ -935,7 +972,7 @@ const recipeSource = [
 function recipeOf(markdown: string, set: PrivateSet = { values: [] }) {
   const parsed = parsePlan(markdown);
   assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
-  return recipeMarkdown(planTitle(markdown), parsed.blocks, set);
+  return recipeMarkdown(planTitle(markdown), parsed.blocks, set, planRequiredApp(markdown));
 }
 
 test('a recipe keeps only the title, block titles and raw plan lines', () => {
@@ -983,6 +1020,8 @@ test('a recipe with a protected value anywhere is withheld', () => {
     assert.deepEqual(recipeOf(recipeSource, secrets(value)), withheld, value);
   }
   assert.ok('markdown' in recipeOf(recipeSource, secrets('Hunter2')));
+  const named = '## QA\nrequires app version "7.42.0" build "1234"\n1. Tap "Tasks"\n';
+  assert.deepEqual(recipeOf(named, secrets('7.42.0')), withheld);
 });
 
 for (const body of ['"value"', 'input NAME (secret)', 'input NAME (test-pii)']) {
@@ -998,3 +1037,13 @@ for (const body of ['"value"', 'input NAME (secret)', 'input NAME (test-pii)']) 
     assert.equal(storedMatches(block, stored), false);
   });
 }
+
+// Intent of the Open link step: a link can carry a token, so nothing QaReN saves holds an Open link line.
+test('a block or recipe with an Open link line is never saved, and the reason names no link', () => {
+  const source = '## QA\n### Link\n1. Open link "rndatest://deeplink?token=abc123"\n';
+  const block = blockOf(source);
+  assert.deepEqual(serializeBlock(block, passRows(block, {}), ios), {
+    unsavable: 'line 3: an Open link step is not saved in a block',
+  });
+  assert.deepEqual(recipeOf(source), { unsavable: 'contains an Open link step' });
+});

@@ -1,9 +1,12 @@
 import '../../helpers/private-tmp.ts';
 import { test } from 'node:test';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import assert from 'node:assert/strict';
 import { parsePlan, planDiagnostics, planJevLines } from '../../../dist/qa/plan.js';
 import type { Block } from '../../../dist/qa/plan.js';
-import { join } from '../../../dist/qa/screen.js';
+import { join, markDrawnWords, validateReactHostEvidence } from '../../../dist/qa/screen.js';
 import type { Element, NativeNode, ReactHostEvidence, Screen } from '../../../dist/qa/screen.js';
 import type { HostTypography } from '../../../dist/qa/host-typography.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
@@ -11,16 +14,19 @@ import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { CaptureDeadline } from '../../../dist/qa/capture.js';
 import { absenceEvidence } from '../../../dist/qa/evidence.js';
 import { recoveredPressProven } from '../../../dist/qa/press-retry.js';
-import { readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
+import { loadBlock, readBlock, serializeBlock, storedMatches } from '../../../dist/qa/blocks.js';
 import {
   ABSENCE_SETTLE_MS,
   WAIT_BUDGET_MS,
+  absenceAnchor,
   loginBlock,
+  replayBlock,
   runPlan,
   walkBlock,
   type WalkerDeps,
 } from '../../../dist/qa/walker.js';
-import { element, scriptedJudge } from './judgment-fixtures.ts';
+import { element, scriptedJudge, walker } from './judgment-fixtures.ts';
+import { replayCapture } from './ios-capture-replay.ts';
 
 function blocks(markdown: string): Block[] {
   const parsed = parsePlan(markdown);
@@ -349,7 +355,7 @@ test('uncertain reads never pass and end CHECK_UNSURE naming the cause', async (
           visibilityEvidence: 'offscreen',
         }),
       ]),
-      /still mounted but not shown/,
+      /still mounted, so it is not proven gone/,
     ],
     [
       view([text('@tasks', 'Tasks')]),
@@ -416,6 +422,50 @@ test('a sighting with no time left for a pass fails definitely; a late absent or
     );
     assert.match(seenOf(ledger), /CHECK_UNSURE: the absence of .*did not finish/);
   }
+});
+
+// Intent: the check sends its quoted words into the private React read.
+test('only the absence check sends its quoted words with the read', async () => {
+  const device = app(() => home);
+  const inner = device.deps.captureScreen;
+  const asked: (string | undefined)[] = [];
+  device.deps.captureScreen = async (options) => {
+    asked.push(options?.absent);
+    return inner(options);
+  };
+  assert.equal((await ledgerOf(PLAN, device.deps)).verdict, 'PASS');
+  assert.equal(asked[0], undefined, 'the anchor Wait asks nothing');
+  assert.deepEqual([...new Set(asked.slice(1))], ['Try premium']);
+});
+
+// Intent: the message names what could not be read.
+test('hidden views QaReN cannot read end unsure with their number and kind, not as an incomplete read', async () => {
+  const unread = {
+    role: null,
+    roleSource: 'none',
+    capabilities: {},
+    hidden: true,
+    words: 'unread',
+  } as const;
+  const node = (hostIndex: number, hostType: string) => ({
+    hostIndex,
+    parentHostIndex: null,
+    rootIndex: 0,
+    hostType,
+    text: { kind: 'none' },
+  });
+  const nodes = [node(0, 'RNCWebView'), node(1, 'AndroidTextInput')] as HostTypography['nodes'];
+  const evidence = {
+    ...reactRead([unread, unread] as never, typography(nodes)),
+    wordsOf: 'Try premium',
+  };
+  const device = app(() => view([welcome], { reactHostEvidence: evidence }));
+  const seen = seenOf(await ledgerOf(PLAN, device.deps));
+  assert.match(
+    seen,
+    /cannot read all words of 2 views that are hidden, have no size or may be missing from the phone's list \(RNCWebView, AndroidTextInput\)/,
+  );
+  assert.doesNotMatch(seen, /incomplete/);
 });
 
 test('absence on a screen that keeps changing never settles and ends CHECK_UNSURE', async () => {
@@ -573,28 +623,35 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     verdict: 'unsure',
     cause: 'mounted',
   });
-  // A shown host with the same text is not a hidden carrier; the native tree decides it.
+  // Words React shows and the phone's list lacks may be in plain sight, so they are not gone.
   const shown = view([welcome], {
     reactHostEvidence: reactRead(
       [{ ...hiddenHost, hidden: undefined }],
       typography([promoText(0)]),
     ),
   });
-  assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), { verdict: 'absent' });
-
-  // React marks text it cannot read, such as animated text, as unsupported inside an otherwise complete read.
-  const unreadable = view([welcome], {
-    reactHostEvidence: reactRead(
-      [hiddenHost],
-      typography([{ ...promoText(0), text: { kind: 'unsupported' } }]),
-    ),
+  assert.deepEqual(absenceEvidence(shown, 'Try premium', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
   });
+
+  // The app answers for the quoted words, one code per hidden host.
+  const answered = (words: 'clear' | 'unread', node: HostTypography['nodes'][number]) =>
+    view([welcome], {
+      reactHostEvidence: {
+        ...reactRead([{ ...hiddenHost, words }], typography([node])),
+        wordsOf: 'Try premium',
+      },
+    });
+  // React marks text it cannot read, such as animated text, as unsupported inside an otherwise complete read.
+  const unreadable = answered('unread', { ...promoText(0), text: { kind: 'unsupported' } });
   assert.deepEqual(absenceEvidence(unreadable, 'Try premium', anchor), {
     verdict: 'unsure',
-    cause: 'incomplete',
+    cause: 'hidden-unread',
+    views: 1,
+    types: ['RCTText'],
   });
-  // React reports only whether a host has an authored accessibility label, never its words, so a hidden
-  // labelled view (an image labelled "Try premium") cannot be ruled out.
+  // Without an answer for these words, a hidden labelled view (an image labelled "Try premium") cannot be ruled out.
   for (const authoredLabel of ['present', 'unknown'] as const) {
     const labelled = view([welcome], {
       reactHostEvidence: reactRead(
@@ -611,21 +668,14 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     });
     assert.deepEqual(absenceEvidence(labelled, 'Try premium', anchor), {
       verdict: 'unsure',
-      cause: 'incomplete',
+      cause: 'react',
     });
   }
-  const unlabelled = view([welcome], {
-    reactHostEvidence: reactRead(
-      [hiddenHost],
-      typography([
-        {
-          ...promoText(0),
-          hostType: 'RCTView',
-          accessibility: { accessible: 'absent', authoredLabel: 'absent' },
-          text: { kind: 'none' },
-        },
-      ]),
-    ),
+  const unlabelled = answered('clear', {
+    ...promoText(0),
+    hostType: 'RCTView',
+    accessibility: { accessible: 'absent', authoredLabel: 'absent' },
+    text: { kind: 'none' },
   });
   assert.deepEqual(absenceEvidence(unlabelled, 'Try premium', anchor), { verdict: 'absent' });
   // A hidden nested text run carries its owner's words.
@@ -653,7 +703,7 @@ test('a view hidden from accessibility is read from React text, and missing Reac
     const partial = view([welcome], { reactHostEvidence });
     assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor), {
       verdict: 'unsure',
-      cause: 'incomplete',
+      cause: 'react',
     });
     // An installed release build has no React evidence at all; its limit is the native tree.
     assert.deepEqual(absenceEvidence(partial, 'Try premium', anchor, 'unavailable'), {
@@ -735,6 +785,144 @@ test('a card taller than its visible area is on screen once it fills half of tha
   });
   // A sliver under half the area is not shown, and still carries the target, so it proves nothing either way.
   assert.deepEqual(absenceEvidence(tall(874 - 74), 'promo-card', anchor), {
+    verdict: 'unsure',
+    cause: 'mounted',
+  });
+});
+
+// A saved block replays its Wait by the stored testID, but the absence check is scoped by the line the plan wrote.
+// Real iOS Test App reads: the banner, where Wait for "Quick add" saves testID quick-add-fab, and the notification
+// reminder, read when the check runs after the Wait. Whether that Wait overlaps the absent target is decided by the
+// plan's words, so a stored ID cannot drop it (leaving an older line or none) or make an overlapping Wait eligible.
+const quickAdd = (() => {
+  const { joinArgs: a } = JSON.parse(
+    readFileSync(
+      new URL('../../fixtures/ios-card-close/wait-timeout.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const banner = join(
+    a.nodes,
+    a.digest,
+    a.front,
+    a.coverage,
+    validateReactHostEvidence(a.reactHostEvidence),
+    a.nativePresence,
+    a.nativeAcquisition,
+  );
+  banner.captureCoverage = { native: a.nativeAcquisition, react: a.coverage.react };
+  const reminder = replayCapture(
+    new URL('../../fixtures/ios-optin-modal/launch-presence.json', import.meta.url),
+  );
+  return { banner, reminder };
+})();
+
+// One plan through a fresh walk, a save on the banner, then the stored block as a replay and as a login block.
+async function savedRounds(plan: string, waitLine: number, afterWait: Screen) {
+  const { banner } = quickAdd;
+  const store = {
+    appRoot: mkdtempSync(joinPath(tmpdir(), 'absence-anchor-')),
+    appId: 'com.rndevagent.testapp',
+    platform: 'ios' as const,
+  };
+  const deps = (line: number, after: Screen) => {
+    const fixture = walker(
+      [],
+      scriptedJudge(() => assert.fail('no model request')),
+    );
+    fixture.deps.platform = 'ios';
+    fixture.deps.captureScreen = async () => (fixture.rows.at(-1)?.line === line ? after : banner);
+    return fixture.deps;
+  };
+  const run = async (after: Screen) =>
+    (await runPlan(blocks(plan), deps(waitLine, after), [], store)) as Ledger;
+  const fresh = await run(afterWait);
+  const saved = await run(banner);
+  assert.equal(fresh.blocks?.[0].source, 'discovered');
+  assert.equal(saved.verdict, 'PASS', JSON.stringify(saved.failure));
+  assert.deepEqual(rowOf(saved, waitLine)?.selector, { id: 'quick-add-fab' });
+  const [block] = blocks(plan);
+  const text = loadBlock(store.appRoot, block.slug);
+  assert.ok(text);
+  const stored = readBlock(text);
+  assert.ok(!('invalid' in stored), JSON.stringify(stored));
+  const login = loginBlock(block.slug, stored);
+  const loginWaitLine = block.items.findIndex((item) => item.line === waitLine) + 1;
+  const walkLogin = (after: Screen) =>
+    walkBlock(login, deps(loginWaitLine, after), 0, [], undefined, undefined, { recover: false });
+  const anchorLine = (b: Block) => absenceAnchor(b.items, b.items.at(-1) as never)?.line;
+  return {
+    fresh,
+    replay: await run(afterWait),
+    replayBanner: await run(banner),
+    login: await walkLogin(afterWait),
+    loginBanner: await walkLogin(banner),
+    anchors: {
+      fresh: anchorLine(block),
+      replay: anchorLine(replayBlock(block, stored)),
+      login: anchorLine(login),
+    },
+    loginLine: (line: number) => block.items.findIndex((item) => item.line === line) + 1,
+  };
+}
+
+test('a saved block scopes an absence check by the Wait the plan wrote, not the testID it stored', async () => {
+  for (const earlier of ['', '1. Wait for "Maybe later"\n', '✓ "Maybe later"\n']) {
+    const plan =
+      `### Anchor case\n${earlier}${earlier.startsWith('1.') ? 2 : 1}. Wait for "Quick add" to appear\n` +
+      '✓ "quick-add" is not on screen\n';
+    const waitLine = earlier ? 3 : 2;
+    const r = await savedRounds(plan, waitLine, quickAdd.reminder);
+    const cites = (line: number) => new RegExp(`" from line ${line}, the screen it is checked on`);
+    const variant = JSON.stringify(earlier);
+    assert.equal(r.replay.blocks?.[0].source, 'replayed');
+    assert.equal(r.fresh.verdict, 'FAIL');
+    assert.match(String(rowOf(r.fresh, waitLine + 1)?.reason), cites(waitLine));
+    assert.equal(r.replay.verdict, 'FAIL', `${variant} replay passed`);
+    assert.match(String(rowOf(r.replay, waitLine + 1)?.reason), cites(waitLine));
+    assert.ok(r.login.failure, `${variant} login block passed`);
+    assert.match(JSON.stringify(r.login.failure), cites(r.loginLine(waitLine)));
+    assert.equal(r.replayBanner.blocks?.[0].source, 'replayed');
+    assert.equal(r.replayBanner.verdict, 'PASS', JSON.stringify(r.replayBanner.failure));
+    assert.equal(r.loginBanner.failure, undefined, JSON.stringify(r.loginBanner.failure));
+  }
+});
+
+test('a Wait whose words overlap the absent target stays skipped on replay though its testID does not', async () => {
+  const plan =
+    '### Anchor case\n1. Wait for "Maybe later"\n2. Wait for "Quick add" to appear\n' +
+    '✓ "Quick add details" is not on screen\n';
+  const r = await savedRounds(plan, 3, quickAdd.banner);
+  assert.deepEqual(r.anchors, { fresh: 2, replay: 2, login: 1 });
+  assert.equal(r.replay.blocks?.[0].source, 'replayed');
+  assert.equal(r.replay.verdict, 'PASS', JSON.stringify(r.replay.failure));
+  assert.equal(r.login.failure, undefined, JSON.stringify(r.login.failure));
+});
+
+// Intent: "Bronze total" passed as not on screen while a TouchableOpacity spoken as something else drew it in plain
+// sight. This real iOS read holds the same shape: nothing is hidden, and a button drawing "X" is spoken "Maybe later".
+test('the drawn words of a button spoken under another label never prove them gone', () => {
+  const { joinArgs: a } = JSON.parse(
+    readFileSync(
+      new URL('../../fixtures/ios-card-close/wait-timeout.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const evidence = markDrawnWords(validateReactHostEvidence(a.reactHostEvidence, 'X'), a.digest);
+  assert.equal(
+    evidence?.hosts.some((host) => host.hidden),
+    false,
+  );
+  const screen = join(
+    a.nodes,
+    a.digest,
+    a.front,
+    a.coverage,
+    evidence,
+    a.nativePresence,
+    a.nativeAcquisition,
+  );
+  assert.deepEqual(absenceEvidence(screen, 'X', undefined, 'required', 'ios'), {
     verdict: 'unsure',
     cause: 'mounted',
   });

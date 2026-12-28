@@ -1,0 +1,1753 @@
+// Intent: `✓ "X" is not on screen` reaches a verdict beside hidden mounted views, stays unsure beside one it cannot
+// read, and never passes over words in plain sight that the phone's own list leaves out. Each case runs the injected program, the capture and the walk; nothing here sets which words the app
+// compared.
+import '../../helpers/private-tmp.ts';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import { captureScreen } from '../../../dist/qa/capture.js';
+import { parsePlan } from '../../../dist/qa/plan.js';
+import { captureQaReact } from '../../../dist/qa/react-capture.js';
+import { runPlan } from '../../../dist/qa/walker.js';
+import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import { nativeCapture } from './platform-presence-fixtures.ts';
+import { createSandbox } from '../helpers/inject-harness.js';
+
+type Props = Record<string, unknown>;
+type Rect = [number, number, number, number];
+interface Fiber {
+  tag: number;
+  type: unknown;
+  memoizedProps: unknown;
+  stateNode: unknown;
+  return: Fiber | null;
+  child: Fiber | null;
+  sibling: Fiber | null;
+}
+function fiber(tag: number, type: unknown, props: unknown, children: Fiber[] = []): Fiber {
+  const node: Fiber = {
+    tag,
+    type,
+    memoizedProps: props,
+    stateNode: null,
+    return: null,
+    child: children[0] ?? null,
+    sibling: null,
+  };
+  children.forEach((child, i) => {
+    child.return = node;
+    child.sibling = children[i + 1] ?? null;
+  });
+  return node;
+}
+const host = (
+  type: string,
+  props: Props = {},
+  children: Fiber[] = [],
+  rect: Rect = [10, 20, 200, 40],
+): Fiber => {
+  const node = fiber(5, type, props, children);
+  node.stateNode = { measureInWindow: (cb: (...r: number[]) => void) => cb(...rect) };
+  return node;
+};
+const text = (words: string, props: Props = {}, rect?: Rect) =>
+  host('RCTText', props, [fiber(6, null, words)], rect);
+const wrap = (props: Props, ...children: Fiber[]) =>
+  fiber(0, { displayName: 'Card' }, props, children);
+const hidden = (...children: Fiber[]) =>
+  host('RCTView', { accessibilityElementsHidden: true }, children);
+const ZERO: Rect = [10, 20, 0, 19.33];
+const UNMEASURED: Rect = [10, 20, NaN, 19.33];
+
+// React Native always sends one for a Pressable, with every key undefined.
+const NO_VALUE = { max: undefined, min: undefined, now: undefined, text: undefined };
+const pressable = (props: Props = {}, ...children: Fiber[]) =>
+  host('RCTView', { accessibilityValue: { ...NO_VALUE }, ...props }, children);
+const progress = (props: Props = {}) =>
+  host('RCTView', {
+    accessibilityRole: 'progressbar',
+    accessibilityValue: { ...NO_VALUE, min: 0, max: 100, now: 40 },
+    ...props,
+  });
+const tab = (props: Props, ...children: Fiber[]) => host('RNSTabsScreenIOS', props, children);
+const tabs = (...screens: Fiber[]) => host('RNSTabsHostIOS', {}, screens);
+const five = (props: Props = {}) =>
+  ['Home', 'Plans', 'Claims', 'Inbox', 'Me'].map((title) => tab({ title, ...props }));
+
+// The kinds of hidden view that real apps keep beneath a pushed screen, with made-up words.
+const iosHome = (extra: Fiber[] = [], screens = five()) =>
+  hidden(
+    tabs(...screens),
+    host('ViewManagerAdapter_ExpoGlassEffect_GlassView'),
+    host('ViewManagerAdapter_ExpoLinearGradient'),
+    pressable({ accessibilityLabel: 'Open inbox' }, text('Inbox')),
+    wrap({ entering: {} }, text('Welcome back')),
+    progress(),
+    ...extra,
+  );
+const androidHome = (...extra: Fiber[]) =>
+  hidden(
+    host('AndroidHorizontalScrollView'),
+    pressable({ accessibilityLabel: 'Open inbox' }, text('Inbox')),
+    text('4,210', {}, ZERO),
+    progress(),
+    ...extra,
+  );
+const nested = () =>
+  host(
+    'RCTText',
+    {},
+    [host('RCTVirtualText', { testID: 'inner' }, [fiber(6, null, 'Sent')])],
+    ZERO,
+  );
+const pushed = (...more: Fiber[]) =>
+  host('RCTView', { testID: 'note-screen' }, [text('New note'), ...more]);
+
+const checkOf = (words: string, anchor = 'note-screen') =>
+  `1. Wait for "${anchor}"\n✓ "${words}" is not on screen\n`;
+type Tree = () => Fiber[];
+
+// What the phone lists: its texts and views in one window, in pixels. A window of the app may stand alone there. A Key
+// hangs from the Keyboard listed with it.
+interface Listed {
+  window: Rect;
+  // Android alone sends one.
+  scale?: number;
+  anchor: string;
+  nodes: Array<[type: string, label: string, identifier: string, rect: Rect, value?: string]>;
+}
+
+// One plan against one app: unless told otherwise the native tree holds only the pushed screen, as iOS and Android
+// leave the rest out.
+async function run(words: string, tree: Tree, platform?: 'ios' | 'android', listed?: Listed) {
+  const parsed = parsePlan(checkOf(words, listed?.anchor));
+  assert.ok(parsed.blocks);
+  const f = walker(
+    [],
+    scriptedJudge(() => assert.fail('an absence check needs no model')),
+  );
+  f.deps.platform = platform;
+  f.deps.captureScreen = (options) => {
+    const roots = tree().map((root) => ({ current: root }));
+    const sandbox = createSandbox();
+    Object.assign(sandbox, {
+      __REACT_DEVTOOLS_GLOBAL_HOOK__: {
+        renderers: new Map([[1, {}]]),
+        getFiberRoots: (id: number) => new Set(id === 1 ? roots : []),
+      },
+    });
+    const client = {
+      isConnected: true,
+      withPrivateHelperWorld: async (operation: (evaluate: unknown) => unknown) =>
+        operation(async (expression: string) => {
+          const value = vm.runInContext(expression, sandbox);
+          return JSON.parse(JSON.stringify(value));
+        }),
+    };
+    const native = nativeCapture();
+    const [app, front] = native.nodes;
+    const box = ([x, y, width, height]: Rect) => ({ x, y, width, height });
+    // An iOS alert opens once the Wait is done: a Wait never passes behind one.
+    const absent = (options as { absent?: string })?.absent;
+    const shownNodes = (listed?.nodes ?? []).filter(
+      ([type]) => absent !== undefined || type !== 'Element(7)',
+    );
+    const keyboard = 2 + shownNodes.findIndex(([type]) => type === 'Keyboard');
+    const nodes = (
+      listed
+        ? [
+            { ...app, rect: { x: 0, y: 0, width: 1080, height: 2400 } },
+            { ...front, type: 'Window', identifier: '', label: '', rect: box(listed.window) },
+            ...shownNodes.map(([type, label, identifier, rect, value], at) => ({
+              ...front,
+              ref: `@n${at}`,
+              parentIndex: type === 'Key' ? keyboard : 1,
+              type,
+              label,
+              identifier,
+              rect: box(rect),
+              ...(value === undefined ? {} : { value }),
+            })),
+          ]
+        : [
+            app,
+            {
+              ...front,
+              type: 'Other',
+              identifier: 'note-screen',
+              label: '',
+              rect: box([10, 20, 200, 40]),
+            },
+            {
+              ...front,
+              ref: '@title',
+              type: 'StaticText',
+              identifier: undefined,
+              label: 'New note',
+              rect: box([10, 20, 200, 40]),
+            },
+          ]
+    ).map(({ presence: _, ...node }, index) => ({ ...node, index }));
+    return captureScreen({
+      requirePrivateInputs: true,
+      native: async () =>
+        ({
+          ...native,
+          presenceCapture: undefined,
+          nodes,
+          ...(listed?.scale ? { pointScale: listed.scale } : {}),
+          snapshotVerdict: { ...native.snapshotVerdict, nodeCount: nodes.length },
+        }) as never,
+      react: () =>
+        captureQaReact(
+          client as never,
+          options?.platformPresence === true || options?.typography === true,
+          absent,
+          platform,
+        ),
+    });
+  };
+  const ledger = await runPlan(parsed.blocks, f.deps);
+  const row = ledger.steps.filter((step) => step.line === 2).at(-1);
+  if (row?.outcome === 'pass') return 'PASS';
+  const reason = row?.reason ?? ledger.failure?.error ?? '';
+  if (/still mounted, so it is not proven gone/.test(reason)) return 'mounted';
+  if (/cannot read all words/.test(reason)) return /\((.*?)\)/.exec(reason)?.[1];
+  if (/React's text/.test(reason)) return 'react';
+  if (/is still on screen/.test(reason)) return 'FAIL';
+  return `? ${reason}`;
+}
+
+const cases: Array<[name: string, words: string, tree: Tree, expected: string]> = [
+  ['iOS home beneath a pushed screen', 'Report saved', () => [iosHome(), pushed()], 'PASS'],
+  ['Android home beneath a pushed screen', 'Report saved', () => [androidHome(), pushed()], 'PASS'],
+  ['a shown zero-width text', 'Report saved', () => [pushed(text('Sent', {}, ZERO))], 'PASS'],
+  ['words of a zero-width text', 'Sent', () => [pushed(text('Sent', {}, ZERO))], 'mounted'],
+  ['words of a hidden zero-width text', '4,210', () => [androidHome(), pushed()], 'mounted'],
+  [
+    'an animated zero-width text',
+    'Report saved',
+    () => [pushed(wrap({ animatedProps: {} }, text('Sent', {}, ZERO)))],
+    'RCTText',
+  ],
+  [
+    'words drawn inside a zero-size view',
+    'Secret',
+    () => [pushed(host('RCTView', { testID: 'details' }, [text('Secret')], ZERO))],
+    'mounted',
+  ],
+  ['a testID inside a zero-width text', 'inner', () => [pushed(nested())], 'mounted'],
+  ['a zero-width text of nested runs', 'Report saved', () => [pushed(nested())], 'PASS'],
+  [
+    'a spoken value on a zero-width text',
+    'forty',
+    () => [pushed(text('Sent', { accessibilityValue: { text: 'forty' } }, ZERO))],
+    'mounted',
+  ],
+  ['words of a hidden text', 'Welcome', () => [iosHome(), pushed()], 'mounted'],
+  ['words of a hidden label', 'Open', () => [iosHome(), pushed()], 'mounted'],
+  ['a hidden tab title', 'Claims', () => [iosHome(), pushed()], 'mounted'],
+  ['a badge', '3 new', () => [iosHome([], five({ badgeValue: '3 new' })), pushed()], 'mounted'],
+  [
+    'a spoken tab name',
+    'Unread',
+    () => [iosHome([], five({ tabBarItemAccessibilityLabel: 'Unread mail' })), pushed()],
+    'mounted',
+  ],
+  [
+    'a tab testID',
+    'tab-inbox',
+    () => [iosHome([], five({ tabBarItemTestID: 'tab-inbox' })), pushed()],
+    'mounted',
+  ],
+  [
+    'a tab that shows a system word',
+    'Search',
+    () => [iosHome([], [tab({ systemItem: 'search' })]), pushed()],
+    'RNSTabsScreenIOS',
+  ],
+  [
+    'a search tab without a title',
+    'Search',
+    () => [iosHome([], [tab({ tabRole: 'search', systemItem: 'none' })]), pushed()],
+    'RNSTabsScreenIOS',
+  ],
+  [
+    'a sixth tab, for which iOS adds its own',
+    'More',
+    () => [iosHome([], [...five(), tab({ title: 'Help' })]), pushed()],
+    'RNSTabsHostIOS',
+  ],
+  ['a spoken number asked by number', '40', () => [hidden(progress()), pushed()], 'RCTView'],
+  ['a spoken number asked by word', 'forty', () => [hidden(progress()), pushed()], 'PASS'],
+  [
+    'a spoken text',
+    'forty',
+    () => [hidden(pressable({ accessibilityValue: { text: 'forty percent' } })), pushed()],
+    'mounted',
+  ],
+  [
+    'a spoken value of an unknown kind',
+    'forty',
+    () => [hidden(pressable({ accessibilityValue: { text: { id: 1 } } })), pushed()],
+    'RCTView',
+  ],
+  [
+    'a hidden text found by a read cut short',
+    'Welcome',
+    () => [iosHome(), pushed(text('Sent', {}, UNMEASURED))],
+    'mounted',
+  ],
+  [
+    'nothing found by a read cut short',
+    'Report saved',
+    () => [iosHome(), pushed(text('Sent', {}, UNMEASURED))],
+    'react',
+  ],
+  [
+    'a read cut short beside a zero-width text',
+    'Report saved',
+    () => [pushed(text('Sent', {}, UNMEASURED), text('Sent', {}, ZERO))],
+    'react',
+  ],
+  [
+    'a hidden web view',
+    'Report saved',
+    () => [iosHome([host('RNCWebView')]), pushed()],
+    'RNCWebView',
+  ],
+];
+
+type Case = [
+  name: string,
+  words: string,
+  tree: Tree,
+  expected: string,
+  platform?: 'ios' | 'android',
+  listed?: Listed,
+];
+async function assertVerdicts(list: Case[]) {
+  const seen = await Promise.all(
+    list.map(([, words, tree, , platform, listed]) => run(words, tree, platform, listed)),
+  );
+  const named = (value: (i: number) => string | undefined) =>
+    Object.fromEntries(
+      list.map(([name, , , , platform], i) => [`${platform ?? 'any'}: ${name}`, value(i)]),
+    );
+  assert.deepEqual(
+    named((i) => seen[i]),
+    named((i) => list[i][3]),
+  );
+}
+const PLATFORMS = ['ios', 'android'] as const;
+
+test('an absence check beside hidden views reaches its verdict through the real path', () =>
+  assertVerdicts(cases));
+
+const labelled = (...children: Fiber[]) =>
+  host('RCTView', { accessible: true, accessibilityLabel: 'Order summary' }, children);
+const accessible = (...children: Fiber[]) => host('RCTView', { accessible: true }, children);
+const animated = (...children: Fiber[]) => wrap({ entering: {} }, ...children);
+const field = (props: Props = {}) => host('RCTSinglelineTextInputView', { text: '', ...props });
+const modal = () => host('RCTModalHostView', {}, [text('Small card')]);
+const withIcon = (words: string) =>
+  host('RCTText', {}, [fiber(6, null, words), host('RCTImageView')]);
+
+// Every view here is in plain sight; the phone lists only the screen and its title.
+const plain: Array<[name: string, words: string, front: () => Fiber]> = [
+  ['behind a see-through modal', 'Teal banner', () => pushed(text('Teal banner'), modal())],
+  ['in a labelled group', 'Amber total', () => pushed(labelled(text('Amber total')))],
+  [
+    'with its own spoken label',
+    'Indigo line',
+    () => pushed(text('Indigo line', { accessibilityLabel: 'Spoken line' })),
+  ],
+  [
+    'on a labelled button',
+    'Copper total',
+    () => pushed(pressable({ accessibilityLabel: 'Open order' }, text('Copper total'))),
+  ],
+  [
+    'a testID in a labelled group',
+    'order-row',
+    () => pushed(labelled(host('RCTView', { testID: 'order-row' }))),
+  ],
+];
+test('words in plain sight that the phone does not list never pass as gone', () =>
+  assertVerdicts(
+    PLATFORMS.flatMap((platform) =>
+      plain.flatMap(([name, words, front]): Case[] => [
+        [name, words, () => [front()], 'mounted', platform],
+        [`${name}, beside a hidden screen`, words, () => [iosHome(), front()], 'mounted', platform],
+      ]),
+    ),
+  ));
+
+const unreadable: Array<[name: string, words: string, front: () => Fiber, kind: string]> = [
+  ['animated text', 'Copper total', () => labelled(animated(text('Copper total'))), 'RCTText'],
+  [
+    'capitals',
+    'COPPER TOTAL',
+    () => labelled(text('Copper total', { style: { textTransform: 'uppercase' } })),
+    'RCTText',
+  ],
+  [
+    'a transform',
+    'Copper total',
+    () => labelled(text('Copper total', { style: { transform: [{ rotate: '3deg' }] } })),
+    'RCTText',
+  ],
+  [
+    'shrink-to-fit',
+    'Copper total',
+    () => labelled(text('Copper total', { adjustsFontSizeToFit: true })),
+    'RCTText',
+  ],
+  ['a text with an icon', 'Copper total', () => labelled(withIcon('Copper total')), 'RCTText'],
+  [
+    'a text over 4,096 characters',
+    'Copper total',
+    () => labelled(text(`${'word '.repeat(900)}Copper total`)),
+    'RCTText',
+  ],
+  [
+    'a text marked not accessible',
+    'Copper total',
+    () => animated(text('Copper total', { accessible: false })),
+    'RCTText',
+  ],
+  [
+    'a placeholder',
+    'Type here',
+    () => accessible(field({ placeholder: 'Type here' })),
+    'RCTSinglelineTextInputView',
+  ],
+  [
+    'a refresh control title',
+    'Pull to refresh',
+    () => labelled(host('RCTRefreshControl', { title: 'Pull to refresh' })),
+    'RCTRefreshControl',
+  ],
+  ['a web view', 'Terms', () => labelled(host('RNCWebView')), 'RNCWebView'],
+];
+const covered: typeof unreadable = [
+  [
+    'animated text behind a modal',
+    'Teal banner',
+    () => host('RCTView', {}, [animated(text('Teal banner')), modal()]),
+    'RCTText',
+  ],
+  [
+    'a native header behind a modal',
+    'Orders',
+    () => host('RCTView', {}, [host('RNSScreenStackHeaderConfig', { title: 'Orders' }), modal()]),
+    'RNSScreenStackHeaderConfig',
+  ],
+  [
+    'a native tab title behind a modal',
+    'Billing',
+    () => host('RCTView', {}, [tabs(tab({ title: 'Billing' })), modal()]),
+    'RNSTabsScreenIOS',
+  ],
+  [
+    'a native header that holds the modal',
+    'Orders',
+    () => host('RNSScreenStackHeaderConfig', { title: 'Orders' }, [modal()]),
+    'RNSScreenStackHeaderConfig',
+  ],
+  [
+    'a native tab that holds the modal',
+    'Billing',
+    () => tabs(tab({ title: 'Billing' }, modal())),
+    'RNSTabsScreenIOS',
+  ],
+];
+test('beside a hidden view, a shown view the phone may not list and QaReN cannot read keeps the check unsure', () => {
+  const beside =
+    (platform: 'ios' | 'android') =>
+    ([name, words, front, kind]: (typeof unreadable)[number]): Case => [
+      name,
+      words,
+      () => [iosHome(), pushed(front())],
+      kind,
+      platform,
+    ];
+  const [, words, front] = covered[0];
+  return assertVerdicts([
+    ...[...unreadable, ...covered].map(beside('ios')),
+    ...covered.map(beside('android')),
+    [
+      'beside a text with no size and no hidden view',
+      words,
+      () => [pushed(front(), text('Sent', {}, ZERO))],
+      'RCTText',
+      'ios',
+    ],
+    [
+      'animated text behind a full-window overlay',
+      words,
+      () => [
+        iosHome(),
+        pushed(animated(text(words)), host('RNSFullWindowOverlay', {}, [text('Offline')])),
+      ],
+      'RCTText',
+      'ios',
+    ],
+  ]);
+});
+
+test('beside a hidden view, a screen the phone lists in full still passes for words that are nowhere', () => {
+  const fronts: Array<[string, () => Fiber[]]> = [
+    ['other plain words on a labelled button', () => [labelled(text('Copper total'))]],
+    [
+      'a button without a label whose text is animated',
+      () => [pressable({}, animated(text('Save')))],
+    ],
+    [
+      'a JavaScript stack screen',
+      () => [animated(host('RCTView', {}, [text('Orders'), pressable({}, text('Save'))]))],
+    ],
+    [
+      'an SVG icon in a labelled button',
+      () => [labelled(host('RNSVGSvgView', {}, [host('RNSVGPath')]))],
+    ],
+    ['a field without a label', () => [field({ placeholder: 'Type here' })]],
+    [
+      'a modal and the development overlay over plain text',
+      () => [text('Orders'), host('DebuggingOverlay'), modal()],
+    ],
+    ['a field inside the modal', () => [host('RCTModalHostView', {}, [field()])]],
+  ];
+  const passes = (name: string, front: () => Fiber[], platform: 'ios' | 'android'): Case => [
+    name,
+    'Report saved',
+    () => [iosHome(), pushed(...front())],
+    'PASS',
+    platform,
+  ];
+  return assertVerdicts([
+    ...PLATFORMS.flatMap((platform) =>
+      fronts.map(([name, front]) => passes(name, front, platform)),
+    ),
+    // Android lists the texts and fields under a spoken label, so there the label alone leaves nothing unread.
+    ...unreadable.map(([name, , front]) => passes(name, () => [front()], 'android')),
+  ]);
+});
+
+// Intent: device QA found "Walnut deal" and "MAPLE OFFER" in plain sight behind an open React Native alert on Android
+// passing as gone, and the same behind a date picker and a drop-down list. The frames, ids and
+// classes of these three lists and of the `lab` texts are the ones those runs recorded, React's in points and Android's in
+// pixels; the words are made up. Android listed no other window.
+const alert: Listed = {
+  window: [28, 978, 1024, 513],
+  scale: 2.625,
+  anchor: 'Lab question',
+  nodes: [
+    ['android.widget.TextView', 'Lab question', 'alert_title', [133, 1067, 814, 71]],
+    ['android.widget.TextView', 'Keep it?', 'message', [70, 1159, 940, 57]],
+    ['android.widget.Button', 'KEEP', 'button1', [810, 1296, 168, 142]],
+  ],
+};
+const datePicker: Listed = {
+  window: [120, 545, 840, 1379],
+  scale: 2.625,
+  anchor: 'Wed, Jan 15',
+  nodes: [
+    ['android.widget.TextView', '2031', 'date_picker_header_year', [204, 608, 138, 91]],
+    ['android.widget.TextView', 'Wed, Jan 15', 'date_picker_header_date', [225, 678, 510, 105]],
+  ],
+};
+const dropDown: Listed = {
+  window: [28, 1023, 1024, 423],
+  scale: 2.625,
+  anchor: 'Plain row',
+  nodes: [
+    ['android.widget.CheckedTextView', 'Plain row', 'text1', [70, 1065, 940, 168]],
+    ['android.widget.CheckedTextView', 'Extra row', 'text1', [70, 1236, 940, 168]],
+  ],
+};
+const lab = (...more: Fiber[]) =>
+  host('RCTView', { testID: 'lab-top' }, [
+    text('Lab top ready', {}, [16, 88, 379.43, 24.76]),
+    ...more,
+  ]);
+const touchable = () =>
+  pressable({}, animated(text('Walnut deal', {}, [16, 169.52, 379.43, 24.76])));
+const capitals = () =>
+  text('Maple offer', { style: { textTransform: 'uppercase' } }, [16, 210.29, 379.43, 24.76]);
+
+test("behind another window of the app, words the app cannot report never pass as gone, though the phone's list holds that window alone", () => {
+  // A sheet that fills the screen: its frame says nothing about what it covers.
+  const sheet = (...nodes: Listed['nodes']): Listed => ({
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Pick a date',
+    nodes: [['android.widget.TextView', 'Pick a date', '', [42, 1500, 996, 63]], ...nodes],
+  });
+  const nativeSheet = () =>
+    host('TrueSheetView', {}, [text('Sheet row', {}, [16, 600, 380, 24])], [0, 0, 411, 914]);
+  const row = (name: string, words: string, front: () => Fiber[], kind: string, list: Listed) =>
+    [name, words, () => [androidHome(), ...front()], kind, 'android', list] as Case;
+  return assertVerdicts([
+    row('a touchable behind an alert', 'Walnut deal', () => [lab(touchable())], 'RCTText', alert),
+    row(
+      'other words on a touchable there',
+      'Report saved',
+      () => [lab(touchableOpacity({}, text('Walnut deal')))],
+      'RCTText',
+      alert,
+    ),
+    row('capitals behind an alert', 'MAPLE OFFER', () => [lab(capitals())], 'RCTText', alert),
+    row(
+      'a touchable behind a date picker',
+      'Walnut deal',
+      () => [lab(touchable())],
+      'RCTText',
+      datePicker,
+    ),
+    row(
+      'capitals behind a drop-down list',
+      'MAPLE OFFER',
+      () => [lab(capitals())],
+      'RCTText',
+      dropDown,
+    ),
+    row(
+      'plain words behind an alert',
+      'Juniper banner',
+      () => [lab(text('Juniper banner', {}, [16, 128.76, 379.43, 24.76]))],
+      'mounted',
+      alert,
+    ),
+    row(
+      'a view of the app that shares the message id of the alert',
+      'Walnut deal',
+      () => [lab(touchable(), host('RCTView', { testID: 'message' }, [], [0, 300, 411, 200]))],
+      'RCTText',
+      alert,
+    ),
+    row(
+      'words of a modal behind an alert',
+      'Walnut deal',
+      () => [lab(), host('RCTModalHostView', {}, [touchable()])],
+      'RCTText',
+      alert,
+    ),
+    row('behind a full sheet', 'Walnut deal', () => [lab(touchable())], 'RCTText', sheet()),
+    row(
+      'behind a native sheet that holds views of the app',
+      'Walnut deal',
+      () => [lab(touchable()), nativeSheet()],
+      'RCTText',
+      sheet(['android.widget.TextView', 'Sheet row', '', [42, 1575, 998, 63]]),
+    ),
+  ]);
+});
+
+test('beside a hidden view on Android, a listed window of the app settles the words nobody shows', () => {
+  // As recorded: Android's list holds this screen 132 px lower than React measures it, so a position proves nothing.
+  const listed = (...nodes: Listed['nodes']): Listed => ({
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Lab top ready',
+    nodes: [
+      ['android.widget.TextView', 'Lab top ready', '', [42, 363, 996, 65]],
+      ['android.widget.TextView', 'Walnut deal', '', [42, 577, 996, 65]],
+      ['android.widget.TextView', 'MAPLE OFFER', '', [42, 684, 996, 65]],
+      ...nodes,
+    ],
+  });
+  const tree = () => [androidHome(), lab(touchable(), capitals())];
+  return assertVerdicts([
+    ['an ordinary screen', 'Report saved', tree, 'PASS', 'android', listed()],
+    [
+      'an ordinary screen under the keyboard',
+      'Report saved',
+      tree,
+      'PASS',
+      'android',
+      listed(['Keyboard', '', '', [0, 1600, 1080, 800]]),
+    ],
+  ]);
+});
+
+// Intent: "Bronze total" passed as not on screen while a TouchableOpacity spoken as something else drew it in plain
+// sight and nothing was hidden. As in React Native, the composite holds onPress and its host onClick.
+const control = (props: Props, ...children: Fiber[]) =>
+  wrap(
+    { onPress: () => undefined, ...props },
+    pressable({ onClick: () => undefined, ...props }, ...children),
+  );
+const touchableOpacity = (props: Props, ...children: Fiber[]) =>
+  wrap(
+    { onPress: () => undefined, ...props },
+    animated(pressable({ onClick: () => undefined, ...props }, ...children)),
+  );
+const SPOKEN = { accessibilityLabel: 'Open order' };
+const uppercase = () => text('Copper total', { style: { textTransform: 'uppercase' } });
+
+test('with nothing hidden, words drawn on a control spoken under another label never pass as gone', () => {
+  const shown = (name: string, words: string, front: () => Fiber, expected = 'mounted'): Case => [
+    name,
+    words,
+    () => [pushed(front())],
+    expected,
+    'ios',
+  ];
+  const words = 'Copper total';
+  return assertVerdicts([
+    shown(
+      'capitals quoted as drawn',
+      'COPPER TOTAL',
+      () => control(SPOKEN, uppercase()),
+      'RCTText',
+    ),
+    shown('capitals quoted as written', words, () => control(SPOKEN, uppercase())),
+    shown('animated text in a Pressable', words, () => control(SPOKEN, animated(text(words)))),
+    shown('a TouchableOpacity', words, () => touchableOpacity(SPOKEN, text(words))),
+    shown('a text with an icon', words, () => control(SPOKEN, withIcon(words))),
+    shown('a Pressable on a JavaScript stack screen', words, () =>
+      animated(host('RCTView', {}, [control(SPOKEN, text(words))])),
+    ),
+    shown('plain words split over two texts', words, () =>
+      control(SPOKEN, text('Copper'), text('total')),
+    ),
+    // The app joins the strings of one text with a space.
+    shown(
+      'a price split inside one text',
+      '$5',
+      () =>
+        touchableOpacity(SPOKEN, host('RCTText', {}, [fiber(6, null, 'US$'), fiber(6, null, '5')])),
+      'RCTText',
+    ),
+    ...PLATFORMS.map(
+      (platform): Case => [
+        'animated words on a control without a label behind a see-through modal',
+        words,
+        () => [pushed(touchableOpacity({}, text(words)), modal())],
+        'mounted',
+        platform,
+      ],
+    ),
+  ]);
+});
+
+test('with nothing hidden, a control keeps the pass unless it may hold the words and be missing from the list', () => {
+  // Android's list of the screen `lab` draws, without the control; React measures lab-top at 200 by 40 points.
+  const list = (top: Rect): Listed => ({
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Lab top ready',
+    nodes: [
+      ['android.view.ViewGroup', '', 'lab-top', top],
+      ['android.widget.TextView', 'Lab top ready', '', [42, 363, 500, 65]],
+    ],
+  });
+  const clippedRow = () => [lab(touchableOpacity({}, text('Walnut deal')))];
+  return assertVerdicts([
+    [
+      'other words on a labelled TouchableOpacity',
+      'Report saved',
+      () => [pushed(touchableOpacity(SPOKEN, text('Copper total')))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'words inside a longer word',
+      'Me',
+      () => [pushed(touchableOpacity({ accessibilityLabel: 'Start page' }, text('Home')))],
+      'PASS',
+      'ios',
+    ],
+    [
+      'a control without a label in a closed sheet, beside a labelled web view',
+      'Copper total',
+      () => [
+        pushed(
+          animated(host('RCTView', {}, [touchableOpacity({}, text('Copper total'))])),
+          labelled(host('RNCWebView')),
+        ),
+      ],
+      'PASS',
+      'ios',
+    ],
+    [
+      'a control the phone leaves out of a window it lists',
+      'Walnut deal',
+      clippedRow,
+      'PASS',
+      'android',
+      list([26, 53, 525, 105]),
+    ],
+    // The known price: without one view listed at its size, QaReN cannot tell whether that window is listed.
+    [
+      'a control the phone leaves out of a window with no view listed at its size',
+      'Walnut deal',
+      clippedRow,
+      'mounted',
+      'android',
+      list([26, 53, 300, 60]),
+    ],
+  ]);
+});
+
+// Intent: on an iPhone one view with a testID and no height, such as a pull-to-refresh control at rest, left every
+// "not on screen" check unsure. The views inside such a view can still draw, so one nobody can read keeps the doubt.
+const NO_HEIGHT: Rect = [0, 116, 402, 0];
+const refreshControl = (props: Props = {}) =>
+  host('RCTRefreshControl', { testID: 'list-refresh', ...props }, [], NO_HEIGHT);
+const list = (...more: Fiber[]) =>
+  host('RCTScrollView', { testID: 'list' }, [
+    ...more,
+    host('RCTScrollContentView', {}, [text('Payment received')]),
+  ]);
+const strip = (...children: Fiber[]) => host('RCTView', { testID: 'strip' }, children, NO_HEIGHT);
+const flatField = (props: Props) =>
+  host('RCTSinglelineTextInputView', { testID: 'note-field', ...props }, [], NO_HEIGHT);
+
+test('on iOS a view with a testID and no height settles for words that are nowhere, and never hides words', () => {
+  const shown = (name: string, words: string, expected: string, ...front: Fiber[]): Case => [
+    name,
+    words,
+    () => [pushed(...front)],
+    expected,
+    'ios',
+  ];
+  return assertVerdicts([
+    shown('a refresh control', 'Report saved', 'PASS', list(refreshControl())),
+    [
+      'a refresh control of a hidden list',
+      'Report saved',
+      () => [hidden(list(refreshControl())), pushed()],
+      'PASS',
+      'ios',
+    ],
+    shown(
+      'beside a text without a size',
+      'Report saved',
+      'PASS',
+      list(refreshControl()),
+      text('Sent', {}, ZERO),
+    ),
+    shown(
+      'the title of a refresh control',
+      'Pull to refresh',
+      'mounted',
+      list(refreshControl({ title: 'Pull to refresh' })),
+    ),
+    shown('its own testID', 'list-refresh', 'mounted', list(refreshControl())),
+    shown('plain words inside it', 'Copper total', 'mounted', strip(text('Copper total'))),
+    shown(
+      'animated words inside it',
+      'Copper total',
+      'RCTText',
+      strip(animated(text('Copper total'))),
+    ),
+    shown('a web view inside it', 'Terms', 'RNCWebView', strip(host('RNCWebView'))),
+    shown(
+      'a web view inside it, beside a text without a size',
+      'Terms',
+      'RNCWebView',
+      strip(host('RNCWebView')),
+      text('Sent', {}, ZERO),
+    ),
+    shown(
+      'a labelled web view beside it',
+      'Terms',
+      'RNCWebView',
+      strip(),
+      labelled(host('RNCWebView')),
+    ),
+    shown(
+      'the placeholder of a field without a height',
+      'Type here',
+      'mounted',
+      flatField({ text: '', placeholder: 'Type here' }),
+    ),
+    shown(
+      'the typed text of a field without a height',
+      'Call the bank',
+      'RCTSinglelineTextInputView',
+      flatField({ text: 'Call the bank' }),
+    ),
+    shown(
+      'a view that React could not measure',
+      'Report saved',
+      'react',
+      host('RCTView', { testID: 'strip' }, [], UNMEASURED),
+    ),
+  ]);
+});
+
+// Intent: the rule above must bring no wrong pass. On an iPhone simulator an icon and an icon button, drawn 28 by 28
+// points in a view of height 0, with or without a testID, were missing from the phone's list, and a check that their
+// label is not on screen passed. So did a check for SVG text in plain sight beside a pull-to-refresh control. The app
+// reports no label, no spoken value and no SVG text, so the check must stay unsure.
+const DECLINED = { accessible: true, accessibilityLabel: 'Card declined' };
+const ICON: Rect = [20, 160, 28, 28];
+const icon = (props: Props = {}) =>
+  host('RCTView', { ...DECLINED, accessibilityRole: 'image', ...props }, [], ICON);
+const pressableAt = (rect: Rect, props: Props, ...children: Fiber[]) =>
+  host('RCTView', { accessibilityValue: NO_VALUE, ...props }, children, rect);
+const button = (rect: Rect, ...children: Fiber[]) =>
+  pressableAt(rect, { ...DECLINED, accessibilityRole: 'button' }, ...children);
+const flat = (props: Props, ...inside: Fiber[]) => host('RCTView', props, inside, NO_HEIGHT);
+const besideControl = (name: string, words: string, expected: string, ...more: Fiber[]): Case => [
+  name,
+  words,
+  () => [pushed(list(refreshControl()), ...more)],
+  expected,
+  'ios',
+];
+
+test('on iOS what the phone may leave out of its list keeps the check unsure beside a view with a testID and no size', () => {
+  // On an iOS 26.5 simulator the phone listed the page's heading, but neither its aria-hidden paragraph "Card declined"
+  // nor "Card expired", drawn on a canvas. Both were in sight.
+  const PAGE: Rect = [20, 160, 362, 100];
+  const heading: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['WebView', '', '', PAGE],
+      ['StaticText', 'Statement', '', [28, 168, 80, 20]],
+    ],
+  };
+  const webPage = (name: string, words: string): Case => [
+    name,
+    words,
+    () => [pushed(list(refreshControl()), host('RNCWebView', {}, [], PAGE))],
+    'RNCWebView',
+    'ios',
+    heading,
+  ];
+  return assertVerdicts([
+    webPage('words a web page hides from accessibility', 'Card declined'),
+    webPage('words a web page draws on a canvas', 'Card expired'),
+    webPage('words that are nowhere, beside a web page', 'Report saved'),
+    [
+      'an icon in the view with the testID',
+      'Card declined',
+      () => [pushed(strip(icon()))],
+      'RCTView',
+      'ios',
+    ],
+    [
+      'an icon button in the view with the testID',
+      'Card declined',
+      () => [pushed(strip(button(ICON, host('RCTView'))))],
+      'RCTView',
+      'ios',
+    ],
+    besideControl(
+      'an icon in a view without a testID',
+      'Card declined',
+      'RCTView',
+      flat({}, icon()),
+    ),
+    besideControl(
+      'an icon button in a view without a testID',
+      'Card declined',
+      'RCTView',
+      flat({}, button(ICON, host('RCTView'))),
+    ),
+    besideControl(
+      'an icon button without a height of its own',
+      'Card declined',
+      'RCTView',
+      button(NO_HEIGHT, host('RCTView', {}, [], ICON)),
+    ),
+    besideControl(
+      'an icon button without a height of its own, its icon hidden from accessibility',
+      'Card declined',
+      'RCTView',
+      button(NO_HEIGHT, host('RCTView', { accessibilityElementsHidden: true }, [], ICON)),
+    ),
+    besideControl(
+      'a spoken value in a view without a height',
+      'forty',
+      'RCTView',
+      flat({}, host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } })),
+    ),
+    besideControl(
+      'an animated text in a view without a height',
+      'Copper total',
+      'RCTText',
+      flat({}, animated(text('Copper total'))),
+    ),
+    besideControl(
+      'a text in capitals in a view without a height',
+      'COPPER TOTAL',
+      'RCTText',
+      flat({}, uppercase()),
+    ),
+    besideControl(
+      'words split over two texts in a view without a height',
+      'Copper total',
+      'RCTText',
+      flat({}, text('Copper'), text('total')),
+    ),
+    besideControl(
+      'SVG text in plain sight',
+      'Copper total',
+      'RNSVGText, RNSVGTSpan',
+      host('RNSVGSvgView', {}, [
+        host('RNSVGText', {}, [host('RNSVGTSpan', { content: 'Copper total' })]),
+      ]),
+    ),
+    besideControl(
+      'an icon inside a labelled card',
+      'Card declined',
+      'RCTView',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [icon()]),
+    ),
+    besideControl(
+      'a label on a plain view inside a labelled card',
+      'Card declined',
+      'RCTView',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
+        host('RCTView', { accessibilityLabel: 'Card declined' }),
+      ]),
+    ),
+    besideControl(
+      'a text with a label of its own inside a labelled card',
+      'Card declined',
+      'RCTText',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
+        text('Paid', { accessibilityLabel: 'Card declined' }),
+      ]),
+    ),
+    besideControl(
+      'a spoken value inside a labelled card',
+      'forty',
+      'RCTView',
+      host('RCTView', { accessible: true, accessibilityLabel: 'Payment' }, [
+        host('RCTView', { accessible: true, accessibilityValue: { text: 'forty' } }),
+      ]),
+    ),
+    besideControl('an icon behind an open modal', 'Card declined', 'RCTView', icon(), modal()),
+    besideControl(
+      'a label in a closed panel',
+      'Card declined',
+      'RCTView',
+      flat({ style: { overflow: 'hidden' } }, icon()),
+    ),
+    besideControl(
+      'an animated text in a closed panel',
+      'Copper total',
+      'RCTText',
+      flat({ style: { overflow: 'hidden' } }, animated(text('Copper total'))),
+    ),
+  ]);
+});
+
+// The keyboard an iPhone 17 simulator, iOS 26.5, listed over the Test App's Profile screen.
+const recordedKeyboard = (): Listed['nodes'] => {
+  const rows: Array<[number | null, string, string | null, string | null, Rect, boolean]> =
+    JSON.parse(
+      readFileSync(
+        new URL('../../fixtures/keyboard-cover/ios-profile.json', import.meta.url),
+        'utf8',
+      ),
+    ).wait;
+  return rows
+    .filter(([, type, , , rect]) => (type === 'Keyboard' || type === 'Key') && rect[2] > 0)
+    .map(([, type, id, label, rect]) => [type, label ?? '', id ?? '', rect]);
+};
+
+// Intent: beside a pull-to-refresh control with a testID the check passed for "Copper total" in sight, drawn as two texts
+// in a labelled group, because no single text holds it; before, that control kept every such check unsure. QaReN does
+// not know where the app draws each text, so their order settles nothing. A text hidden from accessibility is still
+// drawn. iOS lists each key of its keyboard with the letter as its label, and those are no text of the app.
+test('on iOS words split over texts keep the check unsure beside a view with a testID and no size', () => {
+  const group = (...texts: string[]) => labelled(...texts.map((words) => text(words)));
+  const split = (name: string, words: string, expected: string, ...texts: string[]) =>
+    besideControl(name, words, expected, group(...texts));
+  const total: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['StaticText', 'total', '', [90, 160, 60, 20]],
+    ],
+  };
+  return assertVerdicts([
+    split('two texts', 'Copper total', 'split', 'Copper ', 'total'),
+    split(
+      'two texts drawn in the other order',
+      'Copper total',
+      'split',
+      'total due',
+      'Pure Copper',
+    ),
+    split('three texts', 'Copper total due', 'split', 'due', 'Copper', 'total'),
+    split('a line break inside one text', 'Copper total', 'split', 'Copper\ntotal'),
+    [
+      'a text and one that only the phone lists',
+      'Copper total',
+      () => [pushed(list(refreshControl()), text('Copper'), animated(text('total')))],
+      'split',
+      'ios',
+      total,
+    ],
+    split('only the first of the words', 'Copper total', 'PASS', 'Copper', 'amount'),
+    split('only the last of the words', 'Copper total', 'PASS', 'Silver', 'total'),
+    split('the words with another one between them', 'Copper total due', 'PASS', 'Copper', 'due'),
+    besideControl(
+      'two texts, one of them hidden from accessibility',
+      'Copper total',
+      'split',
+      hidden(text('Copper')),
+      group('total'),
+    ),
+    besideControl(
+      'two texts, both hidden from accessibility',
+      'Copper total',
+      'split',
+      labelled(hidden(text('Copper'), text('total'))),
+    ),
+    [
+      'words that the keys of an open keyboard could spell',
+      'report saved',
+      () => [pushed(list(refreshControl()))],
+      'PASS',
+      'ios',
+      {
+        window: [0, 0, 402, 874],
+        anchor: 'note-screen',
+        nodes: [['Other', '', 'note-screen', [10, 20, 200, 40]], ...recordedKeyboard()],
+      },
+    ],
+    [
+      'two texts while every view with a testID has a size',
+      'Copper total',
+      () => [iosHome(), pushed(group('Copper', 'total'))],
+      'PASS',
+      'ios',
+    ],
+  ]);
+});
+
+// Intent: beside a pull-to-refresh control with a testID the check passed for words that stood behind a hand-made dialog
+// or a native sheet, where iOS may leave them out of its list; before, that control kept every such check unsure. The
+// marks are the props React Native 0.85 and react-native-screens 4 hand their native views. On an iOS 26.5 simulator it
+// also passed for words in sight above an open share sheet, of whose page the phone listed nothing, and for words behind
+// a button's text that was itself marked as modal. QaReN cannot tell that mark from "Saved" in "Unsaved changes".
+test('on iOS a view that takes what stands behind it off the list keeps the check unsure beside a view with a testID and no size', () => {
+  const dialog = (props: Props = { accessibilityViewIsModal: true }) =>
+    host('RCTView', {}, [host('RCTView', props, [text('Small card')])]);
+  const sheet = (type: string, stackPresentation: string) =>
+    host('RNSScreenStack', {}, [host(type, { stackPresentation }, [text('Small card')])]);
+  // QaReN's iOS runner sends an alert of the app as type 7.
+  const iosAlert: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['Element(7)', 'Discard draft?', '', [66, 360, 270, 154]],
+      ['Button', 'Keep', '', [82, 460, 238, 44]],
+    ],
+  };
+  const shareSheet: Listed = {
+    window: [0, 0, 402, 874],
+    anchor: 'Reminders',
+    nodes: [
+      ['Cell', 'Reminders', 'shareCell', [33, 618, 70, 92]],
+      ['StaticText', 'Reminders', 'cellTitleLabel', [38, 694, 60, 15]],
+      ['Cell', 'Copy', 'actionGroupCell', [33, 742, 70, 92]],
+      ['StaticText', 'Copy', 'cellTitleLabel', [54, 818, 29, 15]],
+    ],
+  };
+  const underShareSheet = (name: string, words: string, ...more: Fiber[]): Case => [
+    name,
+    words,
+    () => [pushed(list(refreshControl()), ...more)],
+    'page',
+    'ios',
+    shareSheet,
+  ];
+  const nowhere = (name: string, expected: string, ...more: Fiber[]) =>
+    besideControl(name, 'Report saved', expected, ...more);
+  // As React Navigation shows a filter sheet: it hides the whole screen behind the sheet from accessibility.
+  const filters = () =>
+    host('RNSScreenStack', {}, [
+      host('RNSModalScreen', { stackPresentation: 'formSheet' }, [
+        pushed(pressableAt([20, 160, 200, 40], { accessible: true, accessibilityLabel: 'Apply' })),
+      ]),
+    ]);
+  const overHidden = (name: string, expected: string, ...more: Fiber[]): Case => [
+    name,
+    'Card declined',
+    () => [hidden(list(refreshControl())), ...more],
+    expected,
+    'ios',
+  ];
+  return assertVerdicts([
+    besideControl('an icon behind a dialog', 'Card declined', 'RCTView', icon(), dialog()),
+    besideControl(
+      'an animated text behind a dialog',
+      'Copper total',
+      'RCTView',
+      animated(text('Copper total')),
+      dialog(),
+    ),
+    besideControl(
+      'a text in capitals behind a dialog',
+      'COPPER TOTAL',
+      'RCTView',
+      uppercase(),
+      dialog(),
+    ),
+    nowhere('a dialog marked by aria-modal', 'RCTView', dialog({ 'aria-modal': true })),
+    nowhere(
+      'a dialog without a height, with a testID',
+      'RCTView',
+      host('RCTView', { testID: 'dialog', accessibilityViewIsModal: true }, [], NO_HEIGHT),
+    ),
+    [
+      'an icon behind an alert',
+      'Card declined',
+      () => [pushed(list(refreshControl()), icon())],
+      'alert',
+      'ios',
+      iosAlert,
+    ],
+    nowhere(
+      'a text on a control marked as modal',
+      'RCTText',
+      control({}, text('Wait', { accessibilityViewIsModal: true })),
+    ),
+    nowhere(
+      'an animated text marked as modal',
+      'RCTText',
+      animated(text('Wait', { accessibilityViewIsModal: true })),
+    ),
+    besideControl(
+      'an icon beside a text marked as modal on the same control',
+      'Card declined',
+      'RCTText',
+      touchableOpacity(
+        { accessible: false },
+        text('Please wait', { accessibilityViewIsModal: true }),
+        icon(),
+      ),
+    ),
+    besideControl(
+      'a longer word on a control',
+      'Saved',
+      'RCTText',
+      touchableOpacity({}, text('Unsaved changes')),
+    ),
+    underShareSheet('an icon above a share sheet', 'Card declined', icon()),
+    underShareSheet(
+      'an animated text above a share sheet',
+      'Copper total',
+      animated(text('Copper total')),
+    ),
+    underShareSheet('words that are nowhere while a share sheet is open', 'Report saved'),
+    nowhere('a native sheet', 'RNSModalScreen', sheet('RNSModalScreen', 'formSheet')),
+    nowhere('a contained native modal', 'RNSScreen', sheet('RNSScreen', 'containedModal')),
+    nowhere('a pushed native screen', 'PASS', sheet('RNSScreen', 'push')),
+    nowhere('a dialog that lost its mark', 'PASS', dialog({ accessibilityViewIsModal: false })),
+    nowhere('a dialog on a hidden screen', 'PASS', hidden(dialog())),
+    overHidden('a sheet over a hidden list', 'PASS', filters()),
+    overHidden(
+      'a sheet over a hidden list and a label in sight',
+      'RNSModalScreen',
+      icon(),
+      filters(),
+    ),
+    overHidden(
+      'a sheet over a hidden list and a native header title in sight',
+      'RNSScreenStackHeaderConfig, RNSModalScreen',
+      host('RNSScreenStackHeaderConfig', { title: 'Card declined' }),
+      filters(),
+    ),
+    overHidden(
+      'the title of the native tab around a sheet',
+      'RNSTabsScreenIOS, RNSModalScreen',
+      tabs(tab({ title: 'Card declined' }, filters())),
+    ),
+    [
+      'a dialog while every view with a testID has a size',
+      'Report saved',
+      () => [iosHome(), pushed(dialog())],
+      'PASS',
+      'ios',
+    ],
+    [
+      'an alert while every view with a testID has a size',
+      'Report saved',
+      () => [iosHome(), pushed()],
+      'PASS',
+      'ios',
+      iosAlert,
+    ],
+    [
+      'a share sheet while every view with a testID has a size',
+      'Report saved',
+      () => [iosHome(), pushed()],
+      'PASS',
+      'ios',
+      shareSheet,
+    ],
+  ]);
+});
+
+// Intent: the doubt above must cost no ordinary screen its answer. The Test App keeps a closed bottom sheet, a labelled
+// view without a height and with nothing in it; the other screens are common ones on which the check passed before.
+test('on iOS words that are nowhere still pass beside what the phone lists or does not draw', () => {
+  const spoken = { accessible: true };
+  return assertVerdicts([
+    besideControl(
+      'a closed bottom sheet',
+      'Card declined',
+      'PASS',
+      flat({ accessible: true, accessibilityLabel: 'Bottom sheet' }),
+    ),
+    besideControl(
+      'views that say nothing in a view without a height',
+      'Card declined',
+      'PASS',
+      flat({}, host('RCTView', {}, [host('RNSVGPath')])),
+    ),
+    besideControl(
+      'a labelled view that clips what it holds',
+      'Copper total',
+      'PASS',
+      flat({ ...DECLINED, style: { overflow: 'hidden' } }, host('RCTView')),
+    ),
+    besideControl(
+      'an empty container in a view without a height',
+      'Card declined',
+      'PASS',
+      flat({}, flat({})),
+    ),
+    besideControl(
+      'a closed panel with plain texts',
+      'Card declined',
+      'PASS',
+      flat({ style: { overflow: 'hidden' } }, text('Delivery', spoken), text('Tomorrow', spoken)),
+    ),
+    besideControl(
+      'a modal opened from a view without a height',
+      'Card declined',
+      'PASS',
+      flat(
+        {},
+        host('RCTModalHostView', {}, [
+          host('RCTView', {}, [
+            text('Delete this note', spoken),
+            pressableAt([20, 160, 200, 40], { ...spoken, accessibilityLabel: 'Keep' }),
+          ]),
+        ]),
+      ),
+    ),
+    besideControl('an icon in plain sight', 'Copper total', 'PASS', icon()),
+    besideControl(
+      'other words on a control in plain sight',
+      'Card declined',
+      'PASS',
+      touchableOpacity({}, text('Unsaved changes')),
+    ),
+    [
+      'no view with a testID lacks a size',
+      'Copper total',
+      () => [iosHome(), pushed(flat({}, icon()))],
+      'PASS',
+      'ios',
+    ],
+  ]);
+});
+
+// Intent: beside a view with a testID and no size, words that a field, a switch, a native header or a refresh control
+// has of its own must never pass as gone: on an iOS 26.5 simulator the phone listed a field without the grey
+// placeholder in it. A notification over its list has an empty reply field in sight, and many lists have a search field
+// with a label above them: there a check for words that are nowhere must still pass.
+test('on iOS the app answers for the own words of a field, a switch, a native header or a refresh control beside a view with a testID and no size', () => {
+  const field = (props: Props) =>
+    host('RCTSinglelineTextInputView', { testID: 'reply', accessible: true, ...props });
+  const empty = { text: '', value: '' };
+  const FIELD = 'RCTSinglelineTextInputView';
+  const HEADER = 'RNSScreenStackHeaderConfig';
+  const spoken = (words: string) =>
+    host('RCTSwitch', { accessibilityValue: { ...NO_VALUE, text: words } });
+  return assertVerdicts([
+    besideControl(
+      'the placeholder of a field',
+      'Card declined',
+      FIELD,
+      field({ ...empty, placeholder: 'Card declined' }),
+    ),
+    besideControl(
+      'words typed into a field',
+      'Card declined',
+      FIELD,
+      field({ text: 'Card declined', value: 'Card declined', placeholder: 'Write a reply...' }),
+    ),
+    besideControl(
+      'a field whose typed words only the phone holds',
+      'Card declined',
+      FIELD,
+      field({ text: '', placeholder: 'Write a reply...' }),
+    ),
+    [
+      'words typed into the only view that is accessible',
+      'Card declined',
+      () => [pushed(strip(), field({ text: 'Card declined', value: 'Card declined' }))],
+      FIELD,
+      'ios',
+    ],
+    besideControl(
+      'an empty field with another placeholder',
+      'Card declined',
+      'PASS',
+      field({ ...empty, placeholder: 'Write a reply...' }),
+    ),
+    besideControl(
+      'an empty search field with a label of its own',
+      'Card declined',
+      'PASS',
+      field({ ...empty, accessibilityLabel: 'Search orders', placeholder: 'Search' }),
+    ),
+    besideControl(
+      'the placeholder of a field with another label',
+      'Card declined',
+      FIELD,
+      field({ ...empty, accessibilityLabel: 'Status', placeholder: 'Card declined' }),
+    ),
+    besideControl(
+      'a number as the label of a field',
+      '4210',
+      FIELD,
+      field({ ...empty, 'aria-label': 4210 }),
+    ),
+    besideControl(
+      'an empty field inside a view with a label',
+      'Card declined',
+      FIELD,
+      host('RCTView', { accessibilityLabel: 'Reply' }, [field({ ...empty, accessible: false })]),
+    ),
+    besideControl(
+      'the spoken value of a switch',
+      'Card declined',
+      'RCTSwitch',
+      spoken('Card declined'),
+    ),
+    besideControl('a switch with another value', 'Card declined', 'PASS', spoken('Paused')),
+    besideControl(
+      'the title of an open refresh control',
+      'Card declined',
+      'RCTRefreshControl',
+      host('RCTRefreshControl', { title: 'Card declined' }),
+    ),
+    besideControl(
+      'an open refresh control with another title',
+      'Card declined',
+      'PASS',
+      host('RCTRefreshControl', { title: 'Loading' }),
+    ),
+    besideControl(
+      'the title of a native header',
+      'My cards',
+      HEADER,
+      host(HEADER, { title: 'My cards' }),
+    ),
+    besideControl(
+      'a native header with another title',
+      'Card declined',
+      'PASS',
+      host(HEADER, { title: 'My cards' }),
+    ),
+  ]);
+});
+
+// Intent: words that a view in plain sight speaks as its value must never pass as gone beside a view with a testID and
+// no size. An iOS 26.5 simulator listed such a view with its label and its value; the app sends no answer for one.
+test('on iOS a listed spoken value beside a view with a testID and no size keeps the check unsure when it holds the words', () => {
+  const bar = () =>
+    host('RCTView', {
+      accessible: true,
+      accessibilityLabel: 'Upload',
+      accessibilityValue: { ...NO_VALUE, text: '3 of 8 photos sent' },
+    });
+  const UNNAMED = { value: '', placeholder: 'Write a reply...' };
+  const REPLY = { testID: 'reply', ...UNNAMED };
+  const reply = () =>
+    fiber(0, { displayName: 'TextInput' }, REPLY, [
+      host('RCTSinglelineTextInputView', { ...REPLY, text: '' }),
+    ]);
+  const listing = (...nodes: Listed['nodes']): Listed => ({
+    window: [0, 0, 402, 874],
+    anchor: 'note-screen',
+    nodes: [
+      ['Other', '', 'note-screen', [10, 20, 200, 40]],
+      ['StaticText', 'New note', '', [10, 20, 200, 40]],
+      ...nodes,
+    ],
+  });
+  const beside = (
+    name: string,
+    words: string,
+    expected: string,
+    view: () => Fiber,
+    ...nodes: Listed['nodes']
+  ): Case => [
+    name,
+    words,
+    () => [pushed(list(refreshControl()), view())],
+    expected,
+    'ios',
+    listing(...nodes),
+  ];
+  const listedBar: Listed['nodes'][number] = [
+    'Other',
+    'Upload',
+    '',
+    [10, 20, 200, 40],
+    '3 of 8 photos sent',
+  ];
+  // A switch that the app draws from a plain view. QaReN shows React's true as its value, not the words the phone lists.
+  const alerts = () =>
+    control({
+      accessible: true,
+      testID: 'alerts',
+      accessibilityRole: 'switch',
+      accessibilityLabel: 'Alerts',
+      accessibilityValue: { ...NO_VALUE, text: 'Paused until Monday' },
+      value: true,
+    });
+  const listedAlerts: Listed['nodes'][number] = [
+    'Switch',
+    'Alerts',
+    'alerts',
+    [10, 20, 200, 40],
+    'Paused until Monday',
+  ];
+  // A settings row beside its real switch, which has the same label and no testID.
+  const LABEL = { accessibilityLabel: 'Alerts' };
+  const row = () =>
+    host('RCTView', {}, [
+      host('RCTView', {
+        ...LABEL,
+        accessible: true,
+        accessibilityValue: { ...NO_VALUE, text: 'Paused until Monday' },
+      }),
+      fiber(
+        0,
+        { displayName: 'Switch' },
+        { ...LABEL, value: true, onValueChange: () => undefined },
+        [host('RCTSwitch', { ...LABEL, value: true })],
+      ),
+    ]);
+  const listedRow: Listed['nodes'] = [
+    ['Other', 'Alerts', '', [10, 20, 200, 40], 'Paused until Monday'],
+    ['Switch', 'Alerts', '', [150, 20, 50, 40], '1'],
+  ];
+  return assertVerdicts([
+    beside('the value of a drawn switch', 'Paused until', 'mounted', alerts, listedAlerts),
+    beside('a drawn switch with another value', 'Card declined', 'PASS', alerts, listedAlerts),
+    beside('the value of a progress bar', '3 of 8 photos', 'mounted', bar, listedBar),
+    beside('a progress bar with another value', 'Card declined', 'PASS', bar, listedBar),
+    beside(
+      'the value of a row that shares its label',
+      'Paused until',
+      'mounted',
+      row,
+      ...listedRow,
+    ),
+    beside(
+      'a field that React holds as empty but the phone lists with other words',
+      'Card declined',
+      'PASS',
+      reply,
+      ['TextField', '', 'reply', [10, 20, 200, 40], 'Hello'],
+    ),
+    // iOS 27.2 lists an empty field's placeholder as its value.
+    beside(
+      'an empty field listed with its placeholder and nothing else',
+      'Card declined',
+      'PASS',
+      () =>
+        fiber(0, { displayName: 'TextInput' }, UNNAMED, [
+          host('RCTSinglelineTextInputView', { ...UNNAMED, text: '' }),
+        ]),
+      ['TextField', '', '', [10, 20, 200, 40], 'Write a reply...'],
+    ),
+  ]);
+});
+
+// Intent: the rule above was asked for iOS alone; nobody has checked on a device what Android lists of such a view.
+test('on Android a view with a testID and no height leaves the check unsure, as before', () => {
+  const listed: Listed = {
+    window: [0, 0, 1080, 2400],
+    scale: 2.625,
+    anchor: 'Lab top ready',
+    nodes: [['android.widget.TextView', 'Lab top ready', '', [42, 363, 996, 65]]],
+  };
+  return assertVerdicts([
+    [
+      'a refresh control',
+      'Report saved',
+      () => [lab(list(refreshControl()))],
+      'react',
+      'android',
+      listed,
+    ],
+    [
+      'words inside it',
+      'Terms',
+      () => [lab(strip(host('RNCWebView')))],
+      'react',
+      'android',
+      listed,
+    ],
+  ]);
+});
+
+// Intent: on an iPhone a "not on screen" check never passed on a screen pushed over React Navigation's bottom tab bar.
+// The bar stays in sight, its names and badges are animated texts, and QaReN doubted each of them. A tab as React
+// Navigation 7.22 builds it: an animated control spoken as one element, with the icon, the badge beside it and the name
+// each some components deeper.
+const nest = (levels: number, inner: Fiber): Fiber =>
+  levels === 0 ? inner : wrap({}, nest(levels - 1, inner));
+const navTab = (at: number, name: Fiber, badge?: Fiber) => {
+  const spoken = { accessible: true, accessibilityLabel: `Tab ${at} of 4` };
+  const icon = host('RCTView', {}, [
+    host('RCTView', {}, [host('RNSVGSvgView', {}, [host('RNSVGPath')])]),
+    ...(badge ? [nest(5, badge)] : []),
+  ]);
+  return touchableOpacity(spoken, nest(2, icon), nest(6, name));
+};
+const tabBar = (first = text('Home')) =>
+  host('RCTView', {}, [
+    navTab(1, first),
+    navTab(2, text('Notifications'), text('2')),
+    navTab(3, text('Tasks'), text('3')),
+    navTab(4, text('Profile')),
+  ]);
+const underneath = () => hidden(list(refreshControl()));
+const onTabs = (name: string, words: string, expected: string, ...bar: Fiber[]): Case => [
+  name,
+  words,
+  () => [underneath(), pushed(), ...(bar.length ? bar : [tabBar()])],
+  expected,
+  'ios',
+];
+
+// Comparing each of these texts with all text of the control visits more views than one read may visit for text. Views
+// are compared level by level, so the hidden text comes after them.
+const rows = () =>
+  touchableOpacity(
+    {},
+    ...Array.from({ length: 60 }, (_, at) => host('RCTView', {}, [text(`Row ${at}`)])),
+  );
+
+const deepHidden = () => {
+  let view = text('Walnut deal', { style: { textTransform: 'uppercase' } });
+  for (let level = 0; level < 5; level++) view = host('RCTView', {}, [view]);
+  return hidden(view);
+};
+
+test('on iOS a check above a bottom tab bar settles for words that are nowhere', () =>
+  assertVerdicts([
+    onTabs('a notification over its list', 'Payment declined', 'PASS'),
+    [
+      'the list itself, nothing hidden',
+      '2 new',
+      () => [pushed(list(refreshControl())), tabBar()],
+      'PASS',
+      'ios',
+    ],
+    [
+      'a screen pushed over another',
+      'Sync failed',
+      () => [iosHome(), pushed(), tabBar()],
+      'PASS',
+      'ios',
+    ],
+    ...PLATFORMS.map(
+      (platform): Case => [
+        'a control of many animated texts before a hidden view',
+        'Report saved',
+        () => [pushed(rows()), deepHidden()],
+        'PASS',
+        platform,
+      ],
+    ),
+    // Two tabs are two elements: words are never put together over them, as over two shown plain texts.
+    onTabs('the names of two tabs, one after the other', 'Tasks Profile', 'PASS'),
+  ]));
+
+test('on iOS a check above a bottom tab bar never passes for words a tab may hold', () => {
+  const words = 'Quick notes';
+  const split = () => host('RCTView', {}, [text('Quick'), text('notes')]);
+  const inner = (word: string) => nest(8, control({}, animated(text(word))));
+  const many = host(
+    'RCTView',
+    {},
+    Array.from({ length: 256 }, () => host('RCTView')),
+  );
+  return assertVerdicts([
+    onTabs("a tab's name", 'Tasks', 'mounted'),
+    onTabs("a tab's name in other letters", 'TASKS', 'RCTText'),
+    onTabs('a badge number', '3', 'RCTText'),
+    onTabs('a badge number and the name of its tab', '3 Tasks', 'RCTText'),
+    onTabs('a name split over two texts of a tab', words, 'RCTText', tabBar(split())),
+    onTabs(
+      'a name split over two controls inside a tab',
+      words,
+      'RCTText',
+      tabBar(host('RCTView', {}, [inner('Quick'), inner('notes')])),
+    ),
+    // The app compares the control's own text, and the label around it hides more than that.
+    onTabs(
+      'a name split over a labelled view and a control inside it',
+      words,
+      'RCTText',
+      labelled(text('Quick'), control({}, animated(text('notes')))),
+    ),
+    onTabs('a web view in a tab', 'Terms', 'RNCWebView', tabBar(host('RNCWebView'))),
+    onTabs(
+      'a name that an animation sets',
+      'Report saved',
+      'RCTText',
+      tabBar(wrap({ animatedProps: {} }, text('Home'))),
+    ),
+    onTabs(
+      'a run outside any text',
+      'Report saved',
+      'RCTVirtualText',
+      tabBar(host('RCTVirtualText', {}, [fiber(6, null, 'Home')])),
+    ),
+    onTabs(
+      'a tab of more views than QaReN reads',
+      'Report saved',
+      'RCTText',
+      tabBar(host('RCTView', {}, [text('Home'), many])),
+    ),
+  ]);
+});
+
+// Intent: the rule for tabs answers only for a text on a control. Elsewhere QaReN reads each text by itself, so words
+// split over two texts it cannot read as plain must keep the doubt they had.
+test('on iOS words split over two animated texts that are on no control stay unsure', () => {
+  const beside = (name: string, ...texts: Fiber[]): Case => [
+    name,
+    'Copper total',
+    () => [iosHome(), pushed(...texts)],
+    'RCTText',
+    'ios',
+  ];
+  const [one, two] = ['Copper', 'total'];
+  const silent = { accessible: false };
+  return assertVerdicts([
+    beside('in a labelled group', labelled(animated(text(one)), animated(text(two)))),
+    beside(
+      'left out of what the phone speaks',
+      animated(text(one, silent)),
+      animated(text(two, silent)),
+    ),
+  ]);
+});

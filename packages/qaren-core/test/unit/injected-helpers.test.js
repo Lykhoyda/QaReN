@@ -10,7 +10,7 @@ import {
 /**
  * Create a VM sandbox with mock React DevTools globals.
  * The INJECTED_HELPERS IIFE reads from globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__
- * to find the fiber root, and from globalThis for store/nav globals.
+ * to find the fiber root.
  */
 function createSandbox(opts = {}) {
   const sandbox = {
@@ -58,98 +58,6 @@ function createSandbox(opts = {}) {
   vm.runInContext(INJECTED_HELPERS, sandbox);
   return sandbox;
 }
-
-// ── B3: Navigation state hook walker ─────────────────────────────────
-
-test('getNavState: finds nav state in first hook position', () => {
-  const navState = { routes: [{ name: 'Home' }], index: 0, routeNames: ['Home'] };
-  const fiber = {
-    type: { displayName: 'NavigationContainer' },
-    memoizedState: {
-      memoizedState: navState,
-      next: null,
-    },
-    child: null,
-    sibling: null,
-  };
-  const sandbox = createSandbox({ fiberRoot: fiber });
-  const result = JSON.parse(sandbox.__QAREN.getNavState());
-  assert.equal(result.routeName, 'Home');
-  assert.deepEqual(result.stack, ['Home']);
-});
-
-test('getNavState: finds nav state in third hook position (B3 regression)', () => {
-  const navState = {
-    routes: [{ name: 'Profile' }, { name: 'Settings' }],
-    index: 1,
-    routeNames: ['Profile', 'Settings'],
-  };
-  // Simulate: useState, useRef, then useReducer with nav state
-  const fiber = {
-    type: { displayName: 'NavigationContainer' },
-    memoizedState: {
-      memoizedState: 'not-nav-state', // useState
-      next: {
-        memoizedState: { current: null }, // useRef
-        next: {
-          memoizedState: navState, // nav state in 3rd position
-          next: null,
-        },
-      },
-    },
-    child: null,
-    sibling: null,
-  };
-  const sandbox = createSandbox({ fiberRoot: fiber });
-  const result = JSON.parse(sandbox.__QAREN.getNavState());
-  assert.equal(result.routeName, 'Settings');
-  assert.equal(result.index, 1);
-});
-
-test('getNavState: finds nav state in queue.lastRenderedState', () => {
-  const navState = { routes: [{ name: 'Dashboard' }], index: 0, routeNames: ['Dashboard'] };
-  const fiber = {
-    type: { displayName: 'NavigationContainer' },
-    memoizedState: {
-      memoizedState: null,
-      queue: { lastRenderedState: navState },
-      next: null,
-    },
-    child: null,
-    sibling: null,
-  };
-  const sandbox = createSandbox({ fiberRoot: fiber });
-  const result = JSON.parse(sandbox.__QAREN.getNavState());
-  assert.equal(result.routeName, 'Dashboard');
-});
-
-test('getNavState: finds nav state via ExpoRoot fiber name', () => {
-  const navState = { routes: [{ name: 'Index' }], index: 0, routeNames: ['Index'] };
-  const fiber = {
-    type: { name: 'ExpoRoot' },
-    memoizedState: { memoizedState: navState, next: null },
-    child: null,
-    sibling: null,
-  };
-  const sandbox = createSandbox({ fiberRoot: fiber });
-  const result = JSON.parse(sandbox.__QAREN.getNavState());
-  assert.equal(result.routeName, 'Index');
-});
-
-test('getNavState: returns error when no nav state in hooks', () => {
-  const fiber = {
-    type: { displayName: 'NavigationContainer' },
-    memoizedState: {
-      memoizedState: 'just a string',
-      next: { memoizedState: 42, next: null },
-    },
-    child: null,
-    sibling: null,
-  };
-  const sandbox = createSandbox({ fiberRoot: fiber });
-  const result = JSON.parse(sandbox.__QAREN.getNavState());
-  assert.ok(result.error, 'Should return an error when no nav state found');
-});
 
 // ── M8: findActiveRenderer 1..5 probe ────────────────────────────────
 // Proves the probe finds fiber roots regardless of hook.renderers population state.

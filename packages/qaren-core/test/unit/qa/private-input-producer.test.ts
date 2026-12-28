@@ -798,7 +798,7 @@ test('native aliases and Fabric canonical types use actual host props, never com
   assert.deepEqual(hosts(api), []);
 });
 
-test('public default, semantic and typography trees cannot opt into private input props', async () => {
+test('public interactive, semantic and typography trees cannot opt into private input props', async () => {
   const { api, fiber } = setup({
     value: 'value-secret',
     text: 'text-secret',
@@ -810,7 +810,7 @@ test('public default, semantic and typography trees cannot opt into private inpu
   fiber.return = wrapper;
   const sandbox = createSandbox({ fiberRoot: wrapper });
   for (const opts of [
-    {},
+    { interactiveOnly: true },
     { interactiveOnly: true, semanticEvidence: true },
     { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
   ]) {
@@ -1170,7 +1170,10 @@ function refusal(api: { beginQaCapture: (typography?: boolean) => Record<string,
   return plain(reply.diagnostic) as Record<string, unknown>;
 }
 
-test('typography-incomplete refusals name the first fixed site without app strings', () => {
+test('typography-incomplete refusals name the first fixed site without app strings', (t) => {
+  // On a busy computer the capture's own deadline would be the first site named.
+  // The late capture below sets its own clock to reach it.
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   const overlay = setup({}, 'RCTView');
   // The overlay walk follows the root fiber's siblings; the digest walks only its children.
   link(composite('Shell'), [
@@ -1491,12 +1494,16 @@ test('root object replacement, renderer coverage drift and public host identity 
   }
 });
 
-test('public full tree omits Fabric input props even with an unrelated host display name', () => {
+test('public interactive tree omits Fabric input props even with an unrelated host display name', () => {
   const { api, fiber } = setup({ value: 'fabric-private' });
   fiber.type = { displayName: 'AnonymousNativeHost' };
   fiber.stateNode = { canonical: { viewConfig: { uiViewClassName: 'RCTTextInput' } } };
-  assert.doesNotMatch(api.getTree({ privateInputs: true }), /fabric-private/);
+  const tree = api.getTree({ interactiveOnly: true, semanticEvidence: true, privateInputs: true });
+  assert.match(tree, /"hosts":\[\{/u);
+  assert.doesNotMatch(tree, /fabric-private/);
 });
+
+const PUBLIC_TREES = [{ interactiveOnly: true }, { interactiveOnly: true, semanticEvidence: true }];
 
 function readonlyField(props: Record<string, unknown>) {
   const fixture = setup({ value: 'host-private', readOnly: true, onChange() {} });
@@ -1528,9 +1535,9 @@ function readonlyField(props: Record<string, unknown>) {
   return { ...fixture, field };
 }
 
-test('public full and filtered trees suppress readonly InternalTextInput and Field value props', () => {
+test('public interactive trees suppress readonly InternalTextInput and Field value props', () => {
   const { api } = readonlyField({ value: 'field-private' });
-  for (const opts of [{}, { filter: 'field' }]) {
+  for (const opts of PUBLIC_TREES) {
     const tree = api.getTree(opts);
     assert.doesNotMatch(tree, /(?:host|internal|wrapper|field)-private/);
     assert.match(tree, /Visible ordinary text/);
@@ -1538,9 +1545,9 @@ test('public full and filtered trees suppress readonly InternalTextInput and Fie
   }
 });
 
-test('public full and filtered trees skip suppressed prop accessors before reading them', () => {
+test('public interactive trees skip suppressed prop accessors before reading them', () => {
   for (const key of ['value', 'text', 'defaultValue', 'secureTextEntry']) {
-    for (const opts of [{}, { filter: 'field' }]) {
+    for (const opts of PUBLIC_TREES) {
       let calls = 0;
       const { api, field } = readonlyField({});
       Object.defineProperty(field.memoizedProps, key, {
@@ -1557,7 +1564,7 @@ test('public full and filtered trees skip suppressed prop accessors before readi
   }
 });
 
-test('public full trees retain boolean switch values and ordinary visible text children', () => {
+test('public interactive trees retain boolean switch values and ordinary visible text children', () => {
   const root = buildFiber({
     name: 'Switch',
     props: { value: false },
@@ -1565,9 +1572,9 @@ test('public full trees retain boolean switch values and ordinary visible text c
   });
   root.child.tag = 6;
   const sandbox = createSandbox({ fiberRoot: root });
-  const tree = JSON.parse(sandbox.__QAREN.getTree({}));
-  assert.equal(tree.tree.props.value, false);
-  assert.deepEqual(tree.tree.children, [{ text: 'Visible text' }]);
+  const tree = JSON.parse(sandbox.__QAREN.getTree({ interactiveOnly: true }));
+  assert.equal(tree.interactive[0].value, false);
+  assert.equal(tree.interactive[0].text, 'Visible text');
 });
 
 test('wide fiber enqueue and cyclic siblings terminate with fixed refusal', () => {
@@ -1690,11 +1697,13 @@ function rnInput(props: Record<string, unknown>): FieldSpec {
 
 type Rect = { x: number; y: number; width: number; height: number };
 // `parentRect` places the field inside a container with that frame; one wholly off screen contradicts the field's frame.
+// `typed` is what the run typed there: bullets nobody typed are private history whatever the label or placeholder says.
 type NativeField = {
   identifier?: string;
   label: string;
   value: string;
   secure?: boolean;
+  typed?: string;
   rect?: Rect;
   visibleToUser?: boolean;
   parentRect?: Rect;
@@ -1781,6 +1790,10 @@ async function placeholderHistory(fields: FieldSpec[], natives: NativeField[], o
     react,
   });
   const privacy = new ObservedPrivacy();
+  natives.forEach(({ typed }, i) => {
+    const element = shown.elements.find(({ ref }) => ref === `@field${i}`);
+    if (typed) privacy.didTypeInto(typed, element);
+  });
   privacy.observe(shown);
   return { learned: privacy.learnedPrivate, digest, shown, api: fixture.api };
 }
@@ -1934,7 +1947,7 @@ test('an emptiness fact needs the native input host bound to the same field and 
 test('native text other than the placeholder contradicts a React emptiness fact', async () => {
   const result = await placeholderHistory(
     [rnInput({ testID: 'pw', placeholder: 'Password', value: '', secureTextEntry: true })],
-    [{ identifier: 'pw', label: 'Password', value: '••••••', secure: true }],
+    [{ identifier: 'pw', label: 'Password', value: '••••••', secure: true, typed: 'plum-7' }],
   );
   assert.match(result.digest, /"empty":true/u);
   assert.equal(result.learned, true);
@@ -1943,7 +1956,9 @@ test('native text other than the placeholder contradicts a React emptiness fact'
 // iOS reports a secure field's accessibilityLabel as its label, or an unlabelled one's placeholder, beside bullets for
 // typed text. Only the field's own TextInput and native input host, bound by one testID, show the label is authored.
 test('a secure label names the field only when its TextInput and input host author it and hold other text', async () => {
-  const pw = { identifier: 'pw', label: 'Password', value: '••••••••', secure: true };
+  const typed = 'synthetic-secret-41';
+  const value = '•'.repeat(typed.length);
+  const pw = { identifier: 'pw', label: 'Password', value, secure: true, typed };
   const chain = (
     own: Record<string, unknown>,
     host: Record<string, unknown> = {},
@@ -1955,7 +1970,7 @@ test('a secure label names the field only when its TextInput and input host auth
       accessibilityLabel: 'Password',
       placeholder: 'Password',
       secureTextEntry: true,
-      value: 'synthetic-secret-41',
+      value: typed,
       onChangeText() {},
       ...own,
     };
@@ -2016,7 +2031,6 @@ test('a secure label names the field only when its TextInput and input host auth
   }
   // The same eligible field, read through every public tree, never carries the private fact or its value.
   for (const opts of [
-    {},
     { interactiveOnly: true },
     { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
   ]) {

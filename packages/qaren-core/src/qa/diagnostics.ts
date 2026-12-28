@@ -145,6 +145,7 @@ export const DISPATCH_ACTIONS = [
   'blur',
   'keyboard-hide',
   'draw',
+  'open-link',
 ] as const;
 export const DISPATCH_RESULT_CODES = [
   'KEYBOARD_DISMISS_FAILED',
@@ -152,6 +153,8 @@ export const DISPATCH_RESULT_CODES = [
   'OUTSIDE_APP_WINDOW',
   'NO_TEXT_INPUT_TARGET',
   'TEXT_ENTRY_UNVERIFIED',
+  'SYSTEM_ALERT_INTERRUPTION',
+  'SYSTEM_ALERT_UNREADABLE',
   'RUN_CANCELLED',
   'OTHER',
 ] as const;
@@ -168,6 +171,7 @@ const DISPATCH_CODES = [
   'TARGET_MOVED_BEFORE_DISPATCH',
   'CENTRE_COVERED',
   'SCREEN_EVIDENCE_INCOMPLETE',
+  'MOCK_SCENARIO_LOST',
 ];
 
 export function routeWalkDiagnostic(
@@ -190,6 +194,12 @@ export function routeWalkDiagnostic(
 
 export function cleanDiagnostic(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined;
+  if (value.kind === 'mock-phase') {
+    const { kind, phase, reloaded } = value;
+    if (phase === 'overlay-settled' && typeof reloaded === 'boolean')
+      return { kind, phase, reloaded };
+    return phase === 'marker-confirmed' || phase === 'admitted' ? { kind, phase } : undefined;
+  }
   if (value.kind === 'label-provenance') {
     const event = cleanProvenanceReadDiagnostic(value);
     if (

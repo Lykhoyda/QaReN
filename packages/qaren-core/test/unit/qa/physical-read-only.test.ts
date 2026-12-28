@@ -34,12 +34,17 @@ test('a phone plan keeps checks and waits and refuses every line that acts', () 
     [1, '1. Allow the permission prompt'],
     [1, '1. Hide the keyboard'],
     [1, '1. Keyboard Done'],
+    [1, '1. Open link "rndatest://private?token=abc123"'],
   ] as const) {
     const refusal = physicalPlanRefusal(blocks(plan));
     assert.equal(refusal?.code, 'INSTALLED_APP_UNSUPPORTED', plan);
     assert.match(refusal.message, new RegExp(`^plan line ${line} would act on the app`), plan);
-    assert.match(refusal.message, /keep only quoted checks and waits in the plan$/, plan);
-    assert.doesNotMatch(refusal.message, /Start|Email|private@example\.com/, plan);
+    assert.match(
+      refusal.message,
+      /keep only quoted checks, waits and person steps in the plan$/,
+      plan,
+    );
+    assert.doesNotMatch(refusal.message, /Start|Email|private@example\.com|rndatest|abc123/, plan);
   }
 });
 

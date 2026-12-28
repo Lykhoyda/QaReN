@@ -1,7 +1,7 @@
 {
   "name": "qaren",
   "version": "2.6.0",
-  "description": "A QA engineer for your coding agent. It tests each React Native change on a simulator and tells you PASS or FAIL, with video proof.",
+  "description": "A QA engineer for your coding agent. It tests each React Native change on an iOS simulator, an Android emulator, or a USB-connected Android phone and reports PASS or FAIL with step evidence and video when available.",
   "author": {
     "name": "Anton Lykhoyda",
     "url": "https://github.com/Lykhoyda"

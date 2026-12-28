@@ -25,7 +25,7 @@ Because this directory bundle carries no installer script, install the matching 
 - [discover](skills/discover/SKILL.md) (`/qaren:discover`): reads your app's navigators and screens to draft an optional `.qaren/QA.md` profile and shows every draft in full before writing or running anything.
 - [feedback](skills/feedback/SKILL.md) (`/qaren:feedback`): drafts a sanitized bug report or feature request locally for you to review and submit on `Lykhoyda/QaReN`.
 
-Guided setup prepares an iOS simulator on an Apple silicon Mac. For Android device support and CLI details, see the [CLI command reference](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
+Guided setup prepares an iOS simulator on an Apple silicon Mac. For Android device support and CLI details, see the [CLI command reference](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#check-a-plan).
 
 ## Credentials and network
 

@@ -5,7 +5,6 @@ import {
   getEngineStatus,
   MAESTRO_RUNNER_PIN,
   nodePlatformKey,
-  _resetEngineStatusForTest,
 } from './domain/engine-pin.js';
 import { diagnoseLearnedActions, migrateLearnedActions } from './domain/action-engine-compat.js';
 
@@ -13,7 +12,6 @@ const USAGE =
   'usage: maestro-runner-pin [diagnose|diagnose-actions|migrate-actions] [--json] [--root <app>]';
 
 async function diagnose(json: boolean): Promise<number> {
-  _resetEngineStatusForTest();
   const status = await getEngineStatus();
   const report = doctorPinnedRunner(status, nodePlatformKey());
   const runtimeProbe = spawnSync('xcrun', ['simctl', 'list', 'devices', '--json'], {

@@ -34,24 +34,3 @@ export function sanitizePublicDiagnostic(
   safe = safe.replace(/\b(?:Bearer|Basic)\s+\S+/gi, '<redacted-authorization>');
   return safe.slice(0, options.maxLength ?? MAX_PUBLIC_DIAGNOSTIC);
 }
-
-export function sanitizeAutomationProcessLines(
-  lines: readonly string[],
-  deviceId?: string,
-): string[] {
-  return lines.slice(0, 8).map((line) => {
-    const pid = line.trim().match(/^(\d+)\b/)?.[1] ?? 'unknown';
-    const executable = /WebDriverAgentRunner-Runner/.test(line)
-      ? 'WebDriverAgentRunner-Runner'
-      : /\bxcodebuild\b/.test(line)
-        ? 'xcodebuild'
-        : /\bmaestro(?:-runner)?\b/i.test(line)
-          ? 'maestro-runner'
-          : 'automation-process';
-    const identity = deviceId ? ` ${publicDeviceIdentity(deviceId)}` : '';
-    return sanitizePublicDiagnostic(`pid=${pid} executable=${executable}${identity}`, {
-      deviceIds: deviceId ? [deviceId] : [],
-      maxLength: 240,
-    });
-  });
-}

@@ -1,4 +1,5 @@
 // Within an attach deadline, connect-time reads wait on the runtime's answer until that deadline, not a fixed 5 s.
+import '../../helpers/no-adb.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -85,4 +86,29 @@ test('a dev check that never answers ends at the attach deadline as a readiness 
       error instanceof TargetReadinessTimeoutError || error instanceof CDPProbeTimeoutError,
   );
   assert.ok(performance.now() - started < 4_900);
+});
+
+// Whatever cuts a connect off, such as an app that ends, the next one must be able to start.
+test('a connect cut off while Metro lists its pages does not block the next one', async (t) => {
+  const fake = await fakeApp(() => false);
+  const client = new CDPClient(fake.port);
+  t.after(async () => {
+    await client.disconnect();
+    await fake.close();
+  });
+  const connect = (budgetMs: number) =>
+    client.connectExact(
+      fake.port,
+      { platform: 'ios', bundleId: APP },
+      'default',
+      1,
+      undefined,
+      performance.now() + budgetMs,
+    );
+  const unanswered = t.mock.method(globalThis, 'fetch', () => new Promise<Response>(() => {}));
+  await assert.rejects(connect(200), CDPProbeTimeoutError);
+  assert.equal(unanswered.mock.callCount(), 1);
+  unanswered.mock.restore();
+  await connect(20_000);
+  assert.equal(client.isConnected, true);
 });

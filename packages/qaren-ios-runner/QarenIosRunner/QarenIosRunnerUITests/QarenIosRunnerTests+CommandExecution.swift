@@ -57,7 +57,7 @@ extension QarenIosRunnerTests {
       var synthesis: RunnerSynthesizedTextEntryResult?
       let gestureStart = currentUptimeMs()
       withTemporaryScrollIdleTimeoutIfSupported(app) {
-        monitorGesture {
+        monitorGesture(touch: false) {
           if prepareReplacement {
             synthesis = RunnerSynthesizedTextEntry.prepareReplacement(
               withApplication: app, deleteCount: UInt(deleteCount),
@@ -72,7 +72,12 @@ extension QarenIosRunnerTests {
         }
       }
       let gestureEnd = currentUptimeMs()
-      let result = synthesis!
+      // Empty only when a system prompt was claimed before the keys; the prompt's own reply replaces this one.
+      guard let result = synthesis else {
+        return Response(ok: false, error: ErrorPayload(
+          code: "TEXT_SYNTHESIS_FAILED", message: "a system prompt interrupted the command before its typing", mutation: "possible"
+        ))
+      }
       switch TypingRecipe.focusedTypeOutcome(
         succeeded: result.status == .succeeded,
         unavailable: result.status == .unavailable
@@ -223,6 +228,9 @@ extension QarenIosRunnerTests {
       var swiftError: Error?
       appAlertInterruptions = 0
       gestureIssueRaised = false
+      claimedPrompt = nil
+      allowGestures()
+      ledger = GestureLedger()
       let exceptionMessage = RunnerObjCExceptionCatcher.catchException({
         do {
           response = try self.executeOnMain(command: command)
@@ -230,13 +238,22 @@ extension QarenIosRunnerTests {
           swiftError = error
         }
       })
+      // An exception skips the end of monitorGesture and leaves its gesture open.
+      allowGestures()
+      if inGesture { ledger.end(at: ProcessInfo.processInfo.systemUptime) }
       inGesture = false
 
       // XCTest aborts a call when the owner-prompt monitor claims a system prompt; report the prompt,
       // not the read or bind failure the abort looks like.
       if RunnerEnv.isPhysical(), exceptionMessage != nil || swiftError != nil || response?.ok != true,
-         let refusal = physicalCommandRefusal(command) {
+         let refusal = physicalCommandRefusal(command, attempted: true) {
         return refusal
+      }
+
+      // Decided before the exception and issue branches, which cannot tell whether anything was sent; the
+      // ledger can. A system alert tap reports its own outcome.
+      if let claimedPrompt, appAlertInterruptions == 0, command.command != .systemAlertTap {
+        return systemAlertInterruptionResponse(claimed: claimedPrompt)
       }
 
       if let exceptionMessage {
@@ -368,7 +385,7 @@ extension QarenIosRunnerTests {
     }
     // Selecting or activating the app could let XCTest resolve the blocking alert first.
     if command.command == .systemAlertTap, readOnlyApp == nil {
-      return systemAlertTap(label: command.text)
+      return systemAlertTap(label: command.text, title: command.alertTitle)
     }
     var activeApp = readOnlyApp ?? currentApp ?? app
     if readOnlyApp == nil, !isRunnerLifecycleCommand(command.command) {
@@ -489,7 +506,8 @@ extension QarenIosRunnerTests {
           tapX: x,
           tapY: y,
           command: command,
-          enabled: command.guardKeyboard != false
+          // Hiding the keyboard is a gesture of its own, which a phone's run may not send.
+          enabled: command.guardKeyboard != false && !RunnerEnv.isPhysical()
         )
         let keyboardGuardMs = currentUptimeMs() - keyboardGuardStartMs
         let keyboardGuardStatus: String
@@ -548,8 +566,9 @@ extension QarenIosRunnerTests {
         case .proceed(let status):
           keyboardGuardStatus = status
         }
+        let checkSeconds = DispatchGuard.tapCheckSeconds(requireLiveHit: command.requireLiveHit == true)
         let liveCheck = measureLiveCheck {
-          liveTargetCheck(app: activeApp, command: command, deadline: ProcessInfo.processInfo.systemUptime + 0.3)
+          liveTargetCheck(app: activeApp, command: command, deadline: ProcessInfo.processInfo.systemUptime + checkSeconds)
         }
         if command.requireLiveHit == true,
            let reason = DispatchGuard.strictRefusal(liveCheck, unavailableReason: lastLiveCheckUnavailable) {
@@ -605,7 +624,7 @@ extension QarenIosRunnerTests {
         guard dispatched else {
           return Response(
             ok: false,
-            error: ErrorPayload(code: "LIVE_HIT_UNPROVEN", message: "LIVE_HIT_UNPROVEN: native target activation unavailable; no tap was performed.", mutation: "none")
+            error: ErrorPayload(code: "LIVE_HIT_UNPROVEN", message: "LIVE_HIT_UNPROVEN: \(lastLiveCheckUnavailable ?? "unavailable"); native target activation unavailable; no tap was performed.", mutation: "none")
           )
         }
         if let response = unsupportedResponse(for: outcome) {
@@ -1384,7 +1403,7 @@ extension QarenIosRunnerTests {
         )
       )
     case .systemAlertTap:
-      return systemAlertTap(label: command.text)
+      return systemAlertTap(label: command.text, title: command.alertTitle)
     case .pinch:
       guard let scale = command.scale, scale > 0 else {
         return Response(ok: false, error: ErrorPayload(message: "pinch requires scale > 0"))

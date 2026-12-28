@@ -4,11 +4,18 @@ use std::process::{Command, Output};
 
 mod common;
 
+// An exported QAREN_HOME outranks HOME, so the viewer would look there and find no run.
+fn qaren(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+    command.env("HOME", home).env_remove("QAREN_HOME");
+    command
+}
+
 #[cfg(unix)]
 #[test]
 fn tty_long_plan_fits_current_size_and_resizes() {
     use std::io::{Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
 
     let home = common::temp_repo();
@@ -20,34 +27,8 @@ fn tty_long_plan_fits_current_size_and_resizes() {
     for n in 2..=40 {
         writeln!(events, "{}", json!({"v":1,"seq":n+2,"at":n+2,"event":"row","payload":{"operationId":n,"line":n,"attempt":1,"kind":"action","resolvedBy":"exact","outcome":"pass"}})).unwrap();
     }
-    let mut master = -1;
-    let mut slave = -1;
-    let mut size = libc::winsize {
-        ws_row: 60,
-        ws_col: 120,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        },
-        0
-    );
-    let mut master = unsafe { std::fs::File::from_raw_fd(master) };
-    let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-    assert_ne!(
-        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
-        -1
-    );
-    let child = Command::new(env!("CARGO_BIN_EXE_qaren"))
-        .env("HOME", &home)
+    let (mut master, slave) = common::terminal(120, 60);
+    let child = qaren(&home)
         .env("COLUMNS", "200")
         .env("LINES", "100")
         .env_remove("CI")
@@ -122,8 +103,7 @@ fn tty_long_plan_fits_current_size_and_resizes() {
 }
 
 fn watch(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_qaren"))
-        .env("HOME", home)
+    qaren(home)
         .env_remove("QAREN_PROGRESS")
         .args(["watch"])
         .args(args)
@@ -134,45 +114,14 @@ fn watch(home: &Path, args: &[&str]) -> Output {
 #[cfg(unix)]
 #[test]
 fn tty_tiny_plain_ci_no_color_and_json_keep_their_output_contracts() {
-    use std::io::Read;
-    use std::os::fd::{AsRawFd, FromRawFd};
     let home = common::temp_repo();
     stream(&home, true);
     for mode in ["tiny", "plain", "CI", "NO_COLOR", "json"] {
-        let mut master = -1;
-        let mut slave = -1;
-        let mut size = libc::winsize {
-            ws_row: if mode == "tiny" { 6 } else { 24 },
-            ws_col: if mode == "tiny" { 12 } else { 80 },
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    &mut size,
-                )
-            },
-            0
-        );
-        let mut master = unsafe { std::fs::File::from_raw_fd(master) };
-        let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-        assert_ne!(
-            unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
-            -1
-        );
-        let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+        let mut command = qaren(&home);
         command
-            .env("HOME", &home)
             .env_remove("CI")
             .env_remove("NO_COLOR")
-            .args(["watch", "check-watch"])
-            .stdin(std::process::Stdio::null())
-            .stdout(slave);
+            .args(["watch", "check-watch"]);
         match mode {
             "plain" => {
                 command.arg("--plain");
@@ -185,30 +134,8 @@ fn tty_tiny_plain_ci_no_color_and_json_keep_their_output_contracts() {
             }
             _ => {}
         }
-        let mut child = command.spawn().unwrap();
-        let mut bytes = Vec::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let mut buf = [0; 16384];
-            match master.read(&mut buf) {
-                Ok(n) => bytes.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                other => panic!("PTY read: {other:?}"),
-            }
-            if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success());
-                let _ = master.read_to_end(&mut bytes);
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                panic!("{mode}: viewer did not exit");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        drop(command);
-        let text = String::from_utf8(bytes).unwrap();
+        let (width, height) = if mode == "tiny" { (12, 6) } else { (80, 24) };
+        let text = common::shown(command, width, height);
         assert!(
             !text.contains('\u{1b}') && !text.contains("private-canary"),
             "{mode}: {text}"
@@ -273,6 +200,44 @@ fn watched_verdict_discloses_development_overlay_warnings() {
     let output = watch(&home, &["check-watch", "--json"]);
     let state: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(state["end"]["devOverlayWarnings"], 1);
+}
+
+// The approved design of named mock runs: a watched verdict says it was mocked however narrow the
+// terminal, and one whose mark cannot be read is not shown as a verdict at all.
+#[test]
+fn a_narrow_terminal_shows_what_a_verdict_is_worth() {
+    let mark = |mocked: bool, scenario: &str| json!({"mocked": mocked, "scenario": scenario, "confirmation": "confirmed"});
+    let unread = "VERDICT UNQUALIFIED (malformed mock provenance)";
+    for (mock, ended) in [
+        (None, "VERDICT PASS "),
+        (
+            Some(mark(true, "comments-roundtrip")),
+            "MOCKED · comments-roundtrip · confirmed (not a real-server check)VERDICT PASS ",
+        ),
+        (Some(mark(false, "comments-roundtrip")), unread),
+        (Some(mark(true, "Comments")), unread),
+        (Some(json!({"mocked": true})), unread),
+        (Some("comments-roundtrip".into()), unread),
+    ] {
+        let home = common::temp_repo();
+        let path = stream(&home, true).join("logs/events.jsonl");
+        if let Some(mock) = &mock {
+            let events = std::fs::read_to_string(&path).unwrap();
+            let end = format!("\"mock\":{mock},\"result\":");
+            std::fs::write(&path, events.replace("\"result\":", &end)).unwrap();
+        }
+        let mut viewer = Command::new(env!("CARGO_BIN_EXE_qaren"));
+        viewer
+            .env("HOME", &home)
+            .env_remove("CI")
+            .env_remove("NO_COLOR");
+        viewer.args(["watch", "check-watch"]);
+        let drawn = common::shown(viewer, 32, 24).replace(['\r', '\n'], "");
+        assert!(drawn.contains(ended), "{mock:?}: {drawn}");
+        assert_eq!(drawn.matches("VERDICT").count(), 1, "{mock:?}: {drawn}");
+        let marks = drawn.matches("MOCKED").count();
+        assert_eq!(marks, ended.matches("MOCKED").count(), "{mock:?}: {drawn}");
+    }
 }
 
 #[test]
@@ -394,8 +359,7 @@ fn plain_follows_live_append_and_exits_when_the_partial_end_line_completes() {
     let home = common::temp_repo();
     let dir = stream(&home, false);
     let output_path = home.join("watch-output");
-    let mut viewer = Command::new(env!("CARGO_BIN_EXE_qaren"))
-        .env("HOME", &home)
+    let mut viewer = qaren(&home)
         .args(["watch", "check-watch", "--plain"])
         .stdout(std::fs::File::create(&output_path).unwrap())
         .spawn()

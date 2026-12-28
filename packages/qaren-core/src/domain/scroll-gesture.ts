@@ -17,11 +17,29 @@ export const scrollAxis = (direction: ScrollDirection): ScrollAxis =>
 // navigation start Back from there. Multiplied by the dispatch unit scale (pixels per point).
 export const HORIZONTAL_EDGE_INSET = 24;
 
+// Points kept clear of the top and bottom screen edges by an Android drag inside a caller's band.
+// Multiplied by the dispatch unit scale (pixels per point).
+const ANDROID_EDGE_INSET = 48;
+
+export type VerticalInsets = { top: number; bottom: number };
+
+const IOS_VERTICAL_INSETS: VerticalInsets = { top: 20, bottom: 34 };
+
+// The Android runner refuses a touch that crosses another program's window, so a status bar taller
+// than the edge inset moves the top inset to the bar's bottom edge, in pixels.
+export function androidVerticalInsets(
+  pointScale: number,
+  statusBarBottom: number | undefined,
+): VerticalInsets {
+  const edge = ANDROID_EDGE_INSET * pointScale;
+  return { top: Math.max(edge, statusBarBottom ?? 0), bottom: edge };
+}
+
 export function trimScrollBand(
   within: ScrollBand | undefined,
   screen: { width: number; height: number },
   keyboardTop: number | null,
-  androidInset?: number,
+  vertical: VerticalInsets = IOS_VERTICAL_INSETS,
   edgeInset?: number,
 ): ScrollBand {
   const height =
@@ -32,8 +50,8 @@ export function trimScrollBand(
   const bandTop = Math.max(within.y ?? 0, 0);
   const bandBottom = Math.min((within.y ?? 0) + within.height, height);
   if (bandBottom <= bandTop) return { ...within, height: 0 };
-  const top = Math.max(bandTop, androidInset ?? 20);
-  const bottom = Math.min(bandBottom, screen.height - (androidInset ?? 34));
+  const top = Math.max(bandTop, vertical.top);
+  const bottom = Math.min(bandBottom, screen.height - vertical.bottom);
   if (edgeInset === undefined)
     return { x: within.x, y: top, width: within.width, height: Math.max(0, bottom - top) };
   const left = Math.max(within.x ?? 0, edgeInset);
@@ -43,16 +61,20 @@ export function trimScrollBand(
 
 export const PLACING_DRAG_END_HOLD_MS = 250;
 
+// `always` holds a placing drag even when the band cuts it short.
+export type EndAtRest = boolean | 'always';
+
 // A placing scroll holds still before lifting only when its drag covers the distance asked.
-// A drag the band cuts short, even by a rounded point, keeps today's momentum, which may carry a far
-// target in.
+// A drag the band cuts short, even by a rounded point, keeps its momentum, which may carry a far
+// target in, unless the caller asks it to hold always.
 export function placingDragEndHold(
   direction: 'up' | 'down' | 'left' | 'right',
   coords: { x1: number; y1: number; x2: number; y2: number },
   distance: number | undefined,
-  endAtRest: boolean | undefined,
+  endAtRest: EndAtRest | undefined,
 ): number | undefined {
   if (!endAtRest || distance === undefined) return undefined;
+  if (endAtRest === 'always') return PLACING_DRAG_END_HOLD_MS;
   const travel =
     direction === 'up' || direction === 'down' ? coords.y2 - coords.y1 : coords.x2 - coords.x1;
   return Math.abs(travel) >= Math.round(distance) ? PLACING_DRAG_END_HOLD_MS : undefined;

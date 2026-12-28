@@ -698,6 +698,39 @@ test('a last list that can take the drag keeps it, a peeking row elsewhere notwi
   assert.equal(scrollUntilContainer(option20, screen), byRef(screen, '@sheet-list'));
 });
 
+// Intent: Scroll until picks a list whose drag fits the edges an Android drag keeps
+// clear: 48 dp (132 px here), or the taller status bar (136 px, an emulated camera cutout).
+for (const [edge, visible] of [
+  ['bottom', { y: 2190, height: 150 }],
+  ['top', { y: 0, height: 184 }],
+] as const)
+  test(`Android: a nested list showing only at the ${edge} edge hands the drag to the list holding it`, () => {
+    const frame = { x: 0, y: 0, width: 1080, height: 2340 };
+    const screen = join(
+      [
+        { ref: '@app', index: 0, type: 'Application', rect: frame },
+        { ref: '@win', index: 1, parentIndex: 0, type: 'Window', rect: frame },
+        {
+          ref: '@list',
+          index: 2,
+          parentIndex: 1,
+          type: 'android.widget.ScrollView',
+          rect: frame,
+        },
+        {
+          ref: '@nested',
+          index: 3,
+          parentIndex: 2,
+          type: 'android.widget.ScrollView',
+          rect: { x: 55, width: 970, ...visible },
+        },
+      ],
+      [],
+    );
+    Object.assign(screen, { pointScale: 2.75, statusBarBottom: 136 });
+    assert.equal(scrollUntilContainer(option20, screen)?.ref, '@list');
+  });
+
 test('with no list able to take the drag, the last list and its 0 px refusal stand', () => {
   const screen = nativeTabsScreen(TABS_SCREEN);
   assert.equal(scrollUntilContainer(option20, screen), byRef(screen, '@row'));

@@ -194,6 +194,7 @@ fn a_reused_pgid_owning_the_recorded_port_is_never_signalled() {
     }
     let mut stale = capture_pid_identity(&mut runner, foreign.pid).unwrap();
     stale.started_at = "Wed Aug 12 15:00:00 2026".into();
+    stale.started_utc = Some(stale.started_at.clone());
     record.resources.metro = Some(MetroResource {
         port,
         endpoint: format!("http://localhost:{port}"),

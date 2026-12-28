@@ -4,7 +4,7 @@ use qaren::core::Ledger;
 use qaren::failure::{Failure, FailureCode};
 use qaren::record::{VideoPublication, VideoStatus};
 use qaren::redact::MachineIdentity;
-use qaren::report::{render_pr_comment, PrRun, ReportInput};
+use qaren::report::{render_pr_comment, render_pr_description, PrRun, ReportInput, RunVideo};
 
 const UDID: &str = "1DC408C4-51DA-4C4F-ACA1-39881C916FDD";
 
@@ -55,11 +55,13 @@ fn render(
         None,
         &PrRun {
             tested_sha: &"a1b2c3d".repeat(6)[..40],
+            tested_on: None,
             tested_older_commit: older,
             video,
             video_continuity: &[],
             screenshot: qaren::report::failing_screenshot(ledger).as_deref(),
             plan_sha256: &"e".repeat(64),
+            plan_title: None,
             video_publication,
         },
         &machine(),
@@ -166,11 +168,13 @@ fn the_verdict_is_structured() {
         None,
         &PrRun {
             tested_sha: &"a".repeat(40),
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::TooLarge,
             video_continuity: &[],
             screenshot: None,
             plan_sha256: "0",
+            plan_title: None,
             video_publication: &VideoPublication::Eligible,
         },
         &machine(),
@@ -194,6 +198,7 @@ fn non_strict_secret_causes_get_specific_wording_and_eligible_inputs_get_the_esc
         ("input-value", None),
         ("generic-value", None),
         ("runtime-input", None),
+        ("unread-secure", None),
         ("echo", Some("input")),
         ("echo", Some("secret")),
         ("echo", Some("concealed")),
@@ -220,22 +225,20 @@ fn non_strict_secret_causes_get_specific_wording_and_eligible_inputs_get_the_esc
         assert!(body.contains("Video policy: non-strict (declared in the selected app config)."));
         assert!(!body.contains(".qaren/target.yaml"), "{body}");
         assert!(!body.contains("Video of the walk is attached"));
-        if reason == "runtime-input" {
-            assert!(
-                body.contains("Video withheld: the run holds secret runtime inputs."),
-                "{body}"
-            );
-        } else {
-            assert!(
-                body.contains(&format!(
-                    "a protected field or value was on screen in the published window ({reason})."
-                )),
-                "{body}"
-            );
-        }
+        let sentence = match reason {
+            "runtime-input" => "Video withheld: the run holds secret runtime inputs.".to_string(),
+            "unread-secure" => {
+                "Video withheld: a secure field held a value this run did not type (unread-secure)."
+                    .to_string()
+            }
+            _ => format!(
+                "a protected field or value was on screen in the published window ({reason})."
+            ),
+        };
+        assert!(body.contains(&sentence), "{body}");
         let local = qaren::report::render(&ReportInput {
             installed_app: None,
-            video: None,
+            video: Some(RunVideo::PullRequest(&VideoStatus::Available)),
             run_id: "check-policy",
             platform: "ios",
             app_id: "com.test",
@@ -258,7 +261,7 @@ fn non_strict_secret_causes_get_specific_wording_and_eligible_inputs_get_the_esc
             );
             let local = qaren::report::render(&ReportInput {
                 installed_app: None,
-                video: None,
+                video: Some(RunVideo::PullRequest(&VideoStatus::Available)),
                 run_id: "check-policy",
                 platform: "ios",
                 app_id: "com.test",
@@ -334,11 +337,13 @@ fn a_suspected_video_stall_is_noted_only_beside_an_available_eligible_video() {
     ] {
         let pr = PrRun {
             tested_sha: "a1b2c3d",
+            tested_on: None,
             tested_older_commit: false,
             video: &video,
             video_continuity: &stalls,
             screenshot: None,
             plan_sha256: "0",
+            plan_title: None,
             video_publication: &eligibility,
         };
         let body = render_pr_comment(&input, None, &pr, &machine());
@@ -353,6 +358,60 @@ fn a_suspected_video_stall_is_noted_only_beside_an_available_eligible_video() {
                 Some("https://github.com/user-attachments/assets/video"),
             );
             assert!(description.contains(&stalls[0].sentence()), "{description}");
+        }
+    }
+}
+
+// A reviewer took one frame of a screen sliding in for an app defect, so the comment that carries the video says so.
+#[test]
+fn the_comment_says_a_single_video_frame_can_be_half_drawn_only_beside_an_attached_video() {
+    let sentence = "A single frame can show a screen half-drawn while the app moves to the next one; play the video to see whether it stays that way.";
+    let ledger = failing_ledger();
+    let input = ReportInput {
+        installed_app: None,
+        video: None,
+        run_id: "check-20261002T101500Z",
+        platform: "ios",
+        app_id: "com.rndevagent.testapp",
+        device: "qaren-check",
+        ledger: &ledger,
+    };
+    for (video, publication, times) in [
+        (VideoStatus::Available, VideoPublication::Eligible, 1),
+        (VideoStatus::Available, VideoPublication::WithheldPrivacy, 0),
+        (VideoStatus::TooLarge, VideoPublication::Eligible, 0),
+        (
+            VideoStatus::unavailable("ffmpeg is not installed".into()),
+            VideoPublication::Eligible,
+            0,
+        ),
+    ] {
+        let pr = PrRun {
+            tested_sha: "a1b2c3d",
+            tested_on: None,
+            tested_older_commit: false,
+            video: &video,
+            video_continuity: &[],
+            screenshot: None,
+            plan_sha256: "0",
+            plan_title: None,
+            video_publication: &publication,
+        };
+        let body = render_pr_comment(&input, None, &pr, &machine());
+        assert_eq!(body.matches(sentence).count(), times, "{body}");
+        for video_url in [
+            None,
+            Some("https://github.com/user-attachments/assets/video"),
+        ] {
+            let description = render_pr_description(
+                &input,
+                None,
+                &pr,
+                &machine(),
+                "https://github.com/o/r/pull/12#issuecomment-1",
+                video_url,
+            );
+            assert!(!description.contains("half-drawn"), "{description}");
         }
     }
 }
@@ -394,11 +453,13 @@ fn comment(ledger: &Ledger, refusal: Option<&Failure>) -> String {
         refusal,
         &PrRun {
             tested_sha: &"a1b2c3d".repeat(6)[..40],
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::Available,
             video_continuity: &[],
             screenshot: None,
             plan_sha256: &"e".repeat(64),
+            plan_title: None,
             video_publication: &VideoPublication::Eligible,
         },
         &machine(),
@@ -667,4 +728,189 @@ fn the_publishing_process_masks_its_own_input_in_the_press_guard_lines() {
 
     let (_, body) = publish_in_two_scopes(Some("ambiguous"), None);
     assert!(body.contains("(ambiguous 1)"), "{body}");
+}
+
+// Without a title the reader cannot tell which plan gave the verdict.
+#[test]
+fn the_comment_names_the_plan_and_cleans_its_title() {
+    let ledger = failing_ledger();
+    let comment = |plan_title| {
+        render_pr_comment(
+            &ReportInput {
+                installed_app: None,
+                video: None,
+                run_id: "check-20261002T101500Z",
+                platform: "ios",
+                app_id: "com.rndevagent.testapp",
+                device: "qaren-check",
+                ledger: &ledger,
+            },
+            None,
+            &PrRun {
+                tested_sha: "a1b2c3d",
+                tested_on: None,
+                tested_older_commit: false,
+                video: &VideoStatus::Available,
+                video_continuity: &[],
+                screenshot: None,
+                plan_sha256: "0",
+                plan_title,
+                video_publication: &VideoPublication::Eligible,
+            },
+            &machine(),
+        )
+    };
+    let body = comment(Some("Default plan: *open* settings"));
+    assert!(
+        body.contains("\n**Plan:** Default plan: \\*open\\* settings\n\n- ✓ line 1"),
+        "{body}"
+    );
+    let token = format!("ghp_{}", "a".repeat(36));
+    let title = format!("Sign in on qa-mac-mini from /Users/qa/plans at 192.168.1.20 with {token}");
+    let body = comment(Some(&title));
+    let line = body.lines().find(|line| line.starts_with("**Plan:** Sign in on ")).unwrap();
+    for leak in ["qa-mac-mini", "/Users", "192.168", "ghp_"] {
+        assert!(!line.contains(leak), "{leak} leaked: {line}");
+    }
+    let untitled = comment(None);
+    assert!(untitled.contains("\n**Plan**\n\n- ✓ line 1"), "{untitled}");
+}
+
+// People reading a pull request see neither stderr nor report.md, so a pass there must not hide texts nobody checked.
+#[test]
+fn the_pull_request_says_when_the_text_reader_did_not_check_every_text() {
+    for (drawn, sentence) in [
+        (
+            serde_json::json!({"whole": 0, "cut": 0, "unread": 0, "notRun": 2, "causes": {"reader-not-ready": 2}}),
+            Some("No text was checked for being drawn cut off, because QaReN's text reader did not start in time. A text drawn cut off could have passed."),
+        ),
+        (
+            serde_json::json!({"whole": 2, "cut": 0, "unread": 1, "notRun": 0, "causes": {"reader-timeout": 1}}),
+            Some("1 of 3 texts were not checked for being drawn cut off, because QaReN's text reader failed or ran out of time. A text drawn cut off could have passed."),
+        ),
+        (serde_json::json!({"whole": 2, "cut": 0, "unread": 0, "notRun": 0}), None),
+    ] {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [], "steps": [], "drawnText": drawn,
+            "jev": {"calls": 0, "medianMs": 0}, "llmTurns": 0, "escapes": 0, "recoveries": 0
+        }))
+        .unwrap();
+        let input = ReportInput {
+            installed_app: None,
+            video: None,
+            run_id: "check-20261002T101500Z",
+            platform: "ios",
+            app_id: "com.rndevagent.testapp",
+            device: "qaren-check",
+            ledger: &ledger,
+        };
+        let pr = PrRun {
+            tested_sha: "a1b2c3d",
+            tested_on: None,
+            tested_older_commit: false,
+            video: &VideoStatus::Available,
+            video_continuity: &[],
+            screenshot: None,
+            plan_sha256: "0",
+            plan_title: None,
+            video_publication: &VideoPublication::Eligible,
+        };
+        let comment = render_pr_comment(&input, None, &pr, &machine());
+        let description = render_pr_description(&input, None, &pr, &machine(), "https://github.com/o/r/pull/1#issuecomment-1", None);
+        for body in [comment, description] {
+            let said: Vec<_> = body.lines().filter(|line| line.contains("drawn cut off")).collect();
+            assert_eq!(said, Vec::from_iter(sentence), "{body}");
+            assert!(!body.contains("reinstall") && !body.contains("step screenshots"), "{body}");
+        }
+    }
+}
+
+// An Android restart is proven after the lines it could not be excluded from have passed: the failure names the first
+// of them, so it stands on a line whose own row passed and before the last passed line.
+#[test]
+fn a_process_change_that_failed_an_earlier_line_stays_consistent() {
+    let row = |line: u64| {
+        serde_json::json!({"block": "plan", "line": line, "attempt": 1, "kind": "step",
+            "resolvedBy": "exact", "t": line * 100, "outcome": "pass", "text": "Tap"})
+    };
+    let ledger = ledger(serde_json::json!({
+        "verdict": "FAIL", "path": "walk", "publicationInterrupted": true, "admittedAtMs": 100_000,
+        "blocks": [{"key": "plan", "outcome": "fail", "source": "discovered"}],
+        "steps": [row(5), row(6), row(9)],
+        "jev": {"calls": 0, "medianMs": 0, "inputTokens": 0, "callDetails": []},
+        "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        "continuityEvents": [{"signal": "app-process-changed", "atMs": 106_000, "line": 6, "counted": true,
+            "detail": {"fromPid": 3139, "toPid": 4813}}],
+        "failure": {"step": 6,
+            "seen": "APP_PROCESS_CHANGED: the app restarted or crashed between line 6 and line 9. Check the app's crash log.",
+            "suggestion": "If the plan restarts the app on purpose, add `Wait for the app to restart` right after the step that does it."}
+    }));
+    let local = qaren::report::render(&input(&ledger));
+    assert!(
+        line_starting(&local, "Step 6:").contains("between line 6 and line 9"),
+        "{local}"
+    );
+    let suggestion = line_starting(&local, "Suggested plan edit:");
+    assert!(
+        suggestion.contains("Wait for the app to restart"),
+        "{suggestion}"
+    );
+    let body = comment(&ledger, None);
+    let failing = line_starting(&body, "**Failing step**");
+    assert!(failing.starts_with("**Failing step** 6: "), "{failing}");
+}
+
+// Plan 4.2 of the Android restart guard, rows S12, S15 and S17: the video line after the plan's own restart.
+// Ids are from the release build's own restart on an emulator.
+fn restarted_ledger(verdict: &str, events: serde_json::Value) -> Ledger {
+    ledger(serde_json::json!({
+        "verdict": verdict, "path": "walk", "publicationInterrupted": true, "admittedAtMs": 100_000,
+        "blocks": [], "steps": [],
+        "jev": {"calls": 0, "medianMs": 0, "inputTokens": 0, "callDetails": []},
+        "llmTurns": 0, "escapes": 0, "recoveries": 0, "continuityEvents": events
+    }))
+}
+
+fn video_line(events: serde_json::Value) -> String {
+    let video = VideoStatus::Unavailable {
+        code: qaren::record::VideoReason::Interrupted,
+        detail: "the app restarted".into(),
+    };
+    qaren::report::video_unavailable_line(&video, Some(&restarted_ledger("FAIL", events))).unwrap()
+}
+
+#[test]
+fn a_restart_the_plan_asked_for_is_named_without_blaming_the_app_or_qaren() {
+    let planned = serde_json::json!({"signal": "app-process-changed", "atMs": 109_000, "line": 3, "counted": true,
+        "detail": {"fromPid": 3139, "toPid": 4813, "planned": true}});
+    let launcher = serde_json::json!({"signal": "dev-client-picker", "atMs": 109_600, "line": 3, "counted": true});
+    let crash = serde_json::json!({"signal": "app-process-changed", "atMs": 131_000, "line": 6, "counted": true,
+        "detail": {"fromPid": 4813, "toPid": 5077}});
+    let unread = serde_json::json!({"signal": "app-process-unproven", "atMs": 102_000, "line": 2, "counted": true,
+        "detail": {"unresolved": true}});
+
+    for events in [
+        serde_json::json!([planned]),
+        serde_json::json!([planned, launcher]),
+    ] {
+        let line = video_line(events);
+        assert!(line.contains("the plan restarted the app at line 3 "), "{line}");
+        for wrong in ["crash log", "QaReN gap", "launcher", "picker"] {
+            assert!(!line.contains(wrong), "{line}");
+        }
+    }
+
+    let line = video_line(serde_json::json!([planned, launcher, crash]));
+    assert!(
+        line.contains("the app's process changed or stopped at 0:31 after admission (line 6)"),
+        "{line}"
+    );
+    assert!(line.contains("crash log"), "{line}");
+
+    // The older unread process is what the plan's restart cannot explain.
+    let line = video_line(serde_json::json!([unread, planned, launcher]));
+    assert!(
+        line.contains("QaReN could not read the app's process at 0:02 after admission (line 2)"),
+        "{line}"
+    );
 }

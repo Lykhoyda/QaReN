@@ -30,6 +30,15 @@ pull request's head in the run directory's `wt/` instead of your working tree; s
   clean at that commit, both before the lease and again before the walk.
 - When the pull request moves during the run, the receipt names the tested commit in
   `tested_older_commit`.
+- `--commit <sha>` names the only commit the run may test, by its full id. When GitHub
+  already names another head, the run refuses with `PR_HEAD_MOVED` before it fetches anything. A
+  push right after that lookup can still be fetched, but ends in `PR_WORKTREE_FAILED` before it is
+  checked out.
+- For an npm app, the registry variables in `registryAuthEnv` reach a pull request from a branch
+  of the repository `origin` names, never one from a fork or another repository. Such a pull
+  request whose `.npmrc` needs one refuses with
+  [`REGISTRY_AUTH_WITHHELD`](../troubleshooting/). A pull request's code still runs as you, so
+  review it before you test it.
 - Blocks the walk saved are copied to the run's `blocks/` directory before the worktree is
   removed.
 - Teardown removes the worktree only after the run's build, core, Metro, recorder and runner
@@ -60,10 +69,16 @@ original result; re-run `qaren pr` to get publishable evidence.
 Publish posts one comment with:
 
 - the PASS, FAIL or REFUSED verdict and the refusal code;
-- the tested commit;
-- the video, when it is eligible;
-- the plan with ✓ or ✗ per walked line, taken from the walk's own rows, never from the raw
-  plan file, so typed values stay out;
+- the tested commit and what it ran on, such as
+  ``Tested: commit `abc1234` on iOS, iPhone 17 Pro, iOS 27.1``. With
+  [`QAREN_MACHINE_NAME`](../configuration/#environment) set, the line also names the machine;
+- the video, when it is eligible, with a note that a single frame can show the app between two
+  screens;
+- the plan's title, read from the first `# ` heading of the plan file. It is cleaned like the
+  rest of the comment, but QaReN cannot tell a typed value in it: keep private values out of
+  the title. A plan without that heading shows no title;
+- the plan's lines with ✓ or ✗ per walked line, taken from the walk's own rows, never from
+  the raw plan file, so typed values in them stay out;
 - the failing screenshot, when one is available;
 - collapsed run details.
 
@@ -86,6 +101,9 @@ Published blocks are committed to the pull request branch with a `Qaren-Run: <ru
 trailer, using your own git identity and a push lease on the tested commit. When the branch
 moved, the pull request comes from a fork, or the push destination cannot be verified, a
 second comment carries the blocks' YAML instead.
+
+Set `keepBlocksLocal: true` in the app config to keep saved blocks in the run folder, so
+`qaren publish` never writes them to the pull request.
 
 Only one publisher runs per run at a time. Retrying `qaren publish` reuses a comment it
 already posted rather than posting a duplicate.

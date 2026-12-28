@@ -68,6 +68,32 @@ for (const name of ['check-first-presence', 'fill-first-presence', 'wait-first-p
   });
 }
 
+// Taps that work must keep working: React Native draws a raised view over everything in its layer, but a Modal is
+// presented over the whole app.
+test('Android: a raised view in the Home behind the modal leaves its Close pressable', () => {
+  const a = joinArgs('check-first-presence');
+  const { hosts, typography } = a.reactHostEvidence;
+  const close = hosts.findIndex((h: { testID?: string }) => h.testID === 'qa-promo-close');
+  const modal = typography.nodes.find(
+    (n: { hostType: string }) => n.hostType === 'RCTModalHostView',
+  );
+  const plain = typography.nodes.find(
+    (n: { hostType: string; parentHostIndex: number }) =>
+      n.hostType === 'RCTView' && n.parentHostIndex === modal.parentHostIndex,
+  );
+  assert.ok(hosts[plain.hostIndex].order < hosts[modal.hostIndex].order, 'listed before the modal');
+  hosts.push({ role: null, roleSource: 'none', capabilities: {}, zIndex: 2, order: 99 });
+  typography.nodes.push({
+    ...typography.nodes[close],
+    hostIndex: hosts.length - 1,
+    parentHostIndex: plain.hostIndex,
+    hostType: 'RCTView',
+    text: { kind: 'none' },
+  });
+  const button = joined(a).elements.find((e) => e.testID === 'qa-promo-close');
+  assert.equal(button?.semantic?.press, 'supported');
+});
+
 test('Android check-first: a later tap matching the promo copy no longer keeps the sole Close up', () => {
   const { result, records } = decide(capture('check-first-presence'), [
     target('Target taps: 0', 'check', 23),

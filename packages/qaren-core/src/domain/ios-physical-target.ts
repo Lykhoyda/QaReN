@@ -16,6 +16,11 @@ export interface IosPhysicalTarget {
   runnerBundleId: string;
   /** The app process the CLI launched or reused and proved; the runner binds only this one. */
   appPid: number;
+  /**
+   * The testIDs the runner may tap, set only by a navigation-only walk with a nonempty list. Absent
+   * means the runner only reads. It travels with the target so a relaunched runner keeps the same list.
+   */
+  navigationTargets?: readonly string[];
 }
 
 const KEYS = [
@@ -26,6 +31,15 @@ const KEYS = [
   'teamId',
   'tunnelAddress',
 ] as const;
+
+function isNavigationTargets(value: unknown): value is string[] | undefined {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((target) => typeof target === 'string' && target.trim() !== ''))
+  );
+}
 
 export function isPhysicalIosUdid(value: string): boolean {
   return /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}$/.test(value) || /^[0-9A-Fa-f]{40}$/.test(value);
@@ -53,8 +67,10 @@ function isTunnelAddress(value: string): boolean {
 export function parseIosPhysicalTarget(value: unknown): IosPhysicalTarget | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const v = value as Record<string, unknown>;
-  if (Object.keys(v).sort().join(',') !== KEYS.join(',')) return undefined;
-  const { hardwareUdid, coredeviceId, tunnelAddress, teamId, runnerBundleId, appPid } = v;
+  const { navigationTargets, ...identity } = v;
+  if (Object.keys(identity).sort().join(',') !== KEYS.join(',')) return undefined;
+  if (!isNavigationTargets(navigationTargets)) return undefined;
+  const { hardwareUdid, coredeviceId, tunnelAddress, teamId, runnerBundleId, appPid } = identity;
   if (
     typeof hardwareUdid !== 'string' ||
     !isPhysicalIosUdid(hardwareUdid) ||
@@ -72,5 +88,13 @@ export function parseIosPhysicalTarget(value: unknown): IosPhysicalTarget | unde
     appPid <= 0
   )
     return undefined;
-  return { hardwareUdid, coredeviceId, tunnelAddress, teamId, runnerBundleId, appPid };
+  return {
+    hardwareUdid,
+    coredeviceId,
+    tunnelAddress,
+    teamId,
+    runnerBundleId,
+    appPid,
+    ...(navigationTargets ? { navigationTargets } : {}),
+  };
 }

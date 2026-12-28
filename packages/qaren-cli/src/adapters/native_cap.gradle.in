@@ -1,0 +1,69 @@
+import org.gradle.api.Action
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+abstract class QarenNativeCompile implements BuildService<BuildServiceParameters.None> {}
+def markerPath = System.getProperty('qaren.nativeCap.marker')
+def poolOn = System.getProperty('qaren.nativeCap.pool') != 'off'
+def note = { String line -> try { new File(markerPath) << (line + '\n') } catch (Throwable ignored) {} }
+def bound = Collections.synchronizedSet(new HashSet<String>())
+def slot = null
+// free space on the checkout's volume, read once so every module gets the same answer
+def roomy = gradle.startParameter.currentDir.usableSpace >= @FLOOR@L
+// AGP names each native folder by a hash of its arguments and keeps the hashed text in hash_key.txt
+def nativeKeys = { p ->
+  (new File(p.projectDir, '.cxx/Debug').listFiles() ?: []).collect { new File(it, 'hash_key.txt') }
+    .findAll { it.isFile() }.collect { it.readLines() }
+}
+try {
+  slot = gradle.sharedServices.registerIfAbsent('qarenNativeCompile', QarenNativeCompile,
+    { spec -> spec.maxParallelUsages.set(1) } as Action)
+} catch (Throwable e) { note("error service ${e.getClass().name}") }
+gradle.beforeProject { p ->
+  ['com.android.application', 'com.android.library'].each { id ->
+    p.pluginManager.withPlugin(id) {
+      try {
+        note("agp ${p.path}")
+        def components = p.extensions.getByName('androidComponents')
+        components.onVariants(components.selector().all(), { v ->
+          try {
+            def nb = v.externalNativeBuild
+            if (nb == null) return
+            // read after the module's DSL is final; ndk-build modules are left untouched (D-14)
+            if (p.extensions.getByName('android').externalNativeBuild.cmake.path == null) {
+              note("ndkbuild ${p.path}:${v.name}"); return
+            }
+            if (!poolOn) return
+            // low disk: a module that has a native folder of the developer's keeps its own arguments,
+            // whether or not a QaReN folder exists, so no capped set is written there (D-18)
+            if (!roomy && nativeKeys(p).any { lines -> !lines.any { it.contains('qaren_native') } }) {
+              note("kept ${p.path}:${v.name}"); return
+            }
+            nb.arguments.addAll(['-DCMAKE_JOB_POOLS=qaren_native=@N@',
+                                 '-DCMAKE_JOB_POOL_COMPILE=qaren_native',
+                                 '-DCMAKE_JOB_POOL_LINK=qaren_native'])
+            note("pool ${p.path}:${v.name}")
+          } catch (Throwable e) { note("error pool ${p.path} ${e.getClass().name}") }
+        } as Action)   // explicit: AGP has a Kotlin-lambda and an Action overload
+        if (slot != null) {
+          p.tasks.configureEach { t ->
+            def n = t.name
+            if ((n.startsWith('buildCMake') || n.startsWith('configureCMake')) && n.contains('[')) {
+              try { t.usesService(slot); bound.add(t.path); note("slot ${t.path}") }
+              catch (Throwable e) { note("error slot ${t.path} ${e.getClass().name}") }
+            }
+          }
+        }
+      } catch (Throwable e) { note("error agp ${p.path} ${e.getClass().name}") }
+    }
+  }
+}
+gradle.taskGraph.whenReady { graph ->
+  try {
+    graph.allTasks.each { t ->
+      def c = t.getClass().name.replace('_Decorated', '')
+      if ((c == 'com.android.build.gradle.tasks.ExternalNativeBuildTask' ||
+           c == 'com.android.build.gradle.tasks.ExternalNativeBuildJsonTask') &&
+          t.name.contains('CMake') && !bound.contains(t.path)) note("unbound ${t.path}")
+    }
+  } catch (Throwable e) { note("error graph ${e.getClass().name}") }
+}

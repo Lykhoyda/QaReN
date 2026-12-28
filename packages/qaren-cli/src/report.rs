@@ -1,6 +1,8 @@
+use crate::check_video::CheckVideo;
 use crate::commands::prepare::FailureCodeStr;
-use crate::core::{Ledger, Row};
+use crate::core::{CoverUnproven, DrawnCause, DrawnTextSummary, Ledger, Row, ScrollStatus};
 use crate::failure::{Failure, FailureCode, ScreenNow};
+use crate::interaction::{InteractionPolicy, Resolved};
 use crate::record::{VideoPublication, VideoReason, VideoStatus};
 use crate::redact::{redact_machine, redact_secrets, MachineIdentity};
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("RN_ANDROID_RUNNER_DOWN", "Failed to start device runner: qaren-android-runner APK install failed", "RN_ANDROID_RUNNER_DOWN: QaReN reported an install failure for its Android runner. Check that the emulator or device is online, then run it again."),
     ("RN_ANDROID_RUNNER_DOWN", "", "RN_ANDROID_RUNNER_DOWN: QaReN reported its Android runner as down. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("ANDROID_DEVICE_LOW_MEMORY", "", "ANDROID_DEVICE_LOW_MEMORY: The Android device ran out of memory and stopped QaReN's runner while it was starting. Give the emulator or device more memory, then run QaReN again."),
+    ("ANDROID_WALK_NOT_RESPONDING_IN_FRONT", "", "ANDROID_WALK_NOT_RESPONDING_IN_FRONT: Android's own \"isn't responding\" dialog was in front of the app. Clear it on the emulator or device that ran QaReN, then run it again."),
     ("RN_FAST_RUNNER_DOWN", "", "RN_FAST_RUNNER_DOWN: QaReN reported a runner failure. Run it again. If it repeats, ask the run owner to review the failure locally."),
     ("RN_FAST_RUNNER_START_TIMEOUT", "", "RN_FAST_RUNNER_START_TIMEOUT: QaReN's iOS runner did not finish starting, after one restart when there was time for it; the app and the plan are not the cause. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("APP_LAUNCH_FAILED", "", "APP_LAUNCH_FAILED: QaReN reported an app-launch failure. Check that the app starts on the selected device, then run QaReN again."),
@@ -27,6 +30,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("TARGET_NOT_FOUND", "", "TARGET_NOT_FOUND: QaReN reported a target-not-found condition."),
     ("TARGET_AMBIGUOUS", "", "TARGET_AMBIGUOUS: QaReN reported target ambiguity."),
     ("CHECK_UNSURE", "", "CHECK_UNSURE: QaReN reported an uncertain check."),
+    ("TEXT_CUT", "", "TEXT_CUT: QaReN reported text drawn cut off on screen."),
     ("FIELD_ABSENT", "", "FIELD_ABSENT: QaReN reported that a named control was not on screen."),
     ("FIELD_PRESENCE_UNSURE", "", "FIELD_PRESENCE_UNSURE: QaReN could not prove whether a named control was on screen."),
     ("UNVERIFIED_FILL", "", "UNVERIFIED_FILL: QaReN reported an unverified fill."),
@@ -34,6 +38,7 @@ const PUBLISHED: &[(&str, &str, &str)] = &[
     ("UNVERIFIED_DRAW", "", "UNVERIFIED_DRAW: QaReN reported an unverified drawing."),
     ("DRAW_NOT_REGISTERED", "", "DRAW_NOT_REGISTERED: QaReN reported that no ink appeared in the drawing area."),
     ("DRAW_SURFACE_CHANGED", "", "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent."),
+    ("DRAW_AREA_TOO_SMALL", "the keyboard is open, but QaReN cannot tell", "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that hides the keyboard before the drawing line, then run QaReN again."),
     ("DRAW_AREA_TOO_SMALL", "", "DRAW_AREA_TOO_SMALL: QaReN reported that the drawing area had no free part large enough to draw in; nothing was sent."),
     ("DRAW_PROOF_UNAVAILABLE", "", "DRAW_PROOF_UNAVAILABLE: QaReN could not picture the drawing area to prove the ink. Run it again; if it repeats, ask the run owner to review the failure locally."),
     ("DRAW_NOT_PROVEN", "", "DRAW_NOT_PROVEN: QaReN reported a drawing that no later step proved."),
@@ -80,6 +85,9 @@ pub struct LedgerSummary {
     // Passing presses on an in-app alert or sheet button whose closure alone did not prove which button ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_presses: Vec<UnverifiedPress>,
+    // Passing iOS Waits whose element another view may hide, or for which that could not be checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unproven_covers: Vec<UnprovenCover>,
     // Passing Sign or Draw on lines whose ink a privacy-withheld screenshot could not show; a later step proved them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unverified_draws: Vec<UnverifiedDraw>,
@@ -95,6 +103,9 @@ pub struct LedgerSummary {
     // Lines whose Double tap the runner confirmed as two taps sent back to back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub double_taps: Vec<u64>,
+    // Passing iOS Taps before which QaReN closed the keyboard: a person's first touch there only closes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first_touch_taken: Vec<u64>,
     // One entry per permission opt-in recovery declined.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declined_opt_ins: Vec<DeclinedOptInLine>,
@@ -212,6 +223,12 @@ pub struct BlockCounts {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnprovenCover {
+    pub line: u64,
+    pub cover: CoverUnproven,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UnverifiedPress {
     pub line: u64,
     pub reason: String,
@@ -310,13 +327,26 @@ pub(crate) fn summarize_final(ledger: &Ledger, final_failure: Option<&Failure>) 
         no_visible_change_scrolls: ledger
             .steps
             .iter()
-            .filter(|row| row.outcome == "pass" && row.scroll_detail.is_some())
+            .filter(|row| {
+                row.outcome == "pass"
+                    && row
+                        .scroll_detail
+                        .is_some_and(|detail| detail.status != ScrollStatus::ListDidNotMove)
+            })
             .map(|row| row.line)
             .collect(),
         double_taps: ledger
             .steps
             .iter()
             .filter(|row| row.taps.is_some())
+            .map(|row| row.line)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        first_touch_taken: ledger
+            .steps
+            .iter()
+            .filter(|row| row.outcome == "pass" && row.first_touch_taken)
             .map(|row| row.line)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -365,6 +395,7 @@ pub(crate) fn summarize_final(ledger: &Ledger, final_failure: Option<&Failure>) 
                     .unwrap_or_else(|| "press was not verified".into()),
             })
             .collect(),
+        unproven_covers: unproven_covers(ledger),
         unverified_draws: ledger
             .steps
             .iter()
@@ -398,9 +429,25 @@ pub struct ReportInput<'a> {
     pub app_id: &'a str,
     pub device: &'a str,
     pub ledger: &'a Ledger,
-    pub video: Option<&'a VideoStatus>,
-    // Version and build at launch, and whether the post-walk check matched.
-    pub installed_app: Option<(&'a str, &'a str, bool)>,
+    pub video: Option<RunVideo<'a>>,
+    pub installed_app: Option<InstalledAppReport<'a>>,
+}
+
+// A pull request run states its video in the words of its receipt and its comment; a check in those of its receipt.
+#[derive(Clone, Copy)]
+pub enum RunVideo<'a> {
+    PullRequest(&'a VideoStatus),
+    Check(&'a CheckVideo),
+}
+
+#[derive(Clone, Copy)]
+pub struct InstalledAppReport<'a> {
+    // As read at launch.
+    pub version: &'a str,
+    pub build: &'a str,
+    // Whether the post-walk read found the same build.
+    pub unchanged: bool,
+    pub interaction: &'a Resolved,
 }
 
 // Dynamic prose comes from the child and the app under test: redacted, one line, no Markdown syntax.
@@ -444,6 +491,17 @@ fn screenshot_link(path: &str) -> Option<String> {
 
 fn walked<'a>(input: &'a ReportInput<'_>) -> impl Iterator<Item = &'a Row> {
     input.ledger.steps.iter().filter(|row| row.line != 0)
+}
+
+fn link_sentence(row: &Row) -> Option<String> {
+    let link = row.link.filter(|_| row.outcome == "pass")?;
+    let start = match link.start {
+        crate::core::LinkStart::Open => "the app was open",
+    };
+    Some(format!(
+        "QaReN asked the system to open the link (line {}); {start}. The system does not report whether the app used the link.",
+        row.line
+    ))
 }
 
 fn row_line(row: &Row) -> String {
@@ -544,8 +602,10 @@ fn row_line_with(row: &Row, prose: &dyn Fn(&str) -> String) -> String {
         .taps
         .map(|count| format!("; {count} taps sent back to back"))
         .unwrap_or_default();
+    let first_touch = row.first_touch_note();
+    let pace = row.pace_note();
     format!(
-        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{declaration}\n",
+        "- {mark} line {}{text}{retry}{reason}{kept}{method}{coverage}{reconnect}{target}{inconclusive}{unknown}{taps}{first_touch}{pace}{declaration}\n",
         row.line
     )
 }
@@ -650,7 +710,7 @@ fn video_policy_text(ledger: &Ledger, source: Option<&str>) -> String {
     }
 }
 
-fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {
+pub(crate) fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<String> {
     let publication = ledger
         .video_policy
         .publication(strict, ledger.non_strict_publication.as_ref());
@@ -676,6 +736,15 @@ fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<Strin
         if cause.is_some_and(|cause| cause.reason == crate::core::WithholdCause::RuntimeInput) {
             return Some(format!("the run holds secret runtime inputs.{escape}"));
         }
+        if cause.is_some_and(|cause| cause.reason == crate::core::WithholdCause::RequestFixture) {
+            return Some("the run answers app requests from fixture files.".to_string());
+        }
+        // The field may have left the screen before the published window opened.
+        if let Some(entry) =
+            cause.filter(|cause| cause.reason == crate::core::WithholdCause::UnreadSecure)
+        {
+            return Some(format!("{}{code}.", entry.reason.sentence()));
+        }
         return Some(format!(
             "a protected field or value was on screen in the published window{code}.{escape}"
         ));
@@ -690,6 +759,14 @@ fn video_withholding(ledger: &Ledger, strict: &VideoPublication) -> Option<Strin
     ))
 }
 
+const APP_RESTARTED: &str =
+    "The app's process ended once while QaReN was attaching, and the app was started again.";
+
+// Not after a second end: "once" would be false, and the refusal already names both.
+fn app_restarted_notice(ledger: &Ledger) -> Option<&'static str> {
+    (ledger.attach_restart.is_some() && !ledger.refused_for_ended_app()).then_some(APP_RESTARTED)
+}
+
 pub fn render(input: &ReportInput<'_>) -> String {
     render_final(input, None)
 }
@@ -697,13 +774,18 @@ pub fn render(input: &ReportInput<'_>) -> String {
 fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> String {
     let summary = summarize_final(input.ledger, final_failure);
     let mut out = String::new();
+    let mock = input.ledger.mock.as_ref();
+    let mock_heading = mock.map_or(String::new(), |m| {
+        format!(" · MOCKED · {} · {}", m.scenario, m.confirmation)
+    });
     out.push_str(&format!(
-        "# QaReN check: {}{}{}{}\n\n",
+        "# QaReN check: {}{}{}{}{}\n\n",
         if final_failure.is_some_and(|failure| failure.code.is_refusal()) {
             "REFUSED".to_string()
         } else {
             prose(&summary.verdict_label())
         },
+        mock_heading,
         reconnect_note(&summary),
         opt_in_note(&summary),
         press_guard_note(&summary)
@@ -715,10 +797,13 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         prose(input.app_id),
         prose(input.device)
     ));
-    if let Some((version, build, unchanged)) = input.installed_app {
-        let version = prose(version);
-        let build = prose(build);
-        let line = if unchanged {
+    if let Some(mock) = mock {
+        out.push_str(&format!("Mocked run: {}\n\n", mock.verdict_label()));
+    }
+    if let Some(installed) = input.installed_app {
+        let version = prose(installed.version);
+        let build = prose(installed.build);
+        let line = if installed.unchanged {
             format!(
                 "Tested the installed app (version {version}, build {build}): no React evidence, no model, strict media rules, no recording.\n\n"
             )
@@ -728,10 +813,38 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             )
         };
         out.push_str(&line);
+        out.push_str(&format!(
+            "Interaction policy: {} (source: {}).{}\n\n",
+            installed.interaction.policy.as_str(),
+            prose(&installed.interaction.source),
+            match installed.interaction.policy {
+                InteractionPolicy::NavigationOnly =>
+                    " QaReN typed nothing, and saved blocks were neither used nor saved.",
+                InteractionPolicy::Full => "",
+            }
+        ));
+    }
+    if let Some(notice) = app_restarted_notice(input.ledger) {
+        out.push_str(&format!("{notice}\n\n"));
+    }
+    if let Some(notice) = drawn_text_notice(input.ledger) {
+        out.push_str(&format!("{}\n\n", prose(&notice)));
+    }
+    if let Some(notice) = cover_notice(input.ledger) {
+        out.push_str(&format!("{}\n\n", prose(&notice)));
+    }
+    if let Some(pace_ms) = input.ledger.pace_ms {
+        out.push_str(&format!(
+            "Asked for with --pace: before each tap, scroll, swipe, Back, Open link or dialog step of the plan, wait until {} s have passed since the last step that acted or waited.\n\n",
+            pace_ms / 1000
+        ));
     }
     out.push_str("## What was walked\n\n");
     for row in walked(input) {
         out.push_str(&row_line(row));
+        if let Some(sentence) = link_sentence(row) {
+            out.push_str(&format!("  {sentence}\n"));
+        }
         if let Some(cause) = row.screenshot_withheld {
             out.push_str(&format!("  screenshot withheld ({})\n", cause.as_str()));
         }
@@ -827,11 +940,15 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
         "- {}\n",
         prose(&video_policy_text(input.ledger, input.ledger.video_policy_source.as_deref()))
     ));
-    if let Some(line) = video_outcome_line(
-        input.ledger,
-        &input.ledger.video_publication.clone().unwrap_or_default(),
-        input.video,
-    ) {
+    let video = input.video.and_then(|video| match video {
+        RunVideo::PullRequest(status) => video_outcome_line(
+            input.ledger,
+            &input.ledger.video_publication.clone().unwrap_or_default(),
+            status,
+        ),
+        RunVideo::Check(video) => Some(video.report_line()),
+    });
+    if let Some(line) = video {
         out.push_str(&format!("- {}\n", prose(&line)));
     }
     if let Some(entry) = input
@@ -890,7 +1007,144 @@ fn render_final(input: &ReportInput<'_>, final_failure: Option<&Failure>) -> Str
             speed.failed
         ));
     }
+    if let Some(drawn) = &input.ledger.drawn_text {
+        out.push_str(&drawn_text_line(drawn));
+    }
     out
+}
+
+// A check whose text the reader could not look at in time keeps its pass, so the run says how many a cut text could be among.
+fn drawn_text_gap(ledger: &Ledger) -> Option<String> {
+    use DrawnCause::*;
+    let drawn = ledger.drawn_text.as_ref()?;
+    let count = |causes: &[DrawnCause]| -> u64 {
+        causes
+            .iter()
+            .filter_map(|cause| drawn.causes.get(cause))
+            .sum()
+    };
+    let not_started = count(&[ReaderMissing, ReaderNotReady]);
+    let not_finished = count(&[ReaderUnavailable, ReaderTimeout, ReaderFailed, Budget]);
+    let unchecked = not_started + not_finished;
+    if unchecked == 0 {
+        return None;
+    }
+    let texts = drawn.whole + drawn.cut + drawn.unread + drawn.not_run;
+    let which = if unchecked == texts {
+        "No text was".to_string()
+    } else {
+        format!("{unchecked} of {texts} texts were not")
+    };
+    let why = if not_finished == 0 {
+        "did not start in time"
+    } else {
+        "failed or ran out of time"
+    };
+    Some(format!(
+        "{which} checked for being drawn cut off, because QaReN's text reader {why}. A text drawn cut off could have passed."
+    ))
+}
+
+fn drawn_text_notice(ledger: &Ledger) -> Option<String> {
+    Some(format!(
+        "{} Look at the step screenshots, or run the check again. If this happens on every run, reinstall QaReN.",
+        drawn_text_gap(ledger)?
+    ))
+}
+
+pub fn drawn_text_hint(ledger: &Ledger) -> Option<crate::receipt::Hint> {
+    Some(crate::receipt::Hint {
+        code: "DRAWN_TEXT_NOT_CHECKED".into(),
+        text: format!("▸ drawn text: {}", drawn_text_notice(ledger)?),
+    })
+}
+
+fn unproven_covers(ledger: &Ledger) -> Vec<UnprovenCover> {
+    ledger
+        .steps
+        .iter()
+        .filter(|row| row.outcome == "pass")
+        .filter_map(|row| {
+            row.cover_unproven.map(|cover| UnprovenCover {
+                line: row.line,
+                cover,
+            })
+        })
+        .collect()
+}
+
+fn cover_notice(ledger: &Ledger) -> Option<String> {
+    let covers = unproven_covers(ledger);
+    let lines = |cover: CoverUnproven| -> Vec<String> {
+        covers
+            .iter()
+            .filter(|unproven| unproven.cover == cover)
+            .map(|unproven| unproven.line.to_string())
+            .collect()
+    };
+    let suspect = lines(CoverUnproven::Suspect);
+    let unchecked = lines(CoverUnproven::Unchecked);
+    let notices: Vec<String> = [
+        match suspect.as_slice() {
+            [] => None,
+            [line] => Some(format!(
+                "Line {line} passed. Just after it, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshot, taken at the pass."
+            )),
+            lines => Some(format!(
+                "Lines {} passed. Just after each, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshots, taken at the pass.",
+                lines.join(", ")
+            )),
+        },
+        match unchecked.as_slice() {
+            [] => None,
+            [line] => Some(format!(
+                "Line {line} passed, but QaReN could not check what lay over its element just after it."
+            )),
+            lines => Some(format!(
+                "Lines {} passed, but QaReN could not check what lay over their elements just after them.",
+                lines.join(", ")
+            )),
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!notices.is_empty()).then(|| notices.join(" "))
+}
+
+pub fn cover_hint(ledger: &Ledger) -> Option<crate::receipt::Hint> {
+    Some(crate::receipt::Hint {
+        code: "COVER_NOT_PROVEN".into(),
+        text: format!("▸ covers: {}", cover_notice(ledger)?),
+    })
+}
+
+fn drawn_text_line(drawn: &DrawnTextSummary) -> String {
+    let causes = |label: &str, not_run: bool| {
+        let named: Vec<String> = drawn
+            .causes
+            .iter()
+            .filter(|(cause, _)| cause.not_run() == not_run)
+            .map(|(cause, count)| format!("{count} {}", cause.as_str()))
+            .collect();
+        (!named.is_empty()).then(|| format!("{label}: {}", named.join(", ")))
+    };
+    let why: Vec<String> = [causes("not read", false), causes("not run", true)]
+        .into_iter()
+        .flatten()
+        .collect();
+    format!(
+        "- Drawn text: {} read whole, {} cut, {} not read, {} not run{}\n",
+        drawn.whole,
+        drawn.cut,
+        drawn.unread,
+        drawn.not_run,
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", why.join("; "))
+        }
+    )
 }
 
 // Ids and labels are app text: escaped like the failure line's app text, then framed.
@@ -987,15 +1241,38 @@ pub(crate) fn render_physical_iphone(phone: &crate::runrecord::IosPhysicalResour
     )
 }
 
+// A run that installed an APK named with `--app`: which file, and that its native code is unproven.
+pub(crate) fn render_supplied_apk(
+    plan: &crate::buildplan::BuildPlan,
+    result: crate::receipt::ReceiptResult,
+    failure: Option<&crate::failure::Failure>,
+) -> Option<String> {
+    let path = plan.supplied_path.as_ref().filter(|_| plan.is_supplied())?;
+    let mut out = format!(
+        "\n## Supplied APK\n\n- file: {}\n- sha256: {}\n- native source proof: {}\n",
+        prose(&path.display().to_string()),
+        prose(plan.artifact.as_ref().map_or("", |a| a.sha256.as_str())),
+        prose(plan.native_source_proof.as_deref().unwrap_or_default()),
+    );
+    if let Some(words) = crate::app_file::older_apk_words(plan, result, failure) {
+        out.push_str(&format!("- Next step: {}\n", prose(&words)));
+    }
+    Some(out)
+}
+
 pub(crate) fn write_physical_iphone(
     report: &Path,
     phone: &crate::runrecord::IosPhysicalResource,
 ) -> Result<(), Failure> {
+    append_section(report, &render_physical_iphone(phone))
+}
+
+pub(crate) fn append_section(report: &Path, section: &str) -> Result<(), Failure> {
     use std::io::Write;
     std::fs::OpenOptions::new()
         .append(true)
         .open(report)
-        .and_then(|mut file| file.write_all(render_physical_iphone(phone).as_bytes()))
+        .and_then(|mut file| file.write_all(section.as_bytes()))
         .map_err(|e| {
             Failure::new(
                 "report",
@@ -1059,11 +1336,14 @@ pub(crate) fn write_host(
 
 pub struct PrRun<'a> {
     pub tested_sha: &'a str,
+    // From tested_on::words, which admits only strict forms: the comment shows it without redaction.
+    pub tested_on: Option<&'a str>,
     pub tested_older_commit: bool,
     pub video: &'a VideoStatus,
     pub video_continuity: &'a [crate::record::VideoStall],
     pub screenshot: Option<&'a str>,
     pub plan_sha256: &'a str,
+    pub plan_title: Option<&'a str>,
     pub video_publication: &'a VideoPublication,
 }
 
@@ -1146,51 +1426,85 @@ fn public_video_unavailable_line(video: &VideoStatus, ledger: &Ledger) -> Option
     video_unavailable_line(&fixed, Some(ledger))
 }
 
-// Shared across the local report, run receipt, and publication surfaces.
+pub(crate) struct Interruption {
+    pub cause: String,
+    pub planned: bool,
+    pub next: &'static str,
+}
+
+// The counted event that ended the app's continuity; None for a run from before QaReN recorded these events.
+pub(crate) fn interruption(ledger: &Ledger) -> Option<Interruption> {
+    const QAREN_GAP: &str = "this is a QaReN gap; include the run id in feedback";
+    let event = ledger.first_counted()?;
+    let at = continuity_location(ledger, event);
+    if event.planned() {
+        let place = event.line.map_or(at, |line| format!("line {line}"));
+        return Some(Interruption {
+            cause: format!(
+                "the plan restarted the app at {place} (signal: app-process-changed, owner: app)"
+            ),
+            planned: true,
+            next: "QaReN publishes only a video of one unbroken app process",
+        });
+    }
+    let (cause, next) = match event.owner() {
+        "app" => (
+            format!("the app's process changed or stopped at {at}"),
+            "check the app's crash log",
+        ),
+        "dev-client" => {
+            let front = match event.signal {
+                crate::core::ContinuitySignal::DevClientPicker => "picker",
+                crate::core::ContinuitySignal::FirstRunTutorial => "first-run tutorial",
+                _ => match event
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail["front"].as_str())
+                {
+                    Some("dev-fab") => "dev button",
+                    Some("dev-menu") => "dev menu",
+                    Some("dev-redbox") => "error overlay",
+                    Some("picker") => "picker",
+                    _ => "overlay",
+                },
+            };
+            (
+                format!("the dev client's {front} came to the front at {at}"),
+                QAREN_GAP,
+            )
+        }
+        _ => {
+            let cause = match event.signal {
+                crate::core::ContinuitySignal::RunnerRecovery | crate::core::ContinuitySignal::RunnerLeak =>
+                    format!("QaReN's runner restarted at {at} and QaReN could not confirm the app's process afterwards"),
+                crate::core::ContinuitySignal::AppProcessUnproven => format!("QaReN could not read the app's process at {at}"),
+                _ => format!("QaReN recorded an unrecognized continuity signal at {at}"),
+            };
+            (cause, QAREN_GAP)
+        }
+    };
+    let signal = serde_json::to_value(event.signal).unwrap_or_default();
+    let timing = if admission_offset_ms(ledger, event).is_some() {
+        "; times mark observation completion"
+    } else {
+        ""
+    };
+    Some(Interruption {
+        cause: format!(
+            "{cause} (signal: {}, owner: {}){timing}",
+            signal.as_str().unwrap_or("unknown"),
+            event.owner()
+        ),
+        planned: false,
+        next,
+    })
+}
+
+// Shared across the pull request run's report, its receipt, and publication surfaces.
 pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> Option<String> {
     if video.reason() == Some(VideoReason::Interrupted) {
-        if let Some((ledger, event)) =
-            ledger.and_then(|ledger| ledger.first_counted().map(|event| (ledger, event)))
-        {
-            let at = continuity_location(ledger, event);
-            let (cause, next) = match event.owner() {
-                "app" => (
-                    format!("the app's process changed or stopped at {at}"),
-                    "check the app's crash log",
-                ),
-                "dev-client" => {
-                    let front = match event.signal {
-                        crate::core::ContinuitySignal::DevClientPicker => "picker",
-                        crate::core::ContinuitySignal::FirstRunTutorial => "first-run tutorial",
-                        _ => match event
-                            .detail
-                            .as_ref()
-                            .and_then(|detail| detail["front"].as_str())
-                        {
-                            Some("dev-fab") => "dev button",
-                            Some("dev-menu") => "dev menu",
-                            Some("dev-redbox") => "error overlay",
-                            Some("picker") => "picker",
-                            _ => "overlay",
-                        },
-                    };
-                    (
-                        format!("the dev client's {front} came to the front at {at}"),
-                        "this is a QaReN gap; include the run id in feedback",
-                    )
-                }
-                _ => {
-                    let cause = match event.signal {
-                        crate::core::ContinuitySignal::RunnerRecovery | crate::core::ContinuitySignal::RunnerLeak =>
-                            format!("QaReN's runner restarted at {at} and QaReN could not confirm the app's process afterwards"),
-                        crate::core::ContinuitySignal::AppProcessUnproven => format!("QaReN could not read the app's process at {at}"),
-                        _ => format!("QaReN recorded an unrecognized continuity signal at {at}"),
-                    };
-                    (cause, "this is a QaReN gap; include the run id in feedback")
-                }
-            };
-            let signal = serde_json::to_value(event.signal).unwrap_or_default();
-            return Some(format!("Video not published: app continuity was interrupted after admission; {cause} (signal: {}, owner: {}); times mark observation completion; {next}", signal.as_str().unwrap_or("unknown"), event.owner()));
+        if let Some(Interruption { cause, next, .. }) = ledger.and_then(interruption) {
+            return Some(format!("Video not published: app continuity was interrupted after admission; {cause}; {next}"));
         }
     }
     let (detail, next) = match video {
@@ -1211,6 +1525,9 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
                 VideoReason::NoAdmittedFrame | VideoReason::NoWindow => {
                     "the walk ended before any admitted frame; re-run"
                 }
+                VideoReason::NoFrameAfterLogin => {
+                    "the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then re-run qaren pr"
+                }
                 VideoReason::PublishedCopyMissing => {
                     "the published copy is missing; re-run `qaren pr`"
                 }
@@ -1224,6 +1541,9 @@ pub fn video_unavailable_line(video: &VideoStatus, ledger: Option<&Ledger>) -> O
                 }
                 VideoReason::PrivateHistoryWithheld => {
                     "record the journey in one check, without --continue-from"
+                }
+                VideoReason::RequestFixtureWithheld => {
+                    "use a separate run without request fixtures for visual evidence"
                 }
                 VideoReason::AndroidUnsupported => "use an Android API 34 or newer target",
                 VideoReason::Other => "check the recording diagnostics and re-run qaren pr",
@@ -1278,25 +1598,28 @@ pub fn public_video_outcome_line(
 pub fn video_outcome_line(
     ledger: &Ledger,
     strict: &VideoPublication,
-    video: Option<&VideoStatus>,
+    video: &VideoStatus,
 ) -> Option<String> {
-    match video_withholding(ledger, strict) {
-        Some(reason) => Some(format!("Video withheld: {reason}")),
-        None => video.and_then(|video| {
+    video_withholding(ledger, strict)
+        .map(|reason| format!("Video withheld: {reason}"))
+        .or_else(|| {
             video_unavailable_line(video, Some(ledger)).or_else(|| runner_recovery_line(ledger))
-        }),
-    }
+        })
+}
+
+fn admission_offset_ms(ledger: &Ledger, event: &crate::core::ContinuityEvent) -> Option<u64> {
+    event.at_ms.checked_sub(ledger.admitted_at_ms?)
 }
 
 fn continuity_location(ledger: &Ledger, event: &crate::core::ContinuityEvent) -> String {
-    let at = ledger
-        .admitted_at_ms
-        .and_then(|admitted| event.at_ms.checked_sub(admitted))
-        .map(|ms| format!("{}:{:02}", ms / 60_000, ms / 1000 % 60))
-        .unwrap_or_else(|| "an unrecorded offset".into());
-    match event.line {
-        Some(line) => format!("{at} after admission (line {line})"),
-        None => format!("{at} after admission"),
+    let at = admission_offset_ms(ledger, event)
+        .map(|ms| format!("{}:{:02} after admission", ms / 60_000, ms / 1000 % 60));
+    match (at, event.line) {
+        (Some(at), Some(line)) => format!("{at} (line {line})"),
+        (Some(at), None) => at,
+        // refusal_ledger leaves out the core's admission time; with it, a refused walk's video would be prepared.
+        (None, Some(line)) => format!("line {line}"),
+        (None, None) => "an unrecorded time after admission".into(),
     }
 }
 
@@ -1344,7 +1667,7 @@ fn continuity_lines(pr: &PrRun<'_>) -> String {
         .collect()
 }
 
-const VIDEO_ATTACHED: &str = "Video of the walk is attached below.\n\n";
+const VIDEO_ATTACHED: &str = "Video of the walk is attached below. A single frame can show a screen half-drawn while the app moves to the next one; play the video to see whether it stays that way.\n\n";
 pub const PROOF_START: &str = "<!-- qaren-proof:start -->";
 pub const PROOF_END: &str = "<!-- qaren-proof:end -->";
 
@@ -1368,8 +1691,11 @@ pub fn render_pr_description(
             .trim_end()
             .to_string(),
     };
+    let gap = drawn_text_gap(input.ledger)
+        .map(|gap| format!("{}\n\n", clean(&gap)))
+        .unwrap_or_default();
     format!(
-        "{PROOF_START}\n**QA proof** · {} · commit `{}` on {} · [QaReN comment]({comment_url})\n\n{video}\n\n{PROOF_END}\n",
+        "{PROOF_START}\n**QA proof** · {} · commit `{}` on {} · [QaReN comment]({comment_url})\n\n{gap}{video}\n\n{PROOF_END}\n",
         verdict_label(input.ledger, refusal),
         prose(&short),
         clean(input.platform)
@@ -1428,20 +1754,29 @@ pub fn render_pr_comment(
     out.push_str(&opt_in_note(&summary));
     out.push_str(&press_guard_note(&summary));
     out.push_str("\n\n");
-    out.push_str(&format!(
-        "Tested: commit `{}` on {}",
-        prose(&short),
-        prose(input.platform)
-    ));
-    if pr.tested_older_commit {
-        out.push_str(
-            " — this tested an older commit; the pull request moved on while the run was going",
-        );
-    }
+    let tested = |on: &str| {
+        let older = if pr.tested_older_commit {
+            " — this tested an older commit; the pull request moved on while the run was going"
+        } else {
+            ""
+        };
+        format!("Tested: commit `{}` on {on}{older}", prose(&short))
+    };
+    let tested_line = out.matches('\n').count();
+    out.push_str(&tested(&prose(input.platform)));
     out.push_str("\n\n");
+    if let Some(notice) = app_restarted_notice(input.ledger) {
+        out.push_str(&format!("{notice}\n\n"));
+    }
+    if let Some(gap) = drawn_text_gap(input.ledger) {
+        out.push_str(&format!("{}\n\n", clean(&gap)));
+    }
     out.push_str(&format!("{}\n\n", clean(&video_policy_text(input.ledger, Some(PUBLIC_CONFIG)))));
     out.push_str(&video_lines(input, pr, &clean));
-    out.push_str("**Plan**\n\n");
+    match pr.plan_title {
+        Some(title) => out.push_str(&format!("**Plan:** {}\n\n", clean(title))),
+        None => out.push_str("**Plan**\n\n"),
+    }
     for row in walked(input) {
         let mut shown = row.clone();
         shown.reason = row
@@ -1488,7 +1823,17 @@ pub fn render_pr_comment(
         ));
     }
     out.push_str("\n\n</details>\n");
-    redact_machine(&public(&redact_machine(&out, machine)), machine)
+    let safe = redact_machine(&public(&redact_machine(&out, machine)), machine);
+    // The device words go in last: redaction masks the simulator's name, which is often its model. Text that
+    // redaction withheld whole has other lines, and stays withheld.
+    let Some(line) = pr.tested_on.map(tested) else {
+        return safe;
+    };
+    let mut lines: Vec<&str> = safe.split('\n').collect();
+    if lines.len() == out.split('\n').count() && lines[tested_line].starts_with("Tested: ") {
+        lines[tested_line] = &line;
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -1601,11 +1946,13 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &VideoStatus::Available,
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: &VideoPublication::Eligible,
                 },
                 &MachineIdentity::default(),
@@ -1635,14 +1982,14 @@ mod tests {
             let strict = ledger.video_publication.clone().unwrap_or_default();
             let input = ReportInput {
                 installed_app: None,
-                video: Some(&video),
+                video: Some(RunVideo::PullRequest(&video)),
                 run_id: "check-test",
                 platform: "ios",
                 app_id: "com.example",
                 device: "test-device",
                 ledger: &ledger,
             };
-            let summary = video_outcome_line(&ledger, &strict, Some(&video)).unwrap();
+            let summary = video_outcome_line(&ledger, &strict, &video).unwrap();
             assert!(summary.starts_with("Video withheld: "), "{summary}");
             let report = render(&input);
             let comment = render_pr_comment(
@@ -1650,11 +1997,13 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &video,
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: &strict,
                 },
                 &MachineIdentity::default(),
@@ -1673,7 +2022,7 @@ mod tests {
         .unwrap();
         let video = VideoStatus::unavailable("no admitted app frame was recorded".into());
         let summary =
-            video_outcome_line(&ledger, &VideoPublication::Eligible, Some(&video)).unwrap();
+            video_outcome_line(&ledger, &VideoPublication::Eligible, &video).unwrap();
         assert!(
             summary.starts_with("Video not published: no admitted app frame was recorded;"),
             "{summary}"
@@ -1745,6 +2094,37 @@ mod tests {
         assert!(report.contains("## Request faults"), "{report}");
         assert!(
             report.contains("line 3: 2 of 2 requests failed with a network error"),
+            "{report}"
+        );
+    }
+
+    // Intent of the Open link step: the report says what QaReN did with a link and claims nothing about the app.
+    #[test]
+    fn the_report_says_that_a_passed_link_line_only_asked_the_system() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [],
+            "steps": [{ "block": "b", "line": 7, "attempt": 1, "kind": "step", "resolvedBy": "exact",
+                "t": 0, "outcome": "pass", "text": "1. Open link \"rndatest://…\"",
+                "link": { "start": "open", "prompt": "answered" } }],
+            "jev": { "calls": 0, "medianMs": 0 },
+            "llmTurns": 0, "escapes": 0, "recoveries": 0
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&ledger).unwrap()["steps"][0]["link"],
+            serde_json::json!({ "start": "open", "prompt": "answered" })
+        );
+        let report = render(&ReportInput {
+            installed_app: None,
+            video: None,
+            run_id: "check-test",
+            platform: "ios",
+            app_id: "com.example",
+            device: "test-device",
+            ledger: &ledger,
+        });
+        assert!(
+            report.contains("QaReN asked the system to open the link (line 7); the app was open. The system does not report whether the app used the link."),
             "{report}"
         );
     }
@@ -1947,11 +2327,13 @@ mod tests {
         );
         let pr = PrRun {
             tested_sha: "abcdef1234567",
+            tested_on: None,
             tested_older_commit: false,
             video: &VideoStatus::Available,
             video_continuity: &[],
             screenshot: None,
             plan_sha256: "plan-hash",
+            plan_title: None,
             video_publication: &VideoPublication::Eligible,
         };
         let comment = render_pr_comment(&input, None, &pr, &MachineIdentity::default());
@@ -2038,11 +2420,13 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video: &VideoStatus::Available,
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: &VideoPublication::Eligible,
                 },
                 &MachineIdentity::default(),
@@ -2088,6 +2472,10 @@ mod tests {
                 "ANDROID_DEVICE_LOW_MEMORY: The Android device ran out of memory and stopped QaReN's runner while it was starting. Give the emulator or device more memory, then run QaReN again.",
             ),
             (
+                format!("ANDROID_WALK_NOT_RESPONDING_IN_FRONT: {row}"),
+                "ANDROID_WALK_NOT_RESPONDING_IN_FRONT: Android's own \"isn't responding\" dialog was in front of the app. Clear it on the emulator or device that ran QaReN, then run it again.",
+            ),
+            (
                 format!("RN_FAST_RUNNER_DOWN: {row}"),
                 "RN_FAST_RUNNER_DOWN: QaReN reported a runner failure. Run it again. If it repeats, ask the run owner to review the failure locally.",
             ),
@@ -2112,6 +2500,10 @@ mod tests {
                 "CHECK_UNSURE: QaReN reported an uncertain check.",
             ),
             (
+                format!("TEXT_CUT: {row}"),
+                "TEXT_CUT: QaReN reported text drawn cut off on screen.",
+            ),
+            (
                 format!("UNVERIFIED_FILL: {row}"),
                 "UNVERIFIED_FILL: QaReN reported an unverified fill.",
             ),
@@ -2130,6 +2522,10 @@ mod tests {
             (
                 format!("DRAW_SURFACE_CHANGED: {row}"),
                 "DRAW_SURFACE_CHANGED: QaReN reported that the drawing area changed while it drew; nothing more was sent.",
+            ),
+            (
+                format!("DRAW_AREA_TOO_SMALL: the keyboard is open, but QaReN cannot tell which part of the screen it covers; nothing was sent {row}"),
+                "DRAW_AREA_TOO_SMALL: QaReN reported that the keyboard was open and that it could not tell which part of the screen the keyboard covered; nothing was sent. Add a step that hides the keyboard before the drawing line, then run QaReN again.",
             ),
             (
                 format!("DRAW_AREA_TOO_SMALL: {row}"),
@@ -2239,6 +2635,60 @@ mod tests {
         let json = serde_json::to_value(summarize(&clean)).unwrap();
         assert!(json.get("unverified_fills").is_none());
         assert!(json.get("unverified_presses").is_none());
+    }
+
+    // Intent: every passed line whose element another view may hide is named, and only those (approved
+    // plan for iOS Waits on covered elements, row R1.14).
+    #[test]
+    fn a_cover_notice_names_each_passed_line_once() {
+        let row = |line: u64, outcome: &str, cover: Option<&str>| {
+            let mut row = serde_json::json!({
+                "block": "b", "line": line, "attempt": 1, "kind": "step",
+                "resolvedBy": "exact", "t": 0, "outcome": outcome,
+            });
+            if let Some(cover) = cover {
+                row["coverUnproven"] = cover.into();
+            }
+            row
+        };
+        let ledger = |steps: Vec<serde_json::Value>| -> Ledger {
+            serde_json::from_value(serde_json::json!({
+                "verdict": "PASS", "path": "walk", "blocks": [], "steps": steps,
+                "jev": { "calls": 0, "medianMs": 0 },
+                "llmTurns": 0, "escapes": 0, "recoveries": 0,
+            }))
+            .unwrap()
+        };
+        for (steps, notice) in [
+            (vec![row(3, "pass", None)], None),
+            (vec![row(3, "retry", Some("suspect"))], None),
+            (
+                vec![row(12, "pass", Some("unchecked"))],
+                Some("Line 12 passed, but QaReN could not check what lay over its element just after it."),
+            ),
+            (
+                vec![
+                    row(3, "pass", Some("suspect")),
+                    row(4, "pass", Some("unchecked")),
+                    row(9, "pass", Some("suspect")),
+                    row(10, "pass", Some("unchecked")),
+                ],
+                Some("Lines 3, 9 passed. Just after each, another view lay over the middle of its element and QaReN could not tell whether it hides it. Compare the step screenshots, taken at the pass. Lines 4, 10 passed, but QaReN could not check what lay over their elements just after them."),
+            ),
+        ] {
+            assert_eq!(cover_notice(&ledger(steps)).as_deref(), notice);
+        }
+        let covered = ledger(vec![
+            row(3, "pass", Some("suspect")),
+            row(4, "retry", Some("suspect")),
+        ]);
+        let listed = serde_json::to_value(summarize(&covered)).unwrap();
+        assert_eq!(
+            listed["unproven_covers"],
+            serde_json::json!([{ "line": 3, "cover": "suspect" }])
+        );
+        let clean = serde_json::to_value(summarize(&ledger(vec![row(1, "pass", None)]))).unwrap();
+        assert!(clean.get("unproven_covers").is_none());
     }
 
     #[test]
@@ -2442,11 +2892,13 @@ mod tests {
             None,
             &PrRun {
                 tested_sha: "abcdef1234567",
+                tested_on: None,
                 tested_older_commit: false,
                 video: &VideoStatus::Available,
                 video_continuity: &[],
                 screenshot: None,
                 plan_sha256: "plan-hash",
+                plan_title: None,
                 video_publication: &VideoPublication::Eligible,
             },
             &MachineIdentity::default(),
@@ -2854,6 +3306,33 @@ mod tests {
         assert!(row_line(&ledger.steps[0]).contains("SCROLL\\_NO\\_VISIBLE\\_CHANGE"));
     }
 
+    // README, plain Scroll: the step passes, and the report warns that the list did not move. The receipt's list of
+    // scrolls that changed nothing leaves the line out, as the screen did change.
+    #[test]
+    fn a_scroll_that_left_its_list_in_place_passes_with_a_warning() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [],
+            "steps": [
+                { "block": "b", "line": 16, "attempt": 1, "kind": "step", "resolvedBy": "exact",
+                  "t": 0, "outcome": "pass", "reason": "withheld",
+                  "scrollBand": { "status": "overlay-cut" },
+                  "scrollDetail": { "status": "list_did_not_move", "attempts": 1 } },
+            ],
+            "jev": { "calls": 0, "medianMs": 0 }, "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        }))
+        .unwrap();
+        let saved = serde_json::to_value(&ledger.steps[0]).unwrap();
+        assert_eq!(
+            saved["scrollDetail"],
+            serde_json::json!({ "status": "list_did_not_move", "attempts": 1 })
+        );
+        let line = row_line(&ledger.steps[0]);
+        assert!(line.contains("nothing inside the scroll view moved"), "{line}");
+        assert!(!line.contains("withheld"), "{line}");
+        let summary = serde_json::to_value(summarize(&ledger)).unwrap();
+        assert!(summary.get("no_visible_change_scrolls").is_none(), "{summary}");
+    }
+
     #[test]
     fn dev_error_retry_rows_keep_the_variant_and_count_and_drop_unknown_ones() {
         let ledger: Ledger = serde_json::from_value(serde_json::json!({
@@ -2964,11 +3443,13 @@ mod tests {
                 None,
                 &PrRun {
                     tested_sha: "abcdef1234567",
+                    tested_on: None,
                     tested_older_commit: false,
                     video,
                     video_continuity: &[],
                     screenshot: None,
                     plan_sha256: "plan-hash",
+                    plan_title: None,
                     video_publication: publication,
                 },
                 &MachineIdentity::default(),
@@ -3037,6 +3518,53 @@ mod tests {
         assert!(section.contains(" on connection-ios · "), "{section}");
     }
 
+    // Intent: whoever reads the report must see which rule limited the run and who chose it.
+    #[test]
+    fn an_installed_app_report_states_the_interaction_policy_and_its_source() {
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "verdict": "PASS", "path": "walk", "blocks": [], "steps": [],
+            "jev": { "calls": 0, "medianMs": 0 },
+            "llmTurns": 0, "escapes": 0, "recoveries": 0,
+        }))
+        .unwrap();
+        for (policy, source, line) in [
+            (
+                InteractionPolicy::NavigationOnly,
+                "--navigation-only",
+                "Interaction policy: navigation-only (source: --navigation-only). QaReN typed nothing, and saved blocks were neither used nor saved.",
+            ),
+            (
+                InteractionPolicy::Full,
+                "default",
+                "Interaction policy: full (source: default).",
+            ),
+        ] {
+            let interaction = Resolved {
+                policy,
+                source: source.to_string(),
+            };
+            let report = render(&ReportInput {
+                video: None,
+                run_id: "check-test",
+                platform: "ios",
+                app_id: "com.example",
+                device: "test-device",
+                ledger: &ledger,
+                installed_app: Some(InstalledAppReport {
+                    version: "9.8.7",
+                    build: "654",
+                    unchanged: true,
+                    interaction: &interaction,
+                }),
+            });
+            assert_eq!(
+                report.lines().filter(|text| *text == line).count(),
+                1,
+                "{report}"
+            );
+        }
+    }
+
     #[test]
     fn an_installed_app_run_names_the_tested_build_once_under_the_header() {
         let ledger: Ledger = serde_json::from_value(serde_json::json!({
@@ -3045,6 +3573,18 @@ mod tests {
             "llmTurns": 0, "escapes": 0, "recoveries": 0,
         }))
         .unwrap();
+        let full = Resolved {
+            policy: InteractionPolicy::Full,
+            source: "default".to_string(),
+        };
+        let build = |unchanged| {
+            Some(InstalledAppReport {
+                version: "9.8.7",
+                build: "654",
+                unchanged,
+                interaction: &full,
+            })
+        };
         let input = |installed_app| ReportInput {
             video: None,
             run_id: "check-test",
@@ -3055,14 +3595,14 @@ mod tests {
             installed_app,
         };
         let line = "Tested the installed app (version 9.8.7, build 654): no React evidence, no model, strict media rules, no recording.";
-        let report = render(&input(Some(("9.8.7", "654", true))));
+        let report = render(&input(build(true)));
         assert_eq!(report.matches(line).count(), 1, "{report}");
         assert!(
             report.find(line).unwrap() < report.find("## What was walked").unwrap(),
             "{report}"
         );
         let line = "Started on the installed app (version 9.8.7, build 654); it changed or could not be read before the run ended, so this result does not describe that build.";
-        let report = render(&input(Some(("9.8.7", "654", false))));
+        let report = render(&input(build(false)));
         assert_eq!(
             report.lines().filter(|text| *text == line).count(),
             1,
@@ -3114,11 +3654,13 @@ mod tests {
             None,
             &PrRun {
                 tested_sha: "abcdef1234567",
+                tested_on: None,
                 tested_older_commit: false,
                 video: &VideoStatus::Available,
                 video_continuity: &[],
                 screenshot: None,
                 plan_sha256: "plan-hash",
+                plan_title: None,
                 video_publication: &VideoPublication::Eligible,
             },
             &MachineIdentity::default(),
@@ -3285,6 +3827,37 @@ mod tests {
         assert!(render(&press_guard_input(&one)).starts_with(
             "# QaReN check: FAIL · 1 press sent after an inconclusive live check · outcome unknown for 1 press command\n"
         ));
+    }
+
+    // A person's first touch only closes the keyboard there, and a passing Tap has to say so.
+    #[test]
+    fn a_first_touch_row_is_noted_on_its_line_and_listed_only_when_it_passed() {
+        let ledger = press_guard_ledger(
+            "FAIL",
+            serde_json::json!([
+                {"block": "qa", "operationId": 1, "line": 1, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "pass",
+                    "text": "1. Tap \"send\"", "firstTouchTaken": true},
+                {"block": "qa", "operationId": 2, "line": 2, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "pass", "text": "2. Tap \"go\""},
+                {"block": "qa", "operationId": 3, "line": 3, "attempt": 1, "kind": "step",
+                    "resolvedBy": "exact", "t": 0, "outcome": "fail",
+                    "text": "3. Tap \"done\"", "firstTouchTaken": true}
+            ]),
+        );
+        let report = render(&press_guard_input(&ledger));
+        for line in [
+            "- ✓ line 1: 1. Tap \"send\"; the first touch would only have closed the keyboard, so QaReN closed it first\n",
+            "- ✓ line 2: 2. Tap \"go\"\n",
+            "- ✗ line 3: 3. Tap \"done\"; the first touch would only have closed the keyboard, so QaReN closed it first\n",
+        ] {
+            assert!(report.contains(line), "{line}{report}");
+        }
+        let summary = serde_json::to_value(summarize(&ledger)).unwrap();
+        assert_eq!(summary["first_touch_taken"], serde_json::json!([1]));
+        let plain = press_guard_ledger("PASS", serde_json::json!([]));
+        let summary = serde_json::to_value(summarize(&plain)).unwrap();
+        assert!(summary.get("first_touch_taken").is_none());
     }
 
     #[test]

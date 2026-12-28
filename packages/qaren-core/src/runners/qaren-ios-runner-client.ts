@@ -19,8 +19,10 @@ import {
   type ProvenanceReporter,
 } from '../qa/label-provenance.js';
 import { systemModalDiagnostic } from '../domain/system-modal-diagnostic.js';
+import { prepareRunnerStart, repairRunner } from '../domain/mock-world.js';
 import { SETTLE_DEFAULT_BUDGET_MS } from '../lifecycle/settle.js';
 import { currentInputs } from '../qa/inputs.js';
+import { runnerMessage } from './runner-text.js';
 import {
   diagnosticField,
   diagnosticKind,
@@ -137,10 +139,12 @@ import {
   physicalDerivedDataPath,
   physicalRunnerLaunchArgs,
   physicalRunnerNotBuiltMessage,
+  removePhysicalRunnerResults,
   runXcodebuildCapturing,
   runnerHttpHost,
   signingFailureCause,
   type PhysicalRunnerBuildStatus,
+  type RunnerResultsRemoval,
 } from './ios-physical-runner.js';
 
 // Warm-launch ready gate. Overridable via RN_FAST_RUNNER_READY_TIMEOUT_MS
@@ -200,6 +204,7 @@ const STRICT_LIVE_HIT_CAPABILITY = 'STRICT_LIVE_HIT_V1';
 const LIVE_HIT_PROBE_CAPABILITY = 'LIVE_HIT_PROBE_V1';
 const DRAG_END_HOLD_CAPABILITY = 'DRAG_END_HOLD_V1';
 const DOUBLE_TAP_CAPABILITY = 'DOUBLE_TAP_V1';
+const SYSTEM_ALERT_TITLE_CAPABILITY = 'SYSTEM_ALERT_TITLE_V1';
 const FAST_RUNNER_PROJECT = resolveNativeRunnerDir('qaren-ios-runner');
 
 // xcodebuild chunks can split handshake lines, so the parser retains incomplete lines.
@@ -390,7 +395,8 @@ function appendRunnerOutput(stream: 'stdout' | 'stderr', chunk: string): void {
       string,
     ][])
       if (line.includes(marker)) runnerMarkers[key] += 1;
-  if (currentInputs()?.hasInputs) {
+  const inputs = currentInputs();
+  if (inputs?.hasInputs || inputs?.withholdsScreenText) {
     runnerOutputTail = '[private output withheld]';
     return;
   }
@@ -1025,6 +1031,11 @@ export async function preparePhysicalRunner(
   }
 }
 
+/** The CLI's cleanup after a run whose core could not remove its own XCTest results. */
+export function removeTeamRunnerResults(teamId: string): RunnerResultsRemoval {
+  return removePhysicalRunnerResults(FAST_RUNNER_PROJECT, teamId);
+}
+
 const PHYSICAL_BUILD_LOCK_POLL_MS = 500;
 
 async function ensureTeamRunner(
@@ -1125,14 +1136,17 @@ export async function startFastRunner(
   const fixture = preparation ? await preparation : undefined;
   const runnerTestFaultEnv = runnerTestFaultForwarded ? {} : buildRunnerTestFaultEnv(process.env);
 
-  // shortcut: a hard-killed core leaves its bundle until the next launch here; move to CLI cleanup if that gap matters
+  // A hard-killed core leaves its bundle: the CLI's cleanup removes an iPhone's
+  // (runners/ios-physical-build.ts), a simulator's stays until this next launch.
   removeRunnerResultBundles(runnerResultBundleDirs(physical));
+  const takeStart = await prepareRunnerStart('Fast runner');
   const signal = cancellationSignal();
   const hardDeadline = opts.readyDeadline ?? Infinity;
   const readyMs = Math.min(READY_TIMEOUT_MS, hardDeadline - performance.now());
   if (!(readyMs > 0)) throw new Error('Fast runner readiness deadline elapsed');
   assertRunnerDriverExited();
   return new Promise((resolve, reject) => {
+    takeStart();
     const child = spawn('xcodebuild', launch.args, {
       env: {
         ...process.env,
@@ -2094,6 +2108,8 @@ export interface RunIOSArgs {
   x2?: number;
   y2?: number;
   text?: string;
+  /** systemAlertTap: the exact title of the only alert whose button may be tapped. */
+  alertTitle?: string;
   /** Exact-fill descriptor resolved afresh by the runner within one command. */
   exactIdentifier?: string;
   exactType?: string;
@@ -2107,6 +2123,8 @@ export interface RunIOSArgs {
   doubleTap?: boolean;
   labelProvenance?: number[];
   presenceBudgetMs?: number;
+  /** Snapshot: every node in tree order, with no filter and no deduplication. */
+  raw?: boolean;
   interactiveOnly?: boolean;
   compact?: boolean;
   depth?: number;
@@ -2141,6 +2159,8 @@ export interface RunIOSArgs {
   _focusedProof?: (focusOnly?: boolean) => Promise<boolean>;
   replacementDeleteCount?: number;
   operationToken?: string;
+  /** verifyInput of an empty text: an input that reads as its placeholder keeps the QA context. */
+  _placeholderIsEmpty?: boolean;
   /** Independent CDP/helper readback; never serialized onto the runner wire. */
   _verifyExactReadback?: (
     expected: string,
@@ -2430,11 +2450,15 @@ async function reapAndRelaunchFastRunner(
       reapDisposition,
     });
     try {
-      await ensureFastRunner(state.deviceId, state.bundleId, {
-        attachOnly: true,
-        readyDeadline: deadline,
-        ...(state.physical ? { physical: state.physical } : {}),
-      });
+      await repairRunner(
+        () =>
+          ensureFastRunner(state.deviceId, state.bundleId, {
+            attachOnly: true,
+            readyDeadline: deadline,
+            ...(state.physical ? { physical: state.physical } : {}),
+          }),
+        false,
+      );
       const launched = runnerState;
       let ready = false;
       while (launched && runnerState === launched && performance.now() < deadline) {
@@ -3050,6 +3074,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   if (args.x2 !== undefined) body.x2 = args.x2;
   if (args.y2 !== undefined) body.y2 = args.y2;
   if (args.text !== undefined) body.text = args.text;
+  if (args.alertTitle !== undefined) body.alertTitle = args.alertTitle;
   if (args.exactIdentifier !== undefined) body.exactIdentifier = args.exactIdentifier;
   if (args.exactType !== undefined) body.exactType = args.exactType;
   if (args.durationMs !== undefined) body.durationMs = args.durationMs;
@@ -3062,6 +3087,7 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     body.presenceBudgetMs = args.presenceBudgetMs;
     if (args.labelProvenance) body.labelProvenance = args.labelProvenance;
   } else {
+    if (args.raw === true) body.raw = true;
     if (args.interactiveOnly !== undefined) body.interactiveOnly = args.interactiveOnly;
     if (args.compact !== undefined) body.compact = args.compact;
     if (args.depth !== undefined) body.depth = args.depth;
@@ -3185,6 +3211,19 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       'RN_FAST_RUNNER_STALE: the active iOS runner cannot tap a system alert button by its label; re-run, and if it repeats, update or reinstall the plugin.',
       'RN_FAST_RUNNER_STALE',
       { missingFeatures: ['SYSTEM_ALERT_TAP_V1'], dispatched: false, mutation: 'none' },
+    );
+  }
+
+  // An older runner ignores the title and would tap the button of any alert.
+  if (
+    args.command === 'systemAlertTap' &&
+    args.alertTitle !== undefined &&
+    !lastKnownCapabilities.includes(SYSTEM_ALERT_TITLE_CAPABILITY)
+  ) {
+    return failResult(
+      'RN_FAST_RUNNER_STALE: the active iOS runner cannot check the title of a system alert before it taps a button; nothing was tapped. Re-run, and if it repeats, update or reinstall the plugin.',
+      'RN_FAST_RUNNER_STALE',
+      { missingFeatures: [SYSTEM_ALERT_TITLE_CAPABILITY], dispatched: false, mutation: 'none' },
     );
   }
 
@@ -3506,8 +3545,14 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
       keyboardEvent('shown');
   }
   const recoveryMeta = recovery ? { transportRecovery: recovery } : {};
-  const verifyVerdict = (resp.data as { verifyVerdict?: unknown } | undefined)?.verifyVerdict;
-  if (resp.error?.reason !== 'focus-proof-refused')
+  const { verifyVerdict, verifyStable } = (resp.data ?? {}) as {
+    verifyVerdict?: unknown;
+    verifyStable?: unknown;
+  };
+  // Several inputs at the descriptor are ambiguous too, but the runner never calls that answer stable.
+  const readsAsPlaceholder =
+    args._placeholderIsEmpty && verifyVerdict === 'ambiguous' && verifyStable === true;
+  if (resp.error?.reason !== 'focus-proof-refused' && !readsAsPlaceholder)
     diagnoseRefusal('native-response', () =>
       // Interim moved-Fill rule: a lost verify verdict before any send is the runner finding no
       // single input at the bound descriptor, the same fact the wrapper's rebind refusal reports.
@@ -3531,21 +3576,22 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
   if (!resp.ok) {
     const message = resp.error?.message ?? 'runner returned !ok with no error';
     const code = resp.error?.code;
+    const shown = runnerMessage(message, code, args);
     if (presenceRequested && resp.error?.reason !== 'app-not-running') {
       if (
         !advisorySnapshot &&
         (code === 'RUNNER_TIMEOUT' || message.includes('main thread execution timed out'))
       ) {
-        await containRunnerTimeout(args.command, message, commandAuthorityBefore);
-        return presenceCaptureUnavailable(message, 'RN_FAST_RUNNER_DOWN', true, true);
+        await containRunnerTimeout(args.command, shown, commandAuthorityBefore);
+        return presenceCaptureUnavailable(shown, 'RN_FAST_RUNNER_DOWN', true, true);
       }
-      return presenceCaptureUnavailable(message, 'RN_FAST_RUNNER_DOWN', true);
+      return presenceCaptureUnavailable(shown, 'RN_FAST_RUNNER_DOWN', true);
     }
     if (code === 'RUNNER_TIMEOUT') {
-      if (advisorySnapshot) return failResult(message, 'RUNNER_TIMEOUT');
+      if (advisorySnapshot) return failResult(shown, 'RUNNER_TIMEOUT');
       const result = await (args.command === 'type'
         ? containTypeTimeout(args, commandAuthorityBefore)
-        : containRunnerTimeout(args.command, message, commandAuthorityBefore));
+        : containRunnerTimeout(args.command, shown, commandAuthorityBefore));
       diagnoseRefusal(
         'native-response',
         () => args.qaContext?.refuse('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed'),
@@ -3575,14 +3621,12 @@ export async function runIOS(args: RunIOSArgs): Promise<ToolResult> {
     };
     if (code) {
       return failResult(
-        message,
+        shown,
         code as Parameters<typeof failResult>[1],
         Object.keys(failExtras).length > 0 ? failExtras : undefined,
       );
     }
-    return Object.keys(failExtras).length > 0
-      ? failResult(message, failExtras)
-      : failResult(message);
+    return Object.keys(failExtras).length > 0 ? failResult(shown, failExtras) : failResult(shown);
   }
 
   // Snapshot post-processing: feed the ref map so future press/fill calls

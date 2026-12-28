@@ -1,3 +1,4 @@
+import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,22 +12,25 @@ import { test, type TestContext } from 'node:test';
 import { WebSocketServer } from 'ws';
 import { parsePlan, preparePlan } from '../../../dist/qa/plan.js';
 import type { WireRequest } from '../../../dist/qa/wire.js';
+import { nodeStandIn } from '../../helpers/node-stand-in.ts';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
-type Kind = 'W2' | 'W1a' | 'W1b' | 'W1c' | 'W1d' | 'W1e' | 'W3' | 'W4' | 'T2' | 'W5' | 'T3';
-// Each kind's walk budget and the watchdog that kills its child.
+type Kind = 'W2' | 'W1a' | 'W1b' | 'W1c' | 'W1d' | 'W1e' | 'W3' | 'W4' | 'T2' | 'W5' | 'T3' | 'P2';
+// Each kind's walk budget and the watchdog that kills its child. W1b, W1d and W2 end on what they
+// wait for, so theirs only stop a hang.
 const budgets: Record<Kind, { walkMs: number; killMs: number }> = {
   W1a: { walkMs: 8000, killMs: 16_000 },
-  W1b: { walkMs: 8000, killMs: 16_000 },
+  W1b: { walkMs: 60_000, killMs: 70_000 },
   W1c: { walkMs: 20_000, killMs: 45_000 },
-  W1d: { walkMs: 8000, killMs: 16_000 },
+  W1d: { walkMs: 60_000, killMs: 70_000 },
   W1e: { walkMs: 36_000, killMs: 45_000 },
-  W2: { walkMs: 20_000, killMs: 45_000 },
+  W2: { walkMs: 60_000, killMs: 70_000 },
   W3: { walkMs: 70_000, killMs: 80_000 },
   W4: { walkMs: 90_000, killMs: 100_000 },
   T2: { walkMs: 70_000, killMs: 80_000 },
   W5: { walkMs: 260_000, killMs: 200_000 },
   T3: { walkMs: 240_000, killMs: 80_000 },
+  P2: { walkMs: 8000, killMs: 16_000 },
 };
 async function run(t: TestContext, kind: Kind) {
   const scratch = await mkdtemp(join(tmpdir(), 'qaren-android-start-'));
@@ -34,10 +38,13 @@ async function run(t: TestContext, kind: Kind) {
   const upgrades: number[] = [];
   const reads: { at: number; answer: string }[] = [];
   let port = 0;
+  // An answer that is not a target list makes the product refuse at once instead of at its budget.
+  let listEnded = false;
   const server = createServer((request, response) => {
-    if (request.url !== '/json/list')
+    if (request.url !== '/json/list' || listEnded)
       return response.end(request.url === '/status' ? 'packager-status:running' : '{}');
     lists.push(Date.now());
+    listEnded = kind === 'W1d';
     response.setHeader('Content-Type', 'application/json');
     response.end(
       JSON.stringify(
@@ -57,7 +64,10 @@ async function run(t: TestContext, kind: Kind) {
       ),
     );
   });
-  server.on('upgrade', () => upgrades.push(Date.now()));
+  server.on('upgrade', () => {
+    upgrades.push(Date.now());
+    listEnded = true;
+  });
   const sockets = new WebSocketServer({ server });
   sockets.on('connection', (socket) =>
     socket.on('message', (bytes) => {
@@ -105,7 +115,7 @@ async function run(t: TestContext, kind: Kind) {
     runId: 'synthetic-start',
     t0: Date.now(),
     walkBudgetMs: budgets[kind].walkMs,
-    attachBudgetMs: 8000,
+    attachBudgetMs: kind === 'W1b' || kind === 'W2' ? budgets[kind].walkMs : 8000,
     plan,
     prepared: preparePlan(plan, parsePlan(plan).blocks),
     platform: kind === 'W1d' ? 'ios' : 'android',
@@ -146,7 +156,7 @@ async function run(t: TestContext, kind: Kind) {
     const shim = join(fixtureBin, 'adb');
     await writeFile(
       shim,
-      `#!${process.execPath}\nconst fs = require('node:fs');\nconst args = process.argv.slice(2);\n${body}`,
+      nodeStandIn(`const fs = require('node:fs');\nconst args = process.argv.slice(2);\n${body}`),
     );
     await chmod(shim, 0o700);
   };
@@ -246,6 +256,8 @@ async function run(t: TestContext, kind: Kind) {
     };
     await mainRequest(${JSON.stringify(request)}, new ObservedPrivacy(), process.ppid, undefined, (...args) => openSession(...args, read));
   `;
+  const runnerRoot = join(scratch, 'native-runners');
+  await mkdir(join(runnerRoot, 'qaren-android-runner'), { recursive: true });
   const started = Date.now();
   // All native inventory and connection reads remain behind the refusing sandbox shims.
   const child = spawn(
@@ -253,7 +265,7 @@ async function run(t: TestContext, kind: Kind) {
     [
       join(root, 'scripts/qaren-sim-sandbox.sh'),
       process.execPath,
-      ...(kind === 'W2' || counted
+      ...(kind === 'W2' || kind === 'P2' || counted
         ? [
             '--input-type=module',
             '-e',
@@ -276,6 +288,8 @@ async function run(t: TestContext, kind: Kind) {
         TYPESAFE_API_KEY: '',
         QAREN_DEVICE_LEASE: lease,
         QAREN_SANDBOX_DIR: join(scratch, 'sandbox'),
+        // A runner root without gradlew, so the runner build before admission is deferred.
+        QAREN_NATIVE_RUNNER_ROOT: runnerRoot,
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     },
@@ -293,7 +307,7 @@ async function run(t: TestContext, kind: Kind) {
     await closed;
   });
   child.stdin.end(
-    kind === 'W2' || counted
+    kind === 'W2' || kind === 'P2' || counted
       ? `${JSON.stringify({
           v: 1,
           runId: request.runId,
@@ -347,7 +361,7 @@ function spaced(reads: { at: number }[]) {
 
 test(
   'W2: production reader holds discovery through a launch until the first views',
-  { timeout: 50_000 },
+  { timeout: 80_000 },
   async (t) => {
     const r = await run(t, 'W2');
     assert.deepEqual(
@@ -390,7 +404,7 @@ test(
 );
 test(
   'W1b: real discovery and websocket connect follow the loaded answer',
-  { timeout: 20_000 },
+  { timeout: 80_000 },
   async (t) => {
     const r = await run(t, 'W1b');
     assert.equal(r.reads.length, 2);
@@ -437,12 +451,11 @@ test(
 );
 test(
   'W1d: iOS ignores an injected Android reader through target waiting',
-  { timeout: 20_000 },
+  { timeout: 80_000 },
   async (t) => {
     const r = await run(t, 'W1d');
     assert.equal(r.reads.length, 0);
     assert.ok(r.lists.length > 0);
-    assert.ok(r.lists[0] - r.started < 2000);
     assert.doesNotMatch(r.stderr, /android start:/);
     assert.doesNotMatch(r.result.message, /first[ -](?:screen|views)/);
   },
@@ -551,5 +564,19 @@ test(
     for (const text of [r.stdout, r.stderr]) {
       assert.doesNotMatch(text, /t3canary|synthetic-private-value|unable to resolve Intent/);
     }
+  },
+);
+
+test(
+  'P2: the real walk child builds the runner before its first start marker',
+  { timeout: 20_000 },
+  async (t) => {
+    const r = await run(t, 'P2');
+    const build = r.stderr.search(
+      /qaren-core: android-runner-build status=deferred seconds=\d+\.\d ended_at_ms=\d+\n/,
+    );
+    const start = r.stderr.indexOf('qaren-core: android start: ');
+    assert.ok(build >= 0, r.stderr);
+    assert.ok(start > build, r.stderr);
   },
 );

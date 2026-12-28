@@ -82,7 +82,7 @@ final class PhysicalDeviceGuardTests: XCTestCase {
     .interactionFrame, .verifyInput, .screenshot, .isScreenStatic,
   ]
 
-  func testOnlyReadsAreAdmittedAndEveryOtherCommandIsRefusedBeforeAnyPidRead() {
+  func testWithoutAListOnlyReadsAreAdmittedAndEveryOtherCommandIsRefusedBeforeAnyPidRead() {
     for command in CommandType.allCases where !Self.reads.contains(command) {
       var reads = 0
       for latched in [false, true] {
@@ -123,6 +123,116 @@ final class PhysicalDeviceGuardTests: XCTestCase {
     XCTAssertEqual(reads, 0)
     XCTAssertEqual(decide(.snapshot, onRead: { reads += 1 }), .proceed)
     XCTAssertEqual(reads, 1)
+  }
+
+  // Intent: on someone's own iPhone a run taps only the testIDs it listed, scrolls, and goes back.
+  private static let generation = 7
+
+  private static func node(
+    _ index: Int, _ type: String, _ identifier: String?, generation: Int = 7, keyboardOwned: Bool = false,
+    parent: Int? = nil
+  ) -> RetainedSnapshotTarget {
+    RetainedSnapshotTarget(
+      generation: generation, index: index, type: type, label: "Continue", identifier: identifier,
+      rect: SnapshotRect(x: 0, y: 0, width: 80, height: 48), keyboardOwned: keyboardOwned, parentIndex: parent
+    )
+  }
+
+  private static let screen: [Int: RetainedSnapshotTarget] = Dictionary(uniqueKeysWithValues: [
+    node(0, "Application", nil),
+    node(1, "Button", "tab-tasks", parent: 0),
+    node(2, "Button", "buy-now", parent: 0),
+    node(3, "Button", nil, parent: 0),
+    node(4, "NavigationBar", "Detail", parent: 0),
+    node(5, "Button", "BackButton", parent: 4),
+    node(6, "Button", "BackButton", parent: 0),
+    node(7, "Other", "BackButton", parent: 4),
+    node(8, "Key", "tab-tasks", parent: 0),
+    node(9, "Button", "tab-tasks", keyboardOwned: true, parent: 0),
+    node(10, "Button", "tab-tasks", generation: 6, parent: 0),
+  ].map { ($0.index, $0) })
+
+  private func admits(_ json: String, targets: Set<String> = ["tab-tasks"]) throws -> Bool {
+    let command = try JSONDecoder().decode(Command.self, from: Data(json.utf8))
+    return PhysicalDeviceGuard.admitsNavigation(
+      command, targets: targets, generation: Self.generation, node: { Self.screen[$0] }
+    )
+  }
+
+  private func tap(_ index: Int, _ extra: String = "") -> String {
+    #"{"command":"tap","x":40,"y":24,"requireLiveHit":true,"snapshotGeneration":7,"snapshotNodeIndex":\#(index)\#(extra)}"#
+  }
+
+  func testATapNeedsAListedIdentifierFromTheRunnersOwnSnapshot() throws {
+    XCTAssertTrue(try admits(tap(1)))
+    XCTAssertFalse(try admits(tap(2)), "an unlisted testID")
+    XCTAssertFalse(
+      try admits(tap(2, #","snapshotIdentifier":"tab-tasks""#)), "the host's name does not override the snapshot"
+    )
+    XCTAssertFalse(try admits(tap(3), targets: ["Continue"]), "a label is not a testID")
+    XCTAssertFalse(try admits(tap(8)), "a key")
+    XCTAssertFalse(try admits(tap(9)), "a button on the keyboard")
+    XCTAssertFalse(try admits(tap(10)), "a node of an older snapshot")
+    XCTAssertFalse(try admits(tap(99)), "no such node")
+    XCTAssertFalse(try admits(tap(1), targets: []), "an empty list admits nothing")
+  }
+
+  func testOnlyTheNavigationBarsOwnBackButtonIsAdmittedUnlisted() throws {
+    XCTAssertTrue(try admits(tap(5)))
+    XCTAssertFalse(try admits(tap(6)), "outside a navigation bar")
+    XCTAssertFalse(try admits(tap(7)), "not a button")
+    XCTAssertFalse(try admits(tap(5), targets: []), "an empty list admits nothing")
+  }
+
+  func testATapWithoutALiveHitProofOrWithAnotherFormIsRefused() throws {
+    XCTAssertFalse(try admits(#"{"command":"tap","x":40,"y":24,"snapshotGeneration":7,"snapshotNodeIndex":1}"#))
+    XCTAssertFalse(try admits(#"{"command":"tap","x":40,"y":24,"requireLiveHit":true}"#))
+    XCTAssertFalse(try admits(#"{"command":"tap","x":40,"y":24,"requireLiveHit":true,"snapshotGeneration":6,"snapshotNodeIndex":1}"#))
+    XCTAssertFalse(try admits(tap(1, #","doubleTap":true"#)))
+    XCTAssertFalse(try admits(tap(1, #","text":"Continue""#)))
+  }
+
+  func testADragIsAdmittedOnlyAsAScroll() throws {
+    let drag = { (x2: Int, y2: Int, ms: Int) in
+      #"{"command":"drag","x":200,"y":600,"x2":\#(x2),"y2":\#(y2),"durationMs":\#(ms)}"#
+    }
+    XCTAssertTrue(try admits(drag(200, 300, 300)))
+    XCTAssertTrue(try admits(drag(100, 600, 300)))
+    XCTAssertFalse(try admits(drag(200, 300, 300), targets: []), "an empty list admits nothing")
+    XCTAssertFalse(try admits(drag(200, 600, 300)), "no travel is a tap")
+    XCTAssertFalse(try admits(drag(200, 590, 300)), "ten points is a tap")
+    XCTAssertFalse(try admits(drag(200, 300, 900)), "a held press picks the item up")
+    XCTAssertFalse(try admits(drag(100, 300, 300)), "a diagonal stroke is no scroll")
+  }
+
+  func testEveryOtherCommandStaysRefusedWithAList() throws {
+    for command in CommandType.allCases where command != .tap && command != .drag {
+      let json = #"{"command":"\#(command.rawValue)","x":40,"y":24,"requireLiveHit":true,"snapshotGeneration":7,"snapshotNodeIndex":1}"#
+      XCTAssertFalse(try admits(json), command.rawValue)
+    }
+  }
+
+  func testAnAdmittedGestureStillStopsForAPromptAnotherProcessOrAnotherApp() {
+    func gesture(
+      bundle: String? = "com.example.installed", latched: Bool = false, observed: Int? = 36623
+    ) -> PhysicalDeviceGuard.CommandDecision {
+      PhysicalDeviceGuard.commandDecision(
+        command: .tap, navigates: true, requestedBundleId: bundle, appId: "com.example.installed",
+        promptLatched: latched, expectedPid: 36623, observedPid: { observed }
+      )
+    }
+    XCTAssertEqual(gesture(), .proceed)
+    XCTAssertEqual(gesture(latched: true), .ownerPromptPresent)
+    XCTAssertEqual(gesture(observed: 36624), .ownershipMismatch)
+    XCTAssertEqual(gesture(bundle: "com.example.other"), .ownershipMismatch)
+    XCTAssertEqual(gesture(bundle: nil), .ownershipMismatch)
+  }
+
+  func testOnlyAListOfNamesOpensTheRunner() {
+    XCTAssertEqual(RunnerEnv.navigationTargets(#"["tab-tasks","tab-home"]"#), ["tab-tasks", "tab-home"])
+    for raw in [nil, "", "tab-tasks", "[]", #"["tab-tasks"," "]"#, #"["tab-tasks",1]"#, #"{"tab-tasks":true}"#] {
+      XCTAssertEqual(RunnerEnv.navigationTargets(raw), [], raw ?? "unset")
+    }
   }
 
   func testLatchHoldsOnceSet() {

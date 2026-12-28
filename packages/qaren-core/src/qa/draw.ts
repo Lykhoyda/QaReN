@@ -4,11 +4,13 @@ import {
   type DrawStyle,
   type Segment,
   inkBox,
+  innerFrame,
   segmentCrosses,
   strokePlan,
 } from '../domain/stroke-path.js';
+import { androidVerticalInsets } from '../domain/scroll-gesture.js';
 import type { Target } from './plan.js';
-import { KEYBOARD_EDGE_INSET, bindSurface, surfaceLabels } from './resolve.js';
+import { KEYBOARD_EDGE_INSET, bindSurface, describeCandidate, surfaceLabels } from './resolve.js';
 import {
   type Element,
   type Screen,
@@ -16,7 +18,9 @@ import {
   applicationFrame,
   elementFrame,
   elementViewport,
+  isKeyboardPart,
   isWindow,
+  keyboardPlace,
   nativeTypeOf,
   reportedNotVisibleToUser,
 } from './screen.js';
@@ -40,6 +44,7 @@ export type DrawSubreason =
   | 'surface-moved'
   | 'blocker-on-path'
   | 'keyboard'
+  | 'keyboard-unplaced'
   | 'contents-moved';
 
 export const DRAW_MESSAGES = {
@@ -54,6 +59,8 @@ export const DRAW_MESSAGES = {
   tooSmall:
     'the drawing area has no free part of at least 40x20 points clear of its controls and the screen edges; nothing was sent',
   keyboard: 'the keyboard covers too much of the drawing area; nothing was sent',
+  keyboardUnplaced:
+    'the keyboard is open, but QaReN cannot tell which part of the screen it covers; nothing was sent',
   proofUnavailable:
     'QaReN could not take a stable picture of the drawing area, so it cannot tell whether ink appeared; the app is not the cause',
   contentsMoved:
@@ -150,11 +157,9 @@ const CROP_GAP_MS = 250;
 const SETTLE_TRIES = 2;
 // Controls are kept this far from any stroke, in points.
 const BLOCKER_PADDING = 8;
-// System gesture areas, in points: the iOS home indicator band, and Android's back-gesture edges
-// and navigation band.
+// System gesture areas, in points: the iOS home indicator band, and Android's back-gesture edges.
 const IOS_HOME_INDICATOR = 34;
 const ANDROID_BACK_EDGE = 24;
-const ANDROID_NAV_BAND = 48;
 
 type Rect = NonNullable<ReturnType<typeof elementFrame>>;
 
@@ -184,6 +189,12 @@ const pad = (r: Rect, by: number): Box => ({
   height: r.height + 2 * by,
 });
 
+// `what` names the blocker in a refusal, value-free: its kind, testID or its absence, frame and why
+// it blocks.
+interface DrawBlocker extends Blocker {
+  what: string;
+}
+
 // Elements a stroke must not touch: hittable controls in front of the surface or inside it, the
 // same-label elements drawn over it, the keyboard, and the system gesture areas.
 export function drawBlockers(
@@ -192,11 +203,13 @@ export function drawBlockers(
   frame: Rect,
   others: readonly Element[],
   platform: 'ios' | 'android' | undefined,
-): Blocker[] {
+): DrawBlocker[] {
   const scale = unitsPerPoint(screen);
   const lineage = new Set<Element>([surface, ...ancestorsOf(surface)]);
   const at = screen.elements.indexOf(surface);
-  const blockers: Blocker[] = [];
+  const blockers: DrawBlocker[] = [];
+  const drawable = innerFrame(frame, scale);
+  const gestures = 'a screen edge kept for system gestures';
   for (const [i, e] of screen.elements.entries()) {
     if (lineage.has(e) || e.offscreen || e.ref.startsWith('react:')) continue;
     const rect = elementFrame(e);
@@ -210,17 +223,32 @@ export function drawBlockers(
     // pad's label on its bordered container too, which then binds as the surface. It blocks only as
     // any descendant would. A same-label element drawn over the pad, such as a prompt, stays one.
     const labelOver = others.includes(e) && !inside;
-    if (labelOver || (e.hittable && control) || (!inside && covering))
-      blockers.push({
-        kind: 'control',
-        frame: pad(rect, BLOCKER_PADDING * scale),
-      });
+    const reason = labelOver
+      ? "carries the area's name and is drawn over it"
+      : e.hittable && control
+        ? inside
+          ? 'a control inside the area'
+          : 'a control overlapping the area'
+        : !inside && covering
+          ? 'drawn after the area and over it'
+          : undefined;
+    // A child over everything that could be drawn on leaves no other place to draw, so it is the
+    // layer that takes the ink (a pressable wrapper around a canvas), not a control beside it.
+    if (!reason || (inside && within(drawable, rect))) continue;
+    blockers.push({
+      kind: isKeyboardPart(e) ? 'keyboard' : 'control',
+      frame: pad(rect, BLOCKER_PADDING * scale),
+      what: `${describeCandidate(e)} (${reason})`,
+    });
   }
-  const keyboard = screen.keyboardVisible !== false ? screen.keyboardFrame : undefined;
-  if (keyboard) {
+  // iOS draws its row with the globe and the microphone below the frame it reports, so the whole cover counts.
+  const keyboard = keyboardPlace(screen, platform);
+  if (keyboard === 'unplaced') blockers.push({ kind: 'keyboard', what: 'the keyboard', frame });
+  else if (keyboard) {
     const inset = KEYBOARD_EDGE_INSET * scale;
     blockers.push({
       kind: 'keyboard',
+      what: 'the keyboard',
       frame: {
         x: keyboard.x,
         y: keyboard.y - inset,
@@ -234,14 +262,16 @@ export function drawBlockers(
     const bottom = root.y + root.height;
     if (platform === 'android') {
       const edge = ANDROID_BACK_EDGE * scale;
-      const band = ANDROID_NAV_BAND * scale;
+      const { top, bottom: band } = androidVerticalInsets(scale, screen.statusBarBottom);
       blockers.push(
         {
           kind: 'inset',
+          what: gestures,
           frame: { x: root.x, y: root.y, width: edge, height: root.height },
         },
         {
           kind: 'inset',
+          what: gestures,
           frame: {
             x: root.x + root.width - edge,
             y: root.y,
@@ -251,6 +281,12 @@ export function drawBlockers(
         },
         {
           kind: 'inset',
+          what: gestures,
+          frame: { x: root.x, y: root.y, width: root.width, height: top },
+        },
+        {
+          kind: 'inset',
+          what: gestures,
           frame: {
             x: root.x,
             y: bottom - band,
@@ -263,11 +299,33 @@ export function drawBlockers(
       const band = IOS_HOME_INDICATOR * scale;
       blockers.push({
         kind: 'inset',
+        what: gestures,
         frame: { x: root.x, y: bottom - band, width: root.width, height: band },
       });
     }
   }
   return blockers;
+}
+
+// Names what left no room in `shown`: each blocker that alone takes all of it, else every one that
+// takes a part, largest part first.
+const BLOCKERS_NAMED = 3;
+function blockedBy(shown: Box, blockers: readonly DrawBlocker[], scale: number): string {
+  if (!inkBox(shown, [], scale).ok) return '';
+  const inner = innerFrame(shown, scale);
+  const taken = (b: DrawBlocker): number => {
+    const part = clip(b.frame, inner);
+    return part.width * part.height;
+  };
+  const parts = blockers.filter((b) => intersects(inner, b.frame));
+  const alone = parts.filter((b) => !inkBox(shown, [b], scale).ok);
+  const named = [
+    ...new Set(
+      (alone.length ? alone : parts).sort((a, b) => taken(b) - taken(a)).map((b) => b.what),
+    ),
+  ];
+  const more = named.length - BLOCKERS_NAMED;
+  return `; blocked by ${named.slice(0, BLOCKERS_NAMED).join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
 }
 
 // What re-proves the surface on a later read: never its label, which a pad may change once inked.
@@ -448,7 +506,8 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
   let { surface, frame } = bound;
   const scale = unitsPerPoint(observation.screen);
   const blockers = drawBlockers(observation.screen, surface, frame, others, port.platform);
-  const box = inkBox(shownPart(observation.screen, surface, frame), blockers, scale);
+  const shown = shownPart(observation.screen, surface, frame);
+  const box = inkBox(shown, blockers, scale);
   const refuse = (
     code: DrawRefusalCode | string,
     message: string,
@@ -462,10 +521,17 @@ export async function runDrawLine(port: DrawLinePort): Promise<DrawLineResult> {
     observation,
     ...(subreason ? { subreason } : {}),
   });
-  if (!box.ok)
-    return box.subreason === 'keyboard'
-      ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard')
-      : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.tooSmall, 0);
+  if (!box.ok) {
+    if (box.subreason !== 'keyboard')
+      return refuse(
+        'DRAW_AREA_TOO_SMALL',
+        `${DRAW_MESSAGES.tooSmall}${blockedBy(shown, blockers, scale)}`,
+        0,
+      );
+    return keyboardPlace(observation.screen, port.platform) === 'unplaced'
+      ? refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboardUnplaced, 0, 'keyboard-unplaced')
+      : refuse('DRAW_AREA_TOO_SMALL', DRAW_MESSAGES.keyboard, 0, 'keyboard');
+  }
   const segments = strokePlan(port.style, box.box, scale);
   const key = keyOf(observation.screen, surface, frame);
   let start = { screen: observation.screen, surface, frame };

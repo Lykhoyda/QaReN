@@ -387,6 +387,19 @@ for (const [name, error] of [
   });
 }
 
+// A synthetic ActResult carrying the moved code on a non-iOS walker. Real Android input-edge
+// refusals leave through the dispatch context and fail at once (see the Android test above); this
+// pins only that the walker adds no iOS-style settle reads around such a result. The field keeps
+// moving across every capture, so any settle loop would exhaust its reads and fail the step.
+test('a synthetic moved Fill result on a non-iOS walker is retried once without settle reads', async () => {
+  const moving = Array.from({ length: 40 }, (_, i) => form(400 - i * 7));
+  const f = fake(moving, [moved, { ok: true, proven: true }], 'android');
+  const outcome = await walkBlock(fill, f.deps);
+  assert.equal(outcome.block.outcome, 'pass', seen(outcome));
+  assert.equal(fills(f), 2);
+  assert.equal(outcome.rows.filter((row) => row.outcome === 'retry').length, 1);
+});
+
 test('an iOS Tap refused as moved keeps its own path', async () => {
   const f = fake([form(400), form(400), form(400)], []);
   let presses = 0;

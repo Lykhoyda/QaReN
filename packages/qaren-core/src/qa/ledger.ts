@@ -1,3 +1,4 @@
+import type { AttachRestart } from './admission-facts.js';
 import type { AppAlertFacts } from './app-alert.js';
 import type {
   CandidateExclusion,
@@ -10,7 +11,9 @@ import type { WirePlayProtect } from '../domain/play-protect-prompt.js';
 import type { LiveCheckReason, OverlayHitReceipt } from './live-hit.js';
 import type { PressEvidence } from './selection-press.js';
 import type { MediaLatch, WithholdCause } from './privacy.js';
+import type { DrawnCause } from './rendered-text.js';
 import type { Item } from './plan.js';
+import type { LinkPrompt } from './link-session.js';
 import type { RequestFaultRuleSummary, RequestFaultSummary } from './request-faults.js';
 import type { InterruptionDiagnostic, InterruptionScreenClass } from './recover.js';
 // A declared row retains the plan line without recording a screen observation.
@@ -39,6 +42,8 @@ export interface EntryMismatch {
   caseEq: boolean;
 }
 
+export type CoverUnproven = 'suspect' | 'unchecked';
+
 export interface LedgerRow {
   overlayChecks?: OverlayHitReceipt[];
   scrollBand?: ScrollBandReceipt;
@@ -55,6 +60,12 @@ export interface LedgerRow {
   ref?: string;
   screenshot?: string;
   screenshotWithheld?: WithholdCause;
+  // What a passed literal check's screenshot showed of the text; fixed words, never the text that was read.
+  drawnText?: 'whole' | 'cut' | 'unread' | 'not-run';
+  // Why the drawn text was not read, or not run.
+  drawnCause?: DrawnCause;
+  // Passed iOS Waits only: a view may hide the element (`suspect`), or that could not be checked (`unchecked`).
+  coverUnproven?: CoverUnproven;
   t: number;
   outcome: RowOutcome;
   reason?: string;
@@ -65,6 +76,8 @@ export interface LedgerRow {
   timing?: RowTiming;
   // A fault step's rule as armed; the result line's requestFaults carries its match count.
   requestFault?: Omit<RequestFaultRuleSummary, 'matched'>;
+  // A passed Open link line: how the app stood when the link was sent, and what QaReN did with the system's question.
+  link?: { start: 'open'; prompt: LinkPrompt };
   selector?: Selector;
   // Typed and held character counts of an unverified fill, kept out of the masked reason.
   kept?: { typed: number; observed: number[] };
@@ -77,6 +90,8 @@ export interface LedgerRow {
   method?: FillMethod;
   // The dismissal tier that hid a visible keyboard before this press.
   keyboardCleared?: 'native-control' | 'js';
+  // QaReN closed the keyboard first because the scroll view around the control would have taken the first touch.
+  firstTouchTaken?: true;
   // Why this step was sent again: a swallowed press, or a dismissed development error overlay.
   retryCause?: 'KEYBOARD_SWALLOWED_TAP' | 'DEV_REDBOX';
   // The overlay variant and dismissal attempt number, including failed attempts, never its text.
@@ -86,8 +101,11 @@ export interface LedgerRow {
     afterAction?: true;
     proof?: 'next-test-id-appeared';
   };
-  // A plain scroll that passed although two dispatched attempts left the screen unchanged.
-  scrollDetail?: { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 };
+  // A plain scroll that passed although nothing shows it moved the list: two dispatched attempts left the screen
+  // unchanged, or an attempt on iOS changed the screen and left every view inside the list in place.
+  scrollDetail?:
+    | { status: 'no_visible_change' | 'no_visible_change_content_remains'; attempts: 2 }
+    | { status: 'list_did_not_move'; attempts: 1 | 2 };
   // How long a step polled for its absent target (the first Tap or Fill after launch, or a Tap that follows a passed
   // Tap), or a failed literal check for its text.
   implicitWaitMs?: number;
@@ -136,6 +154,35 @@ export interface StepStart {
   line: number;
   kind: LedgerRow['kind'];
   t: number;
+  mock?: MockStart;
+}
+
+// What the CLI needs to accept a mocked walk's rows and questions without judging the plan itself.
+export interface MockStart {
+  origin: NonNullable<LedgerRow['origin']>;
+  // A support step's role and the plan operation it runs for.
+  support?: 'login' | 'interruption';
+  parent?: number;
+  // Every question id this step may ask the model.
+  asks: string[];
+}
+
+// Which fixed advice the CLI prints when one refusal code has several.
+export type Remedy =
+  | 'login-draw'
+  | 'double-alert'
+  | 'double-prompt'
+  | 'stale-front'
+  | 'walk-runner-down'
+  | 'link-not-sent'
+  | 'link-other-app'
+  | 'link-asked-late';
+
+export interface RefusalCause {
+  code: string;
+  message: string;
+  // Reported on mocked walks only.
+  remedy?: Remedy;
 }
 
 export interface LedgerFailure {
@@ -157,9 +204,11 @@ export interface LedgerFailure {
     | 'duplicate-id'
     | 'keyboard-covered'
     | 'back-left-app'
+    | 'app-process-changed'
     | 'app-alert-in-front'
     | 'app-alert-unanswered'
     | 'app-alert-not-closed'
+    | 'text-cut'
     | DrawSubreason
     | UncertainReason;
   // Value-free facts of the app alert a step could not answer or close.
@@ -206,8 +255,13 @@ export interface ContinuityEvent {
     fromPid?: number;
     toPid?: number;
     unresolved?: boolean;
+    // The plan's own restart line expected this change.
+    planned?: true;
   };
 }
+
+export const REACT_COVERAGE_LOST_MESSAGE =
+  'React coverage was lost during the walk; native evidence alone cannot verify the run.';
 
 export function appendContinuityEvent(events: ContinuityEvent[], event: ContinuityEvent): number {
   if (events.length < 16) {
@@ -241,6 +295,8 @@ export interface Ledger {
     video?: MediaLatch & { line: number };
   };
   admittedAtMs?: number;
+  // iOS: the app's process ended once while the session attached, and the app was started again.
+  attachRestart?: AttachRestart;
   publishFromMs?: number;
   publicationInterrupted?: boolean;
   continuityEvents?: ContinuityEvent[];
@@ -255,6 +311,7 @@ export interface Ledger {
   recoveries: number;
   declinedOptIns?: DeclinedOptIn[];
   speed?: LedgerSpeed;
+  drawnText?: DrawnTextSummary;
   failure?: LedgerFailure;
   recipe?: { slug: string; markdown: string } | { unsavable: string };
 }
@@ -266,6 +323,8 @@ export interface RefusedLedger extends Omit<Ledger, 'verdict'> {
   refusedPlanLine?: number;
   // The refused plan line had already sent an action to the app, so its state may have changed.
   refusedLineSent?: true;
+  // Mocked walks only.
+  remedy?: Remedy;
 }
 
 export type WalkResult = Ledger | RefusedLedger;
@@ -300,6 +359,8 @@ export function buildLedger(
   };
   const speed = summarizeSpeed(steps);
   if (speed) ledger.speed = speed;
+  const drawnText = summarizeDrawnText(steps);
+  if (drawnText) ledger.drawnText = drawnText;
   if (failure) ledger.failure = failure;
   const gap = steps.find((row) => row.reactCoverage === 'lost');
   const connection = steps
@@ -312,8 +373,7 @@ export function buildLedger(
     )
     .at(-1);
   if (!failure && gap && connection !== 'reconnected') {
-    const message =
-      'React coverage was lost during the walk; native evidence alone cannot verify the run.';
+    const message = REACT_COVERAGE_LOST_MESSAGE;
     return {
       ...ledger,
       verdict: 'REFUSED',
@@ -323,6 +383,31 @@ export function buildLedger(
     };
   }
   return ledger;
+}
+
+export interface DrawnTextSummary {
+  whole: number;
+  cut: number;
+  unread: number;
+  notRun: number;
+  causes?: Partial<Record<DrawnCause, number>>;
+}
+
+export function summarizeDrawnText(steps: readonly LedgerRow[]): DrawnTextSummary | undefined {
+  const checked = steps.filter((row) => row.drawnText !== undefined);
+  if (!checked.length) return undefined;
+  const count = (outcome: LedgerRow['drawnText']) =>
+    checked.filter((row) => row.drawnText === outcome).length;
+  const causes: Partial<Record<DrawnCause, number>> = {};
+  for (const { drawnCause } of checked)
+    if (drawnCause) causes[drawnCause] = (causes[drawnCause] ?? 0) + 1;
+  return {
+    whole: count('whole'),
+    cut: count('cut'),
+    unread: count('unread'),
+    notRun: count('not-run'),
+    ...(Object.keys(causes).length ? { causes } : {}),
+  };
 }
 
 export interface JevRollup {

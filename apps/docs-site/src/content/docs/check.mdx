@@ -58,9 +58,15 @@ startup, lock checks, builds and cleanup, follow the authoritative
 | `--device <id>`                 | A simulator UUID on iOS, an emulator or USB phone serial on Android.                            |
 | `--config <path>`               | Another configuration file. Defaults to `.qaren/config.yaml`.                      |
 | `--fresh-install`               | See the [fresh-install contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#fresh-install). |
+| `--installed-app` | Walks the build already installed; see the [installed release build contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#test-an-installed-release-build). |
+| `--navigation-only` | With `--installed-app` on iOS: taps listed testIDs, scrolls and goes back; on a simulator it may also close an open keyboard. It sends nothing else; see [navigation-only mode](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#navigation-only-mode). |
+| `--no-build`                    | Refuses with `NATIVE_BUILD_REQUIRED` instead of starting a native build; a matching stored build runs as usual and the dependency install still runs. The app keeps its data between these runs, so the plan must also work on an app that was already used. See [Refuse instead of building](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#refuse-instead-of-building). |
+| `--app <path.apk>`              | Android only: installs a verified copy of that development APK instead of building one, and refuses with `APP_FILE_UNSUITABLE` before changing the device when it is not a development build of the config's `appId` for the device's ABI. The JavaScript still comes from this checkout. See [Run a development APK you name](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#run-a-development-apk-you-name). |
 | `--hold`, `--no-hold`            | Check-only inspection controls; see the [iOS admission and cleanup contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-admission-and-cleanup). |
 | `--boot-device`, `--restart-device`, `--shutdown-device-on-exit` | See the [iOS simulator lifecycle contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#ios-simulator-lifecycle). |
 | `--record`                      | Records the walk locally; nothing is uploaded. See [Record a check](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#record-a-check). |
+| `--mock-scenario <name>`        | Starts a development build on an iOS simulator or a booted Android emulator in a mock scenario the app itself implements, and marks the result as mocked. Not for `--installed-app`, `--continue-from`, a physical device or a plan with request fault lines. See [Launch in a named mock scenario](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#launch-in-a-named-mock-scenario). |
+| `--pace <seconds>`              | For a run a person watches: waits before each tap, scroll, swipe, Back, Open link or dialog step until 1 to 10 whole seconds have passed since the last step that acted or waited. See [Pace a run for a person](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#pace-a-run-for-a-person). |
 | `--json`                        | Accepted for scripts; the receipt is always JSON on stdout.                        |
 
 ## The receipt
@@ -84,6 +90,7 @@ The fields you read most:
 | `blocks_written`       | Blocks saved under `.qaren/actions/`                                       |
 | `blocks_not_saved`     | Blocks that passed but were not saved, each with a value-free reason       |
 | `recipe`               | Whether the plan was saved, flagged or cleared under `.qaren/plans/`; see [saved plans](../plans/#saved-plans) |
+| `mock`                 | Only with `--mock-scenario`: the `scenario`, and a `confirmation` of `requested`, `confirmed` or `lost`. Such a verdict is not a check of a real server |
 | `worktree_drift`       | App files whose `git status` changed during the walk; never changes the verdict |
 
 On Android, `play_protect` in `run.json` and the JSON receipt reports whether
@@ -122,17 +129,30 @@ The [run storage contract](https://github.com/Lykhoyda/QaReN/blob/develop/packag
 | `report.md`        | The human-readable report; app text follows the [failure text contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#app-derived-failure-text) |
 | `logs/events.jsonl`| The local event stream that `qaren watch` reads; see the [run identity and privacy contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#watch-a-run) |
 | `logs/core.log`    | The screen child's private log                                   |
-| `logs/core-diagnostics.jsonl` | Private [media-withheld diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#why-were-my-screenshots-withheld), [capture and target-miss diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence), [interruption diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#step-recovery), [runtime-input diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs), [covered-centre decision facts](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#clearance-diagnostics) and [admission recovery timings](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#walk-timing), when emitted |
+| `logs/core-diagnostics.jsonl` | Private [media-withheld diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#why-were-my-screenshots-withheld), [capture and target-miss diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#plan-checks-and-screen-evidence), [interruption diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#step-recovery), [runtime-input diagnostics](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#runtime-inputs), [covered-centre decision facts](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#clearance-diagnostics), [cover-check readings of a mocked check](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#absence-checks) and [admission recovery timings](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#walk-timing), when emitted |
 
 ## The tested candidate
 
 `check` records the commit, the lockfile hash and a fingerprint of the working tree before
 the walk and checks them again after it. A change in between fails the run with
-`CANDIDATE_DRIFTED`, which can never be a pass. If the candidate cannot be read at all, for
-example because its volume dropped out, the run refuses `CANDIDATE_UNAVAILABLE` (exit 4)
-instead: nothing is known to have changed. See the
+`CANDIDATE_DRIFTED`, which can never be a pass; the failure names the files that changed,
+or the two commits if the checkout moved to another one.
+What Gradle writes beside its own scripts, in `build/`, `.cxx/`, `.gradle/` and `.kotlin/`, is
+not a change, so a local Expo module needs no ignore rule for its build output. An edit to a
+file of your own inside such a folder goes unnoticed, whether you committed it or not.
+If the candidate cannot be read at all, for example because its volume dropped out, the run
+refuses `CANDIDATE_UNAVAILABLE` (exit 4) instead: nothing is known to have changed.
+A changed or untracked file over 256 MiB, such as
+a disk image left in the checkout, is compared by size and modification time instead of
+content; QaReN names it before device work so you can move it or add it to `.gitignore`. One
+among the native inputs, such as under the app's `assets/`, is still read in full when a run
+without `--installed-app` decides whether to build, which is slow. See the
 [candidate provenance contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#candidate-provenance)
 for excluded paths and untracked Watchman cookies.
+
+On the first build of an Expo app, Expo's native setup rewrites the `android` and `ios` scripts
+in `package.json`. When that is the only change to the file, QaReN puts it back and names it in the
+receipt under `outcomes.expo_setup`. Any other change to `package.json` still fails the run.
 
 ## Leases, cancellation and cleanup
 
@@ -154,4 +174,8 @@ for eligibility, `--hold` / `--no-hold`, environment overrides, receipt fields a
 ## Time budgets
 
 `QAREN_WALK_SECONDS` bounds the whole walk and `QAREN_STEP_SECONDS` bounds one step. Both
-take positive whole seconds and default to `1200`.
+take positive whole seconds and default to `1200`. On iOS, keep `QAREN_STEP_SECONDS` at `120`
+or more: the first literal check can wait for macOS to prepare its text recognition.
+
+The waits `--pace` adds count toward `QAREN_WALK_SECONDS`, and so does attaching to the app:
+60 steps that each wait 10 s use up to 600 s of it.

@@ -424,72 +424,13 @@ export function clearFailedPackageProbes(): void {
     if (entry.value === null) packageProbeCache.delete(key);
 }
 
-// GH #777 QA: adb reads are fenced to the device the registry binding authorizes
-// — the same authority cdp_connect derives its exact-device proof from. Only that
-// serial may be queried; an ambient shared phone is never probed.
-export interface SessionDeviceBinding {
-  platform?: string;
-  deviceId?: string;
-}
-
-let registryDeviceBindingProvider: (() => SessionDeviceBinding | null) | null = null;
-
-export function setRegistryDeviceBindingProvider(
-  provider: (() => SessionDeviceBinding | null) | null,
-): void {
-  registryDeviceBindingProvider = provider;
-}
-
-// Null means NO authority session exists in this worker (provider uninstalled
-// or the runtime reports unavailable) — only then may legacy ambient behavior
-// apply. An installed provider reporting an available authority with no device
-// binding returns the {} sentinel instead, which fences adb downstream.
-function registryDeviceBinding(): SessionDeviceBinding | null {
-  if (!registryDeviceBindingProvider) return null;
-  return registryDeviceBindingProvider() ?? null;
-}
-
-function runAdbSync(file: string, args: string[]): string {
-  return execFileSync(file, args, {
-    timeout: 3000,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  });
-}
-
-type AndroidAdbScope =
-  | { kind: 'ambient' }
-  | { kind: 'serial'; serial: string }
-  | { kind: 'fenced' };
-
-// The registry binding is the only source that can authorize a serial; the
-// device-wrapper session (including its disk-rehydrated state) can only revoke.
-// Only a flow with both stores empty keeps the pre-existing single ambient read.
-function androidAdbScope(): AndroidAdbScope {
-  let registry: SessionDeviceBinding | null;
+function probeAndroidPackages(): Set<string> | null {
   try {
-    registry = registryDeviceBinding();
-  } catch {
-    // A failing authority lookup is an unknown state, never ambient license.
-    registry = {};
-  }
-  const session = getActiveSession();
-  if (!registry && !session) return { kind: 'ambient' };
-  const authorized =
-    registry?.platform === 'android' && registry.deviceId ? registry.deviceId : null;
-  if (!authorized) return { kind: 'fenced' };
-  if (session && (session.platform !== 'android' || session.deviceId !== authorized))
-    return { kind: 'fenced' };
-  return { kind: 'serial', serial: authorized };
-}
-
-function probeAndroidPackagesInScope(scope: AndroidAdbScope): Set<string> | null {
-  if (scope.kind === 'fenced') return null;
-  try {
-    const out =
-      scope.kind === 'serial'
-        ? runAdbSync('adb', ['-s', scope.serial, 'shell', 'pm', 'list', 'packages'])
-        : runAdbSync('adb', ['shell', 'pm', 'list', 'packages']);
+    const out = execFileSync('adb', ['shell', 'pm', 'list', 'packages'], {
+      timeout: 3000,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     return new Set(
       out
         .split('\n')
@@ -562,11 +503,11 @@ function probeIOSPackages(): Set<string> | null {
   return probed ? ids : null;
 }
 
+// adb without a serial may read a phone this run does not own, so an open
+// device session forbids it.
 function readAndroidPackages(): Set<string> | null {
-  const scope = androidAdbScope();
-  if (scope.kind === 'fenced') return null;
-  const key = scope.kind === 'serial' ? `android:${scope.serial}` : 'android';
-  return cachedPackageProbe(key, () => probeAndroidPackagesInScope(scope));
+  if (getActiveSession()) return null;
+  return cachedPackageProbe('android', probeAndroidPackages);
 }
 
 function readIOSPackages(): Set<string> | null {
@@ -588,26 +529,6 @@ function readIOSDeviceNames(): Set<string> | null {
     if (state === 'Booted' && name) names.add(name.toLowerCase());
   }
   return names.size > 0 ? names : null;
-}
-
-function probeAndroidModelsInScope(scope: AndroidAdbScope): Set<string> | null {
-  if (scope.kind !== 'serial') return null;
-  try {
-    const model = runAdbSync('adb', ['-s', scope.serial, 'shell', 'getprop', 'ro.product.model'])
-      .trim()
-      .toLowerCase();
-    return model ? new Set([model]) : null;
-  } catch {
-    return null;
-  }
-}
-
-function readAndroidDeviceModels(): Set<string> | null {
-  const scope = androidAdbScope();
-  if (scope.kind !== 'serial') return null;
-  return cachedPackageProbe(`android-device-models:${scope.serial}`, () =>
-    probeAndroidModelsInScope(scope),
-  );
 }
 
 // Metro reports Android deviceName as `<model>` or `<model> - <os> - API <n>`.
@@ -717,7 +638,7 @@ export function inferPlatforms(
   const bootedIOSNames = () =>
     (iosDeviceNames ??= (readers.readIOSDeviceNames ?? readIOSDeviceNames)());
   const liveAndroidModels = () =>
-    (androidDeviceModels ??= (readers.readAndroidDeviceModels ?? readAndroidDeviceModels)());
+    (androidDeviceModels ??= readers.readAndroidDeviceModels?.() ?? null);
   const evidence: TargetInferenceEvidence[] = [];
 
   for (const t of targets) {

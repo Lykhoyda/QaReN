@@ -23,7 +23,7 @@ fn script_clean_android_build(mock: &mut MockRunner, native_dir_missing: bool) {
         mock.expect_run("check-ignore -q android/", CmdOutput::success(""));
     }
     script_android_finite_build(mock, PREBUILD, 5000, 0);
-    script_android_finite_build(mock, GRADLE, 5001, 0);
+    script_android_gradle_build(mock, GRADLE);
     script_android_launch_walk_teardown(mock);
 }
 

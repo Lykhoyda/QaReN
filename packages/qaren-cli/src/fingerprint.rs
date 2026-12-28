@@ -1,4 +1,4 @@
-use crate::candidate::sha256_hex;
+use crate::candidate::{is_gradle_output_path, sha256_hex};
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,7 +60,20 @@ impl NativeFingerprint {
 // Native inputs are the files git considers part of the candidate (tracked or
 // untracked-but-not-ignored); generated dirs like a CNG ios/ are ignored by
 // git and therefore excluded — they are build outputs, not inputs.
+#[cfg(test)]
 fn is_native_input(rel: &str, platform_dir: &str) -> bool {
+    is_native_input_for(rel, platform_dir, crate::package_manager::Manager::Pnpm)
+}
+
+// The selected manager's lockfile joins the fixed inputs; pnpm's set is unchanged.
+fn is_native_input_for(
+    rel: &str,
+    platform_dir: &str,
+    manager: crate::package_manager::Manager,
+) -> bool {
+    if rel == manager.lockfile() {
+        return true;
+    }
     match rel {
         "package.json"
         | "pnpm-lock.yaml"
@@ -105,11 +118,11 @@ fn is_dynamic_config(rel: &str) -> bool {
     )
 }
 
-fn uses_expo(project_root: &Path) -> bool {
+fn package_declaring_expo(project_root: &Path) -> Option<serde_json::Value> {
     std::fs::read_to_string(project_root.join("package.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .is_some_and(|package| {
+        .filter(|package| {
             [
                 "dependencies",
                 "devDependencies",
@@ -124,6 +137,143 @@ fn uses_expo(project_root: &Path) -> bool {
                     .is_some_and(|deps| deps.contains_key("expo"))
             })
         })
+}
+
+// The folder Expo links local modules from. As in Expo's autolinking, a platform's own setting replaces the shared
+// one, and a missing folder or anything but a path means the default.
+fn native_modules_dir<'a>(
+    project_root: &Path,
+    package: &'a serde_json::Value,
+    platform: &str,
+) -> &'a str {
+    package
+        .pointer(&format!("/expo/autolinking/{platform}/nativeModulesDir"))
+        .or_else(|| package.pointer("/expo/autolinking/nativeModulesDir"))
+        .and_then(|dir| dir.as_str())
+        .filter(|dir| !dir.is_empty() && project_root.join(dir).exists())
+        .unwrap_or("modules")
+}
+
+fn below<'a>(dir: &str, path: &'a str) -> Option<&'a str> {
+    if dir.is_empty() {
+        return Some(path);
+    }
+    path.strip_prefix(dir)?.strip_prefix('/')
+}
+
+// Expo links the packages in this folder without package.json naming them, so the native files of each are inputs of
+// their own. Paths are relative to the worktree, because the folder may lie outside the app.
+struct LocalModules {
+    dir: String,
+    // The folder is itself the package, as for the example app of a create-expo-module repository.
+    is_package: bool,
+    // That package then holds the app, whose own files are judged as the app's.
+    holds_app: bool,
+    linked: BTreeMap<String, bool>,
+}
+
+impl LocalModules {
+    fn new(repo_root: &Path, project_rel: &str, dir: String) -> Self {
+        LocalModules {
+            is_package: repo_root.join(&dir).join("package.json").is_file(),
+            holds_app: below(&dir, &format!("{project_rel}/")).is_some(),
+            dir,
+            linked: BTreeMap::new(),
+        }
+    }
+
+    // The native files behind one entry of Git's listing: Git lists a submodule, a nested repository or a link to a
+    // folder as one entry.
+    fn native_inputs(
+        &mut self,
+        repo_root: &Path,
+        entry: &str,
+        in_app: bool,
+    ) -> Result<Vec<String>, String> {
+        let entry = entry.trim_end_matches('/');
+        if (in_app && self.holds_app) || (entry != self.dir && below(&self.dir, entry).is_none()) {
+            return Ok(Vec::new());
+        }
+        let mut files = Vec::new();
+        let mut unread = vec![entry.to_string()];
+        while let Some(entry) = unread.pop() {
+            let path = repo_root.join(&entry);
+            if !path.is_dir() {
+                files.push(entry);
+                continue;
+            }
+            let mut walked = Vec::new();
+            collect_files(&path, &path, &["node_modules", "Pods"], &mut walked)?;
+            for file in walked {
+                let file = format!("{entry}/{file}");
+                // The walk follows no links, but Expo does for a module or a scope.
+                match self.module_and_rest(&file) {
+                    Some((_, None)) => unread.push(file),
+                    _ => files.push(file),
+                }
+            }
+        }
+        files.retain(|file| self.is_native_input(repo_root, file));
+        Ok(files)
+    }
+
+    // The module a path lies in and the path inside it, which is absent for the module or scope itself.
+    fn module_and_rest<'b>(&self, path: &'b str) -> Option<(&'b str, Option<&'b str>)> {
+        let inside = below(&self.dir, path)?;
+        if self.is_package {
+            return Some(("", Some(inside)));
+        }
+        let scoped = inside.starts_with('@');
+        Some(match inside.match_indices('/').nth(usize::from(scoped)) {
+            Some((end, _)) => (&inside[..end], Some(&inside[end + 1..])),
+            None => (inside, None),
+        })
+    }
+
+    fn is_native_input(&mut self, repo_root: &Path, file: &str) -> bool {
+        let Some((name, Some(rest))) = self.module_and_rest(file) else {
+            return false;
+        };
+        let name = name.to_string();
+        let root = repo_root.join(&self.dir).join(&name);
+        let linked = *self.linked.entry(name).or_insert_with(|| {
+            [
+                "expo-module.config.json",
+                "unimodule.json",
+                "react-native.config.js",
+                "react-native.config.ts",
+                "android",
+            ]
+            .iter()
+            .any(|marker| root.join(marker).exists())
+        });
+        linked && is_android_module_input(rest)
+    }
+}
+
+// Metro serves a module's JavaScript, so it reaches the APK only as an Android resource or as a spec that React
+// Native's codegen reads by these names. `src` ends the search for build outputs: a source package may be named build.
+fn is_android_module_input(inside: &str) -> bool {
+    if inside
+        .split('/')
+        .take_while(|part| *part != "src")
+        .any(|part| part.starts_with('.') || matches!(part, "build" | "node_modules" | "Pods"))
+    {
+        return false;
+    }
+    let (folders, file) = inside.rsplit_once('/').unwrap_or(("", inside));
+    if folders.split('/').any(|folder| folder == "android") {
+        return true;
+    }
+    match file.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("swift" | "m" | "mm" | "podspec") => false,
+        Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx") => {
+            file.starts_with("Native")
+                || file.contains("NativeComponent")
+                || file.starts_with("react-native.config.")
+        }
+        _ => true,
+    }
 }
 
 #[derive(Debug, Default)]
@@ -729,7 +879,19 @@ fn local_dependency_manifest(
             continue;
         }
         let mut files = Vec::new();
-        if let Err(detail) = collect_dep_surface(&resolved, &resolved, &mut files) {
+        if let Err(detail) = collect_files(
+            &resolved,
+            &resolved,
+            &[
+                "node_modules",
+                "build",
+                ".gradle",
+                ".cxx",
+                "Pods",
+                "DerivedData",
+            ],
+            &mut files,
+        ) {
             incompleteness.push(format!(
                 "native inputs of local dependency {name} could not be enumerated: {detail}"
             ));
@@ -752,7 +914,12 @@ fn local_dependency_manifest(
     }
 }
 
-fn collect_dep_surface(base: &Path, dir: &Path, files: &mut Vec<String>) -> Result<(), String> {
+fn collect_files(
+    base: &Path,
+    dir: &Path,
+    skipped_dirs: &[&str],
+    files: &mut Vec<String>,
+) -> Result<(), String> {
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("cannot enumerate {}: {e}", dir.display()))?;
     for entry in entries {
@@ -764,15 +931,14 @@ fn collect_dep_surface(base: &Path, dir: &Path, files: &mut Vec<String>) -> Resu
         let name = entry.file_name();
         if name == ".git"
             || (file_type.is_dir()
-                && matches!(
-                    name.to_str(),
-                    Some("node_modules" | "build" | ".gradle" | ".cxx" | "Pods" | "DerivedData")
-                ))
+                && name
+                    .to_str()
+                    .is_some_and(|name| skipped_dirs.contains(&name)))
         {
             continue;
         }
         if file_type.is_dir() {
-            collect_dep_surface(base, &path, files)?;
+            collect_files(base, &path, skipped_dirs, files)?;
         } else if file_type.is_file() || file_type.is_symlink() {
             let rel = path
                 .strip_prefix(base)
@@ -858,7 +1024,7 @@ fn hash_entry(
                 Ok(sha256_hex(link_hash.as_bytes()))
             }
             Some(resolved) if inside && resolved.is_file() => {
-                let content = std::fs::read(&resolved)
+                let content = crate::package_manager::read_file(&resolved)
                     .map_err(|e| format!("cannot read symlink target of {rel}: {e}"))?;
                 Ok(sha256_hex(
                     format!("{link_hash}\0{}", sha256_hex(&content)).as_bytes(),
@@ -872,7 +1038,7 @@ fn hash_entry(
             }
         };
     }
-    match std::fs::read(path) {
+    match crate::package_manager::read_file(path) {
         Ok(bytes) => Ok(sha256_hex(&bytes)),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
     }
@@ -884,6 +1050,25 @@ pub fn compute(
     project_root: &Path,
     platform_dir: &str,
 ) -> Result<NativeFingerprint, Failure> {
+    compute_with(
+        runner,
+        repo_root,
+        project_root,
+        platform_dir,
+        None,
+    )
+}
+
+// An npm app's manager is an input too: the same files installed another way lay out other native modules. pnpm adds
+// no entry, so its fingerprints keep their values.
+pub fn compute_with(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    project_root: &Path,
+    platform_dir: &str,
+    recorded: Option<crate::package_manager::Manager>,
+) -> Result<NativeFingerprint, Failure> {
+    let manager = crate::package_manager::Manager::of_record(recorded);
     let started = runner.monotonic_ms();
     let Ok(project_rel_path) = project_root.strip_prefix(repo_root) else {
         return Err(Failure::new(
@@ -903,22 +1088,46 @@ pub fn compute(
     } else {
         project_rel.clone()
     };
-    let listed = runner.run(&CmdSpec::new(
-        "git-ls-files",
-        "git",
-        &[
-            "-C",
-            &repo_root.to_string_lossy(),
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--",
-            &pathspec,
-        ],
-        60,
-    ));
+    let expo_package = package_declaring_expo(project_root);
+    let mut incompleteness = Vec::new();
+    // iOS binds local modules through the Expo fingerprint below.
+    let mut local_modules = expo_package
+        .as_ref()
+        .filter(|_| platform_dir == "android")
+        .and_then(|package| {
+            let dir = native_modules_dir(project_root, package, platform_dir);
+            let resolved = (!dir.starts_with('/'))
+                .then(|| normalize_rel(&project_rel, dir))
+                .flatten();
+            if resolved.is_none() {
+                incompleteness.push(format!(
+                    "local Expo modules folder {dir} is outside the worktree; its native files cannot be bound"
+                ));
+            }
+            Some(LocalModules::new(repo_root, &project_rel, resolved?))
+        });
+    let root = repo_root.to_string_lossy();
+    let mut list_args = vec![
+        "-C",
+        &root,
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "--",
+        &pathspec,
+    ];
+    if let Some(modules) = &local_modules {
+        if below(&project_rel, &modules.dir).is_none() {
+            list_args.push(if modules.dir.is_empty() {
+                "."
+            } else {
+                &modules.dir
+            });
+        }
+    }
+    let listed = runner.run(&CmdSpec::new("git-ls-files", "git", &list_args, 60));
     if !listed.ok() {
         return Err(Failure::new(
             "plan",
@@ -935,23 +1144,48 @@ pub fn compute(
     } else {
         format!("{project_rel}/")
     };
+    let from_app = |entry: &str| match entry.strip_prefix(&prefix) {
+        Some(rel) => rel.to_string(),
+        None => format!("{}{entry}", "../".repeat(prefix.matches('/').count())),
+    };
+    let modules_dir = local_modules.as_ref().map(|modules| modules.dir.clone());
+    let mut entries: Vec<&str> = listed
+        .stdout
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        // The build itself writes these, and this fingerprint must read the same before and after it.
+        .filter(|entry| !is_gradle_output_path(repo_root, Path::new(entry)))
+        .collect();
+    // Git lists neither a folder that is empty, is ignored or lies behind a link or in another repository, nor
+    // anything in it.
+    let unlisted_modules = modules_dir.as_deref().filter(|dir| {
+        !entries
+            .iter()
+            .any(|entry| entry == dir || below(dir, entry).is_some())
+    });
+    entries.extend(unlisted_modules);
     let mut inputs: BTreeSet<String> = BTreeSet::new();
     let mut dynamic_config = None;
-    for entry in listed.stdout.split('\0') {
-        if entry.is_empty() {
-            continue;
-        }
-        let Some(rel) = entry.strip_prefix(&prefix) else {
-            continue;
-        };
-        if is_native_input(rel, platform_dir) {
+    for entry in entries {
+        let in_app = entry.strip_prefix(&prefix);
+        if let Some(rel) = in_app
+            .filter(|rel| {
+                is_native_input_for(rel, platform_dir, manager) && unlisted_modules != Some(entry)
+            })
+        {
             if is_dynamic_config(rel) {
                 dynamic_config = Some(rel.to_string());
             }
             inputs.insert(rel.to_string());
+        } else if let Some(modules) = &mut local_modules {
+            match modules.native_inputs(repo_root, entry, in_app.is_some()) {
+                Ok(files) => inputs.extend(files.iter().map(|file| from_app(file))),
+                Err(detail) => incompleteness.push(format!(
+                    "native inputs of local Expo module {entry} could not be enumerated: {detail}"
+                )),
+            }
         }
     }
-    let mut incompleteness = Vec::new();
     let list_ms = runner.monotonic_ms().saturating_sub(started);
     let mut dep_manifest: Vec<(String, String)> = Vec::new();
     let mut packages: BTreeMap<String, String> = BTreeMap::new();
@@ -959,9 +1193,9 @@ pub fn compute(
     let mut evaluated_ci: Option<String> = None;
     let mut expo_fingerprint_ms = None;
     let mut expo_unavailable = None;
-    if platform_dir == "ios" && (dynamic_config.is_some() || uses_expo(project_root)) {
+    if platform_dir == "ios" && (dynamic_config.is_some() || expo_package.is_some()) {
         let started = runner.monotonic_ms();
-        let expo = expo_fingerprint(runner, project_root, platform_dir);
+        let expo = expo_fingerprint(runner, project_root, platform_dir, manager);
         expo_fingerprint_ms = Some(runner.monotonic_ms().saturating_sub(started));
         match expo {
             Ok(expo) => evaluated = Some(expo),
@@ -969,7 +1203,7 @@ pub fn compute(
         }
     } else if platform_dir == "android" && dynamic_config.is_some() {
         let started = runner.monotonic_ms();
-        let expo = android_expo_fingerprint(runner, project_root);
+        let expo = android_expo_fingerprint(runner, project_root, manager);
         expo_fingerprint_ms = Some(runner.monotonic_ms().saturating_sub(started));
         match expo {
             Ok((expo, ci)) => {
@@ -1104,6 +1338,25 @@ pub fn compute(
         entries.push((rel.clone(), entry));
     }
     entries.extend(dep_manifest);
+    if recorded.is_some() {
+        // The selected lockfile's bytes count even when Git ignores the file, since the install reads it either
+        // way. No listed file can be named with a leading NUL, so these entries never collide with an input.
+        let lock = crate::package_manager::lockfile_sha256(project_root, manager)
+            .map_err(|detail| {
+                Failure::new(
+                    "plan",
+                    FailureCode::NativeInputUnreadable,
+                    format!("native input {} could not be proven: {detail}", manager.lockfile()),
+                    "make the file readable (or remove it from the candidate), then re-run prepare",
+                )
+            })?
+            .unwrap_or_else(|| "absent".to_string());
+        entries.push(("\0lockfile".to_string(), lock));
+        entries.push((
+            "\0package-manager".to_string(),
+            manager.name().to_string(),
+        ));
+    }
     entries.sort();
     let mut manifest = String::new();
     for (key, hash) in &entries {
@@ -1170,6 +1423,7 @@ pub fn expo_fingerprint_spec(label: &str, project_root: &Path, args: &[&str]) ->
     let mut full = vec!["exec", "node"];
     full.extend_from_slice(args);
     CmdSpec::new(label, "pnpm", &full, EXPO_FINGERPRINT_SECONDS)
+        .without_pnpm_install()
         .cwd(project_root)
         .env_remove("CI")
         .env("EXPO_NO_TELEMETRY", "1")
@@ -1180,20 +1434,22 @@ fn expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
     platform: &str,
+    manager: crate::package_manager::Manager,
 ) -> Result<String, String> {
-    let cli = resolve_expo_fingerprint(runner, project_root)?;
-    generate_expo_fingerprint(runner, project_root, platform, &cli, false)
+    let cli = resolve_expo_fingerprint(runner, project_root, manager)?;
+    generate_expo_fingerprint(runner, project_root, platform, &cli, false, manager)
 }
 
 fn android_expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
+    manager: crate::package_manager::Manager,
 ) -> Result<(String, String), String> {
-    let cli = resolve_expo_fingerprint(runner, project_root)?;
+    let cli = resolve_expo_fingerprint(runner, project_root, manager)?;
     // Prebuild removes CI; Gradle and expo run:android set CI=1. Both views
     // must be available before either may authorize native reuse.
-    let expo = generate_expo_fingerprint(runner, project_root, "android", &cli, false);
-    let ci = generate_expo_fingerprint(runner, project_root, "android", &cli, true);
+    let expo = generate_expo_fingerprint(runner, project_root, "android", &cli, false, manager);
+    let ci = generate_expo_fingerprint(runner, project_root, "android", &cli, true, manager);
     match (expo, ci) {
         (Ok(expo), Ok(ci)) => Ok((expo, ci)),
         (Err(expo), Err(ci)) => Err(format!("expo: {expo}; expo-ci: {ci}")),
@@ -1205,13 +1461,18 @@ fn android_expo_fingerprint(
 fn resolve_expo_fingerprint(
     runner: &mut dyn Runner,
     project_root: &Path,
+    manager: crate::package_manager::Manager,
 ) -> Result<String, String> {
     let root = project_root.to_string_lossy();
     let resolved = runner.run_private(
-        &expo_fingerprint_spec(
-            "expo-fingerprint-resolve",
+        &crate::package_manager::app_cli_spec(
+            expo_fingerprint_spec(
+                "expo-fingerprint-resolve",
+                project_root,
+                &["-e", RESOLVE_EXPO_FINGERPRINT, &root],
+            ),
+            manager,
             project_root,
-            &["-e", RESOLVE_EXPO_FINGERPRINT, &root],
         ),
         &[],
     );
@@ -1231,6 +1492,7 @@ fn generate_expo_fingerprint(
     platform: &str,
     cli: &str,
     ci: bool,
+    manager: crate::package_manager::Manager,
 ) -> Result<String, String> {
     let mut spec = expo_fingerprint_spec(
         if ci {
@@ -1245,6 +1507,7 @@ fn generate_expo_fingerprint(
         spec.unset.retain(|key| key != "CI");
         spec = spec.env("CI", "1");
     }
+    let spec = crate::package_manager::app_cli_spec(spec, manager, project_root);
     let generated = runner.run_private(&spec, &[]);
     if !exited_zero(&generated) {
         return Err(format!(

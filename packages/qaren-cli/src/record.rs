@@ -1,6 +1,6 @@
 use crate::adapters::android;
 use crate::commands::cleanup::{cleanup_process_group, Outcome};
-use crate::exec::{CmdSpec, Runner};
+use crate::exec::{CmdSpec, Runner, Spawned};
 use crate::runrecord::{
     capture_pid_identity, probe_pid_identity, PidLiveness, RecorderKind, RecorderResource,
     RunRecord,
@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod continuity;
+mod last_picture;
 pub use continuity::{detect_continuity, VideoStall};
+pub use last_picture::{end_on_last_picture, show_first_picture_after};
 
 const START_WAIT_MS: u64 = 10_000;
 const IOS_START_ATTEMPTS: u32 = 2;
@@ -31,9 +33,11 @@ pub enum VideoReason {
     Cancelled,
     RuntimeInputWithheld,
     PrivateHistoryWithheld,
+    RequestFixtureWithheld,
     Interrupted,
     NoAdmittedFrame,
     NoWindow,
+    NoFrameAfterLogin,
     TrimFailed,
     AndroidUnsupported,
     PublishedCopyMissing,
@@ -56,9 +60,11 @@ impl VideoReason {
             "ffprobe found no playable duration" => Self::NoPlayableDuration,
             "runtime inputs withhold recording" => Self::RuntimeInputWithheld,
             "inherited private history withholds recording" => Self::PrivateHistoryWithheld,
+            "request fixtures withhold recording" => Self::RequestFixtureWithheld,
             "app continuity was interrupted after admission" => Self::Interrupted,
             "no admitted app frame was recorded" => Self::NoAdmittedFrame,
             "no positive publication window was recorded" => Self::NoWindow,
+            "no frame was found between the login and the last line" => Self::NoFrameAfterLogin,
             "the admitted part of the recording could not be prepared" => Self::TrimFailed,
             "Android API <34 stops screen recording at 180 s" => Self::AndroidUnsupported,
             "published recording is unavailable" => Self::PublishedCopyMissing,
@@ -89,9 +95,11 @@ impl VideoReason {
             Self::Cancelled => "the run was cancelled",
             Self::RuntimeInputWithheld => "runtime inputs withhold recording",
             Self::PrivateHistoryWithheld => "inherited private history withholds recording",
+            Self::RequestFixtureWithheld => "request fixtures withhold recording",
             Self::Interrupted => "app continuity was interrupted after admission",
             Self::NoAdmittedFrame => "no admitted app frame was recorded",
             Self::NoWindow => "no positive publication window was recorded",
+            Self::NoFrameAfterLogin => "no frame was found between the login and the last line",
             Self::TrimFailed => "the admitted part of the recording could not be prepared",
             Self::AndroidUnsupported => "Android API <34 stops screen recording at 180 s",
             Self::PublishedCopyMissing => "published recording is unavailable",
@@ -109,9 +117,11 @@ impl VideoReason {
             Self::Cancelled => "cancelled",
             Self::RuntimeInputWithheld => "runtime-input-withheld",
             Self::PrivateHistoryWithheld => "private-history-withheld",
+            Self::RequestFixtureWithheld => "request-fixture-withheld",
             Self::Interrupted => "interrupted",
             Self::NoAdmittedFrame => "no-admitted-frame",
             Self::NoWindow => "no-window",
+            Self::NoFrameAfterLogin => "no-frame-after-login",
             Self::TrimFailed => "trim-failed",
             Self::AndroidUnsupported => "android-unsupported",
             Self::PublishedCopyMissing => "published-copy-missing",
@@ -182,6 +192,7 @@ impl<'de> Deserialize<'de> for VideoStatus {
     }
 }
 
+// Reached only with --record or where it changes nothing, so no step may advise passing it.
 pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
     match status {
         VideoStatus::Available => None,
@@ -189,7 +200,7 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
             Some("shorten or split the plan; an encoded video file may not exceed 100 MB")
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason == "ffmpeg" || reason.starts_with("ffprobe") => {
-            Some("install ffmpeg and ffprobe, then rerun with --record; the raw capture is kept in media/")
+            Some("install ffmpeg and ffprobe, then run the check again; the raw capture is kept in media/")
         }
         VideoStatus::Unavailable { detail: reason, .. } if reason == "runtime inputs withhold recording" => {
             Some("Recording a run with runtime inputs requires non-strict rules, a TEST-PII-only inventory, and private output mode off. A standard run uses non-strict rules with no video key or with video: non-strict. Keep real secrets classified as SECRET.")
@@ -197,10 +208,16 @@ pub fn video_next_step(status: &VideoStatus) -> Option<&'static str> {
         VideoStatus::Unavailable { detail: reason, .. } if reason == "inherited private history withholds recording" => {
             Some("A check continuing from a run that typed or saw private text records no video. Record the journey in one check, without --continue-from.")
         }
+        VideoStatus::Unavailable { code: VideoReason::RequestFixtureWithheld, .. } => {
+            Some("Use a separate run without request fixtures for visual evidence.")
+        }
         VideoStatus::Unavailable { detail: reason, .. } if reason.starts_with("Android API <34") => {
             Some("use an emulator with API 34 or later to record")
         }
-        VideoStatus::Unavailable { .. } => Some("rerun with --record; the run's verdict is not affected"),
+        VideoStatus::Unavailable { code: VideoReason::NoFrameAfterLogin, .. } => {
+            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then run the check again")
+        }
+        VideoStatus::Unavailable { .. } => Some("run the check again; the run's verdict is not affected"),
     }
 }
 
@@ -374,23 +391,28 @@ pub enum RecordTarget<'a> {
     },
 }
 
-// ⑧: persisted before the spawn; any failure leaves the run going without video.
+// ⑧: saved before the recorder runs; any failure leaves the run going without video.
+// Ok is the wall-clock ms read before the attempt whose capture is kept, so a trim offset measured from it can
+// only land later than the true admission frame. A retry replaces raw.mov, so the first attempt's origin
+// would seek past the walk's start by however long that attempt took.
 pub fn start(
     runner: &mut dyn Runner,
     record: &mut RunRecord,
     runs_root: &Path,
     target: RecordTarget<'_>,
-) -> Result<(), VideoStatus> {
+) -> Result<u64, VideoStatus> {
     let udid = match target {
         RecordTarget::Ios(udid) => udid,
         RecordTarget::Android { adb, port, serial } => {
-            return start_android(runner, record, runs_root, adb, port, serial)
+            let from = runner.now_epoch_ms();
+            return start_android(runner, record, runs_root, adb, port, serial).map(|()| from);
         }
     };
     let mut attempt = 1;
     loop {
+        let from = runner.now_epoch_ms();
         let (cause, outcome) = match start_ios(runner, record, runs_root, udid, attempt) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(from),
             Err(IosStart::Failed(status)) => return Err(status),
             Err(IosStart::NotStarted(cause, outcome)) => (cause, outcome),
         };
@@ -416,6 +438,42 @@ pub fn start(
     }
 }
 
+// The recorder runs only once run.json names it: a qaren killed earlier leaves none, and one killed later leaves one
+// that cleanup can end. A recorder that never ran has no media, so a failure here only ends its group.
+fn start_recorded(
+    runner: &mut dyn Runner,
+    record: &mut RunRecord,
+    runs_root: &Path,
+    spec: CmdSpec,
+    kind: RecorderKind,
+    device: &str,
+    output: PathBuf,
+) -> Result<i32, VideoStatus> {
+    let log = segment_log(&RunRecord::run_dir(runs_root, &record.run_id));
+    let Ok(Spawned { pid, pgid }) = runner.spawn_group(&spec.held(), &log) else {
+        return Err(VideoStatus::unavailable("recorder did not spawn".into()));
+    };
+    let birth = capture_pid_identity(runner, pid);
+    record.resources.recorder = Some(RecorderResource {
+        pid: Some(pid),
+        birth: birth.clone(),
+        pulled_sha256: None,
+        kind,
+        device: device.into(),
+        output,
+    });
+    if birth.is_some() && record.save(runs_root).is_ok() && runner.start_held(pid).is_ok() {
+        return Ok(pid);
+    }
+    if cleanup_process_group(runner, birth.as_ref(), pgid, None).clean() {
+        record.resources.recorder = None;
+    }
+    let _ = record.save(runs_root);
+    Err(VideoStatus::unavailable(
+        "recorder identity was not persisted".into(),
+    ))
+}
+
 fn start_ios(
     runner: &mut dyn Runner,
     record: &mut RunRecord,
@@ -435,54 +493,12 @@ fn start_ios(
     let raw = media_dir(&run_dir).join("raw.mov");
     // An earlier attempt's capture holds only pre-walk frames.
     let _ = std::fs::remove_file(&raw);
-    let log = segment_log(&run_dir);
     let marker = recording_started_marker(&run_dir, attempt);
     let _ = std::fs::remove_file(&marker);
     let spec = record_spec(udid, &raw).recording_started_marker(&marker);
-    record.resources.recorder = Some(RecorderResource {
-        pid: None,
-        birth: None,
-        pulled_sha256: None,
-        kind: RecorderKind::IosSimulator,
-        device: udid.to_string(),
-        output: raw,
-    });
-    if record.save(runs_root).is_err() {
-        record.resources.recorder = None;
-        return Err(unavailable("run record not persisted"));
-    }
-    let spawned = match runner.spawn_group(&spec, &log) {
-        Ok(spawned) => spawned,
-        Err(_) => {
-            record.resources.recorder = None;
-            let _ = record.save(runs_root);
-            return Err(unavailable("recorder did not spawn"));
-        }
-    };
-    let birth = capture_pid_identity(runner, spawned.pid);
-    let proven = birth.is_some();
-    if let Some(recorder) = record.resources.recorder.as_mut() {
-        recorder.pid = Some(spawned.pid);
-        recorder.birth = birth;
-    }
-    if !proven || record.save(runs_root).is_err() {
-        if cleanup_process_group(
-            runner,
-            record
-                .resources
-                .recorder
-                .as_ref()
-                .and_then(|r| r.birth.as_ref()),
-            spawned.pgid,
-            None,
-        )
-        .clean()
-        {
-            record.resources.recorder = None;
-        }
-        let _ = record.save(runs_root);
-        return Err(unavailable("recorder identity was not persisted"));
-    }
+    let kind = RecorderKind::IosSimulator;
+    let pid = start_recorded(runner, record, runs_root, spec, kind, udid, raw)
+        .map_err(IosStart::Failed)?;
     let deadline = now_ms(runner) + START_WAIT_MS;
     let cause = loop {
         if let Some(reason) = runner.cancellation() {
@@ -496,7 +512,7 @@ fn start_ios(
         if marker.is_file() {
             return Ok(());
         }
-        if runner.child_exited(spawned.pid) {
+        if runner.child_exited(pid) {
             break NotStarted::Exited;
         }
         if now_ms(runner) >= deadline {
@@ -532,44 +548,17 @@ fn start_android(
     {
         return Err(unavailable("could not clear recorder device file"));
     }
-    record.resources.recorder = Some(RecorderResource {
-        pid: None,
-        birth: None,
-        pulled_sha256: None,
-        kind: RecorderKind::AndroidEmulator,
-        device: serial.into(),
-        output: output.clone(),
-    });
-    if record.save(runs_root).is_err() {
-        record.resources.recorder = None;
-        return Err(unavailable("run record not persisted"));
-    }
-    let spawned = match runner.spawn_group(
-        &android::screenrecord_spec(adb, port, serial, &output),
-        &segment_log(&run_dir),
-    ) {
-        Ok(spawned) => spawned,
-        Err(_) => {
-            let resource = record.resources.recorder.take();
-            if record.save(runs_root).is_err() {
-                record.resources.recorder = resource;
-            }
-            return Err(unavailable("recorder did not spawn"));
-        }
-    };
-    let birth = capture_pid_identity(runner, spawned.pid);
-    let proven = birth.is_some();
-    if let Some(recorder) = record.resources.recorder.as_mut() {
-        recorder.pid = Some(spawned.pid);
-        recorder.birth = birth;
-    }
-    if !proven || record.save(runs_root).is_err() {
-        let outcome = stop(runner, record, runs_root);
-        return Err(unavailable(&format!(
-            "recorder identity was not persisted (stop: {})",
-            outcome.render()
-        )));
-    }
+    let spec = android::screenrecord_spec(adb, port, serial, &output);
+    let kind = RecorderKind::AndroidEmulator;
+    start_recorded(
+        runner,
+        record,
+        runs_root,
+        spec,
+        kind,
+        serial,
+        output.clone(),
+    )?;
     let deadline = now_ms(runner) + START_WAIT_MS;
     loop {
         if let Some(reason) = runner.cancellation() {
@@ -665,7 +654,7 @@ fn stop_android(
         .as_ref()
         .is_some_and(|expected| capture_sha256(&raw).is_ok_and(|actual| actual == *expected));
     if !pulled {
-        if !runner
+        if runner
             .run(&android::pull_spec(
                 &adb,
                 port,
@@ -675,22 +664,32 @@ fn stop_android(
             ))
             .ok()
         {
-            return Outcome::Unresolved(format!(
-                "pull failed; media kept on device at {}",
-                recorder.output.display()
+            let Ok(digest) = capture_sha256(&raw) else {
+                return Outcome::Unresolved(
+                    "pulled recorder media is unreadable; media kept on device".into(),
+                );
+            };
+            record.resources.recorder.as_mut().unwrap().pulled_sha256 = Some(digest);
+            if record.save(runs_root).is_err() {
+                record.resources.recorder = Some(recorder.clone());
+                return Outcome::Unresolved(
+                    "recorder pull evidence was not persisted; media kept on device".into(),
+                );
+            }
+        } else {
+            // The record names a recorder before it runs: one that never ran left no file to pull.
+            let probe = runner.run(&android::device_absent_spec(
+                &adb,
+                port,
+                &serial,
+                &recorder.output,
             ));
-        }
-        let Ok(digest) = capture_sha256(&raw) else {
-            return Outcome::Unresolved(
-                "pulled recorder media is unreadable; media kept on device".into(),
-            );
-        };
-        record.resources.recorder.as_mut().unwrap().pulled_sha256 = Some(digest);
-        if record.save(runs_root).is_err() {
-            record.resources.recorder = Some(recorder.clone());
-            return Outcome::Unresolved(
-                "recorder pull evidence was not persisted; media kept on device".into(),
-            );
+            if !probe.ok() || probe.stdout.trim() != "absent" {
+                return Outcome::Unresolved(format!(
+                    "pull failed; media kept on device at {}",
+                    recorder.output.display()
+                ));
+            }
         }
     }
     if !runner
@@ -803,21 +802,32 @@ pub fn stop(runner: &mut dyn Runner, record: &mut RunRecord, runs_root: &Path) -
     outcome
 }
 
+// The fps filter builds the 30 fps output from presentation times; "-r 30" held simulator frames for seconds.
+const CONSTANT_RATE: &str = "fps=30";
+// A raw capture can store its last frame with a display time shorter than one output slot. Rounding to the
+// nearest slot can then give that frame's start and end the same slot, which drops the last screen change;
+// a start rounded down and an end rounded up always leave it one slot.
+const RAW_RATE: &str = "fps=30:round=down:eof_action=pass";
+const SLOTS_PER_SECOND: u64 = 30;
+const FRAME_MS: u64 = 34;
+/// A clip after a login replay is held to this length: a window shorter than one output slot holds no frame.
+pub const SHORTEST_LOGIN_CLIP_MS: u64 = 1_000;
+
 fn ffmpeg_encode(
     runner: &mut dyn Runner,
     input: &[&str],
     out: &Path,
     bitrate: Option<u64>,
+    filter: [&str; 2],
 ) -> bool {
     let mut args: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
     args.extend(input.iter().map(|a| a.to_string()));
-    // The fps filter builds the 30 fps output from presentation times; "-r 30" held simulator frames for seconds.
     args.extend(
         [
             "-c:v",
             "libx264",
-            "-vf",
-            "fps=30",
+            filter[0],
+            filter[1],
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -888,7 +898,7 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
         raw.to_string_lossy().into_owned(),
     ];
     let input: Vec<&str> = input.iter().map(String::as_str).collect();
-    if !ffmpeg_encode(runner, &input, &video, None) {
+    if !ffmpeg_encode(runner, &input, &video, None, ["-vf", RAW_RATE]) {
         return unavailable("encode failed");
     }
     let Some(duration_ms) = probe_duration_ms(runner, &video) else {
@@ -901,8 +911,13 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
     let bitrate = MAX_VIDEO_BYTES * 8 * 9 / 10 * 1000 / duration_ms.max(1);
     let smaller = media.join("video-small.mp4");
     let source = video.to_string_lossy().into_owned();
-    if ffmpeg_encode(runner, &["-i", &source], &smaller, Some(bitrate))
-        && probe_duration_ms(runner, &smaller).is_some()
+    if ffmpeg_encode(
+        runner,
+        &["-i", &source],
+        &smaller,
+        Some(bitrate),
+        ["-vf", CONSTANT_RATE],
+    ) && probe_duration_ms(runner, &smaller).is_some()
         && size_of(&smaller) <= MAX_VIDEO_BYTES
         && std::fs::rename(&smaller, &video).is_ok()
     {
@@ -912,7 +927,10 @@ pub fn finalize(runner: &mut dyn Runner, run_dir: &Path) -> VideoStatus {
     VideoStatus::TooLarge
 }
 
-// No frame before admission (launcher, server picker, relaunch) or after the last row (runner teardown) may reach the uploaded copy.
+// No frame before admission (launcher, server picker, relaunch) or after the last row (runner teardown) may
+// reach the uploaded copy; the one exception for admission is the frame hold_last_frame shows.
+// The recorder writes a frame only when the screen changes, so a recording that ends inside the window
+// is held on its last frame to the last row.
 pub fn publication_copy(
     runner: &mut dyn Runner,
     run_dir: &Path,
@@ -934,28 +952,182 @@ pub fn publication_copy(
     else {
         return VideoStatus::unavailable("no positive publication window was recorded".into());
     };
-    let start = format!("{}.{:03}", offset / 1000, offset % 1000);
     let source = video_path(run_dir).to_string_lossy().into_owned();
     let input = [
-        "-ss".to_string(),
-        start,
-        "-i".to_string(),
-        source,
-        "-t".to_string(),
-        format!("{}.{:03}", duration / 1000, duration % 1000),
+        "-ss",
+        &seconds(offset),
+        "-i",
+        &source,
+        "-t",
+        &seconds(duration),
     ];
-    let input: Vec<&str> = input.iter().map(String::as_str).collect();
-    if !ffmpeg_encode(runner, &input, &out, None) || probe_duration_ms(runner, &out).is_none() {
-        let _ = std::fs::remove_file(&out);
+    encode_published(runner, &out, &input, ["-vf", &held_for(duration)])
+}
+
+fn seconds(ms: u64) -> String {
+    format!("{}.{:03}", ms / 1000, ms % 1000)
+}
+
+fn held_for(ms: u64) -> String {
+    format!(
+        "tpad=stop_mode=clone:stop_duration={},{CONSTANT_RATE}",
+        seconds(ms)
+    )
+}
+
+fn encode_published(
+    runner: &mut dyn Runner,
+    out: &Path,
+    input: &[&str],
+    filter: [&str; 2],
+) -> VideoStatus {
+    if !ffmpeg_encode(runner, input, out, None, filter) || probe_duration_ms(runner, out).is_none()
+    {
+        let _ = std::fs::remove_file(out);
         return VideoStatus::unavailable(
             "the admitted part of the recording could not be prepared".into(),
         );
     }
-    if size_of(&out) > MAX_VIDEO_BYTES {
-        let _ = std::fs::remove_file(&out);
+    if size_of(out) > MAX_VIDEO_BYTES {
+        let _ = std::fs::remove_file(out);
         return VideoStatus::TooLarge;
     }
     VideoStatus::Available
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstFrame {
+    At(u64),
+    NotRecorded,
+    Unreadable,
+}
+
+// When the first frame inside the range was recorded, both measured from the recording's start. Ask the raw
+// capture: the encoded copy repeats a frame until the next one, so a login frame reaches past the login's end
+// there whenever the recorder paused or stored a long display time for its last frame. ffmpeg starts the encoded
+// copy's clock at the file's own start time, and an edit list can hide a packet ("D"), which the copy never shows.
+pub fn first_frame_between(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    from_ms: u64,
+    end_ms: u64,
+) -> FirstFrame {
+    let Some(times) = frame_times(runner, run_dir) else {
+        return FirstFrame::Unreadable;
+    };
+    times
+        .into_iter()
+        .filter(|at| (from_ms..end_ms).contains(at))
+        .min()
+        .map_or(FirstFrame::NotRecorded, FirstFrame::At)
+}
+
+fn frame_times(runner: &mut dyn Runner, run_dir: &Path) -> Option<Vec<u64>> {
+    let output = runner.run(&CmdSpec::new(
+        "ffprobe-frames",
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-fflags",
+            "+igndts",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time,flags:format=start_time",
+            "-of",
+            "csv",
+            &raw_capture(&media_dir(run_dir)).to_string_lossy(),
+        ],
+        60,
+    ));
+    let mut start = None;
+    let mut times: Vec<f64> = Vec::new();
+    for line in output.ok().then_some(output.stdout.as_str())?.lines() {
+        let mut fields = line.trim().split(',');
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some("packet"), Some(_), Some(flags)) if flags.contains('D') => {}
+            (Some("packet"), Some(time), _) => times.push(time.parse().ok()?),
+            (Some("format"), Some(time), _) => start = time.parse::<f64>().ok(),
+            _ => {}
+        }
+    }
+    let start = start?;
+    Some(
+        times
+            .into_iter()
+            .map(|time| ((time - start) * 1000.0) as u64)
+            .collect(),
+    )
+}
+
+// Where the recording ended, when a screen that stayed still ended it before the published window starts;
+// a cut there holds no frame, and neither does one inside the last frame's own time.
+pub fn recording_ended_before(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    start_offset_ms: u64,
+) -> Option<u64> {
+    probe_duration_ms(runner, &video_path(run_dir))
+        .filter(|recorded| *recorded <= start_offset_ms + FRAME_MS)
+}
+
+// Shows the last recorded frame for the whole window. That frame can predate admission, so call it only
+// after recording_ended_before, and after a login replay only when first_frame_between found a later frame.
+pub fn hold_last_frame(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    start_offset_ms: u64,
+    end_offset_ms: u64,
+) -> VideoStatus {
+    encode_published(
+        runner,
+        &published_video_path(run_dir),
+        &[
+            "-i",
+            &video_path(run_dir).to_string_lossy(),
+            "-ss",
+            &seconds(start_offset_ms),
+            "-t",
+            &seconds(end_offset_ms.saturating_sub(start_offset_ms)),
+        ],
+        ["-vf", &held_for(end_offset_ms)],
+    )
+}
+
+// Cuts a window shorter than SHORTEST_LOGIN_CLIP_MS and holds its last frame until the clip is that long. RAW_RATE
+// puts a frame in the output slot that holds its own time, and a slot shows the last frame recorded before the slot
+// ends. The cut therefore starts at the start's own slot, taken from the end of its millisecond so that it is never
+// the slot before, which can still show the login screen. It ends with the last slot that is over by the last line,
+// and always keeps its first slot.
+pub fn shortest_login_clip(
+    runner: &mut dyn Runner,
+    run_dir: &Path,
+    start_offset_ms: u64,
+    end_offset_ms: u64,
+) -> VideoStatus {
+    let slot = |ms: u64| ms * SLOTS_PER_SECOND / 1000;
+    let time = |slot: u64| seconds(slot * 1000 / SLOTS_PER_SECOND);
+    let first = slot(start_offset_ms + 1);
+    let end = time(slot(end_offset_ms).max(first + 1));
+    encode_published(
+        runner,
+        &published_video_path(run_dir),
+        &[
+            "-i",
+            &video_path(run_dir).to_string_lossy(),
+            "-t",
+            &seconds(SHORTEST_LOGIN_CLIP_MS),
+        ],
+        [
+            "-vf",
+            &format!(
+                "tpad=stop_mode=clone:stop_duration={end},trim=start={}:end={end},setpts=PTS-STARTPTS,{}",
+                time(first),
+                held_for(SHORTEST_LOGIN_CLIP_MS),
+            ),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -1008,6 +1180,10 @@ mod tests {
             (
                 "no positive publication window was recorded",
                 VideoReason::NoWindow,
+            ),
+            (
+                "no frame was found between the login and the last line",
+                VideoReason::NoFrameAfterLogin,
             ),
             (
                 "the admitted part of the recording could not be prepared",
@@ -1095,7 +1271,7 @@ mod tests {
         for reason in ["ffmpeg", "ffprobe found no playable duration"] {
             assert_eq!(
                 video_next_step(&unavailable(reason)),
-                Some("install ffmpeg and ffprobe, then rerun with --record; the raw capture is kept in media/")
+                Some("install ffmpeg and ffprobe, then run the check again; the raw capture is kept in media/")
             );
         }
         assert_eq!(
@@ -1109,8 +1285,12 @@ mod tests {
             Some("use an emulator with API 34 or later to record")
         );
         assert_eq!(
+            video_next_step(&unavailable("no frame was found between the login and the last line")),
+            Some("the recorder writes a frame only when the screen changes, so add a step after the login that changes the screen, such as a tap or a scroll, then run the check again")
+        );
+        assert_eq!(
             video_next_step(&unavailable("recorder did not spawn")),
-            Some("rerun with --record; the run's verdict is not affected")
+            Some("run the check again; the run's verdict is not affected")
         );
     }
 
@@ -1282,6 +1462,54 @@ mod tests {
         assert!(video_path(&run_dir).is_file());
     }
 
+    // Source: ffprobe on simulator recordings, where packets are listed in decode order.
+    #[test]
+    fn the_first_frame_after_a_moment_counts_only_what_the_capture_proves() {
+        let run_dir = temp_run_dir();
+        write_raw(&run_dir, 10);
+        let frames = "packet,0.000000,K__\npacket,6.050000,___\npacket,10.200000,___\npacket,10.166667,___\n";
+        let started = format!("{frames}format,0.000000\n");
+        for (name, output, from, first) in [
+            ("decode order", CmdOutput::success(&started), 8_000, FirstFrame::At(10_166)),
+            ("a frame at the moment itself", CmdOutput::success(&started), 6_050, FirstFrame::At(6_050)),
+            ("no frame after the moment", CmdOutput::success(&started), 10_201, FirstFrame::NotRecorded),
+            (
+                "a later frame only at the end",
+                CmdOutput::success("packet,0.000000,K__\npacket,12.000000,___\nformat,0.000000\n"),
+                8_000,
+                FirstFrame::NotRecorded,
+            ),
+            (
+                "a file that starts at 2 s",
+                CmdOutput::success(&format!("{frames}format,2.000000\n")),
+                8_000,
+                FirstFrame::At(8_166),
+            ),
+            (
+                "a hidden frame",
+                CmdOutput::success("packet,6.050000,K__\npacket,9.000000,_D_\nformat,0.000000\n"),
+                8_000,
+                FirstFrame::NotRecorded,
+            ),
+            (
+                "a frame without a time",
+                CmdOutput::success("packet,N/A,K__\npacket,9.000000,___\nformat,0.000000\n"),
+                8_000,
+                FirstFrame::Unreadable,
+            ),
+            ("no start time", CmdOutput::success(frames), 8_000, FirstFrame::Unreadable),
+            ("unreadable", CmdOutput::failed(1, "moov atom not found"), 8_000, FirstFrame::Unreadable),
+        ] {
+            let mut mock = MockRunner::new();
+            mock.expect_run("raw.mov", output);
+            assert_eq!(
+                first_frame_between(&mut mock, &run_dir, from, 12_000),
+                first,
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn a_failed_trim_leaves_no_published_copy() {
         let run_dir = temp_run_dir();
@@ -1349,7 +1577,7 @@ mod tests {
         let input = encode.iter().position(|a| a == "-i").unwrap();
         let filter = encode.iter().position(|a| a == "-vf").expect("-vf");
         assert!(filter > input + 1, "{encode:?}");
-        assert_eq!(encode[filter + 1], "fps=30", "{encode:?}");
+        assert_eq!(encode[filter + 1], RAW_RATE, "{encode:?}");
         assert!(!encode.contains(&"-r".to_string()), "{encode:?}");
         assert_eq!(
             encode[input - 2..input],

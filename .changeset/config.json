@@ -9,6 +9,7 @@
   "updateInternalDependencies": "patch",
   "ignore": [
     "qaren-core",
+    "qaren-station",
     "qaren-ios-runner",
     "qaren-android-runner"
   ]

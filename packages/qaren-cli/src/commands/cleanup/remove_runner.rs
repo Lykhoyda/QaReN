@@ -212,6 +212,7 @@ fn runner_removal_record(
         schema: RUN_SCHEMA.to_string(),
         run_id: run_id.to_string(),
         created_at: timefmt::iso8601_utc(started_ms),
+        machine: None,
         scenario,
         scenario_path: std::path::PathBuf::new(),
         scenario_sha256: crate::candidate::sha256_hex(b""),
@@ -220,11 +221,13 @@ fn runner_removal_record(
         candidate: Candidate {
             repo_root: std::path::PathBuf::new(),
             project_root: std::path::PathBuf::new(),
+            app_root: None,
             app_id: runner_app.to_string(),
             git_sha: String::new(),
             git_dirty: false,
             lockfile_sha256: None,
             worktree_fingerprint: None,
+            package_manager: None,
         },
         phase: Phase::Created,
         substage: None,
@@ -242,6 +245,8 @@ fn runner_removal_record(
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
+        pace_ms: None,
     }
 }

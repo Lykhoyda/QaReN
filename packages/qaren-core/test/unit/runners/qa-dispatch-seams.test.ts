@@ -28,6 +28,7 @@ import {
   createDeviceScrollHandler,
   createDeviceSwipeHandler,
   createDevicePressHandler,
+  createDeviceDrawHandler,
   createDeviceFillHandler,
   performFocusedFill,
 } from '../../../dist/handlers/device-interact.js';
@@ -774,6 +775,51 @@ for (const alwaysRetype of [false, true]) {
   });
 }
 
+// The bug: a Fill beside a raised bar asks whether its field is empty, and iOS reads an empty field as its placeholder.
+// The runner answers ambiguous, stable, and that ended the step as a lost field before its tap.
+test('a Fill at an open point types into a field that reads as its placeholder', async () => {
+  session();
+  const args = {
+    withheldTap: 'covered',
+    openPoint: { x: 50, y: 8 },
+    requireLiveHit: true as const,
+  };
+  const fill = async (stable: boolean) => {
+    const typed: Array<Record<string, unknown>> = [];
+    runner((body) => {
+      if (body.command === 'snapshot') return snapshot('Name', 'TextField', 'input');
+      if (body.command === 'type') typed.push(body);
+      if (body.command !== 'verifyInput') return { ok: true, data: { typed: true } };
+      return {
+        ok: true,
+        data: body.operationToken
+          ? { verifyVerdict: 'exact', verifyStable: true }
+          : body.text === ''
+            ? { verifyVerdict: 'ambiguous', verifyStable: stable }
+            : { verifyVerdict: 'mismatch', verifyStable: true },
+      };
+    });
+    const context = new QaDispatchContext(20000, () => 1);
+    const result = createDeviceFillHandler(() => {
+      throw new Error('no CDP');
+    })({ ref: 'input', text: 'hello', qaContext: context, ...args });
+    return { result, typed, context };
+  };
+
+  const empty = await fill(true);
+  assert.equal(JSON.parse((await empty.result).content[0].text).ok, true);
+  assert.deepEqual(
+    empty.typed.map(({ text, focusX, focusY, clearFirst }) => [text, focusX, focusY, clearFirst]),
+    [['hello', 50, 8, undefined]],
+  );
+
+  // Several inputs at the field's place are ambiguous too, and never stable.
+  const several = await fill(false);
+  await assert.rejects(several.result, /ACTION_CONTEXT_CHANGED/);
+  assert.deepEqual(several.typed, []);
+  assert.equal(several.context.authorizations, 0);
+});
+
 test('exact fill preparation cannot renew the original mutation deadline', async () => {
   session();
   let now = 1;
@@ -1362,6 +1408,28 @@ for (const applies of [true, false]) {
   });
 }
 
+// Intent: typing into a focused field withheld for a late system prompt keeps the runner's code too.
+for (const code of ['SYSTEM_ALERT_INTERRUPTION', 'SYSTEM_ALERT_UNREADABLE'] as const)
+  test(`a focused fill withheld for a late prompt keeps ${code}`, async () => {
+    session();
+    runner(() => ({
+      ok: false,
+      error: { code, message: `${code}: fixed words`, mutation: 'none' },
+    }));
+    const client = {
+      evaluate: async () => ({
+        value: JSON.stringify({ value: '', controlled: true, focused: true, secure: false }),
+      }),
+    } as never;
+    const result = await performFocusedFill(
+      { ref: 'field', testID: 'field', text: 'value' },
+      client,
+    );
+    const reply = JSON.parse((result.content[0] as { text: string }).text);
+    assert.equal(reply.code, code);
+    assert.equal(reply.meta.mutation, 'none');
+  });
+
 test('an expired focused replacement refuses before clearing', async () => {
   session();
   const sends = runner(() => ({ ok: true, data: { typed: true } }));
@@ -1432,6 +1500,48 @@ for (const [mutation, expected] of [
     assert.equal(context.refusal!.message, 'ACTION_OUTCOME_UNCERTAIN');
     assert.ok(!JSON.stringify({ ...context.refusal }).includes('PRIVATE-'));
     assert.equal(reasonOf(context), expected);
+  });
+}
+
+// Intent: a drag withheld for a late system prompt keeps the runner's code, so the walk can repeat it after the
+// prompt; one that may have run, and any stroke of a drawing, stays uncertain and is never repeated.
+for (const code of ['SYSTEM_ALERT_INTERRUPTION', 'SYSTEM_ALERT_UNREADABLE'] as const) {
+  const refused = (mutation: 'none' | 'possible') => () => ({
+    ok: false,
+    error: { code, message: `${code}: fixed words`, mutation },
+  });
+  test(`a withheld scroll drag keeps ${code} with mutation none`, async () => {
+    session();
+    const sends = runner(refused('none'));
+    const context = new QaDispatchContext(10, () => 1);
+    const result = await createDeviceScrollHandler()({ direction: 'down', qaContext: context });
+    const reply = JSON.parse((result.content[0] as { text: string }).text);
+    assert.equal(result.isError, true);
+    assert.equal(reply.code, code);
+    assert.equal(reply.meta.mutation, 'none');
+    assert.equal(context.refusal, undefined);
+    assert.deepEqual(sends, ['drag']);
+  });
+  test(`a scroll drag that may have run under ${code} is dispatch-unconfirmed`, async () => {
+    session();
+    runner(refused('possible'));
+    const context = new QaDispatchContext(10, () => 1);
+    await assert.rejects(
+      createDeviceScrollHandler()({ direction: 'down', qaContext: context }),
+      /ACTION_OUTCOME_UNCERTAIN/,
+    );
+    assert.equal(reasonOf(context), 'dispatch-unconfirmed');
+  });
+  test(`a drawing stroke withheld under ${code} is dispatch-unconfirmed`, async () => {
+    session();
+    const sends = runner(refused('none'));
+    const context = new QaDispatchContext(10, () => 1);
+    await assert.rejects(
+      createDeviceDrawHandler()({ x1: 10, y1: 20, x2: 30, y2: 20, qaContext: context }),
+      /ACTION_OUTCOME_UNCERTAIN/,
+    );
+    assert.equal(reasonOf(context), 'dispatch-unconfirmed');
+    assert.deepEqual(sends, ['drag']);
   });
 }
 
@@ -1511,3 +1621,30 @@ test('AI-796 A1 actual Android handler will not substitute coordinates for an ex
   assert.equal(sends.filter((send) => send !== 'snapshot').length, 1);
   assert.ok(sends.includes('tap'));
 });
+
+// Intent: on a phone a system prompt stops the run by name and QaReN sends nothing after it.
+for (const gesture of ['tap', 'drag'] as const)
+  test(`a phone prompt that answers a ${gesture} keeps its own code`, async () => {
+    session();
+    const sends = runner(() => ({
+      ok: false,
+      error: {
+        code: 'IOS_OWNER_PROMPT_PRESENT',
+        message: 'IOS_OWNER_PROMPT_PRESENT: a system prompt is open on the device.',
+        mutation: 'none',
+      },
+    }));
+    const qaContext = new QaDispatchContext(10, () => 1);
+    const result =
+      gesture === 'tap'
+        ? await createDevicePressHandler(() => ({ isConnected: () => false }))({
+            x: 10,
+            y: 20,
+            qaContext,
+          })
+        : await createDeviceScrollHandler()({ direction: 'up', qaContext });
+    const envelope = JSON.parse(result.content[0].text);
+    assert.equal(envelope.code, 'IOS_OWNER_PROMPT_PRESENT');
+    assert.match(envelope.error, /^IOS_OWNER_PROMPT_PRESENT: /);
+    assert.deepEqual(sends, [gesture]);
+  });

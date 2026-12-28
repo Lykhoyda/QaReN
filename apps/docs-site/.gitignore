@@ -5,4 +5,5 @@ next-env.d.ts
 public/llms.txt
 public/llms-full.txt
 public/llms-small.txt
+src/content/docs/changelog.md
 *.tsbuildinfo

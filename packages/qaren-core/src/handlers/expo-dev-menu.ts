@@ -20,23 +20,6 @@ interface SurfaceRect {
   height: number;
 }
 
-interface ForegroundSurfaceProbeSession {
-  platform?: string;
-  deviceId?: string;
-  appId?: string;
-}
-
-interface ForegroundSurfaceProbeAuthority {
-  available: boolean;
-  bindings?: Record<string, unknown>;
-}
-
-interface ForegroundSurfaceProbeDependencies {
-  getAuthorityStatus: () => ForegroundSurfaceProbeAuthority;
-  getActiveSession: () => ForegroundSurfaceProbeSession | null;
-  runNative: (args: string[], options: { platform: 'ios' | 'android' }) => Promise<ToolResult>;
-}
-
 export const RESOLVE_EXPO_DEV_MENU = `(function () {
   try { var e = globalThis.expo; if (e && e.modules && e.modules.ExpoDevMenu) return e.modules.ExpoDevMenu; } catch (e0) {}
   try { var nm = require("react-native").NativeModules; if (nm && nm.ExpoDevMenu) return nm.ExpoDevMenu; } catch (e1) {}
@@ -82,6 +65,9 @@ function surfaceText(nodes: SurfaceNode[]): string[] {
       .filter(Boolean),
   );
 }
+
+const SYSTEM_UI_PACKAGE = 'com.android.systemui';
+const LAUNCHER_BAR_IDENTIFIER = 'taskbar_container';
 
 const SYSTEM_CHROME_REGION_IDENTIFIERS = new Set([
   'status_bar',
@@ -152,24 +138,48 @@ function rectContains(container: SurfaceRect, candidate: SurfaceRect): boolean {
   );
 }
 
+// Android hands its navigation bar to the launcher on every large screen and on some phones. The bar and
+// the app icons in it sit in one container, which the launcher stretches over the display to open a folder
+// or a menu from the bar: a container that reaches the display's middle covers the app.
+function launcherBars(nodes: SurfaceNode[]): { owner: string; rect: SurfaceRect }[] {
+  const rects = nodes.flatMap((node) => surfaceRect(node) ?? []);
+  const middle = {
+    x: Math.max(...rects.map((rect) => rect.x + rect.width)) / 2,
+    y: Math.max(...rects.map((rect) => rect.y + rect.height)) / 2,
+    width: 0,
+    height: 0,
+  };
+  return nodes.flatMap((node) => {
+    const rect = node.identifier === LAUNCHER_BAR_IDENTIFIER ? surfaceRect(node) : null;
+    return rect && typeof node.packageName === 'string' && !rectContains(rect, middle)
+      ? [{ owner: node.packageName, rect }]
+      : [];
+  });
+}
+
 function hasBlockingForeignSurface(nodes: SurfaceNode[], boundAppId: string): boolean {
-  const systemNodes = nodes.filter((node) => node.packageName === 'com.android.systemui');
+  const systemNodes = nodes.filter((node) => node.packageName === SYSTEM_UI_PACKAGE);
   const chromeRegions = systemNodes.flatMap((node) => {
     const identifier =
       typeof node.identifier === 'string' ? node.identifier.trim().toLowerCase() : '';
     const rect = SYSTEM_CHROME_REGION_IDENTIFIERS.has(identifier) ? surfaceRect(node) : null;
     return rect ? [rect] : [];
   });
+  const bars = launcherBars(nodes);
 
   return nodes.some((node) => {
     const packageName = typeof node.packageName === 'string' ? node.packageName.trim() : '';
     if (!packageName || packageName === boundAppId) return false;
-    if (packageName !== 'com.android.systemui') return true;
+    const regions =
+      packageName === SYSTEM_UI_PACKAGE
+        ? chromeRegions
+        : bars.filter((bar) => bar.owner === packageName).map((bar) => bar.rect);
+    if (packageName !== SYSTEM_UI_PACKAGE && regions.length === 0) return true;
     const identifier =
       typeof node.identifier === 'string' ? node.identifier.trim().toLowerCase() : '';
     if (SYSTEM_CHROME_IDENTIFIERS.has(identifier)) return false;
     const rect = surfaceRect(node);
-    return !rect || !chromeRegions.some((region) => rectContains(region, rect));
+    return !rect || !regions.some((region) => rectContains(region, rect));
   });
 }
 
@@ -228,31 +238,6 @@ export function foregroundSurfaceFromSnapshot(
   } catch {
     return 'unknown';
   }
-}
-
-export function createForegroundSurfaceProbe(
-  dependencies: ForegroundSurfaceProbeDependencies,
-): () => Promise<ForegroundSurface> {
-  return async () => {
-    const status = dependencies.getAuthorityStatus();
-    const session = dependencies.getActiveSession();
-    const runner = status.bindings?.runner;
-    if (!status.available || !runner || !session) return 'unknown';
-    const device = status.bindings?.device as Record<string, unknown> | undefined;
-    const platform = device?.platform;
-    if (
-      (platform !== 'ios' && platform !== 'android') ||
-      session.platform !== platform ||
-      session.deviceId !== device?.deviceId ||
-      session.appId !== device?.appId
-    ) {
-      return 'unknown';
-    }
-    return foregroundSurfaceFromSnapshot(
-      await dependencies.runNative(['snapshot'], { platform }),
-      session.appId,
-    );
-  };
 }
 
 function parseSentinel(value: unknown, attempts: number): HideDevMenuCallOutcome {

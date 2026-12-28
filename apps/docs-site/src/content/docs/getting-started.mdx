@@ -7,10 +7,11 @@ description: Install qaren and the QaReN plugin, run /qaren:setup and reach a fi
 
 - An Apple silicon Mac with Xcode.
 - Node 24 or newer, with Corepack.
-- `pnpm` on `PATH`; with Corepack, `corepack enable pnpm` provides it; see [launcher compatibility](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#doctor) for Corepack and bootstrap shims.
-- An Expo app that uses `expo-dev-client` and pnpm, with a `pnpm-lock.yaml`.
+- The app's package manager, pnpm or npm, on `PATH`. npm comes with Node; with Corepack, `corepack enable pnpm` provides pnpm; see [package managers](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#package-managers) and, for pnpm, [launcher compatibility](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#doctor).
+- An Expo app that uses `expo-dev-client`, with its own `pnpm-lock.yaml` or `package-lock.json`.
 
-This guide prepares an iOS simulator on Apple silicon. For Android, follow the
+This guide's setup prepares an iOS simulator on Apple silicon. A check also runs on a
+booted Android emulator or one USB-connected Android phone. For Android, follow the
 [Android run contract](https://github.com/Lykhoyda/QaReN/blob/develop/packages/qaren-cli/README.md#check-a-plan).
 
 ## Install
@@ -99,27 +100,46 @@ Follow [release and source builds side by side](https://github.com/Lykhoyda/QaRe
 Setup runs six steps from the app's root directory. When a step stops, it gives the one
 reason and the fix.
 Before the first step it checks that `.qaren` and `.qaren/plans`, when they exist, are real
-directories. When one is something else, such as a symbolic link, setup stops and tells
-you which path it is and what it is instead, without printing where a link leads. Setup
-writes inside these folders, and a link there can send what it writes outside your app.
+directories, and that `.qaren/config.yaml`, `.qaren/plans/smoke.md` and
+`.qaren/plans/sign-in.md`, when they exist, are regular files. When one is something else,
+such as a symbolic link, setup stops and tells you which path it is and what it is instead,
+without printing where a link leads. `qaren doctor` and setup read the config, and a link
+there can show your agent a file from outside your app. Setup writes inside these folders,
+the smoke and sign-in plans included, and a link at any of these paths can send what it
+writes outside your app.
 
 1. **CLI.** It verifies or installs the plugin's matching `qaren` runtime; follow the
    [installation contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#plugin-runtime-installation)
    for verification, PATH linking and the source fallback.
 2. **App.** It checks that `package.json` lists `expo` and `expo-dev-client` and that
-   `pnpm-lock.yaml` exists. It asks before running `pnpm install`. It reads the bundle
-   identifier and the app's `slug` from `pnpm exec expo config`; when that fails, it asks
-   you for both values rather than guessing.
-3. **Config.** It writes `.qaren/config.yaml`:
+   the app has its own `pnpm-lock.yaml` or `package-lock.json`. For a pnpm app it asks before
+   running `pnpm install --frozen-lockfile`, which refuses to change the lockfile. For an npm app
+   it installs nothing itself: the first run in step 6 installs with `npm ci`, after checking that
+   `registryAuthEnv` lists each variable the app's `.npmrc` reads registry auth from. Setup reads
+   `app.config.json` first, falling back to `app.json` only if the first file is absent.
+   It uses the `expo` object if present, or the root object otherwise. A dynamic config
+   can override those values. Setup runs `expo config` (pnpm through `pnpm exec`, npm through the app's
+   installed `node_modules/expo/bin/cli`) only after you confirm
+   you trust the project. Otherwise, or while an npm app has no installed Expo CLI yet, you can
+   supply the iOS bundle identifier and registered scheme yourself.
+3. **Config.** Setup writes the bundle identifier and one selected scheme to `.qaren/config.yaml`:
 
    ```yaml
    appId: <bundle identifier>
-   devClientScheme: exp+<slug>
+   devClientScheme: "<selected scheme>"
    ```
 
-   `exp+<slug>` is the scheme `expo-dev-client` generates. When the app's config turns that
-   scheme off, setup asks you for the scheme the app registers instead. An existing config
-   is shown next to the detected values and changed only with your consent. See [Configuration](../configuration/) for every key.
+   Setup keeps a single `scheme` as given. From a list it uses `exp+<slug>` if listed,
+   or asks you to choose. If `scheme` is absent, setup uses `exp+<slug>` only when it
+   knows the slug and `expo-dev-client` generates that scheme. It asks only for missing
+   values and changes an existing config only with your consent. See [Configuration](../configuration/) for every key.
+
+   When `qaren doctor` finds in step 1 that an npm app's `.npmrc` reads registry auth from a
+   variable that `registryAuthEnv` does not list, setup continues to this step and asks whether
+   to list it. Listing it lets the app's npm install and its Expo prebuild read that token, with
+   the install scripts and config plugins they run. Setup writes the name only if you agree, never
+   the value, then runs `qaren doctor` again. If you decline, setup stops, because the npm install
+   would be refused.
 4. **Device.** It reads the simulator inventory and never boots, shuts down or erases a
    simulator itself. With one booted simulator it passes no device flag. With none, it
    picks the newest available iPhone and passes `--boot-device --device <udid>`, so
@@ -127,14 +147,16 @@ writes inside these folders, and a link there can send what it writes outside yo
 5. **Smoke plan.** It reads the app's launch path in source, picks a text shown on the
    first screen, and writes `.qaren/plans/smoke.md`. This plan needs no
    `TYPESAFE_API_KEY`.
-6. **Run.** It starts the first `qaren check` detached, because a cold native build can
-   take longer than the host's command limit, and follows the run until it ends. Within a
+6. **Run.** Setup pauses until you confirm you trust the project. Even with manual values,
+   the build and Metro can evaluate Expo config. Once trusted, setup starts the first
+   `qaren check` detached because a cold build can outlast the host's command limit. Within a
    minute the progress log names the run, and you can watch it in your own terminal with
    `qaren watch <run-id>`. It then reports the receipt's `result`, `run_id` and
    `next_action`.
 
-After a passing smoke check, setup offers to save a sign-in block when the app has an
-auth gate, and then offers once to draft a [project profile](../profile/).
+After a passing smoke check, setup offers to save a sign-in block in `.qaren/plans/sign-in.md`
+when the app has an auth gate. If you already have that file, setup shows it and replaces it
+only if you agree. Setup then offers once to draft a [project profile](../profile/).
 
 On `pass`, QaReN is set up. If a `pass` receipt's `next_action` is a `qaren cleanup` command,
 teardown was incomplete and setup offers to run it.

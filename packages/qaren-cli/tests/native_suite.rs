@@ -1238,7 +1238,8 @@ impl Runner for HybridRunner {
             "simctl-list" | "simctl-launchctl" | "fresh-install-admission" => {
                 self.mock.execute(spec, interruptible)
             }
-            "ps-lstart" | "ps-command" | "ps-stat" | "ps-groups" | "kill-group" => {
+            "ps-lstart" | "ps-lstart-utc" | "ps-command" | "ps-stat" | "ps-groups"
+            | "kill-group" => {
                 assert!(matches!(spec.program.as_str(), "ps" | "/bin/kill"));
                 if spec.label == "ps-groups" && self.reaped.load(Ordering::SeqCst) {
                     if let Some(presence) = self.after_reap {

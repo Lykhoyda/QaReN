@@ -74,8 +74,7 @@ export function parseSimctlBootedAll(jsonText: string): string[] {
   const udids: string[] = [];
   for (const [runtime, list] of Object.entries(runtimes)) {
     // GH #422 hardening: a booted paired watchOS/tvOS sim must not make the
-    // single iOS sim look ambiguous to resolveIosUdid, nor be counted as an
-    // iOS device.
+    // single iOS sim look ambiguous, nor be counted as an iOS device.
     if (!runtime.includes('SimRuntime.iOS')) continue;
     if (!Array.isArray(list)) continue;
     for (const device of list) {
@@ -90,27 +89,6 @@ export function parseSimctlBootedAll(jsonText: string): string[] {
     }
   }
   return udids;
-}
-
-async function defaultSimctlBootedJson(): Promise<string> {
-  const { stdout } = await execFileAsync('xcrun', ['simctl', 'list', '-j', 'devices', 'booted'], {
-    timeout: 5000,
-    maxBuffer: 1024 * 1024,
-  });
-  return stdout;
-}
-
-export async function resolveIosUdid(
-  explicit?: string,
-  probe: () => Promise<string> = defaultSimctlBootedJson,
-): Promise<string | undefined> {
-  if (explicit) return explicit;
-  try {
-    const all = parseSimctlBootedAll(await probe());
-    return all.length === 1 ? all[0] : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 const EMU_LINE = /^(emulator-\d+)\s+device\b/;
@@ -139,8 +117,7 @@ async function defaultAdbDevicesStdout(): Promise<string> {
 }
 
 /**
- * GH #428: exactly-one-or-refuse Android emulator resolution, mirroring the iOS
- * resolveIosUdid contract. With several emulators booted and no session UDID,
+ * GH #428: exactly-one-or-refuse Android emulator resolution. With several emulators booted and no session UDID,
  * first-pick could silently capture the wrong device — refuse (return null) so
  * the caller hard-fails with an actionable message instead. Callers with a
  * session pass its device id through tryRawScreenshot's preferredDeviceId.

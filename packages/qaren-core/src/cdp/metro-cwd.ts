@@ -148,16 +148,6 @@ export function pathMatchesRoot(
   return a.startsWith(b + sep) || b.startsWith(a + sep);
 }
 
-export function pathIsWithinRoot(
-  candidate: string | null,
-  root: string | null | undefined,
-): boolean {
-  if (!candidate || !root) return false;
-  const canonicalCandidate = realpathOrResolve(candidate);
-  const canonicalRoot = realpathOrResolve(root);
-  return canonicalCandidate === canonicalRoot || canonicalCandidate.startsWith(canonicalRoot + sep);
-}
-
 export function resolveBridgeProjectRoot(): string | null {
   const root = findProjectRoot();
   return root ? realpathOrResolve(root) : null;

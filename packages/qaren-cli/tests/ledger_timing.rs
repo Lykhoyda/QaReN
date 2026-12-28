@@ -70,6 +70,29 @@ fn row_timing_and_ledger_speed_round_trip_through_the_ledger() {
     assert_eq!(serde_json::to_value(&parsed).unwrap(), raw);
 }
 
+// Intent: the ledger of a check --pace run keeps how long each step waited and which pace the walk ran under.
+#[test]
+fn a_pace_survives_the_ledger_rewrite_and_its_row_names_the_wait() {
+    let mut waited = timing();
+    waited["paceMs"] = json!(3900);
+    waited["total"] = json!(4020);
+    let mut raw = ledger(
+        json!([
+            {"block":"qa","line":1,"attempt":1,"kind":"step","resolvedBy":"exact","t":120,"outcome":"pass","timing":timing()},
+            {"block":"qa","line":2,"attempt":1,"kind":"step","resolvedBy":"exact","t":4140,"outcome":"pass","timing":waited}
+        ]),
+        json!({"walkMs":240,"steps":2,"passed":2,"failed":0}),
+    );
+    raw["paceMs"] = json!(4000);
+    let parsed: Ledger = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), raw);
+    assert_eq!(parsed.steps[0].pace_note(), "");
+    assert_eq!(
+        parsed.steps[1].pace_note(),
+        "; --pace waited 3.9 s before this step"
+    );
+}
+
 #[test]
 fn explicit_video_publication_survives_ledger_round_trip() {
     for eligibility in ["eligible", "withheld-fill", "withheld-privacy", "unknown"] {
@@ -205,7 +228,7 @@ fn kept_video_explains_runner_frames_only_inside_the_publication_window() {
         let note = qaren::report::video_outcome_line(
             &parsed,
             &qaren::record::VideoPublication::Eligible,
-            Some(&qaren::record::VideoStatus::Available),
+            &qaren::record::VideoStatus::Available,
         );
         assert_eq!(note.is_some(), expected);
         if let Some(note) = note {
@@ -571,4 +594,137 @@ fn press_guard_row_fields_round_trip_and_an_invalid_one_is_dropped_alone() {
         );
     }
     assert_eq!(read(json!({})), row(json!({})));
+}
+
+// Intent: a passed text check records what its screenshot showed as fixed words only (approved
+// drawn-text check plan, row G2.10).
+#[test]
+fn drawn_text_facts_round_trip_and_a_malformed_one_is_dropped() {
+    let row = |line: u64, drawn: serde_json::Value| {
+        let mut row = json!({"block":"qa","line":line,"attempt":1,"kind":"check","resolvedBy":"exact","t":1,"outcome":"pass"});
+        for (key, value) in drawn.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        row
+    };
+    let speed = json!({"walkMs":4,"steps":4,"passed":3,"failed":1});
+    let mut raw = ledger(
+        json!([
+            row(1, json!({"drawnText":"whole"})),
+            row(2, json!({"drawnText":"cut"})),
+            row(
+                3,
+                json!({"drawnText":"unread","drawnCause":"no-text-facts"})
+            ),
+            row(
+                4,
+                json!({"drawnText":"not-run","drawnCause":"screenshot-withheld"})
+            ),
+        ]),
+        speed.clone(),
+    );
+    raw["drawnText"] = json!({"whole":1,"cut":1,"unread":1,"notRun":1,
+        "causes":{"screenshot-withheld":1,"no-text-facts":1}});
+    let parsed: Ledger = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), raw);
+
+    let mut broken = ledger(
+        json!([row(
+            1,
+            json!({"drawnText":"Continue to paym...","drawnCause":"read: Continue"})
+        )]),
+        speed.clone(),
+    );
+    broken["drawnText"] = json!({"whole":1,"cut":0,"unread":0,"notRun":0,"read":"Continue"});
+    let parsed: Ledger = serde_json::from_value(broken).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap(),
+        ledger(json!([row(1, json!({}))]), speed)
+    );
+}
+
+// Intent: a passed Wait whose element another view may hide says so in one of two fixed words
+// (approved plan for iOS Waits on covered elements, row R1.14).
+#[test]
+fn a_cover_word_round_trips_and_a_malformed_one_is_dropped() {
+    let row = |line: u64| json!({"block":"qa","line":line,"attempt":1,"kind":"step","resolvedBy":"exact","t":1,"outcome":"pass"});
+    let with = |line: u64, cover: serde_json::Value| {
+        let mut row = row(line);
+        row["coverUnproven"] = cover;
+        row
+    };
+    let speed = json!({"walkMs":4,"steps":2,"passed":2,"failed":0});
+    let raw = ledger(
+        json!([with(1, json!("suspect")), with(2, json!("unchecked"))]),
+        speed.clone(),
+    );
+    let parsed: Ledger = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), raw);
+
+    let broken = ledger(
+        json!([with(1, json!("covered by Alice")), with(2, json!({"by":"Alice"}))]),
+        speed.clone(),
+    );
+    let parsed: Ledger = serde_json::from_value(broken).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap(),
+        ledger(json!([row(1), row(2)]), speed)
+    );
+}
+
+// Intent: the report counts what the drawn-text check read, cut and could not read, with the causes
+// (approved drawn-text check plan, row G2.10).
+#[test]
+fn the_report_counts_drawn_text_with_its_causes() {
+    for (drawn, line) in [
+        (
+            json!({"whole":3,"cut":1,"unread":1,"notRun":0,"causes":{"no-text-facts":1}}),
+            "- Drawn text: 3 read whole, 1 cut, 1 not read, 0 not run (not read: 1 no-text-facts)\n",
+        ),
+        (
+            json!({"whole":0,"cut":0,"unread":2,"notRun":3,"causes":{"budget":2,"screenshot-withheld":1,"platform":2}}),
+            "- Drawn text: 0 read whole, 0 cut, 2 not read, 3 not run (not read: 2 budget; not run: 2 platform, 1 screenshot-withheld)\n",
+        ),
+        (
+            json!({"whole":2,"cut":0,"unread":0,"notRun":0}),
+            "- Drawn text: 2 read whole, 0 cut, 0 not read, 0 not run\n",
+        ),
+    ] {
+        let mut raw = ledger(json!([]), serde_json::Value::Null);
+        raw["drawnText"] = drawn;
+        let parsed: Ledger = serde_json::from_value(raw).unwrap();
+        let report = render(&ReportInput {
+            run_id: "run-drawn",
+            installed_app: None,
+            video: None,
+            platform: "ios",
+            app_id: "com.test",
+            device: "test-device",
+            ledger: &parsed,
+        });
+        assert!(report.contains(line), "{report}");
+    }
+}
+
+// A crash that lands in the Expo dev launcher: the core dates the process event where its gap opened, before the
+// launcher event the crash caused, so the report names the app and not a QaReN gap.
+#[test]
+fn a_crash_that_lands_in_the_dev_launcher_is_owned_by_the_app() {
+    let mut raw = ledger(json!([]), serde_json::Value::Null);
+    raw["admittedAtMs"] = json!(100_000);
+    raw["continuityEvents"] = json!([
+        {"signal":"app-process-changed","atMs":111_000,"counted":true,"line":7,"detail":{"fromPid":3139,"toPid":4924}},
+        {"signal":"dev-client-picker","atMs":112_000,"counted":true,"line":7}
+    ]);
+    let parsed: Ledger = serde_json::from_value(raw).unwrap();
+    let status = qaren::record::VideoStatus::unavailable(
+        "app continuity was interrupted after admission".into(),
+    );
+    let line = qaren::report::video_unavailable_line(&status, Some(&parsed)).unwrap();
+    assert!(line.contains("owner: app"), "{line}");
+    assert!(
+        line.contains("the app's process changed or stopped at 0:11 after admission (line 7)"),
+        "{line}"
+    );
+    assert!(!line.contains("this is a QaReN gap"), "{line}");
 }

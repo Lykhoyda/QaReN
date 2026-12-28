@@ -22,6 +22,7 @@ import { SETTLE_DEFAULT_BUDGET_MS } from '../../../dist/lifecycle/settle.js';
 import { QA_READ_ONLY_CAPABILITY } from '../../../dist/runners/qa-native-policy.js';
 import { parseEnvelope } from '../../helpers/result-helpers.js';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
+import { permissionPromptImages, permissionPromptReply } from './platform-presence-fixtures.ts';
 
 beforeEach(() => {
   _setAndroidRunnerStateForTest({
@@ -582,6 +583,19 @@ test('an Android Alert-rooted snapshot reads as a front dialog', async () => {
   );
   assert.equal(screen.front, 'dialog');
 });
+
+for (const image of permissionPromptImages) {
+  test(`the ${image} permission prompt is told apart from other dialogs by who owns its window`, async () => {
+    const front = async (reply: unknown) => (await capture(reply)).permissionControllerFront;
+    assert.equal(await front(permissionPromptReply(image)), true);
+    assert.equal(await front(complete()), undefined);
+    for (const owner of ['android', 'com.android.settings', '']) {
+      const reply = permissionPromptReply(image);
+      reply.nodes[0].packageName = owner;
+      assert.equal(await front(reply), undefined, `owner "${owner}"`);
+    }
+  });
+}
 
 test('Android QA ancestry the client cannot trust is dropped and counted, never silently stripped', async () => {
   for (const broken of [

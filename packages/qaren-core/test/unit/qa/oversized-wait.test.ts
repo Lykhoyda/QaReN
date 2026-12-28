@@ -17,11 +17,16 @@ const full: Rect = { x: 0, y: 0, width: 402, height: 874 };
 const list: Rect = { x: 0, y: 116, width: 402, height: 758 };
 const target = { phrase: ID, quoted: ID, exact: 'id' as const };
 
-function capture(card: Rect, extra: Partial<ProjectedNode> = {}, keyboard?: Rect): Screen {
+function capture(
+  card: Rect,
+  extra: Partial<ProjectedNode> = {},
+  keyboard?: Rect,
+  clip = list,
+): Screen {
   const nodes: ProjectedNode[] = [
     { type: 'Application', rect: full, depth: 0 },
     { type: 'Window', rect: full, depth: 1, parentIndex: 0 },
-    { type: 'ScrollView', rect: list, depth: 2, parentIndex: 1 },
+    { type: 'ScrollView', rect: clip, depth: 2, parentIndex: 1 },
     { type: 'Other', rect: card, identifier: ID, depth: 3, parentIndex: 2, ...extra },
     ...(keyboard
       ? [
@@ -78,6 +83,16 @@ test('a tall card whose shown part has its centre under the keyboard fails as co
   const clear = capture(card(116, 2000), {}, { x: 0, y: 700, width: 402, height: 174 });
   assert.equal(element(clear).offscreen, true);
   assert.equal(targetEvidence(target, clear), 'pass');
+});
+
+test("a tall card whose shown part has its centre under the keyboard's bottom row fails as covered", () => {
+  // A docked iPhone keyboard is reported down to y 816 and drawn to the screen's edge; the shown part's centre is 832.
+  const keyboard = { x: 0, y: 583, width: 402, height: 233 };
+  const strip = { x: 0, y: 790, width: 402, height: 84 };
+  const covered = capture(card(790, 200), {}, keyboard, strip);
+  assert.equal(targetEvidence(target, covered), 'fail');
+  assert.match(presenceMiss(target, covered)!.reason, /has its shown part covered \(keyboard\)/);
+  assert.equal(targetEvidence(target, capture(card(790, 200), {}, undefined, strip)), 'pass');
 });
 
 test('a card that fits its scroll area keeps the centre rule', () => {

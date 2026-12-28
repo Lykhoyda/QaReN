@@ -446,7 +446,7 @@ fn a_reused_holder_pid_leading_its_own_group_does_not_keep_an_orphaned_lease() {
     let mut runner = MockRunner::new();
     runner.expect_run(
         "ps -p 4242 -o lstart=",
-        CmdOutput::success("Thu Oct 22 09:00:00 2026\n"),
+        CmdOutput::success("Thu Oct 22 09:00:07 2026\n"),
     );
     let lease = qaren::lease::try_acquire(
         &mut runner,

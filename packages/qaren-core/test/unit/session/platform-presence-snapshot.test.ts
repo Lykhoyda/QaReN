@@ -139,6 +139,29 @@ test('device snapshot forwards the opt-in through the wrapper using the actual h
   assert.equal(Object.hasOwn(genericLegacy.data.nodes[0], 'presence'), false);
 });
 
+// A Wait right above the iOS keyboard relies on this list to find a cover without a name, which the runner's
+// ordinary list leaves out.
+test('a list of every view asks the iOS runner for its whole tree', async () => {
+  const requests: Record<string, unknown>[] = [];
+  _setFetchForTest(async (url, init) => {
+    if (String(url).endsWith('/health'))
+      return Response.json({
+        ok: true,
+        protocolVersion: 2,
+        commands: REQUIRED_IOS_COMMANDS,
+        capabilities: REQUIRED_IOS_FEATURES,
+      });
+    requests.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true, data: { nodes: [], keyboardVisible: false } });
+  });
+  await createDeviceSnapshotHandler()({ action: 'snapshot', everyView: true });
+  const { command, raw, interactiveOnly } = requests[0];
+  assert.deepEqual(
+    { command, raw, interactiveOnly },
+    { command: 'snapshot', raw: true, interactiveOnly: false },
+  );
+});
+
 test('presence budget forwarding preserves QA read-only and context guards through handler and wrapper', async () => {
   const requests: Record<string, unknown>[] = [];
   _setFetchForTest(async (url, init) => {

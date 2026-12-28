@@ -1,5 +1,13 @@
-import { join } from 'node:path';
-import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import {
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type Stats,
+} from 'node:fs';
 import { isIP } from 'node:net';
 import type { IosPhysicalTarget } from '../domain/ios-physical-target.js';
 import { isAbort, spawn } from '../domain/cancellation.js';
@@ -56,6 +64,40 @@ export function physicalDerivedDataPath(runnerProject: string, teamId: string): 
   return join(runnerProject, 'build', `DerivedData-device-${teamId.toLowerCase()}`);
 }
 
+export type RunnerResultsRemoval =
+  | { status: 'removed' | 'absent' }
+  | { status: 'unresolved'; detail: string };
+
+/**
+ * Removes one team's XCTest results (`Logs/Test`), whose session log holds the text of the fields
+ * XCTest queried. Every folder below the runner project must be a real one: a symlink there could
+ * point the recursive removal at files QaReN does not own.
+ */
+export function removePhysicalRunnerResults(
+  runnerProject: string,
+  teamId: string,
+): RunnerResultsRemoval {
+  const results = join(physicalDerivedDataPath(runnerProject, teamId), 'Logs', 'Test');
+  const unresolved = (detail: string): RunnerResultsRemoval => ({ status: 'unresolved', detail });
+  const lstat = (path: string): Stats | undefined => lstatSync(path, { throwIfNoEntry: false });
+  try {
+    if (!lstat(results)) return { status: 'absent' };
+    let path = runnerProject;
+    for (const name of relative(runnerProject, results).split(sep)) {
+      path = join(path, name);
+      const shown = relative(runnerProject, path);
+      const stats = lstat(path);
+      if (stats?.isSymbolicLink()) return unresolved(`${shown} is a symlink`);
+      if (stats && !stats.isDirectory()) return unresolved(`${shown} is not a folder`);
+    }
+    rmSync(results, { recursive: true, force: true });
+    return lstat(results) ? unresolved('Logs/Test is still there') : { status: 'removed' };
+  } catch (error) {
+    // Node's own message quotes absolute paths, and this reason reaches the receipt.
+    return unresolved(`Logs/Test could not be removed (${(error as NodeJS.ErrnoException).code})`);
+  }
+}
+
 /** The runner's HTTP host: an IPv6 literal is bracketed, IPv4 is plain, a simulator keeps loopback. */
 export function runnerHttpHost(physical: Pick<IosPhysicalTarget, 'tunnelAddress'> | undefined) {
   if (!physical) return '127.0.0.1';
@@ -109,12 +151,15 @@ export function physicalRunnerLaunchArgs(
 
 /** The phone runner's launch values; each also goes with TEST_RUNNER_, which xcodebuild strips for XCTest. */
 export function buildRunnerPhysicalEnv(
-  physical: Pick<IosPhysicalTarget, 'tunnelAddress' | 'appPid'>,
+  physical: Pick<IosPhysicalTarget, 'tunnelAddress' | 'appPid' | 'navigationTargets'>,
 ): Record<string, string> {
   const values: Record<string, string> = {
     RN_FAST_RUNNER_BIND_ADDRESS: physical.tunnelAddress,
     RN_RUNNER_APP_PID: String(physical.appPid),
     RN_RUNNER_PHYSICAL: '1',
+    ...(physical.navigationTargets?.length
+      ? { RN_RUNNER_NAVIGATION_TARGETS: JSON.stringify(physical.navigationTargets) }
+      : {}),
   };
   return Object.fromEntries(
     Object.entries(values).flatMap(([key, value]) => [

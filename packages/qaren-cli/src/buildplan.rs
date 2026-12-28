@@ -96,7 +96,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static STORE_NONCE: AtomicU64 = AtomicU64::new(0);
-const ROOT_UNSAFE: &str = "native cache root: unsafe or uninspectable directory";
+pub const NATIVE_ROOT_FIX: &str =
+    "set QAREN_NATIVE_CACHE_ROOT to a supported private absolute directory with mode 0700";
 const ENTRY_UNSAFE: &str = "native cache entry: unsafe or uninspectable object";
 const RECORD_INVALID: &str = "native cache entry: invalid record";
 const TREE_LIMIT: usize = 100_000;
@@ -131,23 +132,44 @@ fn descriptor_stat(file: &File) -> Result<libc::stat, String> {
     Ok(unsafe { stat.assume_init() })
 }
 
-fn checked_object(file: &File, directory: bool, private: bool) -> Result<libc::stat, String> {
-    let stat = descriptor_stat(file)?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderRule {
+    Kind,
+    Owner,
+    // Permission bits: what the object has, and what a folder in its place needs.
+    Mode { found: u32, needed: u32 },
+    Acl,
+    Link,
+    Unavailable,
+}
+
+fn broken_rule(mode: u32, owner: u32, directory: bool, private: bool) -> Option<FolderRule> {
     let uid = unsafe { libc::geteuid() };
-    let mode = stat.st_mode as u32;
     let expected = if directory {
         libc::S_IFDIR
     } else {
         libc::S_IFREG
     } as u32;
-    if mode & libc::S_IFMT as u32 != expected
-        || (stat.st_uid != uid && (private || stat.st_uid != 0))
-        || mode & 0o6000 != 0
+    if mode & libc::S_IFMT as u32 != expected {
+        return Some(FolderRule::Kind);
+    }
+    if owner != uid && (private || owner != 0) {
+        return Some(FolderRule::Owner);
+    }
+    let broken = mode & 0o6000 != 0
         || (private && (mode & 0o077 != 0 || mode & 0o1000 != 0))
         || (private && directory && mode & 0o777 != 0o700)
         || (private && !directory && mode & 0o400 == 0)
-        || (!private && mode & 0o022 != 0 && !(stat.st_uid == 0 && mode & 0o1000 != 0))
-    {
+        || (!private && mode & 0o022 != 0 && !(owner == 0 && mode & 0o1000 != 0));
+    broken.then_some(FolderRule::Mode {
+        found: mode & 0o7777,
+        needed: if private { 0o700 } else { mode & 0o755 | 0o700 },
+    })
+}
+
+fn checked_object(file: &File, directory: bool, private: bool) -> Result<libc::stat, String> {
+    let stat = descriptor_stat(file)?;
+    if broken_rule(stat.st_mode as u32, stat.st_uid, directory, private).is_some() {
         return Err(ENTRY_UNSAFE.into());
     }
     check_store_acl(file, directory)?;
@@ -399,6 +421,59 @@ impl StoreDirectory {
     }
 }
 
+// The first folder that keeps a native cache root from use. `Display` is value-free, because receipts
+// never repeat the configured path; `folder` is for `qaren doctor`, which prints paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeRootFault {
+    pub folder: PathBuf,
+    pub rule: FolderRule,
+    pub above: bool,
+    pub yours: bool,
+}
+
+impl NativeRootFault {
+    // Words a refusal that already stands: a folder repaired since then still reads as a fault.
+    fn read(folder: &Path, private: bool, above: bool) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let found = std::fs::symlink_metadata(folder);
+        let rule = match &found {
+            Err(_) => FolderRule::Unavailable,
+            Ok(meta) if meta.is_symlink() => FolderRule::Link,
+            Ok(meta) => broken_rule(meta.mode(), meta.uid(), true, private).unwrap_or_else(|| {
+                match File::open(folder) {
+                    Ok(file) if check_store_acl(&file, true).is_err() => FolderRule::Acl,
+                    _ => FolderRule::Unavailable,
+                }
+            }),
+        };
+        Self {
+            folder: folder.to_path_buf(),
+            rule,
+            above,
+            yours: found.is_ok_and(|meta| meta.uid() == unsafe { libc::geteuid() }),
+        }
+    }
+}
+
+impl std::fmt::Display for NativeRootFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native cache root: ")?;
+        f.write_str(if self.above { "a path above it " } else { "it " })?;
+        match self.rule {
+            FolderRule::Kind => f.write_str("is not a folder"),
+            FolderRule::Owner => f.write_str("belongs to another user"),
+            FolderRule::Mode { found, needed } => {
+                write!(f, "has mode {found:04o} and needs mode {needed:04o}")
+            }
+            FolderRule::Acl => {
+                f.write_str("has access rules (an ACL) that let others in or cannot be read")
+            }
+            FolderRule::Link => f.write_str("is a symbolic link"),
+            FolderRule::Unavailable => f.write_str("cannot be opened or created"),
+        }
+    }
+}
+
 pub fn open_native_store_root(
     path: &Path,
     create: bool,
@@ -407,8 +482,18 @@ pub fn open_native_store_root(
     if create {
         store_mutation_allowed()?;
     }
-    let file = File::open("/").map_err(|_| ROOT_UNSAFE)?;
-    checked_object(&file, true, false).map_err(|_| ROOT_UNSAFE)?;
+    walk_native_root(path, create).map_err(|fault| fault.to_string())
+}
+
+// Whether the root exists, or the first folder that breaks its rules. Creates nothing.
+pub fn inspect_native_root(path: &Path) -> Result<bool, NativeRootFault> {
+    walk_native_root(path, false).map(|root| root.is_some())
+}
+
+fn walk_native_root(path: &Path, create: bool) -> Result<Option<NativeStoreRoot>, NativeRootFault> {
+    let slash = || NativeRootFault::read(Path::new("/"), false, true);
+    let file = File::open("/").map_err(|_| slash())?;
+    checked_object(&file, true, false).map_err(|_| slash())?;
     let mut dir = StoreDirectory {
         file,
         path: PathBuf::from("/"),
@@ -422,11 +507,13 @@ pub fn open_native_store_root(
         .collect();
     let mut sticky_parent = false;
     for (index, name) in parts.iter().enumerate() {
-        let private = sticky_parent || index == parts.len() - 1;
-        let Some(next) = dir.child(name, create, private).map_err(|_| ROOT_UNSAFE)? else {
+        let last = index == parts.len() - 1;
+        let private = sticky_parent || last;
+        let fault = |_| NativeRootFault::read(&dir.path.join(name), private, !last);
+        let Some(next) = dir.child(name, create, private).map_err(fault)? else {
             return Ok(None);
         };
-        let stat = descriptor_stat(&next.file).map_err(|_| ROOT_UNSAFE)?;
+        let stat = descriptor_stat(&next.file).map_err(fault)?;
         sticky_parent = stat.st_mode as u32 & 0o1000 != 0;
         dir = next;
     }
@@ -992,6 +1079,48 @@ pub fn reconstruct_android_state(
     }
 }
 
+// False when the state names another APK of the same inputs: the reuse route holds no build lock, so another run
+// may have stored that one since. The bucket goes whole and first: reconstruct_android_state would bring an older
+// copy back, while a state left behind names a missing file, which never allows reuse.
+pub fn withdraw_android_apk(
+    worktree_root: &Path,
+    app_id: &str,
+    fingerprint: &str,
+    sha256: &str,
+) -> std::io::Result<bool> {
+    let state = match load_state(worktree_root, "android", app_id) {
+        StateStatus::Loaded(state) => Some(state),
+        StateStatus::Missing | StateStatus::Invalid(_) => None,
+    };
+    let of_these_inputs = state
+        .as_ref()
+        .is_none_or(|state| state.fingerprint == fingerprint);
+    if of_these_inputs
+        && state
+            .and_then(|state| state.artifact)
+            .is_some_and(|apk| apk.sha256 != sha256)
+    {
+        return Ok(false);
+    }
+    let absent_is_done = |removed: std::io::Result<()>| match removed {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    absent_is_done(std::fs::remove_dir_all(android_artifact_bucket(
+        worktree_root,
+        app_id,
+        fingerprint,
+    )))?;
+    if of_these_inputs {
+        absent_is_done(std::fs::remove_file(state_path(
+            worktree_root,
+            "android",
+            app_id,
+        )))?;
+    }
+    Ok(true)
+}
+
 fn read_android_artifact_record(path: &Path) -> Option<Vec<u8>> {
     use std::fs::{self, OpenOptions};
     use std::io::Read;
@@ -1130,6 +1259,25 @@ pub struct BuildPlan {
     // is never deleted.
     #[serde(default)]
     pub regenerate_native_dir: bool,
+    // Set only when the person named the APK with `--app`: QaReN neither built nor stored it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<BuildSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplied_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_source_proof: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BuildSource {
+    Supplied,
+}
+
+impl BuildPlan {
+    pub fn is_supplied(&self) -> bool {
+        self.source == Some(BuildSource::Supplied)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1181,6 +1329,9 @@ pub fn decide(
             .collect(),
         artifact: None,
         regenerate_native_dir: regenerate,
+        source: None,
+        supplied_path: None,
+        native_source_proof: None,
     };
     if inputs.force_clean {
         return clean(
@@ -1243,6 +1394,9 @@ pub fn decide(
                     .collect(),
                 artifact: Some(record.artifact.clone()),
                 regenerate_native_dir: false,
+                source: None,
+                supplied_path: None,
+                native_source_proof: None,
             };
         }
     }
@@ -1375,6 +1529,9 @@ pub fn decide(
                 .collect(),
             artifact: None,
             regenerate_native_dir: false,
+            source: None,
+            supplied_path: None,
+            native_source_proof: None,
         }
     };
     // The candidate SHA binds evidence; the fingerprint proves native
@@ -1431,6 +1588,9 @@ pub fn decide(
                     .collect(),
                     artifact: Some(record.artifact),
                     regenerate_native_dir: false,
+                    source: None,
+                    supplied_path: None,
+                    native_source_proof: None,
                 },
                 None => incremental(
                     "fingerprint matches but candidate.dev_client_scheme is not configured, so a cached dev client cannot be launched; using a keyed incremental build"

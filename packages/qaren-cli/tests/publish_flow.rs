@@ -132,7 +132,10 @@ fn run_dir(cross_repository: bool) -> (common::TempRepo, PathBuf, PathBuf) {
         platform: "ios".into(),
         app_id: "com.rndevagent.testapp".into(),
         device: "qaren-check".into(),
+        tested_device: Default::default(),
+        machine: None,
         plan_sha256: "e".repeat(64),
+        plan_title: None,
         video: VideoStatus::Available,
         video_reason: None,
         video_interruption: None,
@@ -143,6 +146,7 @@ fn run_dir(cross_repository: bool) -> (common::TempRepo, PathBuf, PathBuf) {
         blocks: vec!["tasks".into()],
         identity_values: Vec::new(),
         proof_in_description: false,
+        keep_blocks_local: false,
     };
     std::fs::write(dir.join("pr.json"), serde_json::to_vec(&pr).unwrap()).unwrap();
     std::fs::write(
@@ -1196,13 +1200,50 @@ fn a_resumed_publication_only_describes() {
     assert_eq!(proof_section(&description(&dir)).1, ASSET);
 }
 
+// Intent: an unattended publisher must be able to report without ever writing to the pull request's branch.
+#[test]
+fn kept_local_blocks_are_neither_pushed_nor_posted() {
+    for cross_repository in [false, true] {
+        let (_repo, runs, dir) = run_dir(cross_repository);
+        let path = dir.join("pr.json");
+        let mut pr: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        pr["keepBlocksLocal"] = true.into();
+        std::fs::write(&path, pr.to_string()).unwrap();
+        let mut runner = Git(MockRunner::new());
+        script_comment_and_label(&mut runner.0);
+
+        let receipt = publish(&mut runner, &runs, RUN, &machine());
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Published,
+            "{:?}",
+            receipt.failure
+        );
+        assert_eq!(runner.0.remaining(), 0);
+        let labels: Vec<_> = runner.0.calls.iter().map(|c| c.label.as_str()).collect();
+        assert!(!labels.contains(&"git-push-blocks") && !labels.contains(&"git-commit-blocks"));
+        assert_eq!(labels.iter().filter(|l| **l == "gh-pr-comment").count(), 1);
+        assert_eq!(
+            publication(&dir).writeback.as_deref(),
+            Some("kept in the run folder")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("blocks/tasks.yaml")).unwrap(),
+            "steps: []\n"
+        );
+    }
+}
+
 #[test]
 fn without_the_key_nothing_changes() {
     let (_repo, runs, dir) = run_dir(false);
-    // A pr.json written before the key existed.
+    // A pr.json written before either key existed.
     let path = dir.join("pr.json");
     let mut pr: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     pr.as_object_mut().unwrap().remove("proofInDescription");
+    pr.as_object_mut().unwrap().remove("keepBlocksLocal");
     std::fs::write(&path, pr.to_string()).unwrap();
     let mut runner = Git(MockRunner::new());
     script_comment_and_label(&mut runner.0);
@@ -1557,6 +1598,39 @@ fn a_lost_comment_from_an_earlier_rendering_is_adopted_not_posted_again() {
         Some("https://github.com/o/r/pull/12#issuecomment-7")
     );
     assert_eq!(second.0.remaining(), 0);
+}
+
+// An earlier upload left running past its own limit is not waited for without end, and nothing is
+// posted beside it.
+#[test]
+fn an_earlier_upload_still_running_past_its_limit_refuses_the_rerun() {
+    use std::os::fd::AsRawFd;
+    let (_repo, runs, dir) = run_dir(false);
+    assert_eq!(time_out_first_post(&runs), ReceiptResult::Failed);
+    let before = std::fs::read(dir.join("publication.json")).unwrap();
+    let upload = std::fs::File::create(dir.join("upload.lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(upload.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let mut rerun = Git(MockRunner::new());
+    let started = rerun.0.now_epoch_ms();
+    let receipt = publish(&mut rerun, &runs, RUN, &machine());
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    let failure = receipt.failure.unwrap();
+    assert!(
+        failure.detail.contains("still running"),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        failure.next_action.contains("gh pr comment"),
+        "{}",
+        failure.next_action
+    );
+    assert!(rerun.0.calls.is_empty(), "{:?}", rerun.0.calls);
+    assert_eq!(rerun.0.now_epoch_ms() - started, 10 * 60 * 1000);
+    assert_eq!(std::fs::read(dir.join("publication.json")).unwrap(), before);
 }
 
 // AI-725: an earlier QA body naming another run, or whose digest does not match, is never adopted.
@@ -2314,8 +2388,7 @@ fn patched_blocks_keep_their_extension_through_preservation_and_publication() {
             std::fs::write(actions.join(format!("tasks.{extension}")), bytes).unwrap();
             std::fs::remove_file(dir.join("blocks/tasks.yaml")).unwrap();
             let (copied, refused) = qaren::worktree::copy_blocks(
-                &mut qaren::exec::RealRunner::new(),
-                &app,
+                &app.canonicalize().unwrap(),
                 &["tasks".into()],
                 &dir.join("blocks"),
             );
@@ -2379,12 +2452,21 @@ struct LocalPublication {
     real_urls: bool,
 }
 
-fn local_git(repo: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .args(args)
-        .current_dir(repo)
+// Git also takes settings from the two removed variables, whatever the config files hold.
+fn without_host_git_config(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT");
+    command
+}
+
+fn local_git(repo: &Path, args: &[&str]) -> String {
+    let output = without_host_git_config("git")
+        .args(args)
+        .current_dir(repo)
         .output()
         .unwrap();
     assert!(
@@ -2412,15 +2494,13 @@ impl Runner for LocalPublication {
             }
             _ => {
                 assert!(matches!(spec.program.as_str(), "git" | "du"));
-                let mut command = std::process::Command::new(&spec.program);
+                let mut command = without_host_git_config(&spec.program);
                 if let Some(cwd) = &spec.cwd {
                     command.current_dir(cwd);
                 }
                 let output = command
                     .args(&spec.args)
                     .envs(spec.env.iter().cloned())
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
                     .output()
                     .unwrap();
                 CmdOutput {
@@ -2962,6 +3042,53 @@ fn real_git_readback_requires_the_pr_fetch_destination_with_a_fake_forge() {
     }
 }
 
+// The two tests named here read URLs back from real git, so a rewrite in the shell that runs the
+// suite could decide their result.
+#[test]
+fn url_rewrites_in_the_shell_environment_do_not_change_the_real_git_results() {
+    const REWRITTEN: [&str; 3] = ["https://github.com/", "git@github.com:", "git@fixture:"];
+    const KEY: &str = "url.http://127.0.0.1:9/mirror/.insteadOf";
+    let parameters = REWRITTEN.map(|url| format!("'{KEY}={url}'")).join(" ");
+    let mut counted = vec![("GIT_CONFIG_COUNT".to_string(), REWRITTEN.len().to_string())];
+    for (n, url) in REWRITTEN.iter().enumerate() {
+        counted.push((format!("GIT_CONFIG_KEY_{n}"), KEY.into()));
+        counted.push((format!("GIT_CONFIG_VALUE_{n}"), url.to_string()));
+    }
+    for shell in [
+        vec![("GIT_CONFIG_PARAMETERS".to_string(), parameters)],
+        counted,
+    ] {
+        let resolved = without_host_git_config("git")
+            .envs(shell.iter().cloned())
+            .args(["ls-remote", "--get-url", "https://github.com/o/r.git"])
+            .current_dir("/")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&resolved.stdout).trim(),
+            "http://127.0.0.1:9/mirror/o/r.git",
+            "git does not read the rewrite from {}",
+            shell[0].0
+        );
+        let output = without_host_git_config(std::env::current_exe().unwrap())
+            .envs(shell.iter().cloned())
+            .args([
+                "--exact",
+                "effective_push_urls_must_all_be_the_pr_repository",
+                "real_git_readback_requires_the_pr_fetch_destination_with_a_fake_forge",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 2 passed"),
+            "{}: {stdout}{}",
+            shell[0].0,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[test]
 fn only_the_admission_trimmed_copy_is_ever_uploaded() {
     let (_repo, runs, dir) = run_dir(false);
@@ -3154,10 +3281,12 @@ fn only_a_final_uncancelled_verified_owned_terminal_result_admits_publication() 
 
 #[test]
 fn publication_uses_only_the_projected_ledger_and_structured_verdict() {
-    let (_repo, runs, dir) = run_dir(false);
+    let (repo, runs, dir) = run_dir(false);
     edit_pr(&dir, |pr| pr["blocks"] = serde_json::json!([]));
     let output = std::process::Command::new("node")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core"))
+        // The core reads a saved session from QAREN_HOME as it loads, so it gets a home of its own.
+        .env("QAREN_HOME", repo.join("home"))
         .args(["--input-type=module", "--eval", r#"
 import assert from 'node:assert/strict';
 import { parsePlan } from './dist/qa/plan.js';
@@ -3469,9 +3598,10 @@ fn screenshots_follow_the_persisted_video_mode_from_walk_to_pr_comment() {
     // "absent" is a record from a version before the dev-mode default; "default" is a current run without a video key.
     for policy in ["absent", "strict", "non-strict", "default"] {
         for carrier in ["artwork", "test-pii", "secret", "secure"] {
-            let (_repo, runs, dir) = run_dir(false);
+            let (repo, runs, dir) = run_dir(false);
             let output = std::process::Command::new("node")
                 .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../qaren-core"))
+                .env("QAREN_HOME", repo.join("home"))
                 .env("SCREENSHOT_POLICY", policy)
                 .env("SCREENSHOT_CARRIER", carrier)
                 .args(["--input-type=module", "--eval", r#"
@@ -3955,4 +4085,248 @@ fn a_lost_video_upload_response_reconciles_its_report_after_the_local_copy_vanis
     assert_eq!(publication(&dir).video_reason, None);
     assert_eq!(calls_named(&retry.0, "gh-pr-comment"), 0);
     assert_eq!(retry.0.remaining(), 0);
+}
+
+// Plays GitHub for real `qaren publish` processes. A `pr comment` keeps uploading until the test
+// creates `release`, then posts what the test staged in `staged.json`. Every call is logged in order.
+const SLOW_UPLOAD_GH: &str = r#"#!/bin/sh
+state="$FAKE_GH_STATE"
+case "$1 $2" in
+"api user") echo user >> "$state/calls"; echo publisher ;;
+"pr comment")
+  echo comment >> "$state/calls"
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --body-file ]; then cp "$2" "$state/body"; fi
+    shift
+  done
+  : > "$state/started"
+  tries=0
+  while [ ! -e "$state/release" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 1200 ]; then exit 1; fi
+    sleep 0.05
+  done
+  if [ -e "$state/staged.json" ]; then mv "$state/staged.json" "$state/comments.json"; fi
+  echo posted >> "$state/calls"
+  echo "https://github.com/o/r/pull/12#issuecomment-1" ;;
+"pr view")
+  case "$*" in
+  *"--json comments"*)
+    echo list >> "$state/calls"
+    if [ -e "$state/comments.json" ]; then cat "$state/comments.json"; else echo '{"comments":[]}'; fi ;;
+  *)
+    echo view >> "$state/calls"
+    echo '{"number":12,"url":"https://github.com/o/r/pull/12","headRefOid":"c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00","headRefName":"feat/tasks","isCrossRepository":false,"labels":[{"name":"needs-qa"}]}' ;;
+  esac ;;
+"pr edit") echo unlabel >> "$state/calls" ;;
+*) echo "unexpected $*" >> "$state/calls"; exit 97 ;;
+esac
+"#;
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+// gh runs in its own process group, so Ctrl+C or a kill ends `qaren publish` but not its upload. A
+// publish of the same run started meanwhile must not post the report beside that upload.
+#[test]
+fn a_rerun_beside_a_killed_publishers_upload_posts_the_report_once() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    for signal in [libc::SIGKILL, libc::SIGINT] {
+        let (_repo, runs, dir) = run_dir(false);
+        edit_pr(&dir, |pr| pr["blocks"] = serde_json::json!([]));
+        let home = runs.parent().unwrap();
+        let state = home.join("gh-state");
+        let bin = home.join("bin");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("gh"), SLOW_UPLOAD_GH).unwrap();
+        std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let publish_command = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_qaren"));
+            command
+                .args(["publish", RUN, "--json"])
+                .env("QAREN_HOME", home)
+                .env("PATH", &path)
+                .env("FAKE_GH_STATE", &state)
+                .stdout(Stdio::piped());
+            command
+        };
+        let calls = || std::fs::read_to_string(state.join("calls")).unwrap_or_default();
+        let count = |call: &str| calls().lines().filter(|line| *line == call).count();
+
+        let mut first = publish_command();
+        first.stderr(Stdio::null());
+        // A test run started as a background job inherits an ignored SIGINT; the first publish must not.
+        unsafe {
+            first.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let mut first = first.spawn().unwrap();
+        wait_until("the first upload", || state.join("started").exists());
+        assert_eq!(unsafe { libc::kill(first.id() as libc::pid_t, signal) }, 0);
+        assert!(!first.wait().unwrap().success());
+
+        let second_err = home.join("second.err");
+        let mut second = publish_command()
+            .stderr(std::fs::File::create(&second_err).unwrap())
+            .spawn()
+            .unwrap();
+        // Either the second publish posts beside the running upload, or it says on stderr that it waits.
+        wait_until("the second publish to post or wait", || {
+            count("comment") > 1
+                || second.try_wait().unwrap().is_some()
+                || std::fs::metadata(&second_err).unwrap().len() > 0
+        });
+        let posted = std::fs::read_to_string(state.join("body")).unwrap();
+        std::fs::write(
+            state.join("staged.json"),
+            serde_json::json!({"comments": [{
+                "body": posted,
+                "author": {"login": "publisher"},
+                "url": "https://github.com/o/r/pull/12#issuecomment-1"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(state.join("release"), "").unwrap();
+        wait_until("the second publish to end", || {
+            second.try_wait().unwrap().is_some()
+        });
+        let output = second.wait_with_output().unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+        assert_eq!(count("comment"), 1, "signal {signal}: {}", calls());
+        assert_eq!(receipt["result"], "published", "signal {signal}: {receipt}");
+        assert_eq!(
+            receipt["outcomes"]["comment"],
+            "https://github.com/o/r/pull/12#issuecomment-1"
+        );
+        assert_eq!(receipt["outcomes"]["label"], "removed");
+        let order = calls();
+        let posted_at = order.find("posted").unwrap();
+        assert!(
+            order.find("list").is_some_and(|list| list > posted_at),
+            "the second publish read the comments before the upload ended: {order}"
+        );
+        assert_eq!(count("posted"), 1);
+    }
+}
+
+const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
+const IOS: &str = "com.apple.CoreSimulator.SimRuntime.iOS-27-1";
+
+// Publishes a run whose pr.json was changed as given and returns the comment it posted.
+fn posted_with(change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let (_repo, runs, dir) = run_dir(false);
+    edit_pr(&dir, |pr| {
+        pr["blocks"] = serde_json::json!([]);
+        change(pr);
+    });
+    let mut runner = Git(MockRunner::new());
+    script_comment_and_label(&mut runner.0);
+    let receipt = publish(&mut runner, &runs, RUN, &machine());
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Published,
+        "{:?}",
+        receipt.failure
+    );
+    let body = std::fs::read_to_string(dir.join("comment.md")).unwrap();
+    report_content(&body, "").to_string()
+}
+
+fn tested_line(body: &str) -> &str {
+    let mut lines = body.lines().filter(|line| line.starts_with("Tested: "));
+    let line = lines.next().unwrap();
+    assert_eq!(lines.next(), None, "{body}");
+    line
+}
+
+// Intent: the report says which device and which of the owner's machines ran the check, leaves out what
+// is not known, and still publishes older records.
+#[test]
+fn the_comment_names_the_device_and_the_machine_that_ran_the_check() {
+    for (platform, device, name, expected) in [
+        (
+            "ios",
+            serde_json::json!({"deviceType": IPHONE, "runtime": IOS}),
+            Some("mac-1"),
+            "on iOS, iPhone 17 Pro, iOS 27.1, by mac-1",
+        ),
+        (
+            "ios",
+            serde_json::json!({"deviceType": IPHONE, "runtime": IOS}),
+            None,
+            "on iOS, iPhone 17 Pro, iOS 27.1",
+        ),
+        (
+            "ios",
+            serde_json::json!({"deviceType": IPHONE, "runtime": "unknown"}),
+            Some("mac-1"),
+            "on iOS, iPhone 17 Pro, by mac-1",
+        ),
+        (
+            "android",
+            serde_json::json!({"apiLevel": 35, "emulator": true}),
+            Some("linux-1"),
+            "on Android, API 35 emulator, by linux-1",
+        ),
+    ] {
+        let body = posted_with(|pr| {
+            pr["platform"] = platform.into();
+            pr["testedDevice"] = device;
+            if let Some(name) = name {
+                pr["machine"] = name.into();
+            }
+        });
+        assert_eq!(
+            tested_line(&body),
+            format!("Tested: commit `c0ffee0` {expected}")
+        );
+    }
+
+    let older = posted_with(|pr| {
+        let record = pr.as_object_mut().unwrap();
+        record.remove("testedDevice");
+        record.remove("machine");
+        record.insert("testedOlderCommit".into(), true.into());
+    });
+    assert_eq!(
+        tested_line(&older),
+        "Tested: commit `c0ffee0` on iOS — this tested an older commit; the pull request moved on while the run was going"
+    );
+}
+
+// Intent: host names and simulator names stay out of the comment, and masking a simulator's name does
+// not take the model with it.
+#[test]
+fn a_simulator_name_stays_private_while_its_model_is_shown() {
+    for simulator in ["iPhone 17 Pro", "qa-mac iPhone 17 Pro"] {
+        let body = posted_with(|pr| {
+            pr["device"] = simulator.into();
+            pr["identityValues"] = serde_json::json!([simulator]);
+            pr["planTitle"] = format!("Tasks on {simulator}").into();
+            pr["testedDevice"] = serde_json::json!({"deviceType": IPHONE, "runtime": IOS});
+            pr["machine"] = "mac-1".into();
+        });
+        assert_eq!(
+            tested_line(&body),
+            "Tested: commit `c0ffee0` on iOS, iPhone 17 Pro, iOS 27.1, by mac-1"
+        );
+        assert_eq!(body.matches("iPhone 17 Pro").count(), 1, "{body}");
+        assert!(!body.contains("qa-mac"), "{body}");
+    }
 }

@@ -24,6 +24,8 @@ struct TestRunner {
     sleeps_after_read: usize,
     // The scripted clock at each readiness identity probe of the expo process.
     probe_ms: Vec<u64>,
+    // At each start of a held command: its pid, and the Metro group that the saved run record and the saved slot name.
+    started: Vec<(i32, Option<i32>, Option<i32>)>,
 }
 
 impl Runner for TestRunner {
@@ -69,6 +71,11 @@ impl Runner for TestRunner {
                 )
                 .unwrap();
             }
+            Some("expo-setup") => std::fs::write(
+                record.candidate.project_root.join("package.json"),
+                include_str!("../../../tests/fixtures/expo-setup/no-run-scripts-54-after.json"),
+            )
+            .unwrap(),
             Some("group") => {
                 if dir.exists() {
                     std::fs::write(dir.join("holder.json"), "unreadable").unwrap();
@@ -132,6 +139,18 @@ impl Runner for TestRunner {
             _ => {}
         }
         self.inner.spawn_group_unchecked(spec, log)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        let run_dir = self.inner.spawned_logs.last().unwrap().ancestors().nth(2);
+        let root = run_dir.unwrap().parent().unwrap();
+        let saved = RunRecord::load(root, "check-slot").unwrap().resources;
+        let slot = buildplan::read_holder(&root.join("locks/native-build-slot"));
+        self.started.push((
+            pid,
+            saved.metro.map(|metro| metro.spawned.pgid),
+            slot.and_then(|holder| holder.group),
+        ));
+        self.inner.start_held(pid)
     }
     fn log_lines(&mut self, log: &Path) -> Option<u64> {
         self.reads.push(log.to_path_buf());
@@ -204,6 +223,7 @@ fn fixture(name: &str, platform: Platform) -> Fixture {
         identity: Some(crate::runrecord::PidIdentity {
             pid: std::process::id() as i32,
             started_at: BIRTH.into(),
+            started_utc: None,
             command: crate::redact::OutputText::from_output("qaren prepare"),
         }),
         at: record.created_at.clone(),
@@ -243,6 +263,7 @@ fn fixture(name: &str, platform: Platform) -> Fixture {
             late_sleep: None,
             sleeps_after_read: 0,
             probe_ms: Vec::new(),
+            started: Vec::new(),
         },
         record,
     }
@@ -346,6 +367,47 @@ fn s12_a_build_that_cannot_spawn_releases_the_slot() {
     .is_err());
     assert!(f.runner.saw_slot);
     assert!(!f.root.join("locks/native-build-slot").exists());
+}
+
+// Intent: an npm app's refusal never speaks of pnpm, also when its native build loses its private terminal.
+#[test]
+fn an_npm_apps_build_that_gets_no_terminal_blames_neither_npm_nor_pnpm() {
+    let mut f = fixture("npm-spawn-error", Platform::Ios);
+    f.record.candidate.package_manager = Some(crate::package_manager::Manager::Npm);
+    f.runner.inner.expect_spawn_failure("compiler", "cannot give the command a private terminal (No space left on device (os error 28)); pnpm is not the cause: end unused terminal sessions or other runs on this computer, then re-run");
+    let failure = run_finite_build(
+        &mut f.ctx(),
+        &CmdSpec::new("native-compile", "compiler", &[], 3),
+        BuildWork::Compile,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, FailureCode::BuildFailed);
+    assert!(failure.detail.contains("No space left on device (os error 28)); npm is not the cause"), "{}", failure.detail);
+    assert!(!format!("{failure:?}").contains("pnpm"), "{failure:?}");
+}
+
+// Source: the first check of a fresh, committed Expo app must not fail on Expo's own edit of package.json, whichever
+// package manager the app uses. The missing scripts are the wider of the two edits prebuild makes.
+#[test]
+fn expo_setup_of_an_npm_apps_prebuild_is_put_back() {
+    const BEFORE: &str = include_str!("../../../tests/fixtures/expo-setup/no-run-scripts-54-before.json");
+    let mut f = fixture("npm-expo-setup", Platform::Android);
+    let app = f.root.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let package = app.join("package.json");
+    std::fs::write(&package, BEFORE).unwrap();
+    let spec = native_prebuild_spec(&app, "android", 3, &[], crate::package_manager::Manager::Npm);
+    assert_eq!(spec.program, "node");
+    f.runner.fault = Some("expo-setup");
+    f.runner.inner.expect_spawn_piped("prebuild --platform android --clean", 5000, "", Some(0));
+    f.runner.inner.expect_run("ps -p 5000 -o lstart=", CmdOutput::success(BIRTH));
+    f.runner.inner.expect_run("ps -p 5000 -o command=", CmdOutput::success("node"));
+    f.runner.inner.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let mut ctx = f.ctx();
+    run_finite_build(&mut ctx, &spec, BuildWork::Prebuild).unwrap();
+    let line = ctx.notes.iter().find(|(key, _)| key == "expo_setup").map(|(_, line)| line.as_str());
+    assert_eq!(line, Some(r#"Expo's native setup changed the "android" and "ios" scripts in package.json; QaReN put the file back as it was"#));
+    assert_eq!(std::fs::read_to_string(&package).unwrap(), BEFORE);
 }
 
 #[test]
@@ -644,6 +706,7 @@ impl Fixture {
             ios_generated_native: false,
             record: self.record.clone(),
             started_ms: 0,
+            app_launched_ms: None,
             timings: Vec::new(),
             notes: Vec::new(),
             verb: "prepare",
@@ -655,6 +718,7 @@ impl Fixture {
             build_limit: None,
             host_wait_ms: 0,
             continuation: None,
+            mock_launch: None,
         }
     }
     fn foreign_slot(&mut self) -> PathBuf {
@@ -664,6 +728,7 @@ impl Fixture {
             identity: Some(crate::runrecord::PidIdentity {
                 pid: 4242,
                 started_at: BIRTH.into(),
+                started_utc: None,
                 command: crate::redact::OutputText::from_output("qaren check"),
             }),
             at: timefmt::iso8601_utc(self.runner.now_epoch_ms() - 540_000),
@@ -871,14 +936,52 @@ fn s12_expo_spawn_save_and_group_faults_keep_only_unproven_ownership() {
             fault != "spawn"
         );
         assert!(f.runner.saw_slot);
-        if fault == "save" {
-            let stored = RunRecord::load(&f.root, "check-slot").unwrap();
-            assert!(matches!(
-                stored.resources.build_slot.unwrap().work,
-                BuildSlotWork::MetroSpawnPending
-            ));
-        }
+        assert_eq!(f.runner.started, [], "{fault}: nobody could end this Metro");
     }
+}
+
+// The ask: after a qaren is killed while it starts expo run:android, its cleanup frees the machine's slot. A qaren of
+// 2.6.0 or older let that command run at once, in a group it had not saved yet, so its slot stays.
+#[test]
+fn cleanup_frees_the_slot_of_a_qaren_killed_at_the_expo_start_but_not_of_an_older_one() {
+    use crate::receipt::ReceiptResult;
+    for (older, result) in [
+        (false, ReceiptResult::Cleaned),
+        (true, ReceiptResult::Failed),
+    ] {
+        let mut f = fixture(&format!("killed-at-start-{older}"), Platform::Android);
+        expo_spawn_script(&mut f, "", true);
+        // Every save after the spawn fails, so run.json stays as a kill at that moment leaves it.
+        f.runner.fault = Some("save");
+        build_and_ready(&mut f.ctx()).unwrap_err();
+        let path = RunRecord::path(&f.root, "check-slot");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let resources = saved["resources"].as_object_mut().unwrap();
+        resources.retain(|name, _| !name.starts_with("adb_"));
+        if older {
+            resources["build_slot"]["work"] = json!("metro_spawn_pending");
+        }
+        std::fs::write(&path, saved.to_string()).unwrap();
+        std::fs::remove_dir(path.with_file_name(format!(".run.json.tmp.{}", std::process::id())))
+            .unwrap();
+        f.runner.inner.expect_run(
+            &format!("ps -p {} -o lstart=", std::process::id()),
+            CmdOutput::success(""),
+        );
+        let receipt = crate::commands::cleanup::cleanup(&mut f.runner, &f.root, "check-slot");
+        assert_eq!(receipt.result, result, "{:?}", receipt.cleanup);
+        assert_eq!(f.root.join("locks/native-build-slot").exists(), older);
+    }
+}
+
+// The ask: a qaren killed right after it starts Metro leaves none that its saved record does not name.
+#[test]
+fn expo_runs_only_after_the_saved_record_and_slot_name_its_group() {
+    let mut f = fixture("expo-start-gate", Platform::Android);
+    expo_script(&mut f, "compiling\n", true);
+    build_and_ready(&mut f.ctx()).unwrap();
+    assert_eq!(f.runner.started, [(6000, Some(6000), Some(6000))]);
 }
 
 #[test]
@@ -1330,14 +1433,19 @@ fn review_s2_core_wait_releases_a_late_gradle_completion_before_teardown() {
         platform: "android".into(),
         app_id: "com.example.app".into(),
         app_root: ctx.runs_root.join("app"),
+        own_blocks_only: false,
         run_dir: run_dir.clone(),
         lease: "fixture".into(),
         login_block: None,
         login_marker: None,
         app_source: None,
+        screen_content: None,
+        interaction: None,
+        mock_scenario: None,
         play_protect_auto_decline: None,
         continued: None,
         private_history: false,
+        pace_ms: None,
         video_policy: Default::default(),
         target: crate::core::CoreTarget {
             device_id: "fixture-device".into(),
@@ -1494,7 +1602,7 @@ fn external_cleanup_requires_build_slot_owner_death_before_touching_resources() 
                         match owner {
                             "alive" => CmdOutput::success(BIRTH),
                             "unknown" => CmdOutput::failed(1, "ps denied"),
-                            "reused" => CmdOutput::success("another birth"),
+                            "reused" => CmdOutput::success("Wed Aug 12 10:01:00 2026"),
                             _ => CmdOutput::success(""),
                         },
                     );
@@ -1896,6 +2004,7 @@ fn r2_growth_that_ends_is_cut_one_idle_window_after_it() {
             last_progress_age_s: Some(600),
             next_limit_s: Some(2400),
             learned: false,
+            manager: None,
         }
     );
     assert_eq!(
@@ -2391,4 +2500,24 @@ fn p_seeded_turns_keep_the_invariants() {
         idle_cuts > 1000 && window_cuts > 1000 && readies > 1000 && refused > 100,
         "no_progress {idle_cuts}, window {window_cuts}, ready {readies}, refused {refused}"
     );
+}
+
+// An Xcode or Gradle script may call pnpm, which needs a terminal to stay in the recorded build group.
+#[test]
+fn a_direct_native_build_gets_a_private_terminal() {
+    let mut f = fixture("terminal", Platform::Android);
+    finite_script(&mut f, Some(0));
+    run_finite_build(
+        &mut f.ctx(),
+        &CmdSpec::new("native-compile", "compiler", &[], 3),
+        BuildWork::Compile,
+    )
+    .unwrap();
+    let build = f
+        .runner
+        .inner
+        .calls
+        .iter()
+        .find(|spec| spec.program == "/bin/bash");
+    assert!(build.unwrap().private_terminal);
 }

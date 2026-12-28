@@ -54,6 +54,16 @@ enum RunnerEnv {
       .flatMap { $0 > 0 ? $0 : nil }
   }
 
+  // The testIDs a navigation-only run may tap on a phone. Anything but a list of names reads as empty,
+  // which leaves the phone read-only.
+  static func navigationTargets(_ raw: String? = value("RN_RUNNER_NAVIGATION_TARGETS")) -> Set<String> {
+    guard let data = raw?.data(using: .utf8),
+          let names = try? JSONDecoder().decode([String].self, from: data),
+          names.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+    else { return [] }
+    return Set(names)
+  }
+
   static func isTruthy(_ name: String) -> Bool {
     guard let raw = ProcessInfo.processInfo.environment[name] else {
       return false

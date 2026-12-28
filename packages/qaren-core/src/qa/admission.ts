@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import {
   cancellableFetch,
+  cancellationSignal,
   interruptible,
   withCancellation,
   withDeadline,
@@ -33,7 +34,9 @@ import {
 import { REACT_READY_POLL_MS } from '../cdp/setup.js';
 import { CDPRequestTimeoutError } from '../cdp/transport.js';
 import { REACT_READY_PROBE_JS } from '../injected-helpers.js';
+import type { AttachRestart } from './admission-facts.js';
 import { HandlerError, describeError } from './adapt.js';
+import { AppEndedError, type AppEnd, type AppWatch } from './ios-app-watch.js';
 import type { ProveOutcome } from './prove.js';
 import {
   ADMISSION_BOUNDARIES,
@@ -78,6 +81,12 @@ export interface AdmissionSteps {
   // Android: Metro's request count against its launch value, read now from a local file, without waiting;
   // with `outcomes`, and a request recorded, also the build outcomes.
   startCounts?(outcomes: boolean): StartCounts;
+  // iOS: follows the app's process while the session attaches; without it an ended app is only a missing page.
+  appWatch?: AppWatch;
+  // iOS: `waitTargets` also waits until the app has run its bundle, so no start's attach budget counts before that.
+  holdsForBundle?: boolean;
+  // iOS: the app runs again after its process ended; called at most once.
+  appStartedAgain?(restart: AttachRestart): void;
   // Android: the app's process, read now.
   startProcess?(): Promise<boolean>;
   // Android: the first-views gate's last decision was to hold this start.
@@ -94,6 +103,8 @@ export interface AdmissionSteps {
   timing?(event: TimingEvent): void;
   // Value-free facts at each retry decision and when admission ends without a proof.
   observe?(decision: AdmissionDecision, facts: AdmissionRefusalFacts): void;
+  // Mock runs keep relaunch error text closed so launch argv and nonces never leak.
+  mockScenario?: boolean;
 }
 
 type Proven = Extract<ProveOutcome, { ok: true }>;
@@ -167,6 +178,7 @@ export function admissionInnerClass(error: unknown): AdmissionInnerClass {
         return 'target_selection_platform_not_found';
     }
   }
+  if (error instanceof AppEndedError) return 'app_process_ended';
   if (error instanceof DevTargetUnavailableError)
     return allTargetsNonDev(error.counts) ? 'non_dev_bundle' : 'no_dev_target_unknown';
   if (error instanceof TargetListUnreachableError) return 'target_list_unreachable';
@@ -316,6 +328,7 @@ export function admissionMetric(
 
 function transientReadinessFailure(error: unknown): boolean {
   return (
+    error instanceof AppEndedError ||
     error instanceof DevTargetUnavailableError ||
     error instanceof ConnectionSetupSupersededError ||
     error instanceof TargetReadinessTimeoutError ||
@@ -404,18 +417,24 @@ const bundleMarkedExpression = (mark: string) => `globalThis.__QAREN_BUNDLE_MARK
 // A reload is over once the marked runtime is gone, React is ready in its replacement, the walk helpers are back and that bundle passes the origin proof.
 export function createBundleReload(steps: BundleReloadSteps): {
   mark(): Promise<void>;
-  settled(): Promise<void>;
+  settled(lostAfterMs?: number): Promise<boolean>;
 } {
   const mark = randomUUID().replaceAll('-', '');
   const pollMs = steps.pollMs ?? REACT_READY_POLL_MS;
-  const replaced = async (deadline: number): Promise<void> => {
+  const replaced = async (deadline: number, lostAfterMs: number): Promise<boolean> => {
+    let answeringSince: number | undefined;
     for (;;) {
+      let marked: unknown;
       try {
-        const answer = await interruptible(() => steps.evaluate(bundleMarkedExpression(mark)));
-        if (answer.value === false) return;
+        marked = (await interruptible(() => steps.evaluate(bundleMarkedExpression(mark)))).value;
       } catch (error) {
         if (isAbort(error)) throw error;
       }
+      if (marked === false) return true;
+      // A runtime that stops answering may be the reload under way, so only an unbroken run of answers counts.
+      answeringSince = marked === true ? (answeringSince ?? performance.now()) : undefined;
+      if (answeringSince !== undefined && performance.now() - answeringSince >= lostAfterMs)
+        return false;
       const remaining = deadline - performance.now();
       if (remaining <= 0)
         throw new TargetReadinessTimeoutError('the dev client never reloaded its bundle');
@@ -424,23 +443,29 @@ export function createBundleReload(steps: BundleReloadSteps): {
   };
   return {
     async mark() {
-      const answer = await interruptible(() => steps.evaluate(markBundleExpression(mark)));
+      let answer: { value?: unknown; error?: string };
+      try {
+        answer = await interruptible(() => steps.evaluate(markBundleExpression(mark)));
+      } catch (error) {
+        if (isAbort(error)) throw error;
+        answer = { error: describeError(error).message };
+      }
       if (answer.value !== mark)
         throw new HandlerError(
           'CDP_NOT_CONNECTED',
           `the running bundle could not be marked before Fast Refresh was turned off (${answer.error ?? 'no answer'})`,
         );
     },
-    async settled() {
+    async settled(lostAfterMs = Infinity) {
       const deadline = performance.now() + steps.remainingMs();
       try {
-        await withDeadline(
+        return await withDeadline(
           deadline,
           new TargetReadinessTimeoutError('the reload did not finish before the attach deadline'),
           async () => {
             for (;;) {
               try {
-                await replaced(deadline);
+                if (!(await replaced(deadline, lostAfterMs))) return false;
                 await awaitBundleReady(steps.evaluate, deadline, pollMs);
                 const waitMs = Math.max(1, deadline - performance.now());
                 if (!(await interruptible(() => steps.reinjectHelpers(waitMs))))
@@ -450,7 +475,7 @@ export function createBundleReload(steps: BundleReloadSteps): {
                   );
                 const proof = await interruptible(steps.prove);
                 if (!proof.ok) throw new HandlerError(proof.code, proof.message);
-                return;
+                return true;
               } catch (error) {
                 const remaining = deadline - performance.now();
                 if (isAbort(error) || !transientReadinessFailure(error) || remaining <= 0)
@@ -476,13 +501,19 @@ export async function admit(
   stop: { readonly signal: AbortSignal },
 ): Promise<Proven> {
   try {
+    steps.appWatch?.follow('running');
     return await withCancellation(stop.signal, () => attach(steps, stop.signal));
   } catch (error) {
     await withCancellation(undefined, steps.close);
     stop.signal.throwIfAborted();
     throw error;
+  } finally {
+    steps.appWatch?.pause();
   }
 }
+
+const isForeignDriver = (error: unknown): error is HandlerError =>
+  error instanceof HandlerError && error.code === 'BUSY_FOREIGN_FLOW';
 
 async function refuseForeignDriver(steps: AdmissionSteps): Promise<void> {
   const foreign = await interruptible(steps.foreignDriver);
@@ -578,6 +609,37 @@ function bundleRequestCount(path: string, read: ReadCount): number | undefined {
   return Number.isSafeInteger(count) ? count : undefined;
 }
 
+// Why a continued run did not walk on the kept app: a closed word the CLI reads beside the refusal, since the
+// refusal's sentence is masked when the run holds strict inputs.
+export type ContinuationReason =
+  | 'app_not_running'
+  | 'app_process_changed'
+  | 'app_identity_unknown'
+  | 'app_reloaded'
+  | 'app_reload_unknown';
+
+// A continued Android run's Metro is its own, so the kept app asked it for nothing before step 1 unless it reloaded:
+// a bundle request reloads its JavaScript in the same process. The refusal, or undefined when none came.
+export function keptAppReload(
+  path: string | undefined,
+  read: ReadCount = readCountFile,
+): { reason: ContinuationReason; message: string } | undefined {
+  const count = path === undefined ? undefined : bundleRequestCount(path, read);
+  if (count === undefined)
+    return {
+      reason: 'app_reload_unknown',
+      message:
+        "QaReN could not read whether the kept app asked this run's Metro for a new bundle, so its JavaScript state is not proven kept (app_reload_unknown)",
+    };
+  if (count > 0)
+    return {
+      reason: 'app_reloaded',
+      message:
+        "the kept app asked this run's Metro for a new bundle before step 1, which resets its JavaScript state (app_reloaded)",
+    };
+  return undefined;
+}
+
 export function bundleRequestedSinceLaunch(
   signal: { path: string; atLaunch: number },
   read: ReadCount = readCountFile,
@@ -613,16 +675,20 @@ export function launchBundleRequests(
     outcomesPath?: string;
     completedAtLaunch?: number;
     failedAtLaunch?: number;
+    registeredPath?: string;
+    registeredAtLaunch?: number;
   },
   read: ReadCount = readCountFile,
 ): {
   requested(): boolean | undefined;
+  registered(): boolean | undefined;
   count(): number | undefined;
   built(): BundleBuilt;
   relaunching(): void;
 } {
   let atLaunch: number | undefined = signal.atLaunch;
-  const { outcomesPath } = signal;
+  const { outcomesPath, registeredPath } = signal;
+  let { registeredAtLaunch } = signal;
   let outcomesAtLaunch =
     outcomesPath !== undefined &&
     signal.completedAtLaunch !== undefined &&
@@ -634,6 +700,11 @@ export function launchBundleRequests(
       atLaunch === undefined
         ? undefined
         : bundleRequestedSinceLaunch({ path: signal.path, atLaunch }, read),
+    // An app on this Metro has run its bundle since the launch.
+    registered: () =>
+      registeredPath === undefined || registeredAtLaunch === undefined
+        ? undefined
+        : bundleRequestedSinceLaunch({ path: registeredPath, atLaunch: registeredAtLaunch }, read),
     count: () => bundleRequestCount(signal.path, read),
     built: () => {
       if (outcomesPath === undefined || outcomesAtLaunch === undefined) return 'unknown';
@@ -653,6 +724,8 @@ export function launchBundleRequests(
     relaunching: () => {
       atLaunch = bundleRequestCount(signal.path, read);
       if (outcomesPath !== undefined) outcomesAtLaunch = bundleOutcomeCounts(outcomesPath, read);
+      if (registeredPath !== undefined)
+        registeredAtLaunch = bundleRequestCount(registeredPath, read);
     },
   };
 }
@@ -784,6 +857,17 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
   let selectionRetries = 0;
   let warm = steps.launchWarm;
   const attachTimeout = new CDPProbeTimeoutError('CDP attach deadline exceeded');
+  const watch = steps.appWatch;
+  let attachRestart: AttachRestart | undefined;
+  let blockedBy: string | undefined;
+  // The app ended while the session opened, and no new process has been read yet.
+  let endedInOpen: AppEndedError | undefined;
+  const restartedByOpen = new Error('the app was started again while the session opened');
+  // Runs a wait that has nothing left to wait for once the app's process has ended.
+  const watched = <T>(operation: () => Promise<T>): Promise<T> =>
+    watch
+      ? withCancellation(cancellationSignal(watch.signal), () => interruptible(operation))
+      : operation();
   const facts = (inner: AdmissionInnerClass): AdmissionRefusalFacts => {
     const now = performance.now();
     return {
@@ -822,18 +906,93 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
       method: probe.outcome === 'timeout' ? 'timeout' : 'unknown',
     });
   };
+  // Every restart of an app whose process ended is recorded here, whoever started it: there is only one.
+  // The new process owes nothing to what the old one showed, so it gets its own attach budget.
+  const startedAgain = (end: AppEnd, by: AttachRestart['by']): void => {
+    attachRestart = { ...end, by };
+    endedInOpen = undefined;
+    devTargetSeen = false;
+    registeredTargetSeen = false;
+    waitingForTargets = false;
+    idle = undefined;
+    devObservation = undefined;
+    patientUntil = undefined;
+    stallSeenAt = undefined;
+    retried = undefined;
+    liveness = 'not_probed';
+    bundleRequest = 'not_probed';
+    bundleBuilt = undefined;
+    nextNoTargetProbe = performance.now();
+    patientRefuseAt = Math.min(deadline, performance.now() + steps.attachBudgetMs);
+    steps.appStartedAgain?.(attachRestart);
+  };
+  // The driver check before an ended app is started again: the refusal then names both.
+  const refuseBlockedRestart = async (until: number, ended: AppEndedError): Promise<void> => {
+    lastStarted = 'foreign_driver';
+    try {
+      await withDeadline(until, attachTimeout, () => refuseForeignDriver(steps));
+    } catch (driverError) {
+      if (!isForeignDriver(driverError)) throw driverError;
+      relaunchBlocked = 'driver_busy';
+      blockedBy = driverError.message;
+      throw ended;
+    }
+    lastCompleted = 'foreign_driver';
+  };
+  // After the manifest wait, during which anything may have changed: a driver blocks the restart, and an app
+  // that something else started is kept.
+  const restartEnded = async (
+    watch: AppWatch,
+    ended: AppEndedError,
+    relaunch: NonNullable<AdmissionSteps['relaunch']>,
+    warmFailure: { error: unknown } | undefined,
+  ): Promise<void> => {
+    const until = Math.min(deadline, performance.now() + steps.readinessMs);
+    await refuseBlockedRestart(until, ended);
+    lastStarted = 'relaunch';
+    let running: number | undefined;
+    try {
+      running = await withDeadline(until, attachTimeout, () => watch.read());
+    } catch (readError) {
+      if (isAbort(readError)) throw readError;
+      // The watch has already confirmed the end, so an unreadable process does not stop the restart.
+    }
+    relaunches++;
+    if (running !== undefined) {
+      watch.follow('running');
+      startedAgain(ended.end, 'outside');
+    } else {
+      if (warmFailure) throw warmFailure.error;
+      await timedRelaunch(relaunch, until);
+      startedAgain(ended.end, 'relaunch');
+    }
+    lastCompleted = 'relaunch';
+  };
+  // An ordinary relaunch is about to start an app that is already gone: then it is the one restart. The watch may be
+  // unable to read the process while the relaunch's own probe finds the app dead.
+  const endedBefore = (probedAtMs: number): AppEndedError | undefined =>
+    watch &&
+    (watch.ended ??
+      (liveness === 'dead'
+        ? new AppEndedError({
+            endedAtMs: probedAtMs,
+            ...(watch.pid === undefined ? {} : { pid: watch.pid }),
+          })
+        : undefined));
   const timedRelaunch = async (
     relaunch: NonNullable<AdmissionSteps['relaunch']>,
     launchDeadline: number,
   ): Promise<void> => {
     const launchStarted = performance.now();
     let outcome: TimingEvent['outcome'] = 'failed';
+    watch?.pause();
     try {
       const launched = await withDeadline(launchDeadline, attachTimeout, () =>
         relaunch(launchDeadline),
       );
       if (launched) warm = launched;
       outcome = 'ok';
+      watch?.follow('running');
     } finally {
       const ms = Math.round(performance.now() - launchStarted);
       relaunchTimings.push(ms);
@@ -848,11 +1007,65 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
       });
     }
   };
+  // One restart in all, with the walk time a start needs, and never of an app the run may not relaunch.
+  const restartable = (): boolean =>
+    attachRestart === undefined &&
+    steps.relaunch !== undefined &&
+    relaunches < MAX_PATIENT_RELAUNCHES &&
+    Math.min(deadline - performance.now(), steps.remainingMs()) >= steps.readinessMs;
+  // The open starts an ended app again by itself, so a first end lets it finish; a second one interrupts it.
+  // Answers whether the app runs in a new process, which needs a new connection.
+  const openSession = async (until: number): Promise<boolean> => {
+    if (!watch) {
+      await interruptible(() => steps.open(until));
+      return false;
+    }
+    const secondEnd = new AbortController();
+    let followed = watch.signal;
+    const onEnd = (): void => {
+      if (!watch.ended) return;
+      if (endedInOpen === undefined && restartable()) {
+        endedInOpen = watch.ended;
+        watch.follow('starting');
+        followed = watch.signal;
+        followed.addEventListener('abort', onEnd, { once: true });
+        return;
+      }
+      if (endedInOpen) {
+        relaunches++;
+        startedAgain(endedInOpen.end, 'session-open');
+      }
+      secondEnd.abort(watch.ended);
+    };
+    followed.addEventListener('abort', onEnd, { once: true });
+    try {
+      await withCancellation(cancellationSignal(secondEnd.signal), async () => {
+        await interruptible(() => steps.open(until));
+        await watch.check();
+      });
+      secondEnd.signal.throwIfAborted();
+      if (!endedInOpen) return false;
+      // Nothing starts the app any more, so a process that is still missing stays missing.
+      if (watch.pid === undefined) watch.follow('running');
+      await watch.started();
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      if (error instanceof AppEndedError) throw endedInOpen ?? error;
+      await watch.check();
+      throw endedInOpen ?? watch.ended ?? error;
+    } finally {
+      followed.removeEventListener('abort', onEnd);
+    }
+    relaunches++;
+    startedAgain(endedInOpen.end, 'session-open');
+    return true;
+  };
   // One extension for visible bundle progress, then one relaunch; a later full window refuses.
   const idleWindowExpired = async (error: unknown): Promise<void> => {
     if (!idle) return;
     if (idleRelaunches > 0) throw error;
     liveness = await probeLiveness(steps);
+    const probedAtMs = Date.now();
     bundleRequest = await probeBundleRequest(steps);
     bundleBuilt = readBundleBuilt(steps);
     const requests = readRequestCount(steps);
@@ -881,8 +1094,8 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
     lastCompleted = 'foreign_driver';
     lastStarted = 'relaunch';
     try {
+      let warmFailure: { error: unknown } | undefined;
       if (steps.manifest) {
-        let warmFailure: { error: unknown } | undefined;
         try {
           const warmed = await steps.manifest(bound, {
             observe: (probe) => {
@@ -895,22 +1108,27 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
           if (isAbort(warmError)) throw warmError;
           warmFailure = { error: warmError };
         }
-        if (warmFailure) {
-          relaunches++;
-          idleRelaunches++;
-          throw warmFailure.error;
-        }
+      }
+      const ended = endedBefore(probedAtMs);
+      if (watch && ended) {
+        if (attachRestart) throw ended;
+        await restartEnded(watch, ended, relaunch, warmFailure);
+        return;
       }
       relaunches++;
       idleRelaunches++;
+      if (warmFailure) throw warmFailure.error;
       await timedRelaunch(relaunch, bound);
     } catch (relaunchError) {
       if (
         isAbort(relaunchError) ||
-        (relaunchError instanceof HandlerError && relaunchError.code === 'BUSY_FOREIGN_FLOW')
+        isForeignDriver(relaunchError) ||
+        relaunchError instanceof AppEndedError
       )
         throw relaunchError;
-      relaunchFailure = describeError(relaunchError).message;
+      relaunchFailure = steps.mockScenario
+        ? 'the mock dev-client relaunch failed'
+        : describeError(relaunchError).message;
       throw error;
     }
     lastCompleted = 'relaunch';
@@ -919,6 +1137,10 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
     bundleBuilt = undefined;
     // Launch-scoped evidence: an empty list after this relaunch still qualifies for the patient path.
     devTargetSeen = false;
+    if (steps.holdsForBundle) {
+      registeredTargetSeen = false;
+      patientRefuseAt = Math.min(deadline, performance.now() + steps.attachBudgetMs);
+    }
     devObservation = undefined;
     idle = undefined;
   };
@@ -951,11 +1173,11 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
             await withDeadline(
               targetsDeadline,
               registeredTargetSeen ? registeredTimeout : attachTimeout,
-              () => waitTargets(targetsDeadline),
+              () => watched(() => waitTargets(targetsDeadline)),
             );
             if (!registeredTargetSeen) {
               registeredTargetSeen = true;
-              if (patientUntil === undefined)
+              if (patientUntil === undefined || steps.holdsForBundle)
                 patientRefuseAt = Math.min(
                   deadline,
                   Math.max(patientRefuseAt, performance.now() + steps.attachBudgetMs),
@@ -966,7 +1188,7 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
           await withDeadline(
             !steps.waitTargets && waitingForTargets ? deadline : activeDeadline,
             registeredTimeout,
-            () => steps.attach(activeDeadline),
+            () => watched(() => steps.attach(activeDeadline)),
           );
           devObservation = undefined;
           idle = undefined;
@@ -976,34 +1198,40 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
           retried = undefined;
           lastCompleted = 'attach';
           return await withDeadline(activeDeadline, registeredTimeout, async () => {
-            if (steps.bundleReady) {
+            const bundleReady = steps.bundleReady;
+            if (bundleReady) {
               lastStarted = 'bundle_ready';
-              await steps.bundleReady(activeDeadline);
+              await watched(() => bundleReady(activeDeadline));
               lastCompleted = 'bundle_ready';
             }
             if (performance.now() >= activeDeadline) throw registeredTimeout;
             attaching = false;
             if (!opened) {
               lastStarted = 'foreign_driver';
-              await refuseForeignDriver(steps);
+              await watched(() => refuseForeignDriver(steps));
               lastCompleted = 'foreign_driver';
               if (performance.now() >= activeDeadline) throw registeredTimeout;
+              watch?.signal.throwIfAborted();
               lastStarted = 'open';
-              await interruptible(() => steps.open(activeDeadline));
+              const restarted = await openSession(activeDeadline);
               lastCompleted = 'open';
               opened = true;
+              if (restarted) throw restartedByOpen;
             }
             if (performance.now() >= activeDeadline) throw registeredTimeout;
             lastStarted = 'prove';
-            const proof = await interruptible(steps.prove);
+            const proof = await watched(() => interruptible(steps.prove));
             if (performance.now() >= activeDeadline) throw registeredTimeout;
             lastCompleted = 'prove';
             if (!proof.ok) throw new HandlerError(proof.code, proof.message);
             return proof;
           });
-        } catch (error) {
-          if (isAbort(error)) throw error;
-          if (error === registeredTimeout) throw error;
+        } catch (caught) {
+          if (isAbort(caught) || caught === registeredTimeout) throw caught;
+          if (caught === restartedByOpen) continue;
+          // The app's end often shows first as a closed connection or a failed proof.
+          const error: unknown =
+            caught instanceof AppEndedError ? caught : ((await watch?.check()) ?? caught);
           if (
             error instanceof CDPTargetClosedError ||
             error instanceof ConnectionSetupSupersededError ||
@@ -1040,6 +1268,12 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
             remaining <= 0
           )
             throw error;
+          const relaunch = steps.relaunch;
+          const ended = error instanceof AppEndedError ? error : undefined;
+          if (ended) {
+            if (opened || lastStarted === 'open' || !restartable()) throw error;
+            patientUntil = undefined;
+          }
           retried = error;
           const stalledAttach =
             lastStarted === 'attach' && error instanceof TargetReadinessTimeoutError;
@@ -1062,40 +1296,49 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
               performance.now() >= Math.max(relaunchAt, stallSeenAt + steps.readinessMs));
           let probed = false;
           if (
-            !devTargetSeen &&
-            !opened &&
-            (relaunches === idleRelaunches ||
-              (patientUntil !== undefined &&
-                relaunches < MAX_PATIENT_RELAUNCHES &&
-                noTarget &&
-                error.state === 'empty')) &&
-            (!noTarget || performance.now() >= nextNoTargetProbe) &&
-            steps.relaunch &&
-            remaining >= steps.readinessMs &&
-            recoveryWaitExpired
+            relaunch &&
+            (ended ||
+              (!devTargetSeen &&
+                !opened &&
+                (relaunches === idleRelaunches ||
+                  (patientUntil !== undefined &&
+                    relaunches < MAX_PATIENT_RELAUNCHES &&
+                    noTarget &&
+                    error.state === 'empty')) &&
+                (!noTarget || performance.now() >= nextNoTargetProbe) &&
+                remaining >= steps.readinessMs &&
+                recoveryWaitExpired))
           ) {
             const completed = lastCompleted;
-            lastStarted = 'foreign_driver';
-            await refuseForeignDriver(steps);
-            lastCompleted = 'foreign_driver';
+            const soon = Math.min(deadline, performance.now() + steps.readinessMs);
+            if (ended) await refuseBlockedRestart(soon, ended);
+            else {
+              lastStarted = 'foreign_driver';
+              await refuseForeignDriver(steps);
+              lastCompleted = 'foreign_driver';
+            }
+            let probedAtMs = Date.now();
             if (noTarget) {
               liveness = await probeLiveness(steps);
+              probedAtMs = Date.now();
               if (liveness === 'alive') bundleRequest = await probeBundleRequest(steps);
               probed = true;
               nextNoTargetProbe = performance.now() + steps.readinessMs;
             }
             if (
-              (!noTarget || liveness !== 'alive' || bundleRequest === 'not_received') &&
-              ((relaunches === idleRelaunches && patientUntil === undefined) ||
-                (liveness === 'alive' && bundleRequest === 'not_received'))
+              ended ||
+              ((!noTarget || liveness !== 'alive' || bundleRequest === 'not_received') &&
+                ((relaunches === idleRelaunches && patientUntil === undefined) ||
+                  (liveness === 'alive' && bundleRequest === 'not_received')))
             ) {
               try {
                 lastStarted = 'relaunch';
-                const relaunch = steps.relaunch;
-                const until = Math.min(
-                  deadline,
-                  Math.max(refuseStalledAt, performance.now() + steps.readinessMs),
-                );
+                const until = ended
+                  ? Math.min(deadline, performance.now() + steps.readinessMs)
+                  : Math.min(
+                      deadline,
+                      Math.max(refuseStalledAt, performance.now() + steps.readinessMs),
+                    );
                 const eligible =
                   noTarget &&
                   error.state === 'empty' &&
@@ -1146,47 +1389,62 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
                   if (isAbort(warmError)) throw warmError;
                   warmFailure = { error: warmError };
                 }
-                let safe = true;
-                if (patientUntil !== undefined && noTarget) {
+                let foreign: string | undefined;
+                let gone = ended ?? endedBefore(probedAtMs);
+                if (!gone && noTarget && steps.manifest) {
+                  // The wait can outlive the decision. The bundle count is read last, right before the relaunch.
+                  foreign = await interruptible(steps.foreignDriver);
                   liveness = await probeLiveness(steps);
+                  gone = endedBefore(Date.now());
                   bundleRequest = await probeBundleRequest(steps);
-                  safe = liveness === 'alive' && bundleRequest === 'not_received';
-                  if (safe) await refuseForeignDriver(steps);
                 }
-                if (warmFailure && (safe || liveness === 'dead')) {
+                const silent = liveness === 'alive' && bundleRequest === 'not_received';
+                const asked = liveness !== 'dead' && bundleRequest === 'received';
+                const safe =
+                  !gone &&
+                  (!noTarget ||
+                    silent ||
+                    (patientUntil === undefined && liveness !== 'alive' && !asked));
+                if (watch && gone) await restartEnded(watch, gone, relaunch, warmFailure);
+                else if (safe && foreign !== undefined)
+                  throw new HandlerError('BUSY_FOREIGN_FLOW', foreign);
+                if (!gone && warmFailure && (safe || liveness === 'dead')) {
                   relaunches++;
                   throw warmFailure.error;
                 }
                 if (safe) {
-                  const launchDeadline =
-                    patientUntil === undefined
-                      ? until
-                      : Math.min(
-                          deadline,
-                          performance.now() + steps.remainingMs(),
-                          Math.max(refuseStalledAt, performance.now() + steps.readinessMs),
-                        );
+                  const launchDeadline = Math.min(
+                    deadline,
+                    performance.now() + steps.remainingMs(),
+                    Math.max(refuseStalledAt, performance.now() + steps.readinessMs),
+                  );
                   relaunches++;
                   await timedRelaunch(relaunch, launchDeadline);
                   lastCompleted = 'relaunch';
                   liveness = 'not_probed';
                   bundleRequest = 'not_probed';
+                  // The new start is held until its own bundle has run, and the attach budget starts after that hold.
+                  if (steps.holdsForBundle) registeredTargetSeen = false;
                   if (patientUntil !== undefined) {
                     nextNoTargetProbe = performance.now() + steps.readinessMs;
                     patientRefuseAt = Math.max(refuseStalledAt, nextNoTargetProbe);
                   }
-                } else {
+                } else if (!gone) {
+                  // The kept app asked for its bundle: its target gets the normal attach budget.
+                  if (asked) patientUntil = undefined;
                   lastStarted = 'attach';
                   lastCompleted = completed;
                 }
               } catch (relaunchError) {
                 if (
                   isAbort(relaunchError) ||
-                  (relaunchError instanceof HandlerError &&
-                    relaunchError.code === 'BUSY_FOREIGN_FLOW')
+                  isForeignDriver(relaunchError) ||
+                  relaunchError instanceof AppEndedError
                 )
                   throw relaunchError;
-                relaunchFailure = describeError(relaunchError).message;
+                relaunchFailure = steps.mockScenario
+                  ? 'the mock dev-client relaunch failed'
+                  : describeError(relaunchError).message;
                 throw error;
               }
             } else {
@@ -1320,13 +1578,20 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
           lastStarted = 'retry_wait';
           if (unproven) clearFailedPackageProbes();
           const pause = unproven ? selectionRetryDelayMs(++selectionRetries) : REACT_READY_POLL_MS;
-          await sleep(
-            Math.min(
-              pause,
-              remaining,
-              noTarget ? Infinity : Math.max(0, activeDeadline - performance.now()),
-            ),
-          );
+          try {
+            await watched(() =>
+              sleep(
+                Math.min(
+                  pause,
+                  remaining,
+                  noTarget ? Infinity : Math.max(0, activeDeadline - performance.now()),
+                ),
+              ),
+            );
+          } catch (pauseError) {
+            // The next attempt's first wait meets the same end, where it is decided.
+            if (!(pauseError instanceof AppEndedError)) throw pauseError;
+          }
           lastCompleted = 'retry_wait';
         }
       }
@@ -1337,7 +1602,8 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
       throw error;
     }
     if (error instanceof HandlerError) throw error;
-    if (!attaching && !transientReadinessFailure(error)) throw error;
+    const ended = error instanceof AppEndedError ? error : (watch?.ended ?? endedInOpen);
+    if (!ended && !attaching && !transientReadinessFailure(error)) throw error;
     const load = (steps.load ?? (() => loadavg()[0]))();
     const boundary = facts('none').lastStarted;
     const cause =
@@ -1345,9 +1611,10 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
       (boundary === 'attach' || boundary === 'retry_wait')
         ? (retried ?? error)
         : error;
-    const devMissing = devObservation !== undefined && allTargetsNonDev(devObservation);
-    const inner =
-      boundary === 'bundle_ready'
+    const devMissing = !ended && devObservation !== undefined && allTargetsNonDev(devObservation);
+    const inner = ended
+      ? 'app_process_ended'
+      : boundary === 'bundle_ready'
         ? 'react_readiness_timeout'
         : devMissing
           ? 'non_dev_bundle'
@@ -1357,7 +1624,11 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
               ? 'no_dev_target_unknown'
               : admissionInnerClass(cause);
     // A refusal says whether the app ran and asked Metro for its bundle, whatever stopped the attach.
-    if (steps.startCounts) {
+    if (ended) {
+      liveness = 'dead';
+      bundleRequest = 'not_probed';
+      bundleBuilt = undefined;
+    } else if (steps.startCounts) {
       // Android: the decision's own reads, else one process read inside the time left; Metro's counts only while no wait has returned a target.
       const decided =
         !registeredTargetSeen && startDecided !== undefined && startDecided.error === error
@@ -1435,8 +1706,16 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
         : patientUntil !== undefined
           ? `; host contention is the likely cause; QaReN manifest probes ${probeTimings.join(', ')} ms; relaunches ${relaunchTimings.join(', ')} ms`
           : `; likely cause: the dev client's manifest request outlasted its ${DEV_CLIENT_REQUEST_TIMEOUT_MS / 1000}s timeout, so it never requested a bundle`;
-    const typedMessage =
-      inner === 'non_dev_bundle'
+    const endedMessage = attachRestart
+      ? "the app's process ended again after its one restart while QaReN was attaching"
+      : `the app's process ended while QaReN was attaching${blockedBy === undefined ? '' : `; QaReN did not start it again: ${blockedBy}`}${relaunchFailure === undefined ? '' : `; starting it again failed: ${relaunchFailure}`}`;
+    const restartNote =
+      attachRestart && !ended
+        ? "; the app's process had ended once while QaReN was attaching, and the app was started again"
+        : '';
+    const typedMessage = ended
+      ? endedMessage
+      : inner === 'non_dev_bundle'
         ? 'No scoped target uses a development JS bundle'
         : inner === 'no_dev_target_unknown'
           ? 'Development mode could not be established before the attach deadline'
@@ -1459,6 +1738,7 @@ async function attach(steps: AdmissionSteps, signal: AbortSignal): Promise<Prove
           : 'CDP_NOT_CONNECTED',
       (typedMessage ??
         `cannot attach to the dev client through Metro ${steps.metroPort}: ${describeError(error).message} (observed ${refusal?.lastStarted ?? lastStarted}: ${inner}; app ${liveness}; bundle request ${bundleRequest}${warm ? `; last manifest warm-up ${warm.ms} ms after ${warm.attempts} attempts` : ''}${manifestCause}; host 1-minute load ${load.toFixed(1)}${relaunchFailure === undefined ? '' : `; relaunch failed: ${relaunchFailure}`})`) +
+        restartNote +
         foreignPagesNote(readPages(steps)) +
         refusalNote,
       refusal,

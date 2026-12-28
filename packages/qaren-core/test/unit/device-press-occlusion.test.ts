@@ -114,6 +114,7 @@ test('an Android runner occlusion refusal reaches the walker typed, mutation-fre
         message:
           'FOCUS_TARGET_OCCLUDED: the tap point is covered by another element; no tap was performed',
         mutation: 'none',
+        cover: { x: 0, y: 600, width: 400, height: 300, identifier: 'sheet' },
       },
     });
   });
@@ -124,6 +125,13 @@ test('an Android runner occlusion refusal reaches the walker typed, mutation-fre
     const env = JSON.parse(out.content[0].text);
     assert.equal(env.code, 'FOCUS_TARGET_OCCLUDED');
     assert.equal(env.meta.mutation, 'none');
+    assert.deepEqual(env.meta.cover, {
+      x: 0,
+      y: 600,
+      width: 400,
+      height: 300,
+      identifier: 'sheet',
+    });
     assert.equal(taps.length, 1);
     assert.equal(taps[0].exactIdentifier, 'go');
     assert.doesNotThrow(() => context.assertComplete());

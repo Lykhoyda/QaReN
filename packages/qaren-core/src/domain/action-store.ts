@@ -1,10 +1,5 @@
-// D1206 Tier 2 Sprint D / Phase 129 — ReusableAction load/save.
-//
-// Combines the YAML header + body (immutable contract) with the sidecar
-// JSON (mutable runtime state) into a single ReusableAction in-memory
-// composite. Underpins /run-action, self-repair, and auto-emission —
-// they all read/write through this single chokepoint so schema
-// invariants stay enforced.
+// Reads the action corpus under `.qaren/actions` and publishes migrated action
+// text together with its sidecar.
 
 import {
   constants,
@@ -17,24 +12,11 @@ import {
   readFileSync,
   realpathSync,
   readlinkSync,
-  statSync,
-  unlinkSync,
 } from 'node:fs';
 import { execFileSync } from '../device-exec.js';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import {
-  type ReusableAction,
-  type M7Metadata,
-  parseM7Header,
-  serializeM7Header,
-} from './reusable-action.js';
-import {
-  loadOrInitSidecar,
-  markSeen,
-  saveSidecar,
-  sidecarPathFor,
-  yamlEditedSinceLastSeen,
-} from './sidecar-io.js';
+import { type ReusableAction, type M7Metadata, parseM7Header } from './reusable-action.js';
+import { loadOrInitSidecar, sidecarPathFor } from './sidecar-io.js';
 import { atomicWriter } from './atomic-writer.js';
 import { assertValidActionId, assertWithinDir } from './path-safety.js';
 import {
@@ -144,17 +126,47 @@ function refuseReplacedActions(actionsDir: string): Error {
   return new Error(`Refusing replaced learned-action corpus symlink at ${actionsDir}.`);
 }
 
+// 'own-checkout' is a pull request run. Its worktree is a linked worktree too, but its blocks belong to the pull request,
+// so the main-copy link is not for it.
+export type CorpusScope = 'main-copy-link' | 'own-checkout';
+
 function corpusSymlinkRefusal(path: string, cause = 'unsupported symlink'): Error {
   return new Error(
     `Refusing learned-action corpus symlink at ${path}: ${cause}. Use a real directory, or link .qaren/actions directly to this repository main copy's actions directory.`,
   );
 }
 
+function ownCheckoutRefusal(path: string): Error {
+  return new Error(
+    `Refusing the saved blocks at ${path}: the path is a link or leads through one, and a pull request run uses only a real .qaren/actions directory in its own worktree.`,
+  );
+}
+
+function trackedLinkRefusal(path: string): Error {
+  return new Error(
+    `Refusing the saved blocks at ${path}: Git tracks this link, so it belongs to the checked-out branch. Use a real .qaren/actions directory; to share blocks with the main copy, see Saved blocks in the QaReN CLI README.`,
+  );
+}
+
+function linkedCorpusTarget(projectRoot: string, actionsDir: string, scope: CorpusScope): string {
+  if (scope === 'own-checkout') throw ownCheckoutRefusal(actionsDir);
+  return mainCopyActionsTarget(projectRoot, actionsDir);
+}
+
 function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string {
   let expected: string | undefined;
+  let tracked = false;
   try {
     const env = { ...process.env };
-    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[key];
+    for (const key of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_COMMON_DIR',
+      'GIT_INDEX_FILE',
+      'GIT_LITERAL_PATHSPECS',
+      'GIT_NOGLOB_PATHSPECS',
+    ])
+      delete env[key];
     const git = (root: string, args: string[]) =>
       execFileSync('git', ['-C', root, ...args], {
         encoding: 'utf8',
@@ -165,7 +177,9 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
       }).replace(/\n$/, '');
     const gitPath = (root: string, flag: string) =>
       realpathSync(git(root, ['rev-parse', '--path-format=absolute', flag]));
-    const worktree = gitPath(projectRoot, '--show-toplevel');
+    // Asked in .qaren, not in the app folder: the index read below must be the one of the repository that holds the
+    // link. A .qaren folder that is a repository of its own fails the path check.
+    const worktree = gitPath(dirname(actionsDir), '--show-toplevel');
     const common = gitPath(projectRoot, '--git-common-dir');
     const mainRecord = git(projectRoot, ['worktree', 'list', '--porcelain', '-z']).split('\0\0')[0];
     const mainField = mainRecord.split('\0')[0];
@@ -186,8 +200,28 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
     const stat = lstatIdentityIfPresent(target);
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || canonical(target) !== expected)
       throw new Error();
+    // By file identity, not by name: a name in another letter case is the same link on some file systems. There one
+    // non-ASCII letter also counts as an s, so the query ends in action* and not in actions.
+    const link = identityOf(lstatSync(actionsDir, { bigint: true }));
+    tracked = git(worktree, ['ls-files', '-s', '-z', '--', ':(top,icase,glob)**/.qaren/action*'])
+      .split('\0')
+      .some((entry) => {
+        if (!entry.startsWith('120000 ')) return false;
+        try {
+          const found = lstatSync(join(worktree, entry.slice(entry.indexOf('\t') + 1)), {
+            bigint: true,
+          });
+          return String(found.dev) === link.dev && String(found.ino) === link.ino;
+        } catch (error) {
+          if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))
+            return false;
+          throw error;
+        }
+      });
+    if (tracked) throw new Error();
     return expected;
   } catch {
+    if (tracked) throw trackedLinkRefusal(actionsDir);
     let missingMain = false;
     try {
       const target = resolve(dirname(actionsDir), readlinkSync(actionsDir));
@@ -209,8 +243,13 @@ function mainCopyActionsTarget(projectRoot: string, actionsDir: string): string 
   }
 }
 
-export function resolveReadableActionCorpus(projectRoot: string): ReadableActionCorpus {
+export function resolveReadableActionCorpus(
+  projectRoot: string,
+  scope: CorpusScope = 'main-copy-link',
+): ReadableActionCorpus {
   const root = canonical(projectRoot) ?? resolve(projectRoot);
+  if (scope === 'own-checkout' && root !== projectRoot)
+    return { status: 'refused', reason: ownCheckoutRefusal(projectRoot).message };
   const rootStat = lstatIdentityIfPresent(root);
   if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory())
     return { status: 'absent' };
@@ -220,7 +259,8 @@ export function resolveReadableActionCorpus(projectRoot: string): ReadableAction
   if (!rnAgentStat) return { status: 'absent' };
   const refuse = (path: string): ReadableActionCorpus => ({
     status: 'refused',
-    reason: corpusSymlinkRefusal(path).message,
+    reason: (scope === 'own-checkout' ? ownCheckoutRefusal(path) : corpusSymlinkRefusal(path))
+      .message,
   });
   if (rnAgentStat.isSymbolicLink() || !rnAgentStat.isDirectory()) return refuse(rnAgentDir);
   const rnAgentIdentity = identityOf(rnAgentStat);
@@ -232,7 +272,7 @@ export function resolveReadableActionCorpus(projectRoot: string): ReadableAction
   if (actionsStat.isSymbolicLink()) {
     actionsLink = { path: actionsDir, identity: identityOf(actionsStat) };
     try {
-      actionsDir = mainCopyActionsTarget(root, actionsDir);
+      actionsDir = linkedCorpusTarget(root, actionsDir, scope);
       actionsStat = lstatIdentityIfPresent(actionsDir);
     } catch (error) {
       return { status: 'refused', reason: (error as Error).message };
@@ -321,9 +361,13 @@ export function assertReadableActionOperationUnchanged(
 }
 
 // Validate the action ID before resolving the owned corpus to prevent path traversal.
-export function actionPathFor(projectRoot: string, actionId: string): string {
+export function actionPathFor(
+  projectRoot: string,
+  actionId: string,
+  scope: CorpusScope = 'main-copy-link',
+): string {
   assertValidActionId(actionId, 'actionPathFor');
-  const actionsDir = ownedActionsDirectory(projectRoot);
+  const actionsDir = ownedActionsDirectory(projectRoot, scope);
   const fileName = `${actionId}.yaml`;
   assertWithinDir(fileName, actionsDir);
   return join(actionsDir, fileName);
@@ -333,13 +377,15 @@ export function assertOwnedActionCorpus(projectRoot: string): void {
   ownedActionsDirectory(projectRoot);
 }
 
-function ownedActionsDirectory(projectRoot: string): string {
+function ownedActionsDirectory(projectRoot: string, scope: CorpusScope = 'main-copy-link'): string {
+  if (scope === 'own-checkout' && canonical(projectRoot) !== projectRoot)
+    throw ownCheckoutRefusal(projectRoot);
   for (const path of [join(projectRoot, '.qaren'), join(projectRoot, '.qaren', 'actions')]) {
     const stat = lstatIfPresent(path);
     if (stat?.isSymbolicLink()) {
       if (basename(path) === 'actions')
-        return mainCopyActionsTarget(canonical(projectRoot) ?? resolve(projectRoot), path);
-      throw corpusSymlinkRefusal(path);
+        return linkedCorpusTarget(canonical(projectRoot) ?? resolve(projectRoot), path, scope);
+      throw scope === 'own-checkout' ? ownCheckoutRefusal(path) : corpusSymlinkRefusal(path);
     }
   }
   return join(projectRoot, '.qaren', 'actions');
@@ -357,11 +403,6 @@ function linkIdentityUnchanged(
     String(current.ino) === expected.ino &&
     canonical(path) === target,
   );
-}
-
-export function assertReadableActionCorpus(projectRoot: string): void {
-  const corpus = resolveReadableActionCorpus(projectRoot);
-  if (corpus.status === 'refused') throw new Error(corpus.reason);
 }
 
 export function assertReadableActionLoadContextStable(context: ReadableActionLoadContext): void {
@@ -398,11 +439,19 @@ interface OwnedActionPathEntry {
 export function captureOwnedActionPathIdentity(
   projectRoot: string,
   filePath?: string,
+  scope: CorpusScope = 'main-copy-link',
 ): OwnedActionPathEntry[] {
-  const actionsDir = ownedActionsDirectory(projectRoot);
+  const actionsDir = ownedActionsDirectory(projectRoot, scope);
   const linked = lstatSync(join(projectRoot, '.qaren', 'actions')).isSymbolicLink();
+  // An own-checkout directory also keeps its canonical path, so a link swapped in above it is refused too.
+  const pinned = linked || scope === 'own-checkout';
+  const qarenDir = join(projectRoot, '.qaren');
   const paths: Array<{ path: string; kind: OwnedActionPathEntry['kind']; target?: string }> = [
-    { path: join(projectRoot, '.qaren'), kind: 'directory' },
+    {
+      path: qarenDir,
+      kind: 'directory',
+      ...(scope === 'own-checkout' ? { target: qarenDir } : {}),
+    },
     ...(linked
       ? [
           {
@@ -413,7 +462,7 @@ export function captureOwnedActionPathIdentity(
           { path: dirname(actionsDir), kind: 'directory' as const, target: dirname(actionsDir) },
         ]
       : []),
-    { path: actionsDir, kind: 'directory', ...(linked ? { target: actionsDir } : {}) },
+    { path: actionsDir, kind: 'directory', ...(pinned ? { target: actionsDir } : {}) },
   ];
   if (filePath) paths.push({ path: filePath, kind: 'file' });
   return paths.map(({ path, kind, target }) => {
@@ -452,10 +501,14 @@ export function ownedActionPathIdentityMatches(entries: readonly OwnedActionPath
   }
 }
 
-export function captureOwnedActionWriteContext(projectRoot: string, actionId: string) {
-  const filePath = actionPathFor(projectRoot, actionId);
+export function captureOwnedActionWriteContext(
+  projectRoot: string,
+  actionId: string,
+  scope: CorpusScope = 'main-copy-link',
+) {
+  const filePath = actionPathFor(projectRoot, actionId, scope);
   mkdirSync(dirname(filePath), { recursive: true });
-  const identity = captureOwnedActionPathIdentity(projectRoot);
+  const identity = captureOwnedActionPathIdentity(projectRoot, undefined, scope);
   if (
     !identity.some((entry) => entry.kind === 'directory' && entry.path === dirname(filePath)) ||
     !ownedActionPathIdentityMatches(identity)
@@ -482,6 +535,7 @@ export interface ReadableActionLoadDependencies {
   actionId?: string;
   includeRunFlowFiles?: boolean;
   readFiles?: typeof readUnfollowedFiles;
+  scope?: CorpusScope;
 }
 
 function referencedActionPath(parentFile: string, reference: string): string | null {
@@ -529,7 +583,7 @@ export function openReadableActionLoadContext(
   projectRoot: string,
   dependencies: ReadableActionLoadDependencies = {},
 ): ReadableActionLoadContext | null {
-  const corpus = resolveReadableActionCorpus(projectRoot);
+  const corpus = resolveReadableActionCorpus(projectRoot, dependencies.scope);
   if (corpus.status === 'refused') throw new Error(corpus.reason);
   if (corpus.status !== 'owned-directory') return null;
   const snapshot = readableActionsSnapshot(corpus);
@@ -573,21 +627,6 @@ function actionTextFromContext(context: ReadableActionLoadContext, fileName: str
   );
 }
 
-export function refreshActionLoadContext(
-  context: ReadableActionLoadContext,
-  actionId: string,
-): ReadableActionLoadContext {
-  assertReadableActionOperationUnchanged(context.operation);
-  const refreshed = openReadableActionLoadContext(context.projectRoot, {
-    actionId,
-    includeRunFlowFiles: true,
-  });
-  if (!refreshed) {
-    throw new Error(`Action ${actionId} disappeared while refreshing its snapshot.`);
-  }
-  return refreshed;
-}
-
 function resolveActionFileNameFromContext(
   actionId: string,
   context: ReadableActionLoadContext,
@@ -608,11 +647,16 @@ function resolveActionFileNameFromContext(
   return null;
 }
 
-export function resolveActionPath(projectRoot: string, actionId: string): string | null {
+export function resolveActionPath(
+  projectRoot: string,
+  actionId: string,
+  scope?: CorpusScope,
+): string | null {
   assertValidActionId(actionId, 'resolveActionPath');
   const context = openReadableActionLoadContext(projectRoot, {
     actionId,
     includeRunFlowFiles: false,
+    scope,
   });
   if (!context) return null;
   const fileName = resolveActionFileNameFromContext(actionId, context);
@@ -622,86 +666,10 @@ export function resolveActionPath(projectRoot: string, actionId: string): string
   return join(context.corpus.actionsDir, fileName);
 }
 
-export function createActionTextExclusive(
-  projectRoot: string,
-  actionId: string,
-  yamlText: string,
-): string {
-  const { filePath: yamlPath, identity } = captureOwnedActionWriteContext(projectRoot, actionId);
-  const ymlPath = yamlPath.replace(/\.yaml$/, '.yml');
-  const pathIsOwned = () => ownedActionPathIdentityMatches(identity);
-  return atomicWriter.withLock(yamlPath, () => {
-    if (!pathIsOwned()) throw new Error(`Action ${actionId} changed during creation.`);
-    const existing = resolveActionPath(projectRoot, actionId);
-    if (existing) throw new Error(`Action ${actionId} already exists at ${existing}.`);
-    if (!atomicWriter.writeTextCreateExclusive(yamlPath, yamlText, pathIsOwned)) {
-      throw new Error(`Action ${actionId} changed during creation.`);
-    }
-    try {
-      if (pathIsOwned() && !actionFileExists(ymlPath)) return yamlPath;
-      throw new Error(`Action ${actionId} changed during creation; keep exactly one extension.`);
-    } catch (err) {
-      if (pathIsOwned() && readFileSync(yamlPath, 'utf8') === yamlText) unlinkSync(yamlPath);
-      throw err;
-    }
-  });
-}
-
-export type WriteRecordedActionResult =
-  | {
-      ok: true;
-      filePath: string;
-      sidecarPath: string;
-      finalMtimeMs: number;
-      preexisted: boolean;
-    }
-  | { ok: false; existingPath: string | null };
-
-export function writeRecordedActionTransaction(
-  projectRoot: string,
-  actionId: string,
-  yamlText: string,
-  state: ReusableAction['state'],
-  overwrite: boolean,
-): WriteRecordedActionResult {
-  const { filePath: yamlPath, identity } = captureOwnedActionWriteContext(projectRoot, actionId);
-  return atomicWriter.withLock(yamlPath, () => {
-    if (!ownedActionPathIdentityMatches(identity))
-      throw new Error(`Action ${actionId} changed during recording.`);
-    const existingPath = resolveActionPath(projectRoot, actionId);
-    if (existingPath && !overwrite) return { ok: false, existingPath };
-    const filePath = existingPath ?? yamlPath;
-    const pathIdentity = captureOwnedActionPathIdentity(projectRoot, existingPath ?? undefined);
-    const pathIsOwned = () =>
-      ownedActionPathIdentityMatches(identity) && ownedActionPathIdentityMatches(pathIdentity);
-    const sidecarPath = sidecarPathFor(filePath);
-    if (!existingPath && existsSync(sidecarPath)) return { ok: false, existingPath: null };
-    const written = existingPath
-      ? atomicWriter.pairWriteConditional(
-          filePath,
-          yamlText,
-          sidecarPath,
-          state,
-          pathIsOwned,
-          pathIsOwned,
-          readFileSync(filePath, 'utf8'),
-        )
-      : atomicWriter.pairWriteCreateExclusive(filePath, yamlText, sidecarPath, state, pathIsOwned);
-    if (!written) return { ok: false, existingPath: resolveActionPath(projectRoot, actionId) };
-    return {
-      ok: true,
-      filePath,
-      sidecarPath,
-      finalMtimeMs: written.finalMtimeMs,
-      preexisted: existingPath !== null,
-    };
-  });
-}
-
 /**
  * Split a YAML file into (top-section before `---`, header comments
- * sitting above the first non-`#` content, body that follows). The body
- * is what self-repair patches; the header is what M7 metadata lives in.
+ * sitting above the first non-`#` content, body that follows). The header
+ * is what M7 metadata lives in.
  *
  * Format assumption (mirrors workspace test-app convention):
  *   appId: com.foo.app
@@ -804,11 +772,6 @@ export function joinYaml(parts: {
   return out.join('\n');
 }
 
-/**
- * Load a ReusableAction from disk by id, under the given project root.
- * Returns null if the YAML doesn't exist OR if M7 metadata is missing
- * (no id/intent — required fields).
- */
 export type ActionReplaySnapshot =
   | {
       ok: true;
@@ -826,16 +789,11 @@ export interface CapturedActionReplay {
   replay: ActionReplaySnapshot;
 }
 
-export interface LoadedReusableAction extends ReusableAction {
-  yamlText: string;
-  replay: ActionReplaySnapshot;
-}
-
 export function captureActionFromContext(
   context: ReadableActionLoadContext,
   actionId: string,
 ): CapturedActionReplay | null {
-  assertValidActionId(actionId, 'loadAction');
+  assertValidActionId(actionId, 'captureActionFromContext');
   assertReadableActionLoadContextStable(context);
   const fileName = resolveActionFileNameFromContext(actionId, context);
   if (!fileName) return null;
@@ -874,93 +832,6 @@ export function captureActionFromContext(
   }
   assertReadableActionLoadContextStable(context);
   return { filePath, yamlText: text, metadata, replay };
-}
-
-export function loadActionFromContext(
-  context: ReadableActionLoadContext,
-  actionId: string,
-): LoadedReusableAction | null {
-  const captured = captureActionFromContext(context, actionId);
-  if (!captured?.metadata) return null;
-  const { bodyLines } = splitYaml(captured.yamlText);
-  const state = loadOrInitSidecar(captured.filePath);
-  assertReadableActionLoadContextStable(context);
-  return {
-    metadata: captured.metadata,
-    body: bodyLines.join('\n'),
-    filePath: captured.filePath,
-    state,
-    yamlText: captured.yamlText,
-    replay: captured.replay,
-  };
-}
-
-export function loadAction(projectRoot: string, actionId: string): LoadedReusableAction | null {
-  const context = openReadableActionLoadContext(projectRoot, {
-    actionId,
-    includeRunFlowFiles: true,
-  });
-  return context ? loadActionFromContext(context, actionId) : null;
-}
-
-export function captureActionFromPath(path: string): CapturedActionReplay | null {
-  const absolutePath = resolve(path);
-  if (!/\.ya?ml$/i.test(absolutePath)) return null;
-  const actionsDir = dirname(absolutePath);
-  if (basename(actionsDir) !== 'actions' || basename(dirname(actionsDir)) !== '.qaren') {
-    return null;
-  }
-  const actionId = basename(absolutePath).replace(/\.ya?ml$/i, '');
-  const context = openReadableActionLoadContext(dirname(dirname(actionsDir)), {
-    actionId,
-    includeRunFlowFiles: true,
-  });
-  if (!context) return null;
-  const action = captureActionFromContext(context, actionId);
-  return action && basename(action.filePath) === basename(absolutePath) ? action : null;
-}
-
-/**
- * Discriminated result for `saveActionWithCAS` — see issue #117. When
- * `ok: false, conflict: 'EXTERNAL_WRITE'` the on-disk sidecar's
- * `lastSeenMtimeMs` is greater than the in-memory `action.state.
- * lastSeenMtimeMs`, meaning some other writer (concurrent
- * `cdp_run_action`, `cdp_repair_action`, or external tool) raced and
- * persisted between our load and our save. Caller should reload the
- * action and retry.
- */
-export type SaveActionCASResult =
-  | { ok: true; filePath: string; sidecarPath: string }
-  | { ok: false; conflict: 'EXTERNAL_WRITE'; diskMtimeMs: number; expectedMtimeMs: number };
-
-/**
- * Persist a ReusableAction back to disk. Updates the YAML file, the
- * sidecar JSON, and the lastSeenMtimeMs so subsequent
- * yamlEditedSinceLastSeen() checks don't false-alarm on the agent's own
- * write.
- *
- * Caller is responsible for having computed the new metadata/body —
- * this function does not validate transitions (use the lifecycle helpers
- * from reusable-action.ts).
- *
- * NOTE: this overload does NOT do the CAS check (issue #117). Use
- * `saveActionWithCAS` from `cdp_run_action`'s persistRun to detect
- * read-modify-write races on concurrent writers. `saveAction` is kept
- * for callers that already gate concurrency another way (e.g.
- * `cdp_repair_action`, which checks `actionWasEditedExternally` before
- * patching).
- */
-export class SaveActionPreconditionError extends Error {
-  constructor(filePath: string) {
-    super(
-      `saveAction precondition violated: yaml at ${filePath} has been ` +
-        `edited externally since the in-memory action was loaded. The caller ` +
-        `must invoke actionWasEditedExternally() first and abort on true ` +
-        `(or use saveActionWithCAS for atomic detection). GH #113 contract ` +
-        `enforcement.`,
-    );
-    this.name = 'SaveActionPreconditionError';
-  }
 }
 
 export interface ActionMigrationBaseline {
@@ -1090,184 +961,6 @@ export function commitMigratedActionText(
   return { filePath, sidecarPath };
 }
 
-export function saveAction(action: ReusableAction): { filePath: string; sidecarPath: string } {
-  assertWritableActionFile(action.filePath);
-  // GH #113: soft-assertion contract enforcement. Both current callers
-  // (cdp_repair_action, cdp_record_test_save_as_action) gate this check
-  // correctly, but a future caller (e.g. the planned issue-#104
-  // auto-repair-on-failure wiring) could silently clobber a real human
-  // edit if it forgot. One stat() per save is cheap defense.
-  //
-  // Skip the guard when the file doesn't exist yet (first write — there's
-  // no external edit to detect, and actionWasEditedExternally returns
-  // false in that case anyway via its statSync catch).
-  if (existsSync(action.filePath) && actionWasEditedExternally(action)) {
-    throw new SaveActionPreconditionError(action.filePath);
-  }
-
-  // Read existing top section so we don't lose the `appId:` line.
-  let topSection = '';
-  if (existsSync(action.filePath)) {
-    const existing = readFileSync(action.filePath, 'utf8');
-    topSection = splitYaml(existing).topSection;
-  }
-  // If the action specifies an appId in metadata but the topSection
-  // doesn't have one, inject it. Otherwise preserve whatever the file
-  // had.
-  if (!topSection && action.metadata.appId) {
-    topSection = `appId: ${action.metadata.appId}`;
-  }
-  const headerLines = serializeM7Header(action.metadata).split('\n');
-  const bodyLines = action.body.split('\n');
-  const yamlText = joinYaml({ topSection, headerLines, bodyLines });
-
-  // Issue #101: sidecar-first atomic pair-write. The atomicWriter owns
-  // `lastSeenMtimeMs` correctness — even on partial failure, the
-  // persisted sidecar will have lastSeenMtimeMs ≥ the YAML's actual
-  // mtime, so the next yamlEditedSinceLastSeen() check returns false
-  // (no false-positive alarm).
-  const sidecarPath = sidecarPathFor(action.filePath);
-  const result = atomicWriter.pairWrite(action.filePath, yamlText, sidecarPath, action.state);
-  const stateToWrite = { ...action.state, lastSeenMtimeMs: result.finalMtimeMs };
-  // Reflect in-memory so subsequent calls share the just-written mtime.
-  action.state = stateToWrite;
-
-  // Task 5 (A2): best-effort DB mirror, STRICTLY AFTER the authoritative
-  // #101 pair-write. mirrorToDb is sidecar-less (it must NOT re-write the
-  // sidecar — that would break the atomic pair-write) and NEVER throws, so it
-  // can't convert a successful write into a failure. No record is appended
-  // here (the record-producing call sites do that); this refreshes the index
-  // row + stats only.
-  mirrorToDb({
-    yamlFilePath: action.filePath,
-    state: stateToWrite,
-    meta: { appId: action.metadata.appId, status: action.metadata.status, path: action.filePath },
-  });
-
-  return { filePath: action.filePath, sidecarPath };
-}
-
-/**
- * Convenience: check whether a YAML on disk is newer than the in-memory
- * state's lastSeenMtimeMs. Wraps yamlEditedSinceLastSeen() — repair
- * flows abort early when a human has edited the file since the agent
- * last touched it.
- */
-export function actionWasEditedExternally(action: ReusableAction): boolean {
-  return yamlEditedSinceLastSeen(action.filePath, action.state);
-}
-
-/**
- * GH #173 (sub-issue 3): treat the YAML's current on-disk mtime as the
- * new baseline. Stats the YAML, persists `markSeen(state, currentMtime)`
- * to the sidecar, and returns a new ReusableAction with the refreshed
- * lastSeenMtimeMs. Subsequent `actionWasEditedExternally()` checks
- * return false until something edits the YAML again.
- *
- * Use case: `cdp_run_action` is called while the human is actively
- * composing the YAML. The human's edit IS the intent; the Phase 129
- * guardrail (which exists to protect offline human edits from
- * auto-repair clobber) is over-protective in this loop. The orchestrator
- * acknowledges the edit before running so any downstream repair
- * proceeds without `STALE_TARGET`.
- *
- * No-op when the YAML mtime equals the sidecar's lastSeenMtimeMs (the
- * common case where no external write happened).
- */
-export function acknowledgeExternalEdit(action: ReusableAction): ReusableAction {
-  const nextAction = atomicWriter.withLock(action.filePath, () => {
-    let currentMtimeMs: number;
-    try {
-      currentMtimeMs = statSync(action.filePath).mtimeMs;
-    } catch {
-      return action;
-    }
-    const currentState = loadOrInitSidecar(action.filePath);
-    if (currentMtimeMs <= currentState.lastSeenMtimeMs) {
-      return action;
-    }
-    const nextState = markSeen(currentState, currentMtimeMs);
-    saveSidecar(action.filePath, nextState);
-    return { ...action, state: nextState };
-  });
-  if (nextAction === action) return action;
-  // Task 5 (A2): mirror the refreshed mtime baseline to the DB (best-effort,
-  // never throws). No record append — this is a baseline-only update.
-  mirrorToDb({
-    yamlFilePath: action.filePath,
-    state: nextAction.state,
-    meta: { appId: action.metadata.appId, status: action.metadata.status, path: action.filePath },
-  });
-  return nextAction;
-}
-
-/**
- * Issue #117: CAS variant of `saveAction`. Compares the on-disk
- * sidecar's `lastSeenMtimeMs` to the in-memory `action.state.
- * lastSeenMtimeMs` BEFORE writing. If disk has advanced (some other
- * writer raced between the caller's `loadAction` and this save), returns
- * `{ ok: false, conflict: 'EXTERNAL_WRITE' }` instead of writing —
- * caller reloads the action and retries.
- *
- * The two saveAction variants exist because:
- *
- *   - `saveAction` (no CAS): used by `cdp_repair_action` after its
- *     `actionWasEditedExternally` guard runs. The repair handler
- *     already gates concurrency at the entry; CAS would be redundant.
- *
- *   - `saveActionWithCAS` (CAS): used by `cdp_run_action`'s persistRun.
- *     The orchestrator emits multiple RunRecord appends per call (first
- *     attempt + retry) and competing `cdp_run_action` calls on the same
- *     actionId need lost-update protection. CAS + retry-on-conflict
- *     makes the read-modify-write atomic at the orchestrator layer.
- *
- * The CAS check uses `lastSeenMtimeMs` rather than `revision` because:
- * (a) `revision` doesn't bump on RunRecord appends today (only on YAML
- * edits + repair), so it's not a unique-per-write counter; (b)
- * `atomicWriter.pairWrite` already advances `lastSeenMtimeMs` on every
- * successful write, so it's a natural monotonic counter.
- */
-export function saveActionWithCAS(action: ReusableAction): SaveActionCASResult {
-  const sidecarPath = sidecarPathFor(action.filePath);
-
-  // CAS: re-read the on-disk sidecar's lastSeenMtimeMs and compare
-  // against the in-memory snapshot.
-  if (existsSync(sidecarPath)) {
-    try {
-      const onDisk = JSON.parse(readFileSync(sidecarPath, 'utf8')) as {
-        lastSeenMtimeMs?: number;
-      };
-      const diskMtimeMs = onDisk.lastSeenMtimeMs ?? 0;
-      const expectedMtimeMs = action.state.lastSeenMtimeMs;
-      // CAS skip on first save (action loaded with a placeholder zero
-      // mtime — happens when `loadOrInitSidecar` couldn't find an
-      // existing sidecar). In that case there's nothing to conflict
-      // against — proceed to write.
-      if (expectedMtimeMs > 0 && diskMtimeMs > expectedMtimeMs) {
-        return { ok: false, conflict: 'EXTERNAL_WRITE', diskMtimeMs, expectedMtimeMs };
-      }
-    } catch {
-      // Corrupted sidecar — treat as no prior state, proceed to write.
-    }
-  }
-
-  // NOTE on the SaveActionPreconditionError that saveAction can throw here:
-  // this throw is LOAD-BEARING, not a contract bug. When forceReload=false and
-  // the YAML was edited externally, the throw propagates to cdp_run_action's
-  // top-level catch and becomes the correct strict-mode (Phase 129) refusal —
-  // see gh-173-run-action-force-reload. Converting it to a structured conflict
-  // makes persistRun treat it as a transient CAS race and retry-then-succeed,
-  // silently dropping the refusal. The RunRecord can't be persisted in that
-  // case anyway (the sidecar is pair-written with the YAML, which strict mode
-  // is deliberately refusing to clobber), so there is nothing to recover.
-  const { filePath, sidecarPath: writtenSidecarPath } = saveAction(action);
-  return { ok: true, filePath, sidecarPath: writtenSidecarPath };
-}
-
-export type SaveActionRuntimeCASResult =
-  | { ok: true; sidecarPath: string }
-  | { ok: false; conflict: 'EXTERNAL_WRITE' };
-
 function canonicalRuntimeJson(state: unknown): string {
   return JSON.stringify(state, (_key, value) => {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -1301,92 +994,6 @@ function runtimeSidecarMatches(sidecarPath: string, expected: ReusableAction['st
   return canonicalRuntimeJson(normalized) === canonicalRuntimeJson(expected);
 }
 
-function runtimeBaselineMatches(filePath: string, expected: ReusableAction['state']): boolean {
-  const sidecarPath = sidecarPathFor(filePath);
-  return existsSync(sidecarPath)
-    ? runtimeSidecarMatches(sidecarPath, expected)
-    : expected.runHistory.length === 0 && expected.repairHistory.length === 0;
-}
-
-/**
- * Persist run telemetry without reserializing the tracked action YAML. The
- * synchronous compare+write is atomic with respect to this MCP process and
- * preserves the bounded sidecar reload/retry contract used by persistRun.
- *
- * YAML mtime divergence is deliberately not a conflict here: this path writes
- * only the runtime sidecar, so a stale lastSeenMtimeMs cannot cause a lost YAML
- * update. The stale baseline remains unchanged, which means forceReload=false
- * still blocks later YAML-mutating promotion/repair through their existing
- * actionWasEditedExternally guards. The sidecar equality check below remains
- * the CAS authority for telemetry lost-update protection.
- */
-export function saveActionRuntimeWithCAS(
-  expected: ReusableAction,
-  nextState: ReusableAction['state'],
-): SaveActionRuntimeCASResult {
-  return atomicWriter.withLock<SaveActionRuntimeCASResult>(expected.filePath, () => {
-    const sidecarPath = sidecarPathFor(expected.filePath);
-    if (!runtimeBaselineMatches(expected.filePath, expected.state)) {
-      return { ok: false, conflict: 'EXTERNAL_WRITE' };
-    }
-
-    saveSidecar(expected.filePath, nextState);
-    expected.state = nextState;
-    return { ok: true, sidecarPath };
-  });
-}
-
-/** Byte-preserving lifecycle promotion; comments/body remain exactly intact. */
-export function promoteActionRuntimeWithCAS(
-  expected: ReusableAction,
-  nextState: ReusableAction['state'],
-): SaveActionRuntimeCASResult {
-  try {
-    assertWritableActionFile(expected.filePath);
-  } catch {
-    return { ok: false, conflict: 'EXTERNAL_WRITE' };
-  }
-  const sidecarPath = sidecarPathFor(expected.filePath);
-  if (existsSync(sidecarPath)) {
-    if (!runtimeSidecarMatches(sidecarPath, expected.state)) {
-      return { ok: false, conflict: 'EXTERNAL_WRITE' };
-    }
-  } else if (expected.state.runHistory.length > 0 || expected.state.repairHistory.length > 0) {
-    // Same refusal as saveActionRuntimeWithCAS: a sidecar that vanished under a
-    // state that has history is an external signal, and promoting would rewrite
-    // both YAML and sidecar over it.
-    return { ok: false, conflict: 'EXTERNAL_WRITE' };
-  }
-  if (actionWasEditedExternally(expected)) return { ok: false, conflict: 'EXTERNAL_WRITE' };
-
-  const yaml = readFileSync(expected.filePath, 'utf8');
-  const marker = /^# status: experimental[ \t]*$/gm;
-  if ((yaml.match(marker) ?? []).length !== 1) return { ok: false, conflict: 'EXTERNAL_WRITE' };
-  const promoted = yaml.replace(marker, '# status: active');
-  const written = atomicWriter.pairWriteConditional(
-    expected.filePath,
-    promoted,
-    sidecarPath,
-    nextState,
-    () => {
-      try {
-        return (
-          runtimeBaselineMatches(expected.filePath, expected.state) &&
-          !actionWasEditedExternally(expected) &&
-          readFileSync(expected.filePath, 'utf8') === yaml
-        );
-      } catch {
-        return false;
-      }
-    },
-    undefined,
-    yaml,
-  );
-  if (!written) return { ok: false, conflict: 'EXTERNAL_WRITE' };
-  expected.state = { ...nextState, lastSeenMtimeMs: written.finalMtimeMs };
-  return { ok: true, sidecarPath };
-}
-
 function assertWritableActionFile(filePath: string): void {
   const actionsDir = dirname(filePath);
   const rnAgentDir = dirname(actionsDir);
@@ -1409,20 +1016,4 @@ export function assertActionMetadataIdentity(
       `Action metadata id ${metadata.id} does not match filename identity ${fileId}.`,
     );
   }
-}
-
-/**
- * Update only the M7 metadata of an action without touching the body.
- * Used by lifecycle transitions (status: experimental → active).
- */
-export function withMetadata(action: ReusableAction, metadata: M7Metadata): ReusableAction {
-  return { ...action, metadata };
-}
-
-/**
- * Update only the body of an action (preserves metadata + filePath +
- * state). Used by self-repair to write a patched body.
- */
-export function withBody(action: ReusableAction, body: string): ReusableAction {
-  return { ...action, body };
 }

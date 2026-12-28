@@ -2,6 +2,7 @@ use qaren::commands::{cleanup, complete, doctor, prepare, prewarm, status, updat
 use qaren::core::Budgets;
 use qaren::exec::{RealRunner, Runner};
 use qaren::failure::{Failure, FailureCode};
+use qaren::mock_scenario::{MockScenarioName, MockSummary};
 use qaren::receipt::{Receipt, ReceiptResult};
 use qaren::run::{
     self, default_runtime_dir as runtime_dir, RunRequest, DEFAULT_STEP_SECONDS,
@@ -12,11 +13,80 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
+// std::eprintln! panics when stderr is closed or its disk is full, and exit 101 would then replace the code
+// the command returns, such as the one its receipt on stdout already states.
 macro_rules! eprintln {
-    ($($args:tt)*) => { std::eprintln!("{}", qaren::redact::redact_inputs(&format!($($args)*))) };
+    ($($args:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{}", qaren::redact::redact_inputs(&format!($($args)*)));
+    }};
 }
 
-const USAGE: &str = "usage: qaren check --plan-file <plan.md> [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--installed-app] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--hold | --no-hold] [--continue-from <run-id> [--relaunch-if-unproven]] [--record] [--team <team-id>] [--json]\n       qaren pr <number|url> --plan-file <plan.md> [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--json]\n       qaren publish <run-id> [--json]\n       qaren prepare <scenario.yaml> [--new | --device <udid> [--boot-device]] [--json] [--dry-run]\n       qaren prewarm <scenario.yaml> [--json]\n       qaren watch [<run-id> | --latest] [--plain] [--json]\n       qaren status  <run-id> [--json]\n       qaren complete <run-id> <build-log> [--json]\n       qaren cleanup <run-id> [--json] [--remove-app --confirm-remove-app <run-id>/<remote-serial>/<app-id>]\n       qaren cleanup --deps-cache [--json]\n       qaren cleanup --remove-runner --device <android-serial> [--json]\n       qaren actions list [--json]\n       qaren actions show <slug>\n       qaren plans [--json]\n       qaren update\n       qaren doctor [--json] [--config .qaren/config.yaml] [--device <udid|iphone-udid|android-serial>]\n       qaren --version\n\ncheck walks the plan on the booted simulator against the working tree; runs land in ~/.qaren/runs/<run-id>/ (or $QAREN_HOME/runs).\npr walks the plan on a detached worktree at the pull request head, recording the screen; publish posts the reviewer comment and saves discovered blocks to the PR branch.\nupdate, run from the QaReN checkout root, fast-forwards it, rebuilds and reinstalls qaren, and says whether the build changed.\ndoctor checks this host, the installed build and the app config, and lists rn-dev-agent 1.x leftovers; it may establish a Watchman watch on the candidate directory. --device adds the ios-lane and ios-lane-log rows for that simulator, the ios-device-target row for a cabled physical iPhone UDID, or the android-target row for an attached Android phone or emulator serial.\nplans lists the saved plans in the current app's .qaren/plans with their blocks and the platforms they are flagged broken on.\n--fresh-install opts into removing the selected app and its data under the check device lease before installation.\n--boot-device opts into booting an exact iOS simulator UUID selected by --device under the check lease; cleanup leaves it running.\nprepare reuses a free QaReN-created iOS simulator from this home's pool (capped by ios.max_devices), creating one below the cap; cleanup shuts it down and keeps it.\nprepare --new creates a fresh temporary simulator outside the pool and deletes it at cleanup.\nprepare --device borrows that exact existing iOS simulator under the same lease instead of creating one; cleanup keeps it.\nprepare on iOS, and check or pr with --fresh-install (on the selected simulator) or with --device and --boot-device or --restart-device, pin that simulator's locale and keyboard before launch and refuse with LANE_NOT_WARM if it is not ready.\n--installed-app tests the release build already installed on the iOS simulator or Android emulator without building, installing or replacing it; with --device <physical iPhone UDID> it tests the build installed on that paired, unlocked, cabled iPhone, and --team (or ios.device.team in the config) names the Apple development team that signs QaReN's runner there; with --installed-app, check does not pin the lane, even with --boot-device or --restart-device (on iOS the session open still turns off the simulator's autocorrection and prediction).\n--restart-device opts into restarting (or booting if Shutdown) an exact iOS simulator UUID selected by --device under the check lease.\n--shutdown-device-on-exit opts into shutting down the exact iOS simulator UUID selected by --device during teardown while this run holds its lease, then removing its system log store, which holds the log entries of every app on that simulator.\n--hold and --no-hold apply only to check: --hold keeps Metro, the simulator and the device lease after a failed iOS check until qaren cleanup <run-id> or the next run on that device; check holds by default unless CI is set, the plan has a ## Cleanup section or --shutdown-device-on-exit is given; QAREN_HOLD_ON_FAIL=0|1 sets the default; --no-hold keeps the normal teardown.\n--continue-from <run-id> applies only to an iOS check: it walks the plan on the app process that run left running, without relaunching or reinstalling it, and refuses with CONTINUATION_UNPROVEN when it cannot prove the process, simulator, Metro port, app folder, source and build are the same; every QAREN_INPUT_<NAME> that run declared must be exported again with the same value, or it refuses with CONTINUATION_INPUTS_MISSING or CONTINUATION_INPUTS_CHANGED. It cannot be combined with --fresh-install, --restart-device or --installed-app.\n--relaunch-if-unproven, only with --continue-from, launches the app afresh instead of refusing when the process cannot be proven before the walk.\n--remove-app also uninstalls the app (and its data) this run installed on its leased Android emulator;\nthe confirmation must name exactly this run, its recorded emulator serial and its app id.\n--remove-runner stops and uninstalls only QaReN's two runner apps on that USB phone, under the same device lease and USB claim a check takes; a passing phone check leaves them installed for the next run.";
+const USAGE: &str = "usage: qaren check --plan-file <plan.md> [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--installed-app] [--navigation-only] [--mock-scenario <name>] [--no-build] [--app <path.apk>] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--hold | --no-hold] [--continue-from <run-id> [--relaunch-if-unproven]] [--record] [--pace <seconds>] [--team <team-id>] [--dry-run] [--json]\n       qaren pr <number|url> --plan-file <plan.md> [--commit <sha>] [--platform ios|android] [--device <udid>] [--config .qaren/config.yaml] [--fresh-install] [--boot-device | --restart-device] [--shutdown-device-on-exit] [--json]\n       qaren publish <run-id> [--json]\n       qaren prepare <scenario.yaml> [--new | --device <udid> [--boot-device]] [--json] [--dry-run]\n       qaren prewarm <scenario.yaml> [--json]\n       qaren watch [<run-id> | --latest] [--plain] [--json]\n       qaren status  <run-id> [--json]\n       qaren complete <run-id> <build-log> [--json]\n       qaren cleanup <run-id> [--json] [--remove-app --confirm-remove-app <run-id>/<remote-serial>/<app-id>]\n       qaren cleanup --deps-cache [--json]\n       qaren cleanup --remove-runner --device <android-serial> [--json]\n       qaren actions list [--json]\n       qaren actions show <slug>\n       qaren plans [--json]\n       qaren update [--check] [--force] [--link] [--verbose] [--json]\n       qaren doctor [--json] [--config .qaren/config.yaml] [--device <udid|iphone-udid|android-serial>]\n       qaren --version\n\ncheck walks the plan on the booted simulator against the working tree; runs land in ~/.qaren/runs/<run-id>/ (or $QAREN_HOME/runs).\npr walks the plan on a detached worktree at the pull request head, recording the screen; publish posts the reviewer comment and saves discovered blocks to the PR branch.\n--commit <sha> on pr names the full id of the only commit that may be tested: when GitHub already names another head, pr refuses with PR_HEAD_MOVED (exit 4) before it fetches anything; a push right after that lookup can still be fetched, but ends in PR_WORKTREE_FAILED before it is checked out.\nupdate, run from the QaReN checkout root, fast-forwards it, rebuilds and reinstalls it, printing timed phases and the verified tarball's figures, skipping the build when that commit is already installed (--force rebuilds, --link links ~/.local/bin/qaren, --verbose streams the build); elsewhere it compares this binary with the latest GitHub release and says how to update. --check only reports, changing nothing.\ndoctor checks this host, the installed build and the app config, and lists rn-dev-agent 1.x leftovers; it may establish a Watchman watch on the candidate directory. --device adds the ios-lane and ios-lane-log rows for that simulator, the ios-device-target row for a cabled physical iPhone UDID, or the android-target row for an attached Android phone or emulator serial.\nplans lists the saved plans in the current app's .qaren/plans with their blocks and the platforms they are flagged broken on.\n--fresh-install opts into removing the selected app and its data under the check device lease before installation.\n--mock-scenario <name> launches a development build on an iOS simulator or booted Android emulator with the named app-owned mock scenario ([a-z][a-z0-9-]{0,62}), requires app confirmation before walking, refuses request fault steps, and marks every receipt and report as mocked (not a real-server check).\n--boot-device opts into booting an exact iOS simulator UUID selected by --device under the check lease; cleanup leaves it running.\nprepare reuses a free QaReN-created iOS simulator from this home's pool (capped by ios.max_devices), creating one below the cap; cleanup shuts it down and keeps it.\nprepare --new creates a fresh temporary simulator outside the pool and deletes it at cleanup.\nprepare --device borrows that exact existing iOS simulator under the same lease instead of creating one; cleanup keeps it.\nprepare on iOS, and check or pr with --fresh-install (on the selected simulator) or with --device and --boot-device or --restart-device, pin that simulator's locale and keyboard before launch and refuse with LANE_NOT_WARM if it is not ready.\n--installed-app tests the release build already installed on the iOS simulator or Android emulator without building, installing or replacing it; with --device <physical iPhone UDID> it tests the build installed on that paired, unlocked, cabled iPhone, and --team (or ios.device.team in the config) names the Apple development team that signs QaReN's runner there; with --installed-app, check does not pin the lane, even with --boot-device or --restart-device (on iOS the session open still turns off the simulator's autocorrection and prediction).\n--navigation-only, only with --installed-app, sends only taps on the testIDs listed under installedApp.navigationTargets in the config, scrolls and Go back, and on a simulator may close an open keyboard; a plan that types, answers a dialog or taps anything else is refused before any device command. installedApp.interaction in the config sets the same mode; no flag turns it off.\n--no-build on check refuses with NATIVE_BUILD_REQUIRED (exit 4) instead of starting a native build when no stored build matches this worktree's native inputs; a matching stored build runs as usual. The dependency install still runs first. It cannot be combined with --installed-app or --fresh-install, and is not available for pr.\n--app <path.apk> on an Android check installs a copy of that development APK instead of building one: QaReN reads its package, debuggable flag, ABIs and link schemes with aapt2 from the Android SDK build-tools before borrowing a device, refuses with APP_FILE_UNSUITABLE (exit 4) before changing the device when it is not a development build of the configured appId for the device's ABI, never stores it in the native cache and never changes the file; the JavaScript still comes from this checkout through Metro. It cannot be combined with --installed-app or --continue-from, and is not available for pr.\n--dry-run on check works only with --installed-app: it makes every check the run makes before it reads a device (flags, config, team and plan), then stops; it starts no device command and leaves no run folder, exits 0 with result planned, 1 with result failed when the config is missing, unreadable or invalid (as a real run does) or 4 with the run's own refusal, and lists what it did not check.\n--restart-device opts into restarting (or booting if Shutdown) an exact iOS simulator UUID selected by --device under the check lease.\n--shutdown-device-on-exit opts into shutting down the exact iOS simulator UUID selected by --device during teardown while this run holds its lease, then removing its system log store, which holds the log entries of every app on that simulator.\n--hold and --no-hold apply only to check: --hold keeps Metro, the simulator and the device lease after a failed iOS check until qaren cleanup <run-id> or the next run on that device; check holds by default unless CI is set, the plan has a ## Cleanup section or --shutdown-device-on-exit is given; QAREN_HOLD_ON_FAIL=0|1 sets the default; --no-hold keeps the normal teardown.\n--pace <seconds>, a whole number from 1 to 10, applies only to check and is for a run a person watches: before each tap, double tap, scroll, swipe, Back, Open link or dialog step it waits until that long has passed since the last step that acted or waited; checks run at once, and nothing waits before the first action or after the last line.\n--continue-from <run-id> applies only to a check on an iOS simulator or an Android device: it walks the plan on the app process that run left running, without relaunching or reinstalling it, and refuses with CONTINUATION_UNPROVEN when it cannot prove the process, device, Metro port, app folder, source and build are the same, or, on Android, when the kept app asks this run's Metro for a JavaScript bundle, which reloads it; every QAREN_INPUT_<NAME> that run declared must be exported again with the same value, or it refuses with CONTINUATION_INPUTS_MISSING or CONTINUATION_INPUTS_CHANGED. It cannot be combined with --fresh-install, --restart-device, --installed-app or --app, and is not available for pr.\n--relaunch-if-unproven, only with --continue-from, launches the app afresh instead of refusing when the process cannot be proven before the walk.\n--remove-app also uninstalls the app (and its data) this run installed on its leased Android emulator;\nthe confirmation must name exactly this run, its recorded emulator serial and its app id.\n--remove-runner stops and uninstalls only QaReN's two runner apps on that USB phone, under the same device lease and USB claim a check takes; a passing phone check leaves them installed for the next run.";
+
+const PACE_VALUE: &str = "--pace takes a whole number of seconds from 1 to 10";
+
+fn pace_ms(verb: &str, value: &str) -> Result<u64, &'static str> {
+    if verb == "pr" {
+        return Err("--pace is not available for qaren pr; use it with qaren check");
+    }
+    if verb != "check" {
+        return Err("--pace is only valid for check");
+    }
+    // u64's own parser would also take a leading plus sign.
+    value
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| value.parse::<u64>().ok())
+        .flatten()
+        .filter(|seconds| (1..=10).contains(seconds))
+        .map(|seconds| seconds * 1000)
+        .ok_or(PACE_VALUE)
+}
+
+// Refused before any device command, so a pairing that cannot honour --no-build never touches the device.
+fn no_build_conflict(verb: &str, installed_app: bool, fresh_install: bool) -> Option<&'static str> {
+    if verb == "pr" {
+        return Some("--no-build is not available for qaren pr: on Android its build lives in a worktree removed after the run, so that build is never reused");
+    }
+    if verb != "check" {
+        return Some("--no-build is only valid for check");
+    }
+    if installed_app {
+        return Some("--no-build cannot be combined with --installed-app, which never builds");
+    }
+    if fresh_install {
+        return Some("--no-build cannot be combined with --fresh-install: it removes the app before the build decision, so a refusal would leave the device without the app");
+    }
+    None
+}
+
+// `--app` names the development APK to install instead of building one; refused before any file or device is read.
+fn app_conflict(
+    verb: &str,
+    android: bool,
+    installed_app: bool,
+    continue_from: bool,
+) -> Option<&'static str> {
+    if verb == "pr" {
+        return Some(
+            "--app is not available for qaren pr, which tests the build of the pull request head",
+        );
+    }
+    if verb != "check" {
+        return Some("--app is only valid for check");
+    }
+    if !android {
+        return Some("--app takes an Android APK and needs --platform android");
+    }
+    if installed_app {
+        return Some("--app cannot be combined with --installed-app, which tests the app already on the device without installing anything");
+    }
+    if continue_from {
+        return Some("--app cannot be combined with --continue-from");
+    }
+    None
+}
 
 fn user_home() -> Result<PathBuf, String> {
     match std::env::var_os("HOME") {
@@ -108,6 +178,58 @@ fn deliver(verb: &str, text: &str, code: ExitCode) -> ExitCode {
         eprintln!("qaren {verb}: could not write its output; run it again with its output going somewhere writable");
     }
     ExitCode::from(1)
+}
+
+fn run_update(options: update::domain::UpdateOptions) -> ExitCode {
+    use std::io::Write;
+    use update::present;
+    // A stop signal is caught, so the update can stop and reap the git or installer group it owns
+    // and remove its own files before it exits; a repeated signal cannot cut that teardown short.
+    qaren::cancel::install_latch();
+    update::process::watch_caller();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let home = match qaren_home() {
+        Ok(home) => home,
+        Err(e) => {
+            if options.json {
+                let named = std::env::var_os("QAREN_HOME").map(PathBuf::from).unwrap_or_default();
+                let report = update::home_refusal(&cwd, named, &e);
+                return deliver("update", &present::json(&report), ExitCode::from(report.exit_code()));
+            }
+            eprintln!("qaren update: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let releases = update::release::GithubReleases::default();
+    let env = update::Environment {
+        release: &releases,
+        current_version: qaren::VERSION,
+        current_binary: std::env::current_exe().ok(),
+        offline: std::env::var_os("QAREN_OFFLINE").is_some_and(|v| v == "1"),
+        path_env: std::env::var_os("PATH"),
+        home_dir: user_home().ok(),
+    };
+    // Phase lines go to stderr; --json and QAREN_PROGRESS=off keep the run to its result alone.
+    let quiet = options.json || std::env::var("QAREN_PROGRESS").is_ok_and(|mode| mode == "off");
+    let mut progress: Box<dyn std::io::Write> = if quiet {
+        Box::new(std::io::sink())
+    } else {
+        Box::new(std::io::stderr())
+    };
+    let report = update::update(&cwd, &home, options, &env, progress.as_mut());
+    let code = ExitCode::from(report.exit_code());
+    if options.json {
+        return deliver("update", &present::json(&report), code);
+    }
+    if let Some(error) = &report.error {
+        let _ = write!(std::io::stderr(), "{}", qaren::redact::redact_inputs(&present::error_block(error)));
+        return code;
+    }
+    let delivered = deliver("update", &present::summary(&report), code);
+    if report.outcome == update::domain::UpdateOutcome::Guidance && !quiet {
+        let _ = write!(std::io::stderr(), "{}", present::guidance_note());
+    }
+    delivered
 }
 
 fn failed_receipt(verb: &str, failure: Failure, runner: &dyn Runner) -> Receipt {
@@ -250,11 +372,15 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     let mut deps_cache = false;
     let mut fresh_install = false;
     let mut installed_app = false;
+    let mut no_build = false;
+    let mut navigation_only = false;
+    let mut app_file: Option<String> = None;
     let mut record = false;
     let mut boot_device = false;
     let mut new_device = false;
     let mut restart_device = false;
     let mut shutdown_device_on_exit = false;
+    let mut pace: Option<String> = None;
     let mut hold = false;
     let mut no_hold = false;
     let mut remove_app = false;
@@ -267,7 +393,10 @@ fn main_inner(args: Vec<String>) -> ExitCode {
     let mut continue_from: Option<String> = None;
     let mut relaunch_if_unproven = false;
     let mut team: Option<String> = None;
+    let mut commit: Option<String> = None;
+    let mut mock_scenario: Option<MockScenarioName> = None;
     let mut json = false;
+    let mut update_options = update::domain::UpdateOptions::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let value_for = |flag: &str, iter: &mut std::slice::Iter<String>| -> Option<String> {
@@ -281,10 +410,23 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         };
         match arg.as_str() {
             "--json" => json = true,
+            "--check" => update_options.check = true,
+            "--force" => update_options.force = true,
+            "--link" => update_options.link = true,
+            "--verbose" => update_options.verbose = true,
             "--dry-run" => dry_run = true,
             "--fresh-install" => fresh_install = true,
             "--installed-app" => installed_app = true,
+            "--no-build" => no_build = true,
+            "--navigation-only" => navigation_only = true,
             "--record" => record = true,
+            "--pace" => match iter.next() {
+                Some(v) => pace = Some(v.clone()),
+                None => {
+                    eprintln!("{PACE_VALUE}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
             "--boot-device" => boot_device = true,
             "--new" => new_device = true,
             "--restart-device" => restart_device = true,
@@ -319,10 +461,39 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                 None => return ExitCode::from(2),
             },
             "--relaunch-if-unproven" => relaunch_if_unproven = true,
+            "--app" => match value_for("--app", &mut iter) {
+                Some(v) => app_file = Some(v),
+                None => return ExitCode::from(2),
+            },
+            "--commit" => match value_for("--commit", &mut iter) {
+                Some(v) => commit = Some(v),
+                None => return ExitCode::from(2),
+            },
             "--team" => match value_for("--team", &mut iter) {
                 Some(v) => team = Some(v),
                 None => return ExitCode::from(2),
             },
+            "--mock-scenario" => {
+                let named = iter.next().filter(|name| !name.starts_with('-'));
+                let problem = match &named {
+                    _ if mock_scenario.is_some() => "may only be passed once",
+                    None => "requires a value",
+                    Some(_) => "must be a lowercase ASCII slug ([a-z][a-z0-9-]{0,62})",
+                };
+                match named.and_then(|name| MockScenarioName::parse(&name).ok()) {
+                    Some(name) if mock_scenario.is_none() => mock_scenario = Some(name),
+                    _ => {
+                        eprintln!("--mock-scenario {problem}\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other if other.starts_with("--mock-scenario=") => {
+                eprintln!(
+                    "--mock-scenario must be passed as --mock-scenario <name>, not equals form\n{USAGE}"
+                );
+                return ExitCode::from(2);
+            }
             "-h" | "--help" => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(0);
@@ -372,8 +543,18 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         eprintln!("--remove-app is only valid for cleanup\n{USAGE}");
         return ExitCode::from(2);
     }
-    if dry_run && verb != "prepare" {
-        eprintln!("--dry-run is only valid for prepare\n{USAGE}");
+    if (update_options.check || update_options.force || update_options.link || update_options.verbose)
+        && verb != "update"
+    {
+        eprintln!("--check, --force, --link and --verbose are only valid for update\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if update_options.check && (update_options.force || update_options.link) {
+        eprintln!("--check only reports and cannot be combined with --force or --link\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if dry_run && verb != "prepare" && !(verb == "check" && installed_app) {
+        eprintln!("--dry-run is only valid for prepare and for check --installed-app\n{USAGE}");
         return ExitCode::from(2);
     }
     if (plan_file.is_some()
@@ -397,6 +578,33 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         eprintln!("--installed-app is only valid for check\n{USAGE}");
         return ExitCode::from(2);
     }
+    if let Some(conflict) = no_build.then(|| no_build_conflict(&verb, installed_app, fresh_install)).flatten() {
+        eprintln!("{conflict}\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if navigation_only && !installed_app {
+        eprintln!("--navigation-only is only valid for check --installed-app\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if let Some(conflict) = app_file
+        .is_some()
+        .then(|| {
+            app_conflict(
+                &verb,
+                platform.as_deref() == Some("android"),
+                installed_app,
+                continue_from.is_some(),
+            )
+        })
+        .flatten()
+    {
+        eprintln!("{conflict}\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if mock_scenario.is_some() && verb != "check" {
+        eprintln!("--mock-scenario is only valid for check\n{USAGE}");
+        return ExitCode::from(2);
+    }
     if team.is_some()
         && (verb != "check"
             || !device
@@ -406,10 +614,30 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         eprintln!("--team is only valid for check with --device <physical iPhone UDID>\n{USAGE}");
         return ExitCode::from(2);
     }
+    if let Some(commit) = &commit {
+        let full = commit.len() == 40
+            && commit
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if verb != "pr" || !full {
+            eprintln!(
+                "--commit is only valid for pr and takes a full lowercase commit id\n{USAGE}"
+            );
+            return ExitCode::from(2);
+        }
+    }
     if new_device && verb != "prepare" {
         eprintln!("--new is only valid for prepare\n{USAGE}");
         return ExitCode::from(2);
     }
+    let pace_ms = match pace.as_deref().map(|value| pace_ms(&verb, value)) {
+        None => None,
+        Some(Ok(ms)) => Some(ms),
+        Some(Err(problem)) => {
+            eprintln!("{problem}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
     if (hold || no_hold) && verb != "check" {
         eprintln!("--hold and --no-hold are only valid for check\n{USAGE}");
         return ExitCode::from(2);
@@ -423,7 +651,6 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         qaren::continuation::Flags {
             continue_from: continue_from.is_some(),
             relaunch_if_unproven,
-            android: platform.as_deref() == Some("android"),
             fresh_install,
             restart_device,
             installed_app,
@@ -480,25 +707,8 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         return plans(json);
     }
     if verb == "update" {
-        if json {
-            eprintln!("--json is not valid for update\n{USAGE}");
-            return ExitCode::from(2);
-        }
-        let home = match qaren_home() {
-            Ok(home) => home,
-            Err(e) => {
-                eprintln!("qaren update: {e}");
-                return ExitCode::from(2);
-            }
-        };
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        return match update::update(&cwd, &home) {
-            Ok(text) => deliver("update", &format!("{text}\n"), ExitCode::SUCCESS),
-            Err((code, message)) => {
-                eprintln!("{message}");
-                ExitCode::from(code)
-            }
-        };
+        update_options.json = json;
+        return run_update(update_options);
     }
     if verb == "doctor" {
         let (home, qaren_home) = match user_home().and_then(|home| Ok((home, qaren_home()?))) {
@@ -522,6 +732,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         report
             .checks
             .push(doctor::build_lock_row(&mut runner, lock_root()));
+        report
+            .checks
+            .push(doctor::native_cache_row(native_cache_root()));
         if let Some(udid) = device.as_deref() {
             let mut row = doctor::lane_row(&mut runner, &home, udid);
             if let Some(note) = lock_root()
@@ -569,6 +782,11 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                 && device
                     .as_deref()
                     .is_some_and(qaren::ios_target::is_physical_udid);
+            let device_lifecycle = boot_device || restart_device || shutdown_device_on_exit;
+            if dry_run && (hold || no_hold || (device_lifecycle && !physical)) {
+                eprintln!("check --dry-run reads no device, so it cannot be combined with --hold, --no-hold, --boot-device, --restart-device or --shutdown-device-on-exit\n{USAGE}");
+                return ExitCode::from(2);
+            }
             let checked = if physical {
                 Ok(())
             } else {
@@ -588,6 +806,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                 eprintln!("{verb} requires --plan-file <plan.md>\n{USAGE}");
                 return ExitCode::from(2);
             };
+            let mock_marker = mock_scenario
+                .clone()
+                .map(MockSummary::requested);
             qaren::cancel::install();
             runner.watch_caller();
             qaren::progress::enable();
@@ -596,6 +817,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                 Ok((lock_root, runs_root, native_cache_root)) => {
                     let project_root =
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let app_file = app_file.as_deref().map(|path| project_root.join(path));
                     let request = RunRequest {
                         config_path: project_root.join(
                             config
@@ -611,6 +833,8 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                         shutdown_device_on_exit,
                         fresh_install,
                         installed_app,
+                        navigation_only,
+                        mock_scenario,
                         record,
                         runtime_dir: runtime_dir(),
                         node: std::env::var_os("QAREN_NODE").map(PathBuf::from),
@@ -621,7 +845,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                         budgets: check_budgets(),
                         pr: (verb == "pr").then(|| run::PrTarget {
                             target: positional[1].clone(),
+                            commit: commit.clone(),
                         }),
+                        pace_ms,
                         hold: (verb == "check" && (hold || no_hold)).then_some(hold),
                         continuation: continue_from.clone().map(|from_run| {
                             qaren::continuation::Request {
@@ -630,10 +856,16 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                             }
                         }),
                         team,
+                        dry_run,
+                        host_os: std::env::consts::OS,
+                        no_build,
+                        app_file,
                     };
                     run::run(&mut runner, &request)
                 }
-                Err(detail) => failed_receipt(&verb, roots_failure(detail), &runner),
+                Err(detail) => {
+                    failed_receipt(&verb, roots_failure(detail), &runner).with_mock(mock_marker)
+                }
             }
         }
         "publish" => match runs_root() {
@@ -663,12 +895,15 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             }
             Err(detail) => failed_receipt("prepare", roots_failure(detail), &runner),
         },
-        "prewarm" => {
-            let prewarm_args = prewarm::PrewarmArgs {
-                scenario_path: PathBuf::from(&positional[1]),
-            };
-            prewarm::prewarm(&mut runner, &prewarm_args)
-        }
+        "prewarm" => match lock_root() {
+            Ok(lock_root) => {
+                let prewarm_args = prewarm::PrewarmArgs {
+                    scenario_path: PathBuf::from(&positional[1]),
+                };
+                prewarm::prewarm(&mut runner, &prewarm_args, &lock_root)
+            }
+            Err(detail) => failed_receipt("prewarm", roots_failure(detail), &runner),
+        },
         "cleanup" if remove_runner => match (runs_root(), lock_root()) {
             (Ok(runs_root), Ok(lock_root)) => cleanup::remove_runner(
                 &mut runner,
@@ -743,8 +978,12 @@ fn main_inner(args: Vec<String>) -> ExitCode {
         );
         return ExitCode::from(1);
     }
+    let mock_label = receipt
+        .mock
+        .as_ref()
+        .map_or(String::new(), |mock| format!(" · {}", mock.verdict_label()));
     eprintln!(
-        "qaren {}: {} (run {}, phase {}, {} commands)",
+        "qaren {}: {}{} (run {}, phase {}, {} commands)",
         receipt.verb,
         qaren::report::dev_overlay_verdict(
             result_str(receipt.result),
@@ -753,6 +992,7 @@ fn main_inner(args: Vec<String>) -> ExitCode {
                 .as_ref()
                 .map_or(0, |summary| summary.dev_overlay_warnings)
         ),
+        mock_label,
         receipt.run_id,
         receipt.phase,
         receipt.commands_executed
@@ -768,6 +1008,9 @@ fn main_inner(args: Vec<String>) -> ExitCode {
             "{}",
             qaren::report::term_safe(&qaren::redact::redact_secrets(line))
         );
+    }
+    if let Some(unchecked) = receipt.outcomes.get("not_checked") {
+        eprintln!("not checked: {unchecked}");
     }
     for line in check_video_summary(&receipt) {
         eprintln!("{line}");
@@ -1109,6 +1352,8 @@ mod tests {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "tests::native_cache_root_child", "--nocapture"])
                     .env("HOME", case.join(role))
+                    // An exported QAREN_HOME outranks HOME, where the child expects its runs.
+                    .env_remove("QAREN_HOME")
                     .env("QAREN_NATIVE_CACHE_ROOT", case.join("store"))
                     .env(
                         "QAREN_TEST_WORKTREE",

@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import {
-  copyDarwinNative,
+  copyNative,
   embeddedRunnerManifest,
   packDirectory,
   releaseOf,
@@ -147,7 +147,7 @@ test('anything but regular files and directories is refused', () => {
   }
 });
 
-test('the Apple silicon archive contains only Darwin helpers and passes offline install and verification', () => {
+test('the Apple silicon archive ships both Darwin helpers and manifests and passes offline install and verification', () => {
   const root = join(import.meta.dirname, '..', '..');
   const version = '1.2.3';
   const dir = mkdtempSync(join(tmpdir(), 'qaren-darwin-pack-'));
@@ -166,11 +166,17 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
     for (const platform of ['darwin-arm64'] as const) {
       const top = `qaren-${version}-${platform}`;
       const stage = tree(
-        { [`${top}/bin/qaren`]: { body: '#!/bin/sh\necho qaren\n', mode: 0o755 } },
+        {
+          [`${top}/bin/qaren`]: { body: '#!/bin/sh\necho qaren\n', mode: 0o755 },
+          // The installer refuses an archive without these, as scripts/build-qaren-tarball.ts writes them.
+          [`${top}/VERSION`]: { body: `${version}\n`, mode: 0o644 },
+          [`${top}/runtime/qa/walk.js`]: { body: '// walk\n', mode: 0o644 },
+        },
         5,
       );
       try {
-        copyDarwinNative(
+        copyNative(
+          platform,
           join(root, 'packages', 'qaren-core', 'native'),
           join(stage, top, 'runtime'),
         );
@@ -187,6 +193,8 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
             `${top}/runtime/native/`,
             `${top}/runtime/native/darwin-process-birth`,
             `${top}/runtime/native/darwin-process-birth.json`,
+            `${top}/runtime/native/darwin-text-reader`,
+            `${top}/runtime/native/darwin-text-reader.json`,
           ],
         );
         assert.ok(names.every((name) => !name.includes('linux-conditional-publication-')));
@@ -209,6 +217,8 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
           ...process.env,
           HOME: join(dir, platform),
           PATH: `${stubs}:${process.env.PATH}`,
+          // An inherited report path would let this fixture install overwrite the caller's report.
+          QAREN_INSTALL_REPORT: undefined,
         };
         mkdirSync(env.HOME);
         // The installer resolves the runtime root to its real path (/var is /private/var on macOS).
@@ -244,7 +254,12 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
           );
         }
         assert.ok(verified, 'the installed runtime verifies within three bounded attempts');
-        for (const name of ['darwin-process-birth', 'darwin-process-birth.json']) {
+        for (const name of [
+          'darwin-process-birth',
+          'darwin-process-birth.json',
+          'darwin-text-reader',
+          'darwin-text-reader.json',
+        ]) {
           assert.deepEqual(
             readFileSync(join(env.HOME, '.qaren', 'runtime', version, 'runtime', 'native', name)),
             readFileSync(join(root, 'packages', 'qaren-core', 'native', name)),
@@ -259,21 +274,47 @@ test('the Apple silicon archive contains only Darwin helpers and passes offline 
   }
 });
 
-test('the tarball builder refuses Intel before building a runtime', () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      join(import.meta.dirname, '..', 'build-qaren-tarball.ts'),
-      '--version',
-      '1.2.3',
-      '--platform',
-      'darwin-x64',
-    ],
-    { encoding: 'utf8' },
-  );
-  assert.equal(result.status, 2);
-  assert.equal(result.stdout, '');
-  assert.match(result.stderr, /usage: build-qaren-tarball/);
+// Ask: run QaReN on hosted x86_64 Linux CI; the Linux runtime runs only its own helper.
+test('the Linux runtime ships the x64 publication helper and its record, and no Darwin helper', () => {
+  const root = join(import.meta.dirname, '..', '..');
+  const native = join(root, 'packages', 'qaren-core', 'native');
+  const runtime = mkdtempSync(join(tmpdir(), 'qaren-linux-native-'));
+  try {
+    copyNative('linux-x64-gnu', native, runtime);
+    const shipped = execFileSync('ls', ['-1', join(runtime, 'native')], { encoding: 'utf8' })
+      .trim()
+      .split('\n');
+    assert.deepEqual(shipped, [
+      'linux-conditional-publication-x64',
+      'linux-conditional-publication-x64.json',
+    ]);
+    const helper = readFileSync(join(runtime, 'native', 'linux-conditional-publication-x64'));
+    const record = JSON.parse(
+      readFileSync(join(native, 'linux-conditional-publication-x64.json'), 'utf8'),
+    ) as { binarySha256: string };
+    assert.equal(createHash('sha256').update(helper).digest('hex'), record.binarySha256);
+  } finally {
+    rmSync(runtime, { recursive: true, force: true });
+  }
+});
+
+test('the tarball builder refuses Intel Macs and arm64 Linux before building a runtime', () => {
+  for (const platform of ['darwin-x64', 'linux-arm64-gnu', 'linux-x64-musl', 'toString']) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, '..', 'build-qaren-tarball.ts'),
+        '--version',
+        '1.2.3',
+        '--platform',
+        platform,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 2, platform);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /usage: build-qaren-tarball/);
+  }
 });
 
 test('the runtime manifest names only the runner zips, never a qaren tarball', () => {

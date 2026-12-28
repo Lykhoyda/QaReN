@@ -1,182 +1,109 @@
-// GH #111: regression tests for the atomic-writer unique-tmp-suffix
-// hardening. The fix replaces fixed `.tmp` suffixes with unique
-// `.tmp.<pid>.<base36-time>.<base36-rand>` stamps so two concurrent
-// pairWrite calls against the same action don't unlink each other's
-// in-flight tmp files. cleanupOrphans now scans the dir for matching
-// prefixes and only deletes files older than ORPHAN_MAX_AGE_MS.
+// GH #111: two concurrent pair writes against the same action must not unlink
+// each other's in-flight tmp files. Each write owns a unique
+// `.tmp.<pid>.<base36-time>.<base36-rand>` stamp, and cleanupOrphans deletes
+// only matching files older than ORPHAN_MAX_AGE_MS.
+import '../helpers/private-tmp.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readdirSync, existsSync, rmSync, utimesSync } from 'node:fs';
+import {
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  existsSync,
+  utimesSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { atomicWriter, ORPHAN_MAX_AGE_MS } from '../../dist/domain/atomic-writer.js';
 
-const MOD_PATH = '../../dist/domain/atomic-writer.js';
+const BEFORE = 'body: before\n';
 
-function makeFreshDir() {
-  return mkdtempSync(join(tmpdir(), 'gh111-'));
+function freshAction(name) {
+  const dir = mkdtempSync(join(tmpdir(), 'gh111-'));
+  const yaml = join(dir, `${name}.yaml`);
+  writeFileSync(yaml, BEFORE);
+  return { dir, yaml, sidecar: join(dir, 'state', `${name}.state.json`) };
 }
 
-function makeSidecarState() {
-  return {
+function write({ yaml, sidecar }, content, expected = BEFORE) {
+  const state = {
     schemaVersion: 1,
-    revision: 0,
-    updatedAt: new Date().toISOString(),
+    revision: 1,
+    updatedAt: '2026-06-19T10:00:00Z',
     lastSeenMtimeMs: 0,
     runHistory: [],
     repairHistory: [],
-    stats: {},
+    stats: { totalRuns: 0, successCount: 0, failureCount: 0, avgDurationMs: 0 },
   };
+  const always = () => true;
+  const result = atomicWriter.pairWriteConditional(
+    yaml,
+    content,
+    sidecar,
+    state,
+    always,
+    always,
+    expected,
+  );
+  assert.ok(result, 'the pair write must be accepted');
+  assert.equal(readFileSync(yaml, 'utf8'), content);
 }
 
-test('pairWrite uses unique tmp suffixes — two back-to-back calls have different stamps', async () => {
-  const { atomicWriter } = await import(MOD_PATH);
-  const dir = makeFreshDir();
-  try {
-    // Capture every _writeFile path the writer used
-    const observed = [];
-    const realWrite = atomicWriter._writeFile.bind(atomicWriter);
-    atomicWriter._writeFile = (path, content) => {
-      observed.push(path);
-      return realWrite(path, content);
-    };
-    try {
-      const yamlA = join(dir, 'alpha.yaml');
-      const sidecarA = join(dir, 'state', 'alpha.state.json');
-      atomicWriter.pairWrite(yamlA, 'body: a\n', sidecarA, makeSidecarState());
+function plantTmp(path, ageMs) {
+  writeFileSync(path, 'left by another writer');
+  const seconds = (Date.now() - ageMs) / 1000;
+  utimesSync(path, seconds, seconds);
+}
 
-      const yamlB = join(dir, 'beta.yaml');
-      const sidecarB = join(dir, 'state', 'beta.state.json');
-      atomicWriter.pairWrite(yamlB, 'body: b\n', sidecarB, makeSidecarState());
+test('two pair writes for the same action use different tmp stamps', (t) => {
+  const writes = t.mock.method(atomicWriter, '_writeFileWithMode');
+  const action = freshAction('alpha');
+  write(action, 'body: a\n');
+  write(action, 'body: b\n', 'body: a\n');
 
-      const yamlTmps = observed.filter((p) => /\.yaml\.tmp\./.test(p));
-      // Two pairWrites × 1 YAML tmp each = 2 distinct paths
-      assert.equal(
-        yamlTmps.length,
-        2,
-        `expected 2 yaml tmp writes; got ${yamlTmps.length}: ${JSON.stringify(yamlTmps)}`,
-      );
-      assert.notEqual(yamlTmps[0], yamlTmps[1], 'two pairWrites must use distinct tmp stamps');
-      // Each tmp path should match the .yaml.tmp.<stamp> shape
-      for (const p of yamlTmps) {
-        assert.match(
-          p,
-          /\.yaml\.tmp\.\d+\.[a-z0-9]+\.[a-z0-9]+$/,
-          `tmp path shape unexpected: ${p}`,
-        );
-      }
-    } finally {
-      atomicWriter._writeFile = realWrite;
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const yamlTmps = writes.mock.calls
+    .map((call) => call.arguments[0])
+    .filter((path) => /\.yaml\.tmp\.\d+\.[a-z0-9]+\.[a-z0-9]+$/.test(path));
+  assert.equal(yamlTmps.length, 2);
+  assert.notEqual(yamlTmps[0], yamlTmps[1]);
 });
 
-test('cleanupOrphans deletes stale (>5min) orphans matching prefix', async () => {
-  const { atomicWriter, ORPHAN_MAX_AGE_MS } = await import(MOD_PATH);
-  const dir = makeFreshDir();
-  try {
-    const yamlPath = join(dir, 'target.yaml');
-    // Plant a stale orphan with backdated mtime
-    const staleOrphan = `${yamlPath}.tmp.99999.aged.deadbe`;
-    writeFileSync(staleOrphan, 'stale content');
-    const staleMtime = (Date.now() - ORPHAN_MAX_AGE_MS - 60_000) / 1000; // 6 minutes ago
-    utimesSync(staleOrphan, staleMtime, staleMtime);
-    assert.ok(existsSync(staleOrphan));
-
-    // Trigger cleanup by calling pairWrite (cleanupOrphans runs first)
-    const sidecarPath = join(dir, 'state', 'target.state.json');
-    atomicWriter.pairWrite(yamlPath, 'body: real\n', sidecarPath, makeSidecarState());
-
-    assert.ok(!existsSync(staleOrphan), 'stale orphan should be cleaned up');
-    // Final files exist
-    assert.ok(existsSync(yamlPath));
-    assert.ok(existsSync(sidecarPath));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test('a stale tmp file of the same action is cleaned up', () => {
+  const action = freshAction('target');
+  const stale = `${action.yaml}.tmp.99999.aged.deadbe`;
+  plantTmp(stale, ORPHAN_MAX_AGE_MS + 60_000);
+  write(action, 'body: after\n');
+  assert.equal(existsSync(stale), false);
 });
 
-test('cleanupOrphans does NOT delete fresh orphans (< 5min) — concurrent writer protection', async () => {
-  const { atomicWriter } = await import(MOD_PATH);
-  const dir = makeFreshDir();
-  try {
-    const yamlPath = join(dir, 'target.yaml');
-    // Plant a fresh orphan simulating a concurrent writer's in-flight tmp
-    const freshOrphan = `${yamlPath}.tmp.55555.fresh.cafe01`;
-    writeFileSync(freshOrphan, 'concurrent-writer-content');
-
-    // Run a second pairWrite on the same target — must NOT touch freshOrphan
-    const sidecarPath = join(dir, 'state', 'target.state.json');
-    atomicWriter.pairWrite(yamlPath, 'body: B\n', sidecarPath, makeSidecarState());
-
-    assert.ok(existsSync(freshOrphan), 'fresh concurrent-writer orphan must be preserved');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("a concurrent writer's fresh tmp file is preserved", () => {
+  const action = freshAction('target');
+  const fresh = `${action.yaml}.tmp.55555.fresh.cafe01`;
+  plantTmp(fresh, 0);
+  write(action, 'body: after\n');
+  assert.equal(existsSync(fresh), true);
 });
 
-test('cleanupOrphans does NOT delete non-matching .tmp files in the same dir', async () => {
-  const { atomicWriter, ORPHAN_MAX_AGE_MS } = await import(MOD_PATH);
-  const dir = makeFreshDir();
-  try {
-    const yamlPath = join(dir, 'target.yaml');
-    // Plant a stale .tmp file for a DIFFERENT action — must NOT be touched
-    const unrelated = join(dir, 'other.yaml.tmp.11111.aged.beef02');
-    writeFileSync(unrelated, 'unrelated content');
-    const staleMtime = (Date.now() - ORPHAN_MAX_AGE_MS - 60_000) / 1000;
-    utimesSync(unrelated, staleMtime, staleMtime);
-
-    const sidecarPath = join(dir, 'state', 'target.state.json');
-    atomicWriter.pairWrite(yamlPath, 'body: x\n', sidecarPath, makeSidecarState());
-
-    assert.ok(existsSync(unrelated), 'non-matching prefix must be preserved');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("another action's stale tmp file is preserved", () => {
+  const action = freshAction('target');
+  const unrelated = join(action.dir, 'other.yaml.tmp.11111.aged.beef02');
+  plantTmp(unrelated, ORPHAN_MAX_AGE_MS + 60_000);
+  write(action, 'body: after\n');
+  assert.equal(existsSync(unrelated), true);
 });
 
-test('cleanupOrphans tolerates missing target directory (no throw)', async () => {
-  const { atomicWriter } = await import(MOD_PATH);
-  const dir = makeFreshDir();
-  try {
-    // Target is in a deeply nested dir that doesn't exist yet — pairWrite
-    // must create it via ensureDir and not bail at cleanupOrphans.
-    const yamlPath = join(dir, 'deeper', 'nested', 'target.yaml');
-    const sidecarPath = join(dir, 'deeper', 'state', 'target.state.json');
-    atomicWriter.pairWrite(yamlPath, 'body: nested\n', sidecarPath, makeSidecarState());
-    assert.ok(existsSync(yamlPath));
-    assert.ok(existsSync(sidecarPath));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test('ORPHAN_MAX_AGE_MS is 5 minutes', () => {
+  assert.equal(ORPHAN_MAX_AGE_MS, 300_000);
 });
 
-test('ORPHAN_MAX_AGE_MS is exported and is 5 minutes', async () => {
-  const { ORPHAN_MAX_AGE_MS } = await import(MOD_PATH);
-  assert.equal(ORPHAN_MAX_AGE_MS, 5 * 60 * 1000);
-});
-
-test('pairWrite is idempotent under repeated calls without orphan accumulation', async () => {
-  // Each pairWrite produces a fresh stamp, so the dir doesn't accumulate
-  // stamps across normal (non-crashed) runs — each pairWrite's tmp gets
-  // renamed away cleanly. After 5 calls, the dir contains exactly the
-  // YAML + sidecar (no orphans).
-  const { atomicWriter } = await import(MOD_PATH);
-  const dir = makeFreshDir();
-  try {
-    const yamlPath = join(dir, 'iter.yaml');
-    const sidecarPath = join(dir, 'state', 'iter.state.json');
-    for (let i = 0; i < 5; i++) {
-      atomicWriter.pairWrite(yamlPath, `body: iter${i}\n`, sidecarPath, makeSidecarState());
-    }
-    // YAML dir contains only `iter.yaml`
-    const yamlEntries = readdirSync(dir).filter((e) => e.startsWith('iter.'));
-    assert.deepEqual(yamlEntries.sort(), ['iter.yaml']);
-    // Sidecar dir contains only `iter.state.json`
-    const sidecarEntries = readdirSync(join(dir, 'state')).filter((e) => e.startsWith('iter.'));
-    assert.deepEqual(sidecarEntries.sort(), ['iter.state.json']);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test('repeated pair writes leave only the YAML and its sidecar', () => {
+  const action = freshAction('iter');
+  let before = BEFORE;
+  for (let i = 0; i < 5; i++) {
+    write(action, `body: iter${i}\n`, before);
+    before = `body: iter${i}\n`;
   }
+  assert.deepEqual(readdirSync(action.dir).sort(), ['iter.yaml', 'state']);
+  assert.deepEqual(readdirSync(join(action.dir, 'state')), ['iter.state.json']);
 });

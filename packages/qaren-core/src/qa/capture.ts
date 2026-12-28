@@ -4,8 +4,9 @@ import {
   reactCoverage,
 } from './acquisition-coverage.js';
 export { nativeCaptureCoverage } from './acquisition-coverage.js';
-import { AppProcessGoneError } from '../domain/app-process.js';
+import { AppProcessGoneError, appProcessIds, PROCESS_LOOK_MS } from '../domain/app-process.js';
 export { AppProcessGoneError } from '../domain/app-process.js';
+import { isPermissionController } from '../domain/front-window.js';
 import type { DevOverlayObservation } from '../domain/dev-overlay.js';
 import { HandlerError } from './adapt.js';
 import { systemModalDiagnostic } from '../domain/system-modal-diagnostic.js';
@@ -22,6 +23,7 @@ import {
   frontFromSurface,
   join,
   joinedSnapshotDiagnostics,
+  markDrawnWords,
   validateReactHostEvidence,
 } from './screen.js';
 import type { DigestEntry, NativeNode, Screen } from './screen.js';
@@ -35,6 +37,7 @@ import { sensitivePixelsReasons } from './privacy.js';
 import {
   CAPTURE_BUDGET_MS,
   NATIVE_PRESENCE_BUDGET_MS,
+  RESTART_WAIT_MS,
   measureTiming,
   observeTiming,
   type TimingObserver,
@@ -76,6 +79,7 @@ export interface NativeObservation {
   focusedWindowId?: unknown;
   appProcessIdentifier?: unknown;
   pointScale?: unknown;
+  statusBarBottom?: number;
   keyboardVisible?: unknown;
   presenceCapture?: unknown;
   snapshotGeneration?: unknown;
@@ -96,6 +100,240 @@ const RELEASE_APP_SURFACES: readonly unknown[] = [
   'react_native_dev_menu',
 ];
 
+export interface AndroidProcessReads {
+  // Every id carrying the app's name; an empty list when nothing does. Rejects when the read failed.
+  ids(timeoutMs: number): Promise<number[]>;
+  // The parent of each given id that still runs. Rejects when the read failed.
+  parents(ids: readonly number[], timeoutMs: number): Promise<Map<number, number>>;
+}
+
+// The starting ids an Android walk is judged by, that the app was already replaced, or that nothing was proven.
+export type AndroidAdmission = readonly number[] | 'changed' | 'unproven';
+
+const PROCESS_TRIES = 3;
+const PROCESS_RETRY_MS = 300;
+const ADMISSION_READ_MS = 5_000;
+const WALK_READ_MS = 1_000;
+// A last-read try may take two calls and the pause between them, so the last one starts early enough to end near 6 s.
+const LAST_READ_START_MS = 3_000;
+const RESTART_POLL_MS = 500;
+
+export async function admitAndroidApp(
+  reads: AndroidProcessReads,
+  pause: (ms: number) => Promise<void> = sleep,
+): Promise<AndroidAdmission> {
+  const tries = async <T>(read: () => Promise<T | undefined>): Promise<T | undefined> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const answer = await read();
+        if (answer !== undefined) return answer;
+      } catch (error) {
+        if (isAbort(error)) throw error;
+      }
+      if (attempt === PROCESS_TRIES) return undefined;
+      await pause(PROCESS_RETRY_MS);
+    }
+  };
+  // The app has just shown its screen, so an answer without an id is a failed try, not a gone app.
+  const first = await tries(async () => {
+    const ids = await reads.ids(ADMISSION_READ_MS);
+    return ids.length ? ids : undefined;
+  });
+  if (!first) return 'unproven';
+  // A live app is in every answer, so a single id is the app.
+  if (first.length === 1) return first;
+  await pause(PROCESS_LOOK_MS);
+  const parents = await tries(() => reads.parents(first, ADMISSION_READ_MS));
+  if (!parents) return 'unproven';
+  const chosen = appProcessIds(first, parents);
+  return chosen.length ? chosen : 'changed';
+}
+
+export type ProcessAnswer = 'same' | 'changed' | 'unproven';
+
+// Where an Android walk stands: the first line its process was not proven at, and the last line that ran since.
+export interface ProcessStanding {
+  state: ProcessAnswer;
+  line?: number;
+  through?: number;
+  // The first line still unproven from before a planned restart, when a later change ended the walk.
+  since?: number;
+  // The restart line itself found the change and names it in its own failure.
+  reported?: true;
+  // The change came while the restart line ran, so advice to add that line would be wrong.
+  atRestart?: true;
+}
+
+// What the restart line learned: a new process, the old one still there, the old one gone without exactly one new
+// one, or nothing.
+export type RestartAnswer = 'restarted' | 'kept' | 'ended' | 'unproven';
+
+export interface AndroidProcessGuard {
+  // Asks once after a capture, within the time the step has left.
+  check(deadline?: number): Promise<ProcessAnswer>;
+  sent(): void;
+  // Another reader proved that the app's process ended. False when this walk has no process to compare with.
+  lost(): boolean;
+  // The walk's last read, for a gap that is still open.
+  settle(): Promise<ProcessStanding>;
+  // The restart line: waits for one new process of the app and makes it the one the walk is judged by.
+  restart(deadline?: number): Promise<RestartAnswer>;
+  // Follows the processes the walk is judged by with their numbers, named or not; undefined when the read failed.
+  running(): Promise<boolean | undefined>;
+}
+
+export function androidProcessGuard(
+  continuity: {
+    processes(ids: readonly number[] | undefined): ProcessAnswer;
+    sent(): void;
+    lost(): boolean;
+    standing(): ProcessStanding;
+    asks(): boolean;
+    open(): boolean;
+    restart: PlannedRestart;
+  },
+  reads: AndroidProcessReads,
+  now: () => number,
+  pause: (ms: number) => Promise<void> = sleep,
+): AndroidProcessGuard {
+  const read = async (timeoutMs: number): Promise<number[] | undefined> => {
+    try {
+      return await reads.ids(timeoutMs);
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      return undefined;
+    }
+  };
+  const parentsOf = async (ids: readonly number[]): Promise<Map<number, number> | undefined> => {
+    try {
+      return await reads.parents(ids, WALK_READ_MS);
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      return undefined;
+    }
+  };
+  // An app that is really gone answers empty twice, one second apart; undefined when that was not established.
+  const look = async (left: () => number): Promise<number[] | undefined> => {
+    if (left() <= 0) return undefined;
+    const answer = await read(Math.min(WALK_READ_MS, left()));
+    if (!answer || answer.length) return answer;
+    if (left() <= PROCESS_LOOK_MS) return undefined;
+    await pause(PROCESS_LOOK_MS);
+    return left() <= 0 ? undefined : read(Math.min(WALK_READ_MS, left()));
+  };
+  return {
+    sent: continuity.sent,
+    lost: continuity.lost,
+    async check(deadline = Infinity) {
+      return continuity.processes(
+        continuity.asks() ? await look(() => Math.floor(deadline - now())) : undefined,
+      );
+    },
+    async settle() {
+      const startedAt = now();
+      for (
+        let attempt = 1;
+        attempt <= PROCESS_TRIES &&
+        continuity.asks() &&
+        continuity.open() &&
+        now() - startedAt < LAST_READ_START_MS;
+        attempt++
+      ) {
+        if (attempt > 1) await pause(PROCESS_RETRY_MS);
+        const answer = await look(() => Infinity);
+        if (!answer) continue;
+        continuity.processes(answer);
+        break;
+      }
+      return continuity.standing();
+    },
+    async restart(deadline = Infinity) {
+      const starting = continuity.restart.begin();
+      if (!starting.length) {
+        continuity.restart.unproven();
+        return 'unproven';
+      }
+      const limit = Math.min(now() + RESTART_WAIT_MS, deadline);
+      let until = limit;
+      // By id: when it first showed, and the answer that showed it, whose ids may be its parent.
+      const seen = new Map<number, { at: number; beside: readonly number[] }>();
+      let old: 'kept' | 'gone' | undefined;
+      for (;;) {
+        const askedAt = now();
+        const answer = await read(WALK_READ_MS);
+        // An ended process stays ended; that it still ran says nothing about later.
+        if (old === 'kept') old = undefined;
+        if (answer) {
+          const shownAt = now();
+          const fresh = answer.filter((id) => !starting.includes(id));
+          for (const id of fresh)
+            if (!seen.has(id)) {
+              seen.set(id, { at: shownAt, beside: answer });
+              if (shownAt <= limit) until = Math.max(until, shownAt + PROCESS_LOOK_MS);
+            }
+          if (starting.every((id) => answer.includes(id))) old ??= 'kept';
+          else {
+            // Asked in one call, so the new process and the end of the old one are true at the same moment.
+            const parents = await parentsOf([...fresh, ...starting]);
+            if (parents) {
+              const alive = starting.filter((id) => parents.has(id));
+              if (alive.length < starting.length) old = 'gone';
+              else old ??= 'kept';
+              const counted = fresh.filter((id) =>
+                appProcessIds(seen.get(id)!.beside, parents, starting).includes(id),
+              );
+              const [id] = counted;
+              if (
+                alive.length < starting.length &&
+                counted.length === 1 &&
+                seen.get(id)!.at <= limit &&
+                askedAt - seen.get(id)!.at >= PROCESS_LOOK_MS
+              ) {
+                continuity.restart.taken(id, alive);
+                return 'restarted';
+              }
+            }
+          }
+        }
+        const left = Math.min(until, deadline) - now();
+        if (left <= 0) break;
+        await pause(Math.min(RESTART_POLL_MS, left));
+      }
+      if (old === 'gone') {
+        continuity.restart.ended();
+        return 'ended';
+      }
+      if (old === 'kept') {
+        continuity.processes(starting);
+        return 'kept';
+      }
+      continuity.restart.unproven();
+      return 'unproven';
+    },
+    async running() {
+      const ids = continuity.restart.current();
+      const parents = ids.length ? await parentsOf(ids) : undefined;
+      if (!parents) return undefined;
+      if (ids.every((id) => parents.has(id))) {
+        continuity.processes(ids);
+        return true;
+      }
+      continuity.restart.ended();
+      return false;
+    },
+  };
+}
+
+// The restart line's part of the walk's process record.
+export interface PlannedRestart {
+  // The processes the walk is judged by until now. A gap older than the step in front of the line stays open.
+  begin(): readonly number[];
+  current(): readonly number[];
+  taken(id: number, kept: readonly number[]): void;
+  ended(): void;
+  unproven(): void;
+}
+
 export function postAdmissionSnapshots<A>(
   snapshot: (args: A) => Promise<ToolResult>,
   appId: string,
@@ -112,9 +350,24 @@ export function postAdmissionSnapshots<A>(
     | {
         baseline?: number;
         atMs: number;
+        // The first line it was not proven at; the event is only written when the walk ends.
+        line?: number;
         recoveries: ContinuityEvent[];
       }
     | undefined;
+  // Android snapshots carry no process, so its ids are asked for beside them. Unset on iOS and on a continued
+  // Android walk, whose own guard would never close a gap.
+  let android: { starting: readonly number[] } | undefined;
+  let firstLine: number | undefined;
+  let gap: { atMs: number; line?: number } | undefined;
+  let change:
+    | { event: ContinuityEvent; through?: number; reported?: true; atRestart?: true }
+    | undefined;
+  // A gap the restart line found open: the old process is gone on purpose, so no later answer can settle it.
+  let sealed: { atMs: number; line?: number } | undefined;
+  let previousLine: number | undefined;
+  let restartLine: number | undefined;
+  const shownAtRestart = new Set<ContinuityEvent['signal']>();
   const record = (event: ContinuityEvent) => {
     if (!admitted) {
       event.counted = false;
@@ -135,15 +388,155 @@ export function postAdmissionSnapshots<A>(
         dropped--;
         record(first);
       } else if (!first && detail?.unresolved) {
-        record({ signal: 'app-process-unproven', atMs: pending.atMs, counted, detail });
+        record({
+          signal: 'app-process-unproven',
+          atMs: pending.atMs,
+          counted,
+          ...(pending.line === undefined ? {} : { line: pending.line }),
+          detail,
+        });
       }
     }
     pending = undefined;
   };
-  const finish = () => resolvePending(true, { unresolved: true });
+  const openGap = (atMs: number) => {
+    if (android && !change) gap ??= { atMs, line: activeLine };
+  };
+  // A gap opened before the first line, such as by a pinned lane's first screen, counts as that line.
+  const lineOf = (open: { line?: number }) => open.line ?? firstLine;
+  // One event for the whole walk, dated where the gap opened so it precedes whatever the change caused.
+  const processLost = (toPid?: number) => {
+    if (!android || change) return;
+    const { starting } = android;
+    openGap(Date.now());
+    const { atMs, ...open } = gap!;
+    const line = lineOf(open);
+    gap = undefined;
+    const event = record({
+      signal: 'app-process-changed',
+      atMs,
+      counted: true,
+      ...(line === undefined ? {} : { line }),
+      detail: {
+        ...(starting.length === 1 ? { fromPid: starting[0] } : {}),
+        ...(toPid === undefined ? {} : { toPid }),
+      },
+    });
+    change = {
+      event,
+      through: activeLine,
+      ...(line !== undefined && line === restartLine ? { atRestart: true as const } : {}),
+    };
+  };
+  const seal = () => {
+    sealed ??= gap;
+    gap = undefined;
+  };
+  const restart: PlannedRestart = {
+    begin: () => {
+      restartLine = activeLine;
+      if (
+        gap &&
+        (gap.line === undefined || (previousLine !== undefined && gap.line < previousLine))
+      )
+        seal();
+      return android?.starting ?? [];
+    },
+    current: () => (change ? [] : (android?.starting ?? [])),
+    taken: (id, kept) => {
+      const ended = android!.starting.filter((old) => !kept.includes(old));
+      record({
+        signal: 'app-process-changed',
+        atMs: Date.now(),
+        counted: true,
+        detail: { ...(ended.length === 1 ? { fromPid: ended[0] } : {}), toPid: id, planned: true },
+      });
+      android = { starting: [...kept, id] };
+      gap = undefined;
+    },
+    ended: () => {
+      // The line reports this end as its own failure, so the event names that line too.
+      if (gap) gap = { ...gap, line: activeLine };
+      processLost();
+      if (change) change.reported = true;
+    },
+    // The step before the line may have closed the gap, and the line's own failed reads open none.
+    unproven: () => {
+      openGap(Date.now());
+      seal();
+    },
+  };
+  // The line reads the screen many times over: one event per surface, or they would crowd out a later change.
+  const repeatedAtRestart = (signal: ContinuityEvent['signal']): boolean => {
+    if (restartLine === undefined || activeLine !== restartLine) return false;
+    if (shownAtRestart.has(signal)) return true;
+    shownAtRestart.add(signal);
+    return false;
+  };
+  let unprovenRecorded = false;
+  const finish = () => {
+    resolvePending(true, { unresolved: true });
+    const open = sealed ?? gap;
+    if (!open || unprovenRecorded) return;
+    unprovenRecorded = true;
+    const line = lineOf(open);
+    record({
+      signal: 'app-process-unproven',
+      atMs: open.atMs,
+      counted: true,
+      ...(line === undefined ? {} : { line }),
+      detail: { unresolved: true },
+    });
+  };
   return {
     admit: () => {
       admitted = true;
+    },
+    // Called once an Android walk is admitted, never before admit(); without a starting id the walk stays unproven from its first line.
+    trackAndroid: (admission: AndroidAdmission) => {
+      android = { starting: typeof admission === 'string' ? [] : admission };
+      if (typeof admission !== 'string') return;
+      openGap(Date.now());
+      if (admission === 'changed') processLost();
+    },
+    asks: () => !!android?.starting.length && !change,
+    // Whether a last read could still settle anything.
+    open: () => !!gap && !change,
+    restart,
+    // Undefined ids: the read failed or ran out of time. An empty list: two empty answers one second apart.
+    processes: (ids: readonly number[] | undefined): ProcessAnswer => {
+      if (change) return 'changed';
+      if (!android?.starting.length || !ids) return 'unproven';
+      const alive = android.starting.filter((id) => ids.includes(id)).length;
+      if (alive === android.starting.length) {
+        gap = undefined;
+        return 'same';
+      }
+      if (alive) return 'unproven';
+      processLost(ids.length === 1 ? ids[0] : undefined);
+      return 'changed';
+    },
+    sent: () => openGap(Date.now()),
+    lost: () => {
+      if (change) return true;
+      if (!android?.starting.length) return false;
+      processLost();
+      return true;
+    },
+    standing: (): ProcessStanding => {
+      const open = sealed ?? gap;
+      if (change)
+        return {
+          state: 'changed',
+          line: change.event.line,
+          through: change.through,
+          ...(sealed ? { since: lineOf(sealed) } : {}),
+          ...(change.reported ? { reported: true as const } : {}),
+          ...(change.atRestart ? { atRestart: true as const } : {}),
+        };
+      return open
+        ? { state: 'unproven', line: lineOf(open), through: activeLine }
+        : { state: 'same' };
     },
     finish,
     interrupted: () => {
@@ -152,7 +545,11 @@ export function postAdmissionSnapshots<A>(
     },
     events: () => events.slice().sort((a, b) => a.atMs - b.atMs),
     line: (line: number | undefined) => {
+      if (line !== activeLine) previousLine = activeLine;
       activeLine = line;
+      firstLine ??= line;
+      // A change that admission itself proved belongs to the first line that runs.
+      if (change) change.event.line ??= line;
     },
     dropped: () => dropped,
     // QaReN restarted its own runner before the step sent anything. The same app
@@ -163,9 +560,17 @@ export function postAdmissionSnapshots<A>(
       const event = record({
         signal: 'runner-recovery',
         atMs,
-        counted: proven && fromPid !== toPid,
+        // With starting ids to compare against, a change is its own event.
+        counted: !android && proven && fromPid !== toPid,
         detail: { recoveryTier: 'runner-relaunch', ...(proven ? { fromPid, toPid } : {}) },
       });
+      if (android) {
+        // The starting ids stay: moved to what recovery read, a replaced app would look like the same one.
+        const { starting } = android;
+        const other = [fromPid, toPid].find((id) => id !== undefined && !starting.includes(id));
+        if (starting.length && other !== undefined) processLost(other);
+        return;
+      }
       if (proven) {
         // Only a platform whose snapshots carry the app's process keeps a baseline (iOS); on Android
         // a baseline the snapshots never confirm would read as an unresolved interruption at finish.
@@ -183,11 +588,15 @@ export function postAdmissionSnapshots<A>(
         return;
       }
       if (admitted) {
-        pending ??= { baseline: appProcess, atMs, recoveries: [] };
+        pending ??= { baseline: appProcess, atMs, line: activeLine, recoveries: [] };
         if (pending.recoveries.length < 16) pending.recoveries.push(event);
       }
     },
+    // For a read that no step or publication may depend on: what it sees is not counted as the app's continuity.
+    unrecorded: (args: A): Promise<ToolResult> => snapshot(args),
     async snapshot(args: A): Promise<ToolResult> {
+      // Dated before the read is sent, so the gap is older than anything the capture shows.
+      openGap(Date.now());
       const result = await snapshot(args);
       const atMs = Date.now();
       let envelope: unknown;
@@ -201,13 +610,9 @@ export function postAdmissionSnapshots<A>(
       const read = meta?.foregroundSurface ?? foregroundSurfaceFromSnapshot(result, appId);
       const surface = options.releaseApp && RELEASE_APP_SURFACES.includes(read) ? 'app' : read;
       const launcher = surface === 'dev_client_picker' || surface === 'first_run_tutorial';
-      if (launcher)
-        record({
-          signal: surface === 'dev_client_picker' ? 'dev-client-picker' : 'first-run-tutorial',
-          atMs,
-          counted: true,
-        });
-      if (meta?.reason === 'app-not-running')
+      const shown = surface === 'dev_client_picker' ? 'dev-client-picker' : 'first-run-tutorial';
+      if (launcher && !repeatedAtRestart(shown)) record({ signal: shown, atMs, counted: true });
+      if (meta?.reason === 'app-not-running' && !repeatedAtRestart('app-not-running'))
         record({ signal: 'app-not-running', atMs, counted: true });
       const value = data?.appProcessIdentifier;
       const observed =
@@ -233,9 +638,10 @@ export function postAdmissionSnapshots<A>(
         });
         if (
           admitted &&
+          !android &&
           !(appProcess !== undefined && observed === appProcess && surface === 'app')
         ) {
-          pending ??= { baseline: appProcess, atMs, recoveries: [] };
+          pending ??= { baseline: appProcess, atMs, line: activeLine, recoveries: [] };
           if (pending.recoveries.length < 16) pending.recoveries.push(event);
         }
       }
@@ -247,7 +653,8 @@ export function postAdmissionSnapshots<A>(
           else if (surface === 'app' || pending.recoveries.length === 0) resolvePending(false);
         }
         if (appProcess !== undefined) {
-          if (observed === undefined) pending ??= { baseline: appProcess, atMs, recoveries: [] };
+          if (observed === undefined)
+            pending ??= { baseline: appProcess, atMs, line: activeLine, recoveries: [] };
           else if (observed !== appProcess)
             record({
               signal: 'app-process-changed',
@@ -276,12 +683,16 @@ export interface ReactObservation {
   truncated?: unknown;
   verdict?: unknown;
   hostEvidence?: unknown;
+  // The quoted words the app compared; set by the capture beside the app's reply, never read from it.
+  wordsOf?: string;
   reconnected?: true;
 }
 
 export interface CaptureDeps {
   observation?: number;
   platformPresence?: boolean;
+  // The native read lists every view, without the live facts a platform-presence read adds.
+  everyView?: boolean;
   timing?: TimingObserver;
   requirePrivateInputs?: boolean;
   pressGuardRead?: boolean;
@@ -292,6 +703,8 @@ export interface CaptureDeps {
   releaseApp?: boolean;
   // A wait's remaining time: it caps the presence budget and allows one presence read.
   budgetMs?: number;
+  // A target poll's budgeted read re-reads dropped nodes, ending WAIT_POLL_MS before its budget.
+  droppedReread?: true;
   now?(): number;
   native(presenceBudgetMs: number): Promise<NativeObservation>;
   react(): Promise<ReactObservation>;
@@ -334,7 +747,10 @@ function appAlertWindowValid(nodes: NativeNode[], index: unknown): boolean {
 }
 
 const captureDiagnostics = new WeakMap<Screen, () => void>();
-const quotedTargetDiagnostics = new WeakMap<Screen, (quoted: string, line: number) => void>();
+const quotedTargetDiagnostics = new WeakMap<
+  Screen,
+  { report(quoted: string, line: number): void; count(identifier: string): number }
+>();
 
 export function emitCaptureDiagnostics(screen: Screen): void {
   const emit = captureDiagnostics.get(screen);
@@ -344,10 +760,15 @@ export function emitCaptureDiagnostics(screen: Screen): void {
 
 export function emitQuotedTargetDiagnostic(screen: Screen, quoted: string, line: number): void {
   try {
-    quotedTargetDiagnostics.get(screen)?.(quoted, line);
+    quotedTargetDiagnostics.get(screen)?.report(quoted, line);
   } catch {
     // Diagnostics cannot change the failed step's outcome.
   }
+}
+
+// How many raw native nodes of this read carry exactly this identifier; labels never count.
+export function nativeIdentifierCount(screen: Screen, identifier: string): number | undefined {
+  return quotedTargetDiagnostics.get(screen)?.count(identifier);
 }
 
 type Coverage = NonNullable<Screen['coverage']>;
@@ -759,6 +1180,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
   const mode = deps.platformPresence === true ? 'platform-presence' : 'ordinary';
   const now = deps.now ?? (() => performance.now());
   const started = now();
+  const budgetEnd = deps.budgetMs === undefined ? undefined : started + deps.budgetMs;
   let presenceBudgetMs =
     deps.budgetMs === undefined
       ? NATIVE_PRESENCE_BUDGET_MS
@@ -822,7 +1244,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
     const retryDropped =
       !runnerDown &&
       deps.requirePrivateInputs &&
-      deps.budgetMs === undefined &&
+      (deps.budgetMs === undefined || deps.droppedReread === true) &&
       deps.platformPresence !== true &&
       retryableDroppedCapture(native);
     if (retryDropped)
@@ -841,6 +1263,9 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       break;
     const at = now();
     retryDeadline ??= Math.min(at + SETTLE_DEFAULT_BUDGET_MS, started + CAPTURE_BUDGET_MS);
+    // The margin leaves the caller's deadline time to report this refusal, not a missing target.
+    if (retryDropped && budgetEnd !== undefined)
+      retryDeadline = Math.min(retryDeadline, budgetEnd - WAIT_POLL_MS);
     const remaining = retryDeadline - at;
     if (!(remaining > 0)) {
       if (runnerDown) throw new NativeCaptureError();
@@ -874,6 +1299,14 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
     }
   }
   reportPresenceDiagnostics(deps, native);
+  // The join would refuse the same snapshot; a React read first could outlast the caller's deadline.
+  if (deps.droppedReread === true && retryExpired && retryableDroppedCapture(native))
+    throw new NativeSnapshotIncomplete(
+      native.nodes!.length,
+      [read, ...nativeIncompleteCauses(native), 'retry-deadline'],
+      nativeReads,
+      Math.round(now() - started),
+    );
   let react: ReactObservation = {};
   let reactWarning: string | undefined;
   let reactConnection: Screen['reactConnection'];
@@ -918,7 +1351,15 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
         nativeReads,
         Math.round(now() - started),
       );
-    const hostEvidence = validateReactHostEvidence(react.hostEvidence);
+    const hostEvidence = markDrawnWords(
+      validateReactHostEvidence(
+        react.hostEvidence,
+        react.wordsOf,
+        // Only the Android runner sends a scale.
+        native.pointScale !== undefined,
+      ),
+      digest,
+    );
     const nativePresence =
       captureCoverage.native === 'complete'
         ? validateNativePresence(
@@ -963,13 +1404,18 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
           hostEvidence,
           nativePresence ?? (native.presenceCapture !== undefined ? 'unknown' : undefined),
           captureCoverage.native,
+          deps.releaseApp,
         ),
         ...(typeof native.pointScale === 'number' &&
         Number.isFinite(native.pointScale) &&
         native.pointScale > 0
           ? { pointScale: native.pointScale }
           : {}),
+        ...(native.statusBarBottom !== undefined
+          ? { statusBarBottom: native.statusBarBottom }
+          : {}),
         captureCoverage,
+        ...(deps.everyView === true ? { everyView: 'read' as const } : {}),
         ...(devError ? { devError } : {}),
         ...(react.renderError === true ? { renderError: true } : {}),
         ...(reactConnection ? { reactConnection } : {}),
@@ -1012,6 +1458,8 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
     if (!withinBudget && !nativeCaptureCauses.includes('capture-over-budget'))
       nativeCaptureCauses.push('capture-over-budget');
     if (nativeCaptureCauses.length > 0) screen.nativeCaptureCauses = nativeCaptureCauses;
+    if (nodes[0]?.type === 'Alert' && isPermissionController(nodes[0].packageName))
+      screen.permissionControllerFront = true;
     if (
       Number.isSafeInteger(native.appProcessIdentifier) &&
       (native.appProcessIdentifier as number) > 0
@@ -1027,7 +1475,7 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
       screen.keyboardVisible = native.keyboardVisible;
     if (deps.warn) {
       const warn = deps.warn;
-      quotedTargetDiagnostics.set(screen, (quoted, line) => {
+      const report = (quoted: string, line: number): void => {
         const outside = outsideViewport(nodes);
         const depth = (node: NativeNode) =>
           typeof node.depth === 'number' && Number.isSafeInteger(node.depth) && node.depth >= 0
@@ -1063,6 +1511,10 @@ async function capture(deps: CaptureDeps): Promise<Screen> {
             }, null),
           })}`,
         );
+      };
+      quotedTargetDiagnostics.set(screen, {
+        report,
+        count: (identifier) => nodes.filter((node) => node.identifier === identifier).length,
       });
     }
     if (deps.warn && captureCoverage.native === 'complete' && withinBudget) {

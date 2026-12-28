@@ -351,6 +351,7 @@ fn strict_claim_refuses_even_a_dead_holder() {
     let dead = PidIdentity {
         pid: 4242,
         started_at: "Wed Aug 13 10:00:00 2026".to_string(),
+        started_utc: None,
         command: qaren::redact::OutputText::from_output("qaren prepare"),
     };
     assert!(matches!(
@@ -385,6 +386,7 @@ fn adopt_dead_policy_takes_over_a_dead_holder_but_not_a_live_one() {
     let identity = PidIdentity {
         pid: 4242,
         started_at: "Wed Aug 13 10:00:00 2026".to_string(),
+        started_utc: None,
         command: qaren::redact::OutputText::from_output("qaren prepare"),
     };
     assert!(matches!(

@@ -76,6 +76,17 @@ CHANGED_FILES=$'packages/qaren-core/src/domain/maestro-validator.ts' \
 check "src change with single-quoted plugin changeset passes" 0 $?
 rm -f "$tmp/.changeset/glad-bats.md"
 
+# 2f. the qaren key passes when the reader finds it long before the frontmatter ends.
+# A reader that stops at the match while the writer still has lines breaks the pipe, and
+# pipefail turned that into a refusal. Frontmatter larger than a pipe holds makes the
+# rare race certain.
+{ printf -- '---\n"qaren": patch\n'; seq -f '"workspace-package-%g": patch' 10000; printf -- '---\nship\n'; } \
+  > "$tmp/.changeset/long-llamas.md"
+CHANGED_FILES=$'packages/qaren-core/src/domain/maestro-validator.ts' \
+  REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1
+check "src change with qaren first in a long frontmatter passes" 0 $?
+rm -f "$tmp/.changeset/long-llamas.md"
+
 # 3. only non-shippable changes (tests / docs / CI) -> passes without a changeset
 CHANGED_FILES=$'packages/qaren-core/test/unit/x.test.js\napps/docs-site/foo.mdx\n.github/workflows/ci.yml' \
   REPO_ROOT="$tmp" bash "$GUARD" >/dev/null 2>&1

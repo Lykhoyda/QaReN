@@ -1,7 +1,8 @@
 use super::*;
 use crate::failure::RecoveryReason;
 use crate::runrecord::{
-    RunnerDriverDetail, RunnerDriverResource, RunnerDriverResult, RunnerSignal,
+    recorded_start, same_start, RunnerDriverDetail, RunnerDriverResource, RunnerDriverResult,
+    RunnerSignal,
 };
 use serde::Deserialize;
 
@@ -86,12 +87,7 @@ fn eligible_command(saved: &str, raw: &str, argv: &[String], destination: &str) 
 
 fn driver_liveness(runner: &mut dyn Runner, identity: &PidIdentity) -> PidLiveness {
     let pid = identity.pid.to_string();
-    let birth = runner.run(&CmdSpec::new(
-        "ps-lstart",
-        "ps",
-        &["-p", &pid, "-o", "lstart="],
-        10,
-    ));
+    let birth = runner.run(&recorded_start(identity, 10));
     if birth.timed_out || birth.exit_code.is_none() || !birth.stderr.is_empty() {
         return PidLiveness::Unknown;
     }
@@ -101,8 +97,10 @@ fn driver_liveness(runner: &mut dyn Runner, identity: &PidIdentity) -> PidLivene
     if !birth.ok() {
         return PidLiveness::Unknown;
     }
-    if birth.stdout.trim() != identity.started_at {
-        return PidLiveness::AliveForeign;
+    match same_start(identity, &birth.stdout) {
+        Some(true) => {}
+        Some(false) => return PidLiveness::AliveForeign,
+        None => return PidLiveness::Unknown,
     }
     let stat = runner.run(&CmdSpec::new(
         "ps-stat",
@@ -426,6 +424,7 @@ fn graceful_inner(
             let missing = PidIdentity {
                 pid: pgid,
                 started_at: String::new(),
+                started_utc: None,
                 command: crate::redact::OutputText::from_output(""),
             };
             return match probe_pid_identity(runner, identity.unwrap_or(&missing)) {

@@ -323,7 +323,6 @@ function sideFor(program: string, corpus: Corpus): Side {
     },
     clearTimeout: (id: number) => timers.delete(id),
     console: { log() {}, error() {}, warn() {}, info() {}, debug() {} },
-    __expo_router_state__: { routeName: 'Differential' },
   };
   sandbox.globalThis = sandbox;
   const fiberRoots = new Set(corpus.roots.map((current) => ({ current })));
@@ -408,18 +407,11 @@ async function trace(program: string, scenario: string, frozen: boolean) {
   }
   for (const [index, fiber] of fibers.entries()) {
     await record(`role ${index}`, '__role', fiber);
-    await record(`name ${index}`, '__accessibleName', fiber, fibers[0]);
-    await record(`hidden ${index}`, '__hidden', fiber);
-    await record(`anchors ${index}`, '__collectAnchors', fiber);
   }
   await record('match', '__match', 'Continue', 'Continue');
   for (const opts of [
-    undefined,
-    {},
     { interactiveOnly: true },
-    { filter: 'Continue' },
-    { testID: 'email' },
-    { semanticEvidence: true },
+    { interactiveOnly: true, semanticEvidence: true },
     { interactiveOnly: true, semanticEvidence: true, typographyEvidence: true },
   ]) {
     await record(`tree ${JSON.stringify(opts)}`, 'getTree', opts);
@@ -431,30 +423,11 @@ async function trace(program: string, scenario: string, frozen: boolean) {
     const id = (begin as { result?: { id?: string } }).result?.id;
     await record(`read ${typography}`, 'readQaCapture', id);
   }
-  for (const testID of ['continue', 'email', 'row-1', 'proto-constructor', 'missing']) {
-    await record(`frontmost ${testID}`, 'isTestIdFrontmost', testID);
-    await record(`ladder testID ${testID}`, 'resolveLadder', JSON.stringify({ testID }));
-  }
-  for (const spec of [
-    { role: 'button', name: 'Continue' },
-    { text: 'First row' },
-    { placeholder: 'Email address' },
-  ]) {
-    await record(`ladder ${JSON.stringify(spec)}`, 'resolveLadder', JSON.stringify(spec));
-  }
   await record('read email', 'readInputValue', 'email');
   await record('read password', 'readInputValue', 'password', { private: true });
-  for (const opts of [
-    { action: 'press', testID: 'continue' },
-    { action: 'press', testID: 'row-2' },
-    { action: 'press', accessibilityLabel: 'Avatar' },
-    { action: 'press', testID: 'email', walkUp: true, allowInputDesignation: true },
-    { action: 'typeText', testID: 'email', text: 'a' },
-    { action: 'press', testID: 'picture' },
-  ]) {
-    await record(`interact ${JSON.stringify(opts)}`, 'interact', opts);
-  }
-  await record('nav', 'getNavState');
+  await record('set email', 'setInputValue', 'email', 'a');
+  await record('clear email', 'clearInputValue', 'email');
+  await record('dismiss', 'dismissKeyboard');
   return steps;
 }
 
@@ -533,20 +506,33 @@ test('D: the corpus reaches the moved reads and host kinds', async () => {
   assert.match(refused, /"state":"refused"/);
 });
 
-test('L: replacing the base helpers in one context retires their capture slot and designation', async () => {
+test('D: a reply over the reply limit is replaced by its length on both sides', async () => {
+  const label = 'x'.repeat(6_000);
+  const screen: Spec = {
+    name: 'App',
+    children: Array.from({ length: 199 }, (_, index) => ({
+      host: 'RCTView',
+      props: { testID: `row-${index}`, accessibilityRole: 'button', accessibilityLabel: label },
+    })),
+  };
+  const replies = await Promise.all(
+    [baseline.program, INJECTED_HELPERS].map((program) => {
+      const fibers: Fiber[] = [];
+      const corpus = { roots: [build(screen, null, fibers)], fibers, calls: [] };
+      return call(sideFor(program, corpus), 'getTree', [{ interactiveOnly: true }]);
+    }),
+  );
+  assert.deepEqual(replies[1], replies[0]);
+  const reply = JSON.parse((replies[1] as { result: string }).result);
+  assert.deepEqual(Object.keys(reply), ['__agent_truncated', 'originalLength']);
+  assert.ok(reply.originalLength > 999_999);
+});
+
+test('L: replacing the base helpers in one context retires their capture slot', async () => {
   const side = sideFor(baseline.program, corpusFor('mixed', false));
   const old = side.api;
   assert.equal(old.__v, baseline.version);
   const pending = old.beginQaCapture!(true) as { id: string; state: string };
-  const designation = JSON.parse(
-    old.interact!({
-      action: 'press',
-      testID: 'email',
-      walkUp: true,
-      allowInputDesignation: true,
-    }) as string,
-  );
-  assert.equal(typeof designation.designationToken, 'string');
   const oldTimers = side.timers.size;
 
   vm.runInContext(INJECTED_HELPERS, side.sandbox);
@@ -565,21 +551,5 @@ test('L: replacing the base helpers in one context retires their capture slot an
   assert.equal(side.sandbox.__QAREN, current);
   assert.equal((current.readQaCapture!(pending.id) as { state: string }).state, 'refused');
 
-  const typed = JSON.parse(
-    current.interact!({
-      action: 'typeText',
-      testID: 'email',
-      text: 'a',
-      designationToken: designation.designationToken,
-      requireLiveInputDesignation: true,
-    }) as string,
-  );
-  assert.equal(typed.code, 'INTERACTION_NOT_ACTUATED');
-  assert.deepEqual(
-    JSON.parse(current.releaseInputDesignation!(designation.designationToken) as string),
-    {
-      released: false,
-    },
-  );
   assert.deepEqual(side.corpus.calls, []);
 });

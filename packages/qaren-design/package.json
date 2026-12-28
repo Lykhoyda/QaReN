@@ -30,6 +30,6 @@
     "happy-dom": "^21.0.4",
     "react": "^19",
     "react-dom": "^19",
-    "typescript7": "npm:typescript@^7.0.2"
+    "typescript7": "npm:typescript@^7.1.2"
   }
 }

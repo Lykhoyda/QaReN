@@ -134,7 +134,10 @@ test('ANT-353: an authority mismatch does not reject the prebuilt', async () => 
 test('ANT-353: only a stale runner launched from the prebuilt marks that prebuilt stale', () => {
   const home = mkdtempSync(join(tmpdir(), 'ant-353-'));
   const savedHome = process.env.HOME;
+  const savedQarenHome = process.env.QAREN_HOME;
   process.env.HOME = home;
+  // An exported QAREN_HOME outranks HOME, so the marker would land there and reject a real prebuilt.
+  delete process.env.QAREN_HOME;
   const version = getPluginVersion();
   assert.ok(version);
   const marker = join(home, '.qaren', 'runtime', 'runners', version, 'ios', 'stale');
@@ -158,6 +161,7 @@ test('ANT-353: only a stale runner launched from the prebuilt marks that prebuil
   } finally {
     _setFastRunnerStateForTest(null);
     process.env.HOME = savedHome;
+    if (savedQarenHome !== undefined) process.env.QAREN_HOME = savedQarenHome;
     rmSync(home, { recursive: true, force: true });
   }
 });

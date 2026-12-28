@@ -108,20 +108,20 @@ jobs:
       - name: QaReN device-gate and native-command unit tests
         run: node --test scripts/test/assert-qaren-check.test.ts scripts/test/gate-qaren-check.test.ts scripts/test/native-ios-command.test.ts
 
+      - name: Linux Android check script unit test
+        run: node --test scripts/test/linux-android-check.test.ts
+
       - name: using-qaren skill content unit test
         run: node --test scripts/test/using-qaren-scope.test.ts
 
-      - name: Plugin skill list and directory bundle unit tests
-        run: node --test scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts
+      - name: Plugin skill list, directory bundle, and Codex package unit tests
+        run: node --test scripts/test/plugin-skills.test.ts scripts/test/directory-plugin.test.ts scripts/test/codex-plugin.test.ts
 
       - name: Test temp folder guard unit test
         run: node --test scripts/test/test-tmp-guard.test.ts
 
-      - name: qaren tarball, SessionStart hook and install unit tests
-        run: |
-          node --test scripts/test/build-qaren-tarball.test.ts scripts/test/android-runner-handoff.test.ts
-          bash scripts/test/session-start-bounded.test.sh
-          bash scripts/test/ensure-qaren-install.test.sh
+      - name: Yarn, Bun and npm type lock alignment test
+        run: node --test scripts/test/type-lock-refresh.test.ts
 
       # Bun runs the design package's tests and the standalone docs site (apps/docs-site/bun.lock, outside the Yarn workspace).
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
@@ -131,11 +131,32 @@ jobs:
       - name: Design package typecheck, render tests, contrast floors and mirror check
         run: corepack yarn workspace @qaren/design test
 
+      - name: Station typecheck and process tests
+        run: corepack yarn test:station
+
       - name: Docs app build
         run: corepack yarn build:docs
 
       - name: Docs site verifier unit test
         run: node --test scripts/test/verify-site.test.ts
+
+  install-tests:
+    name: Tarball & install tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — Phase 134.5 SHA pin
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0 — Phase 134.5 SHA pin
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: yarn.lock
+      - run: corepack enable
+      - run: corepack yarn install --immutable
+      - name: qaren tarball, SessionStart hook and install unit tests
+        run: |
+          node --test scripts/test/build-qaren-tarball.test.ts scripts/test/android-runner-handoff.test.ts
+          bash scripts/test/session-start-bounded.test.sh
+          bash scripts/test/ensure-qaren-install.test.sh
 
   unit-tests:
     name: Unit tests (batch ${{ matrix.batch }}/5)
@@ -246,6 +267,8 @@ jobs:
           RUSTC="$RELOCATED" CARGO_TARGET_DIR="$RUNNER_TEMP/fresh-target" \
             node scripts/build-qaren-tarball.ts --version "$V" --platform darwin-arm64 --local-android-runner --out-dir "$RUNNER_TEMP/second"
           cmp "$RUNNER_TEMP/first/qaren-$V-darwin-arm64.tar.gz" "$RUNNER_TEMP/second/qaren-$V-darwin-arm64.tar.gz"
+      - name: Darwin text reader, process identity, saved-block link and Android build stop tests
+        run: node scripts/test-tmp-guard.mts -- node --test packages/qaren-core/test/unit/qa/text-reader.test.ts packages/qaren-core/test/unit/session/process-birth.test.ts packages/qaren-core/test/unit/action-store-worktree.test.ts packages/qaren-core/test/unit/runners/android-provisioning-stop.test.ts
       - name: SessionStart hook, verified install, then qaren --version (no device)
         run: |
           TARBALL="$RUNNER_TEMP/first/qaren-$V-darwin-arm64.tar.gz"
@@ -273,7 +296,7 @@ jobs:
           # The installer never relinks another home's qaren, so the next step's fresh home needs this link gone.
           LINKED=$(command -v qaren || true)
           if [ -n "$LINKED" ] && [ "$(readlink "$LINKED")" = "$BIN" ]; then rm "$LINKED"; fi
-      - name: Source install links qaren onto PATH, finds its runtime through the link, and qaren update reinstalls it
+      - name: Source install links qaren onto PATH, finds its runtime through the link, and qaren update --force reinstalls it
         run: |
           # The toolchain stays where the runner installed it; only the install home is fresh.
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
@@ -299,18 +322,108 @@ jobs:
           git branch -u upstream/ci-update
           OUT=$(qaren update); echo "$OUT"
           case "$OUT" in *"already current"*) ;; *) echo "::error::update after a fresh install did not report current" >&2; exit 1 ;; esac
-          # A different tarball mtime is a different build, so this replaces the runtime the running qaren update started from.
-          OUT=$(SOURCE_DATE_EPOCH=1 qaren update); echo "$OUT"
-          case "$OUT" in *"updated qaren"*) ;; *) echo "::error::a changed build was not reported as updated" >&2; exit 1 ;; esac
+          # An installed commit is skipped unless forced; a different tarball mtime is a different build,
+          # so this replaces the runtime the running qaren update started from.
+          RECORD="$HOME/.qaren/runtime/$DEV/.tarball-sha256"
+          OLD_SHA=$(cat "$RECORD")
+          OUT=$(SOURCE_DATE_EPOCH=1 qaren update --force); echo "$OUT"
+          case "$OUT" in *"rebuilt qaren"*) ;; *) echo "::error::a forced changed build was not reported as rebuilt" >&2; exit 1 ;; esac
+          [ "$(cat "$RECORD")" != "$OLD_SHA" ] || { echo "::error::qaren update --force left the build record unchanged" >&2; exit 1; }
           [ "$(readlink "$HOME/bin/qaren")" = "$BIN" ] || { echo "::error::qaren update moved the PATH link" >&2; exit 1; }
           GOT=$(env -u QAREN_RUNTIME qaren --version)
           [ "$GOT" = "qaren $DEV" ] || { echo "::error::qaren from PATH printed '$GOT' after update" >&2; exit 1; }
 
+  qaren-tarball-linux:
+    name: qaren tarball smoke (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      # A pull request's head commit, not the merge preview, so the smoke proves the commit under review.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — Phase 134.5 SHA pin
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0 — Phase 134.5 SHA pin
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: yarn.lock
+      - run: corepack enable
+      # The binary links in an ubuntu:22.04 container, so it runs on glibc 2.35 and newer.
+      - name: Build the Linux archive in the pinned container
+        run: |
+          test "$(id -u)" != 0
+          RELEASE=$(jq -r '.version' packages/qaren-plugin/.claude-plugin/plugin.json)
+          V="$RELEASE-dev.$(git rev-parse --short=12 HEAD)"
+          echo "V=$V" >> "$GITHUB_ENV"
+          echo "TARBALL=$RUNNER_TEMP/linux/qaren-$V-linux-x64-gnu.tar.gz" >> "$GITHUB_ENV"
+          bash scripts/build-linux-qaren-tarball.sh --version "$V" --out-dir "$RUNNER_TEMP/linux"
+      - name: The archive holds only Linux helpers, no builder paths, and needs glibc 2.35 at most
+        run: bash scripts/check-linux-qaren-tarball.sh "$TARBALL"
+      - name: SessionStart hook, verified install from this job's manifest, then qaren --version (no device)
+        run: |
+          umask 022
+          PLUGIN="$RUNNER_TEMP/plugin"
+          cp -R packages/qaren-plugin "$PLUGIN"
+          node scripts/build-runner-manifest.mts --version "$V" --qaren-linux-x64-gnu "$TARBALL" --out "$PLUGIN/runner-manifest.json"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          HOOK=$(bash "$PLUGIN/scripts/ensure-qaren.sh" --print-bin)
+          echo "$HOOK"
+          case "$HOOK" in *"--install"*) ;; *) echo "::error::the hook did not print the install command" >&2; exit 1 ;; esac
+          BIN=$(bash "$PLUGIN/scripts/ensure-qaren.sh" --install --from-file "$TARBALL")
+          [ "$(bash "$PLUGIN/scripts/ensure-qaren.sh" --print-bin)" = "$BIN" ]
+          GOT=$(env -u QAREN_RUNTIME "$BIN" --version)
+          [ "$GOT" = "qaren $V" ] || { echo "::error::qaren --version printed '$GOT'" >&2; exit 1; }
+          bash scripts/check-installed-linux-helper.sh "$(dirname "$(dirname "$BIN")")"
+          KIB=$(du -sk "$(dirname "$(dirname "$BIN")")" | cut -f1)
+          echo "installed runtime: $KIB KiB"
+          [ "$KIB" -lt 262144 ] || { echo "::error::the runtime unpacks to $KIB KiB, above half the 512 MiB ceiling" >&2; exit 1; }
+          LINKED=$(command -v qaren || true)
+          if [ -n "$LINKED" ] && [ "$(readlink "$LINKED")" = "$BIN" ]; then rm "$LINKED"; fi
+      - name: Source install links qaren onto PATH and doctor reads the Linux host
+        run: |
+          umask 022
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home2"
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          BIN=$(bash scripts/install-qaren-from-source.sh --link)
+          [ "$BIN" = "$(cd -P "$HOME" && pwd -P)/.qaren/runtime/$V/bin/qaren" ] || { echo "::error::the source build installed to $BIN" >&2; exit 1; }
+          [ "$(readlink "$HOME/.local/bin/qaren")" = "$BIN" ] || { echo "::error::qaren is not linked at ~/.local/bin/qaren" >&2; exit 1; }
+          GOT=$(env -u QAREN_RUNTIME qaren --version)
+          [ "$GOT" = "qaren $V" ] || { echo "::error::qaren from PATH printed '$GOT'" >&2; exit 1; }
+          bash scripts/check-installed-linux-helper.sh "$(dirname "$(dirname "$BIN")")"
+          # Doctor fails the iOS rows on Linux, so read the rows this host is checked by.
+          code=0; env -u QAREN_RUNTIME qaren doctor --json > "$RUNNER_TEMP/doctor.json" || code=$?
+          echo "doctor exit $code"
+          node -e '
+            const report = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const rows = Object.fromEntries(report.checks.map((c) => [c.id, c]));
+            for (const id of ["kvm", "java", "lsof", "installed-build", "node"]) {
+              const row = rows[id];
+              console.log(`${id}: ${row ? row.status + " " + row.detail : "missing"}`);
+              if (!row) process.exitCode = 1;
+            }
+            for (const id of ["installed-build", "node", "java", "lsof"]) {
+              if (rows[id]?.status !== "pass") process.exitCode = 1;
+            }
+          ' "$RUNNER_TEMP/doctor.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        with:
+          name: qaren-linux-x64-gnu
+          path: ${{ env.TARBALL }}
+          retention-days: 7
+
   metro-bind:
     name: Metro bind smoke (macOS)
     runs-on: macos-15
-    # Room for the install and the three shape steps, each held to 25 minutes.
-    timeout-minutes: 110
+    # Room for the installs, the launch tests and the four shape steps, each shape held to 25 minutes.
+    timeout-minutes: 160
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
     steps:
@@ -342,6 +455,18 @@ jobs:
             echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: the Expo fixture did not install; next: read this step's log; a registry or network error: re-run once; a lockfile error: regenerate packages/qaren-cli/tests/fixtures/metro-smoke-app/pnpm-lock.yaml with pnpm 11.5.2 (pnpm install --lockfile-only) and commit it"
             exit 1
           }
+      # Releases that move a command without a terminal. pnpm 12 refuses the committed lockfile while packageManager
+      # names another pnpm, so its copy of the fixture goes without that line.
+      - name: Install the newer pnpm releases and their copy of the fixture
+        timeout-minutes: 8
+        run: |
+          for v in 11.27.1 12.6.0 12.16.1; do
+            npm install --prefix "$RUNNER_TEMP/pnpm-$v" --no-audit --no-fund "pnpm@$v"
+          done
+          cp -R packages/qaren-cli/tests/fixtures/metro-smoke-app "$RUNNER_TEMP/metro-smoke-app-newer-pnpm"
+          cd "$RUNNER_TEMP/metro-smoke-app-newer-pnpm"
+          npm pkg delete packageManager
+          PATH="$RUNNER_TEMP/pnpm-12.16.1/node_modules/.bin:$PATH" pnpm install --frozen-lockfile
       # What can move with no diff in this repository; the Expo and Metro versions are the committed lockfile's.
       - name: Versions
         timeout-minutes: 2
@@ -356,6 +481,13 @@ jobs:
       - name: Build the smoke
         timeout-minutes: 10
         run: cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke --no-run
+      - name: QaReN keeps and ends what newer pnpm starts
+        timeout-minutes: 15
+        run: |
+          for v in 11.27.1 12.6.0 12.16.1; do
+            node scripts/ci-newer-pnpm.mts "$v" "$RUNNER_TEMP/pnpm-$v" \
+              cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test pnpm_launch --
+          done
       # 25 minutes is above the sum of the time limits of the commands the test runs (about 18 minutes if
       # each ran to its own limit), which leaves the test room to reach its verdict and its stop. A green run takes seconds.
       - name: QaReN's Metro answers on 127.0.0.1
@@ -390,6 +522,34 @@ jobs:
             echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
             exit 1
           }
+      - name: QaReN's Metro under pnpm 12.16.1 without a terminal answers on 127.0.0.1 and is removed
+        timeout-minutes: 25
+        env:
+          QAREN_METRO_SMOKE_SHAPE: android
+          QAREN_METRO_SMOKE_APP: ${{ runner.temp }}/metro-smoke-app-newer-pnpm
+          QAREN_METRO_SMOKE_OUT: ${{ runner.temp }}/metro-smoke/newer-pnpm
+        run: |
+          mkdir -p "$QAREN_METRO_SMOKE_OUT"
+          export PATH="$RUNNER_TEMP/pnpm-12.16.1/node_modules/.bin:$PATH"
+          version=$(cd "$QAREN_METRO_SMOKE_APP" && pnpm --version)
+          if [ "$version" != 12.16.1 ] || (: < /dev/tty) 2>/dev/null; then
+            echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: this step needs pnpm 12.16.1 and no terminal; it has pnpm $version"
+            exit 1
+          fi
+          result="$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt"
+          cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke -- --ignored --exact qarens_own_metro_answers_on_ipv4_loopback --nocapture || {
+            failure=$(sed -n 's/^failure=//p' "$result" 2>/dev/null || true)
+            [ -n "$failure" ] || failure="METRO_SMOKE_SETUP: the test ended before it wrote a result; next: read the first cargo error or Rust panic in the log of this step"
+            echo "::error title=Metro bind smoke::$failure"
+            exit 1
+          }
+          # The test calls the stop done only after it found the port free.
+          for line in shape=android bind=127.0.0.1 cleanup_metro=removed failure=; do
+            grep -qx "$line" "$result" || {
+              echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says $line; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
+              exit 1
+            }
+          done
       # Last: it writes a Metro configuration into the installed fixture for its run, so localhost
       # resolves to ::1 first inside the dev server, as on a Mac where the iOS restart was needed.
       - name: QaReN's iOS Metro answers on 127.0.0.1 where localhost resolves to ::1 first
@@ -419,30 +579,156 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  metro-bind-npm:
+    name: Metro bind smoke for an npm app (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # As in metro-bind: only a single-use hosted runner ends a dev server that a killed run leaves.
+      - name: Hosted runner only
+        if: ${{ runner.environment != 'github-hosted' }}
+        timeout-minutes: 1
+        run: |
+          echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: this job starts a dev server and relies on a single-use GitHub-hosted runner to end what a cancelled or killed run leaves; this runner is not one; next: run it on the hosted ubuntu-latest label"
+          exit 1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2 — Phase 134.5 SHA pin
+        timeout-minutes: 3
+        # Package installs and app code run in this job, so the checkout keeps no credentials for them to read.
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0 — Phase 134.5 SHA pin
+        timeout-minutes: 3
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 3
+      # The port and listener reads are lsof's, as on a Mac.
+      - name: Install lsof
+        timeout-minutes: 3
+        run: command -v lsof || { sudo apt-get update && sudo apt-get install -y lsof; }
+      # Outside the checkout: the shared app.json and exactly one package.json and lockfile.
+      - name: Make the npm app
+        timeout-minutes: 2
+        run: |
+          fixtures=packages/qaren-cli/tests/fixtures
+          for dir in "$RUNNER_TEMP/app" "$RUNNER_TEMP/drift"; do
+            mkdir -p "$dir"
+            cp "$fixtures/metro-smoke-app/app.json" "$dir/"
+            cp -R "$fixtures/metro-smoke-app-managers/npm/." "$dir/"
+          done
+          {
+            echo "QAREN_METRO_SMOKE_APP=$RUNNER_TEMP/app"
+            echo "QAREN_METRO_SMOKE_OUT=$RUNNER_TEMP/metro-smoke"
+          } >> "$GITHUB_ENV"
+      - name: Versions
+        timeout-minutes: 2
+        run: |
+          echo "image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          node --version
+          cargo --version
+          lsof -v 2>&1 | sed -n 's/^ *revision: */lsof /p'
+          npm --version
+      # A dependency in package.json that the lockfile lacks: npm ci, the install QaReN runs (npm_install_spec in
+      # packages/qaren-cli/src/package_manager.rs), must fail for that reason, named in its output, and leave the
+      # lockfile as it was. Any other failure, such as a registry or network error, is not proof.
+      - name: npm ci refuses a dependency missing from the lockfile
+        timeout-minutes: 8
+        working-directory: ${{ runner.temp }}/drift
+        run: |
+          mismatch='can only install packages when your package.json and package-lock.json'
+          before=$(sha256sum package-lock.json)
+          node -e 'const fs=require("fs"),p=JSON.parse(fs.readFileSync("package.json"));p.dependencies["left-pad"]="1.3.0";fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")'
+          if npm ci > "$RUNNER_TEMP/drift.log" 2>&1; then
+            cat "$RUNNER_TEMP/drift.log"
+            echo "::error title=Metro bind smoke::FROZEN_INSTALL_ACCEPTED_DRIFT: npm ci installed a dependency that package-lock.json does not list; next: QaReN relies on this command refusing; check the npm version in the Versions step and npm_install_spec in packages/qaren-cli/src/package_manager.rs"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/drift.log"
+          grep -qF "$mismatch" "$RUNNER_TEMP/drift.log" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: npm ci failed without naming the lockfile mismatch ('$mismatch'), so this run proves nothing about drift; next: read the output above; a registry or network error: re-run once; another message: check the npm version in the Versions step"
+            exit 1
+          }
+          test "$(sha256sum package-lock.json)" = "$before" || {
+            echo "::error title=Metro bind smoke::FROZEN_INSTALL_WROTE_LOCKFILE: npm ci failed but changed package-lock.json; next: check npm_install_spec in packages/qaren-cli/src/package_manager.rs"
+            exit 1
+          }
+      - name: Install the app with npm ci
+        timeout-minutes: 8
+        working-directory: ${{ runner.temp }}/app
+        run: |
+          npm ci || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_SETUP: the npm fixture did not install; next: read this step's log; a registry or network error: re-run once; a lockfile error: regenerate it as packages/qaren-cli/tests/fixtures/metro-smoke-app-managers/README.md says"
+            exit 1
+          }
+      - name: Build the smoke
+        timeout-minutes: 8
+        run: cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke --no-run
+      # The Android start: no host flag, so only the listen pin keeps it on 127.0.0.1. An iOS run never
+      # starts on Linux; the macOS metro-bind job keeps the iOS shapes.
+      - name: QaReN's Metro for an npm app answers on 127.0.0.1 only
+        timeout-minutes: 10
+        env:
+          QAREN_METRO_SMOKE_SHAPE: android
+        run: |
+          mkdir -p "$QAREN_METRO_SMOKE_OUT"
+          cargo test --manifest-path packages/qaren-cli/Cargo.toml --locked --test metro_bind_smoke -- --ignored --exact qarens_own_metro_answers_on_ipv4_loopback --nocapture || {
+            failure=$(sed -n 's/^failure=//p' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" 2>/dev/null || true)
+            [ -n "$failure" ] || failure="METRO_SMOKE_SETUP: the test ended before it wrote a result; next: read the first cargo error or Rust panic in the log of this step"
+            echo "::error title=Metro bind smoke::$failure"
+            exit 1
+          }
+          grep -qx 'bind=127.0.0.1' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_DID_NOT_RUN: cargo passed but no result says bind=127.0.0.1; next: check that the test name in this step matches packages/qaren-cli/tests/metro_bind_smoke.rs"
+            exit 1
+          }
+          # The start ran node on the app's own Expo CLI, not a package manager.
+          grep -q '^command=node .*/node_modules/expo/bin/cli start ' "$QAREN_METRO_SMOKE_OUT/runs/metro-smoke/result.txt" || {
+            echo "::error title=Metro bind smoke::METRO_SMOKE_WRONG_LAUNCH: the npm app start did not run node on node_modules/expo/bin/cli; next: read app_cli_spec in packages/qaren-cli/src/package_manager.rs"
+            exit 1
+          }
+      - name: Upload the run record, the Metro log and the observation (unless green)
+        if: ${{ (failure() || cancelled()) && runner.environment == 'github-hosted' }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1 — SHA pin
+        with:
+          name: metro-bind-npm
+          path: ${{ runner.temp }}/metro-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
+
   test:
     name: Build & Test
-    needs: [core-tests, unit-tests, cargo-test, qaren-tarball, metro-bind]
+    needs: [core-tests, install-tests, unit-tests, cargo-test, qaren-tarball, qaren-tarball-linux, metro-bind, metro-bind-npm]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every test job to pass
         env:
           CORE_TESTS_RESULT: ${{ needs.core-tests.result }}
+          INSTALL_TESTS_RESULT: ${{ needs.install-tests.result }}
           UNIT_TESTS_RESULT: ${{ needs.unit-tests.result }}
           CARGO_TEST_RESULT: ${{ needs.cargo-test.result }}
           QAREN_TARBALL_RESULT: ${{ needs.qaren-tarball.result }}
+          QAREN_TARBALL_LINUX_RESULT: ${{ needs.qaren-tarball-linux.result }}
           METRO_BIND_RESULT: ${{ needs.metro-bind.result }}
+          METRO_BIND_NPM_RESULT: ${{ needs.metro-bind-npm.result }}
         run: |
           echo "Core/integration/docs: $CORE_TESTS_RESULT"
+          echo "Tarball and install tests: $INSTALL_TESTS_RESULT"
           echo "Five unit-test batches: $UNIT_TESTS_RESULT"
           echo "cargo test: $CARGO_TEST_RESULT"
           echo "qaren tarball smoke: $QAREN_TARBALL_RESULT"
+          echo "qaren tarball smoke (Linux): $QAREN_TARBALL_LINUX_RESULT"
           echo "Metro bind smoke: $METRO_BIND_RESULT"
+          echo "Metro bind smoke for an npm app: $METRO_BIND_NPM_RESULT"
           test "$CORE_TESTS_RESULT" = success
+          test "$INSTALL_TESTS_RESULT" = success
           test "$UNIT_TESTS_RESULT" = success
           test "$CARGO_TEST_RESULT" = success
           test "$QAREN_TARBALL_RESULT" = success
+          test "$QAREN_TARBALL_LINUX_RESULT" = success
           test "$METRO_BIND_RESULT" = success
+          test "$METRO_BIND_NPM_RESULT" = success
 
   lint-format:
     name: Lint & format

@@ -33,6 +33,8 @@ it writes a short plan of what to check, and QaReN runs that plan in the real ap
 Read the [docs](https://qaren-agent.vercel.app/), or [set it up](#set-up-qaren) in your
 agent. Follow updates on [X](https://x.com/qaren_agent).
 
+If QaReN saves you time, a star helps other React Native developers find it.
+
 ## How it works
 
 Under the hood, QaReN is the `qaren` command-line tool and a plugin that teaches Claude
@@ -96,21 +98,23 @@ What the clip runs:
 
 ## Requirements
 
-- An Apple silicon Mac with full Xcode and an iOS simulator runtime. The supported path is macOS only.
+- An Apple silicon Mac with full Xcode and an iOS simulator runtime. On x86_64 Linux with glibc 2.35 or newer, QaReN checks Android only and installs from source; see [Run QaReN in Linux CI](apps/docs-site/src/content/docs/linux-ci.mdx).
 - Node 24 or newer, with Corepack. If Corepack is missing, `qaren doctor` issues a warning.
-- `pnpm` on your `PATH`. See [launcher compatibility](packages/qaren-cli/README.md#doctor).
-- An Expo app that uses `expo-dev-client` and pnpm. The app must have a `pnpm-lock.yaml` file.
+- The app's package manager, pnpm or npm, on your `PATH`. See [package managers](packages/qaren-cli/README.md#package-managers) and, for pnpm, [launcher compatibility](packages/qaren-cli/README.md#doctor).
+- An Expo app that uses `expo-dev-client`, with its own `pnpm-lock.yaml` or `package-lock.json` beside its `package.json`.
 - Claude Code, Codex or Cursor. Other agents are untested.
 
 Android runs also need `ANDROID_HOME` with the Android SDK platform-tools (`adb`), plus a JDK on `PATH`. See the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
 
-QaReN does not work with projects that use only `yarn` or only `npm`, bare React Native apps or physical iPhones.
+QaReN does not work with projects that use only `yarn`, with npm monorepos (an app without its own lockfile), or with bare React Native apps.
+
+Full testing runs on an iOS simulator, an Android emulator, and one USB Android phone. On a physical iPhone, QaReN can run read-only checks of an already-installed app with `qaren check --installed-app --device <UDID> --team <TEAMID>` and `qaren doctor --device <UDID>`. It never installs or terminates the app under test there, and signing needs an Apple team.
 
 ## Set up QaReN
 
 Choose an installation option. Guided setup prepares an iOS simulator only.
 
-To run `qaren check` on an Android emulator or one Android phone connected by USB, follow the [Android run contract](packages/qaren-cli/README.md#check-a-plan).
+To run `qaren check` on an Android emulator or one Android phone connected by USB, follow the [Android run contract](packages/qaren-cli/README.md#check-a-plan). For a physical iPhone, follow [On a physical iPhone](packages/qaren-cli/README.md#on-a-physical-iphone).
 
 ### Ask your agent to install (recommended)
 
@@ -120,9 +124,10 @@ Open Claude Code, Codex or Cursor in your app and paste this prompt.
 Set up QaReN in this app, from the app root, for my current host
 (Claude Code, Codex or Cursor).
 
-Check that this is an Apple silicon Mac and a pnpm Expo app using
-expo-dev-client with pnpm-lock.yaml. Install missing Node 24 or newer,
-Corepack and pnpm using user-writable locations. Check that full Xcode
+Check that this is an Apple silicon Mac and an Expo app using
+expo-dev-client with its own pnpm-lock.yaml or package-lock.json.
+Install missing Node 24 or newer, Corepack and the app's package
+manager using user-writable locations. Check that full Xcode
 and an iOS simulator runtime are installed and ready. If a prerequisite
 needs administrator access, a license agreement or a manual download,
 stop and tell me the exact step I need to complete. Do not use sudo.
@@ -226,9 +231,10 @@ the draft before anything is written.
 
 Ask your agent to run QaReN's doctor and to update QaReN; the commands are in the reference below.
 
-To update a released install, update the plugin in your host. Claude Code's next session
-prints the command that installs the matching `qaren`; running setup again installs it
-too.
+To update a released install, update the plugin in your host (in Claude Code,
+`claude plugin marketplace update qaren` then `claude plugin update qaren@qaren`). Claude
+Code's next session prints the command that installs the matching `qaren`; running setup
+again installs it too. Outside a checkout, `qaren update` lists the commands for each host.
 
 <a id="prebuilt-runners"></a>
 
@@ -254,7 +260,10 @@ rejection is not guaranteed.
 
 ```sh
 qaren check --plan-file plan.md --json      # check the working tree
+qaren check --mock-scenario <name> --plan-file plan.md --json   # start the app in one of its own mock scenarios
 qaren check --installed-app --plan-file plan.md --json   # test the build already installed
+qaren check --installed-app --dry-run --plan-file plan.md --json   # check that plan without a device
+qaren check --installed-app --navigation-only --plan-file plan.md --json   # only navigate it
 qaren watch --latest                        # follow a run from a second terminal
 qaren pr <number|url> --plan-file plan.md --json
 qaren publish <run-id> --json
@@ -269,7 +278,8 @@ private material safe to post.
 Run `qaren doctor` to diagnose the host, the install and rn-dev-agent 1.x leftovers; see
 [Doctor](packages/qaren-cli/README.md#doctor). A source
 install updates with `qaren update` from the checkout root, which fast-forwards,
-rebuilds and reinstalls, and refuses a checkout with local changes.
+rebuilds and reinstalls, and refuses a checkout with local changes. When the commit is
+already installed it skips the build; `qaren update --force` rebuilds it.
 
 The [CLI guide](packages/qaren-cli/README.md) covers
 [plans and receipts](packages/qaren-cli/README.md#check-a-plan),

@@ -17,6 +17,9 @@ struct Hooked {
 }
 
 impl Runner for Hooked {
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
@@ -37,6 +40,9 @@ impl Runner for Hooked {
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<Spawned> {
         self.inner.spawn_group_unchecked(spec, log)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
     }
     fn spawn_piped_unchecked(&mut self, spec: &CmdSpec, log: &Path) -> std::io::Result<PipedChild> {
         self.inner.spawn_piped_unchecked(spec, log)
@@ -142,6 +148,7 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         schema: RUN_SCHEMA.to_string(),
         run_id,
         created_at: timefmt::iso8601_utc(now),
+        machine: None,
         scenario,
         scenario_path: root.join("scenario.yaml"),
         scenario_sha256: "0".repeat(64),
@@ -150,11 +157,13 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         candidate: crate::candidate::Candidate {
             repo_root: root.clone(),
             project_root: root.join("app"),
+            app_root: None,
             app_id: "com.example.app".into(),
             git_sha: "b".repeat(40),
             git_dirty: false,
             lockfile_sha256: None,
             worktree_fingerprint: None,
+            package_manager: None,
         },
         phase: Phase::Building,
         substage: None,
@@ -172,7 +181,9 @@ fn fixture(name: &str, custody: Custody, booted_minutes_ago: Option<u64>) -> Fix
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
+        pace_ms: None,
     };
     let artifact = CachedArtifact {
         sha256: "a".repeat(64),
@@ -204,6 +215,7 @@ impl Fixture {
             ios_generated_native: false,
             record: self.record.clone(),
             started_ms: 0,
+            app_launched_ms: None,
             timings: Vec::new(),
             notes: Vec::new(),
             verb,
@@ -215,6 +227,7 @@ impl Fixture {
             build_limit: None,
             host_wait_ms: 0,
             continuation: None,
+            mock_launch: None,
         }
     }
 
@@ -367,6 +380,27 @@ fn an_unauthorised_target_shut_down_before_install_refuses_device_not_booted_wit
         );
         assert_eq!(fx.labels(), ["simctl-list"]);
     }
+}
+
+// A run that holds a device must still say how to free a terminal, not only how to clean up.
+#[test]
+fn a_held_prepare_without_a_private_terminal_keeps_the_step_that_helps() {
+    let mut fx = fixture("terminal", Custody::Borrowed { authorised: false }, None);
+    fx.runner.inner.no_terminal = Some("No space left on device".into());
+    fx.expect("pnpm install", CmdOutput::success(""));
+    // The checkout's install lock is named by the app folder and held under this process's identity.
+    std::fs::create_dir_all(fx.root.join("app")).unwrap();
+    fx.record.prepare = serde_json::from_value(
+        serde_json::json!({"pid": 999, "started_at": "start", "command": "qaren"}),
+    )
+    .unwrap();
+    let lock_root = fx.root.join("locks");
+    let mut ctx = fx.ctx("prepare");
+    let failure = install_deps(&mut ctx, &lock_root).unwrap_err();
+    let receipt = ctx.fail(failure);
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    let next = receipt.next_action;
+    assert!(next.starts_with("qaren cleanup proof-terminal --json; then end unused terminal sessions"), "{next}");
 }
 
 #[test]

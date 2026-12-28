@@ -17,6 +17,7 @@
     "test": "yarn workspace qaren-core test",
     "test:coverage": "yarn workspace qaren-core test:coverage",
     "test:integration": "yarn workspace qaren-core test:integration",
+    "test:station": "yarn workspace qaren-station test",
     "test:native:android": "yarn workspace qaren-android-runner test",
     "test:native:ios": "yarn workspace qaren-ios-runner test",
     "gate:qaren-check": "bash scripts/gate-qaren-check.sh",
@@ -33,7 +34,8 @@
     "esbuild": "^0.28.2",
     "husky": "^9.1.7",
     "oxfmt": "0.55.0",
-    "oxlint": "1.78.0"
+    "oxlint": "1.78.0",
+    "typescript": "^6.0.3"
   },
   "overrides": {
     "ip-address": ">=10.1.1",

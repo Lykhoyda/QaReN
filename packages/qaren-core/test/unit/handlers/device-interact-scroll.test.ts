@@ -102,7 +102,7 @@ for (const platform of ['ios', 'android'] as const) {
   const height = platform === 'android' ? 2400 : 844;
   const width = platform === 'android' ? 1080 : 390;
 
-  function withWindow(run: () => void): void {
+  function withWindow(run: () => void, statusBarBottom?: number): void {
     setActiveSessionInMemoryForTest({
       name: 'test-scroll-edges',
       platform,
@@ -111,7 +111,7 @@ for (const platform of ['ios', 'android'] as const) {
     });
     updateRefMapFromFlat(
       [{ ref: '@e0', type: 'Window', rect: { x: 0, y: 0, width, height }, hittable: true }],
-      { snapshotGeneration: 1, keyboardVisible: false, pointScale },
+      { snapshotGeneration: 1, keyboardVisible: false, pointScale, statusBarBottom },
     );
     try {
       run();
@@ -142,6 +142,38 @@ for (const platform of ['ios', 'android'] as const) {
       }
     });
   });
+
+  if (platform === 'android')
+    test('an Android scroll stays below a status bar taller than 48 dp', () => {
+      const down = (statusBarBottom?: number, top = 0) => {
+        let drag: number[] = [];
+        withWindow(() => {
+          drag = buildDirectionalScrollCliArgs('down', 0.6, undefined, 5000, {
+            x: 0,
+            y: top,
+            width,
+            height: 1326 - top,
+          }).map(Number);
+        }, statusBarBottom);
+        return { start: drag[2], end: drag[4] };
+      };
+      assert.equal(down().end, 127);
+      assert.deepEqual(down(66), down(), 'a shorter bar moves nothing');
+      assert.deepEqual(down(126), down(), 'a bar of exactly 48 dp moves nothing');
+      // The bar covers rows 0-141 and the runner refuses a drag that touches any of them.
+      assert.equal(down(142).end, 143);
+      assert.deepEqual(down(142, 300), down(undefined, 300), 'a list below the bar keeps its drag');
+      withWindow(() => {
+        const [, , start, , end] = buildDirectionalScrollCliArgs('up', 0.6, undefined, 5000, {
+          x: 0,
+          y: 0,
+          width,
+          height,
+        }).map(Number);
+        assert.ok(start > 142, `${start}`);
+        assert.equal(end, height - bottomInset - 1);
+      }, 142);
+    });
 
   test(`${platform} interior scroll bands keep their dead zone`, () => {
     withWindow(() => {

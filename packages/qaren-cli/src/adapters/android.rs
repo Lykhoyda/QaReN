@@ -1,5 +1,7 @@
 use crate::exec::{CmdOutput, CmdSpec};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub fn holder(run_id: &str) -> String {
     format!("qaren-{run_id}")
@@ -47,8 +49,12 @@ fn ssh_base(host: &str, args: &[String], label: &str, timeout_seconds: u64) -> C
     full.extend(args.iter().cloned());
     CmdSpec {
         core_log: false,
+        withhold_log: false,
         count_lines: false,
         recording_started: None,
+        keep_open: None,
+        private_terminal: false,
+        held: false,
         label: label.to_string(),
         program: "ssh".to_string(),
         args: full,
@@ -105,8 +111,12 @@ pub fn farm_stop_spec(host: &str, farm_path: &str, slot: u8) -> CmdSpec {
 pub fn tunnel_spec(host: &str, adb_port: u16) -> CmdSpec {
     CmdSpec {
         core_log: false,
+        withhold_log: false,
         count_lines: false,
         recording_started: None,
+        keep_open: None,
+        private_terminal: false,
+        held: false,
         label: "ssh-tunnel".to_string(),
         program: "ssh".to_string(),
         args: vec![
@@ -379,6 +389,24 @@ pub fn parse_devices(stdout: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+// None when the list could not be read, which says nothing about the device.
+pub fn serial_listed(
+    runner: &mut dyn crate::exec::Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    timeout_seconds: u64,
+) -> Option<bool> {
+    let mut spec = devices_spec(adb, server_port);
+    spec.timeout_seconds = timeout_seconds;
+    let listed = runner.run(&spec);
+    listed.ok().then(|| {
+        parse_devices(&listed.stdout)
+            .iter()
+            .any(|(row, _)| row == serial)
+    })
+}
+
 // A listed row that is not an emulator, a host:port endpoint or a wireless connection; an unreadable serial still counts.
 pub fn is_physical_serial(serial: &str) -> bool {
     !crate::scenario::is_emulator_serial(serial)
@@ -459,6 +487,21 @@ pub fn not_attached(serial: &str, port: u16) -> DeviceProblem {
             "no Android device with serial {serial} is attached to the adb server on port {port}"
         ),
         "attach the phone over USB with USB debugging enabled, then re-run".to_string(),
+    )
+}
+
+pub const DEVICE_GONE: &str = "device-gone";
+pub const METRO_PORT_HELD: &str = "metro-port";
+
+pub fn device_gone(serial: &str, physical: bool) -> DeviceProblem {
+    (
+        DEVICE_GONE,
+        format!("{serial} is no longer connected to adb: the install failed and `adb devices` does not list it"),
+        if physical {
+            format!("reconnect {serial} over USB and wake it, then re-run")
+        } else {
+            format!("start {serial} again, then re-run")
+        },
     )
 }
 
@@ -641,6 +684,9 @@ pub struct LockState {
     pub awake: Option<bool>,
     pub showing: Option<bool>,
     pub secure: Option<bool>,
+    // False while Android prints the values it assumes until its lock-screen service answers
+    // (showing and secure: KeyguardServiceDelegate's reset); None when this output cannot tell.
+    pub answered: Option<bool>,
 }
 
 impl LockState {
@@ -664,7 +710,9 @@ impl LockState {
 }
 
 // `dumpsys power` mWakefulness=, then `dumpsys window policy`'s KeyguardServiceDelegate block: exact keys only,
-// so showingAndNotOccluded= and the nested KeyguardStateMonitor's mIsShowing= never count.
+// so showingAndNotOccluded= and the nested KeyguardStateMonitor's mIsShowing= never count. Android 7 to 16
+// print that nested block only while the lock-screen service is connected. Android 17 prints neither it nor
+// secure=, but the assumed values themselves: a SIM PIN prompt is the one real state that reads the same.
 pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState {
     let awake = power.and_then(|text| {
         text.lines()
@@ -673,6 +721,7 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
     });
     let mut showing = None;
     let mut secure = None;
+    let (mut monitor, mut restricted, mut sim_secure) = (false, None, None);
     if let Some(text) = window {
         let mut lines = text.lines();
         if let Some(head) = lines
@@ -690,7 +739,13 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
                     "false" => Some(false),
                     _ => None,
                 };
-                if let Some(v) = line.trim().strip_prefix("showing=") {
+                if line.trim() == "KeyguardStateMonitor" {
+                    monitor = true;
+                } else if let Some(v) = line.trim().strip_prefix("inputRestricted=") {
+                    restricted = flag(v);
+                } else if let Some(v) = line.trim().strip_prefix("simSecure=") {
+                    sim_secure = flag(v);
+                } else if let Some(v) = line.trim().strip_prefix("showing=") {
                     showing = flag(v);
                 } else if let Some(v) = line.trim().strip_prefix("secure=") {
                     secure = flag(v);
@@ -698,10 +753,17 @@ pub fn parse_lock_state(power: Option<&str>, window: Option<&str>) -> LockState 
             }
         }
     }
+    let showing_now = showing == Some(true);
+    let answered = match (secure, sim_secure) {
+        (Some(secure), _) => Some(monitor || !(showing_now && secure)),
+        (None, Some(sim_secure)) => Some(!(showing_now && sim_secure && restricted == Some(true))),
+        (None, None) => None,
+    };
     LockState {
         awake,
         showing,
         secure,
+        answered,
     }
 }
 
@@ -731,6 +793,18 @@ pub fn device_locked(serial: &str, state: &LockState, tried: &str) -> DeviceProb
             state.describe()
         ),
         "unlock the device; for a dedicated test phone set Screen lock to None or Swipe; then re-run"
+            .to_string(),
+    )
+}
+
+// Nothing is known about a lock here, so the next step never names one.
+pub fn lock_service_not_ready(serial: &str, waited_seconds: u64) -> DeviceProblem {
+    (
+        "lock-service-not-ready",
+        format!(
+            "{serial} has finished booting, but Android's lock-screen service did not answer in {waited_seconds} s, so QaReN cannot tell whether the device is locked"
+        ),
+        "wait until the device shows its home or lock screen, then try again; if this repeats, restart the device and re-run"
             .to_string(),
     )
 }
@@ -812,6 +886,196 @@ pub fn gradle_assemble_spec(
     .env("CI", "1")
     .env("EXPO_NO_TELEMETRY", "1");
     with_gradle_opts(spec, gradle_opts)
+}
+
+// Inside the run's own folder; removed after every Gradle attempt.
+pub const NATIVE_CAP_DIR: &str = ".qaren-gradle";
+const NATIVE_CAP_FILE: &str = "qaren-native-cap.gradle";
+const NATIVE_CAP_MARKER: &str = "marker";
+// Only N and the free-space floor are filled in: every other byte is the script the builds were measured with.
+pub const NATIVE_CAP_SCRIPT: &str = include_str!("native_cap.gradle.in");
+// Below this much free space, a module with a native folder of the developer's keeps its own arguments.
+pub const NATIVE_SET_FREE_BYTES: u64 = 5 << 30;
+const NATIVE_CAP_MARKER_MAX_BYTES: u64 = 64 * 1024;
+const NATIVE_CAP_MARKER_MAX_LINES: usize = 2_000;
+const NATIVE_CAP_LINE_MAX_BYTES: usize = 512;
+const NATIVE_CAP_SHAPES: [&str; 7] = [
+    "agp", "pool", "kept", "ndkbuild", "slot", "unbound", "error",
+];
+const NATIVE_KEEP_WORDS: &str = "keep this checkout's own native build folders";
+
+pub fn native_cap_script(jobs: std::num::NonZeroU32) -> String {
+    NATIVE_CAP_SCRIPT
+        .replace("@N@", &jobs.to_string())
+        .replace("@FLOOR@", &NATIVE_SET_FREE_BYTES.to_string())
+}
+
+// The CMake arguments are part of AGP's native folder hash, so N and the floor are the only per-build values and
+// the run's paths reach the script as properties. On error `spec` is unchanged and nothing is left behind.
+pub fn cap_native_compile(
+    spec: &mut CmdSpec,
+    run_dir: &Path,
+    jobs: std::num::NonZeroU32,
+    pool: bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = run_dir.join(NATIVE_CAP_DIR);
+    let script = dir.join(NATIVE_CAP_FILE);
+    let marker = dir.join(NATIVE_CAP_MARKER);
+    let (Some(script_text), Some(marker_text)) = (script.to_str(), marker.to_str()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the run folder's path is not UTF-8",
+        ));
+    };
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&script)
+        .and_then(|mut file| file.write_all(native_cap_script(jobs).as_bytes()));
+    if let Err(error) = written {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error);
+    }
+    spec.args.extend([
+        "--init-script".to_string(),
+        script_text.to_string(),
+        format!("-Dqaren.nativeCap.marker={marker_text}"),
+    ]);
+    if !pool {
+        spec.args.push("-Dqaren.nativeCap.pool=off".into());
+    }
+    Ok(())
+}
+
+// Which one retry a capped Gradle build that failed gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapFailure {
+    // Gradle blames the init script itself: retry without it.
+    Script,
+    // ninja does not know QaReN's job pool (an app's own JOB_POOLS, or CMake older than 3.11): retry slot only.
+    PoolRejected,
+}
+
+impl CapFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CapFailure::Script => "the Gradle cap script failed the build",
+            CapFailure::PoolRejected => "ninja did not accept QaReN's job pool",
+        }
+    }
+}
+
+// Read from the tail of the failed attempt's Gradle log; any other failure is the app's and is not retried.
+pub fn cap_failure(log_tail: &str) -> Option<CapFailure> {
+    // Only the location under Gradle's failure heading: a deprecation warning names the script in the same form.
+    let lines: Vec<&str> = log_tail.lines().map(str::trim).collect();
+    let names_script = lines.windows(2).any(|pair| {
+        pair[0] == "* Where:"
+            && pair[1]
+                .strip_prefix("Initialization script '")
+                .and_then(|rest| rest.split_once('\''))
+                // Gradle may print a canonical path, so only the file name is compared.
+                .is_some_and(|(path, _)| path.ends_with(NATIVE_CAP_FILE))
+    });
+    if names_script {
+        return Some(CapFailure::Script);
+    }
+    log_tail
+        .contains("unknown pool name 'qaren_native'")
+        .then_some(CapFailure::PoolRejected)
+}
+
+// What the receipt may claim, from the marker the script wrote; `retry` is the retry that ran before this attempt.
+pub fn native_cap_applied(
+    run_dir: &Path,
+    jobs: std::num::NonZeroU32,
+    retry: Option<CapFailure>,
+) -> String {
+    use std::io::Read;
+    if retry == Some(CapFailure::Script) {
+        return "uncapped (the cap script failed the build; retried once without it)".into();
+    }
+    let path = run_dir.join(NATIVE_CAP_DIR).join(NATIVE_CAP_MARKER);
+    let Ok(file) = std::fs::File::open(&path) else {
+        return "uncapped (the Gradle cap script did not run)".into();
+    };
+    let mut bytes = Vec::new();
+    let unreadable = || "uncapped (unreadable cap marker)".to_string();
+    if file
+        .take(NATIVE_CAP_MARKER_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 > NATIVE_CAP_MARKER_MAX_BYTES
+    {
+        return unreadable();
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return unreadable();
+    };
+    let lines: Vec<(&str, &str)> = match text
+        .lines()
+        .map(|line| {
+            line.split_once(' ')
+                .filter(|(shape, _)| {
+                    line.len() <= NATIVE_CAP_LINE_MAX_BYTES && NATIVE_CAP_SHAPES.contains(shape)
+                })
+                .ok_or(())
+        })
+        .collect::<Result<Vec<_>, ()>>()
+    {
+        Ok(lines) if lines.len() <= NATIVE_CAP_MARKER_MAX_LINES => lines,
+        _ => return unreadable(),
+    };
+    if let Some((shape, rest)) = lines
+        .iter()
+        .find(|(shape, _)| matches!(*shape, "unbound" | "error"))
+    {
+        return format!("uncapped ({shape} {rest})");
+    }
+    // A variant line names `<project>:<variant>`; a module counts once however many variants it has.
+    let projects = |wanted: &str| {
+        lines
+            .iter()
+            .filter(|(shape, _)| *shape == wanted)
+            .map(|(_, rest)| rest.rsplit_once(':').map_or(*rest, |(project, _)| project))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let (pooled, kept, ndk_build) = (projects("pool"), projects("kept"), projects("ndkbuild"));
+    let slot = lines.iter().any(|(shape, _)| *shape == "slot");
+    let tail = if ndk_build > 0 {
+        format!("; ndk-build modules uncapped: {ndk_build}")
+    } else {
+        String::new()
+    };
+    let words = if retry == Some(CapFailure::PoolRejected) {
+        if slot {
+            "one CMake module at a time, jobs uncapped (ninja did not accept QaReN's job pool; retried once without the pool)".to_string()
+        } else {
+            "uncapped (ninja did not accept QaReN's job pool; the retry bound no native task)"
+                .to_string()
+        }
+    } else if pooled == 0 && kept == 0 {
+        "none (no CMake build)".to_string()
+    } else if !slot {
+        // The build stopped while Gradle was configuring, or its task graph held no CMake task.
+        "none (no CMake task ran)".to_string()
+    } else if kept == 0 {
+        format!("at most {jobs} CMake jobs at once ({pooled} modules)")
+    } else if pooled == 0 {
+        format!(
+            "one CMake module at a time, jobs uncapped (under 5 GiB free: {kept} modules {NATIVE_KEEP_WORDS})"
+        )
+    } else {
+        format!(
+            "at most {jobs} CMake jobs at once in {pooled} modules; {kept} modules {NATIVE_KEEP_WORDS}, jobs uncapped (under 5 GiB free)"
+        )
+    };
+    format!("{words}{tail}")
 }
 
 pub fn server_socket(server_port: u16) -> String {
@@ -896,6 +1160,36 @@ pub fn adb_install_spec(adb: &Path, server_port: u16, serial: &str, apk: &Path) 
     )
 }
 
+// The package manager answered: its codes are a closed vocabulary, so nothing else in the output is needed.
+pub fn install_verdict(install: &CmdOutput) -> bool {
+    install_code(install, &["INSTALL_FAILED_", "INSTALL_PARSE_FAILED_"]).is_some()
+}
+
+// The verdicts about the file itself, which every device of this ABI would repeat. The rest are about the device.
+pub fn apk_file_rejection(install: &CmdOutput) -> Option<&str> {
+    install_code(
+        install,
+        &[
+            "INSTALL_PARSE_FAILED_",
+            "INSTALL_FAILED_INVALID_APK",
+            "INSTALL_FAILED_NO_MATCHING_ABIS",
+        ],
+    )
+}
+
+fn install_code<'a>(install: &'a CmdOutput, prefixes: &[&str]) -> Option<&'a str> {
+    [&install.stdout, &install.stderr]
+        .into_iter()
+        .find_map(|text| {
+            let start = prefixes.iter().find_map(|prefix| text.find(prefix))?;
+            let code = &text[start..];
+            let end = code
+                .find(|c: char| !c.is_ascii_uppercase() && !c.is_ascii_digit() && c != '_')
+                .unwrap_or(code.len());
+            Some(&code[..end])
+        })
+}
+
 // The dev client reaches this host's Metro through adb reverse, identically on
 // tunneled emulators and USB devices.
 pub fn adb_reverse_spec(adb: &Path, server_port: u16, serial: &str, metro_port: u16) -> CmdSpec {
@@ -942,6 +1236,55 @@ pub fn adb_reverse_remove_spec(
     )
 }
 
+// adb's server ends itself when the device opens a host port that none of its mappings name, and it
+// forgets a mapping before the device closes it. This second mapping to the Metro port, under a name
+// no app opens, keeps the port known while the real mapping is removed.
+fn reverse_guard(metro_port: u16) -> String {
+    format!("localabstract:qaren-reverse-guard-{metro_port}")
+}
+
+pub fn adb_reverse_guard_spec(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    metro_port: u16,
+) -> CmdSpec {
+    adb_client(
+        "adb-reverse-guard",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "reverse",
+            &reverse_guard(metro_port),
+            &format!("tcp:{metro_port}"),
+        ],
+        30,
+    )
+}
+
+pub fn adb_reverse_guard_remove_spec(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    metro_port: u16,
+) -> CmdSpec {
+    adb_client(
+        "adb-reverse-guard-remove",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "reverse",
+            "--remove",
+            &reverse_guard(metro_port),
+        ],
+        30,
+    )
+}
+
 pub fn adb_reverse_list_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec {
     adb_client(
         "adb-reverse-list",
@@ -952,12 +1295,117 @@ pub fn adb_reverse_list_spec(adb: &Path, server_port: u16, serial: &str) -> CmdS
     )
 }
 
-// `reverse --list` lines are `<transport> tcp:<device> tcp:<host>`; the device side names the mapping.
+// `reverse --list` lines are `<transport> <device> tcp:<host>`; the device side names the mapping,
+// here the Metro mapping or its guard.
 pub fn reverse_listed(stdout: &str, port: u16) -> bool {
-    let device = format!("tcp:{port}");
+    reverse_names(stdout, &reverse_guard(port)) || reverse_names(stdout, &format!("tcp:{port}"))
+}
+
+pub fn reverse_names(stdout: &str, mapping: &str) -> bool {
     stdout
         .lines()
-        .any(|line| line.split_whitespace().nth(1) == Some(device.as_str()))
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .any(|device| device == mapping)
+}
+
+fn tcp_tables_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec {
+    adb_client(
+        "adb-tcp-tables",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "cat",
+            "/proc/net/tcp",
+            "/proc/net/tcp6",
+        ],
+        10,
+    )
+}
+
+// The device ports `adb reverse` cannot take, each with the uid that listens on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPorts {
+    // Both tables were read whole: only then does a port missing from `held` count as free.
+    pub complete: bool,
+    held: Vec<(u16, u32)>,
+}
+
+impl HeldPorts {
+    pub fn holder(&self, port: u16) -> Option<u32> {
+        let row = self.held.iter().find(|(held, _)| *held == port);
+        row.map(|(_, uid)| *uid)
+    }
+}
+
+const TCP_LISTEN: &str = "0A";
+
+// Since Android 11 the device opens a mapping on every address, so a listener on any address stops it. Android 10
+// and older open it on the loopback only; a listener elsewhere counts there too, although the mapping would work.
+pub fn parse_held_ports(output: &CmdOutput) -> HeldPorts {
+    let mut tables = 0;
+    let mut held = Vec::new();
+    for line in output.stdout.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.first() == Some(&"sl") {
+            tables += 1;
+            continue;
+        }
+        let [_, local, _, TCP_LISTEN, _, _, _, uid, ..] = fields[..] else {
+            continue;
+        };
+        let port = local
+            .rsplit_once(':')
+            .and_then(|(_, port)| u16::from_str_radix(port, 16).ok());
+        if let (Some(port), Ok(uid)) = (port, uid.parse()) {
+            held.push((port, uid));
+        }
+    }
+    HeldPorts {
+        complete: output.ok() && tables == 2,
+        held,
+    }
+}
+
+pub fn read_held_ports(
+    runner: &mut dyn crate::exec::Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+) -> HeldPorts {
+    parse_held_ports(&runner.run(&tcp_tables_spec(adb, server_port, serial)))
+}
+
+pub fn pm_list_uid_spec(adb: &Path, server_port: u16, serial: &str, uid: u32) -> CmdSpec {
+    adb_client(
+        "adb-pm-list-uid",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "pm",
+            "list",
+            "packages",
+            "--uid",
+            &uid.to_string(),
+        ],
+        10,
+    )
+}
+
+// `pm list packages --uid` lines are `package:<name> uid:<uid>`; several packages can share one uid.
+pub fn parse_uid_packages(stdout: &str) -> Vec<&str> {
+    let mut names: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("package:"))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 // adb joins the arguments of `shell` with spaces and the device shell parses the line.
@@ -975,29 +1423,39 @@ pub fn am_start_deeplink_spec(
     url: &str,
     app_id: &str,
 ) -> CmdSpec {
+    am_start_deeplink_spec_with_mock(adb, server_port, serial, url, app_id, None)
+}
+
+pub fn am_start_deeplink_spec_with_mock(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    url: &str,
+    app_id: &str,
+    mock: Option<&crate::mock_scenario::MockLaunchSpec>,
+) -> CmdSpec {
     let quoted_url = device_shell_quote(url);
-    adb_client(
-        "adb-am-start",
-        adb,
-        server_port,
-        &[
-            "-s",
-            serial,
-            "shell",
-            "am",
-            "start",
-            "-a",
-            "android.intent.action.VIEW",
-            // Expo's dev menu reads this extra and skips opening itself at launch.
-            "--ez",
-            "EXDevMenuDisableAutoLaunch",
-            "true",
-            "-d",
-            &quoted_url,
-            app_id,
-        ],
-        60,
-    )
+    let mut args = vec![
+        "-s",
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        // Expo's dev menu reads this extra and skips opening itself at launch.
+        "--ez",
+        "EXDevMenuDisableAutoLaunch",
+        "true",
+        "-d",
+        quoted_url.as_str(),
+    ];
+    if let Some(mock) = mock {
+        args.extend(["--es", "qaren.mock.scenario", mock.name.as_str()]);
+        args.extend(["--es", "qaren.mock.nonce", mock.nonce.as_str()]);
+    }
+    args.push(app_id);
+    adb_client("adb-am-start", adb, server_port, &args, 60)
 }
 
 fn adb_client(
@@ -1151,6 +1609,23 @@ pub fn pull_spec(adb: &Path, port: u16, serial: &str, path: &Path, local: &Path)
     )
 }
 
+// Prints `absent` only when the device's own shell found no such file. The exit code cannot say that: adb also exits
+// with 1 for its own errors.
+pub fn device_absent_spec(adb: &Path, port: u16, serial: &str, path: &Path) -> CmdSpec {
+    adb_client(
+        "adb-file-absent",
+        adb,
+        port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            &format!("[ -e {} ] || echo absent", path.display()),
+        ],
+        20,
+    )
+}
+
 pub fn rm_spec(adb: &Path, port: u16, serial: &str, path: &Path) -> CmdSpec {
     adb_client(
         "adb-rm",
@@ -1275,6 +1750,22 @@ pub fn pm_list_packages_spec(adb: &Path, server_port: u16, serial: &str, app_id:
         adb,
         server_port,
         &["-s", serial, "shell", "pm", "list", "packages", app_id],
+        30,
+    )
+}
+
+// -u also names an app that is gone or archived while Android keeps its data, which the next install would bring back.
+pub fn pm_list_packages_with_kept_data_spec(
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    app_id: &str,
+) -> CmdSpec {
+    adb_client(
+        "adb-pm-list-packages",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "pm", "list", "packages", "-u", app_id],
         30,
     )
 }
@@ -1479,9 +1970,11 @@ pub fn build_spec(
         let mut args = vec!["-n", "10", "pnpm"];
         args.extend(expo);
         CmdSpec::new("expo-run-android", "nice", &args, deadline_seconds)
+            .private_terminal()
     } else {
         CmdSpec::new("expo-run-android", "pnpm", &expo, deadline_seconds)
     }
+    .without_pnpm_install()
     .cwd(project_root)
     .env("CI", "1")
     .env("EXPO_NO_TELEMETRY", "1")
@@ -1834,11 +2327,411 @@ pub fn devmenu_prefs_hide_fab(existing: Option<&str>) -> DevMenuPrefs {
     }
 }
 
+fn boot_id_spec(adb: &Path, server_port: u16, serial: &str) -> CmdSpec {
+    adb_client(
+        "adb-boot-id",
+        adb,
+        server_port,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "cat",
+            "/proc/sys/kernel/random/boot_id",
+        ],
+        30,
+    )
+}
+
+fn proc_stat_spec(adb: &Path, server_port: u16, serial: &str, pid: i32) -> CmdSpec {
+    let path = format!("/proc/{pid}/stat");
+    adb_client(
+        "adb-proc-stat",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "cat", &path],
+        30,
+    )
+}
+
+fn process_parents_spec(adb: &Path, server_port: u16, serial: &str, pids: &[i32]) -> CmdSpec {
+    let pids = pids
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    adb_client(
+        "adb-process-parents",
+        adb,
+        server_port,
+        &["-s", serial, "shell", "ps", "-o", "PID,PPID", "-p", &pids],
+        30,
+    )
+}
+
+// Every pid `pidof` printed, empty when the app is not running. None for a read that did not answer cleanly.
+fn listed_pids(output: &CmdOutput) -> Option<Vec<i32>> {
+    match devmenu_process_read(output) {
+        ProcessRead::Absent => Some(Vec::new()),
+        ProcessRead::Unreadable => None,
+        ProcessRead::Running => output
+            .stdout
+            .split_whitespace()
+            .map(|pid| pid.parse().ok())
+            .collect(),
+    }
+}
+
+// The parent of each listed pid that still runs. The header line is the answer: with no row to print, Android 11
+// exits 0 and Android 14 and later exit 1.
+fn process_parents(output: &CmdOutput) -> Option<BTreeMap<i32, i32>> {
+    let mut rows = output
+        .stdout
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>());
+    if output.timed_out || rows.next()? != ["PID", "PPID"] {
+        return None;
+    }
+    rows.map(|row| match row[..] {
+        [pid, parent] => Some((pid.parse().ok()?, parent.parse().ok()?)),
+        _ => None,
+    })
+    .collect()
+}
+
+// The app among the pids of a first `pidof` look, by the rule of appProcessIds in qaren-core's
+// domain/app-process.ts: a short-lived child carries the app's name too, and its parent is the app, another pid of
+// that same look, or process 1 once the app that forked it has ended. None unless exactly one is left.
+fn single_app_pid(first: &[i32], parents: &BTreeMap<i32, i32>) -> Option<i32> {
+    let mut apps = first.iter().filter(|pid| {
+        parents
+            .get(pid)
+            .is_some_and(|parent| *parent != 1 && !first.contains(parent))
+    });
+    apps.next().filter(|_| apps.next().is_none()).copied()
+}
+
+// Field 22 of /proc/<pid>/stat. The command name in field 2 may hold spaces and parentheses, so fields are
+// counted after its last `)`, where field 3 begins.
+pub fn parse_start_ticks(stat: &str, pid: i32) -> Option<u64> {
+    let (head, rest) = stat.trim().rsplit_once(')')?;
+    if head.split_whitespace().next()? != pid.to_string() {
+        return None;
+    }
+    rest.split_whitespace().nth(22 - 3)?.parse().ok()
+}
+
+fn boot_id(output: &CmdOutput) -> Option<String> {
+    let id = output.stdout.trim();
+    let well_formed = id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    (output.ok() && well_formed).then(|| id.to_ascii_lowercase())
+}
+
+// The app's process on this device, read twice around its start ticks and installed APK. Several pids are looked at
+// again after a second, which leaves out a short-lived child of the app; a live app is in every answer, so the last
+// read only has to list its pid. A pid no longer listed then, more than one app process, or any read that did not
+// answer reads as unknown, never as the app.
+pub fn observe_app_process(
+    runner: &mut dyn crate::exec::Runner,
+    adb: &Path,
+    server_port: u16,
+    serial: &str,
+    app_id: &str,
+) -> crate::continuation::AppIdentity {
+    use crate::continuation::{AndroidProcessIdentity, AppIdentity};
+    // Labels of their own, so a run's other reads of the same commands keep counting only themselves.
+    let read = |runner: &mut dyn crate::exec::Runner, mut spec: CmdSpec, label: &str| {
+        spec.label = format!("adb-app-identity-{label}");
+        runner.run(&spec)
+    };
+    let Some(boot_id) = boot_id(&read(
+        runner,
+        boot_id_spec(adb, server_port, serial),
+        "boot-id",
+    )) else {
+        return AppIdentity::Unknown;
+    };
+    let Some(first) = listed_pids(&read(
+        runner,
+        pidof_spec(adb, server_port, serial, app_id),
+        "pidof",
+    )) else {
+        return AppIdentity::Unknown;
+    };
+    let pid = match first[..] {
+        [] => return AppIdentity::NotRunning,
+        [pid] => pid,
+        _ => {
+            runner.sleep(Duration::from_secs(1));
+            let parents = process_parents(&read(
+                runner,
+                process_parents_spec(adb, server_port, serial, &first),
+                "parents",
+            ));
+            let Some(pid) = parents.and_then(|parents| single_app_pid(&first, &parents)) else {
+                return AppIdentity::Unknown;
+            };
+            pid
+        }
+    };
+    let stat = read(
+        runner,
+        proc_stat_spec(adb, server_port, serial, pid),
+        "stat",
+    );
+    let Some(start_ticks) = stat
+        .ok()
+        .then(|| parse_start_ticks(&stat.stdout, pid))
+        .flatten()
+    else {
+        return AppIdentity::Unknown;
+    };
+    let InstalledBaseApk::Single(apk_path) = installed_base_apk(&read(
+        runner,
+        pm_path_spec(adb, server_port, serial, app_id, 30),
+        "pm-path",
+    )) else {
+        return AppIdentity::Unknown;
+    };
+    let hash = read(
+        runner,
+        sha256sum_spec(adb, server_port, serial, &apk_path),
+        "sha256sum",
+    );
+    let Some(apk_sha256) = hash
+        .ok()
+        .then(|| parse_sha256sum(&hash.stdout, &apk_path))
+        .flatten()
+    else {
+        return AppIdentity::Unknown;
+    };
+    if !listed_pids(&read(
+        runner,
+        pidof_spec(adb, server_port, serial, app_id),
+        "pidof",
+    ))
+    .is_some_and(|last| last.contains(&pid))
+    {
+        return AppIdentity::Unknown;
+    }
+    AppIdentity::KnownAndroid(AndroidProcessIdentity {
+        pid,
+        start_ticks,
+        boot_id,
+        apk_path,
+        apk_sha256,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Read from an API 30 emulator running the Test App: its stat line, boot id and base APK path.
+    const TEST_APP_STAT: &str = "6926 (evagent.testapp) S 300 300 0 0 -1 1077936448 894290 285 119845 1 11072 1285 0 0 10 -10 38 0 56366 20204216320 204354 18446744073709551615 1 1 0 0 0 0 4612 1 1073775864 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
+    const TEST_APP_BOOT_ID: &str = "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0\n";
+    const TEST_APP_APK: &str = "/data/app/~~VwHB7-dG3Md1kUF66aM1JQ==/com.rndevagent.testapp-VfkoPaEEbng523I7f_oh1Q==/base.apk";
+
+    #[test]
+    fn start_ticks_are_field_22_counted_after_the_last_parenthesis() {
+        assert_eq!(parse_start_ticks(TEST_APP_STAT, 6926), Some(56366));
+        // A command name may hold spaces and parentheses; the fields after it do not move.
+        let odd = TEST_APP_STAT.replacen("(evagent.testapp)", "(a) b (c)", 1);
+        assert_eq!(parse_start_ticks(&odd, 6926), Some(56366));
+        assert_eq!(
+            parse_start_ticks(TEST_APP_STAT, 6927),
+            None,
+            "another pid's line"
+        );
+        assert_eq!(
+            parse_start_ticks("6926 (evagent.testapp) S 300", 6926),
+            None
+        );
+    }
+
+    fn observe(reads: &[(&str, CmdOutput)]) -> crate::continuation::AppIdentity {
+        use crate::exec::Runner;
+        let mut mock = crate::exec::MockRunner::new();
+        for (command, read) in reads {
+            mock.expect_run(command, read.clone());
+        }
+        let started = mock.now_epoch_ms();
+        let seen = observe_app_process(
+            &mut mock,
+            Path::new("/sdk/platform-tools/adb"),
+            15037,
+            "emulator-5554",
+            "com.rndevagent.testapp",
+        );
+        assert_eq!(mock.remaining(), 0);
+        // A second look comes a second after the first, so a short-lived child has had time to end.
+        let looks = reads
+            .iter()
+            .filter(|(command, _)| command.starts_with("ps "))
+            .count();
+        assert_eq!(mock.now_epoch_ms() - started, 1000 * looks as u64);
+        seen
+    }
+
+    // The reads that name the Test App as pid 6926, given what the first ones and the last `pidof` answer.
+    fn observe_test_app(
+        first: &[(&'static str, CmdOutput)],
+        last: &str,
+    ) -> crate::continuation::AppIdentity {
+        let hash = "ab".repeat(32);
+        let mut reads = vec![("boot_id", CmdOutput::success(TEST_APP_BOOT_ID))];
+        reads.extend_from_slice(first);
+        reads.extend([
+            ("/proc/6926/stat", CmdOutput::success(TEST_APP_STAT)),
+            (
+                "pm path",
+                CmdOutput::success(&format!("package:{TEST_APP_APK}\n")),
+            ),
+            (
+                "sha256sum",
+                CmdOutput::success(&format!("{hash}  {TEST_APP_APK}\n")),
+            ),
+            ("pidof", CmdOutput::success(last)),
+        ]);
+        observe(&reads)
+    }
+
+    fn test_app_identity() -> crate::continuation::AppIdentity {
+        crate::continuation::AppIdentity::KnownAndroid(
+            crate::continuation::AndroidProcessIdentity {
+                pid: 6926,
+                start_ticks: 56366,
+                boot_id: "c3ddc3f6-1eaf-4363-9222-c8aa37183ff0".into(),
+                apk_path: TEST_APP_APK.into(),
+                apk_sha256: "ab".repeat(32),
+            },
+        )
+    }
+
+    #[test]
+    fn the_app_process_is_its_pid_start_ticks_boot_and_installed_apk_read_twice() {
+        use crate::continuation::AppIdentity;
+        let one = [("pidof", CmdOutput::success("6926\n"))];
+        assert_eq!(observe_test_app(&one, "6926\n"), test_app_identity());
+        assert_eq!(
+            observe_test_app(&one, "7012\n"),
+            AppIdentity::Unknown,
+            "replaced between the reads"
+        );
+        let boot = ("boot_id", CmdOutput::success(TEST_APP_BOOT_ID));
+        assert_eq!(
+            observe(&[boot, ("pidof", CmdOutput::failed(1, ""))]),
+            AppIdentity::NotRunning
+        );
+        assert_eq!(
+            observe(&[("boot_id", CmdOutput::failed(1, "error: device offline"))]),
+            AppIdentity::Unknown
+        );
+    }
+
+    // Source: the report that a check could not be continued because its healthy app had just forked a process, which
+    // `pidof` lists beside the app until it starts its own program.
+    #[test]
+    fn a_process_the_app_forked_is_not_a_second_app() {
+        use crate::continuation::AppIdentity;
+        let several = |parents: CmdOutput| {
+            [
+                ("pidof", CmdOutput::success("6926 7012\n")),
+                ("ps -o PID,PPID -p 6926,7012", parents),
+            ]
+        };
+        let beside = CmdOutput::success("  PID  PPID\n 6926   300\n 7012  6926\n");
+        let ended = CmdOutput::success("  PID  PPID\n 6926   300\n");
+        for (last, case) in [
+            ("6926\n", "ended by the last read"),
+            ("6926 7034\n", "another one at the last read"),
+        ] {
+            for parents in [&beside, &ended] {
+                assert_eq!(
+                    observe_test_app(&several(parents.clone()), last),
+                    test_app_identity(),
+                    "{case}"
+                );
+            }
+        }
+        assert_eq!(
+            observe_test_app(&several(beside), "7034 7050\n"),
+            AppIdentity::Unknown,
+            "restarted between the reads"
+        );
+        for (parents, case) in [
+            (
+                CmdOutput::success("  PID  PPID\n 6926   300\n 7012   300\n"),
+                "open in two profiles",
+            ),
+            (
+                CmdOutput {
+                    stdout: "  PID  PPID\n".into(),
+                    ..CmdOutput::failed(1, "")
+                },
+                "both ended",
+            ),
+            (
+                CmdOutput::success("  PID  PPID\n 7012     1\n"),
+                "only a child of the ended app is left",
+            ),
+            (
+                CmdOutput::failed(1, "error: device offline"),
+                "no answer about the parents",
+            ),
+        ] {
+            let [pidof, ps] = several(parents);
+            let boot = ("boot_id", CmdOutput::success(TEST_APP_BOOT_ID));
+            assert_eq!(observe(&[boot, pidof, ps]), AppIdentity::Unknown, "{case}");
+        }
+    }
+
     use std::io::Write;
     use std::process::{Command, Stdio};
+
+    // CLI README, Android installs: only a verdict about the file takes the APK out of the cache.
+    #[test]
+    fn only_a_verdict_about_the_file_rejects_the_apk() {
+        let rows = [
+            (
+                "Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: no signature]",
+                true,
+                Some("INSTALL_PARSE_FAILED_NO_CERTIFICATES"),
+            ),
+            (
+                "Failure [INSTALL_FAILED_INVALID_APK]",
+                true,
+                Some("INSTALL_FAILED_INVALID_APK"),
+            ),
+            (
+                "Failure [INSTALL_FAILED_NO_MATCHING_ABIS: res=-113]",
+                true,
+                Some("INSTALL_FAILED_NO_MATCHING_ABIS"),
+            ),
+            (
+                "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]",
+                true,
+                None,
+            ),
+            ("Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]", true, None),
+            ("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]", true, None),
+            ("adb: device 'emulator-5554' not found", false, None),
+            ("", false, None),
+        ];
+        for (answer, verdict, rejection) in rows {
+            for output in [
+                CmdOutput::failed(1, answer),
+                CmdOutput {
+                    exit_code: Some(1),
+                    stdout: answer.to_string(),
+                    ..Default::default()
+                },
+            ] {
+                assert_eq!(install_verdict(&output), verdict, "{answer}");
+                assert_eq!(apk_file_rejection(&output), rejection, "{answer}");
+            }
+        }
+    }
 
     // CLI README, Android cache hits: only an unambiguous user base APK is eligible for a hash read.
     #[test]

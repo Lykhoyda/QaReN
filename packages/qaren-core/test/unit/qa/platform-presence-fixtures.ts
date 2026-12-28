@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 export function nativeCapture() {
   const presenceCapture = {
     version: 2,
@@ -114,6 +116,23 @@ export function twoWindowOptInCapture() {
     snapshotVerdict: { ...base.snapshotVerdict, nodeCount: nodes.length },
   };
 }
+
+export interface PromptReply {
+  nodes: { type: string; label: string; identifier: string; packageName: string }[];
+}
+
+// The Android runner's own reply for the Test App's notification permission prompt, on two images whose
+// permission controllers carry different package names.
+export const permissionPromptImages = ['android-15', 'android-15-google-apis'] as const;
+export const permissionPromptReply = (
+  image: (typeof permissionPromptImages)[number] = 'android-15',
+): PromptReply =>
+  JSON.parse(
+    readFileSync(
+      new URL(`../../fixtures/android-permission-prompt/${image}.json`, import.meta.url),
+      'utf8',
+    ),
+  );
 
 export function attested<T>(nodes: T[]) {
   return {

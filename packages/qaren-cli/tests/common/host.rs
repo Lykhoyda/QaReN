@@ -54,6 +54,12 @@ impl HostRunner {
 }
 
 impl Runner for HostRunner {
+    fn private_terminal(&mut self) -> Result<(), String> {
+        self.inner.private_terminal()
+    }
+    fn left_running(&mut self) -> Option<String> {
+        self.inner.left_running()
+    }
     fn env_var(&self, name: &str) -> Option<String> {
         self.inner.env_var(name)
     }
@@ -185,6 +191,9 @@ impl Runner for HostRunner {
     ) -> PrivateOutput {
         self.calls.push(spec.clone());
         self.inner.execute_private(spec, input, interruptible)
+    }
+    fn start_held(&mut self, pid: i32) -> std::io::Result<()> {
+        self.inner.start_held(pid)
     }
     fn spawn_group_unchecked(&mut self, spec: &CmdSpec, path: &Path) -> std::io::Result<Spawned> {
         self.calls.push(spec.clone());

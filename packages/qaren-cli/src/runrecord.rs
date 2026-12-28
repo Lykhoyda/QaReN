@@ -41,7 +41,11 @@ impl Phase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PidIdentity {
     pub pid: i32,
+    // As ps prints it in the recording QaReN's own time zone and language; every version writes and reads it.
     pub started_at: String,
+    // The same moment in UTC and the C locale. Absent in a record of 2.6.0 or older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_utc: Option<String>,
     pub command: OutputText,
 }
 
@@ -94,6 +98,7 @@ impl From<StoredCoreResource> for CoreResource {
                 identity: Some(PidIdentity {
                     pid,
                     started_at,
+                    started_utc: None,
                     command,
                 }),
             },
@@ -189,9 +194,26 @@ pub struct IosPhysicalResource {
     // Set once no runner process remains and every product this run installed is proven gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
+    // The core runtime this run used. XCTest's log lies in that runtime's runner folder, which a
+    // cleanup by another QaReN version would not find through its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_runtime: Option<PathBuf>,
+    // The overrides that chose that runner folder, absolute; the cleaning process may have others, or
+    // none. Absent here while `runner_runtime` is present means the run had no override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_runner_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qaren_root: Option<PathBuf>,
+    // XCTest's log on this Mac could not be proven gone, which outlives the phone's retirement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runner_log_owed: bool,
 }
 
 impl IosPhysicalResource {
+    pub fn cleanup_owed(&self) -> bool {
+        !self.retired || self.runner_log_owed
+    }
+
     pub fn device_projection(&self) -> crate::ios_target::DeviceProjection {
         crate::ios_target::DeviceProjection::physical_iphone(&self.model, &self.os_version)
     }
@@ -336,7 +358,7 @@ pub enum RecorderKind {
     AndroidEmulator,
 }
 
-// Persisted before the spawn: a None pid means the spawn outcome is unproven.
+// Saved before the recorder runs. Only an older qaren saved a None pid, before its spawn: the outcome is unproven.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecorderResource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,6 +396,8 @@ pub struct BuildSlotResource {
 #[serde(rename_all = "snake_case")]
 pub enum BuildSlotWork {
     Finite,
+    // Only read, never written: qaren 2.6.0 and older saved it and then let `expo run:android` run at once, so a build
+    // may still run in a group that no record names.
     MetroSpawnPending,
     Metro { pgid: i32 },
 }
@@ -674,7 +698,7 @@ impl Resources {
     pub fn any_owned(&self) -> bool {
         self.build_process.is_some()
             || self.ios_simulator.is_some()
-            || self.ios_physical.as_ref().is_some_and(|phone| !phone.retired)
+            || self.ios_physical.as_ref().is_some_and(IosPhysicalResource::cleanup_owed)
             || self.metro.is_some()
             || self.farm.is_some()
             || self.tunnel.is_some()
@@ -963,6 +987,9 @@ pub struct RunRecord {
     pub schema: String,
     pub run_id: String,
     pub created_at: String,
+    // The owner's name for this machine, from QAREN_MACHINE_NAME; absent when the run was given none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub scenario: Scenario,
     pub scenario_path: PathBuf,
     pub scenario_sha256: String,
@@ -1005,12 +1032,18 @@ pub struct RunRecord {
     pub metro_bind: Option<MetroBind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_protect: Option<PlayProtectSummary>,
-    // The iOS app process the walk ended on, for a later check --continue-from.
+    // The app process a development walk ended on, on iOS or Android, for a later check --continue-from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_process: Option<crate::continuation::AppProcessRecord>,
+    // Parent-owned named mock scenario marker, omitted on ordinary runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock: Option<crate::mock_scenario::MockSummary>,
     // Set when this run was given --continue-from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<crate::continuation::Continuation>,
+    // The pace this run was asked for with --pace, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1352,15 +1385,98 @@ impl RunRecord {
     }
 }
 
-pub fn capture_pid_identity(runner: &mut dyn Runner, pid: i32) -> Option<PidIdentity> {
-    let mut cleanup_runner = crate::exec::CleanupRunner(runner);
-    let runner: &mut dyn Runner = &mut cleanup_runner;
-    let started = runner.run(&CmdSpec::new(
+// Every process whose recorded start time cleanup compares before it frees a lock or sends a signal.
+pub(crate) fn recorded_processes(record: &RunRecord) -> Vec<PidIdentity> {
+    let resources = &record.resources;
+    let build = match resources.build_process() {
+        Some(BuildProcess::Running { identity, .. }) => identity.as_ref(),
+        _ => None,
+    };
+    let core = resources.core.as_ref().and_then(|c| c.identity.as_ref());
+    let metro = resources.metro.as_ref().and_then(|m| m.identity.as_ref());
+    let tunnel = resources.tunnel.as_ref().and_then(|t| t.identity.as_ref());
+    let adb = resources.adb_server.as_ref().and_then(|s| s.identity.as_ref());
+    let recorder = resources.recorder.as_ref().and_then(|r| r.birth.as_ref());
+    let drivers = resources.runner_drivers.iter().map(|d| &d.identity);
+    [record.prepare.as_ref(), build, core, metro, tunnel, adb, recorder]
+        .into_iter()
+        .flatten()
+        .chain(drivers)
+        .cloned()
+        .collect()
+}
+
+pub(crate) const UTC_START: &str = "ps-lstart-utc";
+
+fn local_start(pid: i32, timeout_seconds: u64) -> CmdSpec {
+    CmdSpec::new(
         "ps-lstart",
         "ps",
         &["-p", &pid.to_string(), "-o", "lstart="],
-        10,
-    ));
+        timeout_seconds,
+    )
+}
+
+fn utc_start(pid: i32, timeout_seconds: u64) -> CmdSpec {
+    let mut spec = local_start(pid, timeout_seconds)
+        .env("TZ", "UTC0")
+        .env("LC_ALL", "C");
+    spec.label = UTC_START.into();
+    spec
+}
+
+pub(crate) fn recorded_start(recorded: &PidIdentity, timeout_seconds: u64) -> CmdSpec {
+    if recorded.started_utc.is_some() {
+        utc_start(recorded.pid, timeout_seconds)
+    } else {
+        local_start(recorded.pid, timeout_seconds)
+    }
+}
+
+// Whether `printed`, the answer to `recorded_start`, is the recorded process's start. None when it cannot tell.
+pub(crate) fn same_start(recorded: &PidIdentity, printed: &str) -> Option<bool> {
+    let printed = printed.trim();
+    if let Some(utc) = &recorded.started_utc {
+        return Some(printed == utc);
+    }
+    if printed == recorded.started_at {
+        return Some(true);
+    }
+    // An older record names neither its zone nor its language. Zones differ by whole quarter hours, so only this part
+    // of the clock tells another process apart; the same process shows it in every zone and language.
+    let (now, then) = quarter_clock(printed).zip(quarter_clock(&recorded.started_at))?;
+    (now != then).then_some(false)
+}
+
+// The minute within its quarter hour and the second of the clock in `printed`, wherever its language puts it.
+fn quarter_clock(printed: &str) -> Option<(u32, u32)> {
+    printed.split_whitespace().find_map(|word| {
+        let mut clock = word.split(':').map(|part| part.parse::<u32>().ok());
+        let (_, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+        clock.next().is_none().then_some((minute % 15, second))
+    })
+}
+
+pub(crate) const START_RECHECK: &str = "ps-lstart-recheck";
+
+// Whether a process now has the recorded number that can be the recorded one as well as another program.
+pub(crate) fn start_is_unclear(runner: &mut dyn Runner, recorded: &PidIdentity) -> bool {
+    if recorded.started_utc.is_some() {
+        return false;
+    }
+    let mut spec = recorded_start(recorded, 10);
+    spec.label = START_RECHECK.into();
+    let printed = runner.run(&spec);
+    printed.ok()
+        && !printed.stdout.trim().is_empty()
+        && same_start(recorded, &printed.stdout).is_none()
+}
+
+pub fn capture_pid_identity(runner: &mut dyn Runner, pid: i32) -> Option<PidIdentity> {
+    let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+    let runner: &mut dyn Runner = &mut cleanup_runner;
+    let started = runner.run(&local_start(pid, 10));
+    let started_utc = runner.run(&utc_start(pid, 10));
     let command = runner.run(&CmdSpec::new(
         "ps-command",
         "ps",
@@ -1377,6 +1493,8 @@ pub fn capture_pid_identity(runner: &mut dyn Runner, pid: i32) -> Option<PidIden
     Some(PidIdentity {
         pid,
         started_at: started.stdout.trim().to_string(),
+        started_utc: (started_utc.ok() && !started_utc.stdout.trim().is_empty())
+            .then(|| started_utc.stdout.trim().to_string()),
         command: crate::redact::OutputText::from_output(command.stdout.trim()),
     })
 }
@@ -1423,12 +1541,7 @@ fn probe_pid_birth_until(
     let Some(seconds) = probe_seconds_left(runner, deadline_ms) else {
         return (PidLiveness::Unknown, false);
     };
-    let started = runner.run(&CmdSpec::new(
-        "ps-lstart",
-        "ps",
-        &["-p", &recorded.pid.to_string(), "-o", "lstart="],
-        seconds,
-    ));
+    let started = runner.run(&recorded_start(recorded, seconds));
     if started.timed_out || started.exit_code.is_none() || !started.stderr.trim().is_empty() {
         return (PidLiveness::Unknown, false);
     }
@@ -1437,8 +1550,10 @@ fn probe_pid_birth_until(
     }
     // lstart is the birth identity; the command line is advisory only, because
     // pnpm shims exec-transition (sh -> node) after our capture.
-    if started.stdout.trim() != recorded.started_at {
-        return (PidLiveness::AliveForeign, false);
+    match same_start(recorded, &started.stdout) {
+        Some(true) => {}
+        Some(false) => return (PidLiveness::AliveForeign, false),
+        None => return (PidLiveness::Unknown, false),
     }
     // A zombie keeps its lstart but is dead: unreaped child of a live
     // parent (e.g. a build that exited while prepare still polls it).
@@ -1521,6 +1636,36 @@ pub enum RunnerPresence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A live run is never taken for a dead one in another time zone, and a reused pid still proves its run gone.
+    #[test]
+    fn a_start_time_tells_the_recorded_process_from_a_later_one() {
+        let recorded = |utc: Option<&str>| PidIdentity {
+            pid: 7,
+            started_at: "Fri Dec  4 23:30:05 2026".into(),
+            started_utc: utc.map(String::from),
+            command: OutputText::from_output("qaren"),
+        };
+        let current = recorded(Some("Fri Dec  4 22:30:05 2026"));
+        let older = recorded(None);
+        for (identity, printed, same) in [
+            (&current, "Fri Dec  4 22:30:05 2026\n", Some(true)),
+            (&current, "Fri Dec  4 23:30:05 2026\n", Some(false)),
+            (&older, "Fri Dec  4 23:30:05 2026\n", Some(true)),
+            // Kathmandu is 4 h 45 min ahead; Kiritimati is 26 h ahead of Baker Island.
+            (&older, "Sat Dec  5 04:15:05 2026\n", None),
+            (&older, "Thu Dec  3 21:30:05 2026\n", None),
+            // A Mac prints British English and German with the day first; Japanese has no clock with colons.
+            (&older, "Fri  4 Dec 23:30:05 2026\n", None),
+            (&older, "Sa  5 Dez 04:15:05 2026\n", None),
+            (&older, "金 12月 4日 23時30分05秒 2026\n", None),
+            (&older, "Fri Dec  4 23:31:05 2026\n", Some(false)),
+            (&older, "Sat Dec  5 04:15:06 2026\n", Some(false)),
+            (&older, "Sa  5 Dez 04:15:06 2026\n", Some(false)),
+        ] {
+            assert_eq!(same_start(identity, printed), same, "{identity:?} {printed}");
+        }
+    }
 
     #[test]
     fn pool_member_defaults_false_and_round_trips() {

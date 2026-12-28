@@ -194,6 +194,7 @@ fn clean_label_provenance(fields: &Map<String, Value>) -> Option<Value> {
 const MAX_NUMBER: f64 = 9_007_199_254_740_991.0;
 const STAGES: &[&str] = &[
     "walk",
+    "pace",
     "capture",
     "native-total",
     "native-reread",
@@ -217,6 +218,8 @@ const STAGES: &[&str] = &[
     "jev-validation",
     "jev-backoff",
     "screenshot",
+    "cover-layout",
+    "cover-reading",
     "cache-reuse",
     "mutation",
     "authorization",
@@ -255,6 +258,7 @@ const CODES: &[&str] = &[
     "TARGET_MOVED_BEFORE_DISPATCH",
     "CENTRE_COVERED",
     "SCREEN_EVIDENCE_INCOMPLETE",
+    "MOCK_SCENARIO_LOST",
 ];
 const NATIVE_CODES: &[&str] = &[
     "ACTION_CONTEXT_CHANGED",
@@ -367,7 +371,7 @@ fn clean_press_retry(fields: &Map<String, Value>) -> Option<Value> {
         || (outcome == "passed-late" && proof != 2)
         || !matches!(outcome, "passed-late" | "dialog-interrupted" | "capture-refused" | "process-ended" | "render-error"
             | "press-retry-screen-changed" | "press-retry-target-changed"
-            | "press-retry-no-effect" | "press-retry-evidence-unavailable")
+            | "press-retry-no-effect" | "press-retry-keyboard-closed" | "press-retry-evidence-unavailable")
         || !matches!(fields.get("firstDisposition")?.as_str()?, "none" | "possible" | "observed" | "unknown")
         || fields.get("networkIdle")?.as_str()? != "unknown"
     {
@@ -379,9 +383,28 @@ fn clean_press_retry(fields: &Map<String, Value>) -> Option<Value> {
     Some(Value::Object(fields.clone()))
 }
 
+fn clean_mock_phase(fields: &Map<String, Value>) -> Option<Value> {
+    let whole = match fields.get("phase")?.as_str()? {
+        "overlay-settled" => fields.get("reloaded")?.is_boolean() && fields.len() == 3,
+        "marker-confirmed" | "admitted" => fields.len() == 2,
+        _ => false,
+    };
+    whole.then(|| Value::Object(fields.clone()))
+}
+
+#[cfg(test)]
 fn clean(value: &Value) -> Option<Value> {
+    clean_for_run(value, false)
+}
+
+fn clean_for_run(value: &Value, allow_mock_phase: bool) -> Option<Value> {
     let fields = value.as_object()?;
     let raw_kind = fields.get("kind")?.as_str()?;
+    if raw_kind == "mock-phase" {
+        return allow_mock_phase
+            .then(|| clean_mock_phase(fields))
+            .flatten();
+    }
     if raw_kind == "press-retry" {
         return clean_press_retry(fields);
     }
@@ -653,6 +676,7 @@ fn clean(value: &Value) -> Option<Value> {
                 "blur",
                 "keyboard-hide",
                 "draw",
+                "open-link",
             ]),
             "resultCode" => Some(&[
                 "KEYBOARD_DISMISS_FAILED",
@@ -661,6 +685,8 @@ fn clean(value: &Value) -> Option<Value> {
                 "NO_TEXT_INPUT_TARGET",
                 "TEXT_ENTRY_UNVERIFIED",
                 "RUN_CANCELLED",
+                "SYSTEM_ALERT_INTERRUPTION",
+                "SYSTEM_ALERT_UNREADABLE",
                 "OTHER",
             ]),
             "code" => Some(CODES),
@@ -686,7 +712,10 @@ fn clean(value: &Value) -> Option<Value> {
                 "code-row",
                 "echo",
                 "continued-private",
+                "unread-secure",
+                "run-policy",
                 "physical-device",
+                "request-fixture",
             ]),
             "source" => Some(&["typed", "observed", "concealed", "secret", "code", "input"]),
             "readinessReason" => Some(NATIVE_READINESS_REASONS),
@@ -738,31 +767,43 @@ pub(super) struct Sink {
     log: PathBuf,
     events: usize,
     outcomes: usize,
+    allow_mock_phase: bool,
 }
 
 impl Sink {
+    #[cfg(test)]
     pub(super) fn new(log: &Path) -> Self {
+        Self::new_for_run(log, false)
+    }
+
+    pub(super) fn new_for_run(log: &Path, allow_mock_phase: bool) -> Self {
         let path = log.with_file_name("core-diagnostics.jsonl");
         Self {
-            file: crate::redact::input_namespace_present()
+            file: crate::redact::withholds_command_output()
                 .then(|| private_file(&path))
                 .flatten(),
             path,
             log: log.to_path_buf(),
             events: 0,
             outcomes: 0,
+            allow_mock_phase,
         }
     }
 
     pub(super) fn accept(&mut self, payload: &Value) {
-        let Some(event) = clean(payload) else {
+        let Some(event) = clean_for_run(payload, self.allow_mock_phase) else {
             return;
         };
         if self.file.is_none()
             && (matches!(
                 event["kind"].as_str(),
                 Some(
-                    "target-miss" | "media-withheld" | "label-provenance" | "interruption-rejected" | "press-retry"
+                    "target-miss"
+                        | "media-withheld"
+                        | "label-provenance"
+                        | "interruption-rejected"
+                        | "press-retry"
+                        | "mock-phase"
                 )
             ) || (event["kind"] == "timing"
                 && event["code"] == "CENTRE_COVERED"
@@ -847,6 +888,25 @@ mod tests {
         }
     }
 
+    // The approved design of named mock runs: three fixed startup facts, told only by a mocked run.
+    #[test]
+    fn mock_phases_are_closed_and_reach_only_a_mocked_run() {
+        let whole = [
+            json!({ "kind": "mock-phase", "phase": "overlay-settled", "reloaded": true }),
+            json!({ "kind": "mock-phase", "phase": "marker-confirmed" }),
+            json!({ "kind": "mock-phase", "phase": "admitted" }),
+        ];
+        for event in &whole {
+            assert_eq!(super::clean_for_run(event, true).as_ref(), Some(event));
+            assert_eq!(clean(event), None);
+            for (key, value) in [("phase", "private"), ("reloaded", "private"), ("name", "private")] {
+                let mut forged = event.clone();
+                forged[key] = value.into();
+                assert_eq!(super::clean_for_run(&forged, true), None, "{forged}");
+            }
+        }
+    }
+
     #[test]
     fn press_retry_is_closed_and_reaches_the_no_input_sink() {
         let event = json!({
@@ -861,6 +921,9 @@ mod tests {
         interrupted["outcome"] = json!("dialog-interrupted");
         interrupted["proofReads"] = json!(0);
         assert_eq!(clean(&interrupted), Some(interrupted.clone()));
+        let mut keyboard_only = interrupted.clone();
+        keyboard_only["outcome"] = json!("press-retry-keyboard-closed");
+        assert_eq!(clean(&keyboard_only), Some(keyboard_only.clone()));
         let mut confirmed = event.clone();
         confirmed["confirmingRead"] = json!(true);
         confirmed["readsStarted"] = json!(9);
@@ -889,6 +952,16 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("core-diagnostics.jsonl")).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(text.trim()).unwrap(), event);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Intent: a check --pace wait stays visible in the diagnostics of a run with runtime inputs.
+    #[test]
+    fn a_pace_wait_is_kept() {
+        let event = json!({
+            "kind": "metric", "stage": "pace", "edge": "end", "outcome": "ok",
+            "at": 9000, "ms": 3900, "line": 4
+        });
+        assert_eq!(clean(&event), Some(event.clone()));
     }
 
     #[test]
@@ -976,6 +1049,8 @@ mod tests {
             "NO_TEXT_INPUT_TARGET",
             "TEXT_ENTRY_UNVERIFIED",
             "RUN_CANCELLED",
+            "SYSTEM_ALERT_INTERRUPTION",
+            "SYSTEM_ALERT_UNREADABLE",
             "OTHER",
         ] {
             let mut valid = event.clone();

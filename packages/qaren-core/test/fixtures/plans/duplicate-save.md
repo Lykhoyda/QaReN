@@ -18,5 +18,5 @@ Step 8 expects `TARGET_AMBIGUOUS` under the [plan resolution contract](../../../
 6. Tap "qa-acceptance-duplicate-save"
 7. Wait for "qa-duplicate-save-screen" to appear
 ✓ "No selection yet"
-8. Tap "Save" at the bottom
+8. Tap "Save"
 ✓ "Choice B saved"

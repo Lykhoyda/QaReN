@@ -1,4 +1,5 @@
 use crate::events::Envelope;
+use crate::mock_scenario::{MockConfirmation, MockSummary};
 use crate::report::{prose, term_safe};
 use crate::runrecord::{validate_run_id, PidLiveness, RunRecord, RunState};
 use serde::Serialize;
@@ -145,6 +146,9 @@ struct Step {
     timing: Option<crate::core::RowTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    // What a person is asked to do, while the step runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cue: Option<crate::core::PersonCue>,
 }
 
 #[derive(Default)]
@@ -157,6 +161,7 @@ struct State {
     host_wait_events: Vec<Stage>,
     rows: BTreeMap<u64, Step>,
     commands: Vec<String>,
+    mock: Option<MockMark>,
     end: Option<Value>,
     first_ms: Option<u64>,
     now_ms: u64,
@@ -164,6 +169,37 @@ struct State {
     owner_dead: bool,
     terminal: bool,
     seq: u64,
+}
+
+// A mark this viewer cannot read still tells the run from an ordinary one.
+enum MockMark {
+    Read(MockSummary),
+    Unreadable,
+}
+
+impl MockMark {
+    fn of(p: &Value) -> Option<Self> {
+        let raw = p.get("mock").filter(|raw| !raw.is_null())?;
+        let read = serde_json::from_value::<MockSummary>(raw.clone()).ok();
+        Some(
+            read.filter(|mock| mock.mocked)
+                .map_or(Self::Unreadable, Self::Read),
+        )
+    }
+
+    fn note(&self, on: &mut Value) {
+        match self {
+            Self::Read(mock) => on["mock"] = json!(mock),
+            Self::Unreadable => on["mockInvalid"] = true.into(),
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            Self::Read(mock) => mock.verdict_label(),
+            Self::Unreadable => "UNQUALIFIED (malformed mock provenance)".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -178,6 +214,14 @@ fn string(p: &Value, key: &str) -> String {
         .chars()
         .take(128)
         .collect()
+}
+
+fn cue(p: &Value) -> Option<crate::core::PersonCue> {
+    let cue: crate::core::PersonCue = serde_json::from_value(p["cue"].clone()).ok()?;
+    Some(crate::core::PersonCue {
+        words: term_safe(&cue.words),
+        ..cue
+    })
 }
 
 impl State {
@@ -204,6 +248,13 @@ impl State {
                 self.run_id = string(p, "runId");
                 self.verb = string(p, "verb");
                 self.platform = string(p, "platform");
+                self.mock = MockMark::of(p);
+            }
+            // The run confirms its scenario on this same announcement.
+            "admitted" => {
+                if let Some(MockMark::Read(mock)) = &mut self.mock {
+                    mock.confirmation = MockConfirmation::Confirmed;
+                }
             }
             "stage" => {
                 let name = string(p, "name");
@@ -274,6 +325,7 @@ impl State {
                         t: p["t"].as_u64().unwrap_or(0),
                         timing: None,
                         text: None,
+                        cue: cue(p),
                     },
                 );
             }
@@ -300,6 +352,7 @@ impl State {
                         t: p["t"].as_u64().unwrap_or(0),
                         timing: serde_json::from_value(p["timing"].clone()).ok(),
                         text: None,
+                        cue: None,
                     },
                 );
             }
@@ -320,6 +373,10 @@ impl State {
                     "cleanup": {}, "timingsMs": {}});
                 if let Some(count) = p["devOverlayWarnings"].as_u64().filter(|count| *count > 0) {
                     end["devOverlayWarnings"] = count.into();
+                }
+                if let Some(mark) = MockMark::of(p) {
+                    mark.note(&mut end);
+                    self.mock = Some(mark);
                 }
                 for key in ["failureCode", "failurePhase"] {
                     if p[key].is_string() {
@@ -354,6 +411,7 @@ impl State {
     fn settle(&mut self) {
         for step in self.rows.values_mut().filter(|s| s.outcome == "running") {
             step.outcome = "unfinished".into();
+            step.cue = None;
         }
     }
 
@@ -508,8 +566,12 @@ fn step_line(s: &Step) -> String {
     )
 }
 
-fn verdict(s: &State) -> Option<String> {
+fn verdict_lines(s: &State) -> Vec<String> {
+    let mark = s.mock.as_ref().map(MockMark::line);
     if let Some(end) = &s.end {
+        if let Some(MockMark::Unreadable) = &s.mock {
+            return mark.iter().map(|line| format!("VERDICT {line}")).collect();
+        }
         let code = end["failureCode"]
             .as_str()
             .map_or(String::new(), |c| format!("  {c}"));
@@ -523,7 +585,8 @@ fn verdict(s: &State) -> Option<String> {
         } else {
             String::new()
         };
-        Some(format!(
+        let mut out: Vec<String> = mark.into_iter().collect();
+        out.push(format!(
             "VERDICT {}  (expected exit {}){code}  cleanup {}{dropped}",
             crate::report::dev_overlay_verdict(
                 &string(end, "result").to_uppercase(),
@@ -531,12 +594,34 @@ fn verdict(s: &State) -> Option<String> {
             ),
             end["expectedExit"],
             if clean { "clean" } else { "unclean" }
-        ))
+        ));
+        out
     } else if s.status() == Status::Incomplete {
-        Some("ENDED WITHOUT FINAL EVENT (telemetry incomplete)".to_string())
+        let ended = "ENDED WITHOUT FINAL EVENT (telemetry incomplete)".to_string();
+        mark.into_iter().chain([ended]).collect()
     } else {
-        None
+        Vec::new()
     }
+}
+
+fn verdict(s: &State) -> Option<String> {
+    let lines = verdict_lines(s);
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn wrap_cells(line: &str, max_cells: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut cells = 0;
+    for ch in term_safe(line).chars() {
+        let wide = if ch.is_ascii() { 1 } else { 2 };
+        if cells > 0 && cells + wide > max_cells {
+            out.push(String::new());
+            cells = 0;
+        }
+        out.last_mut().expect("it starts with one").push(ch);
+        cells += wide;
+    }
+    out
 }
 
 fn header(s: &State) -> String {
@@ -585,11 +670,31 @@ fn frame(s: &State, width: u16, height: u16) -> Vec<String> {
         lines.push("   line  kind      result                  act  capture      jev".into());
     }
     let mut footer = Vec::new();
+    if let Some(mark) = s.mock.as_ref().filter(|_| s.status() == Status::Live) {
+        // One line, cut at its end: wrapped, it could push a stage out of a small terminal on every redraw.
+        footer.push(mark.line());
+    }
+    // Words first on a line of their own: a narrow terminal cuts the end of a line, never the request's start.
+    for step in s.rows.values() {
+        if let Some(cue) = &step.cue {
+            footer.push(format!(
+                "YOUR TURN  line {}, up to {} s",
+                step.line,
+                cue.limit_ms as f64 / 1000.
+            ));
+            footer.push(format!("  {}", cue.words));
+        }
+    }
     if s.status() == Status::Live && !compact {
         footer.push("Step text appears when the run ends.".into());
     }
-    if let Some(last) = verdict(s) {
-        footer.push(last);
+    let ended = verdict_lines(s);
+    if s.mock.is_some() && !ended.is_empty() {
+        // A cut line would lose the mark, so a mocked verdict wraps instead.
+        let wrap = |line: &String| wrap_cells(line, (width as usize).saturating_sub(1));
+        footer.extend(ended.iter().flat_map(wrap));
+    } else if !ended.is_empty() {
+        footer.extend(ended);
     } else if let Some(cmd) = s.commands.last() {
         footer.push(format!("now: {cmd}"));
     }
@@ -707,6 +812,11 @@ fn plain(s: &State, printed: &mut PlainState) -> Vec<String> {
     if printed.seen.insert("header".into()) {
         out.push(header(s));
     }
+    if let Some(mark) = &s.mock {
+        if printed.seen.insert("mock".into()) {
+            out.push(mark.line());
+        }
+    }
     for step in s.rows.values() {
         let key = format!("row:{}:{}", step.operation_id, step.attempt);
         let text_key = format!("text:{}:{}", step.operation_id, step.attempt);
@@ -758,6 +868,13 @@ fn plain(s: &State, printed: &mut PlainState) -> Vec<String> {
     if let Some(wait) = s.host_wait_events.last() {
         printed.host_wait_seq = wait.seq;
     }
+    for step in s.rows.values() {
+        if let Some(cue) = &step.cue {
+            if printed.seen.insert(format!("cue:{}", step.operation_id)) {
+                out.push(format!("  ▸ {}", crate::progress::cue_text(step.line, cue)));
+            }
+        }
+    }
     for (name, label) in STAGES {
         if matches!(name, "build_lock_wait" | "host_wait") {
             continue;
@@ -791,10 +908,14 @@ fn plain(s: &State, printed: &mut PlainState) -> Vec<String> {
 }
 
 fn snapshot(s: &State) -> Value {
-    json!({"runId": s.run_id, "verb": s.verb, "platform": s.platform,
+    let mut view = json!({"runId": s.run_id, "verb": s.verb, "platform": s.platform,
         "state": match s.status() { Status::Live => "live", Status::Finished => "finished", Status::Incomplete => "incomplete" },
         "stages": STAGES.iter().filter(|(n, _)| !OPTIONAL.contains(n) || s.stages.contains_key(*n)).map(|(n, _)| s.stages.get(*n).map_or_else(|| json!({"name": n, "state": "unobserved"}), |stage| serde_json::to_value(stage).unwrap_or(Value::Null))).collect::<Vec<_>>(),
-        "steps": s.rows.values().collect::<Vec<_>>(), "end": s.end})
+        "steps": s.rows.values().collect::<Vec<_>>(), "end": s.end});
+    if let Some(mark) = &s.mock {
+        mark.note(&mut view);
+    }
+    view
 }
 
 fn regular_file(path: &Path) -> bool {
@@ -1592,6 +1713,7 @@ mod tests {
             "android_runner_packages",
             "usb_device_claim",
             "iphone_runner",
+            "iphone_runner_log",
         ] {
             let root = temp_runs(&format!("unclean-{leg}"));
             let path = root.join("check-1/logs/events.jsonl");
@@ -1965,6 +2087,59 @@ mod tests {
         assert!(!rendered.iter().any(|l| l.contains("action    running")));
     }
 
+    // Intent: someone following the run elsewhere reads the same request as the run's own terminal, while it waits.
+    #[test]
+    fn a_waiting_person_step_shows_its_request_until_the_step_reports() {
+        let mut lines = reuse_check_live();
+        lines.truncate(26);
+        let start = |seq| {
+            line(
+                seq,
+                97_000,
+                "step",
+                json!({"operationId": 7, "line": 7, "kind": "step", "t": 0,
+                       "cue": {"words": "open the Orders tab\u{1b}[2J", "limitMs": 90_000}}),
+            )
+        };
+        lines.push(start(27));
+        let waiting = folded(&lines);
+        for (width, height) in [(100, 40), (40, 18)] {
+            let rendered = frame(&waiting, width, height);
+            let at = rendered
+                .iter()
+                .position(|l| l == "YOUR TURN  line 7, up to 90 s")
+                .unwrap_or_else(|| panic!("{rendered:#?}"));
+            assert_eq!(rendered[at + 1], "  open the Orders tab[2J");
+        }
+        assert_eq!(
+            snapshot(&waiting)["steps"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["cue"],
+            json!({"words": "open the Orders tab[2J", "limitMs": 90_000})
+        );
+        let mut printed = PlainState::default();
+        let cue = "  ▸ line 7 · your turn: open the Orders tab[2J (up to 90 s)";
+        assert!(plain(&waiting, &mut printed).iter().any(|l| l == cue));
+
+        // A recovery starts the step again: still shown, never printed a second time.
+        lines.push(row(28, 7, 1, "retry", "exact", [0, 0, 0]));
+        lines.push(start(29));
+        let again = folded(&lines);
+        assert!(frame(&again, 100, 40)
+            .iter()
+            .any(|l| l.starts_with("YOUR TURN")));
+        assert!(!plain(&again, &mut printed)
+            .iter()
+            .any(|l| l.contains("your turn")));
+
+        lines.push(row(30, 7, 1, "pass", "exact", [0, 400, 0]));
+        assert!(!frame(&folded(&lines), 100, 40)
+            .iter()
+            .any(|l| l.contains("YOUR TURN")));
+    }
+
     #[test]
     fn a_finished_run_never_probes_its_owner() {
         let root = temp_runs("finished-no-probe");
@@ -1991,6 +2166,81 @@ mod tests {
             assert_eq!((code, probes), (0, 0));
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // The approved design of named mock runs: every output says that the run was mocked, so also while
+    // it still runs, and after it died before its end event.
+    #[test]
+    fn a_mocked_run_says_so_from_its_opening_event() {
+        // As long as a scenario's name may be.
+        let name = "comments-roundtrips-after-an-offline-save-and-late-server-retry";
+        let mark = |mocked: bool, confirmation: &str| json!({"mocked": mocked, "scenario": name, "confirmation": confirmation});
+        let label =
+            |confirmation| format!("MOCKED · {name} · {confirmation} (not a real-server check)");
+        let unread = "UNQUALIFIED (malformed mock provenance)".to_string();
+        let (opening, admission) = (2, 19);
+        for (read, mocked, says, key, noted) in [
+            (
+                opening,
+                true,
+                label("requested"),
+                "mock",
+                mark(true, "requested"),
+            ),
+            (
+                admission,
+                true,
+                label("confirmed"),
+                "mock",
+                mark(true, "confirmed"),
+            ),
+            (opening, false, unread, "mockInvalid", true.into()),
+        ] {
+            let mut events = reuse_check_live();
+            let mut run: Value = serde_json::from_str(&events[1]).unwrap();
+            run["payload"]["mock"] = mark(mocked, "requested");
+            events[1] = run.to_string();
+            let mut state = folded(&events[..read]);
+
+            assert_eq!(snapshot(&state)["state"], "live");
+            assert_eq!(snapshot(&state)[key], noted);
+            assert_eq!(plain(&state, &mut PlainState::default())[1], says);
+            assert!(frame(&state, 140, 40).contains(&says));
+            // The smallest terminal cuts the mark's end and still shows every stage.
+            let small = frame(&state, 32, 18);
+            let start: String = says.chars().take(25).collect();
+            assert!(
+                small.iter().any(|line| line.starts_with(&start)),
+                "{small:?}"
+            );
+            assert!(small.len() < 18, "{small:?}");
+
+            state.owner_dead = true;
+            let ended = "ENDED WITHOUT FINAL EVENT (telemetry incomplete)";
+            assert_eq!(snapshot(&state)["state"], "incomplete");
+            assert_eq!(snapshot(&state)[key], noted);
+            let printed = plain(&state, &mut PlainState::default());
+            assert_eq!(printed.last().unwrap(), &format!("{says}\n{ended}"));
+            assert!(frame(&state, 32, 18)
+                .concat()
+                .ends_with(&format!("{says}{ended}")));
+        }
+    }
+
+    // The ask that made the live mark: an ordinary run shows nothing new.
+    #[test]
+    fn an_ordinary_run_never_speaks_of_mocks() {
+        let mut state = folded(&reuse_check_live());
+        for dead in [false, true] {
+            state.owner_dead = dead;
+            let shown = format!(
+                "{:?} {:?} {}",
+                frame(&state, 140, 40),
+                plain(&state, &mut PlainState::default()),
+                snapshot(&state)
+            );
+            assert!(!shown.to_lowercase().contains("mock"), "{shown}");
+        }
     }
 
     #[test]

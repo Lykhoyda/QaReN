@@ -8,6 +8,7 @@ import {
   elementFrame,
   actionView,
   forwardedInputOf,
+  ordinaryKindOf,
   reactInputHostOf,
 } from './screen.js';
 
@@ -81,11 +82,13 @@ export const PRESSABLE_SUFFIX = '-pressable';
 export const withoutPressable = (id: string): string =>
   id.endsWith(PRESSABLE_SUFFIX) ? id.slice(0, -PRESSABLE_SUFFIX.length) : id;
 
-// Identity mirrors the runner's live check: testID, else kind and label.
+// Identity mirrors the runner's live check: testID, else label, each with its kind. A presence read and an ordinary
+// read can name one control's kind differently, so the kind an ordinary read gives also matches.
 export const sameIdentity = (e: Element, target: Element): boolean =>
-  target.testID !== undefined
-    ? e.testID === target.testID && e.kind === target.kind
-    : e.testID === undefined && e.kind === target.kind && e.label === target.label;
+  (e.kind === target.kind || ordinaryKindOf(e) === ordinaryKindOf(target)) &&
+  (target.testID !== undefined
+    ? e.testID === target.testID
+    : e.testID === undefined && e.label === target.label);
 
 export function named(
   e: Element,

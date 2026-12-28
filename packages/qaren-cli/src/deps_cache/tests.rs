@@ -3,6 +3,8 @@ use crate::exec::{CmdOutput, MockRunner, PipedChild, RealRunner, Spawned};
 use crate::runrecord::{Phase, RunRecord};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const BIRTH: &str = "Wed Aug 12 16:01:00 2026";
+
 fn key(
     repo: &Path,
     app_rel: &Path,
@@ -40,7 +42,7 @@ impl Fixture {
             "scenario":{"schema":"qaren/1","name":"deps","platform":"ios","candidate":{"project_root":"app","app_id":"test","revision":"HEAD"}},
             "scenario_path":self.0.join("config.yaml"),"scenario_sha256":"0".repeat(64),
             "candidate":{"repo_root":self.0.join("repo"),"project_root":self.0.join("repo/app"),"app_id":"test","git_sha":"a".repeat(40),"git_dirty":false,"lockfile_sha256":sha256_hex(&std::fs::read(self.0.join("repo/app/pnpm-lock.yaml")).unwrap())},
-            "phase":"created", "prepare":{"pid":999,"started_at":"start","command":"qaren"}
+            "phase":"created", "prepare":{"pid":999,"started_at":BIRTH,"command":"qaren"}
         })).unwrap();
         Ctx {
             runner,
@@ -53,6 +55,7 @@ impl Fixture {
             ios_generated_native: false,
             record,
             started_ms: 0,
+            app_launched_ms: None,
             timings: vec![],
             notes: vec![],
             verb: "pr",
@@ -64,6 +67,7 @@ impl Fixture {
             build_limit: None,
             host_wait_ms: 0,
             continuation: None,
+            mock_launch: None,
         }
     }
     fn modules(&self) {
@@ -351,10 +355,11 @@ fn receipts_report_restore_early_returns_and_preserve_skip_reasons() {
             std::fs::remove_file(f.0.join("repo/app/pnpm-lock.yaml")).unwrap();
         }
         if case == "outside-repo" {
+            std::fs::create_dir_all(f.0.join("outside")).unwrap();
             ctx.record.candidate.project_root = f.0.join("outside");
         }
         restore(&mut ctx, &f.0.join("repo"), case != "disabled").unwrap();
-        crate::commands::prepare::install_deps(&mut ctx).unwrap();
+        crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap();
         stage(&mut ctx).unwrap();
         publish(&mut ctx).unwrap();
         let receipt = crate::commands::prepare::finish_receipt(
@@ -416,7 +421,7 @@ fn receipts_measure_failed_installs_and_report_unreached_operations() {
         .mock
         .expect_run("pnpm install", CmdOutput::failed(1, "install failed"));
     let mut ctx = f.context(&mut runner, "failed-install");
-    let failure = crate::commands::prepare::install_deps(&mut ctx).unwrap_err();
+    let failure = crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap_err();
     let receipt = crate::commands::prepare::finish_receipt(
         ctx,
         crate::receipt::ReceiptResult::Failed,
@@ -489,7 +494,7 @@ fn miss_then_hit_still_installs_and_stages_before_build_mutation() {
     restore(&mut ctx, &f.0.join("repo"), true).unwrap();
     assert!(entry.join(".readers/second").is_file());
     assert!(ctx.notes.contains(&("deps_cache".into(), "hit".into())));
-    crate::commands::prepare::install_deps(&mut ctx).unwrap();
+    crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap();
     assert_eq!(ctx.record.phase, Phase::DepsInstalled);
     // A hit already has its entry, so staging runs no command at all.
     let before = ctx.runner.commands_executed();
@@ -902,7 +907,7 @@ fn partial_restore_removes_every_copied_directory() {
         .mock
         .expect_run("pnpm install --frozen-lockfile", CmdOutput::success(""));
     let mut ctx = f.context(&mut runner, "cold");
-    crate::commands::prepare::install_deps(&mut ctx).unwrap();
+    crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).unwrap();
 }
 
 #[test]
@@ -937,7 +942,7 @@ fn failed_install_disabled_cache_unsupported_layout_and_disk_do_not_publish() {
         let mut ctx = f.context(&mut runner, "failed");
         restore(&mut ctx, &f.0.join("repo"), case != "disabled").unwrap();
         if case == "install" {
-            assert!(crate::commands::prepare::install_deps(&mut ctx).is_err());
+            assert!(crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks")).is_err());
         } else {
             f.modules();
             stage(&mut ctx).unwrap();
@@ -993,7 +998,8 @@ fn marker(path: &Path, owner: Option<PidIdentity>) {
 fn owner() -> PidIdentity {
     PidIdentity {
         pid: 999,
-        started_at: "start".into(),
+        started_at: BIRTH.into(),
+        started_utc: None,
         command: crate::redact::OutputText::from_output("qaren"),
     }
 }
@@ -1010,11 +1016,11 @@ fn pruning_and_explicit_cleanup_retain_live_and_unknown_readers_regardless_of_ag
         let mut runner = MockRunner::new();
         match state {
             "live" => {
-                runner.expect_run("lstart=", CmdOutput::success("start"));
+                runner.expect_run("lstart=", CmdOutput::success(BIRTH));
                 runner.expect_run("stat=", CmdOutput::success("S"));
             }
             "unknown" => runner.expect_run("lstart=", CmdOutput::failed(1, "unreadable")),
-            "foreign" => runner.expect_run("lstart=", CmdOutput::success("different")),
+            "foreign" => runner.expect_run("lstart=", CmdOutput::success("Wed Aug 12 16:02:00 2026")),
             _ => runner.expect_run("lstart=", CmdOutput::failed(1, "")),
         };
         prune(&mut runner, &old, false).unwrap();
@@ -1039,7 +1045,7 @@ fn reader_admission_and_pruning_cannot_interleave_under_the_cache_lock() {
     let mut first = MockRunner::new();
     let mut second = MockRunner::new();
     let guard = lock(&mut first, &f.0.join("runs"), "reader", Some(&owner())).unwrap();
-    second.expect_run("lstart=", CmdOutput::success("start"));
+    second.expect_run("lstart=", CmdOutput::success(BIRTH));
     second.expect_run("stat=", CmdOutput::success("S"));
     assert!(lock(&mut second, &f.0.join("runs"), "pruner", Some(&owner())).is_err());
     drop(guard);
@@ -1065,7 +1071,7 @@ fn concurrent_publishers_keep_one_entry_and_remove_the_losing_stage() {
     // The other publisher remains alive while this one publishes.
     runner2
         .mock
-        .expect_run("lstart=", CmdOutput::success("start"));
+        .expect_run("lstart=", CmdOutput::success(BIRTH));
     runner2.mock.expect_run("stat=", CmdOutput::success("S"));
     let mut second = f.context(&mut runner2, "second");
     restore(&mut second, &f.0.join("repo"), true).unwrap();
@@ -1368,7 +1374,7 @@ fn run_cleanup_drops_only_its_markers_and_stage_and_refuses_live_or_unknown_owne
         ctx.save().unwrap();
         drop(ctx);
         if state == "live" {
-            runner.expect_run("lstart=", CmdOutput::success("start"));
+            runner.expect_run("lstart=", CmdOutput::success(BIRTH));
             runner.expect_run("stat=", CmdOutput::success("S"));
         } else if state == "unknown" {
             runner.expect_run("lstart=", CmdOutput::failed(1, "unreadable"));
@@ -1460,7 +1466,7 @@ fn operation_events_report_success_and_handled_failures() {
         events::attach(&path);
         let mut ctx = f.context(&mut runner, "events");
         restore(&mut ctx, &f.0.join("repo"), true).unwrap();
-        let installed = crate::commands::prepare::install_deps(&mut ctx);
+        let installed = crate::commands::prepare::install_deps(&mut ctx, &f.0.join("locks"));
         assert_eq!(installed.is_err(), failure == "install");
         if installed.is_ok() {
             f.modules();

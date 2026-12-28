@@ -92,6 +92,131 @@ fn real_publication_of_the_pr1142_timeline_has_no_dark_frame() {
     assert_eq!(std::fs::read(&source).unwrap(), original);
 }
 
+// Source: device QA of pull request 1708. The recording ended at 8.233 s and the clip starts at 16.459 s.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_recording_that_ends_before_the_window_publishes_its_last_frame_for_the_whole_window() {
+    let dir = common::temp_repo();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let source = record::video_path(&dir);
+    common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=16x16:r=30:d=7.3",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=green:s=16x16:r=30:d=0.933",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source),
+        &source,
+    );
+    let mut runner = qaren::exec::RealRunner::new();
+    // 8.210 s falls inside the last frame's own time, where the plain cut is empty too.
+    for (start, end, length) in [(16_459, 32_230, 15.771), (8_210, 11_210, 3.0)] {
+        assert_eq!(
+            record::publication_copy(&mut runner, &dir, Some(start), Some(end), false).reason(),
+            Some(record::VideoReason::TrimFailed),
+            "start {start}"
+        );
+        let recorded = record::recording_ended_before(&mut runner, &dir, start).unwrap();
+        assert_eq!(
+            record::hold_last_frame(&mut runner, &dir, start, end),
+            VideoStatus::Available,
+            "start {start}"
+        );
+        assert!((8_200..=8_267).contains(&recorded), "recorded: {recorded}");
+        let copy = record::published_video_path(&dir);
+        let frames = common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&copy)
+                .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]),
+            &copy,
+        );
+        let frames: Vec<&[u8]> = frames.chunks_exact(16 * 16 * 3).collect();
+        let seconds = frames.len() as f64 / 30.0;
+        assert!(
+            (seconds - length).abs() < 0.05,
+            "start {start}: {seconds} s"
+        );
+        assert!(
+            frames.iter().all(|f| f
+                .chunks_exact(3)
+                .all(|p| p[1] > 80 && p[0] < 20 && p[2] < 20)),
+            "start {start}: a frame is not the last recorded one"
+        );
+    }
+    // A window the recording reaches is not this case.
+    assert_eq!(
+        record::recording_ended_before(&mut runner, &dir, 5_000),
+        None
+    );
+}
+
+// Source: review of pull request 1708. The recording ended at 20.2 s and the last row at 22.5 s, so the clip
+// lost its last two lines.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_recording_that_ends_inside_the_window_holds_its_last_frame_to_the_last_row() {
+    let dir = common::temp_repo();
+    std::fs::create_dir_all(dir.join("media")).unwrap();
+    let source = record::video_path(&dir);
+    common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=16x16:r=30:d=18",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=green:s=16x16:r=30:d=2.2",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&source),
+        &source,
+    );
+    let mut runner = qaren::exec::RealRunner::new();
+    assert_eq!(
+        record::publication_copy(&mut runner, &dir, Some(13_600), Some(22_500), false),
+        VideoStatus::Available
+    );
+    let copy = record::published_video_path(&dir);
+    let frames = common::checked_stdout(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&copy)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]),
+        &copy,
+    );
+    let frames: Vec<&[u8]> = frames.chunks_exact(16 * 16 * 3).collect();
+    let seconds = frames.len() as f64 / 30.0;
+    assert!((seconds - 8.9).abs() < 0.05, "{seconds} s");
+    let green = |f: &&&[u8]| {
+        f.chunks_exact(3)
+            .all(|p| p[1] > 80 && p[0] < 20 && p[2] < 20)
+    };
+    let turned = frames.iter().take_while(|f| !green(f)).count() as f64 / 30.0;
+    assert!((turned - 4.4).abs() < 0.07, "green from {turned} s");
+    assert!(frames[133..].iter().all(|f| green(&f)));
+}
+
 const BURSTS: &str = "color=c=black:s=320x240:r=60:d=6,geq=lum='if(lt(N,100),20+N*5,if(lt(N,250),85+(N-180)*5,155+(N-300)*5))':cb=128:cr=128,select='lt(t,0.2)+between(t,3,3.2)+between(t,5,5.2)'";
 
 fn stores_more_than_its_gap(raw: &std::path::Path) -> bool {
@@ -201,6 +326,221 @@ fn bursty_capture_keeps_each_picture_at_its_time() {
         other => failures.push(format!("finalize: {other:?}")),
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+fn green(colour: &[u8; 3]) -> bool {
+    colour[1] > 80 && colour[0] < 40 && colour[2] < 40
+}
+
+// Source: a passing run whose video ended before its last screen change. Its recording held the change in a
+// last frame stored with a display time of 17 ms, 4 s after the frame before it.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_last_frame_with_a_short_display_time_stays_in_the_video() {
+    // Frame 251 of a 60 fps clock starts at 4.183 s, where rounding to 30 fps gives its start and end one slot.
+    for last in [250, 251, 252, 253] {
+        let dir = common::temp_repo();
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        let raw = dir.join("media/raw.mov");
+        common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color=red:s=320x240:r=60:d=5,drawbox=color=green:t=fill:enable='gte(t,1)',select='lt(t,0.4)+eq(n,{last})'"))
+                .args(["-fps_mode", "passthrough", "-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p"])
+                .arg(&raw),
+            &raw,
+        );
+        let mut runner = qaren::exec::RealRunner::new();
+        assert_eq!(
+            record::finalize(&mut runner, &dir),
+            VideoStatus::Available,
+            "{last}"
+        );
+        let frames = common::frame_colours(&record::video_path(&dir));
+        assert!(green(frames.last().unwrap()), "{last}: {:?}", frames.last());
+        let changed = frames.iter().position(green).unwrap() as f64 / 30.0;
+        assert!(
+            (changed - f64::from(last) / 60.0).abs() < 0.034,
+            "{last}: changed at {changed} s"
+        );
+        // A longer file would hide a recording that ended before the published window.
+        assert!(frames.iter().filter(|c| green(c)).count() <= 2, "{last}");
+        assert_eq!(
+            record::publication_copy(&mut runner, &dir, Some(1_000), Some(6_000), false),
+            VideoStatus::Available,
+            "{last}"
+        );
+        let held = common::frame_colours(&record::published_video_path(&dir));
+        assert!(
+            held[97..].iter().all(green),
+            "{last}: the change is not held to the last row"
+        );
+    }
+}
+
+type Filled = ((usize, usize), (usize, usize), [u8; 3]);
+
+fn white_screen_with(filled: &[Filled], image: &std::path::Path) {
+    const WIDTH: usize = 1206;
+    const HEIGHT: usize = 2622;
+    let mut pixels = vec![255u8; WIDTH * HEIGHT * 3];
+    for ((x, y), (width, height), colour) in filled {
+        for row in *y..y + height {
+            for pixel in pixels[(row * WIDTH + x) * 3..][..width * 3].chunks_exact_mut(3) {
+                pixel.copy_from_slice(colour);
+            }
+        }
+    }
+    let mut bytes = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
+    bytes.extend(pixels);
+    std::fs::write(image, bytes).unwrap();
+}
+
+// Source: the published iOS video of a passing walk ends on the final screen, or on the final step's own
+// picture. Sizes, places and colours are those of the Test App's settings on an iPhone 17: the Dynamic
+// Island, which only the video draws, solid accent colours, and one line of text that changed last.
+#[test]
+#[ignore = "requires ffmpeg and ffprobe on PATH"]
+fn a_clip_that_ends_on_another_screen_closes_with_the_last_picture() {
+    const BLACK: [u8; 3] = [0; 3];
+    const ISLAND: Filled = ((414, 42), (378, 111), BLACK);
+    const OLD_LINE: Filled = ((250, 1440), (300, 45), BLACK);
+    const NEW_LINE: Filled = ((250, 1440), (210, 45), BLACK);
+    const GREEN: Filled = ((180, 1765), (110, 110), [34, 197, 94]);
+    const PURPLE: Filled = ((320, 1765), (110, 110), [168, 85, 247]);
+    const RED: Filled = ((460, 1765), (110, 110), [239, 68, 68]);
+    const WHOLE: Filled = ((0, 0), (1206, 2622), [34, 197, 94]);
+    for (name, pictured, rotation, closes) in [
+        (
+            "same screen",
+            &[OLD_LINE, GREEN, PURPLE, RED][..],
+            "null",
+            false,
+        ),
+        (
+            "changed line",
+            &[NEW_LINE, GREEN, PURPLE, RED][..],
+            "null",
+            true,
+        ),
+        ("turned device", &[WHOLE][..], "transpose", true),
+    ] {
+        let dir = common::temp_repo();
+        std::fs::create_dir_all(dir.join("media")).unwrap();
+        std::fs::create_dir_all(dir.join("screenshots")).unwrap();
+        let clip = record::published_video_path(&dir);
+        let shot = dir.join("screenshots/01-line7.png");
+        let image = dir.join("screen.ppm");
+        white_screen_with(&[ISLAND, OLD_LINE, GREEN, PURPLE, RED], &image);
+        // The simulator records in BT.709, while a screenshot is plain RGB.
+        common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-loop",
+                    "1",
+                    "-framerate",
+                    "30",
+                    "-t",
+                    "1",
+                    "-i",
+                ])
+                .arg(&image)
+                .args([
+                    "-vf",
+                    "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                ])
+                .args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-colorspace",
+                    "bt709",
+                ])
+                .args([
+                    "-color_primaries",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_range",
+                    "tv",
+                ])
+                .arg(&clip),
+            &clip,
+        );
+        white_screen_with(pictured, &image);
+        common::checked_stdout(
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&image)
+                .args(["-vf", rotation])
+                .arg(&shot),
+            &shot,
+        );
+        let recorded = std::fs::read(&clip).unwrap();
+        let ledger: qaren::core::Ledger = serde_json::from_value(serde_json::json!({
+            "verdict":"PASS", "path":"walk", "videoPublication":"eligible",
+            "blocks":[{"key":"plan","outcome":"pass","source":"discovered"}],
+            "steps":[{"block":"plan","line":7,"attempt":1,"kind":"check","resolvedBy":"exact","t":900,
+                      "outcome":"pass","screenshot":"screenshots/01-line7.png"}],
+            "jev":{"calls":0,"medianMs":0},"llmTurns":0,"escapes":0,"recoveries":0
+        }))
+        .unwrap();
+        let mut runner = qaren::exec::RealRunner::new();
+
+        let note = record::end_on_last_picture(&mut runner, &dir, &ledger);
+
+        assert_eq!(note.is_some(), closes, "{name}: {note:?}");
+        if !closes {
+            assert_eq!(std::fs::read(&clip).unwrap(), recorded, "{name}");
+            continue;
+        }
+        assert!(note.unwrap().contains("closes with 1 s"), "{name}");
+        // Every frame shrunk to 201x437, so one line of text is still 7 pixels high.
+        let grey = |source: &std::path::Path, fit: &str| {
+            common::checked_stdout(
+                std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-i"])
+                    .arg(source)
+                    .args([
+                        "-vf",
+                        &format!("{fit}scale=201:437:flags=area,format=gray"),
+                        "-f",
+                        "rawvideo",
+                        "-",
+                    ]),
+                source,
+            )
+        };
+        let frames = grey(&clip, "");
+        let frames: Vec<&[u8]> = frames.chunks_exact(201 * 437).collect();
+        assert_eq!(
+            frames.len(),
+            60,
+            "{name}: 1 s recorded and 1 s of the picture"
+        );
+        let whole = grey(
+            &shot,
+            "scale=1206:2622:force_original_aspect_ratio=decrease,pad=1206:2622:(ow-iw)/2:(oh-ih)/2,",
+        );
+        let apart = |frame: &[u8]| {
+            frame
+                .iter()
+                .zip(&whole)
+                .filter(|(a, b)| a.abs_diff(**b) > 60)
+                .count()
+        };
+        assert!(
+            frames[..30].iter().all(|f| apart(f) > 300),
+            "{name}: the recorded part changed"
+        );
+        assert!(
+            frames[30..].iter().all(|f| apart(f) == 0),
+            "{name}: the end is not the picture"
+        );
+    }
 }
 
 fn decodes_out_of_order_by_default(raw: &std::path::Path) -> bool {
@@ -532,9 +872,15 @@ fn ios_start_retries_once_after_the_recorder_exits_early_and_the_second_start_re
 
     let spawns = recorder_spawns(&mock);
     assert_eq!(spawns.len(), 2);
-    assert!(spawns.iter().all(|s| s.args.last().unwrap().ends_with("media/raw.mov")));
+    assert!(spawns
+        .iter()
+        .all(|s| s.args.last().unwrap().ends_with("media/raw.mov")));
     assert!(run_dir.join("logs/recorder-2.started").is_file());
     assert!(!run_dir.join("logs/recorder-1.started").exists());
+    for pid in [7100, 7101] {
+        let named = common::resources_at_start(&mock, pid).recorder.unwrap();
+        assert_eq!((named.pid, named.birth.unwrap().pid), (Some(pid), pid));
+    }
     let saved = RunRecord::load(&root, &record.run_id).unwrap();
     assert_eq!(saved.resources.recorder.unwrap().pid, Some(7101));
     assert!(
@@ -620,6 +966,7 @@ fn stop_sends_sigint_and_waits_for_exit() {
         birth: Some(PidIdentity {
             pid: 7100,
             started_at: LSTART.into(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("xcrun"),
         }),
         pulled_sha256: None,
@@ -721,6 +1068,7 @@ fn pr_run_record() -> (common::TempRepo, RunRecord, PathBuf) {
         birth: Some(PidIdentity {
             pid: 7100,
             started_at: LSTART.into(),
+            started_utc: None,
             command: qaren::redact::OutputText::from_output("xcrun"),
         }),
         pulled_sha256: None,
@@ -1189,6 +1537,7 @@ fn android_stop_keeps_device_media_and_resource_when_pull_fails_then_recovers() 
     mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     mock.expect_run("pull", CmdOutput::failed(1, "Permission denied"));
+    mock.expect_run("shell [ -e", CmdOutput::success(""));
     assert_eq!(
         record::stop(&mut mock, &mut record, &root),
         Outcome::Unresolved(format!(
@@ -1295,6 +1644,8 @@ fn android_start_without_a_path_pgrep_hit_is_unavailable_and_stops() {
     mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
     mock.expect_run("pull", CmdOutput::failed(1, "no file"));
+    mock.expect_run("shell [ -e", CmdOutput::success("absent\n"));
+    mock.expect_run("shell rm -f", CmdOutput::success(""));
     let status = record::start(
         &mut mock,
         &mut record,
@@ -1307,10 +1658,79 @@ fn android_start_without_a_path_pgrep_hit_is_unavailable_and_stops() {
     )
     .unwrap_err();
     assert!(
-        matches!(status,VideoStatus::Unavailable { detail: reason, .. } if reason.contains("recorder did not start"))
+        matches!(status,VideoStatus::Unavailable { detail: reason, .. } if reason == "recorder did not start (stop: removed)")
     );
+    assert!(record.resources.recorder.is_none());
+    let named = common::resources_at_start(&mock, 7100).recorder.unwrap();
+    assert_eq!((named.pid, named.birth.unwrap().pid), (Some(7100), 7100));
     assert_eq!(mock.calls[1].timeout_seconds, 0);
     assert_eq!(mock.remaining(), 0);
+}
+
+// It never ran, so nothing on the device is asked, stopped or pulled for it.
+#[test]
+fn an_android_recorder_without_a_proven_identity_is_never_let_run() {
+    let (root, mut record) = android_walking_record();
+    let mut mock = MockRunner::new();
+    mock.expect_run("shell rm -f", CmdOutput::success(""));
+    let spawned = Spawned {
+        pid: 7100,
+        pgid: 7100,
+    };
+    mock.expect_spawn("screenrecord", spawned);
+    mock.expect_run("ps", CmdOutput::failed(1, ""));
+    mock.expect_run("ps", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let target = record::RecordTarget::Android {
+        adb: std::path::Path::new("/sdk/platform-tools/adb"),
+        port: 5155,
+        serial: "emulator-5600",
+    };
+    let status = record::start(&mut mock, &mut record, &root, target).unwrap_err();
+    assert_eq!(
+        status,
+        VideoStatus::unavailable("recorder identity was not persisted".into())
+    );
+    assert!(mock.started_held.is_empty());
+    let saved = RunRecord::load(&root, &record.run_id).unwrap();
+    assert!(saved.resources.recorder.is_none());
+    assert_eq!(mock.remaining(), 0);
+}
+
+// The record names a recorder before it runs, so cleanup can meet one that never wrote its file.
+#[test]
+fn a_failed_pull_retires_the_recorder_only_when_the_device_says_there_is_no_file() {
+    let cut_off = CmdOutput {
+        exit_code: Some(1),
+        ..CmdOutput::success("absent\n")
+    };
+    for (answer, retired) in [
+        (CmdOutput::success("absent\n"), true),
+        (CmdOutput::success(""), false),
+        (CmdOutput::failed(1, "adb: device offline"), false),
+        (cut_off, false),
+    ] {
+        let (root, mut record) = android_recording_record();
+        let mut mock = MockRunner::new();
+        mock.adb_servers.push((5155, 41));
+        mock.expect_run(
+            "adb version",
+            CmdOutput::success("Android Debug Bridge version 1.0.41"),
+        );
+        mock.expect_run("shell pkill -INT -f", CmdOutput::failed(1, ""));
+        mock.expect_run("shell pgrep -f", CmdOutput::failed(1, ""));
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        mock.expect_run("pull", CmdOutput::failed(1, "no file"));
+        mock.expect_run("shell [ -e", answer);
+        if retired {
+            mock.expect_run("shell rm -f", CmdOutput::success(""));
+        }
+        let outcome = record::stop(&mut mock, &mut record, &root);
+        assert_eq!(outcome == Outcome::Removed, retired, "{outcome:?}");
+        let saved = RunRecord::load(&root, &record.run_id).unwrap();
+        assert_eq!(saved.resources.recorder.is_none(), retired);
+        assert_eq!(mock.remaining(), 0);
+    }
 }
 
 #[test]

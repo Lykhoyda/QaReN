@@ -239,7 +239,7 @@ fn helpers() -> String {
 
 #[test]
 fn e4_run_start_helper_stop_records_typed_outcome_without_private_facts() {
-    let (mut mock, req, _repo) = passing();
+    let (mut mock, req, repo) = passing();
     mock.processes = Some(helpers());
     let receipt = run(&mut mock, &req);
     assert_eq!(receipt.result, ReceiptResult::Pass, "{:?}", receipt.failure);
@@ -250,6 +250,8 @@ fn e4_run_start_helper_stop_records_typed_outcome_without_private_facts() {
         serde_json::json!([{ "name": "netsimd", "pid": 4242, "cpu": 960, "class": "orphan", "outcome": "stopped-term", "signals": ["TERM"] }]),
         "{text}"
     );
+    // The temporary path carries numbers of its own; take it out before looking for the process.
+    let text = text.replace(&repo.display().to_string(), "<repo>");
     assert!(!text.contains("canary") && !text.contains("4243"), "{text}");
     let report = std::fs::read_to_string(&receipt.artifacts["report"]).unwrap();
     let lines: Vec<_> = report
@@ -291,6 +293,24 @@ fn e4_run_start_helper_stop_records_typed_outcome_without_private_facts() {
         json["device_helpers"],
         serde_json::json!([{ "name": "netsimd", "pid": 4242, "cpu": 960, "class": "orphan", "outcome": "stopped-term", "signals": ["TERM"] }])
     );
+}
+
+// Intent: a refused machine name ends the run before anything on the computer is changed, and an orphaned
+// helper of an earlier run is only named.
+#[test]
+fn a_refused_machine_name_leaves_an_orphaned_helper_running() {
+    let (mut mock, req, _repo) = refusing();
+    mock.processes = Some(helpers());
+    mock.inner
+        .environment
+        .insert("QAREN_MACHINE_NAME".into(), "team/mac".into());
+    let receipt = run(&mut mock, &req);
+    assert_eq!(
+        receipt.failure.as_ref().unwrap().code,
+        FailureCode::MachineNameInvalid
+    );
+    assert_eq!(receipt.device_helpers[0].pid, 4242);
+    assert!(mock.calls.iter().all(|c| c.label != "device-helper-signal"));
 }
 
 #[test]

@@ -52,7 +52,8 @@ export interface NativeRequest<A> {
 
 export interface KeyboardHideAdapter<A = unknown> {
   admit(budgetMs: number): Promise<HideAdmission<A>>;
-  appProcess(budgetMs: number): Promise<number | undefined>;
+  // The process to compare with once the line has noted one.
+  appProcess(budgetMs: number, known?: number): Promise<number | undefined>;
   state(authority: A, budgetMs: number, windowId: number): Promise<HideRead>;
   runtimeWorld(screen: Screen): number | undefined;
   blur(request: BlurRequest<A>): Promise<BlurOutcome>;
@@ -174,7 +175,7 @@ export async function runKeyboardHideLine<A>(port: HideLinePort<A>): Promise<Hid
   const pid = async (until: number): Promise<number> => {
     let sampled: number | undefined;
     try {
-      sampled = await adapter.appProcess(remaining(until));
+      sampled = await adapter.appProcess(remaining(until), baseline);
     } catch (error) {
       if (fatal(error) || error instanceof HideStop) throw error;
       throw new HideStop(KEYBOARD_HIDE_UNAVAILABLE, 'pid');

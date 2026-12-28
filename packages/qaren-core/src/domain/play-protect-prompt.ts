@@ -34,7 +34,18 @@ const SEND_LABELS = new Set(PLAY_PROTECT_SEND_LABELS);
 export type FocusRead =
   | { state: 'none' }
   | { state: 'unreadable' }
-  | { state: 'window'; token: string; packageName?: string; activity?: string };
+  | {
+      state: 'window';
+      token: string;
+      packageName?: string;
+      activity?: string;
+      // The stuck process, when the window is Android's own "isn't responding" dialog.
+      notResponding?: string;
+    };
+
+// Android sets this window title in code, in English on every device language, since at least Android 6
+// (com.android.server.am.AppNotRespondingDialog). The dialog's window names no package.
+const NOT_RESPONDING_TITLE = /^Application Not Responding: (\S+)$/;
 
 // One `dumpsys window` focus line: `mCurrentFocus=Window{<token> u<user> <package>/<activity>}`.
 export function parseFocusedWindow(output: string): FocusRead {
@@ -43,7 +54,10 @@ export function parseFocusedWindow(output: string): FocusRead {
   if (/mCurrentFocus=null(?:\s|$)/.test(line)) return { state: 'none' };
   const window = /mCurrentFocus=Window\{([0-9a-f]+) u\d+ ([^}]*)\}/.exec(line);
   if (!window) return { state: 'unreadable' };
-  const component = /^([A-Za-z][\w.]*)\/([\w.$]+)$/.exec(window[2].trim());
+  const title = window[2].trim();
+  const notResponding = NOT_RESPONDING_TITLE.exec(title)?.[1];
+  if (notResponding !== undefined) return { state: 'window', token: window[1], notResponding };
+  const component = /^([A-Za-z][\w.]*)\/([\w.$]+)$/.exec(title);
   if (!component) return { state: 'window', token: window[1] };
   const cls = component[2];
   return {

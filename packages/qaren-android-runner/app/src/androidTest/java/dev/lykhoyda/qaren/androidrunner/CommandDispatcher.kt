@@ -6,8 +6,10 @@ package dev.lykhoyda.qaren.androidrunner
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
@@ -55,7 +57,9 @@ class NoTextInputTargetException(message: String) :
 class TextTargetFocusFailedException(message: String) :
     TypedRunnerException("TEXT_TARGET_FOCUS_FAILED", message, MutationDisposition.NONE)
 
-class FocusTargetOccludedException(message: String) :
+// cover: the clickable node drawn above the target, in the snapshot's frame and identifier terms; absent when
+// a higher window covers the point.
+class FocusTargetOccludedException(message: String, val cover: JSONObject? = null) :
     TypedRunnerException("FOCUS_TARGET_OCCLUDED", message, MutationDisposition.NONE)
 
 // Story 10 (#391): distinct from "no target" so the bridge descends to its
@@ -84,6 +88,10 @@ class CommandDispatcher(
     private val device: UiDevice = UiDevice.getInstance(instrumentation)
 
     companion object {
+        // The live focus section only: a full dump can print an earlier ANR's saved focus first.
+        internal val FOCUS_DUMP =
+            if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows"
+
         val SUPPORTED_COMMANDS = listOf(
             "snapshot", "tap", "press", "type", "fill", "verifyInput", "drag", "swipe",
             "scroll", "screenshot", "back", "dismissKeyboard", "keyboard", "longPress",
@@ -95,6 +103,11 @@ class CommandDispatcher(
             "tap", "press", "type", "fill", "drag", "swipe", "scroll", "back",
             "dismissKeyboard", "keyboard", "longPress", "pinch", "systemAlertTap",
         )
+        // The reads that follow an answered press. A refusal here cancels a press that may have landed.
+        private val SETTLE_READS = setOf("isWindowUpdating", "snapshot")
+
+        // A closing full-screen sheet left the app without a readable window for 254 ms on a loaded API 37 emulator.
+        private const val APP_WINDOW_RETURN_MS = 2_000L
         private const val OTHER_LABEL = "\u0000"
 
         // GH #378: cold-start-only relaunch wait. The windows-based fast-path below
@@ -118,6 +131,12 @@ class CommandDispatcher(
             Pattern.compile(".+\\.(\\w*EditText|\\w*AutoCompleteTextView)$")
 
         const val CLICKABLE_ANCESTOR_MAX_DEPTH = 16
+
+        // Past this many nodes the painted-cover read gives up, which leaves the tap to the other checks.
+        const val PAINT_MAX_NODES = 5_000
+
+        // Longer than the platform's own activity transition, 450 ms at normal animation speed.
+        const val PAINT_RECHECK_MS = 500L
 
         const val OCCLUDED_MESSAGE =
             "FOCUS_TARGET_OCCLUDED: the tap point is covered by another element; no tap was performed"
@@ -168,7 +187,10 @@ class CommandDispatcher(
                         KeyboardHidePolicy.STATE_COMMAND,
                     )
                 }
-                ?.let { QaHierarchy.front(liveWindows(), it) }
+                ?.let {
+                    val budgetMs = if (command in SETTLE_READS) APP_WINDOW_RETURN_MS else 0L
+                    QaHierarchy.awaitFront(it, budgetMs, SystemClock::uptimeMillis, SystemClock::sleep, ::liveWindows)
+                }
                 ?: return error("ACTION_CONTEXT_CHANGED", "QA read requires the unchanged foreground target; no recovery attempted")
             if (edgeApp != null && front is QaHierarchy.Front.Alert && front.window.packageName == PlayProtectPrompt.OWNER) {
                 return error(
@@ -344,9 +366,8 @@ class CommandDispatcher(
             AndroidInputFront.KeyOwner.UNKNOWN
         }
         val deadline = SystemClock.uptimeMillis() + BACK_FOCUS_READ_MS
-        // The live focus section only: a full dump can print an earlier ANR's saved focus first.
         val focus = try {
-            readFocus(deadline, if (Build.VERSION.SDK_INT >= 29) "dumpsys window displays" else "dumpsys window windows")
+            readFocus(deadline)
         } catch (e: Exception) {
             null
         }
@@ -370,8 +391,8 @@ class CommandDispatcher(
         return JSONObject().put("pressed", sendKey(KeyEvent.KEYCODE_BACK, 0, keyAt)).put("backGuard", guard)
     }
 
-    private fun readFocus(until: Long, dump: String = "dumpsys window"): PlayProtectPrompt.Focus? {
-        val fd = instrumentation.uiAutomation.executeShellCommand(dump)
+    private fun readFocus(until: Long): PlayProtectPrompt.Focus? {
+        val fd = instrumentation.uiAutomation.executeShellCommand(FOCUS_DUMP)
         return ParcelFileDescriptor.AutoCloseInputStream(fd).use { stream ->
             PlayProtectPrompt.readFocusLine(stream, until, SystemClock::uptimeMillis, SystemClock::sleep)
         }?.let(PlayProtectPrompt::focus)
@@ -721,16 +742,22 @@ class CommandDispatcher(
         val started = SystemClock.uptimeMillis()
         val generation = reserveGeneration()
         val deadline = started + 10_000
-        while (QaHierarchy.front(liveWindows(), appPackage) == null && SystemClock.uptimeMillis() < deadline) {
-            SystemClock.sleep(100)
-        }
+        dropCachedNodes()
         val handles = if (presenceBudgetMs != null) mutableListOf<AccessibilityNodeInfo>() else null
         val allowance = sampleAllowance(presenceBudgetMs?.let { started + it })
         try {
-            val enumerated = enumerateQa(appPackage, handles, allowance)
-                ?: throw AccessibilityUnavailableException(
+            // One window list per attempt, for both the wait and the read: with two, a prompt that opens in
+            // between leaves the second one without the app and fails the read before the wait is over.
+            var enumerated = enumerateQa(appPackage, handles, allowance)
+            while (enumerated == null && SystemClock.uptimeMillis() < deadline) {
+                SystemClock.sleep(100)
+                enumerated = enumerateQa(appPackage, handles, allowance)
+            }
+            if (enumerated == null) {
+                throw AccessibilityUnavailableException(
                     "App $appPackage is foreground but absent from UIAutomator accessibility after 10000ms; restart the qaren-android-runner session or fix the app's accessibility exposure"
                 )
+            }
             val (windows, assembled, exhausted, sampleFailed) = enumerated
             val presence = presenceBudgetMs?.let {
                 PresencePass(appPackage, generation, started, it, windows, assembled, exhausted,
@@ -756,6 +783,7 @@ class CommandDispatcher(
                 .put("snapshotGeneration", generation)
                 .put("pointScale", instrumentation.targetContext.resources.displayMetrics.density.toDouble())
                 .apply {
+                    QaHierarchy.statusBarBottom(windows, appPackage, displayBounds())?.let { put("statusBarBottom", it) }
                     if (fresh) put("requiresFreshGeneration", true) else put("keyboardVisible", assembled.keyboardVisible)
                     val alertIndex = if (presence == null) assembled.appAlertWindowIndex else presence.appAlertWindowIndex()
                     if (complete) alertIndex?.let { put("appAlertWindowIndex", it) }
@@ -768,6 +796,19 @@ class CommandDispatcher(
                 }
         } finally {
             if (Build.VERSION.SDK_INT < 33) handles?.forEach { it.recycle() }
+        }
+    }
+
+    // Android refreshes a cached node only when the app sends an accessibility event for it. React Native
+    // sends none when a testID changes, so a cached read can keep the old one. Dropping the cache only when
+    // a testID is missing is not enough: the old one still matches, on a control that no longer has it.
+    // Below API 34, setting the service info again is the only public call that drops the cache.
+    private fun dropCachedNodes() {
+        val automation = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT >= 34) {
+            automation.clearCache()
+        } else {
+            automation.serviceInfo?.let { automation.serviceInfo = it }
         }
     }
 
@@ -1078,7 +1119,7 @@ class CommandDispatcher(
 
     private fun rawWindow(info: AccessibilityWindowInfo, packageName: String?): QaHierarchy.RawWindow {
         val bounds = Rect().also { info.getBoundsInScreen(it) }
-        return QaHierarchy.RawWindow(
+        val window = QaHierarchy.RawWindow(
             id = info.id,
             kind = when (info.type) {
                 AccessibilityWindowInfo.TYPE_APPLICATION -> QaHierarchy.WindowKind.APPLICATION
@@ -1091,6 +1132,15 @@ class CommandDispatcher(
             bounds = QaHierarchy.Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
             focused = info.isFocused,
         )
+        return window.copy(launcherBar = QaHierarchy.isLauncherBar(window, barLauncher, displayBounds()))
+    }
+
+    // SystemUI gives the navigation bar to the launcher named here. The home app is no proof: another
+    // package can hold that role while this launcher still draws the bar.
+    private val barLauncher: String? by lazy {
+        val resources = instrumentation.context.resources
+        val id = resources.getIdentifier("config_recentsComponentName", "string", "android")
+        if (id == 0) null else ComponentName.unflattenFromString(resources.getString(id))?.packageName
     }
 
     private fun liveWindowsOrNull(): List<QaHierarchy.RawWindow>? =
@@ -1206,6 +1256,8 @@ class CommandDispatcher(
         if (node.secure) json.put("secure", true)
         if (node.heading) json.put("heading", true)
         if (node.focused) json.put("focused", true)
+        if (node.textHandle) json.put("textHandle", true)
+        node.drawingOrder?.let { json.put("drawingOrder", it) }
         return json
     }
 
@@ -1303,6 +1355,7 @@ class CommandDispatcher(
                 appPackage,
                 includeSystemUi,
                 requestedPoint(cmd),
+                coverScreenshotAllowed(cmd),
             )
             val editable = target.isEditable
             val dispatched = try {
@@ -1417,6 +1470,7 @@ class CommandDispatcher(
         appPackage: String?,
         includeSystemUi: Boolean,
         requested: Point?,
+        coverScreenshot: Boolean,
     ): AccessibilityNodeInfo {
         if (!includeSystemUi && appPackage == null) {
             throw ExactPressException(
@@ -1486,7 +1540,7 @@ class CommandDispatcher(
             )
         }
         matches.forEach { if (it !== chosen) it.recycle() }
-        return clickableAncestorOrSelf(chosen, requested)
+        return clickableAncestorOrSelf(chosen, requested, coverScreenshot)
     }
 
     private fun nodeContaining(
@@ -1509,6 +1563,7 @@ class CommandDispatcher(
     private fun clickableAncestorOrSelf(
         node: AccessibilityNodeInfo,
         requested: Point,
+        coverScreenshot: Boolean,
     ): AccessibilityNodeInfo {
         if (!liveTargetContains(node, requested)) {
             node.recycle()
@@ -1548,7 +1603,7 @@ class CommandDispatcher(
             owner
         }
         try {
-            requireUnoccluded(clickable, requested)
+            requireUnoccluded(clickable, requested, coverScreenshot)
             return clickable
         } catch (error: Throwable) {
             clickable.recycle()
@@ -1557,10 +1612,16 @@ class CommandDispatcher(
     }
 
     // DISPATCH_OCCLUSION_GUARD_V1: an enabled clickable node of the target's window
-    // drawn above it, or a window above it, at the point refuses the tap.
+    // drawn above it, or a window above it at the point, refuses the tap. Only when the
+    // request allows a screenshot does a view painted over the whole target refuse it too.
+    // Reported draw order can put a hidden node on top (see PaintedCover), so one that such
+    // a screenshot proves hidden covers nothing, unless the view hiding it is drawn over the
+    // target too: that view is then the cover.
     private fun requireUnoccluded(
         target: AccessibilityNodeInfo,
         requested: Point,
+        coverScreenshot: Boolean,
+        rechecked: Boolean = false,
     ) {
         val targetPath = zOrderPath(target) ?: throw exactTargetZOrderUnresolved()
         val window = instrumentation.uiAutomation.windows.firstOrNull { it.id == target.windowId }
@@ -1571,6 +1632,8 @@ class CommandDispatcher(
         var visited = 0
         var sameWindow = ExactPressSafety.OcclusionVerdict.CLEAR
         val bounds = Rect()
+        var cover: JSONObject? = null
+        var hiddenAbove = false
         while (stack.isNotEmpty() && visited++ < 20_000) {
             val candidate = stack.removeLast()
             for (index in 0 until candidate.childCount) {
@@ -1585,6 +1648,19 @@ class CommandDispatcher(
                     ExactPressSafety.sameWindowOcclusion(targetPath, it)
                 } ?: ExactPressSafety.OcclusionVerdict.UNKNOWN
             }
+            if (sameWindow == ExactPressSafety.OcclusionVerdict.OCCLUDED) {
+                val hiding = paintedCover(candidate, root, coverScreenshot)
+                if (hiding == null) {
+                    cover = coverOf(candidate.viewIdResourceName, bounds)
+                } else if (
+                    ExactPressSafety.sameWindowOcclusion(targetPath, hiding.path) == ExactPressSafety.OcclusionVerdict.CLEAR
+                ) {
+                    hiddenAbove = true
+                    sameWindow = ExactPressSafety.OcclusionVerdict.CLEAR
+                } else {
+                    cover = hiding.cover
+                }
+            }
             candidate.recycle()
             if (sameWindow != ExactPressSafety.OcclusionVerdict.CLEAR) break
         }
@@ -1597,7 +1673,7 @@ class CommandDispatcher(
             requested.y,
         )
         when (ExactPressSafety.occlusionOutcome(sameWindow, otherWindows)) {
-            ExactPressSafety.Outcome.OCCLUDED -> throw FocusTargetOccludedException(OCCLUDED_MESSAGE)
+            ExactPressSafety.Outcome.OCCLUDED -> throw FocusTargetOccludedException(OCCLUDED_MESSAGE, cover)
             ExactPressSafety.Outcome.UNRESOLVED -> throw exactTargetZOrderUnresolved()
             ExactPressSafety.Outcome.CLEAR -> Unit
         }
@@ -1609,11 +1685,103 @@ class CommandDispatcher(
                 "Exact Android occlusion traversal exhausted its budget; refusing partial evidence.",
             )
         }
+        val painted = paintedCover(target, root, coverScreenshot)?.cover
+        if (rechecked && painted != null) throw FocusTargetOccludedException(OCCLUDED_MESSAGE, painted)
+        if (rechecked || (painted == null && !hiddenAbove)) return
+        // An animation moves pixels before the reported frames agree, so one picture never decides. Every
+        // check runs again, because the tap may now go out later than the first ones were made.
+        SystemClock.sleep(PAINT_RECHECK_MS)
+        if (!target.refresh() || !liveTargetContains(target, requested)) throw exactTargetNotHittable()
+        requireUnoccluded(target, requested, coverScreenshot, rechecked = true)
+    }
+
+    private class HidingView(val cover: JSONObject, val path: List<ExactPressSafety.ZOrderStep>)
+
+    // The screenshot stays in memory and only answers whether the target is on screen.
+    private fun paintedCover(
+        target: AccessibilityNodeInfo,
+        root: AccessibilityNodeInfo,
+        coverScreenshot: Boolean,
+    ): HidingView? {
+        val nodes = mutableListOf<PaintedCover.Node>()
+        val steps = mutableListOf<ExactPressSafety.ZOrderStep>()
+        val identifiers = mutableListOf<String?>()
+        var targetIndex: Int? = null
+        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int?>>()
+        stack.addLast(AccessibilityNodeInfo.obtain(root) to null)
+        val onScreen = Rect()
+        val full = Rect()
+        while (stack.isNotEmpty()) {
+            val (node, parent) = stack.removeLast()
+            val index = nodes.size
+            if (node == target) targetIndex = index
+            node.getBoundsInScreen(onScreen)
+            // The only size a node reports before its viewport clips it.
+            @Suppress("DEPRECATION")
+            node.getBoundsInParent(full)
+            nodes.add(
+                PaintedCover.Node(
+                    parent = parent,
+                    rect = boundsOf(onScreen),
+                    visible = node.isVisibleToUser,
+                    content = PaintedCover.contentOf(node.className?.toString(), node.text?.toString()),
+                    whole = onScreen.width() >= full.width() - 1 && onScreen.height() >= full.height() - 1,
+                ),
+            )
+            identifiers.add(node.viewIdResourceName)
+            steps.add(zOrderStep(node))
+            for (child in node.childCount - 1 downTo 0) node.getChild(child)?.let { stack.addLast(it to index) }
+            node.recycle()
+            if (nodes.size >= PAINT_MAX_NODES) {
+                while (stack.isNotEmpty()) stack.removeLast().first.recycle()
+                return null
+            }
+        }
+        val bound = targetIndex ?: return null
+        val cover = PaintedCover.coverOf(nodes, bound, coverScreenshot, ::screenPixels) ?: return null
+        val rect = nodes[cover].rect
+        return HidingView(
+            coverOf(identifiers[cover], Rect(rect.left, rect.top, rect.right, rect.bottom)),
+            generateSequence(cover) { nodes[it].parent }.map { steps[it] }.toList().asReversed(),
+        )
+    }
+
+    // Instrumented tests count the pictures it takes.
+    internal var takeCoverScreenshot: () -> Bitmap? = { instrumentation.uiAutomation.takeScreenshot() }
+
+    // Only the core knows whether the run withholds screenshots, so a request that does not say takes none.
+    private fun coverScreenshotAllowed(cmd: JSONObject) = cmd.optBoolean("coverScreenshot", false)
+
+    private fun screenPixels(): PaintedCover.Pixels? {
+        val shot = takeCoverScreenshot() ?: return null
+        // A hardware bitmap refuses getPixels.
+        val readable = shot.copy(Bitmap.Config.ARGB_8888, false)
+        shot.recycle()
+        if (readable == null) return null
+        val argb = IntArray(readable.width * readable.height)
+        readable.getPixels(argb, 0, readable.width, 0, 0, readable.width, readable.height)
+        return PaintedCover.Pixels(readable.width, readable.height, argb).also { readable.recycle() }
+    }
+
+    private fun boundsOf(rect: Rect) = QaHierarchy.Bounds(rect.left, rect.top, rect.right, rect.bottom)
+
+    // Only the resource id names it: a content description is app text.
+    private fun coverOf(resourceName: String?, bounds: Rect): JSONObject {
+        val cover = JSONObject().put("x", bounds.left).put("y", bounds.top)
+            .put("width", bounds.width()).put("height", bounds.height())
+        val identifier = normalizeIdentifier(resourceName.orEmpty())
+        return if (identifier.isBlank()) cover else cover.put("identifier", identifier)
     }
 
     // The exact focus tap binds the input's own accessibility node, then runs the
     // same occlusion guard before any tap.
-    private fun requireFocusTapUnoccluded(input: UiObject2, appPackage: String?, x: Int, y: Int) {
+    private fun requireFocusTapUnoccluded(
+        input: UiObject2,
+        appPackage: String?,
+        x: Int,
+        y: Int,
+        coverScreenshot: Boolean,
+    ) {
         val node = inputNode(input, appPackage) ?: throw ExactPressException(
             "INTERACTION_NOT_ACTUATED",
             "none",
@@ -1621,7 +1789,7 @@ class CommandDispatcher(
             "The exact Android input could not be bound to one accessibility node; no tap or typing was performed.",
         )
         try {
-            requireUnoccluded(node, Point(x, y))
+            requireUnoccluded(node, Point(x, y), coverScreenshot)
         } finally {
             node.recycle()
         }
@@ -1683,21 +1851,17 @@ class CommandDispatcher(
             "refusing rather than pressing a possibly covered control.",
     )
 
+    private fun zOrderStep(node: AccessibilityNodeInfo) = ExactPressSafety.ZOrderStep(
+        nodeIdentity = node.hashCode(),
+        drawingOrder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) node.drawingOrder else null,
+    )
+
     private fun zOrderPath(node: AccessibilityNodeInfo): List<ExactPressSafety.ZOrderStep>? {
         val path = mutableListOf<ExactPressSafety.ZOrderStep>()
         var current: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
         var depth = 0
         while (current != null && depth++ < 64) {
-            path.add(
-                ExactPressSafety.ZOrderStep(
-                    nodeIdentity = current.hashCode(),
-                    drawingOrder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        current.drawingOrder
-                    } else {
-                        null
-                    },
-                ),
-            )
+            path.add(zOrderStep(current))
             val parent = current.parent
             current.recycle()
             current = parent
@@ -1774,7 +1938,13 @@ class CommandDispatcher(
                     )
                 }
             }
-            requireFocusTapUnoccluded(target, cmd.optString("appBundleId").ifBlank { null }, fx, fy)
+            requireFocusTapUnoccluded(
+                target,
+                cmd.optString("appBundleId").ifBlank { null },
+                fx,
+                fy,
+                coverScreenshotAllowed(cmd),
+            )
             guardPoint(fx, fy)
             gate.counted(Primitive.FOCUS) { device.click(fx, fy) }
             val deadline = SystemClock.uptimeMillis() + cmd.optLong("focusWaitMs", 1500L)

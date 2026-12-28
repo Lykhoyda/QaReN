@@ -2,7 +2,7 @@
 // (pure types, zero Node imports — safe to reference from the browser build).
 // Drift between server and UI is now a compile error caught by `npm run
 // typecheck`, not a silent `as`-cast mismatch.
-import type { ActionRunResult, E2eFlowResult } from '../wire-types';
+import type { ActionRunResult, E2eFlowResult } from './wire-types';
 
 export type {
   AgentEventFamily as Family,
@@ -14,7 +14,7 @@ export type {
   E2eRunIndexEntry,
   ActionSummary,
   ActionRunResult,
-} from '../wire-types';
+} from './wire-types';
 
 // ── UI-only shapes (no server twin) ──────────────────────────────────
 

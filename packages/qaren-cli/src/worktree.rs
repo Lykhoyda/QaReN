@@ -2,6 +2,7 @@ use crate::commands::cleanup::Outcome;
 use crate::exec::{CmdOutput, CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode};
 use crate::github::PrInfo;
+use crate::request_fixtures::{self, Invalid};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -82,6 +83,69 @@ pub fn fetch_head(runner: &mut dyn Runner, repo_root: &Path, pr: &PrInfo) -> Res
         )));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PullRequest<'a> {
+    // The caller's checkout it was fetched in.
+    pub checkout: &'a Path,
+    // The number, branch or address the person gave.
+    pub target: &'a str,
+    pub info: &'a PrInfo,
+}
+
+// Why a pull request counts as from outside the repository origin names, and the person's next step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outside {
+    pub why: String,
+    pub next: String,
+}
+
+const FORK_STEPS: &str = "review the pull request's changes, push its commit to a branch of origin's repository, open a pull request from that branch, then run qaren pr on the new pull request";
+
+// None only for a pull request of the repository origin names. gh asks the server in the address the person gave, and
+// that server's answer can claim any repository and any commit, so its host must be origin's before the answer counts.
+// An SSH host alias is a name only the person's own computer knows: a full address never matches it, a number does.
+pub fn outside_origin(runner: &mut dyn Runner, pr: &PullRequest) -> Option<Outside> {
+    if pr.info.is_cross_repository {
+        return Some(Outside {
+            why: "this pull request comes from a fork".into(),
+            next: FORK_STEPS.into(),
+        });
+    }
+    // These words reach the person's terminal, so only the characters of a plain address do.
+    let plain = |text: &&str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/:".contains(&b));
+    let origin = git(runner, "git-origin-url", pr.checkout, &["remote", "get-url", "origin"], 20);
+    let origin = origin.ok().then(|| crate::publish::remote_repo(origin.stdout.trim())).flatten();
+    let Some((origin_host, origin_name)) = origin.as_deref().and_then(|repo| repo.split_once('/')) else {
+        return Some(Outside {
+            why: "QaReN cannot read an owner and a repository in origin's address".into(),
+            next: format!("if this pull request is your own repository's, set origin to that repository's address, such as git@github.com:owner/app.git, and run the same command again; otherwise {FORK_STEPS}"),
+        });
+    };
+    // gh reads a server only from an address, which holds a colon; a number holds none.
+    if pr.target.contains(':') {
+        let host = pr.target.split_once("://").and_then(|(_, rest)| rest.split(['/', '?', '#']).next());
+        if !host.is_some_and(|host| host.eq_ignore_ascii_case(origin_host)) {
+            return Some(Outside {
+                why: match host.filter(plain) {
+                    Some(host) => format!("the address you gave is on {host}, and origin is on {origin_host}"),
+                    None => "QaReN cannot read a server in the address you gave".into(),
+                },
+                next: format!("if this pull request is your own repository's, run qaren pr {} instead, which asks for this checkout's own repository; otherwise {FORK_STEPS}", pr.info.number),
+            });
+        }
+    }
+    let repo = pr.info.repo().map(|repo| repo.to_ascii_lowercase());
+    let repo = repo.as_deref();
+    if repo.and_then(|repo| repo.split_once('/')).is_some_and(|(_, name)| name == origin_name) {
+        return None;
+    }
+    let repo = repo.filter(plain).unwrap_or("another repository");
+    Some(Outside {
+        why: format!("this pull request belongs to {repo}, and origin names {origin_host}/{origin_name}"),
+        next: format!("if {repo} is your own repository, for example after a rename, set origin to its address and run the same command again; otherwise {FORK_STEPS}"),
+    })
 }
 
 pub fn add_prepared(
@@ -181,6 +245,115 @@ pub fn safe_slug(slug: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+// The one entry `git ls-tree` names at `path`, as its header fields; None when the commit has none there.
+fn tree_entry(
+    runner: &mut dyn Runner,
+    repo: &Path,
+    label: &str,
+    listing: &[&str],
+    path: &str,
+) -> Result<Option<Vec<String>>, ()> {
+    let args = [listing, &["--", path]].concat();
+    let output = runner.run_private(&CmdSpec::new(label, "git", &args, 30).cwd(repo), b"");
+    if !output.clean() {
+        return Err(());
+    }
+    let raw = output.stdout();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let (header, actual) = raw
+        .strip_suffix('\0')
+        .and_then(|line| line.split_once('\t'))
+        .ok_or(())?;
+    if actual != path || header.contains('\0') {
+        return Err(());
+    }
+    let fields: Vec<String> = header.split_whitespace().map(String::from).collect();
+    (fields.len() >= 3).then_some(Some(fields)).ok_or(())
+}
+
+fn regular_blob(entry: &[String]) -> bool {
+    (entry[0] == "100644" || entry[0] == "100755") && entry[1] == "blob"
+}
+
+// Whether every folder of `parent` is a plain one in the commit; false when one is absent. A link, a submodule or a
+// file in its place is Err(None).
+fn normal_folders<E>(
+    parent: &str,
+    mut inspect: impl FnMut(&str) -> Result<Option<Vec<String>>, E>,
+) -> Result<bool, Option<E>> {
+    let mut path = String::new();
+    for component in Path::new(parent).components() {
+        let std::path::Component::Normal(component) = component else {
+            return Err(None);
+        };
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(component.to_str().ok_or(None)?);
+        match inspect(&path).map_err(Some)? {
+            None => return Ok(false),
+            Some(entry) if entry[0] == "040000" && entry[1] == "tree" => {}
+            _ => return Err(None),
+        }
+    }
+    Ok(true)
+}
+
+const ACTIONS: &str = ".qaren/actions";
+
+fn in_app(app_rel: &str, rest: &str) -> String {
+    if app_rel == "." {
+        rest.to_string()
+    } else {
+        format!("{app_rel}/{rest}")
+    }
+}
+
+// One request fixture's bytes at the pull request's exact commit, never the owner's checkout.
+pub fn fixture_at_head(
+    runner: &mut dyn Runner,
+    repo: &Path,
+    sha: &str,
+    app_rel: &str,
+    name: &str,
+) -> Result<Vec<u8>, Invalid> {
+    let listing = ["--literal-pathspecs", "ls-tree", "-z", "-l", sha];
+    let mut inspect = |path: &str| {
+        tree_entry(runner, repo, "git-fixture-tree", &listing, path)
+            .map_err(|()| Invalid::Unreadable)
+    };
+    let parent = in_app(app_rel, &request_fixtures::FOLDERS.join("/"));
+    if !normal_folders(&parent, &mut inspect).map_err(|e| e.unwrap_or(Invalid::NotRegular))? {
+        return Err(Invalid::Missing);
+    }
+    let entry = inspect(&format!("{parent}/{name}"))?.ok_or(Invalid::Missing)?;
+    if !regular_blob(&entry) {
+        return Err(Invalid::NotRegular);
+    }
+    let size: u64 = entry
+        .get(3)
+        .and_then(|size| size.parse().ok())
+        .ok_or(Invalid::Unreadable)?;
+    if size > request_fixtures::MAX_BYTES {
+        return Err(Invalid::TooLarge);
+    }
+    // By object id, so no path, filter or attribute is resolved again after the checks above.
+    let output = runner.run_private(
+        &CmdSpec::new("git-fixture-blob", "git", &["cat-file", "blob", &entry[2]], 30).cwd(repo),
+        b"",
+    );
+    if !output.clean() {
+        return Err(Invalid::Unreadable);
+    }
+    let text = output.exact_stdout().ok_or(Invalid::NotJson)?;
+    if text.len() as u64 != size {
+        return Err(Invalid::Unreadable);
+    }
+    Ok(text.as_bytes().to_vec())
+}
+
 pub fn login_at_head(
     runner: &mut dyn Runner,
     repo: &Path,
@@ -199,69 +372,28 @@ pub fn login_at_head(
     if !safe_slug(slug) {
         return Err(refused());
     }
-    let prefix = if app_rel == "." {
-        String::new()
-    } else {
-        format!("{app_rel}/")
+    let parent = in_app(app_rel, ACTIONS);
+    let inspect = |runner: &mut dyn Runner, path: &str| {
+        tree_entry(runner, repo, "git-login-tree", &["ls-tree", "-z", sha], path)
+            .map_err(|()| refused())
     };
-    let parent = format!("{prefix}.qaren/actions");
-    let mut path = String::new();
-    let inspect =
-        |runner: &mut dyn Runner, path: &str| -> Result<Option<(String, String)>, Failure> {
-            let output = runner.run_private(
-                &CmdSpec::new(
-                    "git-login-tree",
-                    "git",
-                    &["ls-tree", "-z", sha, "--", path],
-                    30,
-                )
-                .cwd(repo),
-                b"",
-            );
-            if !output.clean() {
-                return Err(refused());
-            }
-            let raw = output.stdout();
-            if raw.is_empty() {
-                return Ok(None);
-            }
-            let (header, actual) = raw
-                .strip_suffix('\0')
-                .and_then(|line| line.split_once('\t'))
-                .ok_or_else(refused)?;
-            if actual != path || header.contains('\0') {
-                return Err(refused());
-            }
-            let fields: Vec<_> = header.split_whitespace().collect();
-            if fields.len() != 3 {
-                return Err(refused());
-            }
-            Ok(Some((fields[0].into(), fields[1].into())))
-        };
-    for component in Path::new(&parent).components() {
-        let std::path::Component::Normal(component) = component else {
-            return Err(refused());
-        };
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(component.to_str().ok_or_else(refused)?);
-        match inspect(runner, &path)? {
-            None => return Ok(None),
-            Some((mode, kind)) if mode == "040000" && kind == "tree" => {}
-            _ => return Err(refused()),
-        }
+    let linked = || {
+        Failure::new(
+            "preflight",
+            FailureCode::CoreRefused,
+            format!("the saved blocks folder {parent} of the pull request is not a plain folder, or lies below a link"),
+            "make it a plain folder in the pull request, not a link, then re-run",
+        )
+    };
+    if !normal_folders(&parent, |path| inspect(runner, path)).map_err(|e| e.unwrap_or_else(linked))? {
+        return Ok(None);
     }
     let mut chosen = None;
     for extension in ["yaml", "yml"] {
         let file = format!("{parent}/{slug}.{extension}");
         match inspect(runner, &file)? {
             None => {}
-            Some((mode, kind))
-                if (mode == "100644" || mode == "100755") && kind == "blob" && chosen.is_none() =>
-            {
-                chosen = Some(file)
-            }
+            Some(entry) if regular_blob(&entry) && chosen.is_none() => chosen = Some(file),
             _ => return Err(refused()),
         }
     }
@@ -279,6 +411,40 @@ pub fn login_at_head(
     Ok(Some(output.stdout().to_string()))
 }
 
+// The selected app's folder in the pull request's worktree; the commit may not hold it yet. The commit decides what lies
+// at that path and at the saved blocks folder below it, so a link there could lead the run's reads and saved blocks out
+// of the worktree.
+pub fn app_root(wt: &Path, app_rel: &str) -> Result<PathBuf, Failure> {
+    let refused = |what: String| {
+        Failure::new(
+            "pr",
+            FailureCode::CandidatePathInvalid,
+            format!("{what} of the pull request does not resolve inside its worktree"),
+            "make it a plain folder in the pull request, not a link, then re-run",
+        )
+    };
+    let app = || refused(format!("the app folder {app_rel}"));
+    let root = wt.canonicalize().map_err(|_| app())?;
+    // The first entry on the way up decides, even a link that leads nowhere yet.
+    let inside = |folder: &Path| {
+        folder
+            .ancestors()
+            .find(|entry| entry.symlink_metadata().is_ok())
+            .and_then(|entry| entry.canonicalize().ok())
+            .is_some_and(|entry| entry.starts_with(&root))
+    };
+    let folder = root.join(app_rel);
+    if !inside(&folder) {
+        return Err(app());
+    }
+    let folder = folder.canonicalize().unwrap_or(folder);
+    if !inside(&folder.join(ACTIONS)) {
+        let actions = in_app(app_rel, ACTIONS);
+        return Err(refused(format!("the saved blocks folder {actions}")));
+    }
+    Ok(folder)
+}
+
 fn is_real(path: &Path, dir: bool) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| {
         let kind = m.file_type();
@@ -286,13 +452,9 @@ fn is_real(path: &Path, dir: bool) -> bool {
     })
 }
 
-pub fn copy_blocks(
-    runner: &mut dyn Runner,
-    app_root: &Path,
-    slugs: &[String],
-    dest: &Path,
-) -> (Vec<String>, Vec<String>) {
-    let actions = crate::actions::actions_dir(runner, app_root).ok();
+// Keeps the blocks a pull request run saved in its worktree, which the run then removes.
+pub fn copy_blocks(app_root: &Path, slugs: &[String], dest: &Path) -> (Vec<String>, Vec<String>) {
+    let actions = crate::actions::own_actions_dir(app_root).ok();
     let mut copied = Vec::new();
     let mut refused = Vec::new();
     for slug in slugs {
@@ -509,6 +671,90 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // Intent: when --config names a nested app, a pull request's own files must not lead its run out of the worktree.
+    #[test]
+    fn the_app_folder_of_a_pull_request_never_leads_out_of_its_worktree() {
+        let root = crate::test_tmp::TestDir::new("qaren-app-root");
+        let wt = root.join("wt");
+        std::fs::create_dir_all(wt.join("apps/demo")).unwrap();
+        std::fs::create_dir_all(root.join("outside/demo")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), wt.join("linked")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside/demo"), wt.join("apps/linked")).unwrap();
+        std::os::unix::fs::symlink(root.join("absent"), wt.join("apps/dangling")).unwrap();
+        let real = wt.canonicalize().unwrap();
+        for (app_rel, inside) in [
+            (".", Some(real.clone())),
+            ("apps/demo", Some(real.join("apps/demo"))),
+            ("apps/not-committed", Some(real.join("apps/not-committed"))),
+            ("apps/linked", None),
+            ("apps/dangling", None),
+            ("linked/demo", None),
+            ("linked/not-committed", None),
+        ] {
+            match (app_root(&wt, app_rel), inside) {
+                (Ok(found), Some(expected)) => {
+                    assert_eq!(found.as_os_str(), expected.as_os_str(), "{app_rel}")
+                }
+                (Err(failure), None) => {
+                    assert_eq!(failure.code, FailureCode::CandidatePathInvalid, "{app_rel}")
+                }
+                (found, _) => panic!("{app_rel}: {found:?}"),
+            }
+        }
+    }
+
+    // Intent: a pull request run saves its steps in its own worktree, so its saved blocks folder never leads out of it.
+    #[test]
+    fn the_saved_blocks_folder_of_a_pull_request_never_leads_out_of_its_worktree() {
+        use std::os::unix::fs::symlink;
+        let root = crate::test_tmp::TestDir::new("qaren-pr-actions");
+        let owner = root.join("owner/.qaren/actions");
+        std::fs::create_dir_all(&owner).unwrap();
+        for (case, inside) in [
+            ("absent", true),
+            ("plain", true),
+            ("link inside the worktree", true),
+            ("actions link", false),
+            ("relative actions link", false),
+            ("dangling actions link", false),
+            (".qaren link", false),
+        ] {
+            let wt = root.join(case);
+            let qaren = wt.join("apps/demo/.qaren");
+            std::fs::create_dir_all(&qaren).unwrap();
+            let actions = qaren.join("actions");
+            match case {
+                "plain" => std::fs::create_dir(&actions).unwrap(),
+                "link inside the worktree" => {
+                    std::fs::create_dir(wt.join("shared")).unwrap();
+                    symlink("../../../shared", &actions).unwrap();
+                }
+                "actions link" => symlink(&owner, &actions).unwrap(),
+                "relative actions link" => {
+                    symlink("../../../../owner/.qaren/actions", &actions).unwrap()
+                }
+                "dangling actions link" => symlink(root.join("gone"), &actions).unwrap(),
+                ".qaren link" => {
+                    std::fs::remove_dir(&qaren).unwrap();
+                    symlink(owner.parent().unwrap(), &qaren).unwrap();
+                }
+                _ => {}
+            }
+            match app_root(&wt, "apps/demo") {
+                Ok(found) => assert!(inside && found == wt.join("apps/demo"), "{case}"),
+                Err(failure) => {
+                    assert!(!inside, "{case}");
+                    assert_eq!(failure.code, FailureCode::CandidatePathInvalid, "{case}");
+                    assert_eq!(
+                        failure.detail,
+                        "the saved blocks folder apps/demo/.qaren/actions of the pull request does not resolve inside its worktree",
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn slugs_cannot_escape_the_actions_directory() {
         assert!(safe_slug("login-flow_2.v1"));
@@ -519,8 +765,7 @@ mod tests {
 
     #[test]
     fn failed_walks_preserve_saved_actions_using_canonical_wire_identifiers() {
-        let root =
-            std::env::temp_dir().join(format!("qaren-canonical-block-{}", std::process::id()));
+        let root = crate::test_tmp::TestDir::new("qaren-canonical-block");
         let app = root.join("app");
         let actions = app.join(".qaren/actions");
         std::fs::create_dir_all(&actions).unwrap();
@@ -535,22 +780,16 @@ mod tests {
         }))
         .unwrap();
         let dest = root.join("blocks");
-        let (copied, refused) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
-            &app,
-            ledger.blocks_written.as_deref().unwrap(),
-            &dest,
-        );
+        let (copied, refused) = copy_blocks(&app, ledger.blocks_written.as_deref().unwrap(), &dest);
         assert_eq!(copied, ["alice"]);
         assert!(refused.is_empty());
         std::fs::remove_dir_all(&app).unwrap();
         assert_eq!(std::fs::read(dest.join("alice.yaml")).unwrap(), bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn copied_blocks_keep_the_unique_extension_and_exact_bytes() {
-        let root = std::env::temp_dir().join(format!("qaren-block-ext-{}", std::process::id()));
+        let root = crate::test_tmp::TestDir::new("qaren-block-ext");
         let app = root.join("app");
         let actions = app.join(".qaren/actions");
         std::fs::create_dir_all(&actions).unwrap();
@@ -563,7 +802,6 @@ mod tests {
         }
         let dest = root.join("blocks");
         let (copied, refused) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
             &app,
             &["tasks".into(), "control".into(), "ambiguous".into()],
             &dest,
@@ -574,13 +812,12 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("control.yaml")).unwrap(), bytes);
         assert!(!dest.join("tasks.yaml").exists());
         assert!(!dest.join("control.yml").exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn symlinked_blocks_are_refused_not_followed() {
-        let root = std::env::temp_dir().join(format!("qaren-wt-{}", std::process::id()));
+        let root = crate::test_tmp::TestDir::new("qaren-wt");
         let app = root.join("app");
         let actions = app.join(".qaren/actions");
         std::fs::create_dir_all(&actions).unwrap();
@@ -589,7 +826,6 @@ mod tests {
         std::os::unix::fs::symlink(root.join("secret"), actions.join("leak.yaml")).unwrap();
         let dest = root.join("blocks");
         let (copied, refused) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
             &app,
             &["real".to_string(), "leak".to_string(), "../x".to_string()],
             &dest,
@@ -601,13 +837,7 @@ mod tests {
         let linked = root.join("linked");
         std::fs::create_dir_all(&linked).unwrap();
         std::os::unix::fs::symlink(&app.join(".qaren"), linked.join(".qaren")).unwrap();
-        let (copied, _) = copy_blocks(
-            &mut crate::exec::RealRunner::new(),
-            &linked,
-            &["real".to_string()],
-            &root.join("blocks2"),
-        );
+        let (copied, _) = copy_blocks(&linked, &["real".to_string()], &root.join("blocks2"));
         assert!(copied.is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

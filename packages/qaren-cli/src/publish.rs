@@ -7,6 +7,7 @@ use crate::record::{self, VideoPublication, VideoStatus};
 use crate::redact::{redact_machine, MachineIdentity};
 use crate::report::{self, PrRun, ReportInput};
 use crate::runrecord::{validate_run_id, RunRecord, RunState};
+use crate::tested_on::{self, TestedDevice};
 use crate::timefmt;
 use crate::worktree;
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,14 @@ pub struct PrRunRecord {
     pub platform: String,
     pub app_id: String,
     pub device: String,
+    // Records from before these two were kept lack both, and still publish.
+    #[serde(default, skip_serializing_if = "TestedDevice::is_empty")]
+    pub tested_device: TestedDevice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub plan_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_title: Option<String>,
     pub video: VideoStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_reason: Option<record::VideoReason>,
@@ -57,6 +65,8 @@ pub struct PrRunRecord {
     pub identity_values: Vec<String>,
     #[serde(default)]
     pub proof_in_description: bool,
+    #[serde(default)]
+    pub keep_blocks_local: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,6 +141,7 @@ pub struct Publication {
 
 const PUBLICATION: &str = "publication.json";
 const LOCK: &str = "publish.lock";
+const UPLOAD_LOCK: &str = "upload.lock";
 const COMMENT_BODY: &str = "comment.md";
 const BLOCKS_BODY: &str = "blocks-comment.md";
 const DESCRIPTION_BODY: &str = "description.md";
@@ -326,6 +337,8 @@ fn post_once(
     render_body: &mut dyn FnMut() -> Result<String, Failure>,
     mark_attempted: &mut dyn FnMut() -> Result<(), Failure>,
 ) -> Result<String, Failure> {
+    // Before any read: a comment list taken while an earlier upload still runs misses what it posts.
+    let upload = UploadLock::wait(runner, run_dir, pr)?;
     let rendered = render_body()?;
     let (marker, content) = rendered
         .split_once('\n')
@@ -366,7 +379,14 @@ fn post_once(
         )
     })?;
     mark_attempted()?;
-    github::comment_create(runner, pr, Path::new(body_file), attachments, run_dir)
+    github::comment_create(
+        runner,
+        pr,
+        Path::new(body_file),
+        attachments,
+        run_dir,
+        Some(upload.fd()),
+    )
 }
 
 use crate::worktree::git;
@@ -422,7 +442,7 @@ fn saved_blocks(
 }
 
 // `[HOST/]OWNER/REPO` a remote URL points at, for https, ssh and scp-style forms.
-fn remote_repo(url: &str) -> Option<String> {
+pub(crate) fn remote_repo(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("ssh://"))
@@ -792,6 +812,77 @@ impl Drop for PublishLock {
     }
 }
 
+// `<run_dir>/upload.lock`, held while a comment is posted: by the publisher and, through an inherited
+// descriptor, by its gh child. gh runs in its own process group, so a publisher stopped mid-upload
+// leaves gh running, and the lock stays held until gh ends.
+struct UploadLock {
+    file: std::fs::File,
+}
+
+impl UploadLock {
+    fn wait(runner: &mut dyn Runner, run_dir: &Path, pr: &PrInfo) -> Result<Self, Failure> {
+        use std::os::fd::AsRawFd;
+        let path = run_dir.join(UPLOAD_LOCK);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| {
+                failure(
+                    format!("cannot lock {}: {e}", path.display()),
+                    "re-run qaren publish",
+                )
+            })?;
+        // The upload got this long from its publisher, which is gone: past it, the upload has
+        // outlived its own limit.
+        let minutes = github::COMMENT_SECONDS / 60;
+        let deadline = runner.monotonic_ms() + github::COMMENT_SECONDS * 1000;
+        let mut told = false;
+        loop {
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Self { file });
+            }
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
+                return Err(failure(
+                    format!("cannot lock {}: {error}", path.display()),
+                    "re-run qaren publish",
+                ));
+            }
+            if runner.monotonic_ms() >= deadline {
+                return Err(failure(
+                    format!(
+                        "the gh pr comment an earlier qaren publish of this run started for pull request #{} is still running after the {minutes}-minute upload limit, and it may still post the report",
+                        pr.number
+                    ),
+                    "stop that gh pr comment process, then re-run qaren publish",
+                ));
+            }
+            if !told {
+                eprintln!(
+                    "qaren publish: an earlier qaren publish of this run stopped while its gh pr comment was still running; waiting up to {minutes} minutes for it to end, so the report is posted once"
+                );
+                told = true;
+            }
+            runner.sleep(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd;
+        self.file.as_fd()
+    }
+}
+
+impl Drop for UploadLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // A killed gh not yet reaped, or a concurrent fork before its exec, may share this description.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 pub fn publish(
     runner: &mut dyn Runner,
     runs_root: &Path,
@@ -932,7 +1023,7 @@ fn describe(
     let section = report::render_pr_description(
         &ReportInput {
             installed_app: None,
-            video: Some(&video),
+            video: Some(report::RunVideo::PullRequest(&video)),
             run_id,
             platform: &pr.platform,
             app_id: &pr.app_id,
@@ -942,11 +1033,13 @@ fn describe(
         refusal,
         &PrRun {
             tested_sha: &pr.head_ref_oid,
+            tested_on: None,
             tested_older_commit: pr.tested_older_commit,
             video: &video,
             video_continuity: &pr.video_continuity,
             screenshot: None,
             plan_sha256: &pr.plan_sha256,
+            plan_title: pr.plan_title.as_deref(),
             video_publication: &pr.video_publication,
         },
         machine,
@@ -1064,7 +1157,8 @@ fn publish_inner(
                 screenshot = Some(shot);
             }
         }
-        // ponytail: a publisher killed mid-upload can leave gh running; a rerun inside that window may repost.
+        let tested_on =
+            tested_on::words(&pr.platform, &pr.tested_device, pr.machine.as_deref(), machine);
         let attempted = publication.comment_attempted;
         let url = post_once(
             runner,
@@ -1079,7 +1173,7 @@ fn publish_inner(
                 Ok(report::render_pr_comment(
                     &ReportInput {
                         installed_app: None,
-                        video: Some(&video),
+                        video: Some(report::RunVideo::PullRequest(&video)),
                         run_id,
                         platform: &pr.platform,
                         app_id: &pr.app_id,
@@ -1089,11 +1183,13 @@ fn publish_inner(
                     run.failure.as_ref(),
                     &PrRun {
                         tested_sha: &pr.head_ref_oid,
+                        tested_on: tested_on.as_deref(),
                         tested_older_commit: pr.tested_older_commit,
                         video: &video,
                         video_continuity: &pr.video_continuity,
                         screenshot: screenshot.as_deref(),
                         plan_sha256: &pr.plan_sha256,
+                        plan_title: pr.plan_title.as_deref(),
                         video_publication: &pr.video_publication,
                     },
                     machine,
@@ -1149,6 +1245,8 @@ fn publish_inner(
             } else {
                 withheld_note.clone()
             });
+        } else if pr.keep_blocks_local {
+            publication.writeback = Some("kept in the run folder".to_string());
         } else if pr.is_cross_repository || !origin_is_pr_repo(runner, &pr) {
             needs_comment = true;
         } else {

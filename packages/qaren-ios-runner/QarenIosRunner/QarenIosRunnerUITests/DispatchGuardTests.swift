@@ -187,6 +187,21 @@ final class DispatchGuardTests: XCTestCase {
     }
   }
 
+  // A phone took 310 ms to find the target and read its frame, before its hit test began.
+  func testAStrictTapOutlastsTheSlowestMeasuredPhoneReadAndAnOrdinaryTapDoesNot() {
+    for requireLiveHit in [true, false] {
+      var time = 0.0
+      let check = DispatchGuard.hitTest(
+        deadline: DispatchGuard.tapCheckSeconds(requireLiveHit: requireLiveHit),
+        now: { time },
+        resolve: { 1 },
+        matchesFrame: { _ in time += 0.31; return true },
+        read: { _ in time += 0.1; return true }
+      )
+      XCTAssertEqual(check, requireLiveHit ? .hittable(true) : .unavailable)
+    }
+  }
+
   func testUnavailableFrameChecksStillProceed() {
     for mode in ["no-match", "ambiguous", "thrown", "over-budget", "generation"] {
       var time = 0.1

@@ -83,7 +83,11 @@ final class XCUIApplication {
   var exists = true
   var nodes: [XCUIElement] = []
   var alerts = FakeQuery(allElementsBoundByIndex: [])
-  func descendants(matching: FakeType) -> FakeQuery { FakeQuery(allElementsBoundByIndex: nodes) }
+  var queryDelays: [Double] = []
+  func descendants(matching: FakeType) -> FakeQuery {
+    if !queryDelays.isEmpty { Thread.sleep(forTimeInterval: queryDelays.removeFirst()) }
+    return FakeQuery(allElementsBoundByIndex: nodes)
+  }
 }
 enum RunnerObjCExceptionCatcher {
   static var fail = false
@@ -97,6 +101,7 @@ enum RunnerObjCExceptionCatcher {
 }
 enum TypeTargetOutcome { case failure(Response); case bound(XCUIElement, Int, String) }
 enum RunnerInteractionOutcome { case performed; case unsupported(String) }
+enum RunnerEnv { static var physical = false; static func isPhysical() -> Bool { physical } }
 enum KeyboardGuardAction {
   case targetStale, dismissFailed, relayoutRequired
   case keyboardTarget(XCUIElement, CGPoint)
@@ -106,6 +111,7 @@ final class Harness {
   static let occludedDispatchMessage = "occluded"
   var resolutionDelay = 0.0
   var typed = 0
+  var guardEnabled: Bool?
   var coordinateTaps = 0
   var coordinateDoubleTaps = 0
   var tapAnchors: [XCUIElement?] = []
@@ -131,7 +137,7 @@ final class Harness {
   func findElement(app: XCUIApplication, text: String) -> XCUIElement? { app.nodes.first }
   func activateElement(app: XCUIApplication, element: XCUIElement, action: String) -> RunnerInteractionOutcome { element.tap(); return .performed }
   func resolvedTouchVisualizationFrame(app: XCUIApplication, x: Double, y: Double) -> (x: Double, y: Double, referenceWidth: Double, referenceHeight: Double) { (x, y, 400, 800) }
-  func applyKeyboardGuard(app: XCUIApplication, tapX: Double, tapY: Double, command: Command, enabled: Bool) -> KeyboardGuardAction { .proceed("no_keyboard") }
+  func applyKeyboardGuard(app: XCUIApplication, tapX: Double, tapY: Double, command: Command, enabled: Bool) -> KeyboardGuardAction { guardEnabled = enabled; return .proceed("no_keyboard") }
   func activateKeyboardTarget(app: XCUIApplication, retained: XCUIElement, point: CGPoint) -> Bool { retained.tap(); return true }
   func coordinateAnchor(app: XCUIApplication, point: CGPoint, liveTarget: XCUIElement?) -> (decision: DispatchGuard.TapAnchor, element: XCUIElement?) { (.liveTarget, liveTarget) }
   static func appAlertInterruptionResponse() -> Response { Response(ok: false) }
@@ -167,8 +173,9 @@ ${section(execution, '  private func executeHitProbe(', '  private func executeO
   var lastLiveCheckUnavailable: String?
   var lastAppAlertTwins: Int?
   var lastAppAlertsBeforeDispatch: Int?
-  func liveAppAlertTwins(app: XCUIApplication) -> Int? { nil }
-  func retainedInsideAppAlert(_ index: Int) -> Bool { false }
+  var openTwins: Int?
+  func liveAppAlertTwins(app: XCUIApplication) -> Int? { openTwins }
+  func retainedInsideAppAlert(_ index: Int) -> Bool { openTwins != nil }
   func appAlertsAfterDispatch(app: XCUIApplication, before: Int) -> Int? { nil }
   var lastMovedFrames: (retained: CGRect, live: CGRect, retainedIdentity: DispatchGuard.NodeIdentity?, liveIdentity: DispatchGuard.NodeIdentity?)?
   func elementTypeName(_ type: String) -> String { type }
@@ -278,6 +285,21 @@ precondition(!occluded.ok && occluded.error?.code == "FOCUS_TARGET_OCCLUDED" && 
 reset(); target.frame.origin.y = 25
 let movedTap = ordinaryTap()
 precondition(!movedTap.ok && movedTap.error?.code == "TARGET_MOVED_BEFORE_DISPATCH" && h.coordinateTaps == 0 && target.taps == 0)
+// Intent: a Tap on identical stacked alerts was refused only because its second query outlasted 0.3 s.
+// Hosted simulators took up to 0.48 s for it; past the strict limit the refusal names the reason.
+reset()
+let behind = XCUIElement(); behind.hit = false
+app.nodes = [behind, target]; app.alerts = FakeQuery(allElementsBoundByIndex: [behind, target]); h.openTwins = 2
+app.queryDelays = [0, 0.48]
+let slowStack = ordinaryTap()
+precondition(slowStack.ok, "a stacked tap proven after 0.48 s was refused: \\(String(describing: slowStack.error?.message))")
+precondition(target.taps == 1 && behind.taps == 0 && h.coordinateTaps == 0, "a stacked tap must activate the front alert's button only")
+app.queryDelays = [0, 1.1]
+let lateStack = ordinaryTap()
+precondition(!lateStack.ok && lateStack.error?.code == "LIVE_HIT_UNPROVEN" && lateStack.error?.mutation == "none")
+precondition(lateStack.error!.message.hasPrefix("LIVE_HIT_UNPROVEN: deadline;"), lateStack.error!.message)
+precondition(target.taps == 0 && behind.taps == 0 && h.coordinateTaps == 0, "an unproven stacked tap must send nothing")
+h.openTwins = nil; app.alerts = FakeQuery(allElementsBoundByIndex: [])
 reset()
 h.forbidCoordinates = true
 func typeCommand(focused: Bool = false) -> Command {
@@ -307,10 +329,18 @@ let reply = h.tap(tap)
 precondition(reply.ok)
 let payload = reply.data!
 precondition(payload.liveCheckMs! >= 0 && payload.handledMs! >= 0)
+precondition(h.guardEnabled == true, "a simulator tap may hide the keyboard covering its target")
+// Intent: a run on someone's own phone sends the listed tap and no keyboard gesture of its own.
+RunnerEnv.physical = true
+precondition(h.tap(tap).ok && h.guardEnabled == false, "a phone tap must not hide the keyboard")
+RunnerEnv.physical = false
 precondition(payload.handledMs! >= payload.gestureEndUptimeMs! - payload.gestureStartUptimeMs!)
 let encoded = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as! [String: Any]
 precondition(encoded["liveCheckMs"] != nil && encoded["handledMs"] != nil)
+// A phone's read passed 0.3 s and its tap was refused; only a strict tap waits longer.
 target.taps = 0; target.delay = 0.32
+precondition(h.tap(tap).ok && target.taps == 1, "a strict tap proven after 0.32 s must be sent")
+target.taps = 0; target.delay = 1.1
 let late = h.tap(tap)
 precondition(!late.ok && late.error?.code == "LIVE_HIT_UNPROVEN" && target.taps == 0)
 precondition(late.error!.message.hasPrefix("LIVE_HIT_UNPROVEN: unavailable;"), late.error!.message)

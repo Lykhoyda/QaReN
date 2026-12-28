@@ -120,14 +120,21 @@ export function cropPng(
   frame: { x: number; y: number; width: number; height: number },
   points: PixelScale,
 ): PixelCrop | undefined {
+  const image = decodePng(bytes);
+  return image && cropImage(image, frame, points);
+}
+
+export function cropImage(
+  image: PngImage,
+  frame: { x: number; y: number; width: number; height: number },
+  points: PixelScale,
+): PixelCrop | undefined {
   if (
     ![frame.x, frame.y, frame.width, frame.height].every(Number.isFinite) ||
     frame.width <= 0 ||
     frame.height <= 0
   )
     return undefined;
-  const image = decodePng(bytes);
-  if (!image) return undefined;
   const scale = typeof points === 'number' ? points : image.width / points.width;
   // A derived scale must agree on both axes, or the shot is not of the measured root.
   if (

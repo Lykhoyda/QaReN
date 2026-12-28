@@ -60,7 +60,7 @@ export function apkLockSystem(t: TestContext) {
     processes.delete(pid);
     return true;
   });
-  for (const method of ['execFileSync', 'spawn'] as const) {
+  for (const method of ['execFileSync', 'spawn', 'spawnSync'] as const) {
     t.mock.method(childProcess, method, () => assert.fail(`unexpected host ${method}`));
   }
   let sleepCalls = 0;

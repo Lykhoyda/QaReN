@@ -5,6 +5,7 @@ use crate::buildplan::{
 };
 use crate::cancel::ensure_running;
 use crate::candidate;
+use crate::package_manager::Manager;
 use crate::events::StageState;
 use crate::exec::{CmdSpec, Runner};
 use crate::failure::{Failure, FailureCode, LimitEnd, LimitFacts, RecoveryReason};
@@ -13,6 +14,7 @@ use crate::handoff::{self, ExpectedReceipt, HandoffDocument, HandoffState, HANDO
 use crate::pool::{self, PoolMember};
 use crate::receipt::{Receipt, ReceiptResult};
 use crate::redact::{redact_secrets, OutputText};
+use crate::required_app::RequiredApp;
 use crate::runrecord::{
     capture_pid_identity, probe_pid_identity, AppInstallResource, BuildLockObservation,
     BuildLockResource, BuildSlotResource, BuildSlotWork, Cleanup, FarmResource, IosSimResource,
@@ -25,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ANDROID_CACHE_WITHDRAWAL_FAILED: &str = "android-cache-withdrawal-failed";
+// recheck_fingerprint could not compare the inputs: no proof that they changed.
+const EXPO_CONFIG_UNAVAILABLE: &str = "expo-config-unavailable";
 
 pub struct PrepareArgs {
     pub scenario_path: PathBuf,
@@ -59,6 +63,15 @@ fn qaren_metro_port(scenario: &Scenario) -> u16 {
         .port
 }
 
+// What Metro's drain had counted when the CLI launched the app: bundle requests, (completed, failed) outcomes and, on
+// iOS, the apps whose bundle had run. No registration count means unknown.
+#[derive(Clone, Copy)]
+pub(crate) struct LaunchCounts {
+    pub(crate) requests: u64,
+    pub(crate) outcomes: (u64, u64),
+    pub(crate) registered: Option<u64>,
+}
+
 pub(crate) struct Ctx<'a> {
     pub(crate) runner: &'a mut dyn Runner,
     pub(crate) runs_root: PathBuf,
@@ -74,8 +87,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) timings: Vec<(String, u64)>,
     pub(crate) notes: Vec<(String, String)>,
     pub(crate) verb: &'static str,
-    // Metro's drained bundle-request count and (completed, failed) outcomes when the CLI launched the app.
-    pub(crate) bundle_requests_at_launch: Option<(u64, (u64, u64))>,
+    pub(crate) bundle_requests_at_launch: Option<LaunchCounts>,
+    // Epoch ms at which this run launched the app, or would have if it did not keep the running one.
+    pub(crate) app_launched_ms: Option<u64>,
     // The dev-client deep link of this run's own Android launch; the core's one restart sends it again.
     pub(crate) android_launch_url: Option<String>,
     // The dev client manifest warm-up that cleared the launch.
@@ -90,9 +104,17 @@ pub(crate) struct Ctx<'a> {
     pub(crate) host_wait_ms: u64,
     // A check --continue-from source still to be decided against this run; the outcome goes to record.continuation.
     pub(crate) continuation: Option<crate::continuation::Pending>,
+    // Transient named mock scenario + per-run correlation nonce; never persisted to RunRecord or logs.
+    pub(crate) mock_launch: Option<crate::mock_scenario::MockLaunchSpec>,
 }
 
 impl<'a> Ctx<'a> {
+    // The one command that carries the scenario and its nonce; its output is never quoted.
+    fn names_mock(&self, spec: &CmdSpec) -> bool {
+        self.mock_launch.is_some()
+            && matches!(spec.label.as_str(), "simctl-launch" | "adb-am-start")
+    }
+
     fn note_toolchain(&mut self, linkage: crate::ios_toolchain::Mode) {
         if let Some(observation) = &self.ios_observation {
             let compiler = &observation.compiler;
@@ -161,16 +183,34 @@ impl<'a> Ctx<'a> {
             })
         {
             let cleanup = format!("qaren cleanup {} --json", self.record.run_id);
-            let next = if matches!(
+            // A borrowed simulator counts as owned, so without this a check or pr would lose the cause of a failed npm
+            // install. A pnpm install's next step stays the cleanup command it was.
+            let npm_install = failure.code == FailureCode::DepsInstallFailed
+                && self.record.candidate.manager() == Manager::Npm;
+            let next = if npm_install && failure.next_action.contains(&cleanup) {
+                failure.next_action.to_string()
+            } else if npm_install || matches!(
                 failure.code,
                 FailureCode::ManifestNotWarm
                     | FailureCode::MetroBindIpv6Only
                     | FailureCode::WatchmanVolumeStalled
                     | FailureCode::CandidateUnavailable
+                    | FailureCode::PrivateTerminalUnavailable
                     | FailureCode::DeviceNotBooted
                     | FailureCode::InstalledAppMissing
                     | FailureCode::InstalledAppNotStandalone
+                    | FailureCode::InstalledAppVersionMismatch
                     | FailureCode::ContinuationUnproven
+                    | FailureCode::NativeBuildRequired
+                    | FailureCode::AppFileUnsuitable
+                    | FailureCode::LaneNotWarm
+            ) || matches!(
+                failure.subreason.as_deref(),
+                Some(
+                    android::DEVICE_GONE
+                        | android::METRO_PORT_HELD
+                        | crate::adapters::pnpm::TERMINAL_LOST
+                )
             ) {
                 format!("{cleanup}; then {}", failure.next_action)
             } else {
@@ -250,7 +290,10 @@ fn report_next_action(report: String, failure: Option<&Failure>) -> String {
     }
 }
 
-pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Failure>) -> Receipt {
+pub(crate) fn finish_receipt(mut ctx: Ctx, result: ReceiptResult, failure: Option<Failure>) -> Receipt {
+    if let Some(left) = ctx.runner.left_running() {
+        ctx.notes.push(("left_running".to_string(), left));
+    }
     let now = ctx.runner.now_epoch_ms();
     let phase = ctx.record.phase.as_str().to_string();
     let next_action = match (&result, &failure) {
@@ -268,6 +311,18 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
         ),
         (_, Some(f)) => f.next_action.to_string(),
         _ => String::new(),
+    };
+    // Once a supplied APK is on the device, its native code is a possible cause of what the app does.
+    let next_action = match ctx
+        .record
+        .build
+        .as_ref()
+        .and_then(|plan| crate::app_file::older_apk_words(plan, result, failure.as_ref()))
+    {
+        Some(words) if ctx.record.resources.app_install.is_some() => {
+            format!("{next_action}; {words}")
+        }
+        _ => next_action,
     };
     let mut receipt = Receipt::new(
         ctx.verb,
@@ -295,11 +350,13 @@ pub(crate) fn finish_receipt(ctx: Ctx, result: ReceiptResult, failure: Option<Fa
     receipt.runtime_version = ctx.record.runtime_version.clone();
     receipt.metro_bind = ctx.record.metro_bind;
     receipt.play_protect = ctx.record.play_protect.clone();
+    receipt.pace_ms = ctx.record.pace_ms;
     for (name, value) in &ctx.notes {
         receipt.outcomes.insert(name.clone(), value.clone());
     }
     receipt.held = ctx.record.held.clone();
     receipt.continuation = ctx.record.continuation.clone();
+    receipt.mock = ctx.record.mock.clone();
     let failure = failure.map(|mut failure| {
         if let Some(held) = &receipt.held {
             let run_id = &ctx.record.run_id;
@@ -400,6 +457,7 @@ fn prepare_validated(
     // The refusal must come before any network-capable install: an
     // unprewarmed run under require-prewarm may not even try.
     if scenario.deps.policy == DepsPolicy::RequirePrewarm {
+        crate::commands::prewarm::require_pnpm(&cand)?;
         let prewarm = buildplan::load_prewarm(&repo_root);
         let valid = prewarm.as_ref().is_some_and(|p| {
             Some(&p.lockfile_sha256) == cand.lockfile_sha256.as_ref()
@@ -425,7 +483,10 @@ fn prepare_validated(
         }
     }
 
-    check_prereqs(runner, &scenario, args.android_home.as_deref())?;
+    check_prereqs(runner, &scenario, args.android_home.as_deref(), cand.manager())?;
+    if scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli {
+        check_cache_root(&args.native_cache_root)?;
+    }
     let mut pool_fallback = (pool_mode
         && !resolve_pool_identifiers(
             runner,
@@ -454,10 +515,11 @@ fn prepare_validated(
     let pool_cap = scenario.ios.as_ref().map(pool::default_cap).unwrap_or(1);
     if args.dry_run && scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli
     {
-        ios::require_build(
+        ios::require_build_for(
             runner,
             &cand.project_root,
             scenario.build.ios_workspace.as_ref(),
+            cand.manager(),
         )?;
     }
     // A borrowed run checks its Metro port under the lease, after a dead holder's own cleanup.
@@ -661,6 +723,7 @@ fn prepare_validated(
         schema: RUN_SCHEMA.to_string(),
         run_id: run_id.clone(),
         created_at: timefmt::iso8601_utc(started_ms),
+        machine: None,
         scenario: scenario.clone(),
         scenario_path: args.scenario_path.clone(),
         scenario_sha256,
@@ -683,7 +746,9 @@ fn prepare_validated(
         metro_bind: None,
         play_protect: None,
         app_process: None,
+        mock: None,
         continuation: None,
+        pace_ms: None,
     };
     if let Err(f) = record.save(&args.runs_root) {
         return Err(match &record.resources.lease {
@@ -707,6 +772,7 @@ fn prepare_validated(
         notes: Vec::new(),
         verb: "prepare",
         bundle_requests_at_launch: None,
+        app_launched_ms: None,
         android_launch_url: None,
         manifest_warm: None,
         lane_owned: scenario.platform == Platform::Ios,
@@ -714,6 +780,7 @@ fn prepare_validated(
         build_limit: None,
         host_wait_ms: 0,
         continuation: None,
+        mock_launch: None,
     };
     let t = ctx.mark("validate", started_ms);
     if let Some(earlier) = recovered {
@@ -780,14 +847,15 @@ fn prepare_validated(
         }
     }
 
-    if let Err(f) = install_deps(&mut ctx) {
+    if let Err(f) = install_deps(&mut ctx, &args.lock_root) {
         return Ok(ctx.fail(f));
     }
     if scenario.platform == Platform::Ios && scenario.build.owner == BuildOwner::Cli {
-        if let Err(f) = ios::require_build(
+        if let Err(f) = ios::require_build_for(
             ctx.runner,
             &ctx.record.candidate.project_root,
             scenario.build.ios_workspace.as_ref(),
+            ctx.record.candidate.manager(),
         ) {
             return Ok(ctx.fail(f));
         }
@@ -890,7 +958,7 @@ fn prepare_validated(
     if let Err(f) = recheck_candidate(&mut ctx) {
         return Ok(ctx.fail(f));
     }
-    let fp = match recheck_fingerprint(&mut ctx, &plan) {
+    let fp = match recheck_fingerprint(&mut ctx, &plan, "verify") {
         Ok(fp) => fp,
         Err(f) => return Ok(ctx.fail(f)),
     };
@@ -927,7 +995,13 @@ fn prepare_handoff(mut ctx: Ctx, args: &PrepareArgs, t: u64) -> Receipt {
     let platform = platform_dir(ctx.record.scenario.platform);
     let repo_root = ctx.record.candidate.repo_root.clone();
     let project_root = ctx.record.candidate.project_root.clone();
-    let fp = match fingerprint::compute(ctx.runner, &repo_root, &project_root, platform) {
+    let fp = match fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    ) {
         Ok(fp) => fp,
         Err(f) => return ctx.fail(f),
     };
@@ -1070,8 +1144,28 @@ fn prepare_handoff(mut ctx: Ctx, args: &PrepareArgs, t: u64) -> Receipt {
     finish_receipt(ctx, ReceiptResult::Ready, None)
 }
 
-pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
+pub(crate) fn install_deps(ctx: &mut Ctx, lock_root: &Path) -> Result<(), Failure> {
     ensure_running(ctx.runner, "deps")?;
+    // Every manager holds the checkout's install lock only while it installs, so no two runs write one node_modules
+    // at once; pnpm's released lock leaves its records and commands as they were. A run that cannot hold the lock
+    // installs nothing.
+    claim_install_lock(ctx, lock_root)?;
+    let installed = match ctx.record.candidate.manager() {
+        Manager::Pnpm => install_pnpm_deps_locked(ctx),
+        Manager::Npm => install_npm_deps_locked(ctx),
+    };
+    let released = release_install_lock(ctx);
+    match (installed, released) {
+        (Err(failure), _) => Err(failure),
+        (Ok(()), Err(failure)) => Err(failure),
+        (Ok(()), Ok(())) => {
+            ctx.record.phase = Phase::DepsInstalled;
+            ctx.save()
+        }
+    }
+}
+
+fn install_pnpm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
     let offline = ctx.record.scenario.deps.policy == DepsPolicy::RequirePrewarm;
     let mut deps_args = vec!["install", "--frozen-lockfile"];
     if offline {
@@ -1080,24 +1174,22 @@ pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
         deps_args.push("--offline");
     }
     let started = ctx.runner.now_epoch_ms();
-    let deps = ctx.runner.run(
-        &CmdSpec::new(
-            "pnpm-install",
-            "pnpm",
-            &deps_args,
-            ctx.record.scenario.deadlines.install_deps_seconds,
-        )
-        .cwd(&ctx.record.candidate.project_root.clone())
-        .registry_auth_env(&ctx.record.scenario.deps.registry_auth_env),
-    );
+    let spec = CmdSpec::new(
+        "pnpm-install",
+        "pnpm",
+        &deps_args,
+        ctx.record.scenario.deadlines.install_deps_seconds,
+    )
+    .cwd(&ctx.record.candidate.project_root.clone())
+    .registry_auth_env(&ctx.record.scenario.deps.registry_auth_env);
+    let deps = run_recorded_install(ctx, &spec)?;
     if ctx.verb == "pr" {
         crate::deps_cache::timed(ctx, "install", started, deps.ok());
     }
     ensure_running(ctx.runner, "deps")?;
     if !deps.ok() {
-        return Err(Failure::new(
-            "deps",
-            FailureCode::DepsInstallFailed,
+        return Err(crate::adapters::pnpm::deps_failure(
+            ctx.runner,
             format!(
                 "pnpm {}: {}",
                 deps_args.join(" "),
@@ -1112,17 +1204,537 @@ pub(crate) fn install_deps(ctx: &mut Ctx) -> Result<(), Failure> {
             },
         ));
     }
-    ctx.record.phase = Phase::DepsInstalled;
-    ctx.save()
+    Ok(())
 }
 
+// pnpm starts only once its group is recorded on the run and on the checkout's install lock, so a run stopped by force
+// leaves the lock held until cleanup proves that group gone; the lock is released here only once it is gone.
+fn run_recorded_install(ctx: &mut Ctx, spec: &CmdSpec) -> Result<crate::exec::CmdOutput, Failure> {
+    let Ctx {
+        runner,
+        record,
+        runs_root,
+        ..
+    } = &mut *ctx;
+    let mut unrecorded = None;
+    let (output, _) = runner.run_gated(spec, &mut |pid, identity| {
+        let mut next = record.clone();
+        let step = next
+            .resources
+            .begin_build()
+            .and_then(|()| next.resources.record_build_spawned(pid, identity))
+            .and_then(|()| next.save(runs_root))
+            .map_err(|failure| failure.detail.to_string());
+        if let Err(why) = step {
+            unrecorded = Some(why);
+            return false;
+        }
+        *record = next;
+        let lock = record.resources.build_lock.clone().expect("pnpm installs under its claim");
+        match buildplan::record_holder_group(&lock.lock_dir, &lock.holder, &record.run_id, pid) {
+            Ok(()) => true,
+            Err(why) => {
+                unrecorded = Some(why);
+                false
+            }
+        }
+    });
+    if ctx.record.resources.build_process().is_some() {
+        let outcome = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root)
+            .expect("install recorded");
+        if !outcome.clean() {
+            ctx.notes
+                .push((spec.label.clone(), format!("group={}", outcome.render())));
+        }
+    }
+    if let Some(why) = unrecorded {
+        return Err(deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("pnpm was stopped before it started: its process group could not be recorded ({why})"),
+            &format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id),
+        ));
+    }
+    Ok(output)
+}
+
+// npm's settings decide whether package scripts, such as a patch step, ran and which optional packages apply. npm
+// reads them from every configuration an install would use, so when that read fails npm cannot set up an install
+// here, and no `npm ci` starts. The output is never shown: it can hold registry settings.
+fn read_npm_settings(ctx: &mut Ctx, project_root: &Path) -> Result<crate::package_manager::NpmSettings, Failure> {
+    let unreadable = |why: String| {
+        deps_refusal(
+            FailureCode::DepsInstallFailed,
+            format!("npm could not read its settings for this app ({why}), so npm ci was not started"),
+            "run `npm config get ignore-scripts os cpu libc dry-run package-lock-only` in the app folder, fix what it reports, then run the same command again",
+        )
+    };
+    let spec = crate::package_manager::npm_settings_spec(project_root)
+        .registry_auth_env(&ctx.record.scenario.deps.registry_auth_env);
+    let config = ctx.runner.run_private(&spec, &[]);
+    if config.timed_out() {
+        return Err(unreadable("it did not answer in time".into()));
+    }
+    if config.exit_code() != Some(0) {
+        return Err(unreadable(format!("exit {}", config.exit_code().map_or("unknown".into(), |c| c.to_string()))));
+    }
+    let config = config.stdout().to_string();
+    let platform = if crate::package_manager::NpmSettings::needs_platform(&config) {
+        let output = ctx.runner.run(&crate::package_manager::npm_platform_spec(project_root));
+        if !output.ok() {
+            return Err(unreadable("the platform of the Node.js that runs npm could not be read".into()));
+        }
+        Some(output.stdout)
+    } else {
+        None
+    };
+    let settings = crate::package_manager::NpmSettings::parse(&config, platform.as_deref()).ok_or_else(|| {
+        unreadable("its ignore-scripts, os, cpu, libc, dry-run or package-lock-only answer was not true, false or a platform".into())
+    })?;
+    // Validation refused these modes before the run was recorded; one turned on since then fails the install with a
+    // code every QaReN that reads this run knows.
+    if let Some(key) = settings.skips_install {
+        return Err(deps_refusal(
+            FailureCode::DepsInstallFailed,
+            format!("npm's {key} setting is on for this app, so npm ci would exit without installing its packages; npm ci was not started"),
+            &crate::package_manager::turn_mode_off(key),
+        ));
+    }
+    Ok(settings)
+}
+
+fn deps_refusal(code: FailureCode, detail: String, next: &str) -> Failure {
+    Failure::new("deps", code, detail, next)
+}
+
+// One lock per app checkout under the host lock root, which every QaReN home on this host shares. The checkout is
+// named by its canonical path, so two spellings of one folder share a lock and two checkouts never wait on each other.
+pub fn install_lock_name(project_root: &Path) -> Result<String, String> {
+    let canonical = std::fs::canonicalize(project_root)
+        .map_err(|e| format!("cannot resolve {}: {}", project_root.display(), e.kind()))?;
+    Ok(format!(
+        "deps-install-{}",
+        &candidate::sha256_hex(canonical.as_os_str().as_encoded_bytes())[..16]
+    ))
+}
+
+// The claim is recorded as the run's build lock before it is made, so every cleanup that knows build locks, released
+// ones included, frees it only once the installer group is proven gone; the native build claims its own lock after
+// this one is released. The holder carries a fresh token: two homes can start runs with the same id in one second,
+// and release compares only holder and run id. An earlier holder is adopted only when its run is gone and its
+// recorded installer group is proven gone; a live holder is contention, anything else is unproven ownership.
+fn claim_install_lock(ctx: &mut Ctx, lock_root: &Path) -> Result<(), Failure> {
+    let project_root = ctx.record.candidate.project_root.clone();
+    let unproven = |detail: String, next: String| {
+        Failure::new("deps", FailureCode::OwnershipUnproven, detail, next)
+    };
+    let name = install_lock_name(&project_root).map_err(|detail| {
+        unproven(detail, "make the app folder readable, then run the same command again".into())
+    })?;
+    let lock_dir = buildplan::lock_dir(lock_root, &name);
+    if ctx.record.resources.build_lock.is_some() {
+        return Err(unproven(
+            "this run already holds a build lock before its dependency install".into(),
+            format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id),
+        ));
+    }
+    let mut holder = lock_holder_for(ctx);
+    // Without this process's identity no later run or cleanup can prove the claim abandoned, so nothing is claimed.
+    if holder.identity.is_none() {
+        return Err(unproven(
+            "this run's process identity could not be observed, so it cannot hold the dependency install lock".into(),
+            "ensure ps can read this process's start time, then run the same command again".into(),
+        ));
+    }
+    let seed = format!("{}{:?}{:?}", ctx.record.run_id, holder.qaren_home, holder.home);
+    holder.holder = format!(
+        "deps-install-{}-{}",
+        ctx.record.run_id,
+        &crate::lease::fresh_token(&seed)[..12]
+    );
+    ctx.record.resources.build_lock = Some(BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: holder.holder.clone(),
+    });
+    ctx.save()?;
+    if let Some(note) = claim_checkout_install_lock(ctx.runner, lock_root, &name, &holder, &project_root)? {
+        ctx.notes.push(("deps_install_lock".into(), note));
+    }
+    Ok(())
+}
+
+// The claim's outcome as every install writer reads it: Ok carries a note naming a released orphan.
+fn claim_checkout_install_lock(
+    runner: &mut dyn Runner,
+    lock_root: &Path,
+    name: &str,
+    holder: &LockHolder,
+    project_root: &Path,
+) -> Result<Option<String>, Failure> {
+    let unproven = |detail: String, next: String| {
+        Failure::new("deps", FailureCode::OwnershipUnproven, detail, next)
+    };
+    let lock_dir = buildplan::lock_dir(lock_root, name);
+    match crate::lease::claim_reclaiming_build_orphan(runner, lock_root, name, holder, None) {
+        (LockOutcome::Claimed { .. }, orphan) => {
+            Ok(orphan.map(|run_id| crate::lease::orphan_note(&lock_dir, &run_id)))
+        }
+        (
+            LockOutcome::Contended {
+                holder: existing,
+                liveness: Some(crate::runrecord::PidLiveness::AliveMatching),
+                ..
+            },
+            _,
+        ) => Err(deps_refusal(
+            FailureCode::BuildContended,
+            format!(
+                "another QaReN run{} is installing the dependencies of {}",
+                existing
+                    .map(|h| format!(" ({})", h.run_id))
+                    .unwrap_or_default(),
+                project_root.display()
+            ),
+            "wait for that run to finish, then run the same command again",
+        )),
+        (LockOutcome::Contended { holder: existing, detail, .. }, _) => Err(unproven(
+            format!(
+                "the dependency install lock for {} is held, and its holder is not proven to be running or stopped: {detail}",
+                project_root.display()
+            ),
+            crate::lease::contended_advice(&lock_dir, existing.as_ref()),
+        )),
+        (LockOutcome::Error(detail), _) => Err(unproven(
+            format!(
+                "the dependency install lock for {} could not be proven: {detail}",
+                project_root.display()
+            ),
+            buildplan::LOCK_ROOT_ADVICE.into(),
+        )),
+    }
+}
+
+// Prewarm keeps no run record, so no cleanup can ever release its claim: its run id names no record. Each pnpm group
+// it starts is recorded on the lock before pnpm runs, and the lock is released only once that group is proven gone;
+// after a forced stop, the next claim of the checkout releases it once this process and that group are proven gone.
+pub(crate) struct PrewarmInstallLock {
+    lock_dir: PathBuf,
+    holder: String,
+    run_id: String,
+    // A group whose end is not proven keeps the lock.
+    retained: Option<String>,
+}
+
+pub(crate) fn claim_prewarm_install_lock(
+    runner: &mut dyn Runner,
+    project_root: &Path,
+    lock_root: &Path,
+) -> Result<(PrewarmInstallLock, Option<String>), Failure> {
+    let unproven = |detail: String, next: &str| {
+        Failure::new("deps", FailureCode::OwnershipUnproven, detail, next)
+    };
+    let name = install_lock_name(project_root)
+        .map_err(|detail| unproven(detail, "make the app folder readable, then re-run prewarm"))?;
+    let pid = std::process::id() as i32;
+    // Without this process's identity no later claim could prove the lock abandoned, so prewarm installs nothing.
+    let Some(identity) = crate::runrecord::capture_pid_identity(runner, pid) else {
+        return Err(unproven(
+            "this prewarm's process identity could not be observed, so it cannot hold the dependency install lock".into(),
+            "ensure ps can read this process's start time, then re-run prewarm",
+        ));
+    };
+    let (home, qaren_home) = crate::lease::holder_homes(runner);
+    let token = crate::lease::fresh_token(&format!("prewarm{pid}{}", identity.started_at));
+    let run_id = format!("prewarm-{}", &token[..12]);
+    let holder = LockHolder {
+        holder: format!("deps-install-{run_id}"),
+        run_id: run_id.clone(),
+        identity: Some(identity),
+        at: timefmt::iso8601_utc(runner.now_epoch_ms()),
+        home,
+        qaren_home,
+        group: None,
+    };
+    let orphan = claim_checkout_install_lock(runner, lock_root, &name, &holder, project_root)?;
+    Ok((
+        PrewarmInstallLock {
+            lock_dir: buildplan::lock_dir(lock_root, &name),
+            holder: holder.holder,
+            run_id,
+            retained: None,
+        },
+        orphan,
+    ))
+}
+
+pub(crate) fn run_prewarm_install(
+    runner: &mut dyn Runner,
+    spec: &CmdSpec,
+    lock: &mut PrewarmInstallLock,
+) -> Result<crate::exec::CmdOutput, Failure> {
+    let mut unrecorded = None;
+    let mut opened = None;
+    let (output, _) = runner.run_gated(spec, &mut |pid, identity| {
+        match buildplan::record_holder_group(&lock.lock_dir, &lock.holder, &lock.run_id, pid) {
+            Ok(()) => {
+                opened = Some((pid, identity));
+                true
+            }
+            Err(why) => {
+                unrecorded = Some(why);
+                false
+            }
+        }
+    });
+    if let Some((pgid, identity)) = opened {
+        let outcome = super::cleanup::cleanup_process_group(runner, identity.as_ref(), pgid, None);
+        if !matches!(outcome, super::cleanup::Outcome::Absent | super::cleanup::Outcome::Removed) {
+            let why = format!("{} group {pgid} is not proven gone: {}", spec.label, outcome.render());
+            lock.retained = Some(why.clone());
+            return Err(deps_refusal(
+                FailureCode::OwnershipUnproven,
+                format!("the dependency install lock was retained: {why}"),
+                &format!(
+                    "once that group has exited, re-run prewarm; the next claim releases {}",
+                    lock.lock_dir.display()
+                ),
+            ));
+        }
+    }
+    if let Some(why) = unrecorded {
+        return Err(deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("pnpm was stopped before it started: its process group could not be recorded ({why})"),
+            "re-run prewarm",
+        ));
+    }
+    Ok(output)
+}
+
+pub(crate) fn release_prewarm_install_lock(lock: &PrewarmInstallLock) -> Result<(), Failure> {
+    if lock.retained.is_some() {
+        return Ok(());
+    }
+    match buildplan::release_lock(&lock.lock_dir, &lock.holder, &lock.run_id) {
+        // As for a run's own claim, a lock another holder took is no longer this prewarm's to release.
+        buildplan::ReleaseOutcome::Removed
+        | buildplan::ReleaseOutcome::Absent
+        | buildplan::ReleaseOutcome::Foreign(_) => Ok(()),
+        buildplan::ReleaseOutcome::Refused(reason)
+        | buildplan::ReleaseOutcome::Unresolved(reason) => Err(deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("the dependency install lock was retained: {reason}"),
+            &format!(
+                "once this prewarm has exited, re-run it; the next claim releases {}",
+                lock.lock_dir.display()
+            ),
+        )),
+    }
+}
+
+// Released only once no installer group is recorded; otherwise the lock and its record stay for qaren cleanup. A
+// process that an install script moved to a group of its own does not keep the lock, as after a native build: QaReN
+// cannot own it, so the receipt's left_running names it and nothing signals it.
+fn release_install_lock(ctx: &mut Ctx) -> Result<(), Failure> {
+    let Some(lock) = ctx.record.resources.build_lock.clone() else {
+        return Ok(());
+    };
+    let retained = |ctx: &Ctx, why: &str| {
+        deps_refusal(
+            FailureCode::OwnershipUnproven,
+            format!("the dependency install lock was retained: {why}"),
+            &format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id),
+        )
+    };
+    if !ctx.record.resources.can_release_build_ownership() {
+        ctx.notes.push((
+            "deps_install_lock".into(),
+            "retained: the installer group is not proven gone".into(),
+        ));
+        return Err(retained(ctx, "the installer group is not proven gone"));
+    }
+    match buildplan::release_lock(&lock.lock_dir, &lock.holder, &ctx.record.run_id) {
+        buildplan::ReleaseOutcome::Removed
+        | buildplan::ReleaseOutcome::Absent
+        | buildplan::ReleaseOutcome::Foreign(_) => {
+            ctx.record.resources.build_lock = None;
+            ctx.save()
+        }
+        buildplan::ReleaseOutcome::Refused(reason)
+        | buildplan::ReleaseOutcome::Unresolved(reason) => {
+            ctx.notes.push(("deps_install_lock".into(), reason.clone()));
+            Err(retained(ctx, &reason))
+        }
+    }
+}
+
+// `npm ci` replaces node_modules, so it runs unless the installed tree's records match and Git tracks none of it, and
+// never on a folder this checkout does not own.
+fn install_npm_deps_locked(ctx: &mut Ctx) -> Result<(), Failure> {
+    let project_root = ctx.record.candidate.project_root.clone();
+    let modules = project_root.join("node_modules");
+    match std::fs::symlink_metadata(&modules) {
+        Ok(meta) if !meta.is_dir() => {
+            return Err(deps_refusal(
+                FailureCode::OwnershipUnproven,
+                format!(
+                    "{} is a link or file, not this checkout's own folder, so QaReN will not let npm replace it",
+                    modules.display()
+                ),
+                "replace node_modules with the app's own install, or check a checkout that has its own, then run the same command again",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(deps_refusal(
+                FailureCode::OwnershipUnproven,
+                format!(
+                    "cannot read {} ({}), so QaReN cannot prove what npm would replace",
+                    modules.display(),
+                    error.kind()
+                ),
+                "make node_modules readable, then run the same command again",
+            ));
+        }
+    }
+    let settings = read_npm_settings(ctx, &project_root)?;
+    ensure_running(ctx.runner, "deps")?;
+    let inventory = match crate::package_manager::npm_inventory(&project_root, &settings) {
+        crate::package_manager::NpmInventory::Matches => {
+            match crate::package_manager::modules_outside_git(ctx.runner, &project_root) {
+                Ok(()) => crate::package_manager::NpmInventory::Matches,
+                Err(why) => crate::package_manager::NpmInventory::Stale(why),
+            }
+        }
+        stale => stale,
+    };
+    match inventory {
+        crate::package_manager::NpmInventory::Matches => {
+            ctx.notes.push((
+                "npm_install".into(),
+                "skipped: node_modules matches package-lock.json and package.json".into(),
+            ));
+            return Ok(());
+        }
+        crate::package_manager::NpmInventory::Stale(why) => {
+            ctx.notes.push((
+                "npm_install".into(),
+                format!("npm ci will replace node_modules: {why}"),
+            ));
+        }
+    }
+    let spec = crate::package_manager::npm_install_spec(
+        &project_root,
+        ctx.record.scenario.deadlines.install_deps_seconds,
+        &ctx.record.scenario.deps.registry_auth_env,
+    );
+    // Taken before the install reads them, so a change made while it runs is not recorded as installed.
+    let inputs = crate::package_manager::npm_inputs_digest(&project_root, &settings);
+    let started = ctx.runner.now_epoch_ms();
+    let mut cleanup_attempted = false;
+    let mut end = CommandEnd::NotStarted;
+    let mut installed =
+        run_finite_build_command(ctx, &spec, BuildWork::Install, &mut cleanup_attempted, &mut end);
+    if installed.is_err() && !cleanup_attempted {
+        let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
+    }
+    if ctx.verb == "pr" {
+        crate::deps_cache::timed(ctx, "install", started, installed.is_ok());
+    }
+    let outcome = match (&installed, end) {
+        (Ok(()), _) => "npm ci replaced node_modules",
+        (Err(_), CommandEnd::OwnExit) => "npm ci failed; node_modules may be partly replaced",
+        (Err(_), CommandEnd::Unfinished) => "npm ci did not finish; node_modules may be partly replaced",
+        (Err(_), CommandEnd::NotStarted) => "npm ci did not start; node_modules is as it was",
+    };
+    ctx.notes.push(("npm_install_outcome".into(), outcome.into()));
+    if let Err(failure) = &mut installed {
+        failure.phase = "deps".into();
+        if !matches!(
+            failure.code,
+            FailureCode::RunCancelled | FailureCode::HostUnderPressure
+        ) {
+            failure.code = FailureCode::DepsInstallFailed;
+            let cleanup = format!("run qaren cleanup {} --json, then run the same command again", ctx.record.run_id);
+            failure.next_action = crate::redact::OutputText::from_output(&match end {
+                CommandEnd::NotStarted => format!("npm ci did not start; {cleanup}"),
+                CommandEnd::Unfinished => format!("the installer did not finish cleanly; {cleanup}"),
+                CommandEnd::OwnExit if spec.withholds_registry_output() => {
+                    "npm's output was withheld because registryAuthEnv lists a variable that is set, so QaReN cannot tell what failed: check the listed names and the app's registry setup, or run npm ci in the app folder to see npm's own error, such as a lockfile that does not match package.json; then re-run".to_string()
+                }
+                CommandEnd::OwnExit => {
+                    let log = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id)
+                        .join("logs")
+                        .join(format!("{}.log", spec.label));
+                    crate::package_manager::failed_npm_install_next_step(&log).to_string()
+                }
+            });
+        }
+    }
+    installed?;
+    ensure_running(ctx.runner, "deps")?;
+    let lockfile_now = crate::package_manager::lockfile_sha256(&project_root, Manager::Npm)
+        .map_err(|detail| {
+            deps_refusal(
+                FailureCode::CandidateUnavailable,
+                detail,
+                "restore a readable lockfile, then run the same command again",
+            )
+        })?;
+    if lockfile_now != ctx.record.candidate.lockfile_sha256 {
+        return Err(Failure::new(
+            "deps",
+            FailureCode::CandidateDrifted,
+            format!("{} changed during the npm install", Manager::Npm.lockfile()),
+            "restore the committed lockfile, make it match package.json, commit, then run the same command again",
+        ));
+    }
+    // Without the record the next run reinstalls, which costs time but never reuses an unproven tree. A tree Git tracks
+    // is never reused, and there the record would be a new file that counts as candidate drift.
+    let recorded = inputs.and_then(|digest| {
+        crate::package_manager::modules_outside_git(ctx.runner, &project_root)?;
+        crate::package_manager::record_npm_inputs(&project_root, &digest)
+    });
+    if let Err(why) = recorded {
+        ctx.notes.push((
+            "npm_install_record".into(),
+            format!("not recorded, so the next run reinstalls: {why}"),
+        ));
+    }
+    Ok(())
+}
+
+// A dry run plans the app's own install and launches.
+fn app_planned(planned: Vec<CmdSpec>, cand: &candidate::Candidate) -> Vec<CmdSpec> {
+    let manager = cand.manager();
+    if manager == Manager::Pnpm {
+        return planned;
+    }
+    planned
+        .into_iter()
+        .map(|spec| {
+            if spec.label == "pnpm-install" {
+                crate::package_manager::npm_install_spec(
+                    &cand.project_root,
+                    spec.timeout_seconds,
+                    &spec.registry_auth_env,
+                )
+            } else {
+                crate::package_manager::app_cli_spec(spec, manager, &cand.project_root)
+            }
+        })
+        .collect()
+}
+
+// Asks only for the selected package manager's tool.
 pub(crate) fn check_prereqs(
     runner: &mut dyn Runner,
     scenario: &Scenario,
     android_home: Option<&str>,
+    manager: Manager,
 ) -> Result<(), Failure> {
     let handoff = scenario.build.owner == BuildOwner::Qaren;
-    let mut tools: Vec<&str> = vec!["git", "pnpm", "node"];
+    let mut tools: Vec<&str> = vec!["git", manager.name(), "node"];
     if !handoff {
         tools.extend(["lsof", "curl"]);
     }
@@ -1145,7 +1757,14 @@ pub(crate) fn check_prereqs(
     if scenario.platform == Platform::Android && !handoff {
         missing.extend(missing_android_sdk(android_home));
     }
-    prereqs_result(missing)
+    prereqs_result(missing)?;
+    // pnpm has its own probe for this.
+    if manager == Manager::Npm {
+        if let Err(reason) = runner.private_terminal() {
+            return Err(crate::adapters::pnpm::no_terminal("prereqs", manager, &reason));
+        }
+    }
+    Ok(())
 }
 
 // Installed-app mode runs no pnpm, Metro or build, so it needs only these tools.
@@ -1223,6 +1842,99 @@ pub(crate) fn check_port_free(runner: &mut dyn Runner, port: u16) -> Result<(), 
             "ensure lsof works on this host, then re-run prepare",
         )),
     }
+}
+
+// `adb reverse` answers for the port only after the install, so the run looks at the device first, and changes
+// nothing on it. A look that proves nothing goes on: the mapping itself still refuses a held port.
+pub(crate) fn check_device_metro_port(ctx: &mut Ctx) -> Result<(), Failure> {
+    let (adb, serial, server_port) = ctx.record.resources.adb_endpoint().expect("allocated");
+    let held = android::read_held_ports(ctx.runner, &adb, server_port, &serial);
+    let port = qaren_metro_port(&ctx.record.scenario);
+    if held.holder(port).is_some() {
+        return Err(device_metro_port_held(ctx, "preflight", &held));
+    }
+    if !held.complete {
+        ctx.notes.push((
+            "device_metro_port".into(),
+            "unknown before the build; proceeding".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn device_metro_port_held(ctx: &mut Ctx, phase: &str, held: &android::HeldPorts) -> Failure {
+    let (adb, serial, server_port) = ctx.record.resources.adb_endpoint().expect("allocated");
+    let port = qaren_metro_port(&ctx.record.scenario);
+    let mappings = ctx
+        .runner
+        .run(&android::adb_reverse_list_spec(&adb, server_port, &serial));
+    if mappings.ok() && android::reverse_names(&mappings.stdout, &format!("tcp:{port}")) {
+        return device_metro_port_mapped(phase, &serial, port);
+    }
+    let holder = match held.holder(port) {
+        Some(uid) => {
+            let listed =
+                ctx.runner
+                    .run(&android::pm_list_uid_spec(&adb, server_port, &serial, uid));
+            let packages = android::parse_uid_packages(&listed.stdout);
+            match packages.len() {
+                0 => format!("a process with uid {uid}"),
+                1..=3 => format!("a process with uid {uid} ({})", packages.join(", ")),
+                more => format!(
+                    "a process with uid {uid} ({} and {} more packages)",
+                    packages[0],
+                    more - 1
+                ),
+            }
+        }
+        None => "a process QaReN could not read".to_string(),
+    };
+    let key = match ctx.verb {
+        "prepare" => "metro.port in the scenario",
+        _ => "metroPort in the config file",
+    };
+    let next = match free_metro_port_above(ctx, port, held) {
+        Some(free) => format!(
+            "set {key} to {free}, which is free on the device and on this computer, then re-run"
+        ),
+        None => format!(
+            "set {key} to a port that is free on the device and on this computer, then re-run"
+        ),
+    };
+    metro_port_held(
+        phase,
+        format!("port {port}, the Metro port of this run, is already in use on {serial} by {holder}; the app reaches Metro through that port of the device, and QaReN does not stop what holds it"),
+        next,
+    )
+}
+
+fn device_metro_port_mapped(phase: &str, serial: &str, port: u16) -> Failure {
+    metro_port_held(
+        phase,
+        format!("tcp:{port} is already reversed on {serial} by something else; qaren does not take it over"),
+        format!("remove that mapping (adb -s {serial} reverse --remove tcp:{port}) or choose another Metro port, then re-run"),
+    )
+}
+
+fn metro_port_held(phase: &str, detail: String, next: String) -> Failure {
+    let mut failure = Failure::new(phase, FailureCode::DeviceBusy, detail, next);
+    failure.subreason = Some(android::METRO_PORT_HELD.to_string());
+    failure
+}
+
+const METRO_PORT_SUGGESTIONS: u16 = 5;
+
+fn free_metro_port_above(ctx: &mut Ctx, port: u16, held: &android::HeldPorts) -> Option<u16> {
+    if !held.complete {
+        return None;
+    }
+    (1..=METRO_PORT_SUGGESTIONS)
+        .filter_map(|step| port.checked_add(step))
+        .filter(|next| held.holder(*next).is_none())
+        .find(|next| {
+            let owner = ctx.runner.run(&metro::port_owner_spec(*next));
+            metro::parse_port_owner(&owner) == metro::PortOwners::Free
+        })
 }
 
 // `pool` = (pool root, device lock root): create a pool member under the creation lock instead of a temporary.
@@ -2290,7 +3002,7 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
     ensure_running(ctx.runner, "allocate")?;
     let spawned = ctx
         .runner
-        .spawn_group(&tunnel_spec, &tunnel_log)
+        .spawn_group(&tunnel_spec.held(), &tunnel_log)
         .map_err(|e| {
             Failure::new(
                 "allocate",
@@ -2307,11 +3019,12 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
         log: tunnel_log.clone(),
     });
     ctx.save()?;
-    let Some(tunnel_identity) = identity else {
+    // Only now, as for Metro: a tunnel that ran before the save would outlive a killed qaren with no record to name it.
+    let Some(tunnel_identity) = identity.filter(|id| ctx.runner.start_held(id.pid).is_ok()) else {
         return Err(Failure::new(
             "allocate",
             FailureCode::TunnelFailed,
-            "ssh tunnel died before its identity could be captured".to_string(),
+            "ssh tunnel exited immediately".to_string(),
             format!(
                 "inspect {} and run qaren cleanup for this run",
                 tunnel_log.display()
@@ -2368,7 +3081,7 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
     ensure_running(ctx.runner, "allocate")?;
     let server = ctx
         .runner
-        .spawn_group(&server_spec, &server_log)
+        .spawn_group(&server_spec.held(), &server_log)
         .map_err(|e| {
             Failure::new(
                 "allocate",
@@ -2386,11 +3099,13 @@ fn allocate_android(ctx: &mut Ctx, android_home: Option<&str>) -> Result<(), Fai
         log: server_log.clone(),
     });
     ctx.save()?;
-    let Some(server_identity) = server_identity else {
+    // Only now, as for Metro: the record above has to name this server before it runs.
+    let Some(server_identity) = server_identity.filter(|id| ctx.runner.start_held(id.pid).is_ok())
+    else {
         return Err(Failure::new(
             "allocate",
             FailureCode::AdbServerFailed,
-            "the private adb server died before its identity could be captured".to_string(),
+            "the private adb server exited immediately".to_string(),
             format!(
                 "inspect {} and run qaren cleanup for this run",
                 server_log.display()
@@ -2495,7 +3210,13 @@ pub(crate) fn plan_build(ctx: &mut Ctx) -> Result<BuildPlan, Failure> {
     let platform = platform_dir(ctx.record.scenario.platform);
     let repo_root = ctx.record.candidate.repo_root.clone();
     let project_root = ctx.record.candidate.project_root.clone();
-    let fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
+    let fp = fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    )?
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(device_abi(ctx).as_deref());
     record_fingerprint_timings(ctx, "plan", &fp);
@@ -2624,8 +3345,23 @@ fn cache_root_failure(reason: String) -> Failure {
         "build_decision",
         FailureCode::PrereqMissing,
         reason,
-        "set QAREN_NATIVE_CACHE_ROOT to a supported private absolute directory",
+        format!(
+            "{}; `qaren doctor` names the folder and its fix",
+            buildplan::NATIVE_ROOT_FIX
+        ),
     )
+}
+
+// Every iOS build decision reads the store, so a folder it cannot use stops the run before the run
+// installs packages or takes a device.
+pub(crate) fn check_cache_root(store_root: &Path) -> Result<(), Failure> {
+    match buildplan::open_native_store_root(store_root, false) {
+        Ok(_) => Ok(()),
+        Err(reason) => Err(Failure {
+            phase: "prereqs".into(),
+            ..cache_root_failure(reason)
+        }),
+    }
 }
 
 fn cached_artifact(
@@ -3451,7 +4187,7 @@ fn allocate_usb(
     ensure_running(ctx.runner, "allocate")?;
     let server = ctx
         .runner
-        .spawn_group(&server_spec, &server_log)
+        .spawn_group(&server_spec.held(), &server_log)
         .map_err(|e| {
             Failure::new(
                 "allocate",
@@ -3469,11 +4205,13 @@ fn allocate_usb(
         log: server_log.clone(),
     });
     ctx.save()?;
-    let Some(server_identity) = server_identity else {
+    // Only now, as for Metro: the record above has to name this server before it runs.
+    let Some(server_identity) = server_identity.filter(|id| ctx.runner.start_held(id.pid).is_ok())
+    else {
         return Err(Failure::new(
             "allocate",
             FailureCode::AdbServerFailed,
-            "the run-scoped adb server died before its identity could be captured".to_string(),
+            "the run-scoped adb server exited immediately".to_string(),
             format!(
                 "inspect {} and run qaren cleanup for this run",
                 server_log.display()
@@ -3513,9 +4251,12 @@ fn allocate_usb(
     Ok(())
 }
 
+// None on iOS: Xcode's output goes outside the project on both build routes, while `pod install` keeps files in
+// ios/build that the Pods project compiles, and the build does not write them back in time. Which folders it uses
+// there changes between React Native versions, so none of them is picked out for removal.
 fn native_build_output_dirs(platform: &str) -> &'static [&'static str] {
     match platform {
-        "ios" => &["ios/build"],
+        "ios" => &[],
         _ => &["android/build", "android/app/build", "android/.gradle"],
     }
 }
@@ -3525,8 +4266,9 @@ fn native_prebuild_spec(
     platform: &str,
     build_seconds: u64,
     registry_auth_env: &[String],
+    manager: Manager,
 ) -> CmdSpec {
-    CmdSpec::new(
+    let spec = CmdSpec::new(
         "expo-prebuild",
         "pnpm",
         &[
@@ -3539,10 +4281,12 @@ fn native_prebuild_spec(
         ],
         build_seconds,
     )
+    .without_pnpm_install()
     .cwd(project_root)
     .env_remove("CI")
     .env("EXPO_NO_TELEMETRY", "1")
-    .registry_auth_env(registry_auth_env)
+    .registry_auth_env(registry_auth_env);
+    crate::package_manager::app_cli_spec(spec, manager, project_root)
 }
 
 pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(), Failure> {
@@ -3570,6 +4314,7 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
             platform,
             build_seconds_left(ctx),
             &ctx.record.scenario.deps.registry_auth_env,
+            ctx.record.candidate.manager(),
         );
         note_build_policy(ctx, &spec.label, "none");
         run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
@@ -3600,7 +4345,9 @@ pub(crate) fn run_clean_preparation(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(
     }
     ctx.notes.push((
         "clean_preparation".to_string(),
-        if removed.is_empty() {
+        if platform == "ios" && project_root.join(platform).is_dir() {
+            "kept ios/ as it is, including anything pod install prepared in ios/build".to_string()
+        } else if removed.is_empty() {
             "no build outputs existed to remove".to_string()
         } else {
             format!("removed build outputs: {}", removed.join(", "))
@@ -3705,36 +4452,42 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
         preloads.push(path);
     }
     let inherited = ctx.runner.env_var("NODE_OPTIONS");
-    let output = ctx.runner.run_private(
-        &crate::exec::CmdSpec::new(
-            "pnpm-node-options",
-            "pnpm",
-            &["config", "get", "node-options", "--json"],
-            15,
-        )
-        .cwd(&project_root),
-        &[],
-    );
+    let manager = ctx.record.candidate.manager();
+    // Metro starts with this answer and runs the app's own code, so the read is given no registry variable: npm would
+    // write its value into the answer.
+    let options = crate::package_manager::node_options_spec(manager, &project_root);
+    let output = ctx.runner.run_private(&options, &[]);
     let read = (output.exit_code() == Some(0)
         && !output.timed_out()
         && ctx.runner.cancellation().is_none())
     .then(|| metro::parse_pnpm_node_options(output.stdout()))
     .flatten();
     if read.is_none() {
+        let key = match manager {
+            Manager::Pnpm => "pnpm_node_options",
+            Manager::Npm => "npm_node_options",
+        };
         ctx.notes.push((
-            "pnpm_node_options".into(),
+            key.into(),
             "effective configuration unavailable or unreadable; inherited NODE_OPTIONS used".into(),
         ));
     }
     let configured = read.flatten();
-    let spec = metro::start_spec(
+    let mut spec = crate::package_manager::app_cli_spec(
+        metro::start_spec(
+            &project_root,
+            port,
+            listen,
+            metro::expo_online(ctx.runner),
+            &preloads,
+            configured.as_deref().or(inherited.as_deref()),
+        ),
+        manager,
         &project_root,
-        port,
-        listen,
-        metro::expo_online(ctx.runner),
-        &preloads,
-        configured.as_deref().or(inherited.as_deref()),
     );
+    if ctx.mock_launch.is_some() {
+        spec.withhold_log = true;
+    }
     // The restart writes its own log, so the first Metro's log is kept.
     let metro_log = run_dir
         .join("logs")
@@ -3744,12 +4497,16 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
             "metro.log"
         });
     ensure_running(ctx.runner, "build")?;
+    let spec = spec.held();
     let spawned = ctx.runner.spawn_group(&spec, &metro_log).map_err(|e| {
         Failure::new(
             "build",
             FailureCode::BuildFailed,
             format!("cannot spawn {}: {e}", spec.rendered()),
-            "check pnpm/expo availability, run qaren cleanup, then retry prepare",
+            format!(
+                "check {}/expo availability, run qaren cleanup, then retry prepare",
+                manager.name()
+            ),
         )
     })?;
     if listen == metro::Listen::AllPinned {
@@ -3758,7 +4515,8 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
             "restarted-all-interfaces".into(),
         ));
     }
-    let identity = capture_pid_identity(ctx.runner, spawned.pid);
+    let pid = spawned.pid;
+    let identity = capture_pid_identity(ctx.runner, pid);
     ctx.record.resources.metro = Some(MetroResource {
         port,
         endpoint: format!("http://127.0.0.1:{port}"),
@@ -3768,7 +4526,8 @@ fn spawn_metro_only(ctx: &mut Ctx, listen: metro::Listen) -> Result<(), Failure>
     });
     ctx.record.phase = Phase::Building;
     ctx.save()?;
-    if identity.is_none() {
+    // Only now: a Metro that ran before the save would outlive a killed qaren with no record to name it.
+    if identity.is_none() || ctx.runner.start_held(pid).is_err() {
         return Err(Failure::new(
             "build",
             FailureCode::BuildFailed,
@@ -3861,6 +4620,7 @@ fn wait_metro_responding(ctx: &mut Ctx) -> Result<u64, Failure> {
                         ctx.record.metro_bind = Some(MetroBind::V6Only);
                         ctx.save()?;
                         return Err(ipv6_only_refusal(
+                            ctx.record.candidate.manager(),
                             metro_resource.port,
                             &seen.listeners,
                             "QaReN restarted its Metro once on all interfaces",
@@ -3914,6 +4674,7 @@ fn restart_metro_on_all_interfaces(
     if !stopped.clean() {
         ctx.save()?;
         return Err(ipv6_only_refusal(
+            ctx.record.candidate.manager(),
             first.port,
             listeners,
             "the first Metro could not be stopped",
@@ -3926,7 +4687,12 @@ fn restart_metro_on_all_interfaces(
 }
 
 // The listener forms carry only loopback forms, `*` and `other`, never another address.
-fn ipv6_only_refusal(port: u16, listeners: &metro::Listeners, tried: &str) -> Failure {
+fn ipv6_only_refusal(
+    manager: Manager,
+    port: u16,
+    listeners: &metro::Listeners,
+    tried: &str,
+) -> Failure {
     Failure::new(
         "build",
         FailureCode::MetroBindIpv6Only,
@@ -3934,7 +4700,10 @@ fn ipv6_only_refusal(port: u16, listeners: &metro::Listeners, tried: &str) -> Fa
             "Metro answered on [::1]:{port} and never on 127.0.0.1:{port}, which QaReN and the dev client use; listeners seen: {}; {tried}",
             metro::listener_forms(listeners, port)
         ),
-        "check whether the project sets Node's DNS result order (its Metro configuration, NODE_OPTIONS, or a pnpm node-options setting), then run again",
+        match manager {
+            Manager::Pnpm => "check whether the project sets Node's DNS result order (its Metro configuration, NODE_OPTIONS, or a pnpm node-options setting), then run again",
+            Manager::Npm => "check whether the project sets Node's DNS result order (its Metro configuration, NODE_OPTIONS, or an npm node-options setting), then run again",
+        },
     )
 }
 
@@ -4055,7 +4824,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                         )
                     })?;
             }
-            if decide_continuation(ctx, plan, Some((&sim.udid, &artifact)))? {
+            if decide_continuation(ctx, plan, Some(&artifact))? {
                 // simctl install would end the kept process, so it runs only when the bundle differs; the
                 // custody proofs stand either way.
                 if let InstallTarget::BudgetSpent = prove_sim_booted_before_install(ctx, deadline)?
@@ -4077,28 +4846,37 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         Platform::Android => {
             let (adb, serial, server_port) =
                 ctx.record.resources.adb_endpoint().expect("allocated");
+            // Decided before anything on the device changes: an install, its force-stop or the dev-button
+            // preference write would each end or reset the kept app.
+            let continuing = decide_continuation(ctx, plan, Some(&artifact))?;
             // The selection read can be half an hour old after a cold build: read again here.
             if ctx.record.resources.borrowed_android().is_some() {
                 wake_and_unlock(ctx, &adb, server_port, &serial)?;
             }
-            let via = install_cached_android_apk(
-                ctx,
-                &artifact,
-                &adb,
-                server_port,
-                &serial,
-                deadline,
-                plan.decision,
-            )?;
-            ctx.record.resources.app_install = Some(AppInstallResource {
-                app_id: ctx.record.candidate.app_id.clone(),
-                serial: serial.clone(),
-                server_port,
-                artifact: artifact.clone(),
-                via: via.to_string(),
-                installed_at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
-                removal: None,
-            });
+            if continuing {
+                ctx.notes
+                    .push(("install".into(), "skipped: kept app continued".into()));
+            } else {
+                let via = install_cached_android_apk(
+                    ctx,
+                    &plan.fingerprint,
+                    &artifact,
+                    &adb,
+                    server_port,
+                    &serial,
+                    deadline,
+                    plan.decision,
+                )?;
+                ctx.record.resources.app_install = Some(AppInstallResource {
+                    app_id: ctx.record.candidate.app_id.clone(),
+                    serial: serial.clone(),
+                    server_port,
+                    artifact: artifact.clone(),
+                    via: via.to_string(),
+                    installed_at: timefmt::iso8601_utc(ctx.runner.now_epoch_ms()),
+                    removal: None,
+                });
+            }
             // Recorded before the mutation so cleanup knows a reverse mapping
             // may exist on the device.
             ctx.record.resources.adb_reverse_port = Some(metro_port);
@@ -4125,16 +4903,14 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                 // Not this run's mapping, so cleanup must never remove it.
                 ctx.record.resources.adb_reverse_port = None;
                 ctx.save()?;
-                return Err(Failure::new(
-                    "build",
-                    FailureCode::DeviceBusy,
-                    format!(
-                        "tcp:{metro_port} is already reversed on {serial} by something else; qaren does not take it over"
-                    ),
-                    format!(
-                        "remove that mapping (adb -s {serial} reverse --remove tcp:{metro_port}) or choose another Metro port, then re-run"
-                    ),
-                ));
+                return Err(device_metro_port_mapped("build", &serial, metro_port));
+            }
+            if !reversed.ok() && reverse_port_in_use(&reversed) {
+                // The device made no mapping, so cleanup has none to remove.
+                ctx.record.resources.adb_reverse_port = None;
+                ctx.save()?;
+                let held = android::read_held_ports(ctx.runner, &adb, server_port, &serial);
+                return Err(device_metro_port_held(ctx, "build", &held));
             }
             if !reversed.ok() {
                 return Err(Failure::new(
@@ -4209,8 +4985,20 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
                     ctx.notes
                         .push(("dev_menu_defaults".to_string(), "unconfirmed".to_string()));
                 }
-                ios::launch_spec(&sim.udid, &ctx.record.candidate.app_id, metro_port)
+                ios::launch_spec_with_mock(
+                    &sim.udid,
+                    &ctx.record.candidate.app_id,
+                    metro_port,
+                    ctx.mock_launch.as_ref(),
+                )
             }
+        }
+        Platform::Android if continuing => {
+            // The launch URL would load a new bundle into the kept process, so the launcher event alone brings it
+            // forward, and no URL is passed on: the core's one restart cannot fire either.
+            let (adb, serial, server_port) =
+                ctx.record.resources.adb_endpoint().expect("allocated");
+            android::launcher_launch_spec(&adb, server_port, &serial, &ctx.record.candidate.app_id)
         }
         Platform::Android => {
             let scheme = ctx
@@ -4225,15 +5013,20 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
             let (adb, serial, server_port) =
                 ctx.record.resources.adb_endpoint().expect("allocated");
             hide_android_dev_button(ctx, &adb, server_port, &serial, deadline)?;
-            android::am_start_deeplink_spec(
+            android::am_start_deeplink_spec_with_mock(
                 &adb,
                 server_port,
                 &serial,
                 &url,
                 &ctx.record.candidate.app_id,
+                ctx.mock_launch.as_ref(),
             )
         }
     };
+    let mut launch = launch;
+    if ctx.mock_launch.is_some() {
+        launch.withhold_log = true;
+    }
     let mut attempts = 0;
     let mut proven = false;
     let ios_udid = matches!(ctx.record.scenario.platform, Platform::Ios).then(|| {
@@ -4256,23 +5049,33 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         },
         downs: 0,
     };
+    ctx.app_launched_ms = Some(watch.launched_epoch_ms);
     enter_substage(ctx, Some("app_launch"));
     if continuing {
         // The kept app loaded its bundle in the earlier run, so no request is expected since this launch.
         ctx.bundle_requests_at_launch = None;
     } else if matches!(ctx.record.scenario.platform, Platform::Ios) {
-        ctx.bundle_requests_at_launch = ctx.record.resources.metro.as_ref().map(|metro| {
-            (
-                crate::exec::log::read_bundle_requests(&metro.log).unwrap_or(0),
-                crate::exec::log::read_bundle_outcomes(&metro.log).unwrap_or((0, 0)),
-            )
-        });
+        ctx.bundle_requests_at_launch =
+            ctx.record
+                .resources
+                .metro
+                .as_ref()
+                .map(|metro| LaunchCounts {
+                    requests: crate::exec::log::read_bundle_requests(&metro.log).unwrap_or(0),
+                    outcomes: crate::exec::log::read_bundle_outcomes(&metro.log).unwrap_or((0, 0)),
+                    registered: crate::exec::log::read_bundle_registrations(&metro.log),
+                });
     } else {
         ctx.bundle_requests_at_launch = ctx.record.resources.metro.as_ref().and_then(|metro| {
             android_launch_counts(
                 crate::exec::log::read_bundle_requests(&metro.log),
                 crate::exec::log::read_bundle_outcomes(&metro.log),
             )
+            .map(|(requests, outcomes)| LaunchCounts {
+                requests,
+                outcomes,
+                registered: None,
+            })
         });
         if ctx.bundle_requests_at_launch.is_none() {
             ctx.notes
@@ -4296,12 +5099,11 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         ));
     }
     if continuing {
-        let foregrounded = ios::launched_pid(&launched.stdout);
-        require_kept_process(
-            ctx,
-            ios_udid.as_deref().expect("ios continued"),
-            foregrounded,
-        )?;
+        let foregrounded = ios_udid
+            .is_some()
+            .then(|| ios::launched_pid(&launched.stdout))
+            .flatten();
+        require_kept_process(ctx, foregrounded, "after QaReN brought it to the front")?;
     }
     let t = ctx.mark("app_launch", t);
 
@@ -4309,7 +5111,14 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
     if let Err(seen) = wait_ready_until(ctx, deadline, Some(watch), None) {
         // This check did not launch the kept app, so readiness seeing it gone or replaced lost the continuation.
         if continuing && seen.code == FailureCode::AppExitedAtLaunch {
-            let mut lost = lose_kept_process(ctx)?;
+            use crate::continuation::{AppIdentity, Reason};
+            // The wait proved the kept process gone, so no answer here restores it; this read only tells an ended
+            // app from a replaced one.
+            let reason = match observe_kept_app(ctx) {
+                AppIdentity::NotRunning => Reason::AppNotRunning,
+                _ => Reason::AppProcessChanged,
+            };
+            let mut lost = lose_kept_process(ctx, reason)?;
             lost.evidence.push(crate::redact::OutputText::from_output(
                 "the readiness probes saw the kept app exit or run as another process",
             ));
@@ -4318,7 +5127,7 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
         return Err(seen);
     }
     if continuing {
-        require_kept_process(ctx, ios_udid.as_deref().expect("ios continued"), None)?;
+        require_kept_process(ctx, None, "once it was ready")?;
     }
     ctx.mark("ready_probes", t);
     enter_substage(ctx, None);
@@ -4327,11 +5136,11 @@ pub(crate) fn run_reuse_path(ctx: &mut Ctx, plan: &BuildPlan, t: u64) -> Result<
 
 // Decides a check --continue-from before anything on the device changes. true: walk on the kept process;
 // false: install and launch as usual (no continuation, or relaunched under --relaunch-if-unproven).
-// target is None before a native build, which would replace the installed bundle.
+// artifact is None before a native build, which would replace the installed app.
 pub(crate) fn decide_continuation(
     ctx: &mut Ctx,
     plan: &BuildPlan,
-    target: Option<(&str, &CachedArtifact)>,
+    artifact: Option<&CachedArtifact>,
 ) -> Result<bool, Failure> {
     use crate::continuation::{AppIdentity, Decision, Reason, State};
     let Some(pending) = ctx.continuation.clone() else {
@@ -4340,13 +5149,26 @@ pub(crate) fn decide_continuation(
     if let Some(decided) = &ctx.record.continuation {
         return Ok(decided.state == State::Continued);
     }
-    let decision = match (&pending.source, target) {
+    let decision = match (&pending.source, artifact) {
         (Err(reason), _) => Decision::Unproven(*reason),
-        (Ok(recorded), Some((udid, artifact))) if plan.decision == BuildDecision::Reuse => {
-            let running = ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id);
+        (Ok(recorded), Some(artifact)) if plan.decision == BuildDecision::Reuse => {
+            let running = observe_kept_app(ctx);
             // The bundle is read only for a process that can still be the kept one.
-            let bundle_matches = matches!(&running, AppIdentity::Known(_))
-                && installed_bundle_matches(ctx, udid, artifact);
+            let bundle_matches = match &running {
+                AppIdentity::Known(_) => {
+                    let udid = ctx
+                        .record
+                        .resources
+                        .ios_simulator
+                        .as_ref()
+                        .expect("ios allocated")
+                        .udid
+                        .clone();
+                    installed_bundle_matches(ctx, &udid, artifact)
+                }
+                AppIdentity::KnownAndroid(running) => running.apk_sha256 == artifact.sha256,
+                AppIdentity::Unknown | AppIdentity::NotRunning => false,
+            };
             crate::continuation::decide(recorded, &pending.here.observed(&running, bundle_matches))
         }
         (Ok(_), _) => Decision::Unproven(Reason::BuildChanged),
@@ -4361,42 +5183,84 @@ pub(crate) fn decide_continuation(
     Ok(continuing)
 }
 
+// The app process on the leased simulator, emulator or USB Android device, as the continuation compares it.
+fn observe_kept_app(ctx: &mut Ctx) -> crate::continuation::AppIdentity {
+    let app_id = ctx.record.candidate.app_id.clone();
+    match ctx.record.scenario.platform {
+        Platform::Ios => {
+            let udid = ctx
+                .record
+                .resources
+                .ios_simulator
+                .as_ref()
+                .expect("ios allocated")
+                .udid
+                .clone();
+            ios::observe_app_process(ctx.runner, &udid, &app_id)
+        }
+        Platform::Android => {
+            let (adb, serial, server_port) = ctx
+                .record
+                .resources
+                .adb_endpoint()
+                .expect("android allocated");
+            android::observe_app_process(ctx.runner, &adb, server_port, &serial, &app_id)
+        }
+    }
+}
+
 // After QaReN chose to continue, the app it foregrounds and waits on must still be the recorded process.
 fn require_kept_process(
     ctx: &mut Ctx,
-    udid: &str,
     foregrounded: Option<i32>,
+    when: &str,
 ) -> Result<(), Failure> {
+    use crate::continuation::{AppIdentity, Reason};
     let pending = ctx.continuation.clone().expect("continued check");
     let kept = pending.kept().expect("continued from a known process");
-    let same = foregrounded.is_none_or(|pid| pid == kept.pid)
-        && matches!(
-            ios::observe_app_process(ctx.runner, udid, &ctx.record.candidate.app_id),
-            crate::continuation::AppIdentity::Known(now) if &now == kept
-        );
-    if same {
-        return Ok(());
+    if foregrounded.is_some_and(|pid| Some(pid) != kept.pid()) {
+        return Err(lose_kept_process(ctx, Reason::AppProcessChanged)?);
     }
-    Err(lose_kept_process(ctx)?)
+    match observe_kept_app(ctx) {
+        running if &running == kept => Ok(()),
+        AppIdentity::Unknown => {
+            let mut lost = lose_kept_process(ctx, Reason::AppIdentityUnknown)?;
+            lost.evidence
+                .push(crate::redact::OutputText::from_output(&format!(
+                    "the read of the kept app's process {when} gave no answer QaReN could use"
+                )));
+            Err(lost)
+        }
+        AppIdentity::NotRunning => Err(lose_kept_process(ctx, Reason::AppNotRunning)?),
+        AppIdentity::Known(_) | AppIdentity::KnownAndroid(_) => {
+            Err(lose_kept_process(ctx, Reason::AppProcessChanged)?)
+        }
+    }
 }
 
 // Records a continuation lost before the walk ran on the kept app, and returns the refusal that says so.
-fn lose_kept_process(ctx: &mut Ctx) -> Result<Failure, Failure> {
+fn lose_kept_process(
+    ctx: &mut Ctx,
+    reason: crate::continuation::Reason,
+) -> Result<Failure, Failure> {
     if let Some(decided) = ctx.record.continuation.as_mut() {
-        decided.lose(false, None);
+        decided.lose_for(reason, false, None);
     }
     ctx.save()?;
     let pending = ctx.continuation.as_ref().expect("continued check");
-    Ok(pending.changed_after_continue("build"))
+    Ok(pending.lost_after_continue("build", reason))
 }
 
 // Installed-app mode: admit the build already on the device and launch it as installed.
 // Returns the identity the post-walk read compares against: the sha256 of the iOS main.jsbundle,
 // or of the Android base APK. Nothing here installs, removes or reconfigures the app.
-pub(crate) fn launch_installed_app(ctx: &mut Ctx) -> Result<String, Failure> {
+pub(crate) fn launch_installed_app(
+    ctx: &mut Ctx,
+    required: Option<&RequiredApp>,
+) -> Result<String, Failure> {
     ensure_running(ctx.runner, "launch")?;
     if ctx.record.resources.borrowed_android().is_some() {
-        return launch_installed_android(ctx);
+        return launch_installed_android(ctx, required);
     }
     let udid = ctx
         .record
@@ -4474,6 +5338,9 @@ pub(crate) fn launch_installed_app(ctx: &mut Ctx) -> Result<String, Failure> {
             "Info.plist has no version, build or executable name",
         ));
     };
+    if let Some(required) = required {
+        required.admit("launch", &app_id, &version, &build)?;
+    }
     let js_sha256 = file_sha256(&js).ok_or_else(|| unreadable("main.jsbundle"))?;
     let executable_sha256 =
         file_sha256(&bundle.join(&executable)).ok_or_else(|| unreadable("the executable"))?;
@@ -4590,7 +5457,10 @@ fn android_app_running(
 // The process can appear a moment after monkey returns; the read repeats within this window.
 const ANDROID_INSTALLED_START_PROOF_MS: u64 = 10_000;
 
-fn launch_installed_android(ctx: &mut Ctx) -> Result<String, Failure> {
+fn launch_installed_android(
+    ctx: &mut Ctx,
+    required: Option<&RequiredApp>,
+) -> Result<String, Failure> {
     let (adb, serial, server_port) = ctx
         .record
         .resources
@@ -4639,6 +5509,9 @@ fn launch_installed_android(ctx: &mut Ctx) -> Result<String, Failure> {
             "dumpsys package names no versionName or versionCode",
         ));
     };
+    if let Some(required) = required {
+        required.admit("launch", &app_id, &version, &build)?;
+    }
     let apk_sha256 = android_apk_sha256(ctx.runner, &adb, server_port, &serial, &apk)
         .ok_or_else(|| installed_app_unreadable(&app_id, "the base APK"))?;
     ctx.notes.extend([
@@ -4748,18 +5621,40 @@ fn file_sha256(path: &Path) -> Option<String> {
         .map(|bytes| candidate::sha256_hex(&bytes))
 }
 
+// Nine 20 s limits, 3 minutes: three times the silence measured on a new simulator's first start at host load 222.
+const LANE_MAX_UNANSWERED: usize = 9;
+
+const HARDWARE_KEYBOARD_FIX: &str =
+    "turn off I/O > Keyboard > Connect Hardware Keyboard in Simulator.app for this simulator, then re-run";
+
+struct LaneBudget {
+    deadline: u64,
+    // Shared by every command of the lane, so the silence of a stuck simulator stays bounded in total.
+    unanswered: usize,
+}
+
 // Pins the owned simulator's locale and keyboard before launch; the readback, not the write, decides.
 fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failure> {
     let started = ctx.runner.monotonic_ms();
-    let unpinned = read_lane(ctx, udid, deadline)?;
-    for &entry in &unpinned {
-        lane_command(ctx, &ios::lane_write_spec(udid, entry), deadline)?;
-    }
+    let mut budget = LaneBudget {
+        deadline,
+        unanswered: 0,
+    };
+    let unpinned = read_lane(ctx, udid, &mut budget)?;
     let pinned = ios::lane_defaults();
+    for &entry in &unpinned {
+        let action = format!("set {}", pinned[entry].1);
+        lane_command(
+            ctx,
+            &ios::lane_write_spec(udid, entry),
+            &mut budget,
+            &action,
+        )?;
+    }
     let still = if unpinned.is_empty() {
         Vec::new()
     } else {
-        read_lane(ctx, udid, deadline)?
+        read_lane(ctx, udid, &mut budget)?
     };
     if !still.is_empty() {
         let keys: Vec<&str> = still.iter().map(|&entry| pinned[entry].1).collect();
@@ -4780,7 +5675,8 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
             let output = lane_command(
                 ctx,
                 &ios::hardware_keyboard_spec(Path::new(&home), udid),
-                deadline,
+                &mut budget,
+                "read ConnectHardwareKeyboard",
             )?;
             let initial = ios::parse_hardware_keyboard(&output);
             if initial == Some(false) {
@@ -4789,25 +5685,29 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
                 lane_command(
                     ctx,
                     &ios::simulator_preferences_dir_spec(Path::new(&home)),
-                    deadline,
+                    &mut budget,
+                    "set ConnectHardwareKeyboard",
                 )?;
                 let set = lane_command(
                     ctx,
                     &ios::hardware_keyboard_write_spec(Path::new(&home), udid, false),
-                    deadline,
+                    &mut budget,
+                    "set ConnectHardwareKeyboard",
                 )?;
                 if !set.ok() {
                     lane_command(
                         ctx,
                         &ios::hardware_keyboard_write_spec(Path::new(&home), udid, true),
-                        deadline,
+                        &mut budget,
+                        "set ConnectHardwareKeyboard",
                     )?;
                 }
                 normalized.push("ConnectHardwareKeyboard".to_string());
                 let readback = lane_command(
                     ctx,
                     &ios::hardware_keyboard_spec(Path::new(&home), udid),
-                    deadline,
+                    &mut budget,
+                    "read ConnectHardwareKeyboard",
                 )?;
                 ios::parse_hardware_keyboard(&readback)
             }
@@ -4817,7 +5717,7 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
     if hardware_keyboard != Some(false) {
         return Err(lane_not_warm(
             "could not prove the hardware keyboard disconnected for this simulator after normalization",
-            "turn off I/O > Keyboard > Connect Hardware Keyboard in Simulator.app for this simulator, then re-run",
+            HARDWARE_KEYBOARD_FIX,
         ));
     }
     ctx.notes.push((
@@ -4851,31 +5751,63 @@ fn normalize_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<(), Failur
     ctx.save()
 }
 
-fn read_lane(ctx: &mut Ctx, udid: &str, deadline: u64) -> Result<Vec<usize>, Failure> {
+fn read_lane(ctx: &mut Ctx, udid: &str, budget: &mut LaneBudget) -> Result<Vec<usize>, Failure> {
     let mut exports = Vec::new();
-    for spec in ios::lane_read_specs(udid) {
-        let output = lane_command(ctx, &spec, deadline)?;
+    for (domain, spec) in ios::lane_read_specs(udid).iter().enumerate() {
+        let keys: Vec<&str> = ios::lane_defaults()
+            .iter()
+            .filter(|entry| entry.0 == domain)
+            .map(|entry| entry.1)
+            .collect();
+        let output = lane_command(ctx, spec, budget, &format!("read {}", keys.join(", ")))?;
         exports.push(output.ok().then_some(output.stdout));
     }
     Ok(ios::lane_unpinned(&exports))
 }
 
 // Bounded by the launch budget; unlike run_budgeted_attempt it records no output, which holds device preferences.
+// Repeats a command that ended at its limit, never one that answered. Each one reads or sets a fixed value, so a
+// killed write that still lands is harmless.
 fn lane_command(
     ctx: &mut Ctx,
     spec: &CmdSpec,
-    deadline: u64,
+    budget: &mut LaneBudget,
+    action: &str,
 ) -> Result<crate::exec::CmdOutput, Failure> {
-    ensure_running(ctx.runner, "build")?;
-    let remaining_s = deadline.saturating_sub(ctx.runner.monotonic_ms()) / 1000;
-    if remaining_s == 0 {
-        return Err(launch_deadline_spent(&ctx.record.run_id));
+    let mut tries = 0;
+    loop {
+        ensure_running(ctx.runner, "build")?;
+        let remaining_s = budget.deadline.saturating_sub(ctx.runner.monotonic_ms()) / 1000;
+        if tries > 0 && (remaining_s == 0 || budget.unanswered >= LANE_MAX_UNANSWERED) {
+            let mut detail = format!(
+                "could not {action}: no answer in up to {} s per try (tries: {tries}; unanswered settings commands in all: {})",
+                spec.timeout_seconds, budget.unanswered
+            );
+            let next_action = if remaining_s == 0 {
+                let build_seconds = ctx.record.scenario.deadlines.build_seconds;
+                detail += &format!("; preparation budget of {build_seconds} s spent");
+                "raise deadlines.build_seconds, then re-run"
+            } else if spec.program == "xcrun" {
+                "wait until the simulator shows its home screen, then re-run; if it refuses again, erase the simulator or choose another one"
+            } else {
+                // The keyboard switch is a preference file of this Mac, so nothing done to the simulator can help.
+                HARDWARE_KEYBOARD_FIX
+            };
+            return Err(lane_not_warm(detail, next_action));
+        }
+        if remaining_s == 0 {
+            return Err(launch_deadline_spent(&ctx.record.run_id));
+        }
+        let mut bounded = spec.clone();
+        bounded.timeout_seconds = bounded.timeout_seconds.min(remaining_s);
+        let output = ctx.runner.run(&bounded);
+        ensure_running(ctx.runner, "build")?;
+        if !output.timed_out {
+            return Ok(output);
+        }
+        tries += 1;
+        budget.unanswered += 1;
     }
-    let mut bounded = spec.clone();
-    bounded.timeout_seconds = bounded.timeout_seconds.min(remaining_s);
-    let output = ctx.runner.run(&bounded);
-    ensure_running(ctx.runner, "build")?;
-    Ok(output)
 }
 
 pub(crate) fn lane_not_warm(detail: impl Into<String>, next_action: &str) -> Failure {
@@ -4948,6 +5880,8 @@ fn install_cached_ios_app(
 }
 
 const ANDROID_REUSE_CHECK_BUDGET_MS: u64 = 20_000;
+// A restarting device leaves `adb devices` for a few seconds; one that stays away longer is gone.
+const ANDROID_DEVICE_GONE_AFTER_MS: u64 = 30_000;
 
 fn installed_apk_reuse(
     ctx: &mut Ctx,
@@ -5074,6 +6008,7 @@ fn installed_apk_reuse(
 // package manager answers steadily. A package-manager verdict is terminal.
 fn install_cached_android_apk(
     ctx: &mut Ctx,
+    fingerprint: &str,
     artifact: &CachedArtifact,
     adb: &Path,
     server_port: u16,
@@ -5101,12 +6036,12 @@ fn install_cached_android_apk(
         return Ok("adb-install");
     }
     ensure_running(ctx.runner, "build")?;
-    if [&first.stdout, &first.stderr]
-        .iter()
-        .any(|text| text.contains("INSTALL_FAILED_") || text.contains("INSTALL_PARSE_FAILED_"))
-    {
-        let failure = artifact_install_failure(
-            &ctx.record.run_id,
+    if android::install_verdict(&first) {
+        if let Some(code) = android::apk_file_rejection(&first) {
+            return Err(reject_apk_file(ctx, fingerprint, artifact, code));
+        }
+        let failure = apk_install_failure(
+            ctx,
             artifact,
             "the device's package manager refused the install".into(),
             ArtifactInstallFailure::InstallFailed,
@@ -5114,8 +6049,10 @@ fn install_cached_android_apk(
         return Err(other_signer_hint(ctx, failure, &first));
     }
 
+    let borrowed = ctx.record.resources.borrowed_android();
     let wait_deadline = wait_started.saturating_add(180_000);
     let mut consecutive = 0;
+    let mut missing_since = None;
     loop {
         ensure_running(ctx.runner, "build")?;
         let left = wait_deadline.saturating_sub(ctx.runner.monotonic_ms());
@@ -5127,8 +6064,8 @@ fn install_cached_android_apk(
                 ctx.runner.sleep(Duration::from_millis(left));
                 ensure_running(ctx.runner, "build")?;
             }
-            return Err(artifact_install_failure(
-                &ctx.record.run_id,
+            return Err(apk_install_failure(
+                ctx,
                 artifact,
                 "the first install failed; the device's package manager did not answer for 180 s; no second install was tried".into(),
                 ArtifactInstallFailure::InstallFailed,
@@ -5155,20 +6092,38 @@ fn install_cached_android_apk(
         if consecutive == 3 {
             break;
         }
+        let left = wait_deadline.saturating_sub(ctx.runner.monotonic_ms());
+        if consecutive > 0 || left < 1000 {
+            missing_since = None;
+        } else if let Some(device) = &borrowed {
+            let listed =
+                android::serial_listed(ctx.runner, adb, server_port, serial, 20.min(left / 1000));
+            ensure_running(ctx.runner, "build")?;
+            let now = ctx.runner.monotonic_ms();
+            if listed == Some(false) {
+                if now.saturating_sub(*missing_since.get_or_insert(now))
+                    >= ANDROID_DEVICE_GONE_AFTER_MS
+                {
+                    return Err(device_gone(ctx, device));
+                }
+            } else {
+                missing_since = None;
+            }
+        }
         ensure_running(ctx.runner, "build")?;
         let pause = 5_000.min(wait_deadline.saturating_sub(ctx.runner.monotonic_ms()));
         ctx.runner.sleep(Duration::from_millis(pause));
     }
 
     // The device stopped answering between the attempts and may have restarted: read its lock again.
-    if ctx.record.resources.borrowed_android().is_some() {
+    if borrowed.is_some() {
         wake_and_unlock(ctx, adb, server_port, serial)?;
     }
     ensure_running(ctx.runner, "build")?;
     let left = deadline.saturating_sub(ctx.runner.monotonic_ms());
     if left < 1000 {
-        return Err(artifact_install_failure(
-            &ctx.record.run_id,
+        return Err(apk_install_failure(
+            ctx,
             artifact,
             "the first install failed; the package manager answered, but the preparation budget was spent; no second install was tried".into(),
             ArtifactInstallFailure::InstallTimeout,
@@ -5180,8 +6135,18 @@ fn install_cached_android_apk(
     let second = ctx.runner.run(&retry);
     if !second.ok() || !second.stdout.contains("Success") {
         ensure_running(ctx.runner, "build")?;
-        let failure = artifact_install_failure(
-            &ctx.record.run_id,
+        if let Some(code) = android::apk_file_rejection(&second) {
+            return Err(reject_apk_file(ctx, fingerprint, artifact, code));
+        }
+        if let Some(device) = borrowed.filter(|_| !android::install_verdict(&second)) {
+            let listed = android::serial_listed(ctx.runner, adb, server_port, serial, 20);
+            ensure_running(ctx.runner, "build")?;
+            if listed == Some(false) {
+                return Err(device_gone(ctx, &device));
+            }
+        }
+        let failure = apk_install_failure(
+            ctx,
             artifact,
             "the install failed twice; the package manager answered between the attempts".into(),
             if second.timed_out {
@@ -5198,6 +6163,121 @@ fn install_cached_android_apk(
         recovery_wait_ms.to_string(),
     ));
     Ok("adb-install")
+}
+
+// The APK to install is the one the native cache names, not Gradle's own output.
+// A supplied APK (`--app`) is never in the native cache, so nothing withdraws or reuses it from there.
+pub(crate) fn apk_is_stored(ctx: &Ctx) -> bool {
+    ctx.record.build.as_ref().is_some_and(|plan| {
+        !plan.is_supplied() && plan.decision == BuildDecision::Reuse
+            || plan.artifact.as_ref().is_some_and(|apk| {
+                apk.path
+                    .starts_with(buildplan::cache_dir(&ctx.record.candidate.repo_root))
+            })
+    })
+}
+
+// buildplan::decide reuses only a complete fingerprint, and a pull request's cache goes with the run's worktree.
+fn next_run_words(ctx: &Ctx) -> &'static str {
+    if supplied_apk(ctx).is_some() {
+        "the next run with --app installs the named file again"
+    } else if ctx.verb == "check"
+        && apk_is_stored(ctx)
+        && ctx.plan_fingerprint.as_ref().is_some_and(|fp| fp.complete)
+    {
+        "the build is stored and the next run reuses it"
+    } else {
+        "the next run builds the app again"
+    }
+}
+
+fn apk_install_failure(
+    ctx: &Ctx,
+    artifact: &CachedArtifact,
+    summary: String,
+    cause: ArtifactInstallFailure,
+) -> Failure {
+    if ctx.record.resources.borrowed_android().is_none() {
+        return artifact_install_failure(&ctx.record.run_id, artifact, summary, cause);
+    }
+    let client = if supplied_apk(ctx).is_some() {
+        "supplied"
+    } else if apk_is_stored(ctx) {
+        "cached"
+    } else {
+        "built"
+    };
+    let summary = match supplied_apk(ctx) {
+        Some(named) => format!(
+            "{summary}; this is QaReN's verified copy of {}, the file named with --app, which QaReN left in place",
+            named.display()
+        ),
+        None => summary,
+    };
+    let next_run = format!("{};", next_run_words(ctx));
+    install_failure(
+        &ctx.record.run_id,
+        artifact,
+        client,
+        &next_run,
+        summary,
+        cause,
+    )
+}
+
+// The file named with `--app` when this run installs a copy of it.
+fn supplied_apk<'a>(ctx: &'a Ctx) -> Option<&'a Path> {
+    ctx.record
+        .build
+        .as_ref()
+        .filter(|plan| plan.is_supplied())
+        .and_then(|plan| plan.supplied_path.as_deref())
+}
+
+fn device_gone(ctx: &Ctx, device: &crate::runrecord::BorrowedAndroid) -> Failure {
+    let mut problem = android::device_gone(&device.serial, device.physical);
+    problem.2 = format!("{}; {}", problem.2, next_run_words(ctx));
+    crate::run::device_refusal(problem)
+}
+
+// No device takes this file, so a stored copy would be reused and refused on every later run.
+fn reject_apk_file(
+    ctx: &mut Ctx,
+    fingerprint: &str,
+    artifact: &CachedArtifact,
+    code: &str,
+) -> Failure {
+    let mut failure = apk_install_failure(
+        ctx,
+        artifact,
+        format!("the device's package manager rejected the APK itself ({code})"),
+        ArtifactInstallFailure::InstallFailed,
+    );
+    let repo_root = &ctx.record.candidate.repo_root;
+    let app_id = &ctx.record.candidate.app_id;
+    let advice = if !apk_is_stored(ctx) {
+        next_run_words(ctx).to_string()
+    } else {
+        match buildplan::withdraw_android_apk(repo_root, app_id, fingerprint, &artifact.sha256) {
+            Ok(true) => {
+                "QaReN removed this APK from its native cache, so the next run builds the app again"
+                    .to_string()
+            }
+            Ok(false) => {
+                "another run has stored a newer build since, which the next run uses".to_string()
+            }
+            Err(e) => format!(
+                "QaReN could not remove this APK from its native cache ({:?}); make {} writable for this user, or remove it, before the next run",
+                e.kind(),
+                buildplan::cache_dir(repo_root).display()
+            ),
+        }
+    };
+    failure.next_action = OutputText::from_output(&format!(
+        "qaren cleanup {} --json; {advice}; if that build is rejected too, check the app's signing and ABI settings",
+        ctx.record.run_id
+    ));
+    failure
 }
 
 // check and pr only: prepare rejects --fresh-install, so its text stays.
@@ -5247,11 +6327,23 @@ fn artifact_install_failure(
     summary: String,
     cause: ArtifactInstallFailure,
 ) -> Failure {
+    let keep = "keep the cached artifact,";
+    install_failure(run_id, artifact, "cached", keep, summary, cause)
+}
+
+fn install_failure(
+    run_id: &str,
+    artifact: &CachedArtifact,
+    client: &str,
+    artifact_words: &str,
+    summary: String,
+    cause: ArtifactInstallFailure,
+) -> Failure {
     Failure::new(
         "build",
         FailureCode::ArtifactInstallFailed,
         format!(
-            "cached dev client {} failed to install ({}): {summary}",
+            "{client} dev client {} failed to install ({}): {summary}",
             artifact.path.display(),
             cause.as_str()
         ),
@@ -5264,10 +6356,10 @@ fn artifact_install_failure(
                 "delete the cached artifact to force a rebuild, then qaren cleanup {run_id} --json and re-run prepare"
             ),
             (ArtifactInstallFailure::InstallTimeout, _) => format!(
-                "the install timed out; keep the cached artifact, run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
+                "the install timed out; {artifact_words} run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
             ),
             (ArtifactInstallFailure::InstallFailed, _) => format!(
-                "the install failed after artifact verification; keep the cached artifact, run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
+                "the install failed after artifact verification; {artifact_words} run qaren cleanup {run_id} --json, and inspect the target device, package service, and transport state"
             ),
         },
     )
@@ -5275,7 +6367,9 @@ fn artifact_install_failure(
 
 fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
-    let mut state = android::read_lock_state(ctx.runner, adb, port, serial);
+    let refuses = |s: &android::LockState| s.showing == Some(true) || s.awake == Some(false);
+    let (mut state, _) =
+        crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build", |_| false)?;
     let wake = state.awake != Some(true);
     let dismiss = state.showing == Some(true);
     if wake {
@@ -5286,7 +6380,8 @@ fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result
             .run(&android::dismiss_keyguard_spec(adb, port, serial));
     }
     if wake || dismiss {
-        state = android::read_lock_state(ctx.runner, adb, port, serial);
+        (state, _) =
+            crate::run::settled_lock_state(ctx.runner, adb, port, serial, "build", refuses)?;
     }
     let sent = match (wake, dismiss) {
         (true, true) => "woke the device once and dismissed its keyguard once",
@@ -5294,7 +6389,7 @@ fn wake_and_unlock(ctx: &mut Ctx, adb: &Path, port: u16, serial: &str) -> Result
         (false, true) => "dismissed the keyguard once",
         (false, false) => "",
     };
-    if state.showing == Some(true) || state.awake == Some(false) {
+    if refuses(&state) {
         return Err(crate::run::device_refusal(android::device_locked(
             serial,
             &state,
@@ -5325,40 +6420,52 @@ fn device_abi(ctx: &Ctx) -> Option<String> {
 pub(crate) fn recheck_fingerprint(
     ctx: &mut Ctx,
     plan: &BuildPlan,
+    timing_prefix: &str,
 ) -> Result<NativeFingerprint, Failure> {
     let platform = platform_dir(ctx.record.scenario.platform);
     let repo_root = ctx.record.candidate.repo_root.clone();
     let project_root = ctx.record.candidate.project_root.clone();
     let abi = device_abi(ctx);
-    let mut fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
+    let mut fp = fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    )?
         .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
         .with_android_abi(abi.as_deref());
-    record_fingerprint_timings(ctx, "verify", &fp);
+    record_fingerprint_timings(ctx, timing_prefix, &fp);
     if platform == "android" {
         let planned = ctx.plan_fingerprint.clone().expect("fingerprint planned");
         if !planned.parts.contains_key("expo") {
             if fp.parts.get("rnfp") != planned.parts.get("rnfp") {
-                return Err(candidate_drift(
-                    &ctx.record.run_id,
-                    "native inputs changed during preparation: rnfp".into(),
-                ));
+                return Err(native_input_drift(ctx, "rnfp"));
             }
             // Late evaluation cannot attest the build that already ran.
             return Ok(planned);
         }
         if fp.expo_unavailable.is_some() {
             ensure_running(ctx.runner, "verify")?;
-            fp = fingerprint::compute(ctx.runner, &repo_root, &project_root, platform)?
+            fp = fingerprint::compute_with(
+        ctx.runner,
+        &repo_root,
+        &project_root,
+        platform,
+        ctx.record.candidate.package_manager,
+    )?
                 .with_ios_workspace(ctx.record.scenario.build.ios_workspace.as_ref())
                 .with_android_abi(abi.as_deref());
-            record_fingerprint_timings(ctx, "verify", &fp);
+            record_fingerprint_timings(ctx, timing_prefix, &fp);
             if let Some(cause) = &fp.expo_unavailable {
-                return Err(Failure::new(
+                let mut failure = Failure::new(
                     "verify",
                     FailureCode::BuildFailed,
                     format!("the app config could not be evaluated again after the build: {cause}"),
                     "re-run prepare when the app's Expo config can be evaluated",
-                ));
+                );
+                failure.subreason = Some(EXPO_CONFIG_UNAVAILABLE.to_string());
+                return Err(failure);
             }
         }
         if fp.value != plan.fingerprint {
@@ -5371,24 +6478,13 @@ pub(crate) fn recheck_fingerprint(
                 .filter(|part| planned.parts.get(*part) != fp.parts.get(*part))
                 .map(String::as_str)
                 .collect::<Vec<_>>();
-            return Err(candidate_drift(
-                &ctx.record.run_id,
-                format!(
-                    "native inputs changed during preparation: {}",
-                    changed.join(", ")
-                ),
-            ));
+            return Err(native_input_drift(ctx, &changed.join(", ")));
         }
         return Ok(fp);
     }
     if fp.value != plan.fingerprint {
-        return Err(candidate_drift(
-            &ctx.record.run_id,
-            format!(
-                "native inputs changed during preparation: planned fingerprint {}, now {}",
-                plan.fingerprint, fp.value
-            ),
-        ));
+        let moved = format!("planned fingerprint {}, now {}", plan.fingerprint, fp.value);
+        return Err(native_input_drift(ctx, &moved));
     }
     Ok(fp)
 }
@@ -5396,6 +6492,12 @@ pub(crate) fn recheck_fingerprint(
 // adb's own refusal of `reverse --no-rebind` for a port the device already maps.
 fn reverse_already_bound(output: &crate::exec::CmdOutput) -> bool {
     output.stdout.contains("cannot rebind") || output.stderr.contains("cannot rebind")
+}
+
+// The device's own refusal to listen on a port that something other than adb holds.
+fn reverse_port_in_use(output: &crate::exec::CmdOutput) -> bool {
+    let refused = "Address already in use";
+    output.stdout.contains(refused) || output.stderr.contains(refused)
 }
 
 fn locate_built_apk(project_root: &Path) -> Result<(PathBuf, ArtifactKind), String> {
@@ -5614,8 +6716,10 @@ pub(crate) fn record_build_result(
     if let Some(copy) = private_copy.take() {
         copy.retain();
     }
-    // A run that installed by serial already recorded that install; only an expo install is recorded here.
-    if let (ArtifactKind::Apk, Some((_, serial, server_port)), None) = (
+    // Only expo run:android installs during the build. A borrowed device's install is recorded when it succeeds,
+    // which can be after this.
+    if let (None, ArtifactKind::Apk, Some((_, serial, server_port)), None) = (
+        ctx.record.resources.borrowed_android(),
         kind,
         ctx.record.resources.adb_endpoint(),
         &ctx.record.resources.app_install,
@@ -5684,6 +6788,9 @@ pub(crate) fn record_build_result(
                     if pruned == 1 { "y" } else { "ies" }
                 ),
             ));
+        }
+        if let Some(plan) = ctx.record.build.as_mut().filter(|p| p.artifact.is_some()) {
+            plan.artifact = Some(artifact);
         }
         return Ok(None);
     }
@@ -5787,6 +6894,18 @@ fn recheck_candidate(ctx: &mut Ctx) -> Result<(), Failure> {
             }
         }
     })
+}
+
+// The candidate names the file that changed. What moved in the native inputs stands in for a change it does not
+// hold, such as a Git-ignored file or the app config's environment.
+fn native_input_drift(ctx: &mut Ctx, moved: &str) -> Failure {
+    match recheck_candidate(ctx) {
+        Err(drift) if drift.code == FailureCode::CandidateDrifted => drift,
+        _ => candidate_drift(
+            &ctx.record.run_id,
+            format!("native inputs changed during preparation: {moved}"),
+        ),
+    }
 }
 
 fn candidate_drift(run_id: &str, detail: String) -> Failure {
@@ -5942,21 +7061,57 @@ fn release_build_slot(ctx: &mut Ctx) -> Result<(), Failure> {
 enum BuildWork {
     Prebuild,
     Compile,
+    // An npm install: the same group ownership as a build, in the deps phase.
+    Install,
+}
+
+// How far a finite command got when it did not succeed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommandEnd {
+    NotStarted,
+    Unfinished,
+    // It exited by itself and its group is gone.
+    OwnExit,
 }
 
 fn run_finite_build(ctx: &mut Ctx, spec: &CmdSpec, work: BuildWork) -> Result<(), Failure> {
-    claim_build_slot(ctx)?;
+    run_finite_build_exit(ctx, spec, work).0
+}
+
+// True beside a failure only when the command exited non-zero by itself and its process group is gone:
+// never after a cancel, the deadline or the no-progress limit.
+fn run_finite_build_exit(
+    ctx: &mut Ctx,
+    spec: &CmdSpec,
+    work: BuildWork,
+) -> (Result<(), Failure>, bool) {
+    if let Err(failure) = claim_build_slot(ctx) {
+        return (Err(failure), false);
+    }
+    let package = ctx.record.candidate.project_root.join("package.json");
+    let prebuild = work == BuildWork::Prebuild;
+    let before = (prebuild || spec.label == "expo-run-ios")
+        .then(|| crate::recipes::read_regular(&package))
+        .flatten();
     let mut cleanup_attempted = false;
-    let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted);
+    let mut end = CommandEnd::NotStarted;
+    let result = run_finite_build_command(ctx, spec, work, &mut cleanup_attempted, &mut end);
     if result.is_err() && !cleanup_attempted {
         let _ = super::cleanup::cleanup_build(ctx.runner, &mut ctx.record, &ctx.runs_root);
+    }
+    // Only SDK 54 and older add missing scripts, and expo run:ios here needs SDK 56.
+    if let Some(line) =
+        before.and_then(|before| crate::expo_setup::put_back(&package, &before, prebuild))
+    {
+        ctx.notes.push(("expo_setup".into(), line));
     }
     let released = release_build_slot(ctx);
     if let Err(failure) = &released {
         ctx.notes
             .push(("build_slot_release".into(), failure.detail.to_string()));
     }
-    result.and(released)
+    let own_exit = end == CommandEnd::OwnExit && result.is_err() && released.is_ok();
+    (result.and(released), own_exit)
 }
 
 // The worker cap of a build whose command line QaReN controls, and how the receipt names it.
@@ -5978,7 +7133,11 @@ fn build_jobs(ctx: &mut Ctx) -> (Option<std::num::NonZeroU32>, String) {
     }
 }
 
-fn gradle_build_opts(ctx: &mut Ctx, no_daemon: bool) -> (Option<String>, String) {
+// The job number comes back too, so the host is probed once for Gradle's workers and the native compile cap.
+fn gradle_build_opts(
+    ctx: &mut Ctx,
+    no_daemon: bool,
+) -> (Option<String>, String, Option<std::num::NonZeroU32>) {
     let user = ctx.runner.env_var("GRADLE_OPTS");
     let (jobs, mut applied) = build_jobs(ctx);
     if jobs.is_some() {
@@ -5989,7 +7148,110 @@ fn gradle_build_opts(ctx: &mut Ctx, no_daemon: bool) -> (Option<String>, String)
     (
         android::gradle_opts(user.as_deref(), jobs, no_daemon),
         applied,
+        jobs,
     )
+}
+
+// The last bytes of a failed attempt's Gradle log: enough for Gradle's failure summary, bounded for a huge log.
+fn gradle_log_tail(log: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 256 * 1024;
+    let Ok(mut file) = std::fs::File::open(log) else {
+        return String::new();
+    };
+    let start = file
+        .metadata()
+        .map_or(0, |meta| meta.len().saturating_sub(TAIL_BYTES));
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(TAIL_BYTES).read_to_end(&mut bytes).is_err()
+    {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+// The direct Gradle build with the native compile cap, and its one retry when the cap itself broke the build.
+fn run_capped_gradle(
+    ctx: &mut Ctx,
+    project_root: &Path,
+    abi: &str,
+    gradle_opts: Option<&str>,
+    applied: &str,
+    jobs: Option<std::num::NonZeroU32>,
+) -> Result<(), Failure> {
+    let run_dir = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id);
+    let cap_dir = run_dir.join(android::NATIVE_CAP_DIR);
+    let mut retry = None;
+    // Both attempts share the first attempt's limit: without an iOS window, build_work_seconds_left never shrinks.
+    let budget = build_work_seconds_left(ctx);
+    let started = ctx.runner.monotonic_ms();
+    let seconds_left = |ctx: &Ctx| {
+        let spent = ctx.runner.monotonic_ms().saturating_sub(started).div_ceil(1000);
+        budget
+            .saturating_sub(spent)
+            .min(build_work_seconds_left(ctx))
+    };
+    loop {
+        let mut gradle =
+            android::gradle_assemble_spec(project_root, abi, seconds_left(ctx), gradle_opts);
+        let capped = match (jobs, retry) {
+            (None, _) => Err("uncapped (machine size unknown)".to_string()),
+            (Some(jobs), Some(android::CapFailure::Script)) => {
+                Err(android::native_cap_applied(&run_dir, jobs, retry))
+            }
+            (Some(jobs), _) => {
+                let pool = retry != Some(android::CapFailure::PoolRejected);
+                android::cap_native_compile(&mut gradle, &run_dir, jobs, pool)
+                    .map(|()| jobs)
+                    .map_err(|e| format!("uncapped (the cap script could not be written: {e})"))
+            }
+        };
+        let (built, own_exit) = run_finite_build_exit(ctx, &gradle, BuildWork::Compile);
+        let words = match capped {
+            Ok(jobs) => android::native_cap_applied(&run_dir, jobs, retry),
+            Err(ref words) => words.clone(),
+        };
+        // Read before anything else appends to the log; decided from how the build ended, never from the log alone.
+        let cause = (built.is_err()
+            && own_exit
+            && capped.is_ok()
+            && retry.is_none()
+            && seconds_left(ctx) > 0)
+            .then(|| {
+                let log = run_dir.join("logs").join(format!("{}.log", gradle.label));
+                android::cap_failure(&gradle_log_tail(&log))
+            })
+            .flatten();
+        // Removed after each attempt, so a retry writes a new script and starts an empty marker.
+        if capped.is_ok() {
+            match std::fs::remove_dir_all(&cap_dir) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => ctx
+                    .notes
+                    .push(("gradle_native_cap".into(), format!("not removed: {error}"))),
+                _ => {}
+            }
+        }
+        if let Some(cause) = cause {
+            // The receipt keys notes by name, so the retry's would replace the failed attempt's.
+            let peak = format!("{}{}", crate::host_capacity::BUILD_HOST_PEAK_PREFIX, gradle.label);
+            for (name, _) in ctx.notes.iter_mut() {
+                if *name == gradle.label || *name == peak {
+                    name.push_str(" (first attempt)");
+                }
+            }
+            ctx.notes
+                .push(("gradle_native_cap_retry".into(), cause.as_str().into()));
+            retry = Some(cause);
+            continue;
+        }
+        note_build_policy(
+            ctx,
+            &gradle.label,
+            &format!("{applied}; native compile {words}"),
+        );
+        return built;
+    }
 }
 
 fn note_build_policy(ctx: &mut Ctx, label: &str, jobs: &str) {
@@ -6004,11 +7266,24 @@ fn note_build_policy(ctx: &mut Ctx, label: &str, jobs: &str) {
     ));
 }
 
+// The build waits for `start` on stdin, which comes once its process and group are recorded.
+pub fn gated_build(spec: &CmdSpec, niced: bool) -> CmdSpec {
+    // nice execs the build, so the recorded process and group stay the build's own.
+    let nice = if niced { "nice -n 10 " } else { "" };
+    let gate = format!("{} {nice}\"$@\" >&2", crate::exec::START_GATE);
+    // Also for a direct Xcode or Gradle build: its scripts may call pnpm.
+    crate::exec::behind_shell(&gate, spec)
+        .private_terminal()
+        .env("BASH_ENV", "/dev/null")
+        .env("TYPESAFE_API_KEY", "")
+}
+
 fn run_finite_build_command(
     ctx: &mut Ctx,
     spec: &CmdSpec,
     work: BuildWork,
     cleanup_attempted: &mut bool,
+    end: &mut CommandEnd,
 ) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
     use crate::runrecord::BuildCompletionEvidence;
@@ -6016,50 +7291,51 @@ fn run_finite_build_command(
     let log = RunRecord::run_dir(&ctx.runs_root, &ctx.record.run_id)
         .join("logs")
         .join(format!("{}.log", spec.label));
-    // nice execs the build, so the recorded process and group stay the build's own.
-    let exec = if ctx.record.scenario.build.niced() {
-        "exec nice -n 10 \"$@\" >&2"
-    } else {
-        "exec \"$@\" >&2"
-    };
-    let mut gated = spec.clone();
-    gated.program = "/bin/bash".into();
-    gated.args = vec![
-        "--noprofile".into(),
-        "--norc".into(),
-        "-c".into(),
-        format!("IFS= read -r start && [ \"$start\" = start ] || exit 4; {exec}"),
-        "qaren-build".into(),
-        spec.program.clone(),
-    ];
-    gated.args.extend(spec.args.clone());
-    gated = gated
-        .env("BASH_ENV", "/dev/null")
-        .env("TYPESAFE_API_KEY", "");
-    ctx.record.resources.begin_build()?;
-    ctx.record.phase = Phase::Building;
-    if let Err(failure) = ctx.save() {
-        ctx.record
-            .resources
-            .finish_build(BuildCompletionEvidence::NotSpawned)?;
-        return Err(failure);
+    let gated = gated_build(spec, ctx.record.scenario.build.niced());
+    // An install saves no pending build: its gated child is recorded with its group before it may start, so a run
+    // stopped in between leaves a record cleanup can settle, and the child, reading end of input, never runs.
+    let install = work == BuildWork::Install;
+    if !install {
+        ctx.record.resources.begin_build()?;
+        ctx.record.phase = Phase::Building;
+        if let Err(failure) = ctx.save() {
+            ctx.record
+                .resources
+                .finish_build(BuildCompletionEvidence::NotSpawned)?;
+            return Err(failure);
+        }
     }
     if let Err(failure) = ensure_running(ctx.runner, "build") {
-        ctx.record
-            .resources
-            .finish_build(BuildCompletionEvidence::NotSpawned)?;
-        ctx.save()?;
+        if !install {
+            ctx.record
+                .resources
+                .finish_build(BuildCompletionEvidence::NotSpawned)?;
+            ctx.save()?;
+        }
         return Err(failure);
     }
     let mut child = match ctx.runner.spawn_piped(&gated, &log) {
         Ok(child) => child,
         Err(error) => {
-            let mut cancelled = ctx.record.clone();
-            cancelled
-                .resources
-                .finish_build(BuildCompletionEvidence::NotSpawned)?;
-            cancelled.save(&ctx.runs_root)?;
-            ctx.record = cancelled;
+            if install {
+                if let Some(reason) = crate::exec::terminal_loss(&error.to_string()) {
+                    return Err(crate::adapters::pnpm::npm_terminal_lost(reason));
+                }
+            } else {
+                let mut cancelled = ctx.record.clone();
+                cancelled
+                    .resources
+                    .finish_build(BuildCompletionEvidence::NotSpawned)?;
+                cancelled.save(&ctx.runs_root)?;
+                ctx.record = cancelled;
+            }
+            // Without a private terminal the error speaks to pnpm users.
+            let error = match ctx.record.candidate.manager() {
+                Manager::Pnpm => error.to_string(),
+                Manager::Npm => error
+                    .to_string()
+                    .replace("pnpm is not the cause", "npm is not the cause"),
+            };
             return Err(build_failure(
                 ctx,
                 format!("build command did not spawn: {error}"),
@@ -6068,9 +7344,16 @@ fn run_finite_build_command(
     };
     let identity = capture_pid_identity(ctx.runner, child.pid);
     let known = identity.is_some();
-    ctx.record
-        .resources
-        .record_build_spawned(child.pid, identity)?;
+    if install {
+        let mut next = ctx.record.clone();
+        next.resources.begin_build()?;
+        next.resources.record_build_spawned(child.pid, identity)?;
+        ctx.record = next;
+    } else {
+        ctx.record
+            .resources
+            .record_build_spawned(child.pid, identity)?;
+    }
     ctx.save()?;
     let grouped = ctx
         .record
@@ -6104,9 +7387,12 @@ fn run_finite_build_command(
         && ctx.runner.cancellation().is_none()
         && child
             .stdin
-            .write_all(b"start\n")
+            .write_all(crate::exec::START)
             .and_then(|_| child.stdin.flush())
             .is_ok();
+    if started {
+        *end = CommandEnd::Unfinished;
+    }
     drop(child.stdin);
     drop(child.stdout);
     let mut exit = None;
@@ -6215,6 +7501,16 @@ fn run_finite_build_command(
         });
     }
     if !started || exit != Some(0) || !matches!(outcome, super::cleanup::Outcome::Absent) {
+        // -1 is a command that a signal ended, which an installer did not choose. A native build's log decides instead.
+        let signalled = exit == Some(-1) && work == BuildWork::Install;
+        if started
+            && exit.is_some()
+            && !signalled
+            && ended_by.is_none()
+            && matches!(outcome, super::cleanup::Outcome::Absent)
+        {
+            *end = CommandEnd::OwnExit;
+        }
         let budget_spent = ctx
             .build_deadline_ms
             .is_some_and(|deadline| ctx.runner.monotonic_ms() >= deadline);
@@ -6228,6 +7524,15 @@ fn run_finite_build_command(
             ),
         )
         .with_log(&log);
+        if ended_by.is_some() && work == BuildWork::Install {
+            failure.detail = crate::redact::OutputText::from_output(&format!(
+                "{} was stopped after {} s, its limit (deadlines.install_deps_seconds); see {}",
+                spec.rendered(),
+                work_ms / 1000,
+                log.display()
+            ));
+            return Err(failure);
+        }
         if let Some(ended_by) = ended_by {
             let window_s = if compile || ctx.build_deadline_ms.is_some() {
                 build_ceiling_seconds(build_limit_seconds(ctx))
@@ -6252,6 +7557,7 @@ fn run_finite_build_command(
                         .build_limit
                         .as_ref()
                         .is_some_and(crate::build_timings::Limit::learned),
+                manager: ctx.record.candidate.package_manager,
             };
             let given = if spec.timeout_seconds < ctx.record.scenario.deadlines.build_seconds {
                 "what was left of the build window".to_string()
@@ -6282,7 +7588,7 @@ fn run_finite_build_command(
                 .push(("build_failure_next_action".into(), facts.remedy()));
             return Err(failure.with_limit(facts));
         }
-        if crate::redact::is_registry_child(&spec.label) && !spec.registry_auth_env.is_empty() {
+        if spec.withholds_registry_output() {
             failure.next_action = crate::redact::OutputText::from_output(&format!("dependency output was withheld; check the declared registry auth environment names and registry setup, then qaren cleanup {} --json", ctx.record.run_id));
         } else if started
             && exit.is_some_and(|code| code != 0)
@@ -6484,7 +7790,7 @@ pub(crate) fn build_ios_locked(
         crate::events::stage("native_build", StageState::Passed, None, None);
         ensure_build_budget(ctx)?;
         recheck_candidate(ctx)?;
-        let fp = recheck_fingerprint(ctx, plan)?;
+        let fp = recheck_fingerprint(ctx, plan, "verify")?;
         ensure_build_budget(ctx)?;
         let retirement = record_build_result(ctx, &fp)?;
         // Publication refuses to commit after expiry; spending the budget inside it still fails the build.
@@ -6518,6 +7824,7 @@ fn with_build_window<T>(
         notes: std::mem::take(&mut ctx.notes),
         verb: ctx.verb,
         bundle_requests_at_launch: ctx.bundle_requests_at_launch,
+        app_launched_ms: ctx.app_launched_ms,
         android_launch_url: ctx.android_launch_url.take(),
         manifest_warm: ctx.manifest_warm.take(),
         lane_owned: ctx.lane_owned,
@@ -6525,6 +7832,7 @@ fn with_build_window<T>(
         build_limit: ctx.build_limit.take(),
         host_wait_ms: ctx.host_wait_ms,
         continuation: ctx.continuation.clone(),
+        mock_launch: ctx.mock_launch.clone(),
     };
     let result = operation(&mut scoped);
     let budget = ensure_build_budget(&mut scoped);
@@ -6536,6 +7844,7 @@ fn with_build_window<T>(
     ctx.timings = scoped.timings;
     ctx.notes = scoped.notes;
     ctx.bundle_requests_at_launch = scoped.bundle_requests_at_launch;
+    ctx.app_launched_ms = scoped.app_launched_ms;
     ctx.android_launch_url = scoped.android_launch_url;
     ctx.manifest_warm = scoped.manifest_warm;
     ctx.lane_owned = scoped.lane_owned;
@@ -6604,6 +7913,9 @@ fn build_ios(ctx: &mut Ctx) -> Result<(), Failure> {
             }
         }
     }
+    // After the jobs wrapper, which writes PATH anew and would drop the app's bin folder from its end.
+    let build =
+        crate::package_manager::app_cli_spec(build, ctx.record.candidate.manager(), &project_root);
     let built = run_finite_build(ctx, &build, BuildWork::Compile);
     if wrapped {
         applied = ios::expo_jobs_applied(&output, &applied);
@@ -6623,8 +7935,16 @@ fn build_ios(ctx: &mut Ctx) -> Result<(), Failure> {
     built?;
     ensure_build_budget(ctx)?;
     if ctx.record.scenario.build.ios_workspace.is_some() {
+        let app_id = ctx.record.candidate.app_id.clone();
         let built =
-            ios::built_app(&ios::workspace_products(&output)).map_err(|e| build_failure(ctx, e))?;
+            ios::built_workspace_app(ctx.runner, &ios::workspace_products(&output), &app_id)
+                .map_err(|e| {
+                    ctx.notes.push((
+                        "build_failure_next_action".into(),
+                        "make appId and the iOS build scheme match exactly one built app, then re-run".into(),
+                    ));
+                    build_failure(ctx, e)
+                })?;
         let name = built.file_name().expect("app has a name").to_owned();
         std::fs::rename(&built, output.join(name)).map_err(|e| {
             build_failure(
@@ -6714,6 +8034,25 @@ fn ensure_build_budget(ctx: &mut Ctx) -> Result<(), Failure> {
     Ok(())
 }
 
+// Stored before the first device command, so no failed install, port mapping, Metro start or launch costs a second build.
+fn store_built_apk(ctx: &mut Ctx, plan: &BuildPlan) -> Result<(), Failure> {
+    match recheck_fingerprint(ctx, plan, "store") {
+        Ok(fp) => {
+            record_build_result(ctx, &fp)?;
+            ctx.save()
+        }
+        // The config may be readable again after the launch, when the run checks once more and stores then.
+        Err(f) if f.subreason.as_deref() == Some(EXPO_CONFIG_UNAVAILABLE) => {
+            ctx.notes.push((
+                "artifact_cache".into(),
+                format!("not stored before the install: {}", f.detail),
+            ));
+            Ok(())
+        }
+        Err(f) => Err(f),
+    }
+}
+
 pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
     ensure_running(ctx.runner, "build")?;
     if let Some(plan) = revalidate_generated_dir_plan(ctx)? {
@@ -6774,6 +8113,7 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                         "android",
                         deadline,
                         &ctx.record.scenario.deps.registry_auth_env,
+                        ctx.record.candidate.manager(),
                     );
                     note_build_policy(ctx, &spec.label, "none");
                     run_finite_build(ctx, &spec, BuildWork::Prebuild)?;
@@ -6788,16 +8128,15 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                     ));
                 }
                 learn_build_limit(ctx);
-                let compile = build_work_seconds_left(ctx);
-                let (gradle_opts, applied) = gradle_build_opts(ctx, false);
-                let gradle = android::gradle_assemble_spec(
+                let (gradle_opts, applied, jobs) = gradle_build_opts(ctx, false);
+                run_capped_gradle(
+                    ctx,
                     &project_root,
                     &emulator.abi,
-                    compile,
                     gradle_opts.as_deref(),
-                );
-                note_build_policy(ctx, &gradle.label, &applied);
-                run_finite_build(ctx, &gradle, BuildWork::Compile)?;
+                    &applied,
+                    jobs,
+                )?;
                 let (path, kind) =
                     locate_built_apk(&project_root).map_err(|e| build_failure(ctx, e))?;
                 let sha256 = buildplan::hash_artifact(&path).map_err(|e| build_failure(ctx, e))?;
@@ -6806,26 +8145,44 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
                 ctx.record.build = Some(plan.clone());
                 ctx.save()?;
                 crate::events::stage("native_build", StageState::Passed, None, None);
+                store_built_apk(ctx, &plan)?;
+                let plan = ctx.record.build.clone().expect("build planned");
                 crate::events::stage("install_launch_ready", StageState::Running, None, None);
                 run_reuse_path(ctx, &plan, ctx.runner.now_epoch_ms())?;
                 return Ok(());
+            }
+            if ctx.mock_launch.is_some() {
+                return Err(crate::mock_scenario::failure(
+                    "build",
+                    crate::mock_scenario::UNSUPPORTED,
+                ));
             }
             let (_, serial, server_port) = ctx
                 .record
                 .resources
                 .adb_endpoint()
                 .expect("android allocated");
-            let (gradle_opts, applied) = gradle_build_opts(ctx, true);
-            let spec = android::build_spec(
+            let (gradle_opts, applied, _) = gradle_build_opts(ctx, true);
+            let spec = crate::package_manager::app_cli_spec(
+                android::build_spec(
+                    &project_root,
+                    &serial,
+                    server_port,
+                    port,
+                    deadline,
+                    ctx.record.scenario.build.niced(),
+                    gradle_opts.as_deref(),
+                ),
+                ctx.record.candidate.manager(),
                 &project_root,
-                &serial,
-                server_port,
-                port,
-                deadline,
-                ctx.record.scenario.build.niced(),
-                gradle_opts.as_deref(),
             );
-            note_build_policy(ctx, &spec.label, &applied);
+            note_build_policy(
+                ctx,
+                &spec.label,
+                &format!(
+                    "{applied}; native compile uncapped (expo run:android takes no init script)"
+                ),
+            );
             spec
         }
     };
@@ -6834,36 +8191,12 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
         .join("build.log");
     ensure_running(ctx.runner, "build")?;
     claim_build_slot(ctx)?;
-    ctx.record
-        .resources
-        .build_slot
-        .as_mut()
-        .expect("slot claimed")
-        .work = BuildSlotWork::MetroSpawnPending;
-    if let Err(failure) = ctx.save() {
-        ctx.record
-            .resources
-            .build_slot
-            .as_mut()
-            .expect("slot claimed")
-            .work = BuildSlotWork::Finite;
-        if let Err(release_failure) = release_build_slot(ctx) {
-            ctx.notes.push((
-                "build_slot_release".into(),
-                release_failure.detail.to_string(),
-            ));
-        }
-        return Err(failure);
-    }
+    // No save before this spawn: a held command runs only once the record below names its group, so a qaren killed earlier
+    // leaves a slot that never had a build, and the saved `Finite` lets cleanup free it.
+    let spec = spec.held();
     let spawned = match ctx.runner.spawn_group(&spec, &build_log) {
         Ok(spawned) => spawned,
         Err(error) => {
-            ctx.record
-                .resources
-                .build_slot
-                .as_mut()
-                .expect("slot claimed")
-                .work = BuildSlotWork::Finite;
             if let Err(failure) = release_build_slot(ctx) {
                 ctx.notes
                     .push(("build_slot_release".into(), failure.detail.to_string()));
@@ -6880,7 +8213,8 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
         .as_mut()
         .expect("slot claimed")
         .work = BuildSlotWork::Metro { pgid: spawned.pgid };
-    let identity = capture_pid_identity(ctx.runner, spawned.pid);
+    let pid = spawned.pid;
+    let identity = capture_pid_identity(ctx.runner, pid);
     ctx.record.resources.metro = Some(MetroResource {
         port,
         endpoint: format!("http://127.0.0.1:{port}"),
@@ -6914,7 +8248,7 @@ pub(crate) fn build_and_ready(ctx: &mut Ctx) -> Result<(), Failure> {
             format!("cannot record the native-build-slot group: {detail}"),
         )
     })?;
-    if identity.is_none() {
+    if identity.is_none() || ctx.runner.start_held(pid).is_err() {
         return Err(Failure::new(
             "build",
             FailureCode::BuildFailed,
@@ -7071,7 +8405,14 @@ fn progress_turn(
             ended_by,
             elapsed_ms,
             age_ms,
-        } => Err(ready_cut(progress, ended_by, elapsed_ms, age_ms, log)),
+        } => Err(ready_cut(
+            progress,
+            ended_by,
+            elapsed_ms,
+            age_ms,
+            log,
+            ctx.record.candidate.package_manager,
+        )),
     }
 }
 
@@ -7081,6 +8422,7 @@ fn ready_cut(
     elapsed_ms: u64,
     age_ms: u64,
     log: &Path,
+    manager: Option<Manager>,
 ) -> Failure {
     let (limit_s, window_s) = (progress.limit_ms / 1000, progress.window_ms / 1000);
     let (elapsed, age) = (elapsed_ms / 1000, age_ms / 1000);
@@ -7098,6 +8440,7 @@ fn ready_cut(
             LimitEnd::NoProgress | LimitEnd::CommandLimit => Some(limit_s),
         },
         learned: false,
+        manager,
     };
     let detail = match ended_by {
         LimitEnd::NoProgress => format!(
@@ -7355,21 +8698,7 @@ fn app_exited_failure(ctx: &mut Ctx, watch: &AppWatch, since_ms: u64) -> Failure
                 .as_deref()
                 .and_then(|dir| ios::recent_crash_facts(dir, &app_id, &sim.udid, since));
             match &facts {
-                Some(facts) => {
-                    let parts = [
-                        facts.exception.as_ref().map(|e| format!("exception {e}")),
-                        facts
-                            .termination
-                            .as_ref()
-                            .map(|t| format!("termination {t}")),
-                        facts
-                            .missing_library
-                            .as_ref()
-                            .map(|l| format!("missing library {l}")),
-                    ];
-                    let parts: Vec<_> = parts.into_iter().flatten().collect();
-                    detail.push_str(&format!("; crash report: {}", parts.join(", ")));
-                }
+                Some(facts) => detail.push_str(&format!("; crash report: {}", facts.words())),
                 None => detail.push_str("; no crash report for this simulator was found"),
             }
             match facts
@@ -7456,6 +8785,7 @@ fn dry_run_receipt(
                 scenario.deadlines.device_boot_seconds,
             ));
         }
+        let planned = app_planned(planned, cand);
         receipt.planned_commands = planned.iter().map(|s| s.rendered()).collect();
         receipt
             .outcomes
@@ -7474,7 +8804,13 @@ fn dry_run_receipt(
     }
     // The plan is read-only: the same fingerprint + cache-state decision the
     // real prepare would take, made visible without allocating anything.
-    match fingerprint::compute(runner, &cand.repo_root, &cand.project_root, platform) {
+    match fingerprint::compute_with(
+        runner,
+        &cand.repo_root,
+        &cand.project_root,
+        platform,
+        cand.package_manager,
+    ) {
         Ok(fp) => {
             let fp = fp.with_ios_workspace(scenario.build.ios_workspace.as_ref());
             let mut notes = Vec::new();
@@ -7709,6 +9045,7 @@ fn dry_run_receipt(
                 platform,
                 deadlines.build_seconds,
                 &scenario.deps.registry_auth_env,
+                Manager::Pnpm,
             ),
         );
     }
@@ -7841,6 +9178,7 @@ fn dry_run_receipt(
             }
         }
     }
+    let planned = app_planned(planned, &cand);
     // The tunnel port comes from farm status at allocate time; render the
     // placeholder instead of the literal 0 used to build the spec.
     receipt.planned_commands = planned
@@ -8007,6 +9345,10 @@ fn run_launch_command(
             }
             return Ok(output);
         }
+        // The launcher may have started the app before it timed out: a second named launch could start it twice.
+        if ctx.names_mock(spec) {
+            return Ok(output);
+        }
         last = Some(output);
     }
     last.ok_or_else(|| launch_deadline_spent(&ctx.record.run_id))
@@ -8057,7 +9399,11 @@ fn run_budgeted_attempt_limited(
     };
     let mut bounded = spec.clone();
     bounded.timeout_seconds = bounded.timeout_seconds.min(remaining_ms / 1000);
-    let output = ctx.runner.run(&bounded);
+    let mut output = ctx.runner.run(&bounded);
+    if ctx.names_mock(spec) {
+        output.stdout.clear();
+        output.stderr = "[private output withheld]".into();
+    }
     *attempts += 1;
     let label = format!("{}_attempt_{}", spec.label, attempts);
     ctx.timings.push((label.clone(), output.duration_ms));
@@ -8421,6 +9767,7 @@ mod launch_tests {
                 schema: RUN_SCHEMA.into(),
                 run_id: "retirement".into(),
                 created_at: "2026-10-30T00:00:00Z".into(),
+                machine: None,
                 scenario,
                 scenario_path: root.join("scenario.yaml"),
                 scenario_sha256: "0".repeat(64),
@@ -8429,11 +9776,13 @@ mod launch_tests {
                 candidate: candidate::Candidate {
                     repo_root: root.clone(),
                     project_root: root.join("test-app"),
+                    app_root: None,
                     app_id: "com.rndevagent.testapp".into(),
                     git_sha: "b".repeat(40),
                     git_dirty: false,
                     lockfile_sha256: None,
                     worktree_fingerprint: None,
+                    package_manager: None,
                 },
                 phase: Phase::Building,
                 substage: None,
@@ -8445,6 +9794,9 @@ mod launch_tests {
                     evidence: Vec::new(),
                     artifact: None,
                     regenerate_native_dir: false,
+                    source: None,
+                    supplied_path: None,
+                    native_source_proof: None,
                 }),
                 handoff: None,
                 resources: Default::default(),
@@ -8458,7 +9810,9 @@ mod launch_tests {
                 metro_bind: None,
                 play_protect: None,
                 app_process: None,
+                mock: None,
                 continuation: None,
+                pace_ms: None,
             };
             let run_dir = RunRecord::run_dir(&root, &record.run_id);
             let output = run_dir.join("ios-build");
@@ -8516,6 +9870,7 @@ mod launch_tests {
                 notes: Vec::new(),
                 verb: "prepare",
                 bundle_requests_at_launch: None,
+                app_launched_ms: None,
                 android_launch_url: None,
                 manifest_warm: None,
                 lane_owned: false,
@@ -8523,6 +9878,7 @@ mod launch_tests {
                 build_limit: None,
                 host_wait_ms: 0,
                 continuation: None,
+                mock_launch: None,
             };
             ctx.save().unwrap();
             let fp = NativeFingerprint {

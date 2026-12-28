@@ -6,8 +6,8 @@ use qaren::exec::{CmdOutput, MockRunner, RealRunner, Runner};
 use qaren::failure::FailureCode;
 use qaren::receipt::ReceiptResult;
 use qaren::runrecord::{
-    AdbServerResource, FarmResource, IosSimResource, MetroResource, Phase, RunRecord,
-    TunnelResource,
+    AdbServerResource, FarmResource, IosPhysicalResource, IosSimResource, MetroResource, Phase,
+    RunRecord, RunnerProductObservation, TunnelResource,
 };
 
 const LSTART: &str = "Wed Aug 12 16:01:00 2026";
@@ -151,6 +151,299 @@ fn owner_gone(mock: &mut MockRunner) {
     mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
 }
 
+const IPHONE_TEAM: &str = "ABCDE12345";
+const IPHONE_UDID: &str = "00008130-0000000000000001";
+const IPHONE_PRODUCTS: [&str; 2] = [
+    "dev.qaren.runner.abcde12345",
+    "dev.qaren.runner.abcde12345.uitests.xctrunner",
+];
+
+// A run on a physical iPhone whose core was killed hard after it put the runner on the phone, and
+// the runtime whose Node entry removes the log.
+fn killed_iphone_record(repo: &std::path::Path) -> RunRecord {
+    let runtime = repo.join("run-runtime");
+    std::fs::create_dir_all(runtime.join("runners")).unwrap();
+    std::fs::write(runtime.join("runners/ios-physical-build.js"), "").unwrap();
+    let mut record = core_record(repo);
+    record.resources.ios_physical = Some(IosPhysicalResource {
+        hardware_udid: IPHONE_UDID.into(),
+        coredevice_id: "11111111-2222-3333-4444-555555555555".into(),
+        team: IPHONE_TEAM.into(),
+        runner_bundle_ids: IPHONE_PRODUCTS.map(str::to_string),
+        runner_runtime: Some(runtime),
+        pre_deploy: IPHONE_PRODUCTS
+            .iter()
+            .map(|bundle_id| RunnerProductObservation {
+                bundle_id: bundle_id.to_string(),
+                present: false,
+                url_sha256: None,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    record
+}
+
+fn no_driver_on_this_mac(mock: &mut MockRunner) {
+    mock.expect_run("ps -ww -axo", CmdOutput::success("    1 /sbin/launchd\n"));
+}
+
+fn iphone_holds_no_runner(mock: &mut MockRunner) {
+    for bundle_id in IPHONE_PRODUCTS {
+        mock.expect_run(
+            &format!("--bundle-id {bundle_id}"),
+            CmdOutput::success(r#"{"result":{"apps":[]}}"#),
+        );
+    }
+}
+
+// Approved plan row R7: a hard-killed core leaves XCTest's session log, which holds screen text.
+#[test]
+fn cleanup_after_a_killed_iphone_core_removes_the_leftover_xctest_log() {
+    for (line, leg) in [
+        (r#"{"v":1,"status":"removed"}"#, "removed"),
+        (r#"{"v":1,"status":"absent"}"#, "absent"),
+    ] {
+        let repo = common::temp_repo();
+        killed_iphone_record(&repo).save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        no_driver_on_this_mac(&mut mock);
+        mock.expect_run("--remove-results", CmdOutput::success(line));
+        iphone_holds_no_runner(&mut mock);
+
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+
+        assert_eq!(
+            receipt.result,
+            ReceiptResult::Cleaned,
+            "{:?}",
+            receipt.cleanup
+        );
+        assert_eq!(receipt.cleanup["iphone_runner_log"], leg);
+        assert_eq!(receipt.cleanup["device_lease"], "removed");
+        assert_eq!(mock.remaining(), 0);
+        let removal = mock
+            .calls
+            .iter()
+            .find(|call| call.label == "iphone-runner-log")
+            .unwrap();
+        // The runtime that ran the check owns the folder; a later QaReN version has another one.
+        assert_eq!(
+            removal.args,
+            [
+                repo.join("run-runtime/runners/ios-physical-build.js")
+                    .to_string_lossy()
+                    .as_ref(),
+                "--remove-results",
+                "--team",
+                IPHONE_TEAM,
+            ]
+        );
+    }
+}
+
+// A cleanup with other overrides than the killed run would look in another folder, find no log there
+// and release the iPhone while the log stays.
+#[test]
+fn cleanup_looks_for_the_xctest_log_in_the_folder_the_run_used() {
+    let repo = common::temp_repo();
+    let mut record = killed_iphone_record(&repo);
+    let phone = record.resources.ios_physical.as_mut().unwrap();
+    phone.native_runner_root = Some("/runs/own-runners".into());
+    record.save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    no_driver_on_this_mac(&mut mock);
+    mock.expect_run(
+        "--remove-results",
+        CmdOutput::success(r#"{"v":1,"status":"removed"}"#),
+    );
+    iphone_holds_no_runner(&mut mock);
+
+    cleanup(&mut mock, &repo, "core-run");
+
+    let removal = mock
+        .calls
+        .iter()
+        .find(|call| call.label == "iphone-runner-log")
+        .unwrap();
+    assert_eq!(
+        removal.env,
+        [(
+            "QAREN_NATIVE_RUNNER_ROOT".to_string(),
+            "/runs/own-runners".to_string()
+        )]
+    );
+    // The run had no QAREN_ROOT, so the cleaning shell's own must not reach the removal.
+    assert_eq!(removal.unset, ["QAREN_ROOT"]);
+}
+
+#[test]
+fn an_xctest_log_that_stays_is_named_keeps_the_lease_and_is_retried() {
+    for (output, why) in [
+        (
+            CmdOutput {
+                exit_code: Some(1),
+                ..CmdOutput::success(
+                    r#"{"v":1,"status":"unresolved","detail":"Logs is a symlink"}"#,
+                )
+            },
+            "Logs is a symlink",
+        ),
+        (
+            CmdOutput::failed(9, "/Users/someone/private/path: boom"),
+            "its removal in Node exited with code 9",
+        ),
+        (
+            CmdOutput {
+                exit_code: None,
+                ..CmdOutput::failed(1, "cannot spawn /Users/someone/bin/node")
+            },
+            "Node could not start or was stopped",
+        ),
+        (
+            CmdOutput {
+                exit_code: None,
+                timed_out: true,
+                ..CmdOutput::success("")
+            },
+            "its removal did not finish within 60 s",
+        ),
+        // A success that does not say what happened to the log is no proof.
+        (
+            CmdOutput::success(r#"{"v":1,"status":"built"}"#),
+            "its removal in Node gave no usable result",
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let record = killed_iphone_record(&repo);
+        let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        no_driver_on_this_mac(&mut mock);
+        mock.expect_run("--remove-results", output);
+        iphone_holds_no_runner(&mut mock);
+
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+
+        let leg = &receipt.cleanup["iphone_runner_log"];
+        assert!(leg.starts_with("unresolved"), "{leg}");
+        assert!(leg.contains(why), "{leg}");
+        assert!(leg.contains("qaren cleanup core-run"), "{leg}");
+        assert!(!leg.contains("/Users/"), "{leg}");
+        assert_eq!(receipt.cleanup["iphone_runner"], "absent");
+        assert_ne!(receipt.result, ReceiptResult::Cleaned);
+        assert!(lock.exists());
+
+        // The phone's products are already retired, so the retry is for the log alone.
+        let mut retry = MockRunner::new();
+        owner_gone(&mut retry);
+        no_driver_on_this_mac(&mut retry);
+        retry.expect_run(
+            "--remove-results",
+            CmdOutput::success(r#"{"v":1,"status":"removed"}"#),
+        );
+        let receipt = cleanup(&mut retry, &repo, "core-run");
+        assert_eq!(receipt.cleanup["iphone_runner_log"], "removed");
+        assert_eq!(receipt.result, ReceiptResult::Cleaned);
+        assert_eq!(retry.remaining(), 0);
+        assert!(!lock.exists());
+    }
+}
+
+#[test]
+fn an_xctest_log_stays_while_the_core_is_not_proven_gone() {
+    let repo = common::temp_repo();
+    killed_iphone_record(&repo).save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    mock.expect_run("ps -A", CmdOutput::failed(1, "denied"));
+
+    let receipt = cleanup(&mut mock, &repo, "core-run");
+
+    assert!(receipt.cleanup["core"].starts_with("unresolved"));
+    assert!(
+        receipt.cleanup["iphone_runner_log"].starts_with("unresolved"),
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(!mock.calls.iter().any(|c| c.label == "iphone-runner-log"));
+}
+
+// A core and qaren killed together leave no record of the xcodebuild the core started.
+#[test]
+fn an_xctest_log_stays_while_an_unrecorded_driver_still_drives_the_iphone() {
+    let driver = format!(
+        "  4242 /usr/bin/xcodebuild test-without-building -destination id={IPHONE_UDID}\n"
+    );
+    for (processes, reads, why) in [
+        (
+            CmdOutput::success(&driver),
+            10,
+            "an xcodebuild on this Mac still drives the iPhone",
+        ),
+        (
+            CmdOutput::failed(1, "denied"),
+            1,
+            "this Mac's processes could not be read",
+        ),
+    ] {
+        let repo = common::temp_repo();
+        let record = killed_iphone_record(&repo);
+        let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = MockRunner::new();
+        owner_gone(&mut mock);
+        mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+        for _ in 0..reads {
+            mock.expect_run("ps -ww -axo", processes.clone());
+        }
+        iphone_holds_no_runner(&mut mock);
+
+        let receipt = cleanup(&mut mock, &repo, "core-run");
+
+        let leg = &receipt.cleanup["iphone_runner_log"];
+        assert!(leg.starts_with("unresolved"), "{leg}");
+        assert!(leg.contains(why), "{leg}");
+        assert_eq!(mock.remaining(), 0);
+        assert!(!mock.calls.iter().any(|c| c.label == "iphone-runner-log"));
+        assert!(lock.exists());
+    }
+}
+
+// A driver that is just ending is waited for, so an ordinary stop does not keep the lease.
+#[test]
+fn an_xctest_log_is_removed_once_the_ending_driver_is_gone() {
+    let repo = common::temp_repo();
+    killed_iphone_record(&repo).save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    owner_gone(&mut mock);
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    mock.expect_run(
+        "ps -ww -axo",
+        CmdOutput::success(&format!(
+            "  4242 /usr/bin/xcodebuild test-without-building -destination id={IPHONE_UDID}\n"
+        )),
+    );
+    no_driver_on_this_mac(&mut mock);
+    mock.expect_run(
+        "--remove-results",
+        CmdOutput::success(r#"{"v":1,"status":"removed"}"#),
+    );
+    iphone_holds_no_runner(&mut mock);
+
+    let receipt = cleanup(&mut mock, &repo, "core-run");
+
+    assert_eq!(receipt.cleanup["iphone_runner_log"], "removed");
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(mock.remaining(), 0);
+}
+
 fn write_original_core_record(repo: &std::path::Path, core: serde_json::Value) -> RunRecord {
     let record = core_record(repo);
     record.save(repo).unwrap();
@@ -221,7 +514,7 @@ fn original_schema_core_never_adopts_reused_or_unknown_process_ownership() {
     for (inventory, birth, stat) in [
         (
             CmdOutput::success("1 1 S\n9000 9000 S\n"),
-            Some(CmdOutput::success("Thu Aug 13 16:01:00 2026")),
+            Some(CmdOutput::success("Thu Aug 13 16:01:07 2026")),
             None,
         ),
         (
@@ -843,7 +1136,7 @@ fn a_reused_owner_pid_counts_as_gone() {
     let mut mock = MockRunner::new();
     mock.expect_run(
         "ps -p 999 -o lstart=",
-        CmdOutput::success("Thu Aug 13 09:00:00 2026"),
+        CmdOutput::success("Thu Aug 13 09:00:07 2026"),
     );
     mock.expect_run("ps -A", CmdOutput::success("1 1 S\n9001 9000 S\n"));
     mock.expect_run("ps -p 9000 -o lstart=", CmdOutput::failed(1, ""));
@@ -886,11 +1179,19 @@ fn process_exists(pid: i32) -> bool {
         .success()
 }
 
-#[test]
-fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
+// A run of real processes: a live owner, its core and its Metro.
+struct RealRun {
+    processes: TestProcesses,
+    repo: common::TempRepo,
+    record: RunRecord,
+    core_pid: i32,
+    metro_pid: i32,
+}
+
+fn real_run() -> RealRun {
     let mut processes = TestProcesses {
         owner: std::process::Command::new("sleep")
-            .arg("30")
+            .arg("120")
             .spawn()
             .unwrap(),
         groups: Vec::new(),
@@ -903,8 +1204,11 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
     let core_pid = core_identity.pid;
     let metro_identity = spawn_test_group(&mut processes);
     let metro_pid = metro_identity.pid;
-    let port_reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let metro_port = port_reservation.local_addr().unwrap().port();
+    let metro_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
 
     let repo = common::temp_repo();
     let mut record = common::base_record(
@@ -928,37 +1232,173 @@ fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
         identity: Some(metro_identity),
         log: repo.join("metro.log"),
     });
-    record.save(&repo).unwrap();
-    let before = std::fs::read(RunRecord::run_dir(&repo, "core-run").join("run.json")).unwrap();
-    drop(port_reservation);
+    record.save(&repo.join("runs")).unwrap();
+    RealRun {
+        processes,
+        repo,
+        record,
+        core_pid,
+        metro_pid,
+    }
+}
 
-    let receipt = cleanup(&mut RealRunner::new(), &repo, "core-run");
-    assert_eq!(
-        receipt.cleanup["core"],
-        "refused: the run's qaren process is alive or unproven gone"
-    );
-    assert_eq!(receipt.result, ReceiptResult::Refused);
-    assert!(process_exists(core_pid));
-    assert!(process_exists(metro_pid));
-    assert_eq!(
-        std::fs::read(RunRecord::run_dir(&repo, "core-run").join("run.json")).unwrap(),
-        before
-    );
+impl RealRun {
+    fn saved(&self) -> Vec<u8> {
+        std::fs::read(RunRecord::path(&self.repo.join("runs"), "core-run")).unwrap()
+    }
 
-    processes.owner.kill().unwrap();
-    processes.owner.wait().unwrap();
-    let receipt = cleanup(&mut RealRunner::new(), &repo, "core-run");
+    fn end_owner(&mut self) {
+        self.processes.owner.kill().unwrap();
+        self.processes.owner.wait().unwrap();
+    }
+
+    // 2.6.0 and older record only their local time, here as `zone` shows it.
+    fn record_as_older(&mut self, zone: Option<&str>) {
+        let core = self.record.resources.core.as_mut().unwrap();
+        let metro = self.record.resources.metro.as_mut().unwrap();
+        for identity in [&mut self.record.prepare, &mut core.identity, &mut metro.identity] {
+            let identity = identity.as_mut().unwrap();
+            let mut ps = std::process::Command::new("ps");
+            ps.args(["-p", &identity.pid.to_string(), "-o", "lstart="])
+                .env("LC_ALL", "C");
+            if let Some(zone) = zone {
+                ps.env("TZ", zone);
+            }
+            let started = String::from_utf8(ps.output().unwrap().stdout).unwrap();
+            assert!(!started.trim().is_empty());
+            identity.started_at = started.trim().to_string();
+            identity.started_utc = None;
+        }
+        self.record.save(&self.repo.join("runs")).unwrap();
+    }
+
+    fn cleanup_in_zone(&self, zone: Option<&str>) -> serde_json::Value {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_qaren"));
+        command
+            .args(["cleanup", "core-run", "--json"])
+            .env("QAREN_HOME", &*self.repo)
+            .env("QAREN_LOCK_ROOT", self.repo.join("locks"))
+            // A Mac has German and prints its dates in another order. Where it is missing, ps answers as in C.
+            .env("LC_ALL", "de_DE.UTF-8");
+        if let Some(zone) = zone {
+            command.env("TZ", zone);
+        }
+        let out = command.output().unwrap();
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&out.stderr)))
+    }
+
+    fn assert_kept(&self, receipt: &serde_json::Value, before: &[u8]) {
+        assert_eq!(receipt["result"], "refused", "{receipt}");
+        assert_eq!(
+            receipt["cleanup"]["core"],
+            "refused: the run's qaren process is alive or unproven gone"
+        );
+        assert!(process_exists(self.core_pid));
+        assert!(process_exists(self.metro_pid));
+        assert_eq!(self.saved(), before);
+    }
+}
+
+#[test]
+fn a_live_owner_keeps_a_real_core_group_alive_until_the_owner_is_gone() {
+    let mut run = real_run();
+    let runs = run.repo.join("runs");
+    let before = run.saved();
+
+    let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
+    run.assert_kept(&serde_json::to_value(&receipt).unwrap(), &before);
+
+    run.end_owner();
+    let receipt = cleanup(&mut RealRunner::new(), &runs, "core-run");
     assert_eq!(receipt.cleanup["core"], "removed", "{:?}", receipt.cleanup);
     assert_eq!(receipt.cleanup["metro"], "removed", "{:?}", receipt.cleanup);
-    assert!(!process_exists(core_pid));
-    assert!(!process_exists(metro_pid));
+    assert!(!process_exists(run.core_pid));
+    assert!(!process_exists(run.metro_pid));
+}
+
+// The two ends of the world's clocks (POSIX signs are reversed): at least one differs from the zone of this test.
+const FAR_ZONES: [&str; 2] = ["EAST-14", "WEST12"];
+
+// Cleanup under another time zone took a live run for a dead one.
+#[test]
+fn cleanup_in_another_time_zone_knows_the_processes_of_a_run() {
+    let mut run = real_run();
+    let before = run.saved();
+    for zone in FAR_ZONES {
+        let receipt = run.cleanup_in_zone(Some(zone));
+        run.assert_kept(&receipt, &before);
+    }
+    run.end_owner();
+    let receipt = run.cleanup_in_zone(Some(FAR_ZONES[0]));
+    assert_eq!(receipt["cleanup"]["core"], "removed", "{receipt}");
+    assert_eq!(receipt["cleanup"]["metro"], "removed", "{receipt}");
+    assert!(!process_exists(run.core_pid));
+    assert!(!process_exists(run.metro_pid));
+}
+
+// Another program can get the number of an older run's dead process and have started whole hours apart from it, which
+// is also how the run's own process looks from another time zone.
+#[test]
+fn an_older_runs_unclear_processes_get_no_signal_and_cleanup_says_what_frees_its_locks() {
+    let mut run = real_run();
+    let lock_root = run.repo.join("locks");
+    let holder = qaren::buildplan::LockHolder {
+        holder: "qaren-core-run".into(),
+        run_id: "core-run".into(),
+        identity: None,
+        at: "2026-08-12T16:00:00Z".into(),
+        home: None,
+        qaren_home: None,
+        group: None,
+    };
+    let slot = lock_root.join("native-build-slot");
+    assert!(matches!(
+        qaren::buildplan::claim_lock(
+            &mut RealRunner::new(),
+            &lock_root,
+            "native-build-slot",
+            &holder,
+            qaren::buildplan::LockPolicy::Strict,
+        ),
+        qaren::buildplan::LockOutcome::Claimed { .. }
+    ));
+    run.record.resources.build_slot = Some(qaren::runrecord::BuildSlotResource {
+        lock: qaren::runrecord::BuildLockResource {
+            lock_dir: slot.clone(),
+            holder: holder.holder.clone(),
+        },
+        work: qaren::runrecord::BuildSlotWork::Finite,
+    });
+    // No one lives at UTC-12, so this differs from the time of this test in every zone.
+    run.record_as_older(Some("WEST12"));
+
+    let receipt = run.cleanup_in_zone(None);
+    assert_eq!(receipt["result"], "refused", "{receipt}");
+    assert!(slot.exists());
+    let mut pids = [run.processes.owner.id() as i32, run.core_pid, run.metro_pid];
+    pids.sort_unstable();
+    let listed = pids.map(|pid| pid.to_string()).join(",");
+    let next = receipt["next_action"].as_str().unwrap();
+    assert!(next.contains(&format!("`ps -p {listed} -o pid=,lstart=,command=`")), "{next}");
+    assert!(next.contains("`qaren cleanup core-run` in the time zone and system language the run started in"), "{next}");
+    assert!(next.contains("once that program has ended"), "{next}");
+    assert_eq!(receipt["failure"]["next_action"], receipt["next_action"]);
+
+    // The number of the run's qaren is free again: its lock goes, and what has the other two numbers stays untouched.
+    run.end_owner();
+    let receipt = run.cleanup_in_zone(None);
+    assert_eq!(receipt["cleanup"]["build_slot"], "removed", "{receipt}");
+    assert!(!slot.exists());
+    assert!(process_exists(run.core_pid));
+    assert!(process_exists(run.metro_pid));
 }
 
 fn spawn_test_group(processes: &mut TestProcesses) -> qaren::runrecord::PidIdentity {
     let spawned = std::process::Command::new("sh")
         .args([
             "-c",
-            "perl -e 'setpgrp(0,0); exec q(sleep), 30' </dev/null >/dev/null 2>&1 & echo $!",
+            "perl -e 'setpgrp(0,0); exec q(sleep), 120' </dev/null >/dev/null 2>&1 & echo $!",
         ])
         .output()
         .unwrap();
@@ -2252,7 +2692,15 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run(
+        &format!("-s {BORROWED} reverse localabstract:qaren-reverse-guard-8791 tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
         &format!("-s {BORROWED} reverse --remove tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
+        &format!("-s {BORROWED} reverse --remove localabstract:qaren-reverse-guard-8791"),
         CmdOutput::success(""),
     );
     mock.expect_run(
@@ -2315,7 +2763,9 @@ fn android_borrowed_cleanup_removes_reverse_and_releases_runner() {
         adb_budgets(&mock),
         [
             ("adb-version", 20),
+            ("adb-reverse-guard", 30),
             ("adb-reverse-remove", 30),
+            ("adb-reverse-guard-remove", 30),
             ("adb-reverse-list", 20),
             ("adb-forward-list", 20),
             ("adb-dumpsys-runner-processes", 20),
@@ -2360,8 +2810,7 @@ fn android_borrowed_cleanup_retries_a_slow_read_with_twice_the_budget() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run(&format!("-s {BORROWED} shell true"), answered_after(11_482));
@@ -2380,7 +2829,7 @@ fn android_borrowed_cleanup_retries_a_slow_read_with_twice_the_budget() {
     assert!(!lock.exists());
     assert_eq!(mock.remaining(), 0);
     assert_eq!(
-        adb_budgets(&mock)[4..],
+        adb_budgets(&mock)[6..],
         [
             ("adb-dumpsys-runner-processes", 20),
             ("adb-shell-true", 40),
@@ -2397,8 +2846,7 @@ fn android_borrowed_cleanup_names_every_attempt_when_a_slow_device_outlasts_the_
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(9_939));
@@ -2448,8 +2896,7 @@ fn android_borrowed_cleanup_refuses_an_unresponsive_device_after_one_probe() {
         record.save(&repo).unwrap();
         let mut mock = borrowed_mock();
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-        mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-        mock.expect_run("reverse --list", CmdOutput::success(""));
+        common::script_reverse_removed(&mut mock);
         mock.expect_run("forward --list", CmdOutput::success("\n"));
         mock.expect_run("activity processes", timed_out_after(20_050));
         mock.expect_run("shell true", probe);
@@ -2474,8 +2921,7 @@ fn android_borrowed_cleanup_keeps_earlier_answers_when_the_device_then_stalls() 
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(9_939));
@@ -2511,8 +2957,7 @@ fn android_borrowed_cleanup_retries_a_dumpsys_timeout_banner() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("dumpsys -t 20 activity processes", timed_out_after(20_016));
     mock.expect_run("shell true", answered_after(15_625));
@@ -2550,8 +2995,7 @@ fn android_borrowed_cleanup_names_a_banner_on_the_last_attempt() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(17_191));
@@ -2578,8 +3022,7 @@ fn android_borrowed_cleanup_keeps_the_ladder_when_a_retry_is_unreadable() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", timed_out_after(20_016));
     mock.expect_run("shell true", answered_after(15_625));
@@ -2610,8 +3053,7 @@ fn android_borrowed_cleanup_keeps_the_allowance_for_the_proof_read() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success(RUNNER_FORWARD));
     mock.expect_run("activity processes", timed_out_after(20_051));
     mock.expect_run("shell true", answered_after(11_845));
@@ -2665,8 +3107,7 @@ fn android_borrowed_cleanup_runs_each_force_stop_once() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(RUNNER_PROCESSES));
     mock.expect_run("am force-stop", timed_out_after(20_051));
@@ -2693,11 +3134,19 @@ fn android_borrowed_cleanup_retried_reverse_removal_not_found_is_absent() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run(
+        "reverse localabstract:qaren-reverse-guard-8791 tcp:8791",
+        CmdOutput::success(""),
+    );
     mock.expect_run("reverse --remove tcp:8791", timed_out_after(30_020));
     mock.expect_run("shell true", answered_after(8_700));
     mock.expect_run(
         "reverse --remove tcp:8791",
         CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
+    );
+    mock.expect_run(
+        "reverse --remove localabstract:qaren-reverse-guard-8791",
+        CmdOutput::success(""),
     );
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
@@ -2709,7 +3158,7 @@ fn android_borrowed_cleanup_retried_reverse_removal_not_found_is_absent() {
     assert_eq!(receipt.result, ReceiptResult::Cleaned);
     assert_eq!(mock.remaining(), 0);
     assert_eq!(
-        adb_budgets(&mock)[1..4],
+        adb_budgets(&mock)[2..5],
         [
             ("adb-reverse-remove", 30),
             ("adb-shell-true", 40),
@@ -2729,6 +3178,10 @@ fn android_borrowed_cleanup_caps_slow_device_retries_across_the_invocation() {
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     // 240 s - (20 + 60) - (20 + 90) leaves 50 s, short of the 40 s probe plus a 40 s retry.
+    mock.expect_run(
+        "reverse localabstract:qaren-reverse-guard-8791 tcp:8791",
+        CmdOutput::success(""),
+    );
     mock.expect_run("reverse --remove tcp:8791", timed_out_after(30_000));
     mock.expect_run("shell true", answered_after(20_000));
     mock.expect_run("reverse --remove tcp:8791", timed_out_after(60_000));
@@ -2754,6 +3207,7 @@ fn android_borrowed_cleanup_caps_slow_device_retries_across_the_invocation() {
     assert_eq!(
         adb_budgets(&mock)[1..],
         [
+            ("adb-reverse-guard", 30),
             ("adb-reverse-remove", 30),
             ("adb-shell-true", 40),
             ("adb-reverse-remove", 60),
@@ -2762,6 +3216,265 @@ fn android_borrowed_cleanup_caps_slow_device_retries_across_the_invocation() {
             ("adb-forward-list", 20),
         ]
     );
+}
+
+// The two halves of an adb reverse mapping, as adb's server and the device's daemon hold them. The
+// server forgets a mapping when it is asked to remove it, before the device hears of the removal,
+// and ends itself when the device opens a host port that none of its remaining mappings name.
+struct ReversingAdb {
+    mock: MockRunner,
+    server: std::collections::BTreeMap<String, String>,
+    device: std::collections::BTreeMap<String, String>,
+    ended: bool,
+    device_answers_removals: bool,
+    device_takes_mappings: bool,
+}
+
+impl ReversingAdb {
+    fn with_metro_mapping(mock: MockRunner) -> Self {
+        let mapping =
+            std::collections::BTreeMap::from([("tcp:8791".to_string(), "tcp:8791".to_string())]);
+        ReversingAdb {
+            mock,
+            server: mapping.clone(),
+            device: mapping,
+            ended: false,
+            device_answers_removals: true,
+            device_takes_mappings: true,
+        }
+    }
+
+    // The app's dev client keeps dialing the stopped Metro.
+    fn app_reconnects(&mut self) {
+        if let Some(target) = self.device.get("tcp:8791") {
+            self.ended |= !self.server.values().any(|known| known == target);
+        }
+    }
+
+    fn reverse(&mut self, args: &[&str]) -> CmdOutput {
+        if self.ended {
+            return CmdOutput::failed(1, "* cannot start server on remote host");
+        }
+        match args {
+            ["--list"] => CmdOutput::success(
+                &self
+                    .device
+                    .iter()
+                    .map(|(remote, local)| format!("host-19 {remote} {local}\n"))
+                    .collect::<String>(),
+            ),
+            ["--remove", remote] => {
+                self.server.remove(*remote);
+                self.app_reconnects();
+                if self.ended {
+                    CmdOutput::failed(
+                        1,
+                        "adb: error: protocol fault (couldn't read status): Success",
+                    )
+                } else if !self.device_answers_removals {
+                    timed_out_after(30_000)
+                } else if self.device.remove(*remote).is_none() {
+                    CmdOutput::failed(1, &format!("adb: error: listener '{remote}' not found"))
+                } else {
+                    CmdOutput::success("")
+                }
+            }
+            [remote, local] => {
+                self.server.insert(remote.to_string(), local.to_string());
+                if !self.device_takes_mappings {
+                    return CmdOutput::failed(1, "adb: error: cannot bind listener");
+                }
+                self.device.insert(remote.to_string(), local.to_string());
+                CmdOutput::success("")
+            }
+            other => panic!("unexpected adb reverse {other:?}"),
+        }
+    }
+}
+
+impl Runner for ReversingAdb {
+    fn execute(&mut self, spec: &qaren::exec::CmdSpec, interruptible: bool) -> CmdOutput {
+        let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            ["-s", _, "reverse", rest @ ..] => self.reverse(rest),
+            _ => self.mock.execute(spec, interruptible),
+        }
+    }
+    fn adb_server_version(&self, port: u16) -> Result<u32, String> {
+        self.mock.adb_server_version(port)
+    }
+    fn spawn_group_unchecked(
+        &mut self,
+        spec: &qaren::exec::CmdSpec,
+        log: &std::path::Path,
+    ) -> std::io::Result<Spawned> {
+        self.mock.spawn_group_unchecked(spec, log)
+    }
+    fn spawn_piped_unchecked(
+        &mut self,
+        spec: &qaren::exec::CmdSpec,
+        log: &std::path::Path,
+    ) -> std::io::Result<qaren::exec::PipedChild> {
+        self.mock.spawn_piped_unchecked(spec, log)
+    }
+    fn sleep(&mut self, duration: std::time::Duration) {
+        self.mock.sleep(duration)
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.mock.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.mock.commands_executed()
+    }
+}
+
+fn script_borrowed_release_around_reverse(mock: &mut MockRunner) {
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run("forward --list", CmdOutput::success("\n"));
+    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+}
+
+// Bug: an app that redialed Metro while its mapping was being removed ended the adb server, and the
+// finished run kept its device lease.
+#[test]
+fn an_app_redialing_metro_during_borrowed_cleanup_does_not_end_the_adb_server() {
+    let repo = common::temp_repo();
+    let record = borrowed_record(&repo);
+    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+    record.save(&repo).unwrap();
+    let mut mock = borrowed_mock();
+    script_borrowed_release_around_reverse(&mut mock);
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.cleanup["adb_reverse"], "removed");
+    assert_eq!(receipt.cleanup["device_lease"], "removed");
+    assert_eq!(receipt.result, ReceiptResult::Cleaned);
+    assert!(!lock.exists());
+    assert!(adb.device.is_empty(), "{:?}", adb.device);
+    assert_eq!(adb.mock.remaining(), 0);
+}
+
+// The same bug on a server the run started itself.
+#[test]
+fn an_app_redialing_metro_does_not_end_the_runs_own_adb_server() {
+    let repo = common::temp_repo();
+    let mut record = common::base_record(
+        &repo,
+        &common::android_scenario_yaml(8791),
+        "androidrun1",
+        Phase::Failed,
+    );
+    record.resources.adb_path = Some(repo.join("adb"));
+    record.resources.adb_local_serial = Some("127.0.0.1:5555".to_string());
+    record.resources.adb_reverse_port = Some(8791);
+    record.resources.adb_server = Some(AdbServerResource {
+        spawned: Spawned {
+            pid: 7100,
+            pgid: 7100,
+        },
+        identity: Some(common::identity(7100, LSTART)),
+        server_port: 15037,
+        log: repo.join("adb-server.log"),
+    });
+    record.save(&repo).unwrap();
+    let mut mock = MockRunner::new();
+    for _ in ["reverse mapping", "connection"] {
+        mock.expect_run("ps", CmdOutput::success(&format!("{LSTART}\n")));
+        mock.expect_run("ps", CmdOutput::success("S\n"));
+    }
+    mock.expect_run(
+        "disconnect 127.0.0.1:5555",
+        CmdOutput::success("disconnected 127.0.0.1:5555\n"),
+    );
+    mock.expect_run("ps", CmdOutput::failed(1, ""));
+    mock.expect_run("lsof", CmdOutput::failed(1, ""));
+    mock.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+
+    let receipt = cleanup(&mut adb, &repo, "androidrun1");
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.cleanup["adb_reverse"], "removed");
+    assert_eq!(receipt.result, ReceiptResult::Cleaned);
+    assert!(adb.device.is_empty(), "{:?}", adb.device);
+    assert_eq!(adb.mock.remaining(), 0);
+}
+
+// A removal the device never answered leaves its side of the mapping open to the app, so the guard
+// has to stay up until a later cleanup finishes the removal.
+#[test]
+fn an_unanswered_mapping_removal_keeps_the_adb_server_safe_until_the_next_cleanup() {
+    let repo = common::temp_repo();
+    let record = borrowed_record(&repo);
+    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+    record.save(&repo).unwrap();
+    let mut mock = borrowed_mock();
+    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+    mock.expect_run("shell true", timed_out_after(40_000));
+    mock.expect_run("forward --list", CmdOutput::success("\n"));
+    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+    adb.device_answers_removals = false;
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+    adb.app_reconnects();
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert!(
+        receipt.cleanup["adb_reverse"]
+            .starts_with("unresolved: adb reverse --remove tcp:8791: timed out"),
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(lock.exists());
+    assert_eq!(adb.mock.remaining(), 0);
+
+    adb.device_answers_removals = true;
+    script_borrowed_release_around_reverse(&mut adb.mock);
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert_eq!(
+        receipt.result,
+        ReceiptResult::Cleaned,
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(!lock.exists());
+    assert!(adb.device.is_empty(), "{:?}", adb.device);
+    assert_eq!(adb.mock.remaining(), 0);
+}
+
+// Without its protection the removal could end a server other runs share, so it is not tried.
+#[test]
+fn a_mapping_that_cannot_be_removed_safely_stays_and_keeps_the_lease() {
+    let repo = common::temp_repo();
+    let record = borrowed_record(&repo);
+    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+    record.save(&repo).unwrap();
+    let mut mock = borrowed_mock();
+    script_borrowed_release_around_reverse(&mut mock);
+    let mut adb = ReversingAdb::with_metro_mapping(mock);
+    adb.device_takes_mappings = false;
+
+    let receipt = cleanup(&mut adb, &repo, "borrowed-run");
+    adb.app_reconnects();
+
+    assert!(!adb.ended, "{:?}", receipt.cleanup);
+    assert!(
+        receipt.cleanup["adb_reverse"].starts_with("unresolved")
+            && receipt.cleanup["adb_reverse"].contains("cannot bind listener"),
+        "{:?}",
+        receipt.cleanup
+    );
+    assert!(receipt.cleanup["device_lease"].contains("adb_reverse"));
+    assert!(lock.exists());
+    assert!(adb.device.contains_key("tcp:8791"));
+    assert_eq!(adb.mock.remaining(), 0);
 }
 
 const PHONE: &str = "0A1B2C3D";
@@ -2813,7 +3526,15 @@ fn phone_record(repo: &std::path::Path) -> RunRecord {
 fn script_phone_reverse_and_stopped_runner(mock: &mut MockRunner) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
     mock.expect_run(
+        &format!("-s {PHONE} reverse localabstract:qaren-reverse-guard-8791 tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
         &format!("-s {PHONE} reverse --remove tcp:8791"),
+        CmdOutput::success(""),
+    );
+    mock.expect_run(
+        &format!("-s {PHONE} reverse --remove localabstract:qaren-reverse-guard-8791"),
         CmdOutput::success(""),
     );
     mock.expect_run(
@@ -3269,8 +3990,8 @@ fn android_borrowed_cleanup_absent_reverse_is_absent() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run(
-        "reverse --remove tcp:8791",
+    common::script_reverse_removal(
+        &mut mock,
         CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
     );
     // A walk that never started a runner leaves nothing to release, and must not hold the lease.
@@ -3539,8 +4260,7 @@ fn android_borrowed_runner_release_unverified_retains_the_lease() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(&mut mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(RUNNER_PROCESSES));
     mock.expect_run("am force-stop", CmdOutput::success(""));
@@ -3648,30 +4368,32 @@ fn android_borrowed_remove_app_is_refused() {
 
 #[test]
 fn android_borrowed_reverse_still_listed_after_removal_is_unresolved() {
-    let repo = common::temp_repo();
-    let record = borrowed_record(&repo);
-    let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
-    record.save(&repo).unwrap();
-    let mut mock = borrowed_mock();
-    mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run(
-        "reverse --list",
-        CmdOutput::success("host-19 tcp:8791 tcp:8791\n"),
-    );
-    mock.expect_run("forward --list", CmdOutput::success("\n"));
-    mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
+    for listed in [
+        "host-19 tcp:8791 tcp:8791\n",
+        "host-19 localabstract:qaren-reverse-guard-8791 tcp:8791\n",
+    ] {
+        let repo = common::temp_repo();
+        let record = borrowed_record(&repo);
+        let lock = record.resources.lease.as_ref().unwrap().lock_dir.clone();
+        record.save(&repo).unwrap();
+        let mut mock = borrowed_mock();
+        mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
+        common::script_reverse_removal(&mut mock, CmdOutput::success(""));
+        mock.expect_run("reverse --list", CmdOutput::success(listed));
+        mock.expect_run("forward --list", CmdOutput::success("\n"));
+        mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
 
-    let receipt = cleanup(&mut mock, &repo, "borrowed-run");
+        let receipt = cleanup(&mut mock, &repo, "borrowed-run");
 
-    assert!(
-        receipt.cleanup["adb_reverse"].starts_with("unresolved"),
-        "{:?}",
-        receipt.cleanup
-    );
-    assert!(receipt.cleanup["device_lease"].contains("adb_reverse"));
-    assert!(lock.exists());
-    assert_eq!(mock.remaining(), 0);
+        assert!(
+            receipt.cleanup["adb_reverse"].starts_with("unresolved"),
+            "{listed}: {:?}",
+            receipt.cleanup
+        );
+        assert!(receipt.cleanup["device_lease"].contains("adb_reverse"));
+        assert!(lock.exists());
+        assert_eq!(mock.remaining(), 0);
+    }
 }
 
 #[test]
@@ -3685,8 +4407,8 @@ fn android_borrowed_runner_unrecognised_process_dump_is_not_absent() {
         record.save(&repo).unwrap();
         let mut mock = borrowed_mock();
         mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-        mock.expect_run(
-            "reverse --remove tcp:8791",
+        common::script_reverse_removal(
+            &mut mock,
             CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
         );
         mock.expect_run("forward --list", CmdOutput::success("\n"));
@@ -3721,8 +4443,8 @@ fn android_borrowed_runner_forward_that_cannot_be_parsed_is_not_absent() {
     record.save(&repo).unwrap();
     let mut mock = borrowed_mock();
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run(
-        "reverse --remove tcp:8791",
+    common::script_reverse_removal(
+        &mut mock,
         CmdOutput::failed(1, "adb: error: listener 'tcp:8791' not found"),
     );
     let odd = "emulator-5554 localabstract:runner tcp:22089\n";
@@ -3742,8 +4464,7 @@ fn android_borrowed_runner_forward_that_cannot_be_parsed_is_not_absent() {
 
 fn script_borrowed_recorder_release(mock: &mut MockRunner) {
     mock.expect_run("adb version", CmdOutput::success(ADB_CLIENT_41));
-    mock.expect_run("reverse --remove tcp:8791", CmdOutput::success(""));
-    mock.expect_run("reverse --list", CmdOutput::success(""));
+    common::script_reverse_removed(mock);
     mock.expect_run("forward --list", CmdOutput::success("\n"));
     mock.expect_run("activity processes", CmdOutput::success(NO_RUNNER_PROCESS));
 }
@@ -3816,6 +4537,8 @@ fn dead_owner_android_recorder_is_reclaimed_before_borrowed_release_and_keeps_le
                         CmdOutput::success("")
                     },
                 );
+            } else {
+                mock.expect_run("shell [ -e", CmdOutput::success(""));
             }
         }
         script_borrowed_recorder_release(&mut mock);
@@ -5662,4 +6385,108 @@ fn cleanup_never_releases_the_pool_creation_lock_of_a_live_creator() {
             "pending_simulator={pending_simulator}"
         );
     }
+}
+
+// Two runs in different QaReN homes can share a run id. Cleaning the one whose claim lost never releases the lock
+// the other holds, because each claim's holder carries its own random part.
+#[test]
+fn cleanup_of_a_run_never_releases_an_install_lock_another_run_with_the_same_id_holds() {
+    use qaren::runrecord::BuildLockResource;
+    let repo = common::temp_repo();
+    let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "deps-run", Phase::Failed);
+    let lock_dir = repo.join("locks/deps-install-0123456789abcdef");
+    record.resources.build_lock = Some(BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: "deps-install-deps-run-aaaaaaaaaaaa".into(),
+    });
+    std::fs::create_dir_all(&lock_dir).unwrap();
+    let winner = qaren::buildplan::LockHolder {
+        holder: "deps-install-deps-run-bbbbbbbbbbbb".into(),
+        run_id: "deps-run".into(),
+        identity: None,
+        at: "now".into(),
+        home: None,
+        qaren_home: Some(repo.join("other-home")),
+        group: None,
+    };
+    qaren::buildplan::save_json(&lock_dir.join("holder.json"), &winner).unwrap();
+    record.save(&repo).unwrap();
+
+    let mut mock = MockRunner::new();
+    mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+    let receipt = cleanup(&mut mock, &repo, "deps-run");
+    assert!(lock_dir.is_dir(), "{:?}", receipt.cleanup);
+    assert_eq!(qaren::buildplan::read_holder(&lock_dir).unwrap().holder, winner.holder);
+    assert_eq!(mock.remaining(), 0);
+}
+
+// An npm install's lock is the run's build lock while the install runs. Cleanup leaves the run alone while
+// its qaren process is alive, keeps the lock while the installer group is not proven gone, and releases it once it is.
+#[test]
+fn an_interrupted_dependency_install_keeps_its_install_lock_until_the_installer_group_is_gone() {
+    use qaren::runrecord::BuildLockResource;
+    let repo = common::temp_repo();
+    let mut record = common::base_record(&repo, &common::ios_scenario_yaml(8791), "deps-run", Phase::Created);
+    record.resources.begin_build().unwrap();
+    record
+        .resources
+        .record_build_spawned(5000, Some(common::identity(5000, LSTART)))
+        .unwrap();
+    let lock_dir = repo.join("locks/deps-install-0123456789abcdef");
+    let holder = "deps-install-deps-run-0123456789ab";
+    record.resources.build_lock = Some(BuildLockResource {
+        lock_dir: lock_dir.clone(),
+        holder: holder.into(),
+    });
+    std::fs::create_dir_all(&lock_dir).unwrap();
+    qaren::buildplan::save_json(
+        &lock_dir.join("holder.json"),
+        &qaren::buildplan::LockHolder {
+            holder: holder.into(),
+            run_id: "deps-run".into(),
+            identity: None,
+            at: "now".into(),
+            home: None,
+            qaren_home: None,
+            group: Some(5000),
+        },
+    )
+    .unwrap();
+    record.save(&repo).unwrap();
+    let saved = std::fs::read(RunRecord::path(&repo, "deps-run")).unwrap();
+
+    let mut live = MockRunner::new();
+    live.expect_run("ps -p 999 -o lstart=", CmdOutput::success("Wed Aug 12 15:00:00 2026"));
+    live.expect_run("ps -p 999 -o stat=", CmdOutput::success("S"));
+    let receipt = cleanup(&mut live, &repo, "deps-run");
+    assert_eq!(receipt.result, ReceiptResult::Refused);
+    assert_eq!(
+        receipt.cleanup["build_lock"],
+        "refused: the run's qaren process is alive or unproven gone"
+    );
+    assert!(!live.calls.iter().any(|c| c.program == "kill" || c.rendered().contains("ps -A")));
+    assert_eq!(std::fs::read(RunRecord::path(&repo, "deps-run")).unwrap(), saved);
+    assert!(lock_dir.exists());
+    assert_eq!(live.remaining(), 0);
+
+    let mut mock = MockRunner::new();
+    mock.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+    mock.expect_run("ps -A", CmdOutput::failed(1, "denied"));
+    let receipt = cleanup(&mut mock, &repo, "deps-run");
+    assert_eq!(receipt.result, ReceiptResult::Failed);
+    assert_eq!(
+        receipt.cleanup["build_lock"],
+        "unresolved: build process cleanup is unproven; build lock retained"
+    );
+    assert!(lock_dir.exists());
+    assert_eq!(mock.remaining(), 0);
+
+    let mut recovery = MockRunner::new();
+    recovery.expect_run("ps -p 999 -o lstart=", CmdOutput::success(""));
+    recovery.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
+    let receipt = cleanup(&mut recovery, &repo, "deps-run");
+    assert_eq!(receipt.result, ReceiptResult::Cleaned, "{:?}", receipt.cleanup);
+    assert_eq!(receipt.cleanup["build_lock"], "removed");
+    assert!(!lock_dir.exists());
+    assert_eq!(recovery.remaining(), 0);
 }

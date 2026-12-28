@@ -12,6 +12,7 @@ interface FiberSpec {
   name?: string;
   hostType?: string;
   props?: Record<string, unknown>;
+  stateNode?: object;
   children?: FiberSpec[];
 }
 
@@ -543,6 +544,62 @@ test('an unknown pointerEvents reads as auto; an unreadable zIndex leaves only t
       JSON.stringify(props),
     );
   }
+});
+
+// A Wait passed on a note a view beside it hid: React Native draws a static view under its siblings.
+test('a host says when its position is static, by the last style entry', () => {
+  const result = digest([
+    { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ position: 'static' }) }) },
+    { hostType: 'RCTView', props: { style: [{ position: 'absolute' }, { position: 'static' }] } },
+    { hostType: 'RCTView', props: { style: [{ position: 'static' }, { position: 'relative' }] } },
+    { hostType: 'RCTView', props: { style: { flex: 1 } } },
+  ]);
+  assert.deepEqual(
+    result.hostEvidence.hosts.map(({ positionStatic }) => positionStatic),
+    [true, true, undefined, undefined],
+  );
+});
+
+// A Wait passed on a note under a raised view: React Native never keeps one inside a view with display contents.
+test('a host with display contents says no zIndex and no layer of its own', () => {
+  const style = { display: 'contents', opacity: 0.5, zIndex: 1 };
+  const { hosts } = digest([
+    { hostType: 'RCTView', props: { collapsable: false, style } },
+  ]).hostEvidence;
+  assert.deepEqual([hosts[0].zIndex, hosts[0].ownLayer], [undefined, undefined]);
+});
+
+// A Wait must keep passing on a note over a view whose zIndex React Native holds inside such a view.
+test('a host says when it is a layer of its own: collapsable false or an opacity below 1', () => {
+  // React Native's renderer takes only the props its view config lists.
+  const viewConfig = { uiViewClassName: 'RCTView', validAttributes: { collapsable: true } };
+  const stateNode = { canonical: { viewConfig } };
+  const result = digest([
+    { hostType: 'RCTView', stateNode, props: devFreeze({ collapsable: false }) },
+    { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ opacity: 0.99 }) }) },
+    { hostType: 'RCTView', props: { collapsable: true, style: { opacity: 1 } } },
+    { hostType: 'RCTView', props: { style: { opacity: Number.NaN } } },
+    { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ opacity: null }) }) },
+    { hostType: 'RCTView' },
+  ]);
+  assert.deepEqual(
+    result.hostEvidence.hosts.map(({ ownLayer }) => ownLayer),
+    [true, true, undefined, undefined, undefined, undefined],
+  );
+});
+
+// A Tap must not be refused for a raised view that its holder cuts off, and React's layout does not say what is cut.
+test('a host says when it cuts off what it holds: overflow hidden or scroll', () => {
+  const result = digest([
+    { hostType: 'RCTView', props: devFreeze({ style: devFreeze({ overflow: 'hidden' }) }) },
+    { hostType: 'RCTView', props: { style: [{ overflow: 'visible' }, { overflow: 'scroll' }] } },
+    { hostType: 'RCTView', props: { style: { overflow: 'visible' } } },
+    { hostType: 'RCTView' },
+  ]);
+  assert.deepEqual(
+    result.hostEvidence.hosts.map(({ clips }) => clips),
+    [true, true, undefined, undefined],
+  );
 });
 
 test("a dev renderer's frozen props still yield touch facts and an order for every host", () => {

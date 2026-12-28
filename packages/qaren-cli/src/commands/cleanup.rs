@@ -1,7 +1,9 @@
 mod iphone;
 mod remove_runner;
 mod runner;
-pub(crate) use iphone::retire as retire_iphone_runner;
+pub(crate) use iphone::{
+    remove_runner_log as remove_iphone_runner_log, retire as retire_iphone_runner,
+};
 pub use remove_runner::remove_runner;
 pub use runner::RunnerCleanupPolicy;
 
@@ -282,10 +284,58 @@ pub fn cleanup_with_orphan_locks_policy(
     // This entry belongs to command-line cleanup; cleanup invoked by a run stays unchanged.
     let os = runner.host_os();
     let mut cleanup_runner = crate::exec::CleanupRunner(runner);
+    name_unclear_processes(&mut cleanup_runner, &mut receipt, runs_root, lock_root, run_id);
     let helpers = crate::device_helpers::stop_orphans(&mut cleanup_runner, os, true);
     super::attach_device_helpers(&mut receipt, &helpers);
     receipt.commands_executed = cleanup_runner.commands_executed();
     receipt
+}
+
+// A record of 2.6.0 or older cannot always tell its process from another program that got the same number. Such a
+// process keeps the run's locks, so the caller has to learn which one it is and what frees them.
+fn name_unclear_processes(
+    runner: &mut dyn Runner,
+    receipt: &mut Receipt,
+    runs_root: &Path,
+    lock_root: Option<&Path>,
+    run_id: &str,
+) {
+    if receipt.result == ReceiptResult::Cleaned {
+        return;
+    }
+    let recorded = match RunRecord::load(runs_root, run_id) {
+        Ok(record) => crate::runrecord::recorded_processes(&record),
+        Err(_) => lock_root
+            .map(|root| held_by(root, run_id))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, held)| held.identity)
+            .collect(),
+    };
+    let mut unclear: Vec<i32> = recorded
+        .iter()
+        .filter(|identity| crate::runrecord::start_is_unclear(runner, identity))
+        .map(|identity| identity.pid)
+        .collect();
+    unclear.sort_unstable();
+    unclear.dedup();
+    if unclear.is_empty() {
+        return;
+    }
+    let pids = unclear
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let advice = format!(
+        "QaReN 2.6.0 or older recorded this run without its time zone and system language, so what runs as process {pids} may be the run's or another program; QaReN sent it no signal and keeps the locks that depend on it. `ps -p {pids} -o pid=,lstart=,command=` shows what it is. If it is the run's, run `qaren cleanup {run_id}` in the time zone and system language the run started in. If it is another program, run it once that program has ended or the computer has restarted; that frees the locks"
+    );
+    let with_advice = |next: &str| format!("{}. {advice}", next.trim_end_matches('.'));
+    receipt.next_action = with_advice(&receipt.next_action);
+    if let Some(failure) = &mut receipt.failure {
+        failure.next_action =
+            crate::redact::OutputText::from_output(&with_advice(failure.next_action.as_str()));
+    }
 }
 
 fn cleanup_with_orphan_locks_inner(
@@ -333,23 +383,31 @@ fn cleanup_with_orphan_locks_inner(
     receipt
 }
 
-fn release_orphan_locks(
-    runner: &mut dyn Runner,
+fn held_by(
     lock_root: &Path,
     run_id: &str,
-) -> Vec<(String, Outcome)> {
+) -> Vec<(std::path::PathBuf, crate::buildplan::LockHolder)> {
     let Ok(entries) = std::fs::read_dir(lock_root) else {
         return Vec::new();
     };
     // Probe in name order so the receipt and the probe sequence never depend on readdir order.
     let mut dirs: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
     dirs.sort();
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let held = crate::buildplan::read_holder(&dir).filter(|held| held.run_id == run_id)?;
+            Some((dir, held))
+        })
+        .collect()
+}
+
+fn release_orphan_locks(
+    runner: &mut dyn Runner,
+    lock_root: &Path,
+    run_id: &str,
+) -> Vec<(String, Outcome)> {
     let mut outcomes = Vec::new();
-    for dir in dirs {
-        let Some(held) = crate::buildplan::read_holder(&dir).filter(|held| held.run_id == run_id)
-        else {
-            continue;
-        };
+    for (dir, held) in held_by(lock_root, run_id) {
         let liveness = held
             .identity
             .as_ref()
@@ -449,6 +507,7 @@ fn cleanup_with_authority(
                 timefmt::iso8601_utc(runner.now_epoch_ms()),
             );
             receipt.scenario = Some(super::scenario_identity(&record));
+            receipt.machine = record.machine.clone();
             receipt.candidate = Some(record.candidate.clone());
             receipt.device = Some(super::device_identity(&record));
             let next_action = match record.resources.borrowed_android() {
@@ -487,27 +546,40 @@ fn cleanup_with_authority(
         .resources
         .ios_physical
         .as_ref()
-        .is_some_and(|phone| !phone.retired);
+        .is_some_and(crate::runrecord::IosPhysicalResource::cleanup_owed);
     let cache_owned = record
         .resources
         .deps_cache
         .as_ref()
         .is_some_and(|r| r.reader || r.staging);
     let guarded_build_slot = record.resources.build_slot.is_some();
+    // A dependency install's lock is the run's build lock while the install runs; until the run's own qaren
+    // process is proven gone, cleanup neither signals its installer nor releases the claim from this snapshot.
+    let guarded_install = record.resources.build_lock.as_ref().is_some_and(|lock| {
+        lock.lock_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("deps-install-"))
+    });
     let owner = match (
         producers
             || guarded_simulator
             || guarded_phone
             || guarded_iphone
             || cache_owned
-            || guarded_build_slot,
+            || guarded_build_slot
+            || guarded_install,
         &record.prepare,
     ) {
         (true, Some(prepare)) => Some(probe_pid_identity(runner, prepare)),
         _ => None,
     };
     if owner == Some(PidLiveness::AliveMatching)
-        || ((guarded_simulator || guarded_phone || guarded_iphone || guarded_build_slot)
+        || ((guarded_simulator
+            || guarded_phone
+            || guarded_iphone
+            || guarded_build_slot
+            || guarded_install)
             && !matches!(owner, Some(PidLiveness::Dead | PidLiveness::AliveForeign)))
     {
         if had_runner {
@@ -522,6 +594,8 @@ fn cleanup_with_authority(
                 "iphone_runner"
             } else if guarded_build_slot {
                 "build_slot"
+            } else if guarded_install {
+                "build_lock"
             } else {
                 "core"
             }
@@ -665,6 +739,18 @@ fn cleanup_with_authority(
             let producers_gone = producers_quiescent(&outcomes)
                 && record.resources.core.is_none()
                 && record.resources.runner_drivers.is_empty();
+            let (node, runtime_dir) = match runtime_context {
+                Some((node, runtime_dir)) => (node.to_path_buf(), runtime_dir.to_path_buf()),
+                None => (
+                    crate::run::resolve_node_for_record(&record),
+                    crate::run::default_runtime_dir(),
+                ),
+            };
+            if let Some(outcome) =
+                remove_iphone_runner_log(runner, &mut record, producers_gone, &node, &runtime_dir)
+            {
+                outcomes.push(("iphone_runner_log".to_string(), outcome));
+            }
             if let Some(outcome) = retire_iphone_runner(runner, &mut record, producers_gone) {
                 outcomes.push(("iphone_runner".to_string(), outcome));
             }
@@ -1119,6 +1205,7 @@ fn finish_cleanup(
 
     let mut receipt = Receipt::new("cleanup", run_id, result, record.phase.as_str(), at);
     receipt.scenario = Some(super::scenario_identity(&record));
+    receipt.machine = record.machine.clone();
     receipt.candidate = Some(record.candidate.clone());
     receipt.device = Some(super::device_identity(&record));
     receipt.build = record.build.clone();
@@ -1268,25 +1355,15 @@ fn push_reverse_outcome(
     } else {
         match liveness {
             Some(PidLiveness::AliveMatching) => {
-                let removed = runner.run(&android::adb_reverse_remove_spec(
+                let mut extra_ms = SLOW_DEVICE_EXTRA_MS;
+                release_reverse(
+                    runner,
                     &adb,
                     srv.server_port,
                     &serial,
                     reverse_port,
-                ));
-                if removed.timed_out {
-                    Outcome::Unresolved("adb reverse --remove timed out".to_string())
-                } else if removed.ok() {
-                    Outcome::Removed
-                } else if listener_not_found(&removed) {
-                    // A missing *device* error is not proof of absence.
-                    Outcome::Absent
-                } else {
-                    Outcome::Unresolved(format!(
-                        "adb reverse --remove tcp:{reverse_port}: {}",
-                        removed.summary()
-                    ))
-                }
+                    &mut extra_ms,
+                )
             }
             // Reverse forwards live on the device keyed to the transport of
             // the run's own adb server; that server proven gone means the
@@ -1543,7 +1620,7 @@ fn probe_evidence(output: &CmdOutput) -> crate::redact::OutputText {
     ))
 }
 
-// A silent `pm path` exit 1 can mean absence; require an independent package-list read.
+// A silent `pm path` exit 1 can mean absence; require an independent package-list read that also names kept data.
 fn absence_proven(path: &CmdOutput, list: &CmdOutput, app_id: &str) -> Result<bool, String> {
     if path.timed_out || path.exit_code.is_none() {
         return Err(format!("pm path: {}", path.summary()));
@@ -1717,7 +1794,9 @@ fn remove_app_install(
     }
     let apk_path = match paths.as_slice() {
         [] => {
-            let list = runner.run(&android::pm_list_packages_spec(adb, port, serial, app_id));
+            let list = runner.run(&android::pm_list_packages_with_kept_data_spec(
+                adb, port, serial, app_id,
+            ));
             return match absence_proven(&path_before, &list, app_id) {
                 Ok(true) => (
                     Outcome::Absent,
@@ -1731,10 +1810,11 @@ fn remove_app_install(
                     }),
                 ),
                 Ok(false) => (
-                    Outcome::Refused(
-                        "pm path reports no path while the package list still names the package; not guessing"
-                            .to_string(),
-                    ),
+                    Outcome::Refused(format!(
+                        "Android still lists {app_id} without an APK, as it does while it keeps a removed app's data; with no APK to match to this run, nothing was uninstalled; to delete that data, start {remote} on {host} and run adb -s {remote} uninstall {app_id} there",
+                        remote = farm.remote_serial,
+                        host = farm.ssh_host,
+                    )),
                     None,
                 ),
                 Err(reason) => (
@@ -1793,14 +1873,18 @@ fn remove_app_install(
     let at = timefmt::iso8601_utc(runner.now_epoch_ms());
     let uninstall = runner.run(&android::uninstall_spec(adb, port, serial, app_id));
     let path_after = runner.run(&android::pm_path_spec(adb, port, serial, app_id, 30));
-    let list_after = runner.run(&android::pm_list_packages_spec(adb, port, serial, app_id));
+    let list_after = runner.run(&android::pm_list_packages_with_kept_data_spec(
+        adb, port, serial, app_id,
+    ));
     let reported_success = uninstall.ok() && uninstall.stdout.contains("Success");
     let outcome = match (
         reported_success,
         absence_proven(&path_after, &list_after, app_id),
     ) {
         (true, Ok(true)) => Outcome::Removed,
-        (_, Ok(false)) => Outcome::Unresolved("package still present after uninstall".to_string()),
+        (_, Ok(false)) => Outcome::Unresolved(
+            "package or its kept data still present after uninstall".to_string(),
+        ),
         (false, Ok(true)) => Outcome::Unresolved(format!(
             "uninstall did not report Success ({}) although the package now probes absent",
             uninstall.summary()
@@ -2498,6 +2582,9 @@ pub(crate) fn release_borrowed_android(
         .collect()
 }
 
+// The guard goes up before the Metro mapping's removal and comes down only once the device answered
+// that removal, since until then an app can still open the port. An unanswered removal leaves the
+// guard up; the next cleanup starts over and removes both.
 fn release_reverse(
     runner: &mut dyn Runner,
     adb: &Path,
@@ -2506,59 +2593,73 @@ fn release_reverse(
     reverse_port: u16,
     extra_ms: &mut u64,
 ) -> Outcome {
-    let (removed, ladder) = run_slow_aware(
-        runner,
-        adb,
-        port,
-        serial,
-        &|scale| {
-            scaled(
-                android::adb_reverse_remove_spec(adb, port, serial, reverse_port),
-                scale,
-            )
-        },
-        extra_ms,
-    );
-    if removed.timed_out {
-        Outcome::Unresolved(format!(
-            "adb reverse --remove tcp:{reverse_port}: {}",
-            step_failure(&removed, &ladder)
-        ))
-    } else if listener_not_found(&removed) {
-        Outcome::Absent
-    } else if !removed.ok() {
-        Outcome::Unresolved(format!(
-            "adb reverse --remove tcp:{reverse_port}: {}",
-            step_failure(&removed, &ladder)
-        ))
-    } else {
-        // A reported removal counts only once the device no longer lists the mapping.
-        let (listed, ladder) = run_slow_aware(
+    let mut step = |spec: CmdSpec| {
+        let (output, ladder) = run_slow_aware(
             runner,
             adb,
             port,
             serial,
-            &|scale| scaled(android::adb_reverse_list_spec(adb, port, serial), scale),
+            &|scale| scaled(spec.clone(), scale),
             extra_ms,
         );
-        if !listed.ok() {
-            Outcome::Unresolved(format!(
-                "adb reverse --list: {}",
-                step_failure(&listed, &ladder)
-            ))
-        } else if android::reverse_listed(&listed.stdout, reverse_port) {
-            Outcome::Unresolved(format!(
-                "adb reverse --remove tcp:{reverse_port} succeeded but the device still lists it"
-            ))
-        } else {
-            Outcome::Removed
-        }
+        let failure = step_failure(&output, &ladder);
+        (output, failure)
+    };
+    let (guarded, failure) = step(android::adb_reverse_guard_spec(
+        adb,
+        port,
+        serial,
+        reverse_port,
+    ));
+    if !guarded.ok() {
+        return Outcome::Unresolved(format!(
+            "adb reverse tcp:{reverse_port} is left in place: its guard, which keeps the adb server running during the removal, could not be added: {failure}"
+        ));
+    }
+    let (removed, failure) = step(android::adb_reverse_remove_spec(
+        adb,
+        port,
+        serial,
+        reverse_port,
+    ));
+    let absent = listener_not_found(&removed);
+    if !removed.ok() && !absent {
+        return Outcome::Unresolved(format!(
+            "adb reverse --remove tcp:{reverse_port}: {failure}"
+        ));
+    }
+    let (unguarded, failure) = step(android::adb_reverse_guard_remove_spec(
+        adb,
+        port,
+        serial,
+        reverse_port,
+    ));
+    if !unguarded.ok() && !listener_not_found(&unguarded) {
+        return Outcome::Unresolved(format!(
+            "adb reverse tcp:{reverse_port} is gone but its guard is not: {failure}"
+        ));
+    }
+    if absent {
+        return Outcome::Absent;
+    }
+    // A reported removal counts only once the device no longer lists the mapping.
+    let (listed, failure) = step(android::adb_reverse_list_spec(adb, port, serial));
+    if !listed.ok() {
+        Outcome::Unresolved(format!("adb reverse --list: {failure}"))
+    } else if android::reverse_listed(&listed.stdout, reverse_port) {
+        Outcome::Unresolved(format!(
+            "adb reported tcp:{reverse_port} and its guard removed but the device still lists one of them"
+        ))
+    } else {
+        Outcome::Removed
     }
 }
 
-// adb's own "listener 'tcp:<port>' not found": the mapping is positively absent.
+// adb's own "listener 'tcp:<port>' not found": the mapping is positively absent. A missing *device*
+// error, or an answer cut by the timeout, is not proof of absence.
 fn listener_not_found(output: &CmdOutput) -> bool {
-    (output.stdout.contains("listener") || output.stderr.contains("listener"))
+    !output.timed_out
+        && (output.stdout.contains("listener") || output.stderr.contains("listener"))
         && (output.stdout.contains("not found") || output.stderr.contains("not found"))
 }
 
@@ -3720,6 +3821,7 @@ mod integrity_tests {
             identity: Some(PidIdentity {
                 pid: 5000,
                 started_at: BIRTH.into(),
+                started_utc: None,
                 command: crate::redact::OutputText::from_output("node pnpm"),
             }),
             log: "/tmp/metro.log".into(),
@@ -3824,7 +3926,7 @@ mod integrity_tests {
     #[test]
     fn only_a_proven_gone_leader_opens_the_wait() {
         // A foreign birth or an unreadable probe at the KILL step withholds the KILL exactly as before.
-        for changed in [CmdOutput::success("foreign birth"), CmdOutput::failed(1, "unknown")] {
+        for changed in [CmdOutput::success("Wed Aug 12 16:02:00 2026"), CmdOutput::failed(1, "unknown")] {
             let mut runner = MockRunner::new();
             runner.expect_run("lstart=", CmdOutput::success(BIRTH));
             runner.expect_run("stat=", CmdOutput::success("S"));
@@ -4022,6 +4124,7 @@ mod integrity_tests {
         let identity = PidIdentity {
             pid: 9000,
             started_at: BIRTH.into(),
+            started_utc: None,
             command: crate::redact::OutputText::from_output("xcodebuild"),
         };
         runner.expect_run("ps -A", CmdOutput::success("1 1 S\n"));
@@ -4037,6 +4140,7 @@ mod integrity_tests {
         let identity = crate::runrecord::PidIdentity {
             pid: 9000,
             started_at: "Wed Aug 12 16:02:00 2026".into(),
+            started_utc: None,
             command: crate::redact::OutputText::from_output(""),
         };
         let present = CmdOutput::success("1 1 S\n9000 9000 S\n9001 9000 S\n");
@@ -4107,12 +4211,13 @@ mod integrity_tests {
         for port in [None, Some(8081)] {
             for change_at in ["TERM", "KILL"] {
                 for changed in [
-                    CmdOutput::success("foreign birth"),
+                    CmdOutput::success("Wed Aug 12 16:02:00 2026"),
                     CmdOutput::failed(1, "unknown"),
                 ] {
                     let identity = PidIdentity {
                         pid: 5000,
                         started_at: BIRTH.into(),
+                        started_utc: None,
                         command: crate::redact::OutputText::from_output("node"),
                     };
                     let mut runner = MockRunner::new();

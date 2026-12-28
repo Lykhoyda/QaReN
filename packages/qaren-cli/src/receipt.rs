@@ -108,6 +108,9 @@ pub struct Receipt {
     pub result: ReceiptResult,
     pub phase: String,
     pub emitted_at: String,
+    // The owner's name for the machine that ran the check, from QAREN_MACHINE_NAME.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<crate::host_capacity::RunSamples>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -146,6 +149,8 @@ pub struct Receipt {
     pub metro_bind: Option<crate::runrecord::MetroBind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_protect: Option<crate::runrecord::PlayProtectSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cleanup: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +184,8 @@ pub struct Receipt {
     pub held: Option<crate::runrecord::Held>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<crate::continuation::Continuation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock: Option<crate::mock_scenario::MockSummary>,
     pub next_action: String,
 }
 
@@ -197,6 +204,7 @@ impl Receipt {
             result,
             phase: phase.to_string(),
             emitted_at,
+            machine: None,
             host: None,
             device_helpers: Vec::new(),
             scenario: None,
@@ -223,6 +231,7 @@ impl Receipt {
             runtime_version: None,
             metro_bind: None,
             play_protect: None,
+            pace_ms: None,
             cleanup: BTreeMap::new(),
             cleanup_details: None,
             core_cleanup: None,
@@ -239,13 +248,19 @@ impl Receipt {
             recipe: None,
             held: None,
             continuation: None,
+            mock: None,
             next_action: String::new(),
         }
     }
 
+    pub fn with_mock(mut self, mock: Option<crate::mock_scenario::MockSummary>) -> Self {
+        self.mock = mock;
+        self
+    }
+
     pub fn to_json(&self) -> String {
         crate::redact::redact_api_key(&crate::redact::durable_json(self).unwrap_or_else(|e| {
-            let fallback = serde_json::json!({
+            let mut fallback = serde_json::json!({
                 "schema": RECEIPT_SCHEMA,
                 "verb": self.verb,
                 "run_id": self.run_id,
@@ -261,6 +276,9 @@ impl Receipt {
                 },
                 "next_action": "inspect the run directory manually"
             });
+            if let Some(mock) = &self.mock {
+                fallback["mock"] = serde_json::json!(mock);
+            }
             crate::redact::durable_json(&fallback).expect("fallback receipt is plain strings")
         }))
     }

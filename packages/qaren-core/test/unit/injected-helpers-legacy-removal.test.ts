@@ -23,27 +23,31 @@ const REMOVED_KEYS = [
   'getAppInfo',
 ];
 
-const KEPT_KEYS = [
-  '__v',
-  'dismissKeyboard',
-  'getTree',
+// Version 116 removed the keys no shipped program called; the base helpers still have them.
+const REMOVED_SINCE_BASE = [
   'getNavState',
-  'readInputValue',
-  'clearInputValue',
-  'setInputValue',
   'releaseInputDesignation',
   'interact',
   'resolveLadder',
   '__collectAnchors',
+  '__hidden',
+  '__accessibleName',
+  'isTestIdFrontmost',
+];
+
+const KEPT_KEYS = [
+  '__v',
+  'dismissKeyboard',
+  'getTree',
+  'readInputValue',
+  'clearInputValue',
+  'setInputValue',
   '__extractFiberFromInstance',
   '__findAllRootFibers',
   '__forEachRootFiber',
-  '__hidden',
-  '__accessibleName',
   '__match',
   '__hostKind',
   '__role',
-  'isTestIdFrontmost',
 ];
 
 const LEGACY_GLOBALS = [
@@ -198,7 +202,8 @@ function assertCurrentSurface(runtime: Runtime) {
   const helpers = runtime.__QAREN!;
   assert.equal(helpers.__v, HELPERS_VERSION);
   assert.deepEqual(Object.keys(helpers), KEPT_KEYS);
-  for (const key of REMOVED_KEYS) assert.equal(key in helpers, false, key);
+  for (const key of [...REMOVED_KEYS, ...REMOVED_SINCE_BASE])
+    assert.equal(key in helpers, false, key);
 }
 
 function surfaceOf(program: string) {
@@ -219,9 +224,14 @@ function surfaceOf(program: string) {
   });
 }
 
-test('E: every key keeps its descriptor flags, type and function shape from the base helpers', () => {
-  const base = surfaceOf(baseline.program);
+test('E: every kept key keeps its descriptor flags, type and function shape from the base helpers, but for the words of an absence check', () => {
+  const everyBaseKey = surfaceOf(baseline.program);
+  const base = everyBaseKey.filter(({ key }) => !REMOVED_SINCE_BASE.includes(key));
+  assert.equal(everyBaseKey.length - base.length, REMOVED_SINCE_BASE.length);
   const current = surfaceOf(INJECTED_HELPERS);
+  // An absence check also sends the words it compares inside the app.
+  const begin = base.find(({ key }) => key === 'beginQaCapture')!;
+  begin.shape = { ...begin.shape!, length: 2 };
   assert.deepEqual(current, base);
   assert.deepEqual(
     current.map(({ key }) => key),

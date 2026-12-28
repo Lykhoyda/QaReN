@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import {
   parsePlan,
+  planRequiredApp,
   parseStep,
   planDiagnostics,
   planNeedsJev,
@@ -10,25 +10,17 @@ import {
   readPreparedPlan,
   slugify,
 } from '../../../dist/qa/plan.js';
-import { ACTION_ID_MAX_LEN, isValidActionId } from '../../../dist/domain/path-safety.js';
+import { isValidActionId } from '../../../dist/domain/path-safety.js';
 
 test('generated IDs preserve valid slugs and bound overflowing headings deterministically', () => {
-  for (const title of [
-    '  Hello, World!  ',
-    '!!!',
-    'a'.repeat(64),
-    'a'.repeat(65),
-    'a'.repeat(4000),
+  // Saved blocks rely on the same ID even when a long title needs a digest suffix.
+  for (const [title, expected] of [
+    ['  Hello, World!  ', 'hello-world'],
+    ['!!!', 'plan'],
+    ['a'.repeat(64), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
+    ['a'.repeat(65), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-635361c48bb9eab1'],
+    ['a'.repeat(4000), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-82396ec9191a2292'],
   ]) {
-    const full =
-      title
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '') || 'plan';
-    const expected =
-      full.length <= ACTION_ID_MAX_LEN
-        ? full
-        : `${full.slice(0, 47)}-${createHash('sha256').update(full).digest('hex').slice(0, 16)}`;
     assert.equal(slugify(title), expected);
     assert.ok(isValidActionId(expected));
     for (const heading of ['#', '###']) {
@@ -53,6 +45,40 @@ test('long headings keep full-slug duplicate detection and distinguish equal pre
   const duplicate = parsePlan(`### ${prefix} ONE\n1. Tap "A"\n### ${prefix}---one!\n1. Tap "B"\n`);
   assert.equal(duplicate.blocks, undefined);
   assert.match(duplicate.refused?.[0].reason ?? '', /another block is already named/);
+});
+
+test('headings in a non-Latin script get their own names, and only a repeat is refused', () => {
+  const slugs = (first: string, second: string) =>
+    parsePlan(`### ${first}\n1. Tap "A"\n### ${second}\n1. Tap "B"\n`);
+  for (const [first, second] of [
+    ['Вхід', 'Оплата'],
+    ['ログイン', '設定'],
+    ['Вхід checkout', 'Оплата checkout'],
+    ['Крок 1', 'Крок 2'],
+    ['हिंदी', 'हिंदू'],
+  ]) {
+    const { blocks, refused } = slugs(first, second);
+    assert.ok(blocks, JSON.stringify(refused));
+    assert.notEqual(blocks[0].slug, blocks[1].slug);
+    for (const { slug } of blocks) assert.ok(isValidActionId(slug), slug);
+  }
+  for (const [first, second] of [
+    ['Оплата', 'ОПЛАТА!'],
+    ['Мій профіль', 'Мій профіль'.normalize('NFD')],
+  ])
+    assert.match(slugs(first, second).refused?.[0].reason ?? '', /another block is already named/);
+});
+
+test('Latin headings keep the names their saved blocks already have', () => {
+  for (const [title, expected] of [
+    ['Café Menü', 'caf-men'],
+    ['10 µm² area', '10-m-area'],
+    ['Step ١', 'step'],
+    ['Step १ login', 'step-login'],
+    ['١', 'plan'],
+    ['🎉 Party ２', 'party'],
+  ])
+    assert.equal(slugify(title), expected);
 });
 
 test('bounded-ID collisions refuse the whole plan in either order and with a headingless block', () => {
@@ -83,6 +109,14 @@ test('every grammar shape parses to its step kind', () => {
     ],
     ['Open Settings', { kind: 'press', target: { quoted: undefined, phrase: 'Settings' } }],
     ['Go to "tab-tasks"', { kind: 'press', target: { quoted: 'tab-tasks', phrase: 'tab-tasks' } }],
+    // The link refusal must leave a longer control label intact.
+    [
+      'Tap "Visit https://example.com"',
+      {
+        kind: 'press',
+        target: { quoted: 'Visit https://example.com', phrase: 'Visit https://example.com' },
+      },
+    ],
     [
       'Type "Anton" into the name field',
       { kind: 'fill', target: { quoted: undefined, phrase: 'name field' }, text: 'Anton' },
@@ -197,8 +231,74 @@ test('a fill without quoted text refuses with its line number', () => {
   );
   assert.ok(parsed.refused);
   assert.deepEqual(parsed.refused, [
-    { line: 3, text: '2. Type your name into the field', reason: 'fill needs the text in quotes' },
+    { line: 3, text: '2. Type •••', reason: 'fill needs the text in quotes' },
   ]);
+});
+
+// A plan can name the release build it was written for. A line the run would not read must be refused, because a
+// skipped one lets a wrong build pass.
+test('a requires app line names a version, a build or both as exact text', () => {
+  for (const [line, expected] of [
+    ['requires app version "7.42.0" build "1234"', { version: '7.42.0', build: '1234' }],
+    ['Requires app version "7.42.0"', { version: '7.42.0' }],
+    ['requires app build “0042”', { build: '0042' }],
+  ] as const) {
+    for (const plan of [
+      `# Pay\n\n## QA\n${line}\n### Pay\n1. Tap "Pay"\n`,
+      `## QA\n### Pay\n${line}\n1. Tap "Pay"\n`,
+      `${line}\n1. Tap "Pay"\n`,
+    ]) {
+      const parsed = parsePlan(plan);
+      assert.ok(parsed.blocks, JSON.stringify(parsed.refused));
+      assert.deepEqual(planRequiredApp(plan), { ...expected, raw: line }, plan);
+      assert.deepEqual(
+        parsed.blocks.map((b) => b.items.map((i) => i.raw)),
+        [['1. Tap "Pay"']],
+        plan,
+      );
+    }
+  }
+  assert.equal(planRequiredApp('## QA\n1. Tap "Pay"\n'), undefined);
+  const commented =
+    '<!-- requires app build "1" -->\n## QA\n<!--\nrequires app build "2"\n-->\n1. Tap "Pay"\n';
+  assert.ok(parsePlan(commented).blocks);
+  assert.equal(planRequiredApp(commented), undefined);
+});
+
+test('a requires app line the run would not check is refused with its line number', () => {
+  const outside = 'the requires app line is outside the ## QA section, so it would not be checked';
+  const late = 'the requires app line must come before the first step and any starts on: line';
+  const form =
+    'the requires app line must be plain text with a quoted version, a quoted build or both';
+  const line = 'requires app version "7.42.0" build "1234"';
+  for (const [plan, at, reason] of [
+    [`${line}\n\n## QA\n1. Tap "Pay"\n`, 1, outside],
+    [`# ${line}\n## QA\n1. Tap "Pay"\n`, 1, outside],
+    [`## QA\n## ${line}\n1. Tap "Pay"\n`, 2, outside],
+    [`## QA\n1. Tap "Pay"\n## Notes\n${line}\n`, 4, outside],
+    [`## QA\n1. Tap "Pay"\n${line}\n`, 3, late],
+    [`## QA\nstarts on: "Home"\n${line}\n1. Tap "Pay"\n`, 3, late],
+    [
+      `## QA\n${line}\nrequires app build "1235"\n1. Tap "Pay"\n`,
+      3,
+      'the plan already has a requires app line',
+    ],
+    ['## QA\nrequires app version 7.42.0\n1. Tap "Pay"\n', 2, form],
+    ['## QA\nrequires app\n1. Tap "Pay"\n', 2, form],
+    ['## QA\nrequires app build "1234" version "7.42.0"\n1. Tap "Pay"\n', 2, form],
+    ['## QA\nrequires app build "1234 "\n1. Tap "Pay"\n', 2, form],
+    [`## QA\n### ${line}\n1. Tap "Pay"\n`, 2, form],
+    [`## QA\n#### ${line}\n1. Tap "Pay"\n`, 2, form],
+    ['## QA\n1. requires app build "1234"\n2. Tap "Pay"\n', 2, form],
+  ] as const) {
+    const { refused } = parsePlan(plan);
+    assert.deepEqual(
+      refused?.map((r) => [r.line, r.reason]),
+      [[at, reason]],
+      plan,
+    );
+    assert.ok(planDiagnostics(refused!)[0].nextAction, plan);
+  }
 });
 
 test('a plan splits into blocks by ### heading and hashes its item lines', () => {
@@ -275,6 +375,12 @@ test('starts on is a leading literal wait for a testID or visible text', () => {
       source: 'grammar',
     });
   }
+});
+
+test('punctuation after a quoted starts on link cannot turn it into a runnable wait', () => {
+  const parsed = parsePlan('starts on: "myapp://home".\n1. Tap "Settings"');
+  assert.equal(parsed.refused?.[0].line, 1);
+  assert.match(parsed.refused[0].reason, /does not open the link/);
 });
 
 test('starts on cannot replace the steps or appear after them', () => {
@@ -501,6 +607,275 @@ test('named fixture grammar is finite and literal fill shapes remain unchanged',
   }
 });
 
+// QaReN has no optional steps: a condition it silently dropped would run the step unconditionally.
+test('a condition or an (optional) note on a step refuses before the walk', () => {
+  for (const line of [
+    'Tap "Not now" if it appears',
+    'Tap "Not now" if visible',
+    'Tap “Not now” if it is visible',
+    'Tap "Not now" (optional)',
+    'Tap the campaign banner if it appears',
+    'Wait for "Spring campaign" if it appears',
+    'Type "a" into "Notes" (optional)',
+    'Scroll down until "Offers" if visible',
+    'If visible, tap "Not now"',
+  ]) {
+    const { refused } = parsePlan(`1. ${line}`);
+    assert.match(refused?.[0]?.reason ?? '', /no optional or conditional steps/, line);
+    assert.equal(planNeedsJev(`1. ${line}`), false, line);
+  }
+});
+
+// A quoted target is looked up by its quoted text alone. QaReN refuses a line whose other words it would drop,
+// because the step would then wait for, tap or type something the plan did not ask for.
+test('a line whose words beyond the quoted target would be ignored refuses before the walk', () => {
+  const gone = /never for it to go away/;
+  const end = /never for it to finish or end/;
+  const fill = /misread or ignore the other words in this Fill/;
+  const other = /would ignore the other words in this line/;
+  for (const [line, reason] of [
+    ['Wait for "Loading" to disappear', gone],
+    ['Wait until "Loading" disappears', gone],
+    ['Wait until "Loading" is gone', gone],
+    ['Wait until "Loading" is off screen', gone],
+    ['Wait until "Spinner" is not visible', gone],
+    ['Wait for "Saving" to go away within 10 s', gone],
+    ['Wait for "A" or "B"', other],
+    ['Wait until "Submit" is enabled', other],
+    ['Tap "Next" 3 times', other],
+    ['Tap "Next" twice', other],
+    ['Tap "Settings" then "Profile"', other],
+    ['Tap "Email" and type "me@example.com"', other],
+    ['Tap "Save", then wait for "Saved"', other],
+    ['Tap "Delete" and accept the dialog', other],
+    ['Press and hold "Row"', other],
+    ['Tap anything except "Delete"', other],
+    ['Tap the second "Save" button', other],
+    ['Tap "Save" at the bottom', other],
+    ['Select "Red" from "Colors"', other],
+    ['Toggle "Dark mode" off', other],
+    ['Double tap "Like" and wait', other],
+    ['Scroll down until "End" and tap it', other],
+    ['Swipe left until "chip-e" or "chip-f"', other],
+    ['Fill "Email" with "me@example.com".', fill],
+    ['Fill "Email" with "me@example.com" and submit', fill],
+    ['Fill the email field with "me@example.com".', fill],
+    ['Fill "Email" and "Name" with "x"', fill],
+    ['Fill "Email" and "Name" with input EMAIL', fill],
+    ['Type "abc" into "Email" and press "Go"', fill],
+    ['Enter "123" and press "Submit"', fill],
+    ['Type "" into "Email"', fill],
+    ['Fill "Email" with the text "me@example.com"', fill],
+    ['Fill the "Email" input with the text "x"', fill],
+    ['Fill "Email" in the form with the text "x"', fill],
+    ['Fill "Email" "x"', fill],
+    ['Fill "Email" with ""', fill],
+    ['Fill "Email" with me@example.com', fill],
+    ['Tap the "Next" twice', other],
+    ['Toggle the "Dark mode" off', other],
+    ['Wait until the "Submit" enabled', other],
+    ['Wait for the "Orders" list to finish loading and tap it', other],
+    ['Wait until you don\'t see "Loading"', gone],
+    ['Wait for the "Loading" spinner to finish', end],
+    ['Wait for the "Orders" list to finish updating', end],
+    ['Wait until the "Orders" list has finished updating', end],
+    ['Wait for the "Intro" animation to end', end],
+    ['Wait until the app stops showing "Loading"', end],
+    ['Wait for "Loading" to fade', gone],
+    ['Wait until the cart badge shows "3"', other],
+    ['Wait until the Wi-Fi switch shows "On"', other],
+    ['Wait for the user to open "Settings"', other],
+    ['Scroll down until "Submit" is fully visible', other],
+    ['Wait until the "Loading" clears', gone],
+    ['Wait until the "Loading" vanished', gone],
+    ['Wait until the "Upload" completes', end],
+    ['Wait until there is no "Loading"', gone],
+    ['Wait until the app removes row "Milk"', gone],
+    ['Wait until the app hides "Loading"', gone],
+    ['Wait for the app to hide "Loading"', gone],
+    ['Wait for the "Upload" completion', end],
+    ['Wait until the app enables button "Save"', other],
+    ['Wait until "Loading" is gone and "Welcome" appears', gone],
+    ['Tap the "Edit" under Settings', other],
+    ['Tap the second button "Save"', other],
+    ['Tap the other button "Save"', other],
+    ['Fill "Name" in the form with the name "John"', fill],
+    ['Wait until the enabled button "Submit" appears', other],
+    ['Wait for the checked checkbox "Terms"', other],
+    ['Wait for the selected tab "Orders"', other],
+    ['Wait for the active tab "Orders"', other],
+    ['Wait for the removed row "Milk"', other],
+    ['Scroll down until the expanded section "Details"', other],
+  ] as const) {
+    const { refused } = parsePlan(`1. ${line}`);
+    assert.equal(refused?.length, 1, line);
+    assert.match(refused[0].reason, reason, line);
+    assert.equal(planNeedsJev(`1. ${line}`), false, line);
+  }
+  for (const start of ['the "Profile" tab', '"Home" or "Login"'])
+    assert.match(
+      parsePlan(`starts on: ${start}\n1. Tap "A"`).refused?.[0].reason ?? '',
+      other,
+      start,
+    );
+});
+
+test('words that only describe the quoted target or its appearing keep the line runnable', () => {
+  for (const [line, kind, quoted] of [
+    ['Tap "Save".', 'press', 'Save'],
+    ['Tap "Save" once', 'press', 'Save'],
+    ['Tap the "Save" button on this screen', 'press', 'Save'],
+    ['Tap the button labeled "Save"', 'press', 'Save'],
+    ['Tap the element with testID "save-btn"', 'press', 'save-btn'],
+    ['Tap testID="save-btn"', 'press', 'save-btn'],
+    ['Tap **"Save"**', 'press', 'Save'],
+    ['Tap "Save" (button)', 'press', 'Save'],
+    ['Tap the "Buy milk" task', 'press', 'Buy milk'],
+    ['Select the "Monthly" subscription', 'press', 'Monthly'],
+    ['Tap into the "Email" field', 'press', 'Email'],
+    ['Tap the login button "login-btn"', 'press', 'login-btn'],
+    ['Tap the sign in button "sign-in"', 'press', 'sign-in'],
+    ['Tap the more button "more-btn"', 'press', 'more-btn'],
+    ['Tap the previous button "prev-btn"', 'press', 'prev-btn'],
+    ['Tap the open button "open-btn"', 'press', 'open-btn'],
+    ['Tap the left arrow "arrow-left"', 'press', 'arrow-left'],
+    ['Tap the time picker "start"', 'press', 'start'],
+    ['Tap the stop button "stop"', 'press', 'stop'],
+    ['Tap the finish button "finish-btn"', 'press', 'finish-btn'],
+    ['Tap the completed tab "done-tab"', 'press', 'done-tab'],
+    ['Tap the selected tab "Orders"', 'press', 'Orders'],
+    ['Wait for the completed tab "done-tab"', 'wait', 'done-tab'],
+    ['Select the "10:00" time', 'press', '10:00'],
+    ['Wait for the "Welcome" screen to appear', 'wait', 'Welcome'],
+    ['Wait for the "Filters" sheet to open', 'wait', 'Filters'],
+    ['Wait for the "Orders" list to finish loading', 'wait', 'Orders'],
+    ['Wait until "Orders" has finished loading', 'wait', 'Orders'],
+    ['Wait until the "Orders" overview appears', 'wait', 'Orders'],
+    ['Wait until you see the "Orders" overview', 'wait', 'Orders'],
+    ['Wait until the app shows "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the app to show "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the page to display "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the home screen to open "Welcome"', 'wait', 'Welcome'],
+    ['Wait until the next screen says "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the sign in screen to show "Email"', 'wait', 'Email'],
+    ['Wait until the loading screen shows "Please wait"', 'wait', 'Please wait'],
+    ['Wait until it is showing "Welcome"', 'wait', 'Welcome'],
+    ['Wait for the "Orders" list to finish rendering', 'wait', 'Orders'],
+    ['Wait until the "Orders" list has finished rendering', 'wait', 'Orders'],
+    ['Wait until "Orders" is fully loaded', 'wait', 'Orders'],
+    ['Wait for "Orders" to become visible', 'wait', 'Orders'],
+    ['Wait for the "Promo" banner to fade in', 'wait', 'Promo'],
+    ['Wait until the login button "login-btn" is visible', 'wait', 'login-btn'],
+    ['Wait until the order summary card "summary" appears', 'wait', 'summary'],
+    ['Wait for "Orders" on the screen to appear', 'wait', 'Orders'],
+    ['Wait for "Orders" to appear on the screen', 'wait', 'Orders'],
+    ['Wait until "Total" on this page is visible', 'wait', 'Total'],
+    ['Wait for the close button "icon-x" to appear', 'wait', 'icon-x'],
+    ['Wait until you see "Welcome"', 'wait', 'Welcome'],
+    ['Wait until "Welcome" is shown on screen within 8 s', 'wait', 'Welcome'],
+    ['Wait for "Welcome" to be visible.', 'wait', 'Welcome'],
+    ['Fill in the "Email" field with "x"', 'fill', 'Email'],
+    ['Fill the "Email" field with input EMAIL (non-secret)', 'fill', 'Email'],
+    ['Type the code "1234" into the "otp" field.', 'fill', 'otp'],
+    ['Type "x" into the field with testID "email"', 'fill', 'email'],
+    ['Type "x" into the email field "login_email"', 'fill', 'login_email'],
+    ['Type "x" in the field with the text "Email"', 'fill', 'Email'],
+    ['Fill "x" in the field with testID "email"', 'fill', 'email'],
+    ['Fill the first name field "first-name" with "x"', 'fill', 'first-name'],
+    ['Enter "Buy milk" as the title in "Title"', 'fill', 'Title'],
+  ] as const) {
+    const step = parseStep(line);
+    assert.ok(step && 'target' in step, `${line}: ${JSON.stringify(step)}`);
+    assert.deepEqual([step.kind, step.target.quoted], [kind, quoted], line);
+  }
+  for (const line of [
+    'Scroll down until the "Footer" section is visible',
+    'Scroll down until "Footer" is in view',
+    'Scroll down until "Footer" comes into view',
+  ]) {
+    const scroll = parseStep(line);
+    assert.ok(scroll && 'until' in scroll, `${line}: ${JSON.stringify(scroll)}`);
+    assert.equal(scroll.until?.quoted, 'Footer', line);
+  }
+});
+
+test('a refused Fill keeps its typed value out of every refusal', () => {
+  const { refused } = parsePlan(
+    '1. Type "hunter2" into "Password" and press "Go"\n2. Frobnicate hunter2',
+  );
+  assert.equal(refused?.length, 2);
+  assert.equal(JSON.stringify(refused).includes('hunter2'), false);
+  for (const line of [
+    'Fill "Password" with hunter2',
+    'Fill "Password" hunter2',
+    'Fill "Password" with the text "x" and hunter2',
+    'Type hunter2! into the "Password" field and submit',
+  ]) {
+    const unquoted = parsePlan(`1. ${line}`).refused;
+    assert.match(
+      unquoted?.[0].reason ?? '',
+      /misread or ignore the other words in this Fill/,
+      line,
+    );
+    assert.equal(JSON.stringify(unquoted).includes('hunter2'), false, line);
+  }
+  // A Fill refused for any other reason hides its words as well.
+  for (const [line, reason] of [
+    ['1. Type hunter2 into "Password"', /^fill needs a target after the quoted text/],
+    ['1. Fill Password with hunter2', /^fill needs the text in quotes/],
+    ['1. Type hunter2 into the password field', /^fill needs the text in quotes/],
+    ['1. Fill "Password" with input hunter2!', /^fill needs a target and a valid input name/],
+    ['1. Fill "Password" with "hunter2" if it appears', /optional/i],
+    ['1. Fill "Password" with "hunter2" (secret)', /^invalid runtime input declaration/],
+    ['1. Type:hunter2 into the "Password" field', /misread or ignore/],
+    ['Fill "Password" with "hunter2"', /^not a numbered step/],
+    ['- Type hunter2 into "Password"', /^not a numbered step/],
+  ] as const) {
+    const other = parsePlan(`1. Tap "Next"\n${line}`).refused;
+    assert.equal(other?.length, 1, line);
+    assert.match(other[0].reason, reason, line);
+    assert.match(other[0].text, /^(?:1\. |- )?(?:Type|Fill) ?•••$/, line);
+  }
+});
+
+// The value a joined step types may stand anywhere after the first verb, so the record keeps only that verb.
+test('a refused line that types something later keeps only its first verb', () => {
+  for (const [line, text] of [
+    ['1. Tap "Next" and type hunter2 into "Password"', '1. Tap •••'],
+    ['1. Tap "Next", then enter "hunter2"', '1. Tap •••'],
+    ['1. Tap "Next" with hunter2 typed into "Password"', '1. Tap •••'],
+    ['1. Tap "Password" and set it to hunter2', '1. Tap •••'],
+    ['1. Wait for "Next" to disappear and type hunter2', '1. Wait •••'],
+    ['1. Scroll down until "Next" and fill in hunter2', '1. Scroll •••'],
+    ['1. Tap "Next" if visible and type hunter2', '1. Tap •••'],
+    ['- Tap "Next" and type hunter2', '- Tap •••'],
+    ['1. "Next" then type hunter2', '1. •••'],
+  ]) {
+    const { refused } = parsePlan(`1. Tap "Home"\n${line}`);
+    assert.deepEqual(
+      refused?.map((entry) => entry.text),
+      [text],
+      line,
+    );
+    assert.equal(JSON.stringify(refused).includes('hunter2'), false, line);
+  }
+  const { refused } = parsePlan('1. Tap "Next" and type "hunter2"\n2. Frobnicate hunter2');
+  assert.deepEqual(
+    refused?.map((entry) => entry.text),
+    ['1. Tap •••', '2. Frobnicate •••'],
+  );
+  for (const line of ['1. Tap "Enter code" 3 times', '1. Tap the input "Email" twice'])
+    assert.equal(parsePlan(line).refused?.[0].text, line);
+});
+
+test('the same words inside a quoted target stay an ordinary step', () => {
+  for (const label of ['Show if visible', 'Notes (optional)', 'Alert me if it appears'])
+    assert.deepEqual(parseStep(`Tap "${label}"`), {
+      kind: 'press',
+      target: { quoted: label, phrase: label },
+    });
+});
+
 test('broken markers are comments: a flagged plan parses to the same blocks', () => {
   const plan = '# Login\n\n## QA\n\n### Login\n1. Tap "Sign in"\n✓ "Welcome"\n';
   const shape = (markdown: string) =>
@@ -566,4 +941,42 @@ test('quoted and misplaced retype labels stay target text', () => {
     assert.equal(step.alwaysRetype, undefined);
     assert.ok(step.target.phrase.includes('(always retype)'));
   }
+});
+
+// Intent for the Open link cases: a plan line that opens the app's own link.
+test('Open link takes the app link as its author wrote it, with or without a final period', () => {
+  for (const [line, url] of [
+    ['Open link "rndatest://deeplink?id=1"', 'rndatest://deeplink?id=1'],
+    ['Open link "rndatest://deeplink?id=1".', 'rndatest://deeplink?id=1'],
+    ['open the link “rndatest://deeplink?id=1&token=a”', 'rndatest://deeplink?id=1&token=a'],
+    ['Open link " rndatest://deeplink "', 'rndatest://deeplink'],
+    ['Open link "rndatest://"', 'rndatest://'],
+  ])
+    assert.deepEqual(parseStep(line), { kind: 'link', url }, line);
+});
+
+test('a control named like a link stays a Tap', () => {
+  for (const [line, quoted] of [
+    ['Open link "View terms"', 'View terms'],
+    ['Open "Settings"', 'Settings'],
+    ['Open link "myapp:path"', 'myapp:path'],
+    ['Open link "Note: open"', 'Note: open'],
+    ['Open link "Note: on/off"', 'Note: on/off'],
+    ['Open link "Q:What is this?"', 'Q:What is this?'],
+    ['Tap "https://example.com opens"', 'https://example.com opens'],
+    ['Tap "Open link https://example.com"', 'Open link https://example.com'],
+  ]) {
+    const step = parseStep(line);
+    assert.ok(step && 'kind' in step && step.kind === 'press', line);
+    assert.equal(step.target.quoted, quoted);
+  }
+});
+
+test('only text that repeats the whole link stops a plan with an Open link line', () => {
+  for (const plan of [
+    '1. Open link "rndatest://deeplink?id=1"\n✓ "id=1"\n2. Open link "rndatest://deeplink?id=1"',
+    '1. Open link "rndatest://"\n✓ "rndatest://"',
+    'Notes on rndatest://a\n## QA\n1. Open link "rndatest://a"',
+  ])
+    assert.equal(parsePlan(plan).refused, undefined, plan);
 });

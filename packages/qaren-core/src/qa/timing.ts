@@ -11,9 +11,17 @@ export const EVIDENCE_USE_MS = 10_000;
 export const MAX_EVIDENCE_AGE_MS = 32_000;
 export const PHRASE_WAIT_BUDGET_MS = 65_000;
 export const WAIT_BUDGET_MS = 15_000;
+export const PACE_MIN_MS = 1_000;
+export const PACE_MAX_MS = 10_000;
+export const PERSON_WAIT_BUDGET_MS = 60_000;
+export const PERSON_WAIT_MIN_MS = 5_000;
+export const PERSON_WAIT_MAX_MS = 120_000;
+// How long Wait for the app to restart waits for the app's new process.
+export const RESTART_WAIT_MS = 30_000;
 
 export const TIMING_STAGES = [
   'walk',
+  'pace',
   'capture',
   'native-total',
   'native-reread',
@@ -37,6 +45,8 @@ export const TIMING_STAGES = [
   'jev-validation',
   'jev-backoff',
   'screenshot',
+  'cover-layout',
+  'cover-reading',
   'cache-reuse',
   'mutation',
   'authorization',
@@ -64,11 +74,22 @@ export const TIMING_STAGES = [
   'overflow',
 ] as const;
 export type TimingStage = (typeof TIMING_STAGES)[number];
-export const INPUT_FREE_DIAGNOSTIC_STAGES = [
+const INPUT_FREE_DIAGNOSTIC_STAGES = [
   'native-reread',
   'manifest-probe',
   'dev-client-relaunch',
 ] as const satisfies readonly TimingStage[];
+// An ordinary run has these in core.log, which a mocked run withholds. Nothing else says which reading failed
+// when a passed Wait is marked unchecked.
+const MOCK_DIAGNOSTIC_STAGES = [
+  'cover-layout',
+  'cover-reading',
+] as const satisfies readonly TimingStage[];
+
+// Whether a run without inputs sends this stage to the diagnostics file it keeps.
+export const keptWithoutInputs = (stage: unknown, mocked: boolean): boolean =>
+  INPUT_FREE_DIAGNOSTIC_STAGES.some((kept) => kept === stage) ||
+  (mocked && MOCK_DIAGNOSTIC_STAGES.some((kept) => kept === stage));
 const NATIVE_READINESS_REASONS = [
   'alive',
   'dead',
@@ -114,6 +135,7 @@ export const ADMISSION_INNER_CLASSES = [
   'cdp_handshake_timeout',
   'cdp_target_closed',
   'cdp_request_timeout',
+  'app_process_ended',
   'untyped',
   'none',
 ] as const;

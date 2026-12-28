@@ -1,5 +1,6 @@
 use crate::client::Client;
-use crate::core::{Row, RowTiming, StepStart};
+use crate::core::{PersonCue, Row, RowTiming, StepStart};
+use crate::mock_scenario::MockSummary;
 use crate::receipt::Receipt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,7 +19,7 @@ const QUEUE: usize = 1024;
 const BEFORE_ATTACH: usize = 256;
 const DRAIN: Duration = Duration::from_millis(500);
 // Every cleanup leg a check or pr run can report. The end event keeps only these names and qaren watch reads only these.
-pub(crate) const CLEANUP_KEYS: [&str; 17] = [
+pub(crate) const CLEANUP_KEYS: [&str; 18] = [
     "build_process",
     "core",
     "metro",
@@ -36,6 +37,7 @@ pub(crate) const CLEANUP_KEYS: [&str; 17] = [
     "build_slot",
     "deps_cache",
     "iphone_runner",
+    "iphone_runner_log",
 ];
 pub(crate) const CLEANUP_KINDS: [&str; 8] = [
     "removed",
@@ -151,9 +153,14 @@ impl Events {
     }
 
     #[cfg(test)]
-    fn stalled() -> (Events, SyncSender<()>) {
+    fn stalled() -> (Events, SyncSender<()>, std::thread::JoinHandle<()>) {
         let (gate_tx, gate) = mpsc::sync_channel(1);
-        (Events::start(Some(gate)).unwrap(), gate_tx)
+        let mut writer = None;
+        let events = Events::start_with_spawn(Some(gate), |write| {
+            writer = Some(std::thread::spawn(write));
+            Ok(())
+        });
+        (events.unwrap(), gate_tx, writer.unwrap())
     }
 
     fn envelope(&mut self, event: &str, payload: Value) -> Envelope {
@@ -193,6 +200,7 @@ impl Events {
         platform: &str,
         client: &Client,
         flags: &[&'static str],
+        mock: Option<&MockSummary>,
     ) {
         let mut payload = json!({
             "runId": token(run_id),
@@ -209,6 +217,9 @@ impl Events {
         }
         if let Some(model) = &client.model {
             payload["model"] = token(model).into();
+        }
+        if let Some(mock) = mock {
+            payload["mock"] = json!(mock);
         }
         self.submit("run", payload);
     }
@@ -306,11 +317,13 @@ impl Events {
         );
     }
 
-    pub fn step(&mut self, start: &StepStart) {
-        self.submit(
-            "step",
-            json!({"operationId": start.operation_id, "line": start.line, "kind": token(&start.kind), "t": start.t}),
-        );
+    pub fn step(&mut self, start: &StepStart, cue: Option<&PersonCue>) {
+        let mut payload = json!({"operationId": start.operation_id, "line": start.line, "kind": token(&start.kind), "t": start.t});
+        // Every start carries it, so a watcher still shows the request after a retry row.
+        if let Some(cue) = cue {
+            payload["cue"] = json!(cue);
+        }
+        self.submit("step", payload);
     }
 
     pub fn row(&mut self, row: &Row) {
@@ -370,6 +383,9 @@ impl Events {
         {
             payload["devOverlayWarnings"] = summary.dev_overlay_warnings.into();
         }
+        if let Some(mock) = &receipt.mock {
+            payload["mock"] = serde_json::json!(mock);
+        }
         if let (Some(code), Some(failure)) = (failure_code, &receipt.failure) {
             payload["failureCode"] = code.into();
             payload["failurePhase"] = token(&failure.phase).into();
@@ -400,7 +416,10 @@ impl Sink {
         if self.broken {
             return;
         }
-        if self.file.is_none() && self.pending.len() >= BEFORE_ATTACH {
+        // Only this event says that a run which never reaches its end was mocked, and a long preflight
+        // can fill the buffer before it.
+        let names_the_run = envelope.event == "run";
+        if self.file.is_none() && self.pending.len() >= BEFORE_ATTACH && !names_the_run {
             shared.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -523,8 +542,15 @@ pub fn attach(path: &Path) {
     with(|e| e.attach(path));
 }
 
-pub fn run(run_id: &str, verb: &str, platform: &str, client: &Client, flags: &[&'static str]) {
-    with(|e| e.run(run_id, verb, platform, client, flags));
+pub fn run(
+    run_id: &str,
+    verb: &str,
+    platform: &str,
+    client: &Client,
+    flags: &[&'static str],
+    mock: Option<&MockSummary>,
+) {
+    with(|e| e.run(run_id, verb, platform, client, flags, mock));
 }
 
 // Progress is projected here, not in `Events`, so it works without a stream and never twice.
@@ -570,8 +596,8 @@ pub fn core_t0(t0: u64, walk_budget_ms: u64, attach_budget_ms: u64) {
     with(|e| e.core_t0(t0, walk_budget_ms, attach_budget_ms));
 }
 
-pub fn step(start: &StepStart) {
-    with(|e| e.step(start));
+pub fn step(start: &StepStart, cue: Option<&PersonCue>) {
+    with(|e| e.step(start, cue));
 }
 
 pub fn row(row: &Row) {
@@ -596,6 +622,7 @@ pub fn finish() {
 mod tests {
     use super::*;
     use crate::failure::{Failure, FailureCode};
+    use crate::mock_scenario::MockScenarioName;
     use crate::receipt::{Receipt, ReceiptResult};
 
     fn temp(name: &str) -> crate::test_tmp::TestDir {
@@ -689,6 +716,7 @@ mod tests {
                     "ios",
                     &crate::client::detect(&crate::exec::MockRunner::new()),
                     &[],
+                    None,
                 );
                 attach(&path);
                 stage("preflight", StageState::Passed, None, None);
@@ -722,6 +750,7 @@ mod tests {
             "ios",
             &crate::client::detect(&crate::exec::MockRunner::new()),
             &[],
+            None,
         );
         ev.attach(&path);
         ev.stage("preflight", StageState::Passed, None, None);
@@ -821,6 +850,7 @@ mod tests {
                 "device",
                 "pr",
             ],
+            None,
         );
         ev.attach(&path);
         ev.finish();
@@ -865,24 +895,56 @@ mod tests {
         );
     }
 
+    // What the calling thread did itself: the processor time it used and, on Linux, how often it
+    // gave the processor up to wait. The time a busy computer takes from it is in neither.
+    fn own_use() -> (Duration, i64) {
+        let mut cpu: libc::timespec = unsafe { std::mem::zeroed() };
+        let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut cpu) };
+        assert_eq!(read, 0);
+        #[cfg(target_os = "linux")]
+        let waits = {
+            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+            let read = unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut usage) };
+            assert_eq!(read, 0);
+            usage.ru_nvcsw
+        };
+        #[cfg(not(target_os = "linux"))]
+        let waits = 0;
+        (Duration::new(cpu.tv_sec as u64, cpu.tv_nsec as u32), waits)
+    }
+
+    // Intent: the run never waits for its event writer, and its end event is never lost.
     #[test]
     fn a_full_queue_drops_never_blocks_and_end_survives() {
         let dir = temp("full");
         let path = dir.join("events.jsonl");
-        let (mut ev, gate) = Events::stalled();
+        let (mut ev, gate, writer) = Events::stalled();
         ev.attach(&path);
-        let began = Instant::now();
+        // The writer is held until the run is through, so a run that waits for it would hang. The
+        // gate then opens after a time that a run which is only slow never needs, and the test fails.
+        let (through, run_is_through) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let in_time = run_is_through.recv_timeout(Duration::from_secs(30)).is_ok();
+            gate.send(()).unwrap();
+            in_time
+        });
+        let (cpu_before, waits_before) = own_use();
         for _ in 0..5000 {
             ev.cmd("ps-scan", Edge::Start, None, None);
         }
-        assert!(
-            began.elapsed() < Duration::from_millis(50),
-            "{:?}",
-            began.elapsed()
-        );
+        let (cpu_after, waits_after) = own_use();
         ev.end(&receipt(ReceiptResult::Fail), 1);
-        gate.send(()).unwrap();
+        let _ = through.send(());
+        assert!(holder.join().unwrap(), "the run waited for the writer");
+        let cpu = cpu_after - cpu_before;
+        assert!(cpu < Duration::from_millis(50), "{cpu:?}");
+        // Another test of this process that starts a child can hold this thread up a few times; a
+        // wait for each dropped event would count thousands.
+        let waits = waits_after - waits_before;
+        assert!(waits < 40, "the run waited {waits} times");
         ev.finish();
+        // `finish` leaves after 500 ms, which a writer on a busy computer can need more than.
+        writer.join().unwrap();
         let got = lines(&path);
         let last = got.last().unwrap();
         assert_eq!(last.event, "end");
@@ -890,6 +952,39 @@ mod tests {
         assert_eq!(
             got.len() as u64 - 1 + last.payload["droppedEvents"].as_u64().unwrap(),
             5000
+        );
+    }
+
+    // Intent: a mocked check says so while it runs and when it dies, also after a preflight that waited
+    // minutes for a freshly started emulator, reading it every two seconds.
+    #[test]
+    fn a_long_preflight_never_costs_the_event_that_names_the_run() {
+        let dir = temp("long-preflight");
+        let path = dir.join("events.jsonl");
+        let (mut ev, gate, writer) = Events::stalled();
+        gate.send(()).unwrap();
+        for _ in 0..300 {
+            ev.cmd("adb-dumpsys-power", Edge::Start, None, None);
+        }
+        // The buffer holds 256, and the writer has to have met the rest before the run gets its folder.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while ev.shared.dropped.load(Ordering::Relaxed) < 44 {
+            assert!(Instant::now() < deadline, "the writer took nothing");
+            std::thread::yield_now();
+        }
+        let client = crate::client::detect(&crate::exec::MockRunner::new());
+        let mock = MockScenarioName::parse("empty-list").map(MockSummary::requested);
+        ev.run("check-1", "check", "android", &client, &[], mock.ok().as_ref());
+        ev.attach(&path);
+        ev.finish();
+        writer.join().unwrap();
+        let got = lines(&path);
+        assert_eq!(got.len(), 257);
+        let run = got.last().unwrap();
+        assert_eq!(run.event, "run");
+        assert_eq!(
+            run.payload["mock"],
+            json!({"mocked": true, "scenario": "empty-list", "confirmation": "requested"})
         );
     }
 
@@ -1056,6 +1151,7 @@ mod tests {
             "ios",
             &crate::client::detect(&crate::exec::MockRunner::new()),
             &[],
+            None,
         );
         attach(&path);
         stage("preflight", StageState::Passed, None, None);

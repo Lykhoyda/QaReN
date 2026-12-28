@@ -7,6 +7,7 @@ import type { Element, Screen } from '../../../dist/qa/screen.js';
 import type { Ledger, LedgerRow } from '../../../dist/qa/ledger.js';
 import { NativeSnapshotIncomplete } from '../../../dist/qa/private-input.js';
 import { WAIT_BUDGET_MS, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { hiddenCard } from './ios-hidden-card-captures.ts';
 import { element, scriptedJudge } from './judgment-fixtures.ts';
 
 function blocks(markdown: string): Block[] {
@@ -123,7 +124,8 @@ const rowsOf = (ledger: Ledger, line: number): LedgerRow[] =>
 const seenOf = (ledger: Ledger): string => JSON.stringify(ledger.failure?.seen);
 
 const ALLOWANCE = `; the check did not find it within its ${WAIT_BUDGET_MS / 1000} s allowance`;
-const TOO_LITTLE = `; the check had too little of its ${WAIT_BUDGET_MS / 1000} s allowance left to read the screen again`;
+const ONE_MORE_READ = `${ALLOWANCE} or in one more read after recovery`;
+const RECOVERY_UNREAD = '; recovery could not read the whole screen, so nothing was dismissed';
 
 // The device refuses one read during the wait, after the Tap, as an incomplete snapshot.
 function incompleteOnce(device: App): () => boolean {
@@ -427,15 +429,14 @@ test('C17: a late pass on an accessibility label carries the label note', async 
   assert.ok(row.implicitWaitMs !== undefined);
 });
 
-// C18 · fails on: W19 (the not-found clause without a read)
-test('C18: when the check read and recovery used up the allowance, the failure says so', async () => {
+// C18 · fails on: base (no read after recovery used up the allowance)
+test('C18: when the check read and recovery used up the allowance, one more read still decides', async () => {
   const device = app(slowSave(60_000), { readMs: 8_000 });
   const ledger = await ledgerOf(PLAN, device.deps);
   assert.equal(ledger.verdict, 'FAIL');
-  const seen = seenOf(ledger);
-  assert.ok(seen.includes(TOO_LITTLE), seen);
-  assert.ok(!seen.includes('did not find it'), seen);
-  assert.equal(rowsOf(ledger, 2).at(-1)?.implicitWaitMs, 0);
+  assert.ok(seenOf(ledger).includes(ONE_MORE_READ), seenOf(ledger));
+  // The check's read, recovery's read, a pause and one read.
+  assert.equal(device.clock() - device.startOf(2)!, 8_000 + 8_000 + 500 + 8_000);
 });
 
 // C19 · fails on: W20 (an incomplete last read ends as not found)
@@ -543,19 +544,13 @@ test('C24: on a slow host the wait starts no read it cannot finish and ends with
   assert.ok(spent <= WAIT_BUDGET_MS, `the check took ${spent} ms from its start`);
 });
 
-// C25 · fails on: W23
-test('C25: when less than one read is left after recovery, the wait reads nothing and says too little was left', async () => {
+// C25 · fails on: W23; base (no read when less than one is left)
+test('C25: when less than one read is left after recovery, the wait takes exactly one more read', async () => {
   const device = app(slowSave(60_000), { readMs: 6_000 });
   const ledger = await ledgerOf(PLAN, device.deps);
   assert.equal(ledger.verdict, 'FAIL');
-  const seen = seenOf(ledger);
-  assert.ok(seen.includes(TOO_LITTLE), seen);
-  assert.ok(device.clock() - device.startOf(2)! <= WAIT_BUDGET_MS);
-  assert.equal(
-    rowsOf(ledger, 2).at(-1)?.implicitWaitMs,
-    0,
-    'no pause that could not lead to a read',
-  );
+  assert.ok(seenOf(ledger).includes(ONE_MORE_READ), seenOf(ledger));
+  assert.equal(device.clock() - device.startOf(2)!, 6_000 + 6_000 + 500 + 6_000);
 });
 
 // C26 · fails on: W26 (a new screenshot after a cut read)
@@ -657,4 +652,181 @@ test('C29: a pause the host stretches leaves too little time, so the wait starts
     'no read is started after the stretched pause',
   );
   assert.ok(device.clock() - device.startOf(2)! <= WAIT_BUDGET_MS);
+});
+
+// Intent for C30 to C39: a literal check fails or passes on an ordinary read taken after recovery's, whether or
+// not recovery's read finished, and never on recovery's own read. The two screens are saved iOS reads of the
+// Test App; the durations are the ones measured on its 215-element Tasks screen.
+const ORDINARY_MS = 413;
+const RECOVERY_MS = 15_200;
+const RECOVERY_CUT_MS = 22_002;
+const LATE_TEXT = 'Delta plan, 48 EUR';
+// The heading of the second screen; the first screen's recovery read holds it in a view hidden from accessibility.
+const HIDDEN_THEN_SHOWN = 'Hidden children card';
+const withoutText = hiddenCard('g5-obs25-ordinary');
+const withText = hiddenCard('p1-obs21-ordinary');
+// The same two screens as recovery reads them, with presence.
+const recoveryWithoutText = hiddenCard('g5-obs27-presence');
+const recoveryWithText = hiddenCard('p1-obs22-presence');
+
+function largeScreen(
+  render: (t: number, recovery: boolean) => Screen,
+  recovery: { ms: number; error?: Error },
+  extra: Partial<WalkerDeps> = {},
+) {
+  const reads: string[] = [];
+  let time = 0;
+  const device = app(() => withoutText, {
+    platform: 'ios',
+    now: () => time,
+    sleep: async (ms) => {
+      time += ms;
+    },
+    captureScreen: async (options) => {
+      const presence = options?.platformPresence === true;
+      reads.push(presence ? 'recovery' : 'ordinary');
+      time += presence ? recovery.ms : ORDINARY_MS;
+      if (presence && recovery.error) throw recovery.error;
+      return render(time, presence);
+    },
+    ...extra,
+  });
+  return { ...device, reads, clock: () => time };
+}
+
+const cutRecovery = () => ({
+  ms: RECOVERY_CUT_MS,
+  error: new NativeSnapshotIncomplete(248, ['read=presence', 'retry-deadline'], 2, RECOVERY_CUT_MS),
+});
+
+// C30 · fails on: base (FAIL without a second look)
+test('C30: text that appears while a slow recovery reads a large screen passes on the next ordinary read', async () => {
+  const device = largeScreen(
+    (t, recovery) => (recovery ? recoveryWithoutText : t < 1_500 ? withoutText : withText),
+    { ms: RECOVERY_MS },
+  );
+  const ledger = await ledgerOf(`✓ "${LATE_TEXT}"\n`, device.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+  assert.deepEqual(device.actions, []);
+});
+
+// C31 · fails on: a check that accepts the text from recovery's own read
+test("C31: text only recovery's own read showed does not pass the check", async () => {
+  const device = largeScreen((_, recovery) => (recovery ? recoveryWithText : withoutText), {
+    ms: RECOVERY_MS,
+  });
+  const ledger = await ledgerOf(`✓ "${LATE_TEXT}"\n`, device.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+  assert.ok(seenOf(ledger).includes(ONE_MORE_READ), seenOf(ledger));
+});
+
+for (const platform of ['ios', 'android'] as const) {
+  const extra = { platform, presenceUnavailable: platform === 'android' };
+
+  // C32 · fails on: base (REFUSED NATIVE_SNAPSHOT_INCOMPLETE)
+  test(`C32: missing text keeps the check's own failure when recovery's read cannot finish (${platform})`, async () => {
+    const device = largeScreen(() => withoutText, cutRecovery(), extra);
+    const ledger = await ledgerOf('✓ "No such heading"\n', device.deps);
+    assert.equal(ledger.verdict, 'FAIL', JSON.stringify(ledger));
+    assert.equal(ledger.failure?.kind, 'step');
+    const seen = seenOf(ledger);
+    assert.ok(
+      seen.includes(`\\"No such heading\\" is not satisfied on screen${ONE_MORE_READ}`),
+      seen,
+    );
+    assert.ok(seen.includes(RECOVERY_UNREAD), seen);
+    assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+    assert.deepEqual(device.actions, []);
+    assert.equal(ledger.videoPublication, 'unknown');
+  });
+
+  // C33 · fails on: base (REFUSED); keeping the failure without a fresh read (FAIL)
+  test(`C33: text that appears while recovery's read cannot finish passes on the next ordinary read (${platform})`, async () => {
+    const device = largeScreen((t) => (t < 4_000 ? withoutText : withText), cutRecovery(), extra);
+    const ledger = await ledgerOf(`✓ "${LATE_TEXT}"\n`, device.deps);
+    assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+    assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+  });
+}
+
+// C34 · fails on: a failure decided on the read from before recovery
+test('C34: when neither recovery nor the read after it finishes, the check refuses instead of failing the app', async () => {
+  const device = largeScreen(() => withoutText, cutRecovery());
+  const inner = device.deps.captureScreen;
+  device.deps.captureScreen = async (options) => {
+    if (device.reads.length === 2) await device.deps.sleep(20_000);
+    return inner(options);
+  };
+  const result = await runPlan(blocks(`✓ "${LATE_TEXT}"\n`), device.deps);
+  assert.equal(result.verdict, 'REFUSED', JSON.stringify(result));
+  assert.equal('code' in result && result.code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+});
+
+// C35 · fails on: one attempt instead of one completed read
+test('C35: an incomplete first read after recovery is read again before the check decides', async () => {
+  const device = largeScreen((t) => (t < 4_000 ? withoutText : withText), cutRecovery());
+  const inner = device.deps.captureScreen;
+  device.deps.captureScreen = async (options) => {
+    const screen = await inner(options);
+    if (device.reads.length === 3) throw new NativeSnapshotIncomplete(248, ['timeout']);
+    return screen;
+  };
+  const ledger = await ledgerOf(`✓ "${LATE_TEXT}"\n`, device.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary', 'ordinary']);
+});
+
+// C36 · fails on: an unsure check, which takes no later read, ending on its first one
+test("C36: a check its first read left unsure still refuses when recovery's read cannot finish", async () => {
+  const device = largeScreen(
+    () => ({ ...withoutText, unresolvedText: [LATE_TEXT] }),
+    cutRecovery(),
+  );
+  const result = await runPlan(blocks(`✓ "${LATE_TEXT}"\n`), device.deps);
+  assert.equal(result.verdict, 'REFUSED', JSON.stringify(result));
+  assert.equal('code' in result && result.code, 'NATIVE_SNAPSHOT_INCOMPLETE');
+});
+
+// C37 · fails on: base (SCREEN_EVIDENCE_INCOMPLETE ends the check on iOS)
+test('C37: an iOS recovery read that finishes without presence evidence leaves the check its own failure', async () => {
+  const device = largeScreen(() => withoutText, { ms: RECOVERY_MS });
+  const ledger = await ledgerOf('✓ "No such heading"\n', device.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.equal(ledger.failure?.kind, 'step');
+  const seen = seenOf(ledger);
+  assert.ok(seen.includes(ONE_MORE_READ), seen);
+  assert.ok(seen.includes("recovery could not read the screen's presence evidence"), seen);
+  assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+});
+
+// C38 · fails on: base; a hidden copy in recovery's read ending the check (FAIL)
+test("C38: text recovery's read found only in a hidden view passes when the next ordinary read shows it", async () => {
+  const device = largeScreen(
+    (t, recovery) => (recovery ? recoveryWithoutText : t < RECOVERY_MS ? withoutText : withText),
+    { ms: RECOVERY_MS },
+  );
+  const ledger = await ledgerOf(`✓ "${HIDDEN_THEN_SHOWN}"\n`, device.deps);
+  assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
+  assert.deepEqual(device.reads, ['ordinary', 'recovery', 'ordinary']);
+});
+
+// C39 · fails on: base; a definite failure decided on the read from before a slow recovery
+test('C39: a cut read after a slow recovery leaves the check unsure, not failed on the old read', async () => {
+  const device = largeScreen((_, recovery) => (recovery ? recoveryWithText : withoutText), {
+    ms: RECOVERY_MS,
+  });
+  const inner = device.deps.captureScreen;
+  device.deps.captureScreen = async (options) => {
+    if (device.reads.length === 2) await device.deps.sleep(20_000);
+    return inner(options);
+  };
+  const ledger = await ledgerOf(`✓ "${LATE_TEXT}"\n`, device.deps);
+  assert.equal(ledger.verdict, 'FAIL');
+  assert.match(
+    seenOf(ledger),
+    /CHECK_UNSURE: the check's read of the screen after recovery did not finish/,
+  );
+  assert.notEqual(ledger.failure?.kind, 'step');
 });

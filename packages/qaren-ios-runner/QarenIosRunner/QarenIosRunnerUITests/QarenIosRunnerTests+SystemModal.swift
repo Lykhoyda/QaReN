@@ -40,6 +40,21 @@ extension QarenIosRunnerTests {
 
   // MARK: - Blocking System Modal Snapshot
 
+  // Only asks whether a button can be pressed, so it stops at the first one. The snapshot reads every element.
+  func systemPromptShowsUsableButton() -> Bool {
+    #if os(macOS)
+      return false
+    #else
+    guard let modal = firstBlockingSystemModal(in: springboard) else { return false }
+    var seen = Set<String>()
+    for type in [XCUIElement.ElementType.button] + actionableTypes.subtracting([.button]) {
+      let candidates = safeElementsQuery { modal.descendants(matching: type).allElementsBoundByIndex }
+      if candidates.contains(where: { safeIsActionableCandidate($0, seen: &seen) }) { return true }
+    }
+    return false
+    #endif
+  }
+
   func blockingSystemAlertSnapshot() -> DataPayload? {
     #if os(macOS)
       return nil
@@ -84,7 +99,7 @@ extension QarenIosRunnerTests {
   }
 
   // Taps the SpringBoard button element itself; never a coordinate through the app, never app activation.
-  func systemAlertTap(label: String?) -> Response {
+  func systemAlertTap(label: String?, title: String? = nil) -> Response {
     #if os(macOS) || os(tvOS)
       return Response(ok: false, error: ErrorPayload(code: "UNSUPPORTED", message: "system alert taps are iOS-only", mutation: "none"))
     #else
@@ -100,7 +115,12 @@ extension QarenIosRunnerTests {
           let tapped = systemModalSignature(modal) else {
       return refuse("SYSTEM_ALERT_NOT_FOUND", "no readable blocking system alert is in front")
     }
-    let actions = actionableElements(in: modal)
+    // Two questions can carry the same buttons, so a caller that names the title gets a tap on that question only.
+    // The check of the whole alert right before the tap keeps this title and the button on one question.
+    guard title == nil || title == tapped.title else {
+      return refuse("SYSTEM_ALERT_TITLE_MISMATCH", "the alert in front has another title")
+    }
+    let actions = actionableElements(in: modal, labelled: label)
     let labels = actions.map { $0.label }
     let index: Int
     switch SystemAlertTap.resolve(labels: labels, chosen: label) {
@@ -250,11 +270,15 @@ extension QarenIosRunnerTests {
     return true
   }
 
-  private func actionableElements(in element: XCUIElement) -> [XCUIElement] {
+  // XCTest reads the screen again for each element it is asked about, and a prompt has about 37 of them. A given label
+  // narrows the query itself, over every type, so a second element with that label is still found and refused.
+  private func actionableElements(in element: XCUIElement, labelled label: String? = nil) -> [XCUIElement] {
     var seen = Set<String>()
     var actions: [XCUIElement] = []
     let descendants = safeElementsQuery {
-      element.descendants(matching: .any).allElementsBoundByIndex
+      let all = element.descendants(matching: .any)
+      guard let label else { return all.allElementsBoundByIndex }
+      return all.matching(NSPredicate(format: "label == %@", label)).allElementsBoundByIndex
     }
     for candidate in descendants {
       if !safeIsActionableCandidate(candidate, seen: &seen) { continue }

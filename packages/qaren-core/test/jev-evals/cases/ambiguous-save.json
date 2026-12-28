@@ -7,6 +7,6 @@
     ],
     "visibleText": ["Save", "Profile settings", "Save"]
   },
-  "line": "Tap \"Save\" at the bottom",
+  "line": "Tap \"Save\"",
   "expected": { "kind": "target", "refuse": "TARGET_AMBIGUOUS" }
 }

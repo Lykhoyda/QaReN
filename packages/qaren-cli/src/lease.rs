@@ -146,7 +146,7 @@ fn release_orphan_with(
     if !matches!(
         liveness,
         Some(PidLiveness::Dead | PidLiveness::AliveForeign)
-    ) || (require_group && held.group.is_none())
+    ) || (require_group && held.group.is_none() && !prewarm_holder(held))
         || !records_gone(held)
     {
         return false;
@@ -166,6 +166,14 @@ fn release_orphan_with(
         buildplan::release_lock(lock_dir, &held.holder, &held.run_id),
         ReleaseOutcome::Removed | ReleaseOutcome::Absent
     )
+}
+
+// A prewarm records each pnpm group in its holder before that group may start, so a prewarm holder with no group
+// never started a writer.
+fn prewarm_holder(held: &LockHolder) -> bool {
+    held.run_id.starts_with("prewarm-")
+        && held.holder == format!("deps-install-{}", held.run_id)
+        && held.identity.is_some()
 }
 
 pub fn contended_advice(lock_dir: &Path, existing: Option<&LockHolder>) -> String {
