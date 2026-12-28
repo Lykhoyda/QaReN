@@ -6195,7 +6195,9 @@ way, also when the phone left them out of its list and React's part of that read
 them, such as the text of a control with a label of its own. A development build's
 reading names only controls and testIDs, and an installed app's has no React part. So a
 plain text the phone draws and leaves out of its list before the Tap, such as one in a
-labelled view that is no control, can still count as new.
+labelled view that is no control, can still count as new. A message the app keeps
+mounted while it is not shown does not pass this way when the Wait names its testID or
+when a control holds its words: React's part already has it before the Tap.
 Any step between the Tap and the Wait turns it off. The Wait's picture is taken
 after the words have gone and does not show them. QaReN cannot tell whether a plain view
 hid the words during the early reading: on an iOS development build the row is marked as

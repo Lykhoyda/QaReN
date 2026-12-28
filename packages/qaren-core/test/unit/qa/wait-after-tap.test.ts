@@ -219,6 +219,13 @@ const heldByReact: Record<string, DigestEntry> = {
     label: 'Open',
     text: WORDS,
   },
+  // `Reminder set for 9:{'00'}`: the app joins the parts of a text with a space.
+  'as a text built from parts': {
+    role: 'button',
+    testID: 'open',
+    label: 'Open',
+    text: 'Reminder set for 9: 00',
+  },
   'as the placeholder of an empty field': {
     role: 'textinput',
     testID: 'open',

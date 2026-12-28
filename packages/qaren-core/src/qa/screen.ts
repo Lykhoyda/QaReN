@@ -410,13 +410,15 @@ export function touchOwnerAt(screen: Screen, x: number, y: number): Element | 'n
 const digests = new WeakMap<Screen['elements'], readonly DigestEntry[]>();
 
 // Whether React's part of this reading holds the words. False proves nothing: an ordinary reading carries the text of
-// controls, cut at 120 characters, and no text outside one.
+// controls, cut at 120 characters, and no text outside one. The app joins a text's parts with a space, so
+// "Total: ${9}" arrives as "Total: $ 9"; `drawnWords` looks past spaces.
 export function reactHolds(screen: Screen, words: string): boolean {
   const { hosts, typography } = screen.reactHostEvidence ?? {};
   return (
     (digests.get(screen.elements) ?? []).some(
       ({ testID, text, label, placeholder }) =>
-        testID === words || [text, label, placeholder].some((held) => held?.includes(words)),
+        testID === words ||
+        [text, label, placeholder].some((held) => drawnWords(held ?? '', words) !== undefined),
     ) ||
     (hosts ?? []).some((host) => host.testID === words) ||
     (typography?.nodes ?? []).some(
