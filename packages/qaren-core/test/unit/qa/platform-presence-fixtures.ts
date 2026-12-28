@@ -134,6 +134,25 @@ export const permissionPromptReply = (
     ),
   );
 
+// The nodes the iOS runner sends for a system dialog: the window node carries the dialog's title, then its buttons.
+export const systemDialogNodes = (lines: string[]) =>
+  lines.map((line, index) => {
+    const [type, ...words] = line.split(' ');
+    return {
+      ref: `@e${index}`,
+      index,
+      depth: index ? 1 : 0,
+      ...(index ? { parentIndex: 0 } : {}),
+      type,
+      label: words.join(' '),
+      enabled: true,
+      hittable: true,
+      rect: index
+        ? { x: 57 + 148 * (index - 1), y: 450, width: 140, height: 48 }
+        : { x: 57, y: 340, width: 288, height: 170 },
+    };
+  });
+
 export function attested<T>(nodes: T[]) {
   return {
     nodes,

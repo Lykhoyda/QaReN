@@ -359,6 +359,7 @@ import {
   type HiddenInPlaceNeed,
   isHiddenInPlaceSuggestion,
   screenNow,
+  shown,
   targetMissDiagnostic,
   placeholderPairingGap,
   type TargetMissDiagnostic,
@@ -791,6 +792,13 @@ const RAISED_OVER: ActResult = {
 const APP_ALERT_SEEN = 'a native alert from the app is in front';
 const APP_ALERT_NEXT =
   'QaReN can retry the Wait once the app closes its alert and the target is visible.';
+// navigation-only mode and a phone answer no dialog, so a plan has no step to add there.
+const startCoveredNext = (line: number, answerable: boolean): string =>
+  `A system dialog covers the app, so QaReN could not look for the start text of line ${line}. Answer or close that dialog on the device, then run again.${
+    answerable
+      ? ' If it opens again in every run, add a block before this one with a step that answers it, such as Dismiss the dialog.'
+      : ''
+  }`;
 const KEYBOARD_DISMISSED = '; the keyboard was dismissed before this tap';
 const KEYBOARD_COVER_SUGGESTION =
   'Dismiss the keyboard with an in-app control before this step, or make the target accessible above it.';
@@ -1505,6 +1513,15 @@ export function walkBlock(
 // because replay and a saved login block put a stored identity in the target.
 const AUTHORED_QUOTE = /"([^"]+)"|“([^”]+)”/gu;
 const foldApostrophes = (text: string): string => text.replace(/[‘’]/gu, "'");
+
+// A reason as every record of the run shows it: app text framed and masked, or replaced by why it is withheld.
+const renderForRun = (reason: Reason, privacy: ObservedPrivacy): string =>
+  renderReason(
+    reason,
+    (text) => privacy.redact(text),
+    privacy.runTextWithheld() ??
+      (currentInputs()?.hasStrictInputs ? INPUT_SCREEN_TEXT_WITHHELD : undefined),
+  );
 
 const promptTitle = (screen: Screen): string | undefined =>
   screen.elements.find((element) => nativeTypeOf(element) === 'Alert')?.label;
@@ -4151,6 +4168,26 @@ async function walkBlockScoped(
     resolvedBy,
     t: deps.now(),
   });
+  // iOS names a system dialog on its window node. Android sends that node without a name, so the dialog's first
+  // text that is not a button speaks for it there.
+  const systemDialogWords = (screen: Screen): Exclude<Reason, string> => {
+    const title = screen.elements.find(
+      (element) =>
+        element.label?.trim() &&
+        element.kind !== 'button' &&
+        !element.offscreen &&
+        !element.ref.startsWith('react:'),
+    );
+    if (!title) return [];
+    const withheld = privacy.textWithheld(screen);
+    return [
+      ': ',
+      {
+        app: shown(privacy.redactElementLabel(title)),
+        ...(withheld ? { withheld } : {}),
+      },
+    ];
+  };
   // A dialog line refused before dispatch: the app alert in front is not one it may answer.
   const appAlertUnanswered = (
     item: Item,
@@ -8278,24 +8315,38 @@ async function walkBlockScoped(
           if (!found) {
             if (unsure) throw unresolvedText(item.target.quoted!);
             if (item.precondition) {
-              const refusal = {
-                code: 'BLOCK_START_MISSING',
-                message: redact(
-                  `the block starts on "${item.target.quoted}", which is not on screen; reach that screen before this block or re-record it`,
-                ),
-              };
+              // The read that failure.screen reports, so the words and the controls describe one screen.
+              const last = newest ?? observation.screen;
+              const covered = last.front === 'dialog';
+              const code = 'BLOCK_START_MISSING';
+              const start = `the block starts on "${item.target.quoted}", which`;
+              const why: Reason = covered
+                ? [
+                    `${start} QaReN cannot look for while a system dialog is in front of the app`,
+                    ...systemDialogWords(last),
+                    '; answer or close that dialog on the device, then run again',
+                  ]
+                : `${start} is not on screen; reach that screen before this block or re-record it`;
+              const outcome = failed(
+                item,
+                1,
+                typeof why === 'string' ? `${code}: ${redact(why)}` : [`${code}: `, ...why],
+                observation.screen,
+                await shoot(item),
+                undefined,
+                false,
+                'TARGET_NOT_FOUND',
+              );
+              if (covered && outcome.failure) {
+                outcome.failure.subreason = 'system-dialog-in-front';
+                outcome.failure.suggestion = startCoveredNext(
+                  item.line,
+                  !navigating && !deps.readOnly,
+                );
+              }
               return {
-                ...failed(
-                  item,
-                  1,
-                  `${refusal.code}: ${refusal.message}`,
-                  observation.screen,
-                  await shoot(item),
-                  undefined,
-                  false,
-                  'TARGET_NOT_FOUND',
-                ),
-                refusal: refuseItem(item, refusal),
+                ...outcome,
+                refusal: refuseItem(item, { code, message: renderForRun(why, privacy) }),
               };
             }
             if (replayMiss) throw replayMiss;
@@ -12584,12 +12635,7 @@ export async function runPlan(
       // when the run has a runtime input namespace, as the wire and receipt do.
       if (typeof reason === 'string' && isFixedPressRetryDetail(reason))
         return currentInputs()?.redactDeclared(reason) ?? reason;
-      return renderReason(
-        reason,
-        (text) => privacy.redact(text),
-        privacy.runTextWithheld() ??
-          (currentInputs()?.hasStrictInputs ? INPUT_SCREEN_TEXT_WITHHELD : undefined),
-      );
+      return renderForRun(reason, privacy);
     };
     // Before any block or result is written: an open process gap gets its last read, and what it proves replaces the
     // walk's own result. A cancelled run and a privacy refusal keep theirs.
