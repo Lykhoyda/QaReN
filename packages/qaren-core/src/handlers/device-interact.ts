@@ -1333,24 +1333,25 @@ async function runNativeVerifyInput(
 // read. An empty read waits there behind that work; any answer, also an error, shows that the app came past it.
 async function appSilence(client: CDPClient): Promise<AppSilence | undefined> {
   const until = performance.now() + defaultTimeout('android');
-  const left = () => Math.ceil(until - performance.now());
-  // The client reconnects by itself. While it still tries a link, that link already counts as connected, and a
-  // question on it is lost without an error if the client gives the link up.
-  const linked = async () => {
-    while (left() > 0 && (!client.isConnected || client.reconnectState.active))
-      await cancellableSleep(Math.min(200, left()));
-    return left() > 0;
-  };
   const ask = async (): Promise<AppSilence | undefined> => {
-    if (!(await linked())) return 'connection-lost';
-    return client.evaluate('0', false, Math.max(1, left()), 'read').then(
-      () => undefined,
-      (error: unknown) => {
-        if (isAbort(error) || error instanceof QaDispatchError) throw error;
-        if (error instanceof CDPProtocolError) return undefined;
-        return error instanceof CDPRequestTimeoutError ? 'no-answer' : 'connection-lost';
-      },
-    );
+    for (;;) {
+      // The client reconnects by itself. While it still tries a link, that link already counts as connected, and a
+      // question on it is lost without an error if the client gives the link up.
+      const linked = client.isConnected && !client.reconnectState.active;
+      // Read after the look and used without another wait, so that nothing starts once the limit has passed.
+      const left = Math.ceil(until - performance.now());
+      if (left <= 0) return 'connection-lost';
+      if (linked)
+        return client.evaluate('0', false, left, 'read').then(
+          () => undefined,
+          (error: unknown) => {
+            if (isAbort(error) || error instanceof QaDispatchError) throw error;
+            if (error instanceof CDPProtocolError) return undefined;
+            return error instanceof CDPRequestTimeoutError ? 'no-answer' : 'connection-lost';
+          },
+        );
+      await cancellableSleep(Math.min(200, left));
+    }
   };
   const silence = await ask();
   return silence === 'connection-lost' ? ask() : silence;

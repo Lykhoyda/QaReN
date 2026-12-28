@@ -303,6 +303,13 @@ test('a text is kept when the app first answers on the second link after a drop'
 });
 
 test('no question goes out on a link that the client still tries', async () => {
+  const early = appClient([undefined], 0, undefined, 1).client as Pick<
+    CDPClient,
+    'evaluate' | 'reconnectState'
+  >;
+  assert.equal(early.reconnectState.active, true);
+  await assert.rejects(early.evaluate('0'), NO_REPLY, 'the stand-in answers on a link still tried');
+
   const kept = appClient([undefined], 0, undefined, 1);
   const passes = await fill({ reads: [read('exact')], app: kept });
   assert.equal(passes.verdict, 'PASS', passes.reasons.join('\n'));
@@ -318,7 +325,35 @@ test('no question goes out on a link that the client still tries', async () => {
   failsOnceWith(await fill(untilItAnswers), UNCHANGED);
 });
 
+for (const [when, end, asked] of [
+  ['while QaReN looks', (pass: () => void) => pass(), 0],
+  ['right after the look', (pass: () => void) => queueMicrotask(pass), 1],
+] as const)
+  test(`a limit that ends ${when} at a ready link gives no question extra time`, async (t) => {
+    const now = performance.now.bind(performance);
+    let skipped = 0;
+    t.mock.method(performance, 'now', () => now() + skipped);
+    const app = appClient([undefined]);
+    const client = Object.create(app.client, {
+      reconnectState: {
+        get: () => {
+          end(() => (skipped += 20_000));
+          return { active: false };
+        },
+      },
+    });
+    const result = await fill({ reads: [read('exact')], app: { client } });
+    assert.equal(app.asked.length, asked);
+    if (!asked) return failsOnceWith(result, CONNECTION_LOST);
+    const limit = app.asked[0][2] as number;
+    assert.ok(limit > 9_000, `asked with the ${limit} ms that were left at the look`);
+  });
+
 test('a connection that stays away fails the Fill and names itself', async (t) => {
+  const warnings: string[] = [];
+  const warned = (warning: Error) => warnings.push(warning.name);
+  process.on('warning', warned);
+  t.after(() => process.off('warning', warned));
   const now = performance.now.bind(performance);
   let skipped = 0;
   t.mock.method(performance, 'now', () => now() + skipped);
@@ -329,6 +364,8 @@ test('a connection that stays away fails the Fill and names itself', async (t) =
   failsOnceWith(result, CONNECTION_LOST);
   assert.deepEqual(result.sent, ['type', 'verifyInput']);
   assert.equal(app.asked.length, 1);
+  // Node warns once about a timer with a negative time, which is a wait that began after the limit.
+  assert.equal(warnings.includes('TimeoutNegativeWarning'), false);
 
   const again = await fill({ reads: [read('exact')], app: appClient([CLOSED], 1) });
   failsOnceWith(again, CONNECTION_LOST);
