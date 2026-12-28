@@ -1011,10 +1011,11 @@ fn subprocess_fixture_worker() {
         .unwrap();
     until(|| dir.join("kill-ready").exists());
     killed.handle.kill_group();
-    assert_eq!(
-        std::fs::read_to_string(dir.join("killed.log")).unwrap(),
-        "kill tail [REDACTED_SECRET]"
-    );
+    // The kill waits only for the shell. Its sleep can hold stderr open a moment longer, and the
+    // log helper keeps an unfinished line back until every holder has closed it.
+    let killed_log = || std::fs::read_to_string(dir.join("killed.log")).unwrap();
+    until(|| !killed_log().is_empty());
+    assert_eq!(killed_log(), "kill tail [REDACTED_SECRET]");
 
     runner
         .spawn_group(
