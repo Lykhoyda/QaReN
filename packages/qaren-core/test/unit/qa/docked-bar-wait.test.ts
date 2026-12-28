@@ -7,7 +7,7 @@ import { parsePlan } from '../../../dist/qa/plan.js';
 import { fieldView, scrollUntilEvidence } from '../../../dist/qa/resolve.js';
 import { dockedBarOf } from '../../../dist/qa/screen.js';
 import { runPlan } from '../../../dist/qa/walker.js';
-import { barReading, recordedBar, type BarScreen } from './docked-bar-fixtures.ts';
+import { barReading, recordedBar, type BarRow, type BarScreen } from './docked-bar-fixtures.ts';
 import { scriptedJudge, walker } from './judgment-fixtures.ts';
 import type { Frame } from './paint-cover-fixtures.ts';
 
@@ -86,6 +86,11 @@ test('a Wait and an Expect field pass on the field of a docked bar', async () =>
   );
 });
 
+test('a Wait keeps failing on a bar under a panel that a library puts in the window of the keyboard', async () => {
+  // OverKeyboardView of react-native-keyboard-controller 1.22.6, over the whole bar and the keys.
+  await fails('Under words', recordedBar('panel'));
+});
+
 // None of the screens below was recorded: each changes one view of a recorded one. The bar's corner is at [0, 529].
 const withLid = (frame: Frame, pointerEvents?: 'none'): BarScreen => {
   const bar = recordedBar('cover');
@@ -132,6 +137,46 @@ test("a Wait keeps failing on a bar's button under a view of a higher window wit
   const top = tools.everyView.findLastIndex(([, type]) => type === 'Window');
   tools.everyView.push([top, 'Other', null, 'Saved', [...frame], true]);
   await fails('Finish', tools);
+});
+
+test("a Wait keeps failing under an app's view that lies exactly over the bar in the keyboard's window", async () => {
+  // iOS lists one see-through view of its own there, without a name and beside the keyboard. Nothing tells a second one
+  // from it.
+  const { everyView } = recordedBar('tools');
+  const over: Frame = [0, 529, 402, 44];
+  const own = everyView.findLastIndex(
+    ([, type, testID, label, frame]) =>
+      type === 'Other' && !testID && !label && `${frame}` === `${over}`,
+  );
+  const [beside] = everyView[own];
+  const window = everyView.findLastIndex(([, type]) => type === 'Window');
+  const second = recordedBar('tools');
+  second.everyView.push([beside, 'Other', null, null, over, true]);
+  await fails('Finish', second);
+  // The app's view alone is not taken for iOS's either when it has a name or hangs from the window itself.
+  const alone: BarRow[] = [
+    [window, 'Other', null, null, over, true],
+    [beside, 'Other', 'app-panel', null, over, true],
+    [beside, 'Other', null, 'Panel', over, true],
+  ];
+  for (const row of alone) {
+    const covered = recordedBar('tools');
+    covered.everyView[own] = row;
+    await fails('Finish', covered);
+  }
+});
+
+test("a Wait passes on a docked bar with an app's own view named inputView behind the keyboard", async () => {
+  // iOS's layer of that name starts at y 573 and the keyboard at 590. A view as high as either is a natural spacer.
+  for (const top of [563, 573, 574, 589]) {
+    const tools = recordedBar('tools');
+    for (const row of [...tools.short, ...tools.everyView])
+      if (row[2] === 'proof-row-behind') {
+        row[2] = 'inputView';
+        row[4] = [0, top, 402, 874 - top];
+      }
+    await passes('Finish', tools);
+  }
 });
 
 test("a Wait passes on the bar's words over an app's row that starts behind them", async () => {

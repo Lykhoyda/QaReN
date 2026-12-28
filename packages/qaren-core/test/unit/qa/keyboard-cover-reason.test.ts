@@ -15,7 +15,7 @@ import { literalCarriers } from '../../../dist/qa/rendered-text.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
-import { recordedBar } from './docked-bar-fixtures.ts';
+import { recordedBar, type BarScreen } from './docked-bar-fixtures.ts';
 
 // Intent: when the on-screen keyboard is why a Wait or a literal check missed its target, the failure
 // and its next step say so, on iOS as on Android, also when the screen's text is withheld or a login
@@ -437,7 +437,8 @@ test("iOS does not take an app's own view named inputView for the keyboard", asy
       return [parent, type, testID === 'inputView' && !layer ? null : testID, ...row];
     });
     const view: Row = [0, 'Other', 'inputView', null, [0, top, width, height - top], true];
-    return inserted(kept, 1, [view]);
+    // These readings list the top window first, so the app's views come after iOS's.
+    return inserted(kept, kept.length, [view]);
   };
   const passes = async (word: string, rows: Row[]) => {
     const { outcome, seen } = await walked(`✓ "${word}"`, onSE(rows));
@@ -449,19 +450,26 @@ test("iOS does not take an app's own view named inputView for the keyboard", asy
   await passes('Bar finish', withView(SE.bar, 100, true));
   await passes('Done', withView(withBar(PROFILE.wait), 100, true));
   await passes('Ready for the demo', withView(PROFILE.wait, 100, false));
-  for (const top of [0, 100])
+  for (const top of [0, 100, 434, 450])
     namesTheKeyboard(await walked('✓ "Echo"', onSE(withView(SE.letters, top, true))), 'text');
 });
 
 test("iOS names the keyboard over words that an app's own view named inputView holds", async () => {
   // Recorded on an iPhone 17 simulator, iOS 27.2: the app's view runs from y 256 past the bottom of the screen, and the
   // reading of every view lists it before iOS's own layer.
-  const { short, everyView } = recordedBar('own');
-  const named = everyView.flatMap(([, , testID, , [, y]]) => (testID === 'inputView' ? [y] : []));
-  assert.deepEqual(named, [256, 573]);
-  const shown = { wait: ios('wait', short), full: ios('full', everyView) };
-  for (const line of ['✓ "Deep words"', '1. Wait for "Deep words" to appear'])
-    namesTheKeyboard(await walked(line, shown), 'text');
+  const views = ({ everyView }: BarScreen) =>
+    everyView.flatMap(([, , testID, , [, y]]) => (testID === 'inputView' ? [y] : []));
+  assert.deepEqual(views(recordedBar('own')), [256, 573]);
+  // Only 256 is recorded. The others start level with iOS's layer, then between it and the keyboard at y 590.
+  for (const top of [256, 573, 574, 589]) {
+    const own = recordedBar('own');
+    for (const [, , testID, , frame] of [...own.short, ...own.everyView])
+      if (testID === 'inputView' && frame[1] === 256) frame.splice(1, 3, top, 402, 991 - top);
+    assert.deepEqual(views(own), [top, 573]);
+    const shown = { wait: ios('wait', own.short), full: ios('full', own.everyView) };
+    for (const line of ['✓ "Deep words"', '1. Wait for "Deep words" to appear'])
+      namesTheKeyboard(await walked(line, shown), 'text');
+  }
 });
 
 test('iOS finds no such strip over a keyboard narrower than the screen unless the views around it show one', async () => {

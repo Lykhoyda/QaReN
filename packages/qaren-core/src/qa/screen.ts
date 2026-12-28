@@ -1120,22 +1120,21 @@ export function join(
       : keyboardFrame;
   // The strip above the reported frame starts at the layer iOS names `inputView`, where the keyboard itself does with or
   // without an app's bar docked on it. An app can use that name too: a view from the top of the screen is not that
-  // layer, and of several the lowest is. keyboardDrawnTop only bounds the strip, since under such a bar it is the top of
+  // layer, and of several it is the one in the higher window, wherever they start. A short reading lists the top window
+  // first, and one of every view last. keyboardDrawnTop only bounds the strip, since under such a bar it is the top of
   // the bar, which is in plain view. An iPhone with a Home button gives no such bound in a short reading; there a
   // keyboard as wide as the screen, so not a floating one, does without, if iOS's view around it is listed. Android
   // lists no such view and never gives a bound, and only an app uses the name there.
-  const layer = nodes.reduce<number | undefined>(
-    (lowest, { identifier, rect }, i) =>
-      identifier === 'inputView' &&
-      rect &&
-      keyboardFrame &&
-      contains(rect, keyboardFrame) &&
-      rect.y > (screenRect?.y ?? 0) &&
-      (lowest === undefined || rect.y > nodes[lowest].rect!.y)
-        ? i
-        : lowest,
-    undefined,
+  const layers = nodes.flatMap(({ identifier, rect }, i) =>
+    identifier === 'inputView' &&
+    rect &&
+    keyboardFrame &&
+    contains(rect, keyboardFrame) &&
+    rect.y > (screenRect?.y ?? 0)
+      ? [i]
+      : [],
   );
+  const layer = ownWindow ? layers.at(-1) : layers[0];
   const highestStart =
     keyboardDrawnTop ?? (fullWidth && keyboardContainer !== undefined ? -Infinity : Infinity);
   const stripTop = layer === undefined ? Infinity : Math.max(highestStart, nodes[layer].rect!.y);

@@ -1144,8 +1144,7 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
   const window = bar && ancestorsOf(element).find(isWindow);
   if (bar && !window) return false;
   const behind = window ? screen.elements.indexOf(window) : 0;
-  const keyboard = bar && screen.elements.find((e) => nativeTypeOf(e) === 'Keyboard');
-  const keyboardWindow = keyboard && ancestorsOf(keyboard).find(isWindow);
+  const seeThrough = bar ? keyboardViewsOver(bar, screen) : [];
   const inAlert = insideAlert(element);
   const touch = reactTouchAt(screen, x, y, bar);
   // Nothing of the app lies over its alert, and React knows none of the alert's views.
@@ -1167,12 +1166,8 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     if (inAlert && behindAppAlert(other, screen)) return false;
     const rect = elementFrame(other);
     if (!rect || !pointInside(x, y, rect)) return false;
-    // React's answer above says nothing of a window over the bar's. iOS holds the keyboard in such a window, in see-through
-    // views that span the bar too; a view of any other window over the bar may be an app's banner.
-    if (window && !ancestorsOf(other).includes(window))
-      return !(
-        holds(rect, open) && [other, ...ancestorsOf(other)].some((e) => e === keyboardWindow)
-      );
+    // React's answer above says nothing of a window over the bar's, where an app can show a banner.
+    if (window && !ancestorsOf(other).includes(window)) return !seeThrough.includes(other);
     // Neither of these tells a cover, so React's answer above stands for both. iOS lists see-through views of the whole
     // area over every React Native screen. It lists the views of a list by position, so the card around an element can
     // stand beside it, before it.
@@ -1183,6 +1178,23 @@ function seenInKeyboardMargin(element: Element, screen: Screen): boolean {
     // The element is on top, so a view that would take the touch without it lies under it or is its own content.
     return !touch?.takenBy(other) && !inScrollIndicator(other);
   });
+}
+
+/**
+ * The see-through views of iOS's own that span a docked [bar] from the keyboard's window: those that hold the keyboard,
+ * and beside it one without a name that keeps the bar's place. A library can put an app's panel in that window too. Of
+ * two that could keep the place one is the app's, and nothing tells which, so neither counts.
+ */
+function keyboardViewsOver(bar: Rect, screen: Screen): readonly Element[] {
+  const keyboard = screen.elements.find((e) => nativeTypeOf(e) === 'Keyboard');
+  const holders = keyboard ? ancestorsOf(keyboard) : [];
+  const places = screen.elements.filter((e) => {
+    const [holder] = ancestorsOf(e);
+    const rect = elementFrame(e);
+    if (e.testID || e.label || !rect || !nearRect(rect, bar)) return false;
+    return holders.includes(holder) && !isWindow(holder);
+  });
+  return places.length === 1 ? [...holders, ...places] : holders;
 }
 
 // Which of the app's views lies on top at a point, of those that take touches; undefined without React's evidence. With

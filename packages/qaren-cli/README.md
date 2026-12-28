@@ -5627,9 +5627,13 @@ stands in that margin too. A Wait for its text or for a testID on it, and an
 `Expect field` line for its field, pass when the same extra reading shows the
 middle of the element uncovered: no view of that bar that takes touches may lie
 over it, and no view of a window above the bar. A window of the app over the bar
-counts as such a view even when it is clear; only the keyboard's own window does
-not. A bar's words iOS lists and React does not, as on a bar built natively or in
-a release build, stay covered. So does a testID on a bar that shows no text and no
+counts as such a view even when it is clear, and so does a panel the app has in
+the keyboard's own window, where some libraries put what they draw over the
+keys. Only iOS's own views there do not: the ones that hold the keyboard, and
+one without a name in exactly the bar's frame. When iOS lists two such views
+without a name, one of them can be the app's, so the bar stays covered. A bar's
+words iOS lists and React does not, as on a bar built natively or in a release
+build, stay covered. So does a testID on a bar that shows no text and no
 accessibility label at all, because the readings a line polls do not list such a
 bar. When an app has several bars with the same text or testID in the same place,
 each of them has to show it uncovered, because React does not tell which one is
