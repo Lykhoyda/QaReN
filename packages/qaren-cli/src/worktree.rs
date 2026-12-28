@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 // About six seconds in all. Each try of a fetch goes to origin again, so the pauses grow.
-const HALF_WRITTEN_PAUSES_MS: [u64; 7] = [50, 100, 200, 400, 800, 1600, 3200];
+const CHANGING_WORKTREE_PAUSES_MS: [u64; 7] = [50, 100, 200, 400, 800, 1600, 3200];
 
 pub fn pr_worktree_path(run_dir: &Path) -> PathBuf {
     run_dir.join("wt")
@@ -23,8 +23,8 @@ pub(crate) fn git(
 ) -> CmdOutput {
     let spec = CmdSpec::new(label, "git", args, timeout).cwd(cwd);
     let mut output = runner.run(&spec);
-    for pause in HALF_WRITTEN_PAUSES_MS {
-        if !met_half_written_worktree(&output) {
+    for pause in CHANGING_WORKTREE_PAUSES_MS {
+        if !met_changing_worktree(&output) {
             break;
         }
         runner.sleep(Duration::from_millis(pause));
@@ -33,12 +33,15 @@ pub(crate) fn git(
     output
 }
 
-// `git worktree add` creates .git/worktrees/<name>/commondir empty and then fills it, with no lock that other commands
-// respect. A fetch, worktree add or worktree remove reads that file of every worktree and dies when it is empty, before
-// it changes a worktree. The other command can be another run's or the person's own, so a lock of QaReN's cannot
-// prevent this. Only the path is compared: git translates the words around it.
-fn met_half_written_worktree(output: &CmdOutput) -> bool {
-    let names_it = |line: &str| line.contains("worktrees/") && line.contains("/commondir");
+// A fetch, worktree add or worktree remove reads .git/worktrees/<name>/commondir of every worktree, with no lock, and
+// dies, leaving every worktree as it was, when another command is at work on one: `git worktree add` creates the file
+// empty and then fills it, and `git worktree remove` can delete the folder between the read and its use. The other
+// command can be another run's or the person's own, so a lock of QaReN's cannot prevent this. Git translates the words
+// around the file's path, but never "Invalid path".
+fn met_changing_worktree(output: &CmdOutput) -> bool {
+    let names_it = |line: &str| {
+        line.contains("worktrees/") && (line.contains("/commondir") || line.contains("Invalid path"))
+    };
     !output.ok() && !output.timed_out && output.stderr.lines().any(names_it)
 }
 
@@ -53,14 +56,14 @@ fn failed(detail: String) -> Failure {
 
 fn git_failed(what: &str, output: &CmdOutput) -> Failure {
     let detail = format!("{what} failed: {}", output.summary());
-    if !met_half_written_worktree(output) {
+    if !met_changing_worktree(output) {
         return failed(detail);
     }
     Failure::new(
         "pr",
         FailureCode::PrWorktreeFailed,
         detail,
-        "wait until no other git command runs in this repository, then re-run; if a commondir file below .git/worktrees is still empty then, a git worktree add was stopped part way: move that file's folder out of .git/worktrees and re-run",
+        "wait until no other git command runs in this repository, then re-run; if the error names the same folder below .git/worktrees again, a git worktree command was stopped part way: move that folder out of .git/worktrees and re-run",
     )
 }
 
@@ -681,48 +684,51 @@ mod tests {
         assert!(real_git(&repo, &["for-each-ref", "refs/qaren/pr/"]).is_empty());
     }
 
-    // Another worktree of the checkout, with its commondir file empty: the state on disk between the moment
-    // `git worktree add` creates that file and the moment it fills it. Answers the file and what belongs in it.
-    fn half_added_worktree(root: &Path, repo: &Path) -> (PathBuf, Vec<u8>) {
+    // Another worktree of the checkout. Answers its commondir file and what belongs in it.
+    fn other_worktree(root: &Path, repo: &Path) -> (PathBuf, Vec<u8>) {
         real_git(repo, &["fetch", "origin", "pull/13/head"]);
         real_git(repo, &["worktree", "add", "--detach", root.join("other").to_str().unwrap(), "FETCH_HEAD"]);
         let commondir = repo.join(".git/worktrees/other/commondir");
         let content = std::fs::read(&commondir).unwrap();
-        std::fs::write(&commondir, "").unwrap();
         (commondir, content)
     }
 
     // Intent: the bug this fixes. Two `qaren pr` runs share a checkout, and one ended with git's "failed to read
-    // .git/worktrees/wt/commondir" because the other was adding its worktree at that moment.
+    // .git/worktrees/wt/commondir" because the other was adding its worktree at that moment. Under load, a worktree
+    // that is just being removed ends a run the same way, with "Invalid path '<repo>/.git/worktrees/wt'".
     #[test]
-    fn a_worktree_another_command_is_still_adding_does_not_end_a_pull_request_run() {
-        let root = crate::test_tmp::TestDir::new("qaren-half-added");
+    fn a_worktree_another_command_adds_or_removes_does_not_end_a_pull_request_run() {
+        let root = crate::test_tmp::TestDir::new("qaren-changing-worktree");
         let (repo, first, _) = checkout_with_two_pull_requests(&root);
-        let (commondir, content) = half_added_worktree(&root, &repo);
+        let (commondir, content) = other_worktree(&root, &repo);
         let wt = root.join("run/wt");
-        for step in ["fetch", "add", "remove"] {
-            std::fs::write(&commondir, "").unwrap();
-            let mut pauses = 0;
-            let mut other_add_ends = |_| {
-                pauses += 1;
-                if pauses == 2 {
-                    std::fs::write(&commondir, &content).unwrap();
+        // Empty is what an add leaves for an instant. The path through an absent folder makes git fail as it does when
+        // the entry is deleted between the read and its use, a moment no file on disk can hold still.
+        for (other, broken) in [("adds", ""), ("removes", "gone/../../..")] {
+            for step in ["fetch", "add", "remove"] {
+                std::fs::write(&commondir, broken).unwrap();
+                let mut pauses = 0;
+                let mut other_command_ends = |_| {
+                    pauses += 1;
+                    if pauses == 2 {
+                        std::fs::write(&commondir, &content).unwrap();
+                    }
+                };
+                let mut runner = RealGit { after_fetch: None, pause: &mut other_command_ends };
+                match step {
+                    "fetch" => fetch_head(&mut runner, &repo, &first).unwrap(),
+                    "add" => {
+                        add_prepared(&mut runner, &repo, &first, &wt).unwrap();
+                        assert_eq!(real_git(&wt, &["rev-parse", "HEAD"]), first.head_ref_oid);
+                    }
+                    _ => {
+                        let outcome = remove(&mut runner, &repo, &wt);
+                        assert!(matches!(outcome, Outcome::RemovedBytes(_)), "{other}: {}", outcome.render());
+                        assert!(!wt.exists());
+                    }
                 }
-            };
-            let mut runner = RealGit { after_fetch: None, pause: &mut other_add_ends };
-            match step {
-                "fetch" => fetch_head(&mut runner, &repo, &first).unwrap(),
-                "add" => {
-                    add_prepared(&mut runner, &repo, &first, &wt).unwrap();
-                    assert_eq!(real_git(&wt, &["rev-parse", "HEAD"]), first.head_ref_oid);
-                }
-                _ => {
-                    let outcome = remove(&mut runner, &repo, &wt);
-                    assert!(matches!(outcome, Outcome::RemovedBytes(_)), "{}", outcome.render());
-                    assert!(!wt.exists());
-                }
+                assert_eq!(pauses, 2, "{other}, {step}: this git no longer fails here, so nothing was waited for");
             }
-            assert_eq!(pauses, 2, "{step}: this git no longer fails on the empty file, so nothing was waited for");
         }
     }
 
@@ -732,7 +738,8 @@ mod tests {
     fn a_worktree_that_is_never_finished_refuses_in_time_with_a_step_that_works() {
         let root = crate::test_tmp::TestDir::new("qaren-never-added");
         let (repo, first, _) = checkout_with_two_pull_requests(&root);
-        let (commondir, _) = half_added_worktree(&root, &repo);
+        let (commondir, _) = other_worktree(&root, &repo);
+        std::fs::write(&commondir, "").unwrap();
         let wt = root.join("run/wt");
         for step in ["fetch", "add"] {
             let mut waited = Duration::ZERO;
@@ -745,7 +752,7 @@ mod tests {
             .unwrap_err();
             assert_eq!(failure.code, FailureCode::PrWorktreeFailed, "{step}");
             assert!(failure.detail.contains(".git/worktrees/other/commondir"), "{step}: {}", failure.detail);
-            assert!(failure.next_action.contains("move that file's folder out of .git/worktrees"), "{step}: {}", failure.next_action);
+            assert!(failure.next_action.contains("move that folder out of .git/worktrees"), "{step}: {}", failure.next_action);
             assert!(waited > Duration::ZERO && waited < Duration::from_secs(10), "{step}: {waited:?}");
         }
         std::fs::rename(commondir.parent().unwrap(), root.join("moved")).unwrap();

@@ -10277,11 +10277,12 @@ commit, both before the lease and again before the walk. Fetch verification uses
 a per-run local ref rather than shared `FETCH_HEAD`, so concurrent PR runs
 verify their own fetched commits.
 
-Git briefly leaves an empty `commondir` file in `.git/worktrees/<name>` while it adds a
-worktree, and a fetch, worktree add or worktree remove that reads it in that moment fails.
-`qaren pr` and `qaren publish` then run the same Git command again, at most seven times with
-growing pauses of about six seconds in total. If the file stays empty, `qaren pr` ends in
-`PR_WORKTREE_FAILED`, and the next action says how to clear an entry that was never finished.
+A fetch, worktree add or worktree remove fails when it reads a worktree's entry in
+`.git/worktrees` at the moment another Git command adds or removes that worktree: Git reports
+`failed to read .git/worktrees/<name>/commondir` or `Invalid path`. `qaren pr` and `qaren publish`
+then run the same Git command again, at most seven times with growing pauses of about six seconds
+in total. If the error stays, `qaren pr` ends in `PR_WORKTREE_FAILED`, and the next action says how
+to clear an entry that a stopped command left unfinished.
 
 On iOS the simulator screen is recorded from just before the walk to just after
 it. On Android, `pr` follows the [Android run contract](#check-a-plan).
