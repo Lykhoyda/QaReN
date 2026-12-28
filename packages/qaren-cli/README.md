@@ -10169,6 +10169,12 @@ local Expo module, and for the Gradle plugin a module brings. Of all this, the
 source package or a JavaScript build named `build` has no build script beside it, so
 its files still count. The cost is that QaReN does not notice an edit to a file of
 your own inside one of these excluded folders, whether you committed it or not.
+Git lists a repository inside the checkout, such as a submodule or a local Expo
+module kept as its own repository, as one folder. QaReN reads that repository's own
+Git status and commit too, so each changed or untracked file in it is compared,
+excluded and named by the rules above, and moving it to another commit is a change.
+For a submodule, files that its Git `ignore` setting leaves out, such as with
+`submodule.<name>.ignore = untracked`, are left out here too.
 Changes outside these exclusions, including a nested app's `.qaren/config.yaml`,
 other files or folders under its `.qaren/playbooks`, or source files, and
 renames crossing the excluded boundary remain candidate changes.

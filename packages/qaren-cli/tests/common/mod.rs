@@ -414,7 +414,9 @@ pub fn base_record(
             git_sha: "b".repeat(40),
             git_dirty: false,
             lockfile_sha256: Some("c".repeat(64)),
-            worktree_fingerprint: Some(qaren::candidate::worktree_fingerprint(repo_root, "").unwrap()),
+            worktree_fingerprint: Some(
+                qaren::candidate::worktree_fingerprint(repo_root, "", &Default::default()).unwrap(),
+            ),
             package_manager: None,
         },
         phase,

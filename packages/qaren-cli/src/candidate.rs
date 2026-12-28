@@ -213,7 +213,11 @@ struct FileState {
 }
 
 // None is a file that is no longer there.
-fn file_state(repo_root: &Path, path: &str) -> Result<Option<FileState>, &'static str> {
+fn file_state(
+    repo_root: &Path,
+    path: &str,
+    commits: &BTreeMap<String, String>,
+) -> Result<Option<FileState>, &'static str> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let relative = Path::new(path);
@@ -252,6 +256,8 @@ fn file_state(repo_root: &Path, path: &str) -> Result<Option<FileState>, &'stati
     } else if metadata.is_file() {
         let content = std::fs::read(&full).map_err(|_| "cannot read dirty candidate file")?;
         (b"file", content)
+    } else if let Some(commit) = commits.get(path) {
+        (b"commit", commit.as_bytes().to_vec())
     } else {
         return Err("git status entry is not a candidate file");
     };
@@ -262,9 +268,11 @@ fn file_state(repo_root: &Path, path: &str) -> Result<Option<FileState>, &'stati
     }))
 }
 
+// `commits` holds the commit of each repository inside the checkout that `porcelain` lists, by its path there.
 pub fn worktree_fingerprint(
     repo_root: &Path,
     porcelain: &str,
+    commits: &BTreeMap<String, String>,
 ) -> Result<WorktreeFingerprint, String> {
     let entries = parse_porcelain_z(porcelain).ok_or("invalid git status records")?;
     let mut digest = Sha256::new();
@@ -279,7 +287,7 @@ pub fn worktree_fingerprint(
     }
     let mut files = BTreeMap::new();
     for (path, mut state) in states {
-        let file = file_state(repo_root, path)
+        let file = file_state(repo_root, path, commits)
             .map_err(|why| format!("{why}: {}", failure_file_phrase(path, None)))?;
         digest.update((path.len() as u64).to_le_bytes());
         digest.update(path.as_bytes());
@@ -356,6 +364,220 @@ fn serialize_porcelain_z<'a>(entries: impl IntoIterator<Item = PorcelainEntry<'a
         }
     }
     serialized
+}
+
+#[derive(Default)]
+struct WorktreeState {
+    porcelain: String,
+    commits: BTreeMap<String, String>,
+}
+
+fn run_git(
+    runner: &mut dyn Runner,
+    spec: &CmdSpec,
+    name: &str,
+    folder: &str,
+) -> Result<String, String> {
+    let output = runner.run(spec);
+    if output.ok() {
+        return Ok(output.stdout);
+    }
+    let place = if folder.is_empty() {
+        String::new()
+    } else {
+        format!(" in {}", failure_file_phrase(folder, None))
+    };
+    Err(format!("git {name} failed{place}: {}", output.summary()))
+}
+
+// Git sets these for a hook or a `git rebase --exec` command, and they win over `-C`: a command in a repository inside
+// the checkout would answer for the checkout's own.
+fn for_nested_repository(spec: CmdSpec) -> CmdSpec {
+    spec.env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+}
+
+// Git lists a repository inside the checkout, such as a submodule, as one folder, whatever changed in it. Its own
+// listing joins the checkout's here, so a file in it is left out, compared and named like any other.
+fn read_worktree(
+    runner: &mut dyn Runner,
+    repo_root: &Path,
+    app_root: &Path,
+) -> Result<WorktreeState, String> {
+    let mut state = WorktreeState::default();
+    let mut unread = vec![(String::new(), "--untracked-files=all")];
+    while let Some((folder, untracked)) = unread.pop() {
+        let repository = match folder.as_str() {
+            "" => repo_root.to_path_buf(),
+            folder => repo_root.join(folder),
+        };
+        let repository = repository.to_string_lossy();
+        let mut status = CmdSpec::new(
+            "git-dirty",
+            "git",
+            &[
+                "-C",
+                &repository,
+                "status",
+                "--porcelain=v1",
+                "-z",
+                untracked,
+            ],
+            30,
+        );
+        if !folder.is_empty() {
+            // Git may otherwise rewrite the index in that repository's .git, which can lie in a folder the build reads.
+            status = for_nested_repository(status).env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        let listed = run_git(runner, &status, "status --porcelain=v1 -z", &folder)?;
+        let listed =
+            porcelain_without_qaren_state(&below_folder(&folder, listed), repo_root, app_root);
+        let Some(entries) = parse_porcelain_z(&listed) else {
+            state.porcelain.push_str(&listed);
+            continue;
+        };
+        for mut entry in entries {
+            let path = entry.path.trim_end_matches('/');
+            let staged_only;
+            if is_repository(&repo_root.join(path)) {
+                let change = repository_change(runner, &repository, &folder, entry)?;
+                if let Some(untracked) = change.listing {
+                    unread.push((format!("{path}/"), untracked));
+                }
+                if let Some(staged) = entry.status.strip_suffix('M').filter(|_| !change.moved) {
+                    staged_only = format!("{staged} ");
+                    if staged_only.trim().is_empty() {
+                        continue;
+                    }
+                    entry.status = &staged_only;
+                }
+                let commit = head_commit(runner, repo_root, path)?;
+                state.commits.insert(entry.path.to_string(), commit);
+            }
+            state.porcelain.push_str(&serialize_porcelain_z([entry]));
+        }
+    }
+    Ok(state)
+}
+
+// The paths of a repository's own listing, as the checkout around it names them.
+fn below_folder(folder: &str, porcelain: String) -> String {
+    if folder.is_empty() {
+        return porcelain;
+    }
+    let Some(entries) = parse_porcelain_z(&porcelain) else {
+        return porcelain;
+    };
+    let mut below = String::new();
+    for entry in entries {
+        let path = format!("{folder}{}", entry.path);
+        let original_path = entry.original_path.map(|path| format!("{folder}{path}"));
+        below.push_str(&serialize_porcelain_z([PorcelainEntry {
+            status: entry.status,
+            path: &path,
+            original_path: original_path.as_deref(),
+        }]));
+    }
+    below
+}
+
+// A link to a repository is a file of the checkout.
+fn is_repository(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        && std::fs::symlink_metadata(path.join(".git")).is_ok()
+}
+
+struct RepositoryChange {
+    // It is at another commit than the one the checkout's index records.
+    moved: bool,
+    // How to list its own changes, when it has any.
+    listing: Option<&'static str>,
+}
+
+// Git answers from the submodule's `ignore` setting: what a person told Git to leave out there must stay left out.
+fn repository_change(
+    runner: &mut dyn Runner,
+    parent: &str,
+    folder: &str,
+    entry: PorcelainEntry<'_>,
+) -> Result<RepositoryChange, String> {
+    // The index records no commit for these, so Git says nothing of what changed inside.
+    if entry.status == "??" || entry.status.ends_with('T') {
+        return Ok(RepositoryChange {
+            moved: true,
+            listing: Some("--untracked-files=all"),
+        });
+    }
+    let path = entry.path.strip_prefix(folder).unwrap_or(entry.path);
+    let mut status = CmdSpec::new(
+        "git-submodule-state",
+        "git",
+        &[
+            "-C",
+            parent,
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            path,
+        ],
+        30,
+    )
+    .env("GIT_LITERAL_PATHSPECS", "1")
+    .env("GIT_OPTIONAL_LOCKS", "0");
+    if !folder.is_empty() {
+        status = for_nested_repository(status);
+    }
+    let listed = run_git(runner, &status, "status --porcelain=v2 -z", folder)?;
+    // Header lines may come first: a person's `status.showStash` setting adds one.
+    let record = listed.split('\0').find(|line| !line.starts_with('#'));
+    // <record type> SP <status> SP S<C: moved><M: tracked changes><U: untracked files> SP ...
+    let Some(flags) = record.and_then(|record| record.split(' ').nth(2)) else {
+        return Err(format!(
+            "git status --porcelain=v2 -z did not answer for {}",
+            failure_file_phrase(entry.path, None)
+        ));
+    };
+    Ok(RepositoryChange {
+        moved: flags.contains('C'),
+        listing: match (flags.contains('M'), flags.contains('U')) {
+            (_, true) => Some("--untracked-files=all"),
+            (true, false) => Some("--untracked-files=no"),
+            (false, false) => None,
+        },
+    })
+}
+
+fn head_commit(runner: &mut dyn Runner, repo_root: &Path, path: &str) -> Result<String, String> {
+    let repository = repo_root.join(path);
+    let head = runner.run(&for_nested_repository(CmdSpec::new(
+        "git-submodule-head",
+        "git",
+        &[
+            "-C",
+            &repository.to_string_lossy(),
+            "rev-parse",
+            "--quiet",
+            "--verify",
+            "HEAD",
+        ],
+        20,
+    )));
+    // Git answers this way, without a message, before the repository's first commit.
+    if head.exit_code == Some(1) && head.stderr.is_empty() {
+        return Ok("none".to_string());
+    }
+    if !head.ok() {
+        return Err(format!(
+            "git rev-parse HEAD failed in {}: {}",
+            failure_file_phrase(path, None),
+            head.summary()
+        ));
+    }
+    Ok(head.stdout.trim().to_string())
 }
 
 pub(crate) fn is_untracked_watchman_cookie(
@@ -797,40 +1019,22 @@ fn verify_unchanged_inner(
             recorded.git_sha
         )));
     }
-    let porcelain = runner.run(&CmdSpec::new(
-        "git-dirty",
-        "git",
-        &[
-            "-C",
-            &repo_root,
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-        ],
-        30,
-    ));
-    if !porcelain.ok() {
-        return Err(Unreadable(format!(
-            "git status --porcelain=v1 -z failed: {}",
-            porcelain.summary()
-        )));
-    }
-    let project_state = porcelain_without_qaren_state(
-        &porcelain.stdout,
+    let state = read_worktree(
+        runner,
         &recorded.repo_root,
         recorded.app_root.as_ref().unwrap_or(&recorded.project_root),
-    );
+    )
+    .map_err(Unreadable)?;
     let project_state = if tolerate_integration {
         filter_integration_entries(
             runner,
             &recorded.repo_root,
             &recorded.project_root,
-            &project_state,
+            &state.porcelain,
         )
         .map_err(Unreadable)?
     } else {
-        project_state
+        state.porcelain
     };
     let dirty_now = !project_state.trim().is_empty();
     if dirty_now != recorded.git_dirty {
@@ -852,7 +1056,8 @@ fn verify_unchanged_inner(
             recorded.git_dirty
         )));
     }
-    let now = worktree_fingerprint(&recorded.repo_root, &project_state).map_err(Drifted)?;
+    let now = worktree_fingerprint(&recorded.repo_root, &project_state, &state.commits)
+        .map_err(Drifted)?;
     if let Some(before) = &recorded.worktree_fingerprint {
         if before != &now {
             let digests = format!("recorded fingerprint {}, now {}", before.digest, now.digest);
@@ -1156,46 +1361,27 @@ pub fn resolve_with(
             "check out the pinned revision or update the scenario",
         ));
     }
-    let porcelain = runner.run(&CmdSpec::new(
-        "git-dirty",
-        "git",
-        &[
-            "-C",
-            &repo_root.to_string_lossy(),
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-        ],
-        30,
-    ));
-    if !porcelain.ok() {
-        return Err(Failure::new(
+    let git_unavailable = |detail: String| {
+        Failure::new(
             "validate",
             FailureCode::CandidateGitUnavailable,
-            format!(
-                "git status --porcelain=v1 -z failed: {}",
-                porcelain.summary()
-            ),
+            detail,
             "ensure git can inspect the checkout",
-        ));
-    }
+        )
+    };
+    let state = read_worktree(runner, &repo_root, app_root.unwrap_or(&project_root))
+        .map_err(git_unavailable)?;
     // A pull request's checkout is compared with its pinned head before its package files are read. A clean status at
     // that head proves its tracked files; it cannot see an ignored or sparse-checkout-omitted manager input, which
     // `check_head_manager_inputs` proves before this runs.
     if let Some(pinned) = pull_request.map(|pr| pr.info.head_ref_oid.as_str()) {
-        let state = porcelain_without_qaren_state(
-            &porcelain.stdout,
-            &repo_root,
-            app_root.unwrap_or(&project_root),
-        );
-        if git_sha != pinned || !state.trim().is_empty() {
+        let dirty = !state.porcelain.trim().is_empty();
+        if git_sha != pinned || dirty {
             return Err(Failure::new(
                 "pr",
                 FailureCode::PrWorktreeFailed,
                 format!(
-                    "the worktree is at {git_sha} (dirty={}), not the clean pull request head {pinned}",
-                    !state.trim().is_empty()
+                    "the worktree is at {git_sha} (dirty={dirty}), not the clean pull request head {pinned}"
                 ),
                 "re-run qaren pr; the worktree must hold exactly the pull request head",
             ));
@@ -1259,39 +1445,27 @@ pub fn resolve_with(
     let app_root = app_root
         .filter(|root| *root != project_root)
         .map(Path::to_path_buf);
-    let project_state = porcelain_without_qaren_state(
-        &porcelain.stdout,
-        &repo_root,
-        app_root.as_ref().unwrap_or(&project_root),
-    );
     // Handoff-mode baselines are normalized through the integration filter so
     // the same comparison holds before and after the session applies (or has
     // left applied) its declared integration surface.
     let project_state = if scenario.build.owner == crate::scenario::BuildOwner::Qaren {
-        filter_integration_entries(runner, &repo_root, &project_root, &project_state).map_err(
-            |detail| {
-                Failure::new(
-                    "validate",
-                    FailureCode::CandidateGitUnavailable,
-                    detail,
-                    "ensure git can inspect the checkout",
-                )
-            },
-        )?
+        filter_integration_entries(runner, &repo_root, &project_root, &state.porcelain)
+            .map_err(git_unavailable)?
     } else {
-        project_state
+        state.porcelain
     };
     if let Some(files) = unread_files(&repo_root, &project_state) {
         eprintln!("▸ very large changed or untracked files in this checkout: {files}. QaReN looks for changes in them by size and modification time, but a run without --installed-app still reads native inputs, such as files under the app's assets/, in full: that is slow at this size. A change to one during such a run can fail it. To avoid both, {UNREAD_ADVICE}");
     }
-    let fingerprint = worktree_fingerprint(&repo_root, &project_state).map_err(|detail| {
-        Failure::new(
-            "validate",
-            FailureCode::CandidatePathInvalid,
-            detail,
-            "restore readable candidate files and retry",
-        )
-    })?;
+    let fingerprint =
+        worktree_fingerprint(&repo_root, &project_state, &state.commits).map_err(|detail| {
+            Failure::new(
+                "validate",
+                FailureCode::CandidatePathInvalid,
+                detail,
+                "restore readable candidate files and retry",
+            )
+        })?;
     let candidate = Candidate {
         repo_root,
         project_root,

@@ -1,8 +1,6 @@
 mod common;
 
-use qaren::candidate::{
-    resolve, resolve_for_app, verify_unchanged_with, worktree_fingerprint, CandidateCheck,
-};
+use qaren::candidate::{resolve, resolve_for_app, verify_unchanged_with, CandidateCheck};
 use qaren::exec::{CmdOutput, CmdSpec, MockRunner, RealRunner, Runner};
 use std::path::Path;
 
@@ -35,6 +33,8 @@ fn drift_detail(result: Result<(), CandidateCheck>) -> String {
         other => panic!("expected drift, got {other:?}"),
     }
 }
+
+const SHA256_OF_NOTHING: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 #[test]
 fn watchman_cookies_do_not_change_candidate_cleanliness_or_fingerprints() {
@@ -71,10 +71,8 @@ fn watchman_cookies_do_not_change_candidate_cleanliness_or_fingerprints() {
         let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
         assert_eq!(baseline.git_dirty, before.contains("App.tsx"));
         if !baseline.git_dirty {
-            assert_eq!(
-                baseline.worktree_fingerprint,
-                Some(worktree_fingerprint(&repo, "").unwrap())
-            );
+            let fingerprint = baseline.worktree_fingerprint.as_ref().unwrap();
+            assert_eq!(fingerprint.digest(), SHA256_OF_NOTHING);
         }
         if edit {
             std::fs::write(app_file, "after").unwrap();
@@ -895,6 +893,252 @@ fn a_persons_file_changed_beside_gradle_output_is_still_drift() {
     }
 }
 
+const METER: &str = "test-app/modules/meter";
+
+// An app whose local Expo module is a repository of its own: a submodule of the checkout, or one the checkout does not
+// know. The module holds another submodule, and neither ignores what Gradle writes.
+fn checkout_with_module_repository(submodule: bool) -> common::TempRepo {
+    let repo = common::temp_repo();
+    git(&repo, &["init", "-q"]);
+    commit_all(&repo);
+    let module = repo.join(METER);
+    write(&module.join("expo-module.config.json"), "{}\n");
+    write(&module.join("index.ts"), "export {};\n");
+    write(&module.join("android/build.gradle"), "// a library\n");
+    write(&module.join("android").join(SOURCE_KT), "package expo\n");
+    write(&module.join("cpp/json/json.hpp"), "#pragma once\n");
+    git(&module.join("cpp/json"), &["init", "-q"]);
+    commit_all(&module.join("cpp/json"));
+    git(&module, &["init", "-q"]);
+    add_submodule(&module, "cpp/json");
+    commit_all(&module);
+    if submodule {
+        add_submodule(&repo, METER);
+        commit_all(&repo);
+    }
+    repo
+}
+
+// Git takes the repository that is already there and fetches nothing.
+fn add_submodule(repo: &Path, path: &str) {
+    let url = "https://example.invalid/module.git";
+    git(repo, &["submodule", "--quiet", "add", url, path]);
+}
+
+fn gradle_builds_the_meter(repo: &Path, contents: &str) {
+    let file =
+        "android/build/generated/source/buildConfig/debug/expo/modules/meter/BuildConfig.java";
+    write(&repo.join(METER).join(file), contents);
+}
+
+fn commit_in_the_meter(repo: &Path, contents: &str) {
+    let module = repo.join(METER);
+    write(&module.join("index.ts"), contents);
+    commit_all(&module);
+}
+
+// Intent: a check gives the app's verdict when a submodule, such as a local Expo module kept as its own repository,
+// holds changed or untracked files, and a failure names the file there that changed during the run.
+#[test]
+fn local_changes_in_a_module_repository_are_compared_and_named_like_the_apps_own() {
+    type Step = fn(&Path);
+    let nothing: Step = |_| {};
+    let edit: Step = |repo| write(&repo.join(METER).join("index.ts"), "edited");
+    let build: Step = |repo| gradle_builds_the_meter(repo, "built");
+    // The last column holds the paths below the module that the failure names, and none for no change.
+    let cases: [(&str, Step, Step, &[&str]); 12] = [
+        (
+            "an edited and an untracked file that stay as they are",
+            |repo| {
+                write(&repo.join(METER).join("index.ts"), "edited");
+                write(&repo.join(METER).join("notes.txt"), "x");
+            },
+            nothing,
+            &[],
+        ),
+        ("a first build", nothing, build, &[]),
+        (
+            "a rebuild beside a person's edit",
+            |repo| {
+                gradle_builds_the_meter(repo, "built");
+                write(&repo.join(METER).join("index.ts"), "edited");
+            },
+            |repo| gradle_builds_the_meter(repo, "rebuilt"),
+            &[],
+        ),
+        (
+            "a build after the module's new commit was staged",
+            |repo| {
+                commit_in_the_meter(repo, "next");
+                git(repo, &["add", "."]);
+            },
+            build,
+            &[],
+        ),
+        ("an edit", nothing, edit, &["/index.ts"]),
+        (
+            "an edited file edited again",
+            |repo| write(&repo.join(METER).join("index.ts"), "first edit"),
+            edit,
+            &["/index.ts"],
+        ),
+        (
+            "an edit where Git also counts the person's stashes",
+            |repo| {
+                write(&repo.join("test-app/package.json"), "stashed");
+                let name = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+                git(repo, &[&name[..], &["stash", "-q"]].concat());
+                git(repo, &["config", "status.showStash", "true"]);
+            },
+            edit,
+            &["/index.ts"],
+        ),
+        (
+            "a new file and an edit beside an unchanged edit, during a build",
+            edit,
+            |repo| {
+                gradle_builds_the_meter(repo, "built");
+                write(&repo.join(METER).join("android").join(SOURCE_KT), "edited");
+                write(&repo.join(METER).join("notes.txt"), "x");
+            },
+            &[
+                "/android/src/main/java/expo/modules/build/Info.kt",
+                "/notes.txt",
+            ],
+        ),
+        (
+            "the only edit undone",
+            edit,
+            |repo| git(&repo.join(METER), &["checkout", "-q", "index.ts"]),
+            &["/index.ts"],
+        ),
+        (
+            "an edit in the module's own submodule",
+            nothing,
+            |repo| write(&repo.join(METER).join("cpp/json/json.hpp"), "edited"),
+            &["/cpp/json/json.hpp"],
+        ),
+        (
+            "a new commit",
+            nothing,
+            |repo| commit_in_the_meter(repo, "next"),
+            &[""],
+        ),
+        (
+            "a second new commit",
+            |repo| commit_in_the_meter(repo, "next"),
+            |repo| commit_in_the_meter(repo, "last"),
+            &[""],
+        ),
+    ];
+    let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+    for (case, before, change, named) in cases {
+        for submodule in [true, false] {
+            let case = format!("{case}, submodule: {submodule}");
+            let repo = checkout_with_module_repository(submodule);
+            before(&repo);
+            let mut runner = RealRunner::new();
+            let baseline = resolve(&mut runner, &scenario, &repo).expect(&case);
+            change(&repo);
+            let result = verify_unchanged_with(&mut runner, &baseline, false);
+            if named.is_empty() {
+                assert_eq!(result, Ok(()), "{case}");
+                continue;
+            }
+            // Git lists a repository it does not know with a slash at the end.
+            let named: Vec<String> = named
+                .iter()
+                .map(|file| match (*file, submodule) {
+                    ("", false) => format!("{:?}", format!("{METER}/")),
+                    (file, _) => format!("{:?}", format!("{METER}{file}")),
+                })
+                .collect();
+            let detail = drift_detail(result);
+            assert!(
+                detail.contains(&format!(" changed: {}; ", named.join(", "))),
+                "{case}: {detail}"
+            );
+        }
+    }
+}
+
+// Runs each command as a process does that Git started for a hook in this checkout.
+struct StartedByGit {
+    inner: RealRunner,
+    git_dir: String,
+}
+
+impl Runner for StartedByGit {
+    fn execute(&mut self, spec: &CmdSpec, interruptible: bool) -> CmdOutput {
+        let spec = spec.clone().env("GIT_DIR", &self.git_dir);
+        self.inner.execute(&spec, interruptible)
+    }
+    fn spawn_group_unchecked(
+        &mut self,
+        _: &CmdSpec,
+        _: &Path,
+    ) -> std::io::Result<qaren::exec::Spawned> {
+        unreachable!()
+    }
+    fn spawn_piped_unchecked(
+        &mut self,
+        _: &CmdSpec,
+        _: &Path,
+    ) -> std::io::Result<qaren::exec::PipedChild> {
+        unreachable!()
+    }
+    fn sleep(&mut self, d: std::time::Duration) {
+        self.inner.sleep(d);
+    }
+    fn now_epoch_ms(&self) -> u64 {
+        self.inner.now_epoch_ms()
+    }
+    fn commands_executed(&self) -> u64 {
+        self.inner.commands_executed()
+    }
+}
+
+// Intent: a check names the file in a submodule that changed during the run, also when Git started the check, as in a
+// hook, and so named its own repository to every command below.
+#[test]
+fn a_check_that_git_started_still_reads_each_module_repository_itself() {
+    type Step = fn(&Path, &str);
+    let edit_inner: Step = |repo, text| write(&repo.join(METER).join("cpp/json/json.hpp"), text);
+    let steps = [
+        (edit_inner, "/cpp/json/json.hpp"),
+        (commit_in_the_meter as Step, ""),
+    ];
+    for (step, named) in steps {
+        let repo = checkout_with_module_repository(true);
+        step(&repo, "changed before the run");
+        let mut runner = StartedByGit {
+            inner: RealRunner::new(),
+            git_dir: repo.join(".git").to_string_lossy().into_owned(),
+        };
+        let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+        let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
+        assert_eq!(verify_unchanged_with(&mut runner, &baseline, false), Ok(()));
+        step(&repo, "changed during the run");
+        let detail = drift_detail(verify_unchanged_with(&mut runner, &baseline, false));
+        let named = format!("contents changed: {:?}; ", format!("{METER}{named}"));
+        assert!(detail.contains(&named), "{detail}");
+    }
+}
+
+// Intent: a check gives the app's verdict for a submodule that a person told Git not to look for new files in.
+#[test]
+fn a_new_file_that_git_ignores_in_a_submodule_is_no_change() {
+    let repo = checkout_with_module_repository(true);
+    let ignore = format!("submodule.{METER}.ignore");
+    git(&repo, &["config", &ignore, "untracked"]);
+    write(&repo.join(METER).join("index.ts"), "edited");
+    let scenario = common::scenario_from(&common::ios_scenario_yaml(8793));
+    let mut runner = RealRunner::new();
+    let baseline = resolve(&mut runner, &scenario, &repo).unwrap();
+    write(&repo.join(METER).join("ios/build/meter.o"), "built");
+    assert_eq!(verify_unchanged_with(&mut runner, &baseline, false), Ok(()));
+}
+
 // Intent: when a run fails because the checkout changed, the failure names the file that changed.
 #[test]
 fn drift_names_each_file_that_changed_and_no_other() {
@@ -916,7 +1160,7 @@ fn drift_names_each_file_that_changed_and_no_other() {
                 git(&repo.join("clone"), &["init", "-q"]);
                 std::fs::write(repo.join("clone/readme"), "x").unwrap();
             },
-            r#"cleanliness changed: "clone/"; "#,
+            r#"cleanliness changed: "clone/", "clone/readme"; "#,
         ),
         (
             "the only change undone",
