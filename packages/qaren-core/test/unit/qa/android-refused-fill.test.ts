@@ -249,7 +249,13 @@ test('a connection that comes back is asked again before the last read', async (
   assert.ok(second < first, `one limit for both questions: ${first}, then ${second}`);
 
   const refusing = appClient([CLOSED, undefined], 1);
-  failsOnceWith(await fill({ reads: [unchanged], app: refusing }), UNCHANGED);
+  const untilItAnswers = {
+    app: refusing,
+    get reads() {
+      return [refusing.answered ? unchanged : read('exact')];
+    },
+  };
+  failsOnceWith(await fill(untilItAnswers), UNCHANGED);
   assert.equal(refusing.asked.length, 2);
 
   const silent = appClient([CLOSED, NO_REPLY], 1);

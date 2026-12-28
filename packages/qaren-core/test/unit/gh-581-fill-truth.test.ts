@@ -1057,7 +1057,7 @@ test('android: a refusal without a seen change passes only when the last read sh
 test('android: the app is asked once, as a read, between the write and the last read', async () => {
   const app = appClient([undefined]);
   const questionsBefore: [string, number][] = [];
-  // The app puts its old text back only when it comes to the question.
+  // The app puts its old text back only when it comes to the question; until then the field shows the typed one.
   const { result } = await androidFill(
     {
       fill: () => {
@@ -1066,7 +1066,9 @@ test('android: the app is asked once, as a read, between the write and the last 
       },
       verify: () => {
         questionsBefore.push(['verify-input', app.asked.length]);
-        return finalRead('mismatch', { verifyUnchanged: true })();
+        return app.answered
+          ? finalRead('mismatch', { verifyUnchanged: true })()
+          : finalRead('exact')();
       },
     },
     app.client,
