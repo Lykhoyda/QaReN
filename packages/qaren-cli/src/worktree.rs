@@ -5,6 +5,10 @@ use crate::github::PrInfo;
 use crate::request_fixtures::{self, Invalid};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+// About six seconds in all. Each try of a fetch goes to origin again, so the pauses grow.
+const HALF_WRITTEN_PAUSES_MS: [u64; 7] = [50, 100, 200, 400, 800, 1600, 3200];
 
 pub fn pr_worktree_path(run_dir: &Path) -> PathBuf {
     run_dir.join("wt")
@@ -17,7 +21,25 @@ pub(crate) fn git(
     args: &[&str],
     timeout: u64,
 ) -> CmdOutput {
-    runner.run(&CmdSpec::new(label, "git", args, timeout).cwd(cwd))
+    let spec = CmdSpec::new(label, "git", args, timeout).cwd(cwd);
+    let mut output = runner.run(&spec);
+    for pause in HALF_WRITTEN_PAUSES_MS {
+        if !met_half_written_worktree(&output) {
+            break;
+        }
+        runner.sleep(Duration::from_millis(pause));
+        output = runner.run(&spec);
+    }
+    output
+}
+
+// `git worktree add` creates .git/worktrees/<name>/commondir empty and then fills it, with no lock that other commands
+// respect. A fetch, worktree add or worktree remove reads that file of every worktree and dies when it is empty, before
+// it changes a worktree. The other command can be another run's or the person's own, so a lock of QaReN's cannot
+// prevent this. Only the path is compared: git translates the words around it.
+fn met_half_written_worktree(output: &CmdOutput) -> bool {
+    let names_it = |line: &str| line.contains("worktrees/") && line.contains("/commondir");
+    !output.ok() && !output.timed_out && output.stderr.lines().any(names_it)
 }
 
 fn failed(detail: String) -> Failure {
@@ -26,6 +48,19 @@ fn failed(detail: String) -> Failure {
         FailureCode::PrWorktreeFailed,
         detail,
         "check that origin is the pull request's repository and that git can fetch it, then re-run",
+    )
+}
+
+fn git_failed(what: &str, output: &CmdOutput) -> Failure {
+    let detail = format!("{what} failed: {}", output.summary());
+    if !met_half_written_worktree(output) {
+        return failed(detail);
+    }
+    Failure::new(
+        "pr",
+        FailureCode::PrWorktreeFailed,
+        detail,
+        "wait until no other git command runs in this repository, then re-run; if a commondir file below .git/worktrees is still empty then, a git worktree add was stopped part way: move that file's folder out of .git/worktrees and re-run",
     )
 }
 
@@ -55,10 +90,7 @@ pub fn fetch_head(runner: &mut dyn Runner, repo_root: &Path, pr: &PrInfo) -> Res
         300,
     );
     if !fetch.ok() {
-        return Err(failed(format!(
-            "git fetch origin {refspec} failed: {}",
-            fetch.summary()
-        )));
+        return Err(git_failed(&format!("git fetch origin {refspec}"), &fetch));
     }
     let fetched = git(
         runner,
@@ -165,10 +197,7 @@ pub fn add_prepared(
         120,
     );
     if !added.ok() {
-        return Err(failed(format!(
-            "git worktree add failed: {}",
-            added.summary()
-        )));
+        return Err(git_failed("git worktree add", &added));
     }
     Ok(())
 }
@@ -555,17 +584,21 @@ mod tests {
         assert_eq!(mock.remaining(), 0);
     }
 
-    struct ConcurrentFetch(std::sync::Arc<std::sync::Barrier>);
+    // Runs the real git. `pause` stands for what other processes do while the code under test waits.
+    struct RealGit<'a> {
+        after_fetch: Option<&'a std::sync::Barrier>,
+        pause: &'a mut dyn FnMut(Duration),
+    }
 
-    impl Runner for ConcurrentFetch {
+    impl Runner for RealGit<'_> {
         fn execute(&mut self, spec: &CmdSpec, _interruptible: bool) -> CmdOutput {
             let output = std::process::Command::new(&spec.program)
                 .args(&spec.args)
-                .current_dir(spec.cwd.as_ref().unwrap())
+                .current_dir(spec.cwd.as_deref().unwrap_or(Path::new(".")))
                 .output()
                 .unwrap();
-            if spec.label == "git-fetch-pr" {
-                self.0.wait();
+            if let Some(barrier) = self.after_fetch.filter(|_| spec.label == "git-fetch-pr") {
+                barrier.wait();
             }
             CmdOutput {
                 exit_code: output.status.code(),
@@ -588,8 +621,8 @@ mod tests {
         ) -> std::io::Result<crate::exec::PipedChild> {
             unreachable!()
         }
-        fn sleep(&mut self, _: std::time::Duration) {
-            unreachable!()
+        fn sleep(&mut self, duration: Duration) {
+            (self.pause)(duration);
         }
         fn now_epoch_ms(&self) -> u64 {
             0
@@ -599,76 +632,130 @@ mod tests {
         }
     }
 
-    #[test]
-    fn concurrent_pr_fetches_verify_their_own_heads() {
-        let root =
-            std::env::temp_dir().join(format!("qaren-concurrent-fetch-{}", std::process::id()));
+    fn real_git(cwd: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    // A checkout whose origin holds pull requests 12 and 13, each at a commit of its own.
+    fn checkout_with_two_pull_requests(root: &Path) -> (PathBuf, PrInfo, PrInfo) {
         let origin = root.join("origin");
         let repo = root.join("repo");
-        std::fs::create_dir_all(&origin).unwrap();
-        std::fs::create_dir_all(&repo).unwrap();
-        let git = |cwd: &Path, args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(cwd)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8(output.stdout).unwrap().trim().to_string()
-        };
-        git(&origin, &["init"]);
-        let mut first = pr();
-        let mut second = pr();
-        second.number = 13;
-        for info in [&mut first, &mut second] {
-            git(
-                &origin,
-                &[
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@example.com",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "--allow-empty",
-                    "-m",
-                    &format!("PR {}", info.number),
-                ],
-            );
-            info.head_ref_oid = git(&origin, &["rev-parse", "HEAD"]);
-            git(
-                &origin,
-                &[
-                    "update-ref",
-                    &format!("refs/pull/{}/head", info.number),
-                    &info.head_ref_oid,
-                ],
-            );
+        for dir in [&origin, &repo] {
+            std::fs::create_dir(dir).unwrap();
+            real_git(dir, &["init"]);
         }
-        git(&repo, &["init"]);
-        git(
-            &repo,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        );
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        real_git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        let [first, second] = [12, 13].map(|number| {
+            let message = format!("PR {number}");
+            let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+            real_git(&origin, &[&identity[..], &["commit", "--allow-empty", "-m", &message]].concat());
+            let head = real_git(&origin, &["rev-parse", "HEAD"]);
+            real_git(&origin, &["update-ref", &format!("refs/pull/{number}/head"), &head]);
+            PrInfo { number, head_ref_oid: head, ..pr() }
+        });
+        (repo, first, second)
+    }
+
+    // Intent: two `qaren pr` runs in one checkout each verify and check out their own pull request, never the other's.
+    #[test]
+    fn concurrent_pr_fetches_verify_their_own_heads() {
+        let root = crate::test_tmp::TestDir::new("qaren-concurrent-fetch");
+        let (repo, first, second) = checkout_with_two_pull_requests(&root);
+        let both_fetched = std::sync::Barrier::new(2);
+        let run = |info: &PrInfo, wt: &Path| {
+            let mut runner = RealGit { after_fetch: Some(&both_fetched), pause: &mut std::thread::sleep };
+            add(&mut runner, &repo, info, wt)
+        };
         let wt1 = root.join("run1/wt");
         let wt2 = root.join("run2/wt");
         std::thread::scope(|scope| {
-            let a = scope.spawn(|| add(&mut ConcurrentFetch(barrier.clone()), &repo, &first, &wt1));
-            let b =
-                scope.spawn(|| add(&mut ConcurrentFetch(barrier.clone()), &repo, &second, &wt2));
+            let a = scope.spawn(|| run(&first, &wt1));
+            let b = scope.spawn(|| run(&second, &wt2));
             a.join().unwrap().unwrap();
             b.join().unwrap().unwrap();
         });
-        assert_eq!(git(&wt1, &["rev-parse", "HEAD"]), first.head_ref_oid);
-        assert_eq!(git(&wt2, &["rev-parse", "HEAD"]), second.head_ref_oid);
-        assert!(git(&repo, &["for-each-ref", "refs/qaren/pr/"]).is_empty());
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(real_git(&wt1, &["rev-parse", "HEAD"]), first.head_ref_oid);
+        assert_eq!(real_git(&wt2, &["rev-parse", "HEAD"]), second.head_ref_oid);
+        assert!(real_git(&repo, &["for-each-ref", "refs/qaren/pr/"]).is_empty());
+    }
+
+    // Another worktree of the checkout, with its commondir file empty: the state on disk between the moment
+    // `git worktree add` creates that file and the moment it fills it. Answers the file and what belongs in it.
+    fn half_added_worktree(root: &Path, repo: &Path) -> (PathBuf, Vec<u8>) {
+        real_git(repo, &["fetch", "origin", "pull/13/head"]);
+        real_git(repo, &["worktree", "add", "--detach", root.join("other").to_str().unwrap(), "FETCH_HEAD"]);
+        let commondir = repo.join(".git/worktrees/other/commondir");
+        let content = std::fs::read(&commondir).unwrap();
+        std::fs::write(&commondir, "").unwrap();
+        (commondir, content)
+    }
+
+    // Intent: the bug this fixes. Two `qaren pr` runs share a checkout, and one ended with git's "failed to read
+    // .git/worktrees/wt/commondir" because the other was adding its worktree at that moment.
+    #[test]
+    fn a_worktree_another_command_is_still_adding_does_not_end_a_pull_request_run() {
+        let root = crate::test_tmp::TestDir::new("qaren-half-added");
+        let (repo, first, _) = checkout_with_two_pull_requests(&root);
+        let (commondir, content) = half_added_worktree(&root, &repo);
+        let wt = root.join("run/wt");
+        for step in ["fetch", "add", "remove"] {
+            std::fs::write(&commondir, "").unwrap();
+            let mut pauses = 0;
+            let mut other_add_ends = |_| {
+                pauses += 1;
+                if pauses == 2 {
+                    std::fs::write(&commondir, &content).unwrap();
+                }
+            };
+            let mut runner = RealGit { after_fetch: None, pause: &mut other_add_ends };
+            match step {
+                "fetch" => fetch_head(&mut runner, &repo, &first).unwrap(),
+                "add" => {
+                    add_prepared(&mut runner, &repo, &first, &wt).unwrap();
+                    assert_eq!(real_git(&wt, &["rev-parse", "HEAD"]), first.head_ref_oid);
+                }
+                _ => {
+                    let outcome = remove(&mut runner, &repo, &wt);
+                    assert!(matches!(outcome, Outcome::RemovedBytes(_)), "{}", outcome.render());
+                    assert!(!wt.exists());
+                }
+            }
+            assert_eq!(pauses, 2, "{step}: this git no longer fails on the empty file, so nothing was waited for");
+        }
+    }
+
+    // Intent: QaReN's reliability rules. An add that was killed part way never ends, so the wait has a limit, and the
+    // refusal names the file and a step that works.
+    #[test]
+    fn a_worktree_that_is_never_finished_refuses_in_time_with_a_step_that_works() {
+        let root = crate::test_tmp::TestDir::new("qaren-never-added");
+        let (repo, first, _) = checkout_with_two_pull_requests(&root);
+        let (commondir, _) = half_added_worktree(&root, &repo);
+        let wt = root.join("run/wt");
+        for step in ["fetch", "add"] {
+            let mut waited = Duration::ZERO;
+            let mut pause = |duration| waited += duration;
+            let mut runner = RealGit { after_fetch: None, pause: &mut pause };
+            let failure = match step {
+                "fetch" => fetch_head(&mut runner, &repo, &first),
+                _ => add_prepared(&mut runner, &repo, &first, &wt),
+            }
+            .unwrap_err();
+            assert_eq!(failure.code, FailureCode::PrWorktreeFailed, "{step}");
+            assert!(failure.detail.contains(".git/worktrees/other/commondir"), "{step}: {}", failure.detail);
+            assert!(failure.next_action.contains("move that file's folder out of .git/worktrees"), "{step}: {}", failure.next_action);
+            assert!(waited > Duration::ZERO && waited < Duration::from_secs(10), "{step}: {waited:?}");
+        }
+        std::fs::rename(commondir.parent().unwrap(), root.join("moved")).unwrap();
+        let mut pause = |_| panic!("nothing is left to wait for");
+        let mut runner = RealGit { after_fetch: None, pause: &mut pause };
+        add(&mut runner, &repo, &first, &wt).unwrap();
+
+        real_git(&repo, &["remote", "remove", "origin"]);
+        let failure = fetch_head(&mut runner, &repo, &first).unwrap_err();
+        assert!(failure.next_action.contains("check that origin is"), "{}", failure.next_action);
     }
 
     // Intent: when --config names a nested app, a pull request's own files must not lead its run out of the worktree.
