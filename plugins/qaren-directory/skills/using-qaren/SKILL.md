@@ -401,6 +401,8 @@ The plan grammar is owned by the CLI README's [Check a plan](https://github.com/
 
 ## When a correct path stops early
 
+For `BLOCK_START_MISSING` with subreason `system-dialog-in-front` the plan is not the cause: a system dialog covered the block's `starts on:` text. Report the dialog that `failure.detail` names and that it must be answered or closed on the device, and suggest no setup block unless the dialog opens in every run.
+
 A `PLAN_STEP_FAILED` run can mean the plan was short, not that the app was wrong: its `failure.seen` or the failing step's screenshot shows the app correctly on a screen the plan did not include, such as an empty required field. Report it as a plan gap, not an app defect, and do not treat it as product FAIL evidence. Then:
 
 1. Read `failure.screen`, `failure.suggestion` and `failure.repeat` using the [screen evidence contract](https://github.com/Lykhoyda/QaReN/blob/main/packages/qaren-cli/README.md#plan-checks-and-screen-evidence), including its repeat and re-run rules, then name the failing plan line and the kind of screen in front: input form, choice or confirmation.
