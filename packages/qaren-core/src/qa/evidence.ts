@@ -5,6 +5,7 @@ import {
   behindPresentedModal,
   contributesLiteralText,
   elementFrame,
+  isKeyboardLayer,
   isWindow,
   keyboardCoversElement,
   keyboardHidesWords,
@@ -158,9 +159,7 @@ const windowOf = (element: Element): Element | undefined => ancestorsOf(element)
 function withoutKeyboard(screen: Screen, frame: Frame) {
   const keyboard = screen.elements.find((e) => nativeTypeOf(e) === 'Keyboard');
   const window = keyboard && windowOf(keyboard);
-  const dock =
-    window &&
-    screen.elements.find((e) => e.testID === 'inputView' && holds(elementFrame(e), frame));
+  const dock = window && screen.elements.find(isKeyboardLayer);
   const gone = new Set([keyboard, window, dock, dock && windowOf(dock)]);
   const elements = screen.elements.filter(
     (e) => !gone.has(e) && !ancestorsOf(e).some((a) => gone.has(a)),
@@ -193,13 +192,6 @@ export function onlyKeyboardClosed(before: Screen, after: Screen): boolean {
     JSON.stringify(rows.filter((r) => !skip.has(r) && !SCROLL_BAR.test(r)).sort());
   return own(was.rows) === own(now.rows);
 }
-
-const holds = (outer: Frame | undefined, inner: Frame): boolean =>
-  !!outer &&
-  outer.x <= inner.x &&
-  outer.y <= inner.y &&
-  outer.x + outer.width >= inner.x + inner.width &&
-  outer.y + outer.height >= inner.y + inner.height;
 
 // An iOS app alert's window can be listed out of layer order; behindAppAlert judges it.
 function higherWindowMayCover(

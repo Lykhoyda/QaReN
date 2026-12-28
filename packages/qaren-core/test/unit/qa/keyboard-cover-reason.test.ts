@@ -15,6 +15,7 @@ import { literalCarriers } from '../../../dist/qa/rendered-text.js';
 import { join, type DigestEntry, type NativeNode, type Screen } from '../../../dist/qa/screen.js';
 import { renderReason } from '../../../dist/qa/untrusted.js';
 import { loginBlock, runPlan, walkBlock, type WalkerDeps } from '../../../dist/qa/walker.js';
+import { recordedBar } from './docked-bar-fixtures.ts';
 
 // Intent: when the on-screen keyboard is why a Wait or a literal check missed its target, the failure
 // and its next step say so, on iOS as on Android, also when the screen's text is withheld or a login
@@ -450,6 +451,17 @@ test("iOS does not take an app's own view named inputView for the keyboard", asy
   await passes('Ready for the demo', withView(PROFILE.wait, 100, false));
   for (const top of [0, 100])
     namesTheKeyboard(await walked('✓ "Echo"', onSE(withView(SE.letters, top, true))), 'text');
+});
+
+test("iOS names the keyboard over words that an app's own view named inputView holds", async () => {
+  // Recorded on an iPhone 17 simulator, iOS 27.2: the app's view runs from y 256 past the bottom of the screen, and the
+  // full reading lists it before iOS's own layer.
+  const { short, full } = recordedBar('own');
+  const named = full!.flatMap(([, , testID, , [, y]]) => (testID === 'inputView' ? [y] : []));
+  assert.deepEqual(named, [256, 573]);
+  const shown = { wait: ios('wait', short), full: ios('full', full!) };
+  for (const line of ['✓ "Deep words"', '1. Wait for "Deep words" to appear'])
+    namesTheKeyboard(await walked(line, shown), 'text');
 });
 
 test('iOS finds no such strip over a keyboard narrower than the screen unless the views around it show one', async () => {

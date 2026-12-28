@@ -52,7 +52,7 @@ export function keyboardClosed(name: string): Recorded {
 
 const rect = ([x, y, width, height]: Frame) => ({ x, y, width, height });
 
-const rawHosts = ({ hosts }: Recorded) => {
+export const rawHosts = ({ hosts }: Pick<Recorded, 'hosts'>) => {
   const rootOf = (i: number): number => (hosts[i][0] === null ? i : rootOf(hosts[i][0]!));
   const roots = hosts.flatMap(([parent], i) => (parent === null ? [i] : []));
   return {

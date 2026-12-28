@@ -211,6 +211,8 @@ const nativeAncestors = new WeakMap<Element, Element[]>();
 const elementViewports = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const keyboardCoveredElements = new WeakSet<Element>();
 const keyboardStripElements = new WeakSet<Element>();
+const keyboardLayers = new WeakSet<Element>();
+const dockedBars = new WeakMap<Element, NonNullable<NativeNode['rect']>>();
 const literalTextContributors = new WeakSet<Element>();
 // Native scroll containers (iOS names, Android class suffixes); only native-backed elements are ever members.
 const scrollContainers = new WeakMap<Element, string>();
@@ -238,6 +240,16 @@ export function isKeyboardElement(element: Element): boolean {
 // The keys, the globe and the microphone, and whatever else stands in iOS's container around its keyboard.
 export function isKeyboardPart(element: Element): boolean {
   return keyboardParts.has(element);
+}
+
+// The layer iOS docks its keyboard on and names `inputView`, never an app's view of that name.
+export function isKeyboardLayer(element: Element): boolean {
+  return keyboardLayers.has(element);
+}
+
+// The frame of the bar an app docks on the iOS keyboard, for whatever stands on that bar.
+export function dockedBarOf(element: Element): NativeNode['rect'] {
+  return dockedBars.get(element);
 }
 
 // The keyboard, its keys, and whatever else stands in a window of its own. isKeyboardPart is wider: where the keyboard
@@ -1112,21 +1124,43 @@ export function join(
   // the bar, which is in plain view. An iPhone with a Home button gives no such bound in a short reading; there a
   // keyboard as wide as the screen, so not a floating one, does without, if iOS's view around it is listed. Android
   // lists no such view and never gives a bound, and only an app uses the name there.
-  const layerTops = nodes.flatMap((n) =>
-    n.identifier === 'inputView' &&
-    n.rect &&
-    keyboardFrame &&
-    contains(n.rect, keyboardFrame) &&
-    n.rect.y > (screenRect?.y ?? 0)
-      ? [n.rect.y]
-      : [],
+  const layer = nodes.reduce<number | undefined>(
+    (lowest, { identifier, rect }, i) =>
+      identifier === 'inputView' &&
+      rect &&
+      keyboardFrame &&
+      contains(rect, keyboardFrame) &&
+      rect.y > (screenRect?.y ?? 0) &&
+      (lowest === undefined || rect.y > nodes[lowest].rect!.y)
+        ? i
+        : lowest,
+    undefined,
   );
   const highestStart =
     keyboardDrawnTop ?? (fullWidth && keyboardContainer !== undefined ? -Infinity : Infinity);
-  const stripTop = layerTops.length ? Math.max(highestStart, ...layerTops) : Infinity;
+  const stripTop = layer === undefined ? Infinity : Math.max(highestStart, nodes[layer].rect!.y);
   const keyboardStrip =
     keyboardFrame && stripTop < keyboardFrame.y
       ? { ...keyboardFrame, y: stripTop, height: keyboardFrame.y - stripTop }
+      : undefined;
+  // Only iOS lists a view around its keyboard, and that layer never starts above the keyboard iOS draws. So any other
+  // view of that name is an app's.
+  const keyboardLayer =
+    layer !== undefined &&
+    keyboardContainer !== undefined &&
+    nodes[layer].rect!.y >= (keyboardDrawnTop ?? -Infinity) - 1
+      ? layer
+      : undefined;
+  // iOS docks an app's bar and that layer in one view, the bar on top of the layer.
+  const dock = keyboardLayer === undefined ? undefined : nodes[keyboardLayer].parentIndex;
+  const dockRect =
+    dock !== undefined && !['Window', 'Application'].includes(nodes[dock]?.type ?? '')
+      ? nodes[dock]?.rect
+      : undefined;
+  const barHeight = dockRect ? nodes[keyboardLayer!].rect!.y - dockRect.y : 0;
+  const dockedBar =
+    dockRect && dockRect.y > (screenRect?.y ?? 0) && barHeight > 0
+      ? { ...dockRect, height: barHeight }
       : undefined;
   const centredIn = (n: NativeNode, area: NonNullable<NativeNode['rect']>): boolean => {
     if (!n.rect) return false;
@@ -1914,9 +1948,11 @@ export function join(
     if (underKeyboard(n, i)) keyboardCoveredElements.add(elements[i]);
     if (inKeyboardStrip(n, i)) keyboardStripElements.add(elements[i]);
     const ancestors: Element[] = [];
+    if (i === keyboardLayer) keyboardLayers.add(elements[i]);
     for (let p = n.parentIndex; p !== undefined && p >= 0 && p < i; p = nodes[p].parentIndex) {
       ancestors.push(elements[p]);
       if (p === keyboardContainer) keyboardParts.add(elements[i]);
+      if (p === dock && dockedBar && i !== keyboardLayer) dockedBars.set(elements[i], dockedBar);
     }
     if (ancestors.length) nativeAncestors.set(elements[i], ancestors);
     const bounds = clippingViewport(viewport, i);

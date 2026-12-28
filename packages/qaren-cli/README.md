@@ -5622,6 +5622,19 @@ the line still passes, when that view spans the app's whole area above the keybo
 or when it holds the element whole and iOS lists it before the element. iOS lists the
 see-through views React Native apps lay over every screen, and the card around
 an element, the same way, and neither reading tells whether a view is opaque.
+An app's own bar docked on the keyboard, React Native's `InputAccessoryView`,
+stands in that margin too. A Wait for its text or for a testID on it, and an
+`Expect field` line for its field, pass when the same extra reading shows the
+middle of the element uncovered: no view of that bar that takes touches may lie
+over it, and no view of a window above the bar. A bar's words iOS lists and React
+does not, as on a bar built natively or in a release build, stay covered. So does
+a testID on a bar that shows no text and no accessibility label at all, because
+the readings a line polls do not list such a bar. When an app has several bars
+with the same text or testID in the same place, each of them has to show it
+uncovered, because React does not tell which one is docked. A view of the bar that
+lets touches through can hide the element; the line then passes, and a Wait gets
+[the note below](#ios-wait-cover-check), also under a plain view as large as the
+bar. The app's words behind the bar stay covered.
 On an iPhone, iOS draws the keyboard from about 17 pt above the frame XCUI
 reports, or about 44 pt when it shows the Passwords bar; an element centred in
 that strip stays covered, and so does every element in the margin when the
