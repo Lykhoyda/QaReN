@@ -211,6 +211,11 @@ export function linkScreenRefusal(
   return screen.visibleText.length + (screen.labelText?.length ?? 0) > 0 ? undefined : 'no-text';
 }
 
+// iOS's English title for a link sent from outside an app, as QaReN sends it. When an app opens another one the
+// title is “First” wants to open “Second” instead, so that question is never the link's.
+export const linkQuestion = (appName: string): string => `Open in “${appName}”?`;
+export const isLinkQuestion = (title: string): boolean => /^Open in “.*”\?$/s.test(title);
+
 export const LINK_NOT_DELIVERED = 'LINK_NOT_DELIVERED';
 
 const SENT_ONCE = 'QaReN sent the link once and does not send it again';
@@ -222,6 +227,7 @@ export const LINK_NOT_SENT_SINCE_RESTART = `${LINK_NOT_SENT}. Lines before the a
 export const LINK_COMMAND_FAILED =
   'QaReN ran the command that opens the link once, and it did not succeed; QaReN does not know whether the app received the link and does not send it again';
 export const LINK_PROMPT_OPEN = `the system still asked whether to open the link in the app, and QaReN could not answer it; ${SENT_ONCE}`;
+export const LINK_PROMPT_OTHER_APP = `the system asked whether to open the link in an app with another name than the app under test, and QaReN left that question alone; ${SENT_ONCE}`;
 // The CLI picks its next step by these words too.
 export const linkAskedLate = (line: number): string =>
   `the system asked whether to open a link in an app only after the Open link line ${line} had passed, and QaReN did not allow it; ${SENT_ONCE}`;

@@ -130,9 +130,12 @@ pub enum FailureCode {
 // The core's fixed words for an Open link line that sent nothing: the app drew no text in time.
 const LINK_NOT_SENT_REASON: &str = "so QaReN did not send the link";
 const LINK_NOT_SENT_NEXT: &str = "put Wait for \"<text or testID of the ready screen>\" before the link line and re-run; if the app stays blank, find out why it draws nothing";
+// The core's fixed words for iOS's question about opening the plan's link in another app.
+const LINK_OTHER_APP_REASON: &str = "whether to open the link in an app with another name";
+const LINK_OTHER_APP_NEXT: &str = "Another app on the simulator takes the same link. Press Cancel on the question about it, because iOS keeps that question on screen even after the app is gone. Remove that app from the simulator, then re-run.";
 // The core's fixed words for iOS's question about a link that first showed after the link line had passed.
 const LINK_ASKED_LATE_REASON: &str = "had passed, and QaReN did not allow it";
-const LINK_ASKED_LATE_NEXT: &str = "Re-run once, from the plan's starting state. If iOS asks again and it is the app itself that wants to open another app, answer that question with a dialog step in the plan.";
+const LINK_ASKED_LATE_NEXT: &str = "If the question names an app other than the one under test, press Cancel on it and remove that app from the simulator. Re-run once, from the plan's starting state. If iOS asks late again, answer that question with a dialog step in the plan.";
 
 // An Android plan's Double tap line: the core's fixed reply, matched exactly, and its advice.
 pub const DOUBLE_TAP_ANDROID_REFUSAL: &str =
@@ -261,6 +264,7 @@ impl MockEnding<'_> {
             "LINK_NOT_DELIVERED" if remedy == Some(MockRemedy::LinkAskedLate) => {
                 ios && self.link_passed
             }
+            "LINK_NOT_DELIVERED" if remedy == Some(MockRemedy::LinkOtherApp) => ios && on("link"),
             "LINK_NOT_DELIVERED" => on("link"),
             "ACCESSIBILITY_UNAVAILABLE"
             | "ANDROID_RUNNER_BUILD_FAILED"
@@ -368,9 +372,11 @@ impl MockEnding<'_> {
                         ios && code == "DOUBLE_TAP_UNSUPPORTED"
                     }
                     Some(MockRemedy::StaleFront) => code.starts_with("ANDROID_WALK_"),
-                    Some(MockRemedy::LinkNotSent | MockRemedy::LinkAskedLate) => {
-                        code == "LINK_NOT_DELIVERED"
-                    }
+                    Some(
+                        MockRemedy::LinkNotSent
+                        | MockRemedy::LinkOtherApp
+                        | MockRemedy::LinkAskedLate,
+                    ) => code == "LINK_NOT_DELIVERED",
                     Some(MockRemedy::WalkRunnerDown) => {
                         !opening && matches!(code, "RN_ANDROID_RUNNER_DOWN" | "RN_FAST_RUNNER_DOWN")
                     }
@@ -389,6 +395,7 @@ pub(crate) enum MockRemedy {
     StaleFront,
     WalkRunnerDown,
     LinkNotSent,
+    LinkOtherApp,
     LinkAskedLate,
 }
 
@@ -1352,7 +1359,7 @@ impl Failure {
                 "Nothing was tapped. Double tap needs an app control QaReN can locate on screen by its testID or label; a keyboard key or a text-only target cannot be double-tapped. Point the line at the app's own control, then re-run.",
             "DOUBLE_TAP_UNCONFIRMED" =>
                 "QaReN's runner did not confirm both taps of the double tap, so the app may have received one tap. Re-run once the app is back in its starting state; if it repeats, report the code with the run id.",
-            // An Open link line. The not-sent and asked-late cases are chosen by their fixed messages in core_refusal_next_action_for.
+            // An Open link line. The not-sent, other-app and asked-late cases are chosen by their fixed messages in core_refusal_next_action_for.
             "LINK_SCHEME_NOT_REGISTERED" =>
                 "Nothing was sent. Check the link's scheme in the plan line; if it is right, build and install a version of the app that registers this scheme, then re-run.",
             "LINK_SCHEME_UNREADABLE" =>
@@ -1437,6 +1444,9 @@ impl Failure {
         }
         if code == "LINK_NOT_DELIVERED" && message.contains(LINK_NOT_SENT_REASON) {
             return LINK_NOT_SENT_NEXT;
+        }
+        if code == "LINK_NOT_DELIVERED" && message.contains(LINK_OTHER_APP_REASON) {
+            return LINK_OTHER_APP_NEXT;
         }
         if code == "LINK_NOT_DELIVERED" && message.contains(LINK_ASKED_LATE_REASON) {
             return LINK_ASKED_LATE_NEXT;
@@ -1530,6 +1540,7 @@ impl Failure {
             Some(MockRemedy::StaleFront) => return RUNNER_STALE_NEXT,
             Some(MockRemedy::WalkRunnerDown) => return Self::runner_down_next_action(code),
             Some(MockRemedy::LinkNotSent) => return LINK_NOT_SENT_NEXT,
+            Some(MockRemedy::LinkOtherApp) => return LINK_OTHER_APP_NEXT,
             Some(MockRemedy::LinkAskedLate) => return LINK_ASKED_LATE_NEXT,
             None => {}
         }
@@ -2139,6 +2150,25 @@ mod link_next_action_tests {
         );
     }
 
+    // Intent: the next step works. iOS keeps the question that QaReN left alone on screen, also after
+    // that app is removed, and the next run then stops at its start.
+    #[test]
+    fn a_question_about_another_app_asks_to_cancel_it_and_remove_that_app() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../qaren-core/src/qa/open-link.ts"
+        ))
+        .unwrap();
+        let message = source
+            .split("LINK_PROMPT_OTHER_APP =")
+            .nth(1)
+            .and_then(|rest| rest.split('`').nth(1))
+            .unwrap();
+        let next = Failure::core_refusal_next_action_for("LINK_NOT_DELIVERED", message);
+        assert!(next.contains("Press Cancel on the question"), "{next}");
+        assert!(next.contains("Remove that app from the simulator"), "{next}");
+    }
+
     // Intent: a question QaReN already closed is never answered with "close what is in front".
     #[test]
     fn a_question_that_came_after_the_link_line_asks_for_a_dialog_step() {
@@ -2158,6 +2188,8 @@ mod link_next_action_tests {
             next.contains("answer that question with a dialog step"),
             "{next}"
         );
+        // One that names another app is still open here too.
+        assert!(next.contains("press Cancel on it and remove that app"), "{next}");
         assert!(!next.contains("Close anything"), "{next}");
     }
 }

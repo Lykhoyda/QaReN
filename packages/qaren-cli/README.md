@@ -1314,12 +1314,19 @@ cannot stand directly after a link line, because the link must open in the same 
 QaReN sends the link once and never again. On iOS it answers the system's `Open in "App"?`
 question with Open. It knows that question only in English: on a simulator in another
 language the line can pass while the question is still open, and the next line then meets it.
-QaReN finds the question by its Open button and does not check which app it names. If iOS does
-not ask about the plan's own link and the app reacts to it by opening another app within about
-5 s, QaReN can approve opening that other app. When such a question first shows after the
-line has passed, QaReN presses Cancel once and the line that meets it refuses with
-`LINK_NOT_DELIVERED` and names the link line, unless a dialog step answers it; this holds until
-the plan answers one or the next link line passes, also for a question the app itself causes.
+QaReN answers only the question that names the app under test, and its iOS runner compares the
+whole title in the command that taps. The name is the one iOS shows for the installed app, as
+`simctl appinfo` prints it, so a localized name works too. When iOS asks about an app with
+another name, for example because two installed apps take the same link, QaReN leaves the
+question alone and the line refuses with `LINK_NOT_DELIVERED`. iOS keeps that question on screen
+even after the other app is removed, so press Cancel on it as well before the next run. Two apps
+with the same name look alike to QaReN. Any other system question, also one with an Open button, is
+left to the next line, which treats it like any other system prompt.
+
+When the link's own question first shows after the line has passed, QaReN presses Cancel once,
+and the line that meets it refuses with `LINK_NOT_DELIVERED` and names the link line, unless a
+dialog step answers it. The same refusal, without a tap, follows a late question that names
+another app. This holds until the plan answers such a question or the next link line passes.
 
 The line passes once QaReN then sees the app in front in the same process; an app that leaves
 a moment later is met by the next line. The system does not report whether the app used the
@@ -1353,7 +1360,8 @@ The other refusals (exit 4) are:
 | `LINK_WARM_UNSUPPORTED` | an iOS development build on Expo SDK 55 or older, or one whose Expo launcher version cannot be found; a link may not reach the open app there | no |
 | `LINK_NOT_DELIVERED` | the app showed no text for 15 s and no earlier line, or none since a planned restart, found something in it | no |
 | `LINK_NOT_DELIVERED` | the command that opens the link failed, or the app was not in front afterwards | once, at most |
-| `LINK_NOT_DELIVERED` | on the later line that meets it: iOS asked about the link only after the link line had passed, or the app itself asked to open another app | once |
+| `LINK_NOT_DELIVERED` | iOS asked to open the link in an app with another name than the app under test | once |
+| `LINK_NOT_DELIVERED` | on the later line that meets it: iOS asked about the link only after the link line had passed | once |
 
 A link can carry a token, so never put a live one in a plan. QaReN writes the link itself only
 as `myapp://…`. When the app shows a value of the link on screen, or another line of the plan
@@ -5247,7 +5255,9 @@ label tapped and the alert absent from a successful read of every system alert
 and sheet. A runner refusal before tapping
 (`SYSTEM_ALERT_BUTTON_NOT_FOUND`, `SYSTEM_ALERT_BUTTON_AMBIGUOUS`,
 `SYSTEM_ALERT_CHANGED`) keeps its code. A runner without `SYSTEM_ALERT_TAP_V1`
-refuses `RN_FAST_RUNNER_STALE` without tapping.
+refuses `RN_FAST_RUNNER_STALE` without tapping. An [`Open link`](#open-an-app-link) line also
+sends the title of the one alert it answers: the runner refuses `SYSTEM_ALERT_TITLE_MISMATCH`
+when the front alert has another title, and that needs `SYSTEM_ALERT_TITLE_V1`.
 In-app alerts that are not SpringBoard-owned still use a text tap and need a
 screen change to pass.
 

@@ -140,9 +140,11 @@ import {
   LINK_NOT_SENT,
   LINK_NOT_SENT_SINCE_RESTART,
   LINK_PROMPT_OPEN,
+  LINK_PROMPT_OTHER_APP,
   linkAskedLate,
   LINK_UNAVAILABLE,
   findsTarget,
+  isLinkQuestion,
   isLinkTarget,
   linkValues,
   linkFrontMessage,
@@ -1224,9 +1226,9 @@ export interface WalkSequence {
   // is set only when a replay miss hands the allowance on to the re-walk of the same line, which keeps its
   // deadline.
   tapWait?: { line: number; startedAt?: number; link?: true };
-  // The line of a passed iOS Open link whose Open question never came. Until the plan answers such a question
-  // or the next link line passes, recovery ends the run at one instead of declining it. A question the app itself
-  // causes in that time looks the same and ends the run too. An iOS app that restarts ends the run by itself.
+  // The line of a passed iOS Open link whose own question never came. Until the plan answers a question about a
+  // link or the next link line passes, recovery ends the run at one instead of declining it. An iOS app that
+  // restarts ends the run by itself.
   linkUnasked?: number;
   // When the plan's last acting or waiting step passed; a paced step counts its wait from here. Unset until the
   // first action passes, so nothing waits before it.
@@ -2844,11 +2846,16 @@ async function walkBlockScoped(
         });
     }
   };
-  // iOS asks whether to open a link in an alert with an Open button; an app's own alert reads as front 'app'.
-  const asksToOpenLink = ({ front, elements }: Screen): boolean =>
-    deps.platform === 'ios' &&
-    front === 'dialog' &&
-    elements.some((element) => element.label === 'Open');
+  // Whether iOS asks to open a link: in the app under test, or in an app with another name. An app's own alert
+  // reads as front 'app'.
+  const linkQuestionOf = ({ front, elements }: Screen): 'own' | 'other-app' | undefined => {
+    const question = deps.linkSession?.question;
+    if (question === undefined || front !== 'dialog') return undefined;
+    if (elements.some((element) => element.label === question)) return 'own';
+    return elements.some((element) => isLinkQuestion(element.label ?? ''))
+      ? 'other-app'
+      : undefined;
+  };
   const linkContext = (item: Item): LinkContext => ({
     line: item.line,
     now: deps.now,
@@ -2880,7 +2887,7 @@ async function walkBlockScoped(
     };
     const result = await dispatchMutation(...args);
     const owner = args[5] ?? 'step';
-    if (owner === 'step' && result.ok && asksToOpenLink(args[1].screen))
+    if (owner === 'step' && result.ok && linkQuestionOf(args[1].screen))
       sequence.linkUnasked = undefined;
     if (owner !== 'step' || result.ok) return result;
     const code = result.error?.split(':', 1)[0];
@@ -2907,7 +2914,10 @@ async function walkBlockScoped(
   ): Promise<WalkOutcome | undefined> => {
     if (itemDispatched)
       throw new QaDispatchError('ACTION_OUTCOME_UNCERTAIN', 'dispatch-unconfirmed');
-    const refused = (message: string, remedy?: 'link-not-sent'): WalkOutcome => ({
+    const refused = (
+      message: string,
+      remedy?: 'link-not-sent' | 'link-other-app',
+    ): WalkOutcome => ({
       ...failed(item, attempt, message, latest, undefined),
       refusal: refuseItem(item, { code: LINK_NOT_DELIVERED, message, remedy }),
     });
@@ -3033,7 +3043,9 @@ async function walkBlockScoped(
         front = screen.front;
         // iOS reads an alert only while the app itself is in front, and Android's names the app's own request.
         // The next line meets that alert, as it does after a Tap; only the link's own prompt holds the link back.
-        if (asksToOpenLink(screen)) {
+        const asked = linkQuestionOf(screen);
+        if (asked === 'other-app') return refused(LINK_PROMPT_OTHER_APP, 'link-other-app');
+        if (asked === 'own') {
           await cancelLinkQuestion(item, read, session);
           return refused(LINK_PROMPT_OPEN);
         }
@@ -6434,13 +6446,9 @@ async function walkBlockScoped(
       );
     // Declining it as any other prompt would let the plan pass with a link that never reached the app. A dialog
     // step answers it with the plan's own action.
-    if (
-      sequence.linkUnasked !== undefined &&
-      deps.linkSession &&
-      item.kind !== 'dialog' &&
-      asksToOpenLink(fresh.screen)
-    ) {
-      await cancelLinkQuestion(item, fresh, deps.linkSession);
+    const asked = linkQuestionOf(fresh.screen);
+    if (sequence.linkUnasked !== undefined && asked && item.kind !== 'dialog') {
+      if (asked === 'own') await cancelLinkQuestion(item, fresh, deps.linkSession!);
       const message = linkAskedLate(sequence.linkUnasked);
       return {
         ...failed(item, attempt, message, fresh.screen, undefined),

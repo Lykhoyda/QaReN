@@ -385,7 +385,7 @@ extension QarenIosRunnerTests {
     }
     // Selecting or activating the app could let XCTest resolve the blocking alert first.
     if command.command == .systemAlertTap, readOnlyApp == nil {
-      return systemAlertTap(label: command.text)
+      return systemAlertTap(label: command.text, title: command.alertTitle)
     }
     var activeApp = readOnlyApp ?? currentApp ?? app
     if readOnlyApp == nil, !isRunnerLifecycleCommand(command.command) {
@@ -1403,7 +1403,7 @@ extension QarenIosRunnerTests {
         )
       )
     case .systemAlertTap:
-      return systemAlertTap(label: command.text)
+      return systemAlertTap(label: command.text, title: command.alertTitle)
     case .pinch:
       guard let scale = command.scale, scale > 0 else {
         return Response(ok: false, error: ErrorPayload(message: "pinch requires scale > 0"))

@@ -174,8 +174,9 @@ async function tapNamedButton(
 }
 
 // closed: tapped, and the alert left. open: tapped or perhaps tapped, and the alert was not seen to leave.
+// other: the alert has another title than the one asked for, or not that one button; nothing was tapped.
 // unread: no usable answer, or the alert changed before the tap; the caller may ask again.
-export type SystemAlertAnswer = 'closed' | 'open' | 'no-alert' | 'no-button' | 'unread';
+export type SystemAlertAnswer = 'closed' | 'open' | 'no-alert' | 'other' | 'unread';
 
 export function systemAlertAnswer(result: ToolResult, label: string): SystemAlertAnswer {
   if (!result.isError) {
@@ -192,9 +193,10 @@ export function systemAlertAnswer(result: ToolResult, label: string): SystemAler
   switch (code) {
     case 'SYSTEM_ALERT_NOT_FOUND':
       return 'no-alert';
+    case 'SYSTEM_ALERT_TITLE_MISMATCH':
     case 'SYSTEM_ALERT_BUTTON_NOT_FOUND':
     case 'SYSTEM_ALERT_BUTTON_AMBIGUOUS':
-      return 'no-button';
+      return 'other';
     case 'SYSTEM_ALERT_TAP_FAILED':
       return 'open';
     default:
@@ -202,14 +204,15 @@ export function systemAlertAnswer(result: ToolResult, label: string): SystemAler
   }
 }
 
+// Taps the button only on the alert with exactly this title; the runner compares both in one command.
 // Settle stays off: after a tap it takes an ordinary snapshot, which brings the app to the front.
 export async function tapSystemAlertOnce(
-  label: string,
+  { title, label }: { title: string; label: string },
   qaContext: QaDispatchContext,
   run: typeof runNative = runNative,
 ): Promise<SystemAlertAnswer> {
   try {
-    const result = await run(['system-alert-tap', label], {
+    const result = await run(['system-alert-tap', label, title], {
       qaContext,
       settle: { enabled: false },
     });

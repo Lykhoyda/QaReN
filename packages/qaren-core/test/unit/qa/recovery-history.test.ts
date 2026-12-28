@@ -89,6 +89,9 @@ echo observed
       execFileSync(sim, ['simctl', 'launch', 'private-device', 'private-app'], opts),
       'observed\n',
     );
+    // Read before an Open link line; as a send it would say the app may have been changed.
+    const appinfo = ['simctl', 'appinfo', 'private-device', 'private-app'];
+    assert.equal(runSync(sim, appinfo, opts).status, 0);
     assert.equal(runSync(adb, ['shell', 'monkey', 'private-app'], opts).status, 0);
     assert.equal(
       (
@@ -126,6 +129,7 @@ echo observed
     rows.filter((r) => r.kind === 'intent').map((r) => [r.verb, r.mutation]),
     [
       ['launch', true],
+      ['appinfo', false],
       ['monkey', true],
       ['pidof', false],
       ['install', true],
@@ -141,6 +145,7 @@ echo observed
   assert.deepEqual(
     rows.filter((r) => r.kind === 'outcome').map((r) => r.outcome),
     [
+      'ok',
       'ok',
       'ok',
       'ok',

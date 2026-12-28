@@ -18,8 +18,9 @@ function section(source: string, start: string, end: string) {
 
 // Intent: declining an iOS prompt on a slow computer must answer before the client gives up, and must still refuse
 // when two elements of any type carry the chosen label.
+// Intent: after an Open link line the runner answers only the question that names the app under test.
 // The stand-in query cannot show how XCTest itself reads the label; the prompt rows of the native suite do.
-test('the prompt press looks only at elements with the chosen label and still refuses a duplicate', (t) => {
+test('the prompt press looks only at elements with the chosen label, refuses a duplicate and a prompt with another title', (t) => {
   const available = spawnSync('swift', ['--version'], { encoding: 'utf8' });
   if (available.error && 'code' in available.error && available.error.code === 'ENOENT')
     return t.skip('Swift toolchain unavailable');
@@ -83,7 +84,7 @@ class Harness {
   enum Kind { case alert }
 ${section(read('QarenIosRunnerTests.swift'), '  let actionableTypes:', '  func markRunnerWedged(')}
   let springboard = 0
-  let prompt = XCUIElement(.other, "Location", y: 0)
+  var prompt = XCUIElement(.other, "Location", y: 0)
   var lastExactTypeTarget: Int?
   func firstBlockingSystemModal(in _: Int) -> XCUIElement? { prompt }
   func systemModalSignature(_ modal: XCUIElement) -> SystemAlertTap.Signature? {
@@ -118,6 +119,20 @@ let inert = press([XCUIElement(.staticText, "Don’t Allow", y: 500), XCUIElemen
 precondition(inert.response.ok && inert.taps == ["button Don’t Allow"], "a text or a covered button with the label is no second choice")
 let missing = press([], decline: false)
 precondition(missing.response.error?.code == "SYSTEM_ALERT_BUTTON_NOT_FOUND" && missing.taps.isEmpty, "a missing label must refuse the press")
+func answer(_ title: String, expecting expected: String) -> (response: Response, taps: [String]) {
+  let h = Harness()
+  h.prompt = XCUIElement(.other, title, y: 0)
+  h.prompt.children = [XCUIElement(.button, "Cancel", y: 400), XCUIElement(.button, "Open", y: 450)]
+  taps = []
+  let response = h.systemAlertTap(label: "Open", title: expected)
+  return (response, taps)
+}
+let own = answer("Open in “Shop”?", expecting: "Open in “Shop”?")
+precondition(own.response.ok && own.taps == ["button Open"], "the question with the named title is answered")
+for title in ["Open in “Shop Two”?", "“Shop” wants to open “Shop Two”", "“Shop Two” wants to open “Shop”", ""] {
+  let other = answer(title, expecting: "Open in “Shop”?")
+  precondition(other.response.error?.code == "SYSTEM_ALERT_TITLE_MISMATCH" && other.response.error?.mutation == "none" && other.taps.isEmpty, "a tap went to \\(title)")
+}
 print("done")
 `,
   });

@@ -490,6 +490,22 @@ final class SystemPromptInterruptionRegressionTest: QarenIosRunnerTests {
     XCTAssertEqual(factsAfterReply(), .withheld)
   }
 
+  // Intent: after an Open link line QaReN answers only the system question that names the app under test.
+  @MainActor
+  func testAnAnswerThatNamesAnotherTitleLeavesThePromptOpen() throws {
+    _ = try launchAimed()
+    if let check = openPrompt() { throw noResult(check) }
+    let answer = ["command": "systemAlertTap", "text": declineButton.label]
+    let title = springboard.alerts.firstMatch.label
+    let other = try serve(answer.merging(["alertTitle": "Open in “Another app”?"]) { $1 })
+    XCTAssertEqual(factsAfterReply(), .withheld)
+    XCTAssertEqual(other.error?.code, "SYSTEM_ALERT_TITLE_MISMATCH")
+    XCTAssertEqual(other.error?.mutation, "none")
+    let named = try serve(answer.merging(["alertTitle": title]) { $1 })
+    XCTAssertTrue(named.ok, "error=\(String(describing: named.error?.message))")
+    XCTAssertTrue(waitForStatus("denied"), "the answer that names the prompt should deny the permission")
+  }
+
   // The reply limit of every other row is worth nothing if its failure is contained like a served command's issue.
   @MainActor
   func testAReplyPastItsLimitFailsTheRow() throws {
