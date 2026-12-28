@@ -1456,8 +1456,6 @@ function absenceUnsure(
     }
     case 'toast-unreadable':
       return `${opening}: a toast of the app was on screen whose words Android does not expose, so it may be there`;
-    case 'toast-fading':
-      return `${opening}: a toast window was still leaving the screen on the last read, so its words could not be read`;
     case 'toast-queued':
       return `${opening}: the app had queued a toast carrying it that was not yet shown on the last read`;
     case 'toast-clipped':
@@ -6054,6 +6052,7 @@ async function walkBlockScoped(
           anchor,
           deps.releaseApp ? 'unavailable' : 'required',
           deps.platform,
+          deps.platform === 'android',
         );
         if (evidence.verdict !== 'absent') {
           settling = undefined;

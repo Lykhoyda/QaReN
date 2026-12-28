@@ -5,6 +5,7 @@
 package dev.lykhoyda.qaren.androidrunner
 
 import android.content.Intent
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
@@ -16,6 +17,7 @@ import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -23,7 +25,7 @@ import org.junit.runner.RunWith
 import java.net.InetSocketAddress
 import java.net.Socket
 
-// ANDROID_TOAST_V1: verifies HTTP qaReadOnly toast snapshots against Android's real NotificationManagerService and WindowManager.
+// ANDROID_TOAST_V1: verifies HTTP qaReadOnly toast snapshots, real Android pipes, and ICU regex parsing on device.
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 class AndroidToastInstrumentedTest {
@@ -76,6 +78,47 @@ class AndroidToastInstrumentedTest {
 
         instrumentation.runOnMainSync { activity.cancelToast() }
         awaitToastState("absent", 6_000L)
+    }
+
+    @Test
+    fun parsesToastQueueFormatsAndRealPipeOnAndroidIcuRuntime() {
+        val dump16 = "Current Notification Manager state:\n" +
+            "  Toast Queue:\n" +
+            "    TextToastRecord{a1b2c3d 12345:$testPackage/u0a214 isSystemToast=false token=android.os.BinderProxy@111 text=Poppy \u2068total\u2069 duration=1}\n" +
+            "    CustomToastRecord{f00ba7 12345:$testPackage/u0a214 isSystemToast=false token=android.os.BinderProxy@333 callback=android.app.ITransientNotification\$Stub\$Proxy@444 duration=1}\n" +
+            "  \n" +
+            "  Notification List:\n"
+        val pair = ParcelFileDescriptor.createPipe()
+        ParcelFileDescriptor.AutoCloseOutputStream(pair[1]).use { out ->
+            out.write(dump16.toByteArray(Charsets.UTF_8))
+        }
+        val slice = ParcelFileDescriptor.AutoCloseInputStream(pair[0]).use { stream ->
+            ToastProbe.readNotificationHeader(stream, ToastProbe.READ_BUDGET_MS) {
+                runCatching { pair[0].close() }
+            }
+        }
+        val parsed16 = slice?.let(ToastProbe::parseToastQueue)
+        assertEquals(
+            listOf(
+                ToastProbe.QueuedToast(testPackage, "Poppy \u2068total\u2069"),
+                ToastProbe.QueuedToast(testPackage, null),
+            ),
+            parsed16,
+        )
+        assertEquals(
+            ToastProbe.State.Shown("Poppy \u2068total\u2069", queuedTexts = emptyList(), queuedUnreadable = true),
+            ToastProbe.evaluate(testPackage, parsed16),
+        )
+
+        val android10Dump = "Current Notification Manager state:\n" +
+            "  Toast Queue:\n" +
+            "    ToastRecord{c0ffee pkg=$testPackage callback=android.app.ITransientNotification\$Stub\$Proxy@555 duration=0\n" +
+            "  \n"
+        assertEquals(
+            ToastProbe.State.Unreadable(ToastProbe.UnreadableReason.CUSTOM),
+            ToastProbe.evaluate(testPackage, ToastProbe.parseToastQueue(android10Dump)),
+        )
+        assertNull(ToastProbe.parseToastQueue("Current Notification Manager state:\n  Toast Queue:\n    Malformed\n  \n"))
     }
 
     private fun awaitToastState(expected: String, budgetMs: Long): JSONObject {

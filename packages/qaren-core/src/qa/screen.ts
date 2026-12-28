@@ -107,7 +107,7 @@ export type AndroidToast =
     }
   | {
       state: 'unreadable';
-      reason: 'custom' | 'fading' | 'probe-unavailable';
+      reason: 'custom' | 'probe-unavailable';
     };
 
 export function validateAndroidToast(raw: unknown): AndroidToast {
@@ -131,10 +131,7 @@ export function validateAndroidToast(raw: unknown): AndroidToast {
       ...(raw.queuedUnreadable === true ? { queuedUnreadable: true } : {}),
     };
   }
-  if (
-    raw.state === 'unreadable' &&
-    (raw.reason === 'custom' || raw.reason === 'fading' || raw.reason === 'probe-unavailable')
-  )
+  if (raw.state === 'unreadable' && (raw.reason === 'custom' || raw.reason === 'probe-unavailable'))
     return { state: 'unreadable', reason: raw.reason };
   return { state: 'unreadable', reason: 'probe-unavailable' };
 }
@@ -144,7 +141,7 @@ export interface Screen {
   pointScale?: number;
   // Android only: the bottom edge of the status bar in front of the app, in physical pixels.
   statusBarBottom?: number;
-  // Android only: the app's active/queued toast state from NotificationManagerService and WindowManager tokens.
+  // Android only: the app's active/queued toast state from NotificationManagerService.
   toast?: AndroidToast;
   renderError?: boolean;
   elements: Element[];
@@ -2350,24 +2347,6 @@ export function screenSignature(screen: Screen): string {
   return JSON.stringify({
     front: screen.front,
     ...(screen.keylessKeyboard ? { keyboard: true } : {}),
-    ...(screen.toast && screen.toast.state !== 'absent'
-      ? {
-          toast:
-            screen.toast.state === 'unreadable'
-              ? screen.toast
-              : {
-                  ...screen.toast,
-                  text: secureLines.has(screen.toast.text) ? null : screen.toast.text,
-                  ...(screen.toast.queuedTexts
-                    ? {
-                        queuedTexts: screen.toast.queuedTexts.map((line) =>
-                          secureLines.has(line) ? null : line,
-                        ),
-                      }
-                    : {}),
-                },
-        }
-      : {}),
     text: screen.visibleText.filter((text) => !secureLines.has(text)),
     elements: screen.elements
       .filter((e) => e.label !== undefined || e.testID !== undefined || e.value !== undefined)

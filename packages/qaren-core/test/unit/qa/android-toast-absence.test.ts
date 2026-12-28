@@ -1,11 +1,18 @@
-// ANDROID_TOAST_V1: Android absence checks inspect the app's active toast queue and window tokens,
-// and privacy withholding observes toast words before screenshots are allowed.
+// ANDROID_TOAST_V1: Android absence checks inspect the app's active toast queue, fail closed on missing toast data,
+// do not treat a leaving toast as the effect of another step, and withhold media on echoed secrets.
 import '../../helpers/private-tmp.ts';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
 import { captureScreen } from '../../../dist/qa/capture.js';
+import { absenceEvidence } from '../../../dist/qa/evidence.js';
 import { parsePlan } from '../../../dist/qa/plan.js';
 import { ObservedPrivacy } from '../../../dist/qa/privacy.js';
+import { screenSignature } from '../../../dist/qa/screen.js';
 import {
   ABSENCE_SETTLE_MS,
   WAIT_BUDGET_MS,
@@ -32,6 +39,8 @@ import { scriptedJudge } from './judgment-fixtures.ts';
 
 const APP_ID = 'com.rndevagent.testapp';
 const DEVICE_ID = 'emulator-5784';
+const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+const moduleUrl = (path: string) => new URL(`../../../dist/${path}.js`, import.meta.url).href;
 
 beforeEach(() => {
   _setAndroidRunnerStateForTest({
@@ -264,15 +273,13 @@ test('a visible Android text toast of the app fails an absence check instead of 
   }
 });
 
-test('an Android toast that fades within the allowance delays absence until it has left and settled', async () => {
-  const run = harness((t) => {
-    if (t <= 3_800) return { state: 'shown', text: 'Tulip total' };
-    if (t <= 4_050) return { state: 'unreadable', reason: 'fading' };
-    return { state: 'absent' };
-  });
+test('an Android toast that leaves within the allowance delays absence across the full 1 s settle window', async () => {
+  const run = harness((t) =>
+    t <= 3_800 ? { state: 'shown', text: 'Tulip total' } : { state: 'absent' },
+  );
   const ledger = await run.walk('1. Wait for "Board ready"\n✓ "Tulip total" is not on screen\n');
   assert.equal(ledger.verdict, 'PASS', JSON.stringify(ledger.failure));
-  assert.ok(run.clock() >= 4_050 + ABSENCE_SETTLE_MS, `passed too early at ${run.clock()} ms`);
+  assert.ok(run.clock() >= 3_800 + ABSENCE_SETTLE_MS, `passed too early at ${run.clock()} ms`);
 
   const nonMatching = harness(() => ({ state: 'shown', text: 'Saved draft' }));
   const clear = await nonMatching.walk(
@@ -281,14 +288,14 @@ test('an Android toast that fades within the allowance delays absence until it h
   assert.equal(clear.verdict, 'PASS', JSON.stringify(clear.failure));
 });
 
-test('unreadable, fading, queued, or line-clipped Android toasts end CHECK_UNSURE rather than passing', async () => {
+test('unreadable, missing, queued, or line-clipped Android toasts end CHECK_UNSURE rather than passing', async () => {
   const cases: [unknown, RegExp][] = [
     [{ state: 'unreadable', reason: 'custom' }, /toast of the app was on screen whose words/],
-    [{ state: 'unreadable', reason: 'fading' }, /toast window was still leaving the screen/],
     [
       { state: 'unreadable', reason: 'probe-unavailable' },
       /could not check whether the app was showing a toast/,
     ],
+    [undefined, /could not check whether the app was showing a toast/],
     [{ state: 'bogus' }, /could not check whether the app was showing a toast/],
     [{ state: 'pending', text: 'Tulip total' }, /queued a toast carrying it/],
     [
@@ -314,6 +321,155 @@ test('unreadable, fading, queued, or line-clipped Android toasts end CHECK_UNSUR
     assert.ok(seen.includes('CHECK_UNSURE: the absence of'), seen);
     assert.match(seen, expectedCause);
   }
+});
+
+test('a leaving Android toast does not count as the effect of a no-op Tap or non-absence caller', async () => {
+  const run = harness((_t, read) =>
+    read <= 2 ? { state: 'shown', text: 'Earlier toast' } : { state: 'absent' },
+  );
+  const withToast = await run.capture();
+  const withoutToast = await run.capture();
+  const afterLeaving = await run.capture();
+  assert.equal(screenSignature(withToast), screenSignature(afterLeaving));
+  assert.deepEqual(absenceEvidence(withToast, 'Earlier toast'), { verdict: 'absent' });
+  assert.deepEqual(
+    absenceEvidence(withToast, 'Earlier toast', undefined, 'required', 'android', true),
+    { verdict: 'present', via: 'toast' },
+  );
+  assert.equal(withoutToast.toast?.state, 'shown');
+
+  const tapRun = harness((_t, read) =>
+    read <= 2 ? { state: 'shown', text: 'Earlier toast' } : { state: 'absent' },
+  );
+  const ledger = await tapRun.walk(
+    '1. Wait for "Board ready"\n2. Tap "back-out"\n3. Wait for "Menu ready"\n',
+  );
+  assert.equal(ledger.verdict, 'FAIL');
+  const tapRow = ledger.steps.find((step) => step.line === 2);
+  assert.ok(tapRow);
+  const seen = JSON.stringify(ledger.failure?.seen ?? []);
+  assert.ok(!seen.includes('Earlier toast'), seen);
+});
+
+test('openSession maps Android runner toast replies and fails closed when a snapshot omits toast', (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'qaren-android-toast-session-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const script = `
+    import vm from 'node:vm';
+    import {mock} from 'node:test';
+    const {createSandbox} = await import(${JSON.stringify(new URL('../helpers/inject-harness.js', import.meta.url).href)});
+    const {okResult} = await import(${JSON.stringify(moduleUrl('utils'))});
+    const edge = async (url, exports) => {
+      const real = await import(url);
+      mock.module(url, {namedExports: {...real, ...exports}});
+    };
+    await edge(${JSON.stringify(moduleUrl('cdp/discovery'))}, {waitForExactPortTargets: async () => {}});
+    await edge(${JSON.stringify(moduleUrl('qa/prove'))}, {
+      prove: async () => ({ok: true, scriptURL: 'http://127.0.0.1:8081/index.bundle', appModules: 3})});
+    await edge(${JSON.stringify(moduleUrl('handlers/dev-settings'))}, {clearDevOverlays: async () => okResult({})});
+    const measure = {measureInWindow: (cb) => cb(20, 80, 400, 60)};
+    const rawText = {tag: 6, type: null, memoizedProps: 'Board ready', stateNode: null, return: null, child: null, sibling: null};
+    const rctText = {tag: 5, type: 'RCTText', memoizedProps: {}, stateNode: measure, return: null, child: rawText, sibling: null};
+    rawText.return = rctText;
+    const fiberRoot = {tag: 5, type: 'RCTView', memoizedProps: {testID: 'note-screen'}, stateNode: measure, return: null, child: rctText, sibling: null};
+    rctText.return = fiberRoot;
+    const sandbox = createSandbox();
+    const roots = new Set([{current: fiberRoot}]);
+    sandbox.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      renderers: new Map([[1, {}]]),
+      getFiberRoots: (id) => (id === 1 ? roots : new Set()),
+    };
+    const {CDPClient} = await import(${JSON.stringify(moduleUrl('cdp-client'))});
+    CDPClient.prototype.connectExact = async function () {
+      Object.defineProperty(this, 'isConnected', {value: true, configurable: true});
+    };
+    CDPClient.prototype.evaluate = async () => ({value: true});
+    CDPClient.prototype.disconnect = async () => {};
+    CDPClient.prototype.withPrivateHelperWorld = async (operation) => operation(async (expression) => {
+      const value = vm.runInContext(expression, sandbox);
+      return JSON.parse(JSON.stringify(value));
+    });
+    const {openSession} = await import(${JSON.stringify(moduleUrl('qa/walk'))});
+    const {parsePlan, preparePlan} = await import(${JSON.stringify(moduleUrl('qa/plan'))});
+    const {runPlan} = await import(${JSON.stringify(moduleUrl('qa/walker'))});
+    const {ObservedPrivacy} = await import(${JSON.stringify(moduleUrl('qa/privacy'))});
+    const plan = '1. Wait for "note-screen"\\n✓ "Tulip total" is not on screen\\n';
+    const parsed = parsePlan(plan);
+    const rect = {x: 0, y: 0, width: 1080, height: 2340};
+    const nodes = [
+      {ref: 'e0', index: 0, parentIndex: -1, depth: 0, type: 'Application', packageName: 'com.example.synthetic', rect},
+      {ref: 'e1', index: 1, parentIndex: 0, depth: 1, type: 'Window', packageName: 'com.example.synthetic', rect},
+      {ref: 'e2', index: 2, parentIndex: 1, depth: 2, type: 'android.widget.TextView', identifier: 'note-screen', label: 'Board ready', packageName: 'com.example.synthetic', visibleToUser: true, hittable: true, enabled: true, rect: {x: 20, y: 80, width: 400, height: 60}},
+    ];
+    let currentExtra = {};
+    let now = Date.now();
+    const session = await openSession(
+      {runId: 'synthetic-toast', t0: now, walkBudgetMs: 60_000, attachBudgetMs: 8_000, plan,
+        prepared: preparePlan(plan, parsed.blocks), platform: 'android', appId: 'com.example.synthetic',
+        appRoot: ${JSON.stringify(scratch)}, runDir: ${JSON.stringify(scratch)},
+        lease: 'synthetic-toast:0123456789abcdef0123456789abcdef',
+        target: {deviceId: 'synthetic-android', deviceName: 'Synthetic Android', metroPort: 8081,
+          metroUrlForDevice: 'http://127.0.0.1:8081', worktree: ${JSON.stringify(repoRoot)}, warmLane: true}},
+      () => {}, () => {}, () => {}, new ObservedPrivacy(), undefined, () => {}, undefined,
+      async () => 'loaded',
+      () => async () => okResult(
+        {nodes, pointScale: 2.75, truncated: false, normalizationDroppedNodes: 0, keyboardVisible: false, ...currentExtra},
+        {meta: {snapshotVerdict: {state: 'ok', nodeCount: nodes.length, refMapUpdated: true, reasons: []}}}),
+      undefined, async () => 41, async () => undefined, async () => ({status: 'deferred', ms: 0}));
+    const realCapture = session.deps.captureScreen;
+    session.deps.now = () => now;
+    session.deps.sleep = async (ms) => { now += ms; };
+    session.deps.screenshot = async () => undefined;
+    session.deps.captureScreen = async (opts) => {
+      now += 100;
+      return realCapture(opts);
+    };
+    const runCase = async (extra) => {
+      currentExtra = extra;
+      const ledger = await runPlan(parsed.blocks, session.deps);
+      return {verdict: ledger.verdict, seen: ledger.failure?.seen ?? []};
+    };
+    const omitted = await runCase({});
+    const shown = await runCase({toast: {state: 'shown', text: 'Tulip total'}});
+    const absent = await runCase({toast: {state: 'absent'}});
+    await session.close();
+    console.log('OUT ' + JSON.stringify({omitted, shown, absent}));
+    process.exit(0);
+  `;
+  const child = spawnSync(
+    'bash',
+    [
+      join(repoRoot, 'scripts/qaren-sim-sandbox.sh'),
+      process.execPath,
+      '--experimental-test-module-mocks',
+      '--input-type=module',
+      '-e',
+      script,
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        QAREN_SANDBOX_DIR: join(scratch, 'sandbox'),
+        QAREN_HOME: join(scratch, 'home'),
+        QAREN_DEVICE_LEASE: 'synthetic-toast:0123456789abcdef0123456789abcdef',
+        TYPESAFE_API_KEY: '',
+      },
+      encoding: 'utf8',
+      timeout: 20_000,
+    },
+  );
+  const out = /^OUT (.*)$/m.exec(child.stdout)?.[1];
+  assert.ok(out, child.stderr + child.stdout);
+  const { omitted, shown, absent } = JSON.parse(out);
+  assert.equal(omitted.verdict, 'FAIL');
+  assert.match(
+    JSON.stringify(omitted.seen),
+    /CHECK_UNSURE.*could not check whether the app was showing a toast/,
+  );
+  assert.equal(shown.verdict, 'FAIL');
+  assert.match(JSON.stringify(shown.seen), /still on screen in a toast/);
+  assert.equal(absent.verdict, 'PASS');
 });
 
 test('an Android toast echoing a typed value latches screenshot withholding', async () => {

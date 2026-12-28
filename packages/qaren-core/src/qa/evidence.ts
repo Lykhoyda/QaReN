@@ -246,15 +246,13 @@ export type AbsenceCause =
   | 'mounted'
   // The intended screen's anchor is not in the app's native tree on this read.
   | 'anchor'
-  // Android only: the app is showing or has queued a toast whose words Android does not expose (custom view or API <= 29).
+  // Android only: the app is showing or has queued a toast whose words Android does not expose (custom view, API <= 29, or targetSdk <= 29).
   | 'toast-unreadable'
-  // Android only: a toast window is still leaving the screen after its queue entry ended.
-  | 'toast-fading'
-  // Android only: the app queued a toast carrying the target that has not yet been drawn on screen.
+  // Android only: the app queued a toast carrying the target behind another toast.
   | 'toast-queued'
   // Android only: the target appears only after the second line break of a text toast, where Android can cut it to two lines.
   | 'toast-clipped'
-  // Android only: the runner could not read Android's toast queue or toast window tokens on this read.
+  // Android only: the runner could not read Android's toast queue on this read, or the snapshot omitted the toast field.
   | 'toast-probe';
 
 // How a present target was found, so a failure says which kind of node showed it.
@@ -666,6 +664,7 @@ export function absenceEvidence(
   // An installed release build exposes no React evidence; its documented limit is the native tree alone.
   react: 'required' | 'unavailable' = 'required',
   platform?: 'ios' | 'android',
+  checkAndroidToast = false,
 ): AbsenceEvidence {
   if (screen.front !== 'app') return { verdict: 'unsure', cause: 'front' };
   const unscoped = anchor !== undefined && !anchorMounted(screen, anchor);
@@ -679,6 +678,7 @@ export function absenceEvidence(
   const byLabel = screen.elements.filter((e) => e.label && carries(e.label));
   if (byLabel.some(shownElement)) return present('label');
   if (
+    checkAndroidToast &&
     screen.toast?.state === 'shown' &&
     carries(
       screen.toast.text
@@ -702,25 +702,23 @@ export function absenceEvidence(
       types: [...new Set(hidden)],
     };
   if (unscoped) return { verdict: 'unsure', cause: 'anchor' };
-  if (screen.toast?.state === 'shown') {
-    if (carries(screen.toast.text)) return { verdict: 'unsure', cause: 'toast-clipped' };
-    if (screen.toast.queuedTexts?.some(carries))
-      return { verdict: 'unsure', cause: 'toast-queued' };
-    if (screen.toast.queuedUnreadable) return { verdict: 'unsure', cause: 'toast-unreadable' };
-  } else if (screen.toast?.state === 'pending') {
-    if (carries(screen.toast.text) || screen.toast.queuedTexts?.some(carries))
-      return { verdict: 'unsure', cause: 'toast-queued' };
-    if (screen.toast.queuedUnreadable) return { verdict: 'unsure', cause: 'toast-unreadable' };
-  } else if (screen.toast?.state === 'unreadable') {
-    return {
-      verdict: 'unsure',
-      cause:
-        screen.toast.reason === 'custom'
-          ? 'toast-unreadable'
-          : screen.toast.reason === 'fading'
-            ? 'toast-fading'
-            : 'toast-probe',
-    };
+  if (checkAndroidToast) {
+    if (screen.toast === undefined) return { verdict: 'unsure', cause: 'toast-probe' };
+    if (screen.toast.state === 'shown') {
+      if (carries(screen.toast.text)) return { verdict: 'unsure', cause: 'toast-clipped' };
+      if (screen.toast.queuedTexts?.some(carries))
+        return { verdict: 'unsure', cause: 'toast-queued' };
+      if (screen.toast.queuedUnreadable) return { verdict: 'unsure', cause: 'toast-unreadable' };
+    } else if (screen.toast.state === 'pending') {
+      if (carries(screen.toast.text) || screen.toast.queuedTexts?.some(carries))
+        return { verdict: 'unsure', cause: 'toast-queued' };
+      if (screen.toast.queuedUnreadable) return { verdict: 'unsure', cause: 'toast-unreadable' };
+    } else if (screen.toast.state === 'unreadable') {
+      return {
+        verdict: 'unsure',
+        cause: screen.toast.reason === 'custom' ? 'toast-unreadable' : 'toast-probe',
+      };
+    }
   }
   return { verdict: 'absent' };
 }
