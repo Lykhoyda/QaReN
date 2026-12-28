@@ -4239,18 +4239,23 @@ off there and iOS lists it. QaReN then sends nothing and goes on as after the ru
 `FOCUS_TARGET_OCCLUDED`: one scroll where the rules below allow it, or a refusal that names
 the cover. A field reached through the button around it gets no scroll. A covered field that
 holds the text already passes under the [already-set rules](#fill-ladder), because it needs no
-tap. One that only has the focus is refused.
+tap. One that only has the focus is refused, because the runner taps it before it clears and
+types.
 
-The tap that gives a field the focus is the only touch of a Fill in the iOS runner. It deletes the
-field's old text with keys alone, so a button over another part of the field, such as a
-show-password button at its right end, is not pressed.
+To replace a field's text, the iOS runner taps the field itself three times, which selects the
+line, and then deletes with keys. It does not tap the field's right end, so a button drawn there,
+such as a clear or show-password button, is not pressed. Where the live hit read does not call the
+field hittable, only the keys are sent. **Known limit:** in a field with several lines, old text
+below the line in its middle can remain. The read-back then does not match. The
+[Fill ladder](#fill-ladder) can set the exact text through the field's change handler; without
+that, the step fails and says that old text can remain.
 
 An empty field can still get its text when a wide bar with a testID covers its middle and leaves
 a strip of it free, at least 4 points high. The tap then goes to the middle of that strip, once
 the live hit read calls the field hittable and React's layout shows no view over that point,
 raised or not. One kind of view is not counted there: a view with the same frame as one that
 holds the field, unless it is an image or a blur, or a `zIndex` raises it and iOS lists it. The
-runner is not asked to clear the field. No such tap goes to a field
+runner is not asked to clear the field, so it sends no second tap. No such tap goes to a field
 that reads as holding text, that has moved away from under the point, or that is reached through
 the button around it. None is sent for a Tap, and none where the layout cannot answer for the
 strip. A field whose text equals its own placeholder reads as empty, so the new text is added to

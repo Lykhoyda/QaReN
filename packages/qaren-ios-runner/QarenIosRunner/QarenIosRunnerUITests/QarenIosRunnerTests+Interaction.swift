@@ -245,13 +245,20 @@ extension QarenIosRunnerTests {
     return nil
   }
 
-  // Keys only: another view, such as a show-password button, may lie over any other point of the field and would take a
-  // touch. The tap that gave the field focus can leave the caret mid-text, so both sides of it are deleted.
+  // The tap that gave the field the focus can leave the caret mid-text, and Delete reaches only the text before it.
+  // Three taps on the field select the whole line first. A tap at the right end would also move the caret, but presses
+  // what the app draws there, such as a show-password button. Without a live read that proves the field tappable, as
+  // when the keyboard rose over it, only the keys go out. In a field with several lines, those below the tapped one stay.
   func clearTextInput(_ element: XCUIElement) {
     let count = estimatedDeleteCount(for: element)
-    for key in [XCUIKeyboardKey.delete, .forwardDelete] {
-      gesture(.text) { element.typeText(String(repeating: key.rawValue, count: count)) }
+    let deletes = String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)
+#if !os(tvOS)
+    let deadline = ProcessInfo.processInfo.systemUptime + DispatchGuard.tapCheckSeconds(requireLiveHit: true)
+    if boundedHittable(element, deadline: deadline) == true {
+      gesture(.focus) { element.tap(withNumberOfTaps: 3, numberOfTouches: 1) }
     }
+#endif
+    gesture(.text) { element.typeText(deletes) }
   }
 
   // MARK: - Exact text-input targeting (GH #581)

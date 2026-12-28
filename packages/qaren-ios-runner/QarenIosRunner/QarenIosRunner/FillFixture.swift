@@ -8,12 +8,13 @@ import SwiftUI
 import UIKit
 
 // Test-only input that starts with a given text, under a counting button at its right end, where apps draw a clear or
-// show-password button. The text the app holds is shown beside it, since a password field reads only as dots.
+// show-password button. The text the app holds is shown beside it, since a password field reads only as dots. Over a
+// covered line the button grows as soon as the line has the focus, as a view that rises with the keyboard does.
 enum FillFixture {
   static let launchArgument = "-QarenIosRunnerFillFixture"
 
   enum Kind: String {
-    case line, password, lines
+    case line, password, lines, covered
   }
 
   static let start: (kind: Kind, text: String)? = {
@@ -30,6 +31,7 @@ struct FillFixtureControls: View {
   let kind: FillFixture.Kind
   @State var text: String
   @State private var touches = 0
+  @FocusState private var focused: Bool
 
   var body: some View {
     VStack(spacing: 8) {
@@ -40,7 +42,7 @@ struct FillFixtureControls: View {
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
         TouchDownButton(title: "Show", identifier: "fill-fixture-button") { touches += 1 }
-          .frame(width: 56)
+          .frame(width: kind == .covered && focused ? 280 : 56)
       }
       .frame(width: 280, height: kind == .lines ? 120 : 44)
       .border(Color.gray)
@@ -52,7 +54,8 @@ struct FillFixtureControls: View {
 
   @ViewBuilder private var input: some View {
     switch kind {
-    case .line: TextField("Note", text: $text).accessibilityIdentifier("fill-fixture-input")
+    case .line, .covered:
+      TextField("Note", text: $text).focused($focused).accessibilityIdentifier("fill-fixture-input")
     case .password: SecureField("Password", text: $text).accessibilityIdentifier("fill-fixture-input")
     case .lines: MultilineInput(text: $text, identifier: "fill-fixture-input")
     }

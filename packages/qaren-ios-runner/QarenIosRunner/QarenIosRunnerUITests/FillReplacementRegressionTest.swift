@@ -1,13 +1,10 @@
 import XCTest
 
 // A Fill must not press what the app draws over its field's right end, such as a show-password button, and must
-// still replace all the text the field held. The tap that gives the field focus puts the caret beside the word it lands
+// still replace the text the field held. The tap that gives the field focus puts the caret beside the word it lands
 // on, so the texts here reach past the middle of the field: Delete alone then leaves what stands behind the caret.
 final class FillReplacementRegressionTest: QarenIosRunnerTests {
   override func testCommand() throws {}
-
-  private static let sixLines =
-    "Water the plants\nCall the garden shop\nOrder more seeds\nSweep the path\nFeed the birds\nLock the shed"
 
   private static func written(_ text: String) -> String { text.replacingOccurrences(of: "\n", with: "\\n") }
 
@@ -44,6 +41,11 @@ final class FillReplacementRegressionTest: QarenIosRunnerTests {
   @MainActor
   private func assertHolds(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertEqual(app.staticTexts["fill-fixture-text"].label, Self.written(text), file: file, line: line)
+    assertButtonUntouched(file: file, line: line)
+  }
+
+  @MainActor
+  private func assertButtonUntouched(file: StaticString = #filePath, line: UInt = #line) {
     XCTAssertEqual(
       app.staticTexts["fill-fixture-counter"].label, "0", "the button should not be touched", file: file, line: line
     )
@@ -79,10 +81,41 @@ final class FillReplacementRegressionTest: QarenIosRunnerTests {
     assertHolds("new-made-up")
   }
 
+  // Three taps select a line, not only a sentence or a word between dots.
   @MainActor
-  func testFillReplacesEveryLine() throws {
-    let input = try launchInput("lines", holding: Self.sixLines)
+  func testFillReplacesSeveralSentencesAndAnAddress() throws {
+    for text in ["Water the plants. Feed the birds. Call the shop.", "first.last+garden-shop@mail.example.com"] {
+      let input = try launchInput("line", holding: text)
+      try fill("hello", into: input)
+      assertHolds("hello")
+    }
+  }
+
+  @MainActor
+  func testFillReplacesOneLineInATallField() throws {
+    let input = try launchInput("lines", holding: "Water the plants")
     try fill("hello", into: input)
     assertHolds("hello")
+  }
+
+  // Lines below the field's middle can stay, as the README says, so only those down to its middle are checked.
+  @MainActor
+  func testFillOfSeveralLinesReplacesDownToTheMiddleAndLeavesTheButtonAlone() throws {
+    let input = try launchInput(
+      "lines",
+      holding: "Water the plants\nCall the garden shop\nOrder more seeds\nSweep the path\nFeed the birds\nLock the shed"
+    )
+    try fill("hello", into: input)
+    let left = app.staticTexts["fill-fixture-text"].label
+    XCTAssertTrue(left.hasPrefix("hello"), left)
+    for line in ["plants", "garden", "seeds"] { XCTAssertFalse(left.contains(line), left) }
+    assertButtonUntouched()
+  }
+
+  @MainActor
+  func testFillDoesNotTapAFieldThatGotCoveredWithTheFocus() throws {
+    let input = try launchInput("covered", holding: "Water the plants")
+    try fill("hello", into: input)
+    assertButtonUntouched()
   }
 }
