@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.EditText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
@@ -148,18 +147,8 @@ class FocusedHiddenInputInstrumentedTest {
                 10_000,
             ),
         )
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!fixtureWindowListed() && System.currentTimeMillis() < deadline) Thread.sleep(100)
-        assertTrue(fixtureWindowListed())
+        awaitFixtureWindow()
     }
-
-    private fun fixtureWindowListed(): Boolean = ForegroundGate.hasForegroundWindow(
-        instrumentation.uiAutomation.windows.map {
-            ForegroundGate.WindowSignature(it.type, it.root?.packageName?.toString())
-        },
-        testPackage,
-        AccessibilityWindowInfo.TYPE_APPLICATION,
-    )
 
     private fun qaSnapshot(): JSONObject = dispatcher.dispatch(
         JSONObject()
