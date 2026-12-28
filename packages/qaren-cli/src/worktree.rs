@@ -33,16 +33,26 @@ pub(crate) fn git(
     output
 }
 
-// A fetch, worktree add or worktree remove reads .git/worktrees/<name>/commondir of every worktree, with no lock, and
-// dies, leaving every worktree as it was, when another command is at work on one: `git worktree add` creates the file
-// empty and then fills it, and `git worktree remove` can delete the folder between the read and its use. The other
-// command can be another run's or the person's own, so a lock of QaReN's cannot prevent this. Git translates the words
-// around the file's path, but never "Invalid path".
+// A fetch and a worktree add, remove or prune look at every entry of .git/worktrees with no lock, and die, leaving every
+// worktree as it was, when another command is at work there: `git worktree add` creates an entry's commondir empty and
+// then fills it, and `git worktree remove` can delete an entry between two looks at it, and .git/worktrees itself with
+// the last one, even while an add is about to make its own. The other command can be another run's or the person's own,
+// so a lock of QaReN's cannot prevent this. Git translates the words around a path, but never "Invalid path". Any other
+// missing file counts only in Git's own "fatal:" line: `git worktree add` also fails with the words of a post-checkout
+// hook, and then the worktree exists and a second add would hide the hook's error.
 fn met_changing_worktree(output: &CmdOutput) -> bool {
-    let names_it = |line: &str| {
-        line.contains("worktrees/") && (line.contains("/commondir") || line.contains("Invalid path"))
+    let in_entries = |line: &str| {
+        let path = line.rsplit_once(".git/").map_or(line, |(_, inside)| inside);
+        path.split(['/', '\'']).any(|part| part == "worktrees")
     };
-    !output.ok() && !output.timed_out && output.stderr.lines().any(names_it)
+    let changing = |line: &str| {
+        in_entries(line)
+            && !line.contains("Permission denied")
+            && (line.contains("/commondir")
+                || line.contains("Invalid path")
+                || line.starts_with("fatal: ") && line.contains("No such file or directory"))
+    };
+    !output.ok() && !output.timed_out && output.stderr.lines().any(changing)
 }
 
 // A failed Git command in a refusal's words, with how often `git` above ran it.
@@ -262,10 +272,7 @@ pub fn remove(runner: &mut dyn Runner, repo_root: &Path, wt: &Path) -> Outcome {
                 60,
             );
             if !pruned.ok() {
-                return Outcome::Unresolved(format!(
-                    "git worktree prune failed: {}",
-                    pruned.summary()
-                ));
+                return Outcome::Unresolved(git_error("git worktree prune", &pruned));
             }
             return Outcome::Absent;
         }
@@ -740,8 +747,51 @@ mod tests {
         }
     }
 
+    // Intent: the bug this fixes, in the forms no file on disk can hold still. Git 2.98.0 wrote every line that is tried
+    // again here, most of them while another real Git command ran between two of its file operations. An error that
+    // waiting cannot clear, and the error of a hook that ran after the worktree was made, must end the command at once.
+    #[test]
+    fn only_a_changing_worktree_makes_git_run_again() {
+        let wt = Path::new("/runs/r/wt");
+        for (words, again) in [
+            ("fatal: Invalid path '/repo/.git/worktrees': No such file or directory", true),
+            ("fatal: could not create directory of '.git/worktrees/wt': No such file or directory", true),
+            ("fatal: could not open '.git/worktrees/wt/locked' for writing: No such file or directory", true),
+            ("fatal: failed to read .git/worktrees/other/commondir: No such file or directory", true),
+            // A repository cloned with `git clone --bare <address> .bare`.
+            ("fatal: Invalid path '/repo/.bare/worktrees/other/gone': No such file or directory", true),
+            ("fatal: failed to read .git/worktrees/other/commondir: Permission denied", false),
+            ("fatal: could not create directory of '.git/worktrees/wt': Permission denied", false),
+            ("fatal: Invalid path '/repo/.git/worktrees-backup/other': No such file or directory", false),
+            ("fatal: Invalid path '/worktrees/repo/.git/gone': No such file or directory", false),
+            ("cat: /repo/.git/worktrees/wt/hooks/setup: No such file or directory", false),
+        ] {
+            let mut mock = MockRunner::new();
+            mock.expect_run("git worktree add", CmdOutput::failed(128, words));
+            if again {
+                mock.expect_run("git worktree add", CmdOutput::success(""));
+            }
+            let added = add_prepared(&mut mock, Path::new("/repo"), &pr(), wt);
+            assert_eq!(mock.remaining(), 0, "{words}");
+            assert_eq!(added.is_ok(), again, "{words}");
+            if let Err(failure) = added {
+                assert!(!failure.detail.contains("times"), "{}", failure.detail);
+                assert!(failure.next_action.contains("check that origin is"), "{words}: {}", failure.next_action);
+            }
+        }
+
+        let mut mock = MockRunner::new();
+        let words = "fatal: Invalid path '/repo/.git/worktrees': No such file or directory";
+        mock.expect_run("git worktree prune", CmdOutput::failed(128, words));
+        mock.expect_run("git worktree prune", CmdOutput::success(""));
+        let outcome = remove(&mut mock, Path::new("/repo"), wt);
+        assert!(matches!(outcome, Outcome::Absent), "{}", outcome.render());
+        assert_eq!(mock.remaining(), 0);
+    }
+
     // Intent: QaReN's reliability rules. An add that was killed part way never ends, so the wait has a limit, and the
-    // refusal names the file, what QaReN tried and a step that works. A removal says the same and leaves the worktree.
+    // refusal names the file, what QaReN tried and a step that works. A removal says how often it tried and leaves the
+    // worktree in place.
     #[test]
     fn a_worktree_that_is_never_finished_refuses_in_time_with_a_step_that_works() {
         let root = crate::test_tmp::TestDir::new("qaren-never-added");

@@ -10277,13 +10277,14 @@ commit, both before the lease and again before the walk. Fetch verification uses
 a per-run local ref rather than shared `FETCH_HEAD`, so concurrent PR runs
 verify their own fetched commits.
 
-A fetch, worktree add or worktree remove fails when it reads a worktree's entry in
-`.git/worktrees` at the moment another Git command adds or removes that worktree: Git reports
-`failed to read .git/worktrees/<name>/commondir` or `Invalid path`. `qaren pr` and `qaren publish`
+A fetch and a worktree add, remove or prune fail when another Git command adds or removes a
+worktree of the same repository at that moment: Git reports
+`failed to read .git/worktrees/<name>/commondir`, `Invalid path`, or another path in
+`.git/worktrees` with `No such file or directory`. `qaren pr` and `qaren publish`
 then run the same Git command again, at most seven times with growing pauses of about six seconds
-in total. If the error stays in the fetch or the worktree add, `qaren pr` ends in
-`PR_WORKTREE_FAILED`, and the next action says how to clear an entry that a stopped command left
-unfinished. If it stays in the removal, the run keeps its own result and reports
+in total. `Permission denied` is never tried again. If the error stays in the fetch or the worktree
+add, `qaren pr` ends in `PR_WORKTREE_FAILED`, and the next action says how to clear an entry that a
+stopped command left unfinished. If it stays in the removal, the run keeps its own result and reports
 `cleanup.pr_worktree` as unresolved with Git's error.
 
 On iOS the simulator screen is recorded from just before the walk to just after
