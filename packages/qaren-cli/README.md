@@ -2140,9 +2140,9 @@ simulator or emulator target and `--boot-device`, `--restart-device` or
 | `--navigation-only` without `--installed-app` | Usage error (exit 2) | Add `--installed-app`, or omit `--navigation-only`. |
 | In navigation-only mode, a plan line types, asks a person to act, answers a dialog, uses the keyboard, double-taps or taps a target that is not listed, or the plan declares an input | `PLAN_NOT_NAVIGATION_ONLY` before any device work, with an entry per refused line; a declared input is refused first, without naming a line | Remove the line, or every line that uses an input. Only the app's owner adds a testID to `installedApp.navigationTargets`. |
 | Navigation-only mode with `--platform android`, or a runtime that does not confirm the mode | `CORE_REFUSED` | Run on iOS, with the runtime that ships with this `qaren`. |
-| In navigation-only mode, a system dialog is in front of the app on a simulator | `NAVIGATION_ONLY_DIALOG` | Answer the dialog by hand, then rerun. |
+| In navigation-only mode, a system dialog is in front of the app on a simulator, at any line but a [`starts on:` line it covers](#saved-blocks) | `NAVIGATION_ONLY_DIALOG` | Answer the dialog by hand, then rerun. |
 | In navigation-only mode, a step tried to send an input the mode does not allow | `INTERACTION_POLICY_VIOLATION`; nothing was sent | Report the code and run ID; this is a QaReN defect. |
-| A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT` | Answer the prompt on the iPhone yourself, then rerun. |
+| A system prompt is in front of the app on the iPhone | `IOS_OWNER_PROMPT_PRESENT`, or `BLOCK_START_MISSING` at a [`starts on:` line it covers](#saved-blocks) | Answer the prompt on the iPhone yourself, then rerun. |
 | The app on the iPhone is replaced, updated or removed during the run | `CANDIDATE_DRIFTED` | Rerun against an unchanged install. |
 | The app on the iPhone cannot be read after the walk | `CANDIDATE_UNAVAILABLE` | Keep the iPhone connected and unlocked, then rerun. |
 
@@ -2385,7 +2385,8 @@ is [navigation-only mode](#navigation-only-mode) with at least one listed testID
 it adds single taps on those testIDs, scrolls and `Go back`. QaReN's runner on the
 phone holds its own copy of the list and refuses any other input. QaReN never
 types on the phone and never answers a system prompt there; a prompt in front of
-the app ends the run with `IOS_OWNER_PROMPT_PRESENT`.
+the app ends the run with `IOS_OWNER_PROMPT_PRESENT`. A [`starts on:` line that it
+covers](#saved-blocks) can refuse with `BLOCK_START_MISSING` instead.
 
 A default iOS `check` or `pr` still replaces the installed app with QaReN's
 development build. After simulator admission and boot, before any
