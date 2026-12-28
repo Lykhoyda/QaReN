@@ -1780,10 +1780,15 @@ async function exactFill(
       { mutation: mutationSeen, pathsTried, verification },
     );
   }
+  // TextView is iOS's multi-line input. The iOS runner deletes its text only down to the line in the field's middle.
+  const oldLines =
+    binding.inputSignature.type === 'TextView'
+      ? ' In a field with several lines, old text below the middle line can remain.'
+      : '';
   return fillFailure(
     'TEXT_ENTRY_UNVERIFIED',
     verification.observedMismatch
-      ? 'The fill typed a different value on the retained native target; not retrying.'
+      ? `The fill typed a different value on the retained native target; not retrying.${oldLines}`
       : 'The fill typed but the retained native target could not be verified; not retrying.',
     {
       mutation: verification.observedMismatch ? mutationSeen : 'possible',
